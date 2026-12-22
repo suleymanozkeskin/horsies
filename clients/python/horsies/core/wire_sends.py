@@ -1652,10 +1652,9 @@ def decode_repeat_reply(
 # --- Attempt-scoped wire operations
 
 
-def build_write_output_call(task_run_uuid: uuid.UUID, retention_class: int, seq: int, chunk: bytes) -> tuple[bytes, bytes]:
+def build_write_output_call(task_run_uuid: uuid.UUID, retention_class: int, chunk: bytes) -> tuple[bytes, bytes]:
     req = wo.WriteOutputReq(
         run=wo.WriteOutputReqRun(id=task_run_uuid, retention_class=retention_class),
-        seq=seq,
         chunk=chunk,
     )
     return wo.encode_write_output(req)
@@ -1663,7 +1662,7 @@ def build_write_output_call(task_run_uuid: uuid.UUID, retention_class: int, seq:
 
 def decode_write_output_reply(answered: bool, meta: bytes, values: bytes) -> WireRefusal | None:
     """`output.write` gives no outcome: the core answers nothing, and a refusal is recorded by the core. The refusal
-    comes back so that the caller does not count the chunk."""
+    of an invalid chunk comes back: it is a defect of the body."""
     if not answered:
         return decode_refusal(meta)
     wo.decode_write_output_answer(meta, values)

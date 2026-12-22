@@ -2340,11 +2340,11 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
 }
 
 // ===========================================================================
-// 6. Synchronous live output chunk fence loss & duplicate seq retry
+// 6. Synchronous live output chunk: fence loss, and a write after a lost reply
 // ===========================================================================
 
 #[tokio::test]
-async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence() {
+async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
     let fx = TaskSendFixture::new().await;
     seed_all_builtin_error_codes(&fx).await;
 
@@ -2358,14 +2358,13 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
     )
     .await;
 
-    // 1. Inject post-commit TCP reset on seq = 1 append -> retry returns AlreadyWritten!
+    // 1. The reply of the commit of chunk 1 is lost.
     let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
     let proxy_pool = proxy.open_warm_pool(fx.pool.url()).await;
 
     let chunk1_req = AppendOutputChunkRequest {
         fence: fence1,
         retention_class_id: fx.period_14d_class,
-        seq: 1,
         data: b"chunk-one-12345".to_vec(), // 15 bytes
         codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
     };
@@ -2383,28 +2382,14 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
     );
     assert_eq!(proxy.intercepted_commit_replies(), 1);
 
-    // Retry identical seq = 1 -> idempotent AlreadyWritten with stored bytes_through = 16 (1-byte codec header + 15 bytes).
-    let retry1 = append_output_chunk(&fx.core, StatementLog::Off, &chunk1_req, None)
-        .await
-        .expect("idempotent seq 1 retry");
-    assert!(matches!(
-        retry1,
-        AppendOutputOutcome::AlreadyWritten {
-            seq: 1,
-            bytes_through: 16,
-            kind: OutputChunkKind::Chunk,
-            ..
-        }
-    ));
-
-    // Append seq = 2 (20 plain bytes = 21 stored bytes) -> cumulative bigint bytes_through = 37.
+    // Chunk 1 committed (15 bytes and the codec header), so the next write gets
+    // the number 2: 20 plain bytes, 21 stored bytes, 37 in all.
     let chunk2 = append_output_chunk(
         &fx.core,
         StatementLog::Off,
         &AppendOutputChunkRequest {
             fence: fence1,
             retention_class_id: fx.period_14d_class,
-            seq: 2,
             data: b"second-chunk-0123456".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
         },
@@ -2488,7 +2473,6 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
         &AppendOutputChunkRequest {
             fence: fence1,
             retention_class_id: fx.period_14d_class,
-            seq: 3,
             data: b"stale-bytes".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
         },
@@ -2504,7 +2488,6 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
         &AppendOutputEndRequest {
             fence: fence1,
             retention_class_id: fx.period_14d_class,
-            seq: 3,
         },
     )
     .await
@@ -2524,7 +2507,6 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
         &AppendOutputChunkRequest {
             fence: fence2,
             retention_class_id: fx.period_14d_class,
-            seq: 1,
             data: b"attempt2!!".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence2.task_run_id),
         },
@@ -2547,7 +2529,6 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
         &AppendOutputEndRequest {
             fence: fence2,
             retention_class_id: fx.period_14d_class,
-            seq: 2,
         },
     )
     .await

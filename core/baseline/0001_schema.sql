@@ -1542,8 +1542,9 @@ CREATE INDEX horsies_task_run_ends_not_completed ON horsies_task_run_ends (task_
 -- the ordered output chunks of a queued attempt. A fact table: written once, partitioned by LIST (retention_class_id)
 -- then RANGE (task_run_id), as horsies_task_run_ends; kept with its task run's record and dropped with the partition.
 -- The write is one fenced statement with a synchronous commit: it locks the attempt entry FOR KEY SHARE by the task
--- run, the attempt, the claim generation and the state begun or stop requested; reads the previous chunk by the
--- primary key (no gap); and inserts the chunk, or the end marker (kind 2) when the chunk would pass a bound. Every
+-- run, the attempt, the claim generation and the state begun or stop requested; reads the last chunk of the attempt by
+-- the primary key; and inserts the chunk with the number after it (no gap), or the end marker (kind 2). Two writes that
+-- take one number: the later one waits for the commit of the other and takes the next number. Every
 -- end path deletes the entry, so every chunk of an attempt commits before its end; a read is one snapshot, so "ended"
 -- never hides a late chunk. No notice is sent: a reader polls by position. An inline or a database step has no entry
 -- to fence and no output writer.

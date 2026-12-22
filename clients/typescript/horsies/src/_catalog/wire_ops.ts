@@ -11580,7 +11580,6 @@ export interface WriteOutputReqRun {
 
 export interface WriteOutputReq {
   readonly run: WriteOutputReqRun;
-  readonly seq: number;
   readonly chunk: Uint8Array;
 }
 
@@ -44319,7 +44318,6 @@ function encWriteOutputReqRun(val: WriteOutputReqRun, _enc: WireEncoder): Record
 function encWriteOutputReq(val: WriteOutputReq, enc: WireEncoder): Record<string, WireJson> {
   const obj: Record<string, WireJson> = {};
   obj["run"] = encWriteOutputReqRun(val.run, enc);
-  obj["seq"] = val.seq;
   obj["chunk"] = enc.slot(val.chunk);
 
   return obj;

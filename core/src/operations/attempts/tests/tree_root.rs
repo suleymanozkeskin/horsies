@@ -28,7 +28,7 @@ use crate::broker::value_tree_root::{TASK_RUN_TREE_FACTS_STATEMENT, WORKFLOW_RUN
 use crate::client::{AttemptHandle, Connected, ConnectedScope, FaultSeam};
 use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use crate::operations::attempts::{
-    OutputChunk, OutputSeq, PublishFromAttempt, PublishedBytes, PublishedRead, PublishedValueName,
+    OutputChunk, PublishFromAttempt, PublishedBytes, PublishedRead, PublishedValueName,
     ReadPublishedFromAttempt, WriteOutput,
 };
 use crate::operations::{CallOrigin, QueuedAttempt};
@@ -147,7 +147,6 @@ async fn an_output_chunk_is_encoded_under_the_tree_root_of_the_attempt_and_runs_
         handle
             .run(WriteOutput {
                 run: attempt.run,
-                seq: OutputSeq::new(1).expect("a number"),
                 chunk: OutputChunk::new(b"chunk".to_vec()).expect("a chunk"),
             })
             .await

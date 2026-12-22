@@ -98,15 +98,15 @@ fn note(seen: &Seen, op: &str, reply: &WireReply) {
 
 /// A stand-in that writes two chunks, publishes a value and reads it back;
 /// after the answer `OutcomeUnknownCallAgain` of a write or a publish it calls
-/// again with the same number and value.
+/// again with the same value.
 fn writing_stand_in(seen: &Seen) -> AsyncStandIn {
     let seen = Arc::clone(seen);
     Arc::new(move |handle: AttemptHandle, view: AttemptView| {
         let seen = Arc::clone(&seen);
         Box::pin(async move {
             let run = json!({"id": view.task_run_id.to_string(), "retention_class": view.retention_class_id});
-            for (seq, chunk) in [(1, b"ab".as_slice()), (2, b"cd".as_slice())] {
-                let args = json!({"run": run, "seq": seq, "chunk": {"offset": 0, "length": 2}});
+            for chunk in [b"ab".as_slice(), b"cd".as_slice()] {
+                let args = json!({"run": run, "chunk": {"offset": 0, "length": 2}});
                 call_until_known(&handle, &seen, "write_output", args, chunk).await;
             }
             let value = br#"{"pct":40}"#;
@@ -146,8 +146,8 @@ fn seen_of(seen: &Seen) -> Vec<(String, String)> {
     seen.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// A stand-in that writes output numbers its own chunks, repeats a number
-/// after `OutcomeUnknownCallAgain`, and the chunks are stored once.
+/// A lost reply of an output write is recorded and answers success, so a
+/// stand-in writes each chunk once, and each chunk is stored once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stand_in_writes_output_and_a_lost_write_is_recorded_and_the_chunks_are_stored_once() {
     let database = TestDatabase::create_empty().await;

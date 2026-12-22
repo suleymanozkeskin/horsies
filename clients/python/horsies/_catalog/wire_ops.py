@@ -14066,7 +14066,6 @@ class WriteOutputReqRun:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class WriteOutputReq:
     run: WriteOutputReqRun
-    seq: int
     chunk: bytes
 
 
@@ -38992,7 +38991,6 @@ def _enc_WriteOutputReqRun(val: WriteOutputReqRun, enc: WireEncoder) -> dict[str
 def _enc_WriteOutputReq(val: WriteOutputReq, enc: WireEncoder) -> dict[str, object]:
     obj: dict[str, object] = {}
     obj['run'] = _enc_WriteOutputReqRun(val.run, enc)
-    obj['seq'] = val.seq
     obj['chunk'] = enc.slot(val.chunk)
     return obj
 

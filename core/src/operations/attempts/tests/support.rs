@@ -232,6 +232,19 @@ impl StartedAttempt {
         .expect("the claim changes");
     }
 
+    /// Gives the task run a newer claim and takes it: a later run of the same
+    /// attempt, as after a drain that gave the attempt back.
+    pub(super) async fn take_newer_claim(&mut self) {
+        self.give_newer_claim().await;
+        self.fence.claim_generation = sql::query_scalar(
+            "SELECT claim_generation FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+        )
+        .bind(self.fence.task_run_id)
+        .fetch_one(&self.fixture.pool)
+        .await
+        .expect("read the claim");
+    }
+
     /// Declares the published value `name` for the task of the run.
     pub(super) async fn declare_value(&self, name: &str) -> i32 {
         let next_id: i32 = sql::query_scalar(
