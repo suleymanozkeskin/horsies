@@ -181,7 +181,7 @@ impl DurableFunction for SettleOrder {
 |---|---|
 | `ctx.run_step(Task::call(input)).await` | Run a queued task and wait for its end. Gives `StepOutcome<T, E>`: `Ok(value)`, `Err(StepError::Failed(error))` or `Err(StepError::NotCompleted(..))`. |
 | `ctx.start_step(call).await` | Start a step with no wait. Gives a `Pending`. |
-| `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. A step that passes its timeout gets a stop request, and is cancelled when the `cancel_grace` of its task passed, or just before the time limit of its wake-up when that comes first. The step ends when its code has stopped, so a retry never starts beside it. |
+| `ctx.run_inline_step(Task::inline_call(input)).await` | Run a short task in the seat of the wake-up. No queue, no deadline, no priority. A step that passes its timeout gets a stop request, and is cancelled when the `cancel_grace` of its task passed, or just before the time limit of its wake-up when that comes first. The step ends when its code has stopped, so a retry never starts beside it. The retry policy of the task applies. `check` refuses `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_OF_LIMITED_TASK`, `INLINE_STEP_TASK_PUBLISHES_VALUE` and `INLINE_STEP_ISOLATION_REFUSED`. |
 | `ctx.run_database_step(call).await` | Run a `DatabaseStepTask` call inside the step transaction, exactly once. |
 | `ctx.run_child(call).await` | Start a child workflow (a graph or a durable function) and wait. Nesting depth is at most 32. |
 | `ctx.start_child(call, ChildAtParentEnd::Cancel).await` | Start a child with no wait. Gives a `ChildPending` with `run` as the child's typed run ref. `ChildAtParentEnd::KeepRunning` lets it outlive the parent. A signal sent to the parent is never routed to the child. |
@@ -283,6 +283,9 @@ pub async fn read_state(app: &Client, run: &DurableRunRef<OrderInput, Receipt, h
 `GraphSpec::new(execution, deadline, check_input)` takes one check input, and `.check_input(input)` adds more (1 to
 100 in all). `horsies::check(&definitions)` runs the builder on each check input and validates the nodes, joins and
 end with no database. A builder that fails on a check input gives the check problem `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`.
+A node of another builder gives `NODE_OF_ANOTHER_BUILDER`, and a stand-in that the builder reads gives
+`NODE_VALUE_USED_OUTSIDE_INPUT`. Child graphs that start each other with no end give `CHILD_NESTING_CANNOT_END`. A problem
+of a node names the line of the builder call that made the node.
 A body that the scan cuts short gives `BODY_SCAN_BOUND_REACHED` as a finding. For a durable function with an unnameable call and no `.waits_on`, `create` refuses it with `WAIT_TARGETS_NOT_DECLARED`.
 
 The nodes, field tokens and data flow are on [Typed Node Builder](/horsies/rust/concepts/workflows/typed-node-builder/).

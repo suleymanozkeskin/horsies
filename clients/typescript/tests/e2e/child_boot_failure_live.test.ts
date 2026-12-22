@@ -73,19 +73,27 @@ const CASES: readonly BootCase[] = [
     cause: "RangeError: planned in the module",
   },
   {
-    name: "a module of the worker command with no export of its definitions",
-    files: { "module.ts": workerModuleSource(DEFAULT_TASKS_SOURCE).replace("export const definitions", "const definitions") },
+    name: "a module of the worker command that exports no app",
+    files: {
+      "module.ts": [
+        workerModuleSource(DEFAULT_TASKS_SOURCE).replace("export const app = created.value;", ""),
+        `import { readChildProcessState } from ${JSON.stringify(CHILD_STATE_URL)};`,
+        `export const app = readChildProcessState() === undefined ? created.value : undefined;`,
+      ].join("\n"),
+    },
     argumentsOf: (entry) => [BIN_PATH, "worker", entry],
-    cause: "MissingExport: no 'definitions' export found in ",
+    cause: "MissingExport: no 'app' export found in ",
   },
   {
     name: "a module of the worker command whose definitions cannot be read",
     files: {
+      // The app is created with definitions that can be read; after that, a read of them throws in a child.
       "module.ts": [
-        workerModuleSource(DEFAULT_TASKS_SOURCE).replace("export const definitions", "const good"),
-        `const broken = new Proxy({}, { get() { throw new RangeError("planned in the definitions"); } });`,
         `import { readChildProcessState } from ${JSON.stringify(CHILD_STATE_URL)};`,
-        `export const definitions = readChildProcessState() === undefined ? good : broken;`,
+        `let unreadable = false;`,
+        `const readableAtFirst = (good) => new Proxy(good, { get(target, key) { if (unreadable) { throw new RangeError("planned in the definitions"); } return Reflect.get(target, key); } });`,
+        workerModuleSource(DEFAULT_TASKS_SOURCE).replace("Horsies.create(definitions, {", "Horsies.create(readableAtFirst(definitions), {"),
+        `unreadable = readChildProcessState() !== undefined;`,
       ].join("\n"),
     },
     argumentsOf: (entry) => [BIN_PATH, "worker", entry],

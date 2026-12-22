@@ -607,14 +607,22 @@ fn a_pool_setting_that_a_file_or_the_environment_hides_is_unreadable_and_the_res
             cause: "no user".to_owned(),
         },
     };
-    for error in [environment, plan] {
+    let variable = PoolSettingsError::of_url(
+        PoolRole::Main,
+        UrlError::EnvironmentDefault {
+            name: "PGSSLMODE",
+            parameter: "sslmode",
+        },
+    );
+    assert!(
+        variable.to_string().contains("unset PGSSLMODE"),
+        "{variable}"
+    );
+    for error in [environment, plan, variable] {
         let answer = error.failure(&write_site());
         assert_eq!(kind_of(&answer), &unreadable);
     }
-    let url = PoolSettingsError::Url {
-        role: PoolRole::Main,
-        cause: UrlError::NotAUrl,
-    };
+    let url = PoolSettingsError::of_url(PoolRole::Main, UrlError::NotAUrl);
     let sizing = PoolSettingsError::Sizing {
         role: PoolRole::Main,
         cause: PoolSizingError::SizeZero,

@@ -50,6 +50,8 @@ tags: [migration, 0.9.0, breaking-changes, renames, database]
 
 The first worker of a build installs the schema. There is no `upgrade` command.
 
+`horsies get-docs` refuses a `.horsies-docs` folder that 0.8 wrote, because that copy has no list of its files. Remove the folder once, then run the command again.
+
 ## The Database
 
 0.9.0 keeps its tables in the PostgreSQL schema `horsies` and uses its own migration chain. It does not read the tables of 0.8.2, and it does not change them. A database that 0.8.2 used holds no `horsies` schema, so the first 0.9.0 worker installs one next to the old tables. The install runs when the database has no `horsies` schema or an empty one.

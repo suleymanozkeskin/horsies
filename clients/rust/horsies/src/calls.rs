@@ -6,6 +6,7 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use horsies_core::client::CancellationToken;
@@ -1582,9 +1583,39 @@ pub(crate) fn serve_pending_child(client: &Client) {
     crate::child::serve_child(pending, handlers);
 }
 
+/// Whether a `serve` of this process runs.
+static SERVE_RUNS: AtomicBool = AtomicBool::new(false);
+
+/// The place of the one running `serve` of this process. It ends when the value drops: `serve` returned or panicked, or
+/// its future was dropped.
+struct RunningServe;
+
+impl RunningServe {
+    /// Takes the place. A child of a worker runs the program of the worker again, and a second `serve` in it would run a
+    /// worker of its own, so a program serves one client at a time. A `serve` that runs already is a defect (a panic with
+    /// `HorsiesDefect`); that one goes on.
+    fn begin() -> RunningServe {
+        if SERVE_RUNS.swap(true, Ordering::AcqRel) {
+            crate::link::defect(
+                "app.serve".to_owned(),
+                "a worker of this program runs already: serve one app for each process".to_owned(),
+            );
+        }
+        RunningServe
+    }
+}
+
+impl Drop for RunningServe {
+    fn drop(&mut self) {
+        SERVE_RUNS.store(false, Ordering::Release);
+    }
+}
+
 /// Runs the worker of `client` until a stop signal (`SIGINT` or `SIGTERM`) or a drain request. In a child process of
-/// a worker it serves the child and does not return ([`serve_pending_child`]).
+/// a worker it serves the child and does not return ([`serve_pending_child`]). One `serve` runs in a process at a time
+/// ([`RunningServe::begin`]).
 pub(crate) async fn serve(client: &Client) -> Result<WorkerStopped, ServeReason> {
+    let _running = RunningServe::begin();
     serve_pending_child(client);
     let _installed = install_worker_logs(client);
     let stop = CancellationToken::new();
@@ -1700,6 +1731,20 @@ mod tests {
             SendOutcome::NotSent(reason) => assert_eq!(reason.code(), code),
             other => panic!("a reason of the call goes to NotSent, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn a_second_serve_of_the_process_is_a_defect_until_the_first_one_ended() {
+        let first = RunningServe::begin();
+        let cause = defect_cause(|| {
+            let _second = RunningServe::begin();
+        });
+        assert_eq!(
+            cause,
+            "a worker of this program runs already: serve one app for each process"
+        );
+        drop(first);
+        let _again = RunningServe::begin();
     }
 
     #[test]

@@ -262,6 +262,8 @@ export interface WorkflowImplementationInternal extends WorkflowImplementation {
     | ((ctx: WorkflowContext, input: unknown) => Promise<WorkflowResult<unknown, unknown>>)
     | undefined;
   readonly _graphBody?: GraphBody<unknown, unknown> | undefined;
+  /** The `implement` call: where the body stands. */
+  readonly _site?: SourceSite | undefined;
 }
 
 export interface SchedulePatternInternal extends SchedulePatternType {
@@ -1146,6 +1148,7 @@ function implementImpl(
         ctx: WorkflowContext,
         input: unknown,
       ) => Promise<WorkflowResult<unknown, unknown>>,
+      _site: callerSite(),
     };
 
     return Object.freeze(impl);
@@ -1158,6 +1161,7 @@ function implementImpl(
     _kind: "GRAPH",
     _definition: /* SAFETY: public branded handle was constructed by this package with its internal metadata. */ definition as GraphDefinitionInternal<unknown, unknown>,
     _graphBody: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ body as GraphBody<unknown, unknown>,
+    _site: callerSite(),
   };
 
   return Object.freeze(impl);
@@ -1167,8 +1171,10 @@ function implementImpl(
 // SAFETY: `implementImpl` accepts every body form of `implementApi`; the overloads of the public type pick the form.
 export const implement: implementApi = implementImpl as implementApi;
 
+/** A part of a time of day with two digits. A number that is not whole stands in the text as it is, so the core refuses
+ * the time and nothing is cut. */
 function formatTwoDigits(value: number): string {
-  return String(Math.trunc(value)).padStart(2, "0");
+  return String(value).padStart(2, "0");
 }
 
 function formatHms(hour: number, minute: number, second: number): string {
@@ -1301,12 +1307,12 @@ function makeSchedulePattern(
 
 export const SchedulePattern: SchedulePatternApi = Object.freeze({
   interval(every: Duration): SchedulePatternType {
-    // A part of a second is written in the text as it is, so the core refuses it and no part is cut.
-    const wholeSeconds = Math.trunc(every.microseconds / MICROS_PER_SECOND);
-    const partMicroseconds = every.microseconds - wholeSeconds * MICROS_PER_SECOND;
-    const text = formatIso8601Seconds(wholeSeconds);
+    // A part of a second and a sign stand in the text as they are, so the core refuses them and nothing is cut.
+    const length = Math.abs(every.microseconds);
+    const wholeSeconds = Math.trunc(length / MICROS_PER_SECOND);
+    const text = length === wholeSeconds * MICROS_PER_SECOND ? formatIso8601Seconds(wholeSeconds) : fractionalIsoSeconds(length);
 
-    return makeSchedulePattern({ kind: "interval", every: partMicroseconds <= 0 ? text : fractionalIsoSeconds(every.microseconds) });
+    return makeSchedulePattern({ kind: "interval", every: every.microseconds < 0 ? `-${text}` : text });
   },
   hourly(options: { readonly minute: number; readonly second?: number | undefined }): SchedulePatternType {
     return makeSchedulePattern({

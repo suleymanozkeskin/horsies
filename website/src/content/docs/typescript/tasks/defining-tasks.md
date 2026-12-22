@@ -92,7 +92,7 @@ export const definitions = Definitions({
 });
 ```
 
-`app.ts` builds the app of the worker. The worker has one shared async group and one isolated group. `export const definitions` and `export const app` are the names that `horsies check` and `horsies worker` load.
+`app.ts` builds the app of the worker. The worker has one shared async group and one isolated group. `export const app` is the name that `horsies check` and `horsies worker` load.
 
 ```ts title="app.ts"
 import { Duration, Horsies } from "horsies";

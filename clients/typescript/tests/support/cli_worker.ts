@@ -43,15 +43,19 @@ export function workerModuleSource(tasksSource: string, workerOptions: string = 
   ].join("\n");
 }
 
-export function spawnWorker(commandArguments: readonly string[], databaseUrl: string, extraEnvironment: Record<string, string> = {}, runtimePath: string = process.execPath): { readonly child: ChildProcess; readonly stderr: () => string; readonly ended: Promise<{ code: number | null; signal: string | null }> } {
+export function spawnWorker(commandArguments: readonly string[], databaseUrl: string, extraEnvironment: Record<string, string> = {}, runtimePath: string = process.execPath): { readonly child: ChildProcess; readonly stdout: () => string; readonly stderr: () => string; readonly ended: Promise<{ code: number | null; signal: string | null }> } {
   const child = spawn(runtimePath, [...commandArguments], {
     cwd: TS_ROOT,
     env: { ...process.env, HORSIES_CLI_DB_URL: databaseUrl, ...extraEnvironment },
     stdio: ["ignore", "pipe", "pipe"],
   });
 
+  let stdout = "";
   let stderr = "";
 
+  child.stdout?.on("data", (chunk: Buffer) => {
+    stdout += chunk.toString("utf8");
+  });
   child.stderr?.on("data", (chunk: Buffer) => {
     stderr += chunk.toString("utf8");
   });
@@ -62,7 +66,7 @@ export function spawnWorker(commandArguments: readonly string[], databaseUrl: st
     });
   });
 
-  return { child, stderr: () => stderr, ended };
+  return { child, stdout: () => stdout, stderr: () => stderr, ended };
 }
 
 export async function untilLive(client: Horsies, stderr: () => string): Promise<void> {

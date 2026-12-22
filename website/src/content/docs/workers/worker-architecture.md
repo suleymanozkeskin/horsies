@@ -24,6 +24,10 @@ The worker has the same parts in each client. Only the way to write them differs
 | Read the state of the workers | `app.ops.health()` | `app.ops.health()` | `app.ops().health()` |
 | Ask a worker to drain | `app.ops.drain_worker(worker_id, reason=)` | `app.ops.drainWorker(workerId, { reason })` | `app.ops().drain_worker(&worker_id, reason)` |
 
+The name of a worker is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`. The app refuses another name when it is created (`NAME_INVALID`).
+
+A process runs one worker at a time. A second `serve` while the first one runs is a defect (`HorsiesDefect`), because each child process runs the program of the worker again. After the first one ended, for example with a refusal, the program can call `serve` again.
+
 The code examples on this page are Python.
 
 ## The Process Tree
@@ -40,6 +44,15 @@ worker process
 ```
 
 At least one child process group is required (`WORKER_HAS_NO_CHILD_PROCESSES`).
+
+### The Files of a Running Worker
+
+A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code, and the worker goes on with the definitions that it registered at its start:
+
+- A task whose body changed runs the new body.
+- A run of a task that has another name in the new files, or that is gone from them, ends with `WORKER_RESOLUTION_ERROR` (`task '<name>' is not registered in this binary`).
+
+Do not change the files under a running worker. A deployment starts new workers with the new files and drains the old ones. See [Deploying Code Changes](/horsies/operations/deploying-code-changes/).
 
 ## What Runs Where
 

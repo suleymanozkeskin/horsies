@@ -17,6 +17,7 @@ import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
 from horsies._reasons import HorsiesDefect
 from horsies.core.logging import configure_logging
+from horsies.core.settings import forget_app_locator
 from horsies.core.worker import load_app_object
 from horsies.core.worker.arguments import BadArguments, parse_process_arguments
 from horsies.core.worker.child_main import install_child_signal_handlers, run_child_with_app
@@ -259,6 +260,7 @@ def main(argv: list[str] | None = None) -> None:
         sys.stderr.write('horsies preload: bad arguments: no app locator (--app or HORSIES_APP_LOCATOR)\n')
         sys.stderr.flush()
         os._exit(nums.bad_arguments_exit_code)
+    forget_app_locator()
     exit_code = run_preload_loop(socket_fd, worker_pid, app_locator)
     os._exit(exit_code)
 

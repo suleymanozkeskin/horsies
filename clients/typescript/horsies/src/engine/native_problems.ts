@@ -53,6 +53,18 @@ export function configProblemOf(native: NativeCheckProblem, subject: string): Co
   };
 }
 
+/** `problem` as the addon takes it for a report, with its place: the reverse of `configProblemOf`. Pure. */
+export function nativeProblemOf(problem: ConfigProblem): NativeCheckProblem {
+  const { code, severity, detail, location } = problem;
+
+  const place =
+    "file" in location
+      ? { locationKind: "AT_SOURCE", locationFile: location.file, locationLine: location.line, locationColumn: location.column }
+      : { locationKind: "NO_SOURCE", locationCause: location.cause };
+
+  return { code, severity, subject: problem.subject.text, detail, ...place };
+}
+
 /** The problems of a check that the core refused, as a non-empty list. `subject`: the call that asked the core.
  * Defect: the core refused and listed no problem (a refused check names at least one). Pure. */
 export function problemsOfRefusedCheck(

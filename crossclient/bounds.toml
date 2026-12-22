@@ -144,10 +144,11 @@ value = 100
 unit = "count"
 kind = "ENGINE_TUNING"
 status = "reasoned"
-reason = "The aliases, new types and annotations around one declared type that the Python codec reads. A program writes a few. The bound ends the read of an alias that names only itself; a larger value only makes that read longer."
-reason_source = "clients/python/horsies/core/codec.py (the comment of the constant)"
+reason = "The aliases, new types and annotations around one declared type that the Python codec reads, and the wrappers (`Option`, a struct with one unnamed member) around an input type that the Rust check reads. A program writes a few. The bound ends the read of an alias, or of a struct, that holds only itself; a larger value only makes that read longer."
+reason_source = "clients/python/horsies/core/codec.py and clients/rust/horsies/src/input_shape.rs (the comments of the constants)"
 uses = [
   { language = "python", file = "clients/python/horsies/core/codec.py", name = "_ALIAS_LAYERS_MAXIMUM", expr = "100" },
+  { language = "rust", file = "clients/rust/horsies/src/input_shape.rs", name = "WRAPPER_LAYERS_MAXIMUM", expr = "100" },
 ]
 
 [[bound]]
@@ -790,6 +791,20 @@ reason = "The highest workflow version: the stored version is a signed 16-bit nu
 reason_source = "core/src/core/workflow/definition.rs `MAX_WORKFLOW_VERSION` (`smallint` storage ceiling)"
 uses = [
   { language = "core", file = "core/src/core/workflow/definition.rs", name = "MAX_WORKFLOW_VERSION", expr = "i16::MAX" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/graph.ts", name = "LARGEST_BLUEPRINT_VERSION", expr = "32_767" },
+]
+
+[[bound]]
+name = "BLUEPRINT_QUORUM_MAXIMUM"
+value = 65535
+unit = "count"
+kind = "PROTOCOL"
+status = "reasoned"
+reason = "The largest quorum of a join that the graph blueprint holds: `min_met` is an unsigned 16-bit number. A client writes a larger quorum as this one, and the check refuses it as `QUORUM_ABOVE_DEPENDENCY_COUNT`: no join has as many members."
+reason_source = "core/src/workflow_engine/graph_blueprint_data.rs `JoinData::QuorumOf` (`min_met: u16`)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/graph.py", name = "_LARGEST_BLUEPRINT_QUORUM", expr = "65_535" },
+  { language = "typescript", file = "clients/typescript/horsies/src/engine/graph.ts", name = "LARGEST_BLUEPRINT_QUORUM", expr = "65_535" },
 ]
 
 [[bound]]
@@ -888,9 +903,10 @@ value = 4294967295
 unit = "count"
 kind = "PROTOCOL"
 status = "reasoned"
-reason = "The largest count that the bridge of the TypeScript client reads: an unsigned number of 32 bits. The addon would cut a fraction, wrap a number outside this range and read `NaN` as 0 with no error, so the package refuses such a count before the call. The core judges every smaller bound."
-reason_source = "the module text of clients/typescript/bridge/src/values/boundary.rs (what a `u32` argument of the addon does to a JavaScript number)"
+reason = "The largest count that the bridge of a client reads: an unsigned number of 32 bits. The addon of the TypeScript client would cut a fraction, wrap a number outside this range and read `NaN` as 0 with no error, and the bridge of the Python client would raise, so each package refuses such a count before the call. The core judges every smaller bound."
+reason_source = "the module text of clients/typescript/bridge/src/values/boundary.rs (what a `u32` argument of the addon does to a JavaScript number); `req_u32` and `opt_u32` in clients/python/bridge/src/parse_config.rs"
 uses = [
+  { language = "python", file = "clients/python/horsies/core/client_checks/bounds.py", name = "WIRE_COUNT_MAXIMUM", expr = "4_294_967_295" },
   { language = "typescript", file = "clients/typescript/horsies/src/engine/bridge.ts", name = "LARGEST_BRIDGE_COUNT", expr = "4_294_967_295" },
 ]
 
@@ -999,7 +1015,7 @@ uses = [
 [[structural]]
 language = "python"
 file = "clients/python/horsies/_sites.py"
-scopes = ["caller_site"]
+scopes = ["_instruction_site"]
 values = [2]
 reason = "Python's code position table has one row per two bytes of wordcode: `f_lasti // 2` selects the row."
 

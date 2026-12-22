@@ -44,7 +44,7 @@ pub trait Value: Serialize + DeserializeOwned + Send + Sync + 'static {}
 
 impl<V: Serialize + DeserializeOwned + Send + Sync + 'static> Value for V {}
 
-fn site_of(file: &'static str, line: u32, column: u32) -> DefinitionSite {
+pub(crate) fn site_of(file: &'static str, line: u32, column: u32) -> DefinitionSite {
     if file.is_empty() || line == 0 || column == 0 {
         return DefinitionSite::NotCaptured;
     }
@@ -2165,6 +2165,7 @@ impl Definitions {
                 error_codes: <D::Error as HorsiesError>::CODES,
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
                 body: std::sync::Arc::new(crate::bodies::async_task_body::<D>),
+                input_shape: crate::input_shape::InputShape::of::<D::Input>(),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
             },
@@ -2186,6 +2187,7 @@ impl Definitions {
                 error_codes: <D::Error as HorsiesError>::CODES,
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
                 body: std::sync::Arc::new(crate::bodies::blocking_task_body::<D>),
+                input_shape: crate::input_shape::InputShape::of::<D::Input>(),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
             },
@@ -2238,6 +2240,7 @@ impl Definitions {
                     error_codes: <D::Error as HorsiesError>::CODES,
                     body: std::sync::Arc::new(crate::bodies::async_durable_body::<D>),
                 },
+                input_shape: crate::input_shape::InputShape::of::<D::Input>(),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
@@ -2263,6 +2266,7 @@ impl Definitions {
                     error_codes: <D::Error as HorsiesError>::CODES,
                     body: std::sync::Arc::new(crate::bodies::blocking_durable_body::<D>),
                 },
+                input_shape: crate::input_shape::InputShape::of::<D::Input>(),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
@@ -2284,6 +2288,7 @@ impl Definitions {
                     builder: std::sync::Arc::new(crate::bodies::graph_builder::<D>),
                     build_check: std::sync::Arc::new(crate::graph_build::run_graph_build::<D>),
                 },
+                input_shape: crate::input_shape::InputShape::of::<D::Input>(),
                 input_type_check: crate::bodies::json_type_check::<D::Input>(),
                 outcome_type_check: crate::bodies::json_type_check::<D::Output>(),
                 site: site_of(D::SITE_FILE, D::SITE_LINE, D::SITE_COLUMN),
@@ -3449,6 +3454,7 @@ mod tests {
                     unimplemented!("a body is not run in this test")
                 }),
             },
+            input_shape: crate::input_shape::InputShape::of::<Order>(),
             input_type_check: crate::bodies::json_type_check::<Order>(),
             outcome_type_check: crate::bodies::json_type_check::<Order>(),
             site: DefinitionSite::NotCaptured,

@@ -251,7 +251,7 @@ It needs an app from `Horsies.create`: the app of a test runtime has no web UI (
 
 ## Telemetry
 
-`telemetry: { logs: "JSON", metricsPort: 9464, otlpTraceEndpoint: "http://collector:4318" }` goes in `Horsies.create(..., { telemetry })`.
+`telemetry: { logs: "JSON", metricsPort: 9464, otlpTraceEndpoint: "http://collector:4318/v1/traces" }` goes in `Horsies.create(..., { telemetry })`.
 Logs are text by default. A task attempt runs inside a span; the `traceId` of a run is captured from the active OpenTelemetry span at the send (it needs the optional peer `@opentelemetry/api`).
 `app.ops.onNotice(handler)` and the feed carry run events for your own metrics.
 

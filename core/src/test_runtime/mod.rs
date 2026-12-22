@@ -90,7 +90,6 @@ use crate::client::{
     CallForm, ClientConfigData, ClientCore, FaultSeam, IdClock, LogFormat, MetricsPort,
     OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
-use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::queue::DEFAULT_QUEUE_PRIORITY;
 use crate::core::config::recovery::{WAKE_UP_CRASH_LIMIT_MAX, WAKE_UP_CRASH_LIMIT_MIN};
 use crate::core::PostgresConfig;
@@ -325,8 +324,7 @@ fn client_config_of(
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(url),
         ),
-        app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
-            .unwrap_or_else(|_| panic!("no app database is a valid set")),
+        app_databases: BTreeMap::new(),
         worker: WorkerChoice::NoWorker,
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {

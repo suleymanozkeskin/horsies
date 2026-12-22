@@ -20,8 +20,8 @@ const BUN_COMPILED_PREFIXES: readonly string[] = ["/$bunfs/", "B:\\~BUN\\", "B:/
 
 /** The facts of the running process that decide whether its command can be run again. */
 export interface ProcessCommand {
-  /** The runtime flag that preloads the launcher, and the launcher file. */
-  readonly launcher: { readonly flag: "--preload" | "--import"; readonly file: string };
+  /** The runtime flag that preloads the launcher, the text that names the launcher after the flag, and the path of its file. */
+  readonly launcher: { readonly flag: "--preload" | "--import"; readonly file: string; readonly path: string };
   readonly execPath: string;
   readonly execArgv: readonly string[];
   readonly argv: readonly string[];
@@ -33,7 +33,8 @@ export type NotRerunnableCause =
   | "NO_SCRIPT_ARGUMENT"
   | "SCRIPT_FROM_STDIN"
   | "COMPILED_EXECUTABLE"
-  | "ENTRY_FILE_MISSING";
+  | "ENTRY_FILE_MISSING"
+  | "BUNDLED_WITH_HORSIES";
 
 export type WorkerEntry =
   | { readonly kind: "RERUNNABLE"; readonly program: string; readonly args: readonly string[] }
@@ -98,6 +99,13 @@ export function workerEntryOf(command: ProcessCommand): WorkerEntry {
 
   if (!entryFileExists(entry, command.workingDirectory)) {
     return notRerunnable("ENTRY_FILE_MISSING", `the entry ${entry} does not exist from the working directory ${command.workingDirectory}`);
+  }
+
+  if (!existsSync(command.launcher.path)) {
+    return notRerunnable(
+      "BUNDLED_WITH_HORSIES",
+      `the program holds the horsies package in its own bundle, and a child starts with a file of the package that is not there (${command.launcher.path}); keep the package out of the bundle`,
+    );
   }
 
   return {

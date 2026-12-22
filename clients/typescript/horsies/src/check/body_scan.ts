@@ -59,21 +59,39 @@ export interface UnreadableBody {
   readonly detail: string;
 }
 
-/** A context call that names a step target by its first argument. `target` is the path text of the argument, or none. */
+/** What the first argument of a step or child call is. */
+export type CallTarget =
+  /** A path of names that the body does not set (`sendEmail`, `tasks.sendEmail`). */
+  | { readonly kind: "PATH"; readonly path: string }
+  /** A path whose first name the body sets (a variable, a parameter): the scan does not follow what it holds. */
+  | { readonly kind: "SET_IN_BODY"; readonly path: string }
+  /** No argument, or an expression that is no path of names. */
+  | { readonly kind: "EXPRESSION" };
+
+/** A context call that names a step target by its first argument. */
 export interface ContextTargetCall {
   readonly method: string;
-  readonly target: string | undefined;
+  readonly target: CallTarget;
   readonly position: SourcePosition;
 }
+
+/** The patch that a `ctx.patchApplies(..)` call asks about. */
+export type AskedPatch =
+  /** The call makes the patch in place: `Patch("new_tax")`. */
+  | { readonly kind: "MADE_IN_PLACE"; readonly name: string }
+  /** A variable or another expression; `written` is its text. */
+  | { readonly kind: "HELD_ELSEWHERE"; readonly written: string };
 
 /** The context calls of the body that the core scan facts are made from. */
 export interface BodyCallFacts {
   readonly stepCalls: readonly ContextTargetCall[];
   readonly inlineStepCalls: readonly ContextTargetCall[];
+  readonly askedPatches: readonly AskedPatch[];
   /**
-   * `METHOD_CALLS_ONLY`: the context name appears only as the object of a member (`ctx.runStep(..)`), so the context
-   * calls above are every call of the body. `PASSED_ON`: it appears in another place (an argument, an assignment, a
-   * computed member, a destructured parameter), so a call that the scan cannot see may exist.
+   * `METHOD_CALLS_ONLY`: the context name appears only as the object of a member (`ctx.runStep(..)`, `ctx.run`), so the
+   * context calls above are every call of the body. `PASSED_ON`: it appears in another place (an argument, an
+   * assignment, a computed member, a destructured parameter), or a step or child method is taken without a call
+   * (`const run = ctx.runStep`), so a call that the scan cannot see may exist.
    */
   readonly contextUse: "METHOD_CALLS_ONLY" | "PASSED_ON";
 }
@@ -159,6 +177,37 @@ function headOf(path: string): string {
   const dot = path.indexOf(".");
 
   return dot < 0 ? path : path.slice(0, dot);
+}
+
+/** What `argument` is as a step or child target. `namesOfBody` are the names that the body sets. Pure. */
+function callTargetOf(argument: AstNode | undefined, namesOfBody: ReadonlySet<string>): CallTarget {
+  const path = argument === undefined ? undefined : pathOf(argument);
+
+  if (path === undefined) {
+    return { kind: "EXPRESSION" };
+  }
+
+  return { kind: namesOfBody.has(headOf(path)) ? "SET_IN_BODY" : "PATH", path };
+}
+
+/** The patch that the first argument of a `patchApplies` call gives. Pure. */
+function askedPatchOf(argument: AstNode | undefined): AskedPatch {
+  if (argument === undefined) {
+    return { kind: "HELD_ELSEWHERE", written: "no argument" };
+  }
+
+  if (argument.type === "CallExpression") {
+    const callee = field(argument, "callee");
+    const path = isNode(callee) ? pathOf(callee) : undefined;
+    const name = nodesOf(field(argument, "arguments"))[0];
+    const text = name?.type === "Literal" ? field(name, "value") : undefined;
+
+    if (path !== undefined && path.slice(path.lastIndexOf(".") + 1) === "Patch" && typeof text === "string") {
+      return { kind: "MADE_IN_PLACE", name: text };
+    }
+  }
+
+  return { kind: "HELD_ELSEWHERE", written: pathOf(argument) ?? "an expression" };
 }
 
 function ruleMatches(rule: PathRule, path: string): boolean {
@@ -386,8 +435,10 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   const findings: BodyFinding[] = [];
   const stepCalls: ContextTargetCall[] = [];
   const inlineStepCalls: ContextTargetCall[] = [];
+  const askedPatches: AskedPatch[] = [];
   // The parameter that names the context is the declaration, not a use of it.
   const memberObjects = new WeakSet<AstNode>(params.slice(0, 1));
+  const callees = new WeakSet<AstNode>();
 
   // A body with no parameter cannot use the context; a parameter that is not a plain name (a destructuring or a
   // pattern) may pass the context on where the scan cannot follow it.
@@ -402,6 +453,10 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     const { node, mode } = frame;
     const callee = field(node, "callee");
     const path = isNode(callee) ? pathOf(callee) : undefined;
+
+    if (isNode(callee)) {
+      callees.add(callee);
+    }
 
     if (path === undefined) {
       return undefined;
@@ -442,14 +497,15 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     const { node } = frame;
     const method = path.slice(path.indexOf(".") + 1);
     const args = nodesOf(field(node, "arguments"));
-    const first = args[0];
-    const target = first === undefined ? undefined : pathOf(first);
+    const target = callTargetOf(args[0], declared.names);
     const fact: ContextTargetCall = { method, target, position: positionOf(node, parsed.shift) };
 
     if (STEP_CALL_METHODS.has(method)) {
       stepCalls.push(fact);
     } else if (INLINE_STEP_METHODS.has(method)) {
       inlineStepCalls.push(fact);
+    } else if (method === "patchApplies") {
+      askedPatches.push(askedPatchOf(args[0]));
     }
 
     if (method !== "record") {
@@ -466,8 +522,16 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
     return frames;
   };
 
+  /** Whether the member is a step or child method that is taken as a value: its later calls are not calls of the context. */
+  const takesTargetMethod = (member: AstNode): boolean => {
+    const property = field(member, "property");
+    const name = isNode(property) ? stringField(property, "name") : undefined;
+
+    return name !== undefined && (STEP_CALL_METHODS.has(name) || INLINE_STEP_METHODS.has(name)) && !callees.has(member);
+  };
+
   const visitContextName = (node: AstNode): void => {
-    if (node.type === "MemberExpression" && field(node, "computed") !== true) {
+    if (node.type === "MemberExpression" && field(node, "computed") !== true && !takesTargetMethod(node)) {
       const object = field(node, "object");
 
       if (isNode(object)) {
@@ -515,7 +579,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
 
   findings.sort(comparePositions);
 
-  return { kind: "SCANNED", findings, facts: { stepCalls, inlineStepCalls, contextUse } };
+  return { kind: "SCANNED", findings, facts: { stepCalls, inlineStepCalls, askedPatches, contextUse } };
 }
 
 function comparePositions(left: BodyFinding, right: BodyFinding): number {

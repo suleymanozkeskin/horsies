@@ -475,7 +475,7 @@ function decimalFromWire(raw: unknown, path: string): SchemaResult<unknown> {
 
 /** The member `key` of a user object, or `undefined`. What each object inherits from `Object.prototype` (`constructor`,
  * `toString`, `valueOf`) is no member of the value; a getter of the class of the object is one. */
-function memberOf(record: Record<string, unknown>, key: string): unknown {
+export function memberOf(record: Record<string, unknown>, key: string): unknown {
   return Object.hasOwn(record, key) || !(key in Object.prototype) ? record[key] : undefined;
 }
 

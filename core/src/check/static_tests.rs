@@ -36,7 +36,7 @@ use crate::client::{
     WorkerSettings, WorkflowPolicySettings,
 };
 use crate::client::{ClientConfigData, LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts};
-use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::config::app_databases::{AppDatabaseManifest, OutboxSchema, RelayWakeManifest};
 use crate::core::defaults::GRAPH_NODE_COUNT_MAXIMUM;
 use crate::core::task::fn_trait::{
     AsyncTaskFn, BlockingTaskFn, RawTaskResult, RegisteredTask, TaskMetadata,
@@ -319,6 +319,7 @@ struct Fixture {
     worker_presence: WorkerPresence,
     database_url: String,
     session_url: Option<String>,
+    app_databases: BTreeMap<String, AppDatabaseManifest>,
     scheduler: SchedulerSettings,
     config_sites: crate::client::ConfigSites,
     host_problems: Vec<crate::check::ClientCheckProblem>,
@@ -344,6 +345,7 @@ impl Fixture {
             worker_presence: WorkerPresence::Present,
             database_url: "postgresql://u@h/d".to_owned(),
             session_url: None,
+            app_databases: BTreeMap::new(),
             scheduler: SchedulerSettings::NoScheduler,
             config_sites: crate::client::ConfigSites::not_captured(),
             host_problems: Vec::new(),
@@ -382,7 +384,7 @@ impl Fixture {
                     crate::manifest::core_database_url(&self.database_url),
                 )
             },
-            app_databases: AppDatabasesManifest::try_from(BTreeMap::new()).expect("an empty set"),
+            app_databases: self.app_databases,
             worker,
             scheduler: self.scheduler,
             telemetry: TelemetrySettings {
@@ -1315,6 +1317,23 @@ fn a_schedule_pattern_text_that_parses_has_no_problem() {
         let found = super::schedule_pattern_text_problems([("s".to_owned(), text.to_owned())]);
         assert!(found.is_empty(), "text {text:?}: {found:?}");
     }
+}
+
+/// The registration stores the JSON form of a pattern. The 14 bytes of this cron
+/// expression have a stored form of 282 bytes, above the bound of the column.
+#[test]
+fn a_cron_whose_stored_form_the_registration_refuses_is_a_problem_of_its_schedule() {
+    let mut f = Fixture::clean();
+    f.defs.code_schedules = vec![schedule("s", Vec::new())];
+    f.declared_edits.push(Box::new(|declared| {
+        for schedule in &mut declared.code_schedules {
+            schedule.pattern_text = "0 9 1,15 * 1-5".to_owned();
+        }
+    }));
+    f.scheduler = SchedulerSettings::RunScheduler {
+        check_interval: std::time::Duration::from_secs(5),
+    };
+    assert_eq!(f.problems(), vec![CheckProblemCode::ValueOutOfBound]);
 }
 
 #[test]
@@ -3313,6 +3332,192 @@ fn refused_queues_or_database_settings_do_not_hide_a_worker_problem() {
         codes.contains(&CheckProblemCode::DatabaseUrlMalformed)
             && codes.contains(&CheckProblemCode::WorkerHasNoChildProcesses),
         "{codes:?}"
+    );
+}
+
+/// The start of a worker takes 1 to 64 ASCII letters, digits, `_`, `.` or `-`
+/// with a first character that is not `.` or `-`. The check takes the same
+/// names and refuses each other one.
+#[test]
+fn a_worker_name_that_the_worker_start_refuses_is_a_problem_of_the_worker() {
+    let longest = "w".repeat(64);
+    let too_long = "w".repeat(65);
+    for name in [
+        "",
+        "my worker",
+        "wörker",
+        "-orders",
+        ".orders",
+        "a\0b",
+        too_long.as_str(),
+    ] {
+        let mut fixture = Fixture::clean();
+        fixture.worker.name = name.to_owned();
+        assert_eq!(
+            codes_and_subjects(fixture),
+            vec![(CheckProblemCode::NameInvalid, "worker".to_owned())],
+            "{name:?}"
+        );
+    }
+    for name in ["orders", "_orders.eu-1", "9", longest.as_str()] {
+        let mut fixture = Fixture::clean();
+        fixture.worker.name = name.to_owned();
+        let codes = codes_of(fixture);
+        assert!(codes.is_empty(), "{name:?} gives {codes:?}");
+    }
+}
+
+/// The problem of a worker name stands at the site of the worker and states
+/// the name, and it hides no other problem of the worker.
+#[test]
+fn a_refused_worker_name_is_at_the_site_of_the_worker_beside_its_other_problems() {
+    let site = DefinitionSite::Captured(source_location("app.py", 7, 3));
+    let mut fixture = Fixture::clean();
+    fixture.config_sites.worker = site.clone();
+    fixture.worker.name = "my worker".to_owned();
+    fixture.worker.prefetch_buffer = 2_147_483_648;
+    let Err(invalid) = fixture.checked() else {
+        panic!("the check refuses the name and the prefetch buffer");
+    };
+    let [buffer, name] = invalid.problems.problems() else {
+        panic!("two problems: {:?}", invalid.problems);
+    };
+    assert_eq!(buffer.code, CheckProblemCode::ValueOutOfBound);
+    assert_eq!(name.code, CheckProblemCode::NameInvalid);
+    assert_eq!(name.location, site.location());
+    assert!(
+        name.detail.as_str().ends_with("the name is \"my worker\""),
+        "{}",
+        name.detail.as_str()
+    );
+}
+
+/// A separate app database at `url` whose relay waits as `relay_wake`.
+fn separate_at(url: &str, relay_wake: RelayWakeManifest) -> AppDatabaseManifest {
+    AppDatabaseManifest::Separate {
+        database_url: crate::manifest::core_database_url(url),
+        schema: OutboxSchema::public(),
+        relay_wake,
+    }
+}
+
+/// The relay of an app database connects with its URL and with its session
+/// URL. A text that the parser of a database URL refuses in either place is a
+/// problem of its entry, each at the site of the entry.
+#[test]
+fn an_app_database_url_that_no_relay_can_read_is_a_problem_of_its_entry() {
+    let site = DefinitionSite::Captured(source_location("app.py", 9, 1));
+    for refused in [
+        "",
+        "mysql://u@h/d",
+        "postgresql+asyncpg://u@h/d",
+        "postgresql://u@h:0/d",
+    ] {
+        let mut fixture = Fixture::clean();
+        fixture.config_sites.app_databases = vec![crate::client::NamedSite {
+            name: "reports".to_owned(),
+            site: site.clone(),
+        }];
+        fixture.app_databases = BTreeMap::from([
+            (
+                "reports".to_owned(),
+                separate_at(refused, RelayWakeManifest::ListenOnDatabaseUrl),
+            ),
+            (
+                "sales".to_owned(),
+                separate_at(
+                    "postgresql://u@h/sales",
+                    RelayWakeManifest::ListenOnSessionUrl {
+                        session_url: crate::manifest::core_database_url(refused),
+                    },
+                ),
+            ),
+        ]);
+        let Err(invalid) = fixture.checked() else {
+            panic!("the check refuses {refused:?}");
+        };
+        let [reports, sales] = invalid.problems.problems() else {
+            panic!("two problems for {refused:?}: {:?}", invalid.problems);
+        };
+        for problem in [reports, sales] {
+            assert_eq!(problem.code, CheckProblemCode::DatabaseUrlMalformed);
+        }
+        assert_eq!(reports.subject.as_str(), "app database reports");
+        assert_eq!(reports.location, site.location());
+        assert!(reports.detail.as_str().starts_with("its URL is refused"));
+        assert_eq!(sales.subject.as_str(), "app database sales");
+        assert!(sales
+            .detail
+            .as_str()
+            .starts_with("its relay session URL is refused"));
+    }
+}
+
+/// An app database name is a PostgreSQL name of `[a-z][a-z0-9_]*`. Each other
+/// name is a problem of its entry.
+#[test]
+fn an_app_database_name_outside_its_rule_is_a_problem_of_its_entry() {
+    let too_long = "a".repeat(64);
+    for name in [
+        "",
+        "Reports",
+        "9reports",
+        "re-ports",
+        "über",
+        too_long.as_str(),
+    ] {
+        let mut fixture = Fixture::clean();
+        fixture.app_databases = BTreeMap::from([(
+            name.to_owned(),
+            separate_at("postgresql://u@h/d", RelayWakeManifest::ListenOnDatabaseUrl),
+        )]);
+        assert_eq!(
+            codes_and_subjects(fixture),
+            vec![(
+                CheckProblemCode::NameInvalid,
+                format!("app database {name}")
+            )],
+            "{name:?}"
+        );
+    }
+}
+
+/// An app has at most 64 app databases. A longer list is one problem, beside
+/// the problems of its entries.
+#[test]
+fn a_list_of_more_than_64_app_databases_is_a_problem() {
+    let listed = |count: usize| -> BTreeMap<String, AppDatabaseManifest> {
+        (0..count)
+            .map(|index| {
+                (
+                    format!("app_{index}"),
+                    separate_at("postgresql://u@h/d", RelayWakeManifest::ListenOnDatabaseUrl),
+                )
+            })
+            .collect()
+    };
+    let mut at_the_maximum = Fixture::clean();
+    at_the_maximum.app_databases = listed(64);
+    let codes = codes_of(at_the_maximum);
+    assert!(codes.is_empty(), "{codes:?}");
+    let mut above = Fixture::clean();
+    above.app_databases = listed(65);
+    let _replaced = above.app_databases.insert(
+        "app_0".to_owned(),
+        separate_at("mysql://u@h/d", RelayWakeManifest::ListenOnDatabaseUrl),
+    );
+    assert_eq!(
+        codes_and_subjects(above),
+        vec![
+            (
+                CheckProblemCode::DefinitionListAboveMaximum,
+                "app databases".to_owned()
+            ),
+            (
+                CheckProblemCode::DatabaseUrlMalformed,
+                "app database app_0".to_owned()
+            ),
+        ]
     );
 }
 

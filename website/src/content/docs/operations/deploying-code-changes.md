@@ -78,7 +78,7 @@ A durable function or a graph names its `version` (1 to 32,767). A run keeps the
 
 1. In CI: `horsies check app:app`.
 2. Before the deploy: `horsies check app:app --live` against the database. Fix each problem.
-3. Start the workers of the new build. Both builds run at once for a while.
+3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/horsies/workers/worker-architecture/#the-files-of-a-running-worker)).
 4. Drain each worker of the old build with `app.ops.drain_worker(worker_id, reason=)`. A drained worker stops claiming, finishes its running work and stops. See [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/).
 5. A producer that must make no run during the switch is built with `refuse_sends_and_starts=True`. Its sends and starts answer `SENDS_AND_STARTS_TURNED_OFF`. Reads, waits and operator calls work.
 

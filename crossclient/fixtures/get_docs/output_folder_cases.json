@@ -1,0 +1,130 @@
+{
+  "about": [
+    "What `horsies get-docs --output docs` does with what is already at `docs`. The tests of the Python and the TypeScript client run each case in a new folder.",
+    "`before` lists the entries of that folder: a `file` with its `text`, a `folder`, or a `link` with its target `to`.",
+    "`written`: exit code 0. `docs` holds exactly the new copy, and each entry outside `docs` is as before.",
+    "`refused`: exit code 1 before the first download. Each entry is as before. stderr holds the line `error: ` and `refused`, where `{docs}` is the absolute path of `docs`."
+  ],
+  "cases": [
+    { "name": "no entry at the path", "before": [], "answer": "written" },
+    { "name": "an empty folder", "before": [{ "folder": "docs" }], "answer": "written" },
+    {
+      "name": "the copy of an earlier run, with a page that the new docs do not have",
+      "before": [
+        { "file": "docs/.horsies-get-docs", "text": "v0.8.9\ntasks/errors.md\ntasks/retired.md\n" },
+        { "file": "docs/tasks/errors.md", "text": "old errors" },
+        { "file": "docs/tasks/retired.md", "text": "old page" }
+      ],
+      "answer": "written"
+    },
+    {
+      "name": "the copy of an earlier run, with one of its pages removed",
+      "before": [
+        { "file": "docs/.horsies-get-docs", "text": "v0.8.9\ntasks/errors.md\ntasks/retired.md\n" },
+        { "file": "docs/tasks/errors.md", "text": "old errors" }
+      ],
+      "answer": "written"
+    },
+    {
+      "name": "a list that names paths outside the folder",
+      "before": [
+        { "file": "notes.md", "text": "written by the user" },
+        { "file": "docs/.horsies-get-docs", "text": "v0.8.9\n../notes.md\ntasks/../../notes.md\n/etc/hosts\ntasks/errors.md\n" },
+        { "file": "docs/tasks/errors.md", "text": "old errors" }
+      ],
+      "answer": "written"
+    },
+    {
+      "name": "a folder of the user beside the output, with the name of the output and `.tmp`",
+      "before": [{ "file": "docs.tmp/draft.md", "text": "written by the user" }],
+      "answer": "written"
+    },
+    {
+      "name": "a symbolic link to an empty folder",
+      "before": [{ "folder": "real" }, { "link": "docs", "to": "real" }],
+      "answer": "written"
+    },
+    {
+      "name": "a folder with a file of the user and no list",
+      "before": [{ "file": "docs/architecture.md", "text": "written by the user" }],
+      "answer": {
+        "refused": "{docs} is not empty, and it has no list of files from get-docs (.horsies-get-docs). Nothing was changed. Give a new or empty folder with --output, or remove {docs} if you do not need its files."
+      }
+    },
+    {
+      "name": "a list that is a symbolic link",
+      "before": [
+        { "file": "list", "text": "v0.8.9\ntasks/errors.md\n" },
+        { "link": "docs/.horsies-get-docs", "to": "../list" },
+        { "file": "docs/tasks/errors.md", "text": "written by the user" }
+      ],
+      "answer": {
+        "refused": "{docs} is not empty, and it has no list of files from get-docs (.horsies-get-docs). Nothing was changed. Give a new or empty folder with --output, or remove {docs} if you do not need its files."
+      }
+    },
+    {
+      "name": "a list with no path in it",
+      "before": [
+        { "file": "docs/.horsies-get-docs", "text": "" },
+        { "file": "docs/architecture.md", "text": "written by the user" }
+      ],
+      "answer": {
+        "refused": "{docs} holds architecture.md, which get-docs did not write. Nothing was changed. Move it out of {docs}, or give another folder with --output."
+      }
+    },
+    {
+      "name": "the copy of an earlier run, with one more file in a folder of the copy",
+      "before": [
+        { "file": "docs/.horsies-get-docs", "text": "v0.8.9\ntasks/errors.md\n" },
+        { "file": "docs/tasks/errors.md", "text": "old errors" },
+        { "file": "docs/tasks/notes.md", "text": "written by the user" }
+      ],
+      "answer": {
+        "refused": "{docs} holds tasks/notes.md, which get-docs did not write. Nothing was changed. Move it out of {docs}, or give another folder with --output."
+      }
+    },
+    {
+      "name": "the copy of an earlier run, with one more empty folder",
+      "before": [
+        { "file": "docs/.horsies-get-docs", "text": "v0.8.9\ntasks/errors.md\n" },
+        { "file": "docs/tasks/errors.md", "text": "old errors" },
+        { "folder": "docs/drafts" }
+      ],
+      "answer": {
+        "refused": "{docs} holds drafts, which get-docs did not write. Nothing was changed. Move it out of {docs}, or give another folder with --output."
+      }
+    },
+    {
+      "name": "a folder of the copy that is a symbolic link to a folder of the user",
+      "before": [
+        { "file": "own/errors.md", "text": "written by the user" },
+        { "file": "docs/.horsies-get-docs", "text": "v0.8.9\ntasks/errors.md\n" },
+        { "link": "docs/tasks", "to": "../own" }
+      ],
+      "answer": {
+        "refused": "{docs} holds tasks, which get-docs did not write. Nothing was changed. Move it out of {docs}, or give another folder with --output."
+      }
+    },
+    {
+      "name": "a page of the copy that is a symbolic link to a file of the user",
+      "before": [
+        { "file": "own.md", "text": "written by the user" },
+        { "file": "docs/.horsies-get-docs", "text": "v0.8.9\nerrors.md\n" },
+        { "link": "docs/errors.md", "to": "../own.md" }
+      ],
+      "answer": {
+        "refused": "{docs} holds errors.md, which get-docs did not write. Nothing was changed. Move it out of {docs}, or give another folder with --output."
+      }
+    },
+    {
+      "name": "a file at the path",
+      "before": [{ "file": "docs", "text": "written by the user" }],
+      "answer": { "refused": "{docs} exists and is not a folder. Nothing was changed. Give a folder with --output." }
+    },
+    {
+      "name": "a symbolic link to a path with no entry",
+      "before": [{ "link": "docs", "to": "missing" }],
+      "answer": { "refused": "{docs} exists and is not a folder. Nothing was changed. Give a folder with --output." }
+    }
+  ]
+}

@@ -49,7 +49,7 @@ from horsies.core.retry_wire import retry_declaration, td_us
 from horsies.core.worker.child_entry import child_launch_arguments
 from horsies.core.worker.child_loop import wrap_those_of_the_start_hook
 from horsies.core.worker.rerun_entry import interpreter_options, read_worker_entry
-from horsies.core.settings import app_locator_from_environment
+from horsies.core.settings import app_locator_of_this_process
 from horsies.core.durable import (
     _declared_signal_name,
     type_text,
@@ -254,10 +254,11 @@ def compile_app_definitions(
         Retention,
         RunLimit,
         Task,
-        resolved_retention,
+        default_retention_of,
         retention_of,
     )
 
+    default_retention = default_retention_of(definitions)
     ret_seen: set[tuple[str, str, int | None]] = set()
     retention_classes: list[BridgeDict] = []
     error_codes: list[str] = []
@@ -321,7 +322,7 @@ def compile_app_definitions(
         if isinstance(t, Task):
             # SAFETY: the isinstance above narrows to `Task` with unknown type arguments; `Any` names them, and this code reads no type argument.
             typed_task = cast('Task[Any, Any, Any]', t)
-            _add_ret('TASK', retention_of(typed_task))
+            _add_ret('TASK', retention_of(typed_task, default_retention))
             _add_run_limit(t._run_limit)
             decl_codes = sorted(t._error_map.keys())
             _add_error_codes(t._err_type)
@@ -378,7 +379,7 @@ def compile_app_definitions(
     for wf in definitions._workflows:
         # SAFETY: `AnyWorkflow` has one subclass, `_WorkflowBase`, whose subclasses are `DurableFunction` and `Graph`; `WorkflowDefinition` is that union.
         wf_impl = cast('WorkflowDefinition', wf)
-        _add_ret('WORKFLOW', retention_of(wf_impl))
+        _add_ret('WORKFLOW', retention_of(wf_impl, default_retention))
         _add_run_limit(wf_impl._run_limit)
         _add_error_codes(wf_impl._err_type)
         form = 'DURABLE_FUNCTION' if isinstance(wf, DurableFunction) else 'GRAPH'
@@ -416,7 +417,7 @@ def compile_app_definitions(
         workflow_versions.append(ver_entry)
 
     for sched in definitions._schedules:
-        code_schedule = _compile_code_schedule(sched, _add_ret, resolved_retention(definitions._default_retention))
+        code_schedule = _compile_code_schedule(sched, _add_ret, default_retention)
         if code_schedule is not None:
             code_schedules.append(code_schedule)
 
@@ -520,7 +521,7 @@ def _compile_code_schedule(
     elif isinstance(target, DatabaseStepTask):
         ret = default_retention
     else:
-        ret = retention_of(target)
+        ret = retention_of(target, default_retention)
     if isinstance(target, (Task, DatabaseStepTask)):
         add_ret('TASK', ret)
         target_dict: BridgeDict = {
@@ -948,10 +949,10 @@ def compile_database_config(db: Database) -> BridgeDict:
 
 
 def _default_child_launch() -> BridgeDict:
-    """A worker started by `horsies worker <app>` (it sets the locator) starts children of the locator. Any other
+    """A worker started by `horsies worker <app>` (it keeps the locator) starts children of the locator. Any other
     worker starts each child as its own command line again (`child_entry`). An entry that cannot be run again gets the
     locator program here; `serve()` refuses that entry before any child starts."""
-    app_locator = app_locator_from_environment()
+    app_locator = app_locator_of_this_process()
     if app_locator:
         options = list(interpreter_options(list(sys.orig_argv)))
         locator_args = [*options, '-m', 'horsies.core.worker.child_main', '--app', app_locator]
@@ -976,7 +977,7 @@ def compile_client_config(
     refuse_sends_and_starts: bool,
     give_up_after: timedelta | None = None,
 ) -> BridgeDict:
-    from horsies._app import LogFormat
+    from horsies._app import LogFormat, ParentCpu
 
     app_dbs: dict[str, BridgeDict] = {}
     for adb in app_databases:
@@ -998,6 +999,8 @@ def compile_client_config(
 
     worker_dict: BridgeDict | None = None
     if worker is not None:
+        # SAFETY: `_parent_cpu` is typed `ParentCpu`, but an untyped caller can pass any value; the bound check refuses a value outside the enum, so the config carries the value as it was given.
+        parent_cpu = cast('object', worker._parent_cpu)
         worker_dict = {
             'name': worker._name,
             'launch': _default_child_launch(),
@@ -1045,7 +1048,7 @@ def compile_client_config(
             'self_stop_after_us': td_us(worker._self_stop_after),
             'liveness_margin_us': td_us(worker._liveness_margin),
             'shutdown_wait_limit_us': td_us(worker._shutdown_wait_limit),
-            'parent_cpu': worker._parent_cpu.value,
+            'parent_cpu': parent_cpu.value if isinstance(parent_cpu, ParentCpu) else parent_cpu,
         }
 
     sched_dict = None if scheduler is None else {'check_interval_us': td_us(scheduler._check_interval)}
@@ -1484,12 +1487,7 @@ def client_settings_of(
 def host_findings(host_problems: object) -> list[ConfigProblem]:
     """The host problems that the core gives the severity `FINDING`, as public problems. The core answer of a passed
     `check` does not list findings, so `check` picks them here (see `HOST_FINDING_CODES`)."""
-    from horsies._app import (
-        CheckSubject as PublicCheckSubject,
-        ConfigProblem as PublicConfigProblem,
-        NoSourceCause,
-        NoSourceLocation,
-    )
+    from horsies._app import CheckSubject as PublicCheckSubject, ConfigProblem as PublicConfigProblem
 
     # SAFETY: `host_problems` is the `list[HostProblem]` that `run_client_checks` put in the check inputs.
     items = cast('list[HostProblem]', host_problems)
@@ -1499,7 +1497,7 @@ def host_findings(host_problems: object) -> list[ConfigProblem]:
             severity='FINDING',
             subject=PublicCheckSubject(text=str(HostSubject.of_wire(item['subject']))),
             detail=item['detail'],
-            location=NoSourceLocation(cause=NoSourceCause.NOT_CAPTURED),
+            location=_public_problem_location(item['site']),
         )
         for item in items
         if item['code'] in HOST_FINDING_CODES

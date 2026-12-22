@@ -1,24 +1,49 @@
-"""The one module of the Python client that reads or writes the process environment.
+"""The app locator of this process, and the one module of the Python client that reads or writes the process environment.
 
-The worker supervisor starts a child process that must find the app by a locator. The locator travels in the
-environment variable `HORSIES_APP_LOCATOR`; a `--app` argument of the child overrides it. An empty value means the
-variable is not set.
+A child process of a worker finds the app by a locator, which the worker gives it on its command line (`--app`).
+`horsies worker <app>` keeps the locator in its process, not in the environment: a program that the code of the app
+starts inherits the environment, and with the locator in it the children of that program would serve this app and not
+their own. A user can set a locator by hand in the variable `HORSIES_APP_LOCATOR`; an empty value means that it is not set.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
+from collections.abc import Iterator
 from typing import Final
 
 APP_LOCATOR_VARIABLE: Final[str] = 'HORSIES_APP_LOCATOR'
 
+_locator_of_the_command: str | None = None
+"""The locator that `horsies worker` was given; `None` when the command does not run in this process."""
+
+
+@contextlib.contextmanager
+def app_locator_of_the_worker_command(locator: str) -> Iterator[None]:
+    """Keeps the locator that `horsies worker` was given while the command runs. Does not change the environment."""
+    global _locator_of_the_command
+    _locator_of_the_command = locator
+    try:
+        yield
+    finally:
+        _locator_of_the_command = None
+
+
+def app_locator_of_this_process() -> str | None:
+    """The locator of the running `horsies worker` command, else the one in the environment; `None` when there is none."""
+    if _locator_of_the_command is not None:
+        return _locator_of_the_command
+    return app_locator_from_environment()
+
 
 def app_locator_from_environment() -> str | None:
-    """The app locator that the parent process published, or `None` when none is set. Reads the environment once per call."""
+    """The value of `HORSIES_APP_LOCATOR`, or `None` when it is not set or empty. Reads the environment once per call."""
     value = os.environ.get(APP_LOCATOR_VARIABLE, '')
     return value if value != '' else None
 
 
-def publish_app_locator(locator: str) -> None:
-    """Sets the app locator for this process and for the child processes that it starts."""
-    os.environ[APP_LOCATOR_VARIABLE] = locator
+def forget_app_locator() -> None:
+    """Removes a locator that a user set by hand from the environment of this process. A child of a worker calls this
+    after it read its own locator, for the programs that its task bodies start."""
+    os.environ.pop(APP_LOCATOR_VARIABLE, None)

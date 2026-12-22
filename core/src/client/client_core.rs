@@ -48,6 +48,7 @@ use crate::refusal::{
 };
 use crate::worker::executor::child_host::{EventHandlerRefused, EventHandlerSet};
 use crate::worker::executor::protocol::{StoredValueLimitBytes, MAX_EVENT_HANDLERS};
+use crate::worker_manifest::EventHandlers;
 
 /// The subject of the call, after the guards, the check that the client of
 /// `shared` is open and the check of turned-off sends and starts.
@@ -116,9 +117,9 @@ fn stored_value_limit_of(checked: &CheckedClient) -> StoredValueLimitBytes {
 pub(crate) enum NoticeRegistration {
     /// `serve` has not started: a registration adds a handler.
     Open(EventHandlerSet),
-    /// `serve` took the handler names into the manifest of its worker. A later
-    /// registration is a defect.
-    Taken,
+    /// `serve` started: the names of the handlers, for the manifest of each
+    /// worker that this client serves. A later registration is a defect.
+    Served(EventHandlers),
 }
 
 /// The core part of one client.
@@ -571,8 +572,8 @@ impl ClientCore {
     ///
     /// Errors: [`EventHandlerRefused`]; nothing is registered.
     ///
-    /// A client with no worker, or a client whose `serve` took the handlers,
-    /// is a defect ([`DefectCause::NoticeHandlerWithoutWorker`],
+    /// A client with no worker, or a client whose `serve` started, is a
+    /// defect ([`DefectCause::NoticeHandlerWithoutWorker`],
     /// [`DefectCause::NoticeHandlerAfterServeStarted`]). A client that holds
     /// [`MAX_EVENT_HANDLERS`] handlers already is a defect too
     /// ([`DefectCause::NoticeHandlerLimitReached`]): the most that an app
@@ -587,7 +588,7 @@ impl ClientCore {
             (_, CheckedWorker::NoWorker) => {
                 raise_defect(subject, DefectCause::NoticeHandlerWithoutWorker)
             }
-            (NoticeRegistration::Taken, CheckedWorker::Worker(_)) => {
+            (NoticeRegistration::Served(_), CheckedWorker::Worker(_)) => {
                 raise_defect(subject, DefectCause::NoticeHandlerAfterServeStarted)
             }
             (NoticeRegistration::Open(set), CheckedWorker::Worker(_))
@@ -599,15 +600,18 @@ impl ClientCore {
         }
     }
 
-    /// Takes the notice handlers for `serve`: `Open` becomes `Taken`.
-    ///
-    /// Returns the set, or `None` when `serve` took it already.
-    pub(crate) fn take_notice_handlers(&self) -> Option<EventHandlerSet> {
+    /// The notice handlers for the manifest of a worker that `serve` starts.
+    /// The first call ends the registration (`Open` becomes `Served`). Each
+    /// later call answers the same handlers: a worker that is served again,
+    /// for example after a transient refusal, delivers the same notices.
+    pub(crate) fn handlers_of_served_worker(&self) -> EventHandlers {
         let mut notices = self.notices.lock().unwrap_or_else(PoisonError::into_inner);
-        match std::mem::replace(&mut *notices, NoticeRegistration::Taken) {
-            NoticeRegistration::Open(set) => Some(set),
-            NoticeRegistration::Taken => None,
-        }
+        let handlers = match &*notices {
+            NoticeRegistration::Open(set) => set.manifest(),
+            NoticeRegistration::Served(handlers) => handlers.clone(),
+        };
+        *notices = NoticeRegistration::Served(handlers.clone());
+        handlers
     }
 
     /// Closes the client. Steps, in order: the stage becomes `Closed`, so a

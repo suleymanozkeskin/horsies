@@ -35,7 +35,8 @@ def dotted_name(node: ast.AST) -> str | None:
 
 
 def names_bound_in(function_tree: ast.AST) -> frozenset[str]:
-    """The names that the body binds itself: parameters, stored names, imports, definitions, `except ... as` names."""
+    """The names that the body binds itself: parameters, stored names, imports, definitions, the captures of a `match`
+    and `except ... as` names. The own name of the function is none of them: its definition binds it outside the body."""
     bound: set[str] = set()
     for node in ast.walk(function_tree):
         match node:
@@ -46,6 +47,9 @@ def names_bound_in(function_tree: ast.AST) -> frozenset[str]:
             case ast.Import(names=aliases) | ast.ImportFrom(names=aliases):
                 bound.update((alias.asname or alias.name).split('.')[0] for alias in aliases)
             case ast.FunctionDef(name=name) | ast.AsyncFunctionDef(name=name) | ast.ClassDef(name=name):
+                if node is not function_tree:
+                    bound.add(name)
+            case ast.MatchAs(name=str() as name) | ast.MatchStar(name=str() as name) | ast.MatchMapping(rest=str() as name):
                 bound.add(name)
             case ast.ExceptHandler(name=str() as name):
                 bound.add(name)

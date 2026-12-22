@@ -214,7 +214,7 @@ fn client_parts(
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(&config.database_url),
         ),
-        app_databases,
+        app_databases: app_databases.clone().into(),
         worker: WorkerChoice::NoWorker,
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
@@ -233,7 +233,7 @@ fn client_parts(
     ClientCore::create_with(
         CheckedClient::for_test(
             ClientFamily::Rust,
-            ClientConfig::of_checked(data, connect, CheckedWorker::NoWorker),
+            ClientConfig::of_checked(data, connect, app_databases, CheckedWorker::NoWorker),
             definitions,
             app_code(),
         ),

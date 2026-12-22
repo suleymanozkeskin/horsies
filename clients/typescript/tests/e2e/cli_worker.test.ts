@@ -18,7 +18,7 @@ const TEST_TIMEOUT_MS = 120_000;
 
 describe("the worker command: stop signals", () => {
   for (const signal of ["SIGINT", "SIGTERM"] as const) {
-    test(`the first ${signal} stops the worker and the process exits with 0; a later signal does not end the stop again`, { timeout: TEST_TIMEOUT_MS }, async () => {
+    test(`the first ${signal} stops the worker, which writes its stop line and exits with 0; a later signal does not end the stop again`, { timeout: TEST_TIMEOUT_MS }, async () => {
       const directory = mkdtempSync(path.join(tmpdir(), "horsies-cli-signal-"));
 
       try {
@@ -40,6 +40,10 @@ describe("the worker command: stop signals", () => {
             const end = await endedWithin(worker.ended);
 
             assert.deepEqual(end, { code: 0, signal: null }, worker.stderr());
+
+            // The last bytes of the pipe can come after the exit.
+            await new Promise((resolve) => setTimeout(resolve, 300));
+            assert.match(worker.stdout(), /^worker stopped \(STOP_SIGNAL\) at \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{6})?\+00:00$/mu);
           } finally {
             worker.child.kill("SIGKILL");
             await client.value.close();
@@ -150,7 +154,7 @@ describe("the worker command: a module that raises when it is imported", () => {
         const end = await endedWithin(worker.ended);
 
         assert.deepEqual(end, { code: 6, signal: null }, worker.stderr());
-        assert.equal(worker.stderr(), "APP_IMPORT_RAISED: the module raised\n");
+        assert.match(worker.stderr(), /^Error: the module raised\n {4}at .*worker_module\.ts:1:\d+\)?\nAPP_IMPORT_RAISED: the module raised\n$/u);
       });
     } finally {
       rmSync(directory, { recursive: true, force: true });

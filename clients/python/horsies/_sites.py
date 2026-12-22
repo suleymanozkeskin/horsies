@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import linecache
 import types
 from collections.abc import Callable
 from pathlib import Path
@@ -25,20 +26,15 @@ def normalize_file(file: str) -> str:
 
 
 def _column_at(file: str, line: int) -> int:
-    """The 1-based column of the first non-space byte of `line` in `file`, or 1 when unavailable. Pure."""
-    path = Path(file)
-    if not path.is_file():
-        return 1
-    text = path.read_text(encoding='utf-8')
-    lines = text.splitlines()
-    if line < 1 or line > len(lines):
-        return 1
-    row = lines[line - 1]
-    return len(row) - len(row.lstrip()) + 1
+    """The 1-based column of the first character of `line` in `file` that is no space, or 1 when the file or the line
+    cannot be read. `linecache` reads a file one time, in the encoding that it declares."""
+    row = linecache.getline(file, line)
+    return len(row) - len(row.lstrip()) + 1 if row.strip() else 1
 
 
 def _site(file: str, line: int, column: int) -> SourceSite | None:
-    if not file or line < 1 or column < 1:
+    """The site, or `None` for a place in no file: code that `exec` or a console made has a name such as `<string>`."""
+    if not file or file.startswith('<') or line < 1 or column < 1:
         return None
     return normalize_file(file), line, column
 
@@ -71,20 +67,17 @@ def class_site(cls: type[object]) -> SourceSite | None:
     return _site(file, line, _column_at(file, line))
 
 
-def caller_site(*, skip: int = 1) -> SourceSite | None:
-    """The site of the first frame outside the `horsies` package at and above `skip` frames from this function.
-    Pure: reads the interpreter frames only."""
-    frame = inspect.currentframe()
-    for _ in range(skip):
-        frame = None if frame is None else frame.f_back
-    while frame is not None and str(frame.f_globals.get('__name__', '')).startswith('horsies'):
-        frame = frame.f_back
-    if frame is None:
-        return None
-    code = frame.f_code
+def _is_of_horsies(frame: types.FrameType) -> bool:
+    """Whether the frame runs code of the `horsies` package. A module of the app can have a name such as `horsies_app`."""
+    module = str(frame.f_globals.get('__name__', ''))
+    return module == 'horsies' or module.startswith('horsies.')
+
+
+def _instruction_site(code: types.CodeType, instruction: int, line: int) -> SourceSite | None:
+    """The site of the instruction at the offset `instruction` of `code`, on `line`."""
     position: tuple[int | None, int | None, int | None, int | None] | None = None
     try:
-        position = tuple(code.co_positions())[frame.f_lasti // 2]
+        position = tuple(code.co_positions())[instruction // 2]
     except (IndexError, ValueError):
         position = None
     column = 1
@@ -92,7 +85,30 @@ def caller_site(*, skip: int = 1) -> SourceSite | None:
         _, _, start_column, _ = position
         if start_column is not None and start_column >= 0:
             column = start_column + 1
-    return _site(code.co_filename, frame.f_lineno, column)
+    return _site(code.co_filename, line, column)
+
+
+def caller_site(*, skip: int = 1) -> SourceSite | None:
+    """The site of the first frame outside the `horsies` package at and above `skip` frames from this function.
+    Pure: reads the interpreter frames only."""
+    frame = inspect.currentframe()
+    for _ in range(skip):
+        frame = None if frame is None else frame.f_back
+    while frame is not None and _is_of_horsies(frame):
+        frame = frame.f_back
+    return None if frame is None else _instruction_site(frame.f_code, frame.f_lasti, frame.f_lineno)
+
+
+def raise_site(error: BaseException) -> SourceSite | None:
+    """The place in the code of the app where `error` came from: the innermost frame of its traceback outside the
+    `horsies` package. `None` when the traceback has no such frame."""
+    site: SourceSite | None = None
+    step = error.__traceback__
+    while step is not None:
+        if not _is_of_horsies(step.tb_frame):
+            site = _instruction_site(step.tb_frame.f_code, step.tb_lasti, step.tb_lineno)
+        step = step.tb_next
+    return site
 
 
 def site_dict(site: SourceSite | None) -> BridgeDict | None:

@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 
 use horsies_core::client::{
-    AppDatabaseManifest, AppDatabasesManifest, ChildLaunchSettings, ChildProcessStartSettings,
-    ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat as CoreLogFormat,
-    MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu as CoreParentCpu,
-    PreloadSettings, ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings,
-    RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection,
-    SharedProcessSettings, SharedProcessesSettings, TelemetrySettings, WorkerChoice,
-    WorkerSettings, WorkflowPolicySettings,
+    AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
+    DatabaseSettings, IsolatedProcessesSettings, LogFormat as CoreLogFormat, MetricsPort,
+    OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu as CoreParentCpu, PreloadSettings,
+    ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
+    RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
+    SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
+    WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::{PoolSize, core_database_url};
@@ -111,9 +111,11 @@ fn telemetry_settings(config: &Config) -> Result<TelemetrySettings, ConfigRefusa
     })
 }
 
-fn app_databases_manifest(
+/// The app databases by name, as the config declares them. The check of the core refuses a name, a URL or a count
+/// outside its rule.
+fn declared_app_databases(
     databases: &[AppDatabase],
-) -> Result<AppDatabasesManifest, ConfigRefusal> {
+) -> Result<BTreeMap<String, AppDatabaseManifest>, ConfigRefusal> {
     let mut entries: BTreeMap<String, AppDatabaseManifest> = BTreeMap::new();
     for db in databases {
         let subject = format!("app_database.{}", db.name);
@@ -169,13 +171,7 @@ fn app_databases_manifest(
             },
         );
     }
-    AppDatabasesManifest::try_from(entries).map_err(|refused| {
-        ConfigRefusal::new(
-            CheckProblemCode::NameInvalid,
-            "app_database",
-            refused.to_string(),
-        )
-    })
+    Ok(entries)
 }
 
 fn recycle_settings(after_count: Option<u32>, above_memory: Option<u64>) -> RecycleSettings {
@@ -272,7 +268,7 @@ pub(crate) fn client_config_data(
     };
     Ok(ClientConfigData {
         database: database_settings(&config.database)?,
-        app_databases: app_databases_manifest(&config.app_databases)?,
+        app_databases: declared_app_databases(&config.app_databases)?,
         worker,
         scheduler,
         telemetry: telemetry_settings(config)?,

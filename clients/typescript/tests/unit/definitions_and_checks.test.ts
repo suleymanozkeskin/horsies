@@ -408,6 +408,37 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
     assert.equal(zeroLimit.error.kind, "INVALID_CALL");
     assert.equal(zeroLimit.error.code, "COUNT_OUT_OF_RANGE");
   });
+
+  for (const [what, pattern] of [
+    ["a daily time at half past nine as a number", SchedulePattern.daily({ hour: 9.5, minute: 0 })],
+    ["a minute with a part", SchedulePattern.weekly({ days: ["MONDAY"], hour: 9, minute: 30.25 })],
+    ["an hour that is no number", SchedulePattern.monthly({ day: 1, hour: Number.NaN, minute: 0 })],
+    ["an interval below zero", SchedulePattern.interval(Duration.seconds(-5))],
+  ] as const) {
+    it(`refuses ${what}: the pattern holds the number as given`, () => {
+      const times = pattern.fireTimes({
+        timezone: "UTC",
+        start: new Date("2026-06-01T00:00:00.000Z"),
+        end: new Date("2026-06-08T00:00:00.000Z"),
+        limit: 5,
+      });
+
+      assert.ok(times.kind === "ERR", "the pattern was accepted");
+      assert.equal(times.error.code, "TEXT_FORM_MALFORMED");
+    });
+  }
+
+  it("says that an interval below zero has a sign", () => {
+    const times = SchedulePattern.interval(Duration.seconds(-5)).fireTimes({
+      timezone: "UTC",
+      start: new Date("2026-06-01T00:00:00.000Z"),
+      end: new Date("2026-06-02T00:00:00.000Z"),
+      limit: 5,
+    });
+
+    assert.ok(times.kind === "ERR");
+    assert.match(times.error.detail, /'-PT5S' has a sign/u);
+  });
 });
 
 describe("check(definitions) static verification", () => {

@@ -7,9 +7,12 @@
 //! `check_inputs` validation.
 
 use std::any::Any;
+use std::collections::BTreeMap;
+use std::panic::Location;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use horsies_core::check::{ClientCheckCode, DefinitionSite};
 use horsies_core::definitions::{EndHookDeadline, HookTargetSpec};
 use horsies_core::host::{
     ChildAtParentEnd, GRAPH_JOIN_TREE_MAX_DEPTH, GraphBlueprint, GraphBuildContext,
@@ -23,7 +26,7 @@ use horsies_core::operations::wire::families::sends::values::{
 };
 use horsies_core::values::{
     CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
-    encode_stored_bytes,
+    decode_stored_bytes, encode_stored_bytes,
 };
 use serde_json::value::RawValue;
 use uuid::Uuid;
@@ -88,6 +91,70 @@ impl JoinData {
     }
 }
 
+/// The graph that a builder made.
+#[derive(Debug)]
+pub(crate) struct BuiltGraph {
+    pub(crate) blueprint: GraphBlueprint,
+    /// The builder call that made each node, in the order of the step numbers (from 1).
+    node_calls: Vec<&'static Location<'static>>,
+}
+
+impl BuiltGraph {
+    /// The place of the builder call that made each node, by its step number. Pure.
+    pub(crate) fn node_sites(&self) -> BTreeMap<i32, DefinitionSite> {
+        (1..)
+            .zip(self.node_calls.iter().copied().map(site_of_call))
+            .collect()
+    }
+}
+
+/// Why a builder made no graph.
+#[derive(Debug)]
+pub(crate) struct BuildStopped {
+    /// The problem code that `check` gives when the builder stops so on a check input.
+    pub(crate) code: ClientCheckCode,
+    /// The place of the builder call with the mistake. Not captured: the stop has no such call.
+    pub(crate) site: DefinitionSite,
+    /// The failure that the worker gives to the core.
+    pub(crate) failure: GraphBuildFailure,
+}
+
+impl BuildStopped {
+    /// A stop that has no code of its own and no builder call. Pure.
+    fn of(failure: GraphBuildFailure) -> BuildStopped {
+        BuildStopped {
+            code: ClientCheckCode::GraphBuilderRaisedOnCheckInput,
+            site: DefinitionSite::NotCaptured,
+            failure,
+        }
+    }
+
+    /// The stop of a builder that raised with the text `message`. Pure.
+    fn raised(message: impl Into<String>) -> BuildStopped {
+        BuildStopped::of(GraphBuildFailure::Raised(GraphBuildUserError::new(message)))
+    }
+
+    /// The stop of a builder that panicked with `payload`. A read of a stand-in has a code of its own. Pure.
+    fn panicked(payload: &(dyn Any + Send)) -> BuildStopped {
+        let stopped = BuildStopped::raised(crate::panics::payload_text(payload));
+        let read_a_stand_in = payload
+            .downcast_ref::<crate::HorsiesDefect>()
+            .is_some_and(|defect| crate::graph::STAND_IN_READS.contains(&defect.subject.as_str()));
+        match read_a_stand_in {
+            true => BuildStopped {
+                code: ClientCheckCode::NodeValueUsedOutsideInput,
+                ..stopped
+            },
+            false => stopped,
+        }
+    }
+}
+
+/// The place of a builder call of the program. Pure.
+fn site_of_call(call: &'static Location<'static>) -> DefinitionSite {
+    crate::definitions::site_of(call.file(), call.line(), call.column())
+}
+
 /// Internal state of `horsies::GraphBuilder`.
 #[derive(Debug)]
 pub(crate) struct GraphBuilderInner {
@@ -96,8 +163,14 @@ pub(crate) struct GraphBuilderInner {
     pub(crate) origin: Origin,
     pub(crate) root_origin: Origin,
     nodes: Vec<GraphNodeSpec>,
+    /// The builder call that made each node of `nodes`, in the same order.
+    node_calls: Vec<&'static Location<'static>>,
     end_rule: Option<GraphEndRule>,
-    error: Option<GraphBuildUserError>,
+    /// The builder call that runs now. The `#[track_caller]` functions of the builder hand the place of the call of the
+    /// program on to the one that writes it.
+    call: Option<&'static Location<'static>>,
+    /// The first mistake of the builder.
+    stopped: Option<BuildStopped>,
 }
 
 impl GraphBuilderInner {
@@ -112,18 +185,35 @@ impl GraphBuilderInner {
             origin,
             root_origin,
             nodes: Vec::new(),
+            node_calls: Vec::new(),
             end_rule: None,
-            error: None,
+            call: None,
+            stopped: None,
         }
     }
 
+    /// Keeps the first mistake of the builder, at the call that runs now. `code`: what `check` gives it.
+    fn record_mistake(&mut self, code: ClientCheckCode, message: impl Into<String>) {
+        if self.stopped.is_none() {
+            self.stopped = Some(BuildStopped {
+                code,
+                site: self.call.map_or(DefinitionSite::NotCaptured, site_of_call),
+                ..BuildStopped::raised(message)
+            });
+        }
+    }
+
+    /// Keeps a mistake that has no code of its own.
     fn record_error(&mut self, message: impl Into<String>) {
-        if self.error.is_none() {
-            self.error = Some(GraphBuildUserError::new(message));
-        }
+        self.record_mistake(ClientCheckCode::GraphBuilderRaisedOnCheckInput, message);
     }
 
+    /// The step number of the node that the builder call makes. The caller adds this one node to `nodes`.
+    #[track_caller]
     fn next_step_seq(&mut self) -> i32 {
+        let call = Location::caller();
+        self.call = Some(call);
+        self.node_calls.push(call);
         match i32::try_from(self.nodes.len() + 1) {
             Ok(seq) => seq,
             Err(_) => {
@@ -133,8 +223,8 @@ impl GraphBuilderInner {
         }
     }
 
-    /// The core join tree of `join`. A tree deeper than one level past the core's bound is refused here (the core
-    /// refuses a tree one level past its bound by its own check, so the user sees the core's check code).
+    /// The core join tree of `join`. A tree is cut one level past the core's bound, and a quorum at the largest number of
+    /// the blueprint: the core refuses both with its own code, as it does for every client.
     fn lower_join(&mut self, join: JoinData) -> GraphJoinTree {
         self.lower_join_at(join, 1)
     }
@@ -143,15 +233,9 @@ impl GraphBuilderInner {
         let rule = match join.rule {
             JoinRuleData::AllOf => GraphJoinRule::AllOf,
             JoinRuleData::AnyOf => GraphJoinRule::AnyOf,
-            JoinRuleData::QuorumOf(min) => match u16::try_from(min) {
-                Ok(min_met) => GraphJoinRule::QuorumOf { min_met },
-                Err(_) => {
-                    self.record_error(format!(
-                        "quorum min_completed {min} exceeds maximum {}",
-                        u16::MAX
-                    ));
-                    GraphJoinRule::QuorumOf { min_met: u16::MAX }
-                }
+            // A join holds fewer members than the largest number, so a quorum above it is above the members too.
+            JoinRuleData::QuorumOf(min) => GraphJoinRule::QuorumOf {
+                min_met: u16::try_from(min).unwrap_or(u16::MAX),
             },
         };
         let mut members = Vec::with_capacity(join.members.len());
@@ -163,7 +247,8 @@ impl GraphBuilderInner {
                     allow_failure,
                 } => {
                     if builder_id != self.builder_id {
-                        self.record_error(
+                        self.record_mistake(
+                            ClientCheckCode::NodeOfAnotherBuilder,
                             "join member references a node from another GraphBuilder",
                         );
                         continue;
@@ -175,9 +260,6 @@ impl GraphBuilderInner {
                 }
                 JoinMemberData::Nested(nested) => {
                     if depth > GRAPH_JOIN_TREE_MAX_DEPTH {
-                        self.record_error(format!(
-                            "a join is nested deeper than {GRAPH_JOIN_TREE_MAX_DEPTH} levels"
-                        ));
                         continue;
                     }
                     let tree = self.lower_join_at(nested, depth + 1);
@@ -208,7 +290,8 @@ impl GraphBuilderInner {
                 (self.static_input_of(text.as_bytes()), Vec::new())
             }
             Ok(EncodedNodeInput::StandInInside) => {
-                self.record_error(
+                self.record_mistake(
+                    ClientCheckCode::NodeValueUsedOutsideInput,
                     "node outcome stand-in may only be used in a top-level input struct field",
                 );
                 (None, Vec::new())
@@ -223,7 +306,10 @@ impl GraphBuilderInner {
     /// The binding of a node whose whole input is one stand-in.
     fn whole_input_binding(&mut self, marker: OutcomePlaceholderMarker) -> Vec<NodeInputBinding> {
         if marker.builder_id != self.builder_id {
-            self.record_error("the whole input references a node from another GraphBuilder");
+            self.record_mistake(
+                ClientCheckCode::NodeOfAnotherBuilder,
+                "the whole input references a node from another GraphBuilder",
+            );
             return Vec::new();
         }
         match marker.of {
@@ -232,7 +318,8 @@ impl GraphBuilderInner {
                 source_step_seq: marker.step_seq,
             }],
             PlaceholderOf::Outcome => {
-                self.record_error(
+                self.record_mistake(
+                    ClientCheckCode::NodeValueUsedOutsideInput,
                     "a node outcome stand-in may only be used in a field of a node input",
                 );
                 Vec::new()
@@ -254,9 +341,10 @@ impl GraphBuilderInner {
                 NodeInputMember::StandInList(markers) => {
                     bindings.extend(self.list_binding_of(field, &markers));
                 }
-                NodeInputMember::StandInInside => self.record_error(format!(
-                    "field `{field}` nests a node outcome stand-in inside another value"
-                )),
+                NodeInputMember::StandInInside => self.record_mistake(
+                    ClientCheckCode::NodeValueUsedOutsideInput,
+                    format!("field `{field}` nests a node outcome stand-in inside another value"),
+                ),
             }
         }
         if !bindings.is_empty() && remaining.is_empty() {
@@ -278,9 +366,10 @@ impl GraphBuilderInner {
         marker: OutcomePlaceholderMarker,
     ) -> Option<NodeInputBinding> {
         if marker.builder_id != self.builder_id {
-            self.record_error(format!(
-                "field `{field}` references a node from another GraphBuilder"
-            ));
+            self.record_mistake(
+                ClientCheckCode::NodeOfAnotherBuilder,
+                format!("field `{field}` references a node from another GraphBuilder"),
+            );
             return None;
         }
         Some(match marker.of {
@@ -305,9 +394,10 @@ impl GraphBuilderInner {
             .iter()
             .any(|marker| marker.builder_id != self.builder_id)
         {
-            self.record_error(format!(
-                "field `{field}` references a node from another GraphBuilder"
-            ));
+            self.record_mistake(
+                ClientCheckCode::NodeOfAnotherBuilder,
+                format!("field `{field}` references a node from another GraphBuilder"),
+            );
             return None;
         }
         let source_step_seqs: Vec<i32> = markers.iter().map(|marker| marker.step_seq).collect();
@@ -425,6 +515,7 @@ impl GraphBuilderInner {
         }
     }
 
+    #[track_caller]
     pub(crate) fn add_task<In: Value, T: Value, E: HorsiesError, I>(
         &mut self,
         node_id: String,
@@ -486,6 +577,7 @@ impl GraphBuilderInner {
         WorkNode::new(self.builder_id, step_seq, node_id)
     }
 
+    #[track_caller]
     pub(crate) fn add_child<S: StartCall, I>(
         &mut self,
         node_id: String,
@@ -560,6 +652,7 @@ impl GraphBuilderInner {
         WorkNode::new(self.builder_id, step_seq, node_id)
     }
 
+    #[track_caller]
     pub(crate) fn add_signal_wait<P>(
         &mut self,
         node_id: String,
@@ -601,6 +694,7 @@ impl GraphBuilderInner {
         SignalWaitNode::new(self.builder_id, step_seq, node_id)
     }
 
+    #[track_caller]
     pub(crate) fn add_sleep(
         &mut self,
         node_id: String,
@@ -619,6 +713,7 @@ impl GraphBuilderInner {
         SleepNode::new(self.builder_id, step_seq, node_id)
     }
 
+    #[track_caller]
     pub(crate) fn add_join(&mut self, node_id: String, join: Join) -> JoinNode {
         let step_seq = self.next_step_seq();
         let waits_for = Some(self.lower_join(join.into_data()));
@@ -631,6 +726,7 @@ impl GraphBuilderInner {
         JoinNode::new(self.builder_id, step_seq, node_id)
     }
 
+    #[track_caller]
     pub(crate) fn set_publish_as(
         &mut self,
         node_builder_id: u64,
@@ -638,8 +734,12 @@ impl GraphBuilderInner {
         node_id: &str,
         value_name: &'static str,
     ) {
+        self.call = Some(Location::caller());
         if node_builder_id != self.builder_id {
-            self.record_error("publish_as references a node from another GraphBuilder");
+            self.record_mistake(
+                ClientCheckCode::NodeOfAnotherBuilder,
+                "publish_as references a node from another GraphBuilder",
+            );
             return;
         }
         let Some(spec) = self.nodes.iter_mut().find(|n| n.step_seq == node_step_seq) else {
@@ -657,40 +757,45 @@ impl GraphBuilderInner {
         }
     }
 
+    #[track_caller]
     pub(crate) fn set_end<T>(
         &mut self,
         output_builder_id: u64,
         output_step_seq: i32,
         completes_when: Join,
     ) -> GraphEnd<T> {
+        self.call = Some(Location::caller());
         if output_builder_id != self.builder_id {
-            self.record_error("end references an output node from another GraphBuilder");
+            self.record_mistake(
+                ClientCheckCode::NodeOfAnotherBuilder,
+                "end references an output node from another GraphBuilder",
+            );
         }
         let completes_when = self.lower_join(completes_when.into_data());
         self.end_rule = Some(GraphEndRule::new(Some(output_step_seq), completes_when));
         GraphEnd::new(self.builder_id, output_step_seq)
     }
 
-    pub(crate) fn finish<T>(
-        &mut self,
-        end: &GraphEnd<T>,
-    ) -> Result<GraphBlueprint, GraphBuildUserError> {
-        if let Some(err) = self.error.take() {
-            return Err(err);
+    pub(crate) fn finish<T>(&mut self, end: &GraphEnd<T>) -> Result<BuiltGraph, BuildStopped> {
+        if let Some(stopped) = self.stopped.take() {
+            return Err(stopped);
         }
         if end.builder_id() != self.builder_id {
-            return Err(GraphBuildUserError::new(
+            return Err(BuildStopped::raised(
                 "GraphEnd was created by a different GraphBuilder",
             ));
         }
         let Some(end_rule) = self.end_rule.take() else {
-            return Err(GraphBuildUserError::new(
+            return Err(BuildStopped::raised(
                 "graph builder did not call g.end(...)",
             ));
         };
-        Ok(GraphBlueprint {
-            nodes: std::mem::take(&mut self.nodes),
-            end: end_rule,
+        Ok(BuiltGraph {
+            blueprint: GraphBlueprint {
+                nodes: std::mem::take(&mut self.nodes),
+                end: end_rule,
+            },
+            node_calls: std::mem::take(&mut self.node_calls),
         })
     }
 }
@@ -702,6 +807,20 @@ fn timer_target_of(bound: Bound) -> GraphTimerTarget {
     }
 }
 
+/// The place of a static node input for the codec: the input of a run that does not exist yet. Pure.
+fn static_input_place() -> CoreCodecContext {
+    CoreCodecContext::new(
+        CoreCodecRole::Input,
+        CoreCodecRoot::WorkflowRun(horsies_core::refusal::WorkflowRunId::new(Uuid::nil())),
+    )
+}
+
+/// The plain JSON text of a static node input in its stored form (what `plain_stored_json` was given); none when `stored`
+/// is not the stored form of plain JSON. Pure.
+pub(crate) fn plain_json_of_static_input(stored: &[u8]) -> Option<Vec<u8>> {
+    decode_stored_bytes(None, stored, &static_input_place()).ok()
+}
+
 /// The stored form of the plain JSON text `plain` of a static node input.
 ///
 /// Errors: the text of why it is refused: it is over the stored value limit. Pure.
@@ -709,17 +828,13 @@ fn plain_stored_json(
     plain: &[u8],
     limit: crate::registry::StoredValueLimit,
 ) -> Result<Vec<u8>, String> {
-    let ctx = CoreCodecContext::new(
-        CoreCodecRole::Input,
-        CoreCodecRoot::WorkflowRun(horsies_core::refusal::WorkflowRunId::new(Uuid::nil())),
-    );
     // A limit above `usize` is above every value of this process: the core's stored value ceiling (`None`) judges the
     // input, and the check refuses the declared limit.
     let max_stored_bytes = match limit {
         crate::registry::StoredValueLimit::Bytes(bytes) => Some(bytes),
         crate::registry::StoredValueLimit::AboveUsize { .. } => None,
     };
-    encode_stored_bytes(None, plain, &ctx, max_stored_bytes)
+    encode_stored_bytes(None, plain, &static_input_place(), max_stored_bytes)
         .map_err(|cause| format!("static node input exceeds stored value limits: {cause}"))
 }
 
@@ -867,17 +982,15 @@ fn contains_placeholder(val: &serde_json::Value) -> bool {
 pub(crate) fn run_graph_build<D: Graph>(
     specs: &Arc<CallSpecs>,
     ctx: &GraphBuildContext,
-) -> Result<GraphBlueprint, GraphBuildFailure> {
+) -> Result<BuiltGraph, BuildStopped> {
     let plain_bytes = ctx.plain_input.as_deref().ok_or_else(|| {
-        GraphBuildFailure::Raised(GraphBuildUserError::new(
-            "graph input is opaque (missing decoded plain_input)",
-        ))
+        BuildStopped::raised("graph input is opaque (missing decoded plain_input)")
     })?;
     let input: D::Input = value_of_json(plain_bytes).map_err(|cause| {
-        GraphBuildFailure::InputUnreadable(GraphInputUnreadable {
+        BuildStopped::of(GraphBuildFailure::InputUnreadable(GraphInputUnreadable {
             declared_type: std::any::type_name::<D::Input>().to_owned(),
             cause: cause.to_string(),
-        })
+        }))
     })?;
     let origin = workflow_run_origin_of(&ctx.origin);
     let root_origin = workflow_run_origin_of(&ctx.root_origin);
@@ -887,11 +1000,8 @@ pub(crate) fn run_graph_build<D: Graph>(
         builder.finish(&end)
     }));
     match built {
-        Ok(Ok(blueprint)) => Ok(blueprint),
-        Ok(Err(user_err)) => Err(GraphBuildFailure::Raised(user_err)),
-        Err(payload) => Err(GraphBuildFailure::Raised(GraphBuildUserError::new(
-            crate::panics::payload_text(payload.as_ref()),
-        ))),
+        Ok(ended) => ended,
+        Err(payload) => Err(BuildStopped::panicked(payload.as_ref())),
     }
 }
 
@@ -997,8 +1107,14 @@ mod tests {
         }
     }
 
+    /// The code and the text of a refused build.
+    fn refused_build(g: &mut GraphBuilder, end: &GraphEnd<String>) -> (ClientCheckCode, String) {
+        let stopped = g.finish(end).expect_err("the build is refused");
+        (stopped.code, failure_message(stopped.failure))
+    }
+
     fn finish_message(g: &mut GraphBuilder, end: &GraphEnd<String>) -> String {
-        g.finish(end).expect_err("the build is refused").message
+        refused_build(g, end).1
     }
 
     #[test]
@@ -1017,7 +1133,7 @@ mod tests {
             AllOf::new().completed(&fetch),
         );
         let end = g.end(&parse, AllOf::new().completed(&parse));
-        let blueprint = g.finish(&end).expect("the build is accepted");
+        let blueprint = g.finish(&end).expect("the build is accepted").blueprint;
         assert_eq!(blueprint.nodes.len(), 2);
         let spec = task_spec(&blueprint, 1);
         assert!(matches!(
@@ -1220,7 +1336,7 @@ mod tests {
             AllOf::new().ended(&fetch),
         );
         let end = g.end(&judge, AllOf::new().completed(&judge));
-        let blueprint = g.finish(&end).expect("accepted");
+        let blueprint = g.finish(&end).expect("accepted").blueprint;
         let spec = task_spec(&blueprint, 1);
         assert!(matches!(
             spec.input_bindings.as_slice(),
@@ -1259,7 +1375,7 @@ mod tests {
             AllOf::new().all_ended(&nodes),
         );
         let end = g.end(&merge, AllOf::new().completed(&merge).completed(&report));
-        let blueprint = g.finish(&end).expect("accepted");
+        let blueprint = g.finish(&end).expect("accepted").blueprint;
         assert!(matches!(
             task_spec(&blueprint, 2).input_bindings.as_slice(),
             [NodeInputBinding::ValuesOf { source_step_seqs, .. }] if source_step_seqs == &[1, 2]
@@ -1280,7 +1396,7 @@ mod tests {
         let marker = serde_json::to_value(&stand_ins[0]).expect("a stand-in writes");
         assert_eq!(marker[OUTCOME_PLACEHOLDER_KEY]["of"], "outcome");
         let end = g.end(&wait, AllOf::new().completed(&wait));
-        let blueprint = g.finish(&end).expect("accepted");
+        let blueprint = g.finish(&end).expect("accepted").blueprint;
         assert_eq!(blueprint.end.output_step_seq, Some(1));
     }
 
@@ -1315,7 +1431,7 @@ mod tests {
             AllOf::new().ended(&sleep).ended(&joined),
         );
         let end = g.end(&watch, AllOf::new().completed(&watch));
-        let blueprint = g.finish(&end).expect("accepted");
+        let blueprint = g.finish(&end).expect("accepted").blueprint;
         assert!(matches!(
             task_spec(&blueprint, 3).input_bindings.as_slice(),
             [
@@ -1327,14 +1443,14 @@ mod tests {
         let mut g = builder();
         let sleep = g.sleep("pause", Duration::from_secs(5));
         let sleep_end = g.end(&sleep, AllOf::new().completed(&sleep));
-        let blueprint = g.finish(&sleep_end).expect("accepted");
+        let blueprint = g.finish(&sleep_end).expect("accepted").blueprint;
         assert_eq!(blueprint.end.output_step_seq, Some(1));
 
         let mut g = builder();
         let fetch = g.task("fetch", fetch_call("a"));
         let joined = g.join("joined", AllOf::new().completed(&fetch));
         let join_end = g.end(&joined, AllOf::new().completed(&joined));
-        let blueprint = g.finish(&join_end).expect("accepted");
+        let blueprint = g.finish(&join_end).expect("accepted").blueprint;
         assert_eq!(blueprint.end.output_step_seq, Some(2));
     }
 
@@ -1365,7 +1481,9 @@ mod tests {
             .inner
             .extract_inputs(&Ok(serde_json::to_vec(&nested).expect("json")));
         let end = g.end(&fetch, AllOf::new().completed(&fetch));
-        assert!(finish_message(&mut g, &end).contains("nests a node outcome stand-in"));
+        let (code, message) = refused_build(&mut g, &end);
+        assert_eq!(code, ClientCheckCode::NodeValueUsedOutsideInput);
+        assert!(message.contains("nests a node outcome stand-in"));
     }
 
     #[test]
@@ -1385,7 +1503,63 @@ mod tests {
             ),
         );
         let end = g.end(&local, AllOf::new().completed(&local));
-        assert!(finish_message(&mut g, &end).contains("another GraphBuilder"));
+        let (code, message) = refused_build(&mut g, &end);
+        assert_eq!(code, ClientCheckCode::NodeOfAnotherBuilder);
+        assert!(message.contains("another GraphBuilder"));
+    }
+
+    #[test]
+    fn a_join_member_a_published_node_and_an_output_of_another_builder_are_refused_with_its_code() {
+        let mut other = builder();
+        let foreign = other.task("foreign", fetch_call("a"));
+        let uses: [fn(&mut GraphBuilder, &crate::graph::WorkNode<String, NoError>); 3] = [
+            |g, foreign| {
+                let _node = g.join("both", AllOf::new().completed(foreign));
+            },
+            |g, foreign| {
+                g.publish_as(foreign, crate::definitions::PublishedValue::new("page"));
+            },
+            |g, foreign| {
+                let _end = g.end(foreign, AllOf::new());
+            },
+        ];
+        for use_foreign in uses {
+            let mut g = builder();
+            let local = g.task("local", fetch_call("b"));
+            use_foreign(&mut g, &foreign);
+            let end = g.end(&local, AllOf::new().completed(&local));
+            let (code, message) = refused_build(&mut g, &end);
+            assert_eq!(code, ClientCheckCode::NodeOfAnotherBuilder, "{message}");
+        }
+    }
+
+    #[test]
+    fn a_node_and_a_mistake_have_the_place_of_the_call_of_the_builder() {
+        let line_of = |site: &DefinitionSite| match site {
+            DefinitionSite::Captured(source) => source.line(),
+            DefinitionSite::NotCaptured => panic!("the place is not captured"),
+        };
+        let mut g = builder();
+        let first_line = line!() + 1;
+        let first = g.task("first", fetch_call("a"));
+        let second_line = line!() + 1;
+        let second = g.join("second", AllOf::new().completed(&first));
+        let end = g.end(&first, AllOf::new().completed(&second));
+        let built = g.finish(&end).expect("the build is accepted");
+        let lines: Vec<(i32, u32)> = built
+            .node_sites()
+            .iter()
+            .map(|(step_seq, site)| (*step_seq, line_of(site)))
+            .collect();
+        assert_eq!(lines, [(1, first_line), (2, second_line)]);
+
+        let mut g = builder();
+        let local = g.task("local", fetch_call("b"));
+        let mistake_line = line!() + 1;
+        let _node = g.join("both", AllOf::new().completed(&first));
+        let end = g.end(&local, AllOf::new().completed(&local));
+        let stopped = g.finish(&end).expect_err("the build is refused");
+        assert_eq!(line_of(&stopped.site), mistake_line);
     }
 
     #[test]
@@ -1395,7 +1569,7 @@ mod tests {
         let second = g.task("second", fetch_call("b"));
         let join = g.join("both", AnyOf::new().completed(&first).ended(&second));
         let end = g.end(&first, AllOf::new().completed(&first).completed(&join));
-        let blueprint = g.finish(&end).expect("accepted");
+        let blueprint = g.finish(&end).expect("accepted").blueprint;
         let tree = blueprint.nodes[2]
             .waits_for
             .as_ref()
@@ -1417,25 +1591,34 @@ mod tests {
     }
 
     #[test]
-    fn a_quorum_above_the_wire_range_is_refused() {
+    fn a_quorum_above_the_wire_range_goes_to_the_core_as_the_largest_number() {
         let mut g = builder();
         let first = g.task("first", fetch_call("a"));
         let _ = g.join("q", QuorumOf::new(70_000).completed(&first));
         let end = g.end(&first, AllOf::new().completed(&first));
-        assert!(finish_message(&mut g, &end).contains("exceeds maximum"));
+        let blueprint = g.finish(&end).expect("the core judges a quorum").blueprint;
+        let tree = blueprint.nodes[1].waits_for.as_ref().expect("a join");
+        assert_eq!(tree.rule, GraphJoinRule::QuorumOf { min_met: u16::MAX });
     }
 
     #[test]
-    fn a_join_nested_deeper_than_the_core_allows_is_refused() {
+    fn a_join_nested_deeper_than_the_core_allows_is_cut_one_level_past_its_bound() {
         let mut g = builder();
         let first = g.task("first", fetch_call("a"));
         let mut join: crate::graph::Join = AllOf::new().completed(&first).into();
-        for _ in 0..=GRAPH_JOIN_TREE_MAX_DEPTH {
+        for _ in 0..2 * GRAPH_JOIN_TREE_MAX_DEPTH {
             join = AllOf::new().join(join).into();
         }
         let _ = g.join("deep", join);
         let end = g.end(&first, AllOf::new().completed(&first));
-        assert!(finish_message(&mut g, &end).contains("nested deeper than"));
+        let blueprint = g.finish(&end).expect("the core judges a depth").blueprint;
+        let mut tree = blueprint.nodes[1].waits_for.as_ref().expect("a join");
+        let mut depth = 1;
+        while let [GraphJoinMember::Join(nested)] = tree.members.as_slice() {
+            tree = nested;
+            depth += 1;
+        }
+        assert_eq!(depth, GRAPH_JOIN_TREE_MAX_DEPTH + 1);
     }
 
     #[test]
@@ -1447,20 +1630,13 @@ mod tests {
             let node = other.task("n", fetch_call("a"));
             other.end(&node, AllOf::new().completed(&node))
         };
-        let refused = g.finish(&other).expect_err("the end is of another builder");
-        assert!(refused.message.contains("different GraphBuilder"));
+        assert!(finish_message(&mut g, &other).contains("different GraphBuilder"));
         let _ = first;
         let mut empty = builder();
         let node = empty.task("n", fetch_call("a"));
         let end = GraphEnd::<String>::new(empty.inner.builder_id, 1);
         let _ = node;
-        assert!(
-            empty
-                .finish(&end)
-                .expect_err("no end rule")
-                .message
-                .contains("did not call g.end")
-        );
+        assert!(finish_message(&mut empty, &end).contains("did not call g.end"));
     }
 
     #[test]
@@ -1469,7 +1645,7 @@ mod tests {
         let fetch = g.task("fetch", fetch_call("a"));
         g.publish_as(&fetch, crate::definitions::PublishedValue::new("page"));
         let end = g.end(&fetch, AllOf::new().completed(&fetch));
-        let blueprint = g.finish(&end).expect("accepted");
+        let blueprint = g.finish(&end).expect("accepted").blueprint;
         assert_eq!(task_spec(&blueprint, 0).publish_as.as_deref(), Some("page"));
 
         let mut g = builder();
@@ -1498,7 +1674,7 @@ mod tests {
             Duration::from_secs(60),
         );
         let end = g.end(&output, AllOf::new().completed(&wait));
-        let blueprint = g.finish(&end).expect("accepted");
+        let blueprint = g.finish(&end).expect("accepted").blueprint;
         match &blueprint.nodes[1].kind {
             GraphNodeKind::SignalWait(spec) => {
                 assert_eq!(spec.signal_name, "approved");
@@ -1599,10 +1775,16 @@ mod tests {
             if input.url == "panic" {
                 panic!("the builder panicked on this input");
             }
+            let url = input.url.clone();
             let node = g.task(
                 "fetch",
                 TaskCall::<Fetch, String, NoError>::new("fetch", input),
             );
+            match url.as_str() {
+                "read a value" => drop(node.value().into_inner()),
+                "read an outcome" => drop(node.outcome().into_inner()),
+                _ => {}
+            }
             g.end(&node, AllOf::new().completed(&node))
         }
     }
@@ -1632,19 +1814,19 @@ mod tests {
     #[test]
     fn run_graph_build_builds_from_a_decoded_input() {
         let specs = Arc::new(specs());
-        let blueprint = run_graph_build::<Pipeline>(&specs, &context_with(Some("{\"url\":\"a\"}")))
+        let built = run_graph_build::<Pipeline>(&specs, &context_with(Some("{\"url\":\"a\"}")))
             .expect("built");
-        assert_eq!(blueprint.nodes.len(), 1);
+        assert_eq!(built.blueprint.nodes.len(), 1);
     }
 
     #[test]
     fn run_graph_build_refuses_an_opaque_input_an_unreadable_input_and_a_panic() {
         let specs = Arc::new(specs());
         let opaque = run_graph_build::<Pipeline>(&specs, &context_with(None)).expect_err("opaque");
-        assert!(failure_message(opaque).contains("opaque"));
+        assert!(failure_message(opaque.failure).contains("opaque"));
         let unreadable = run_graph_build::<Pipeline>(&specs, &context_with(Some("{\"url\":1}")))
             .expect_err("unreadable");
-        match unreadable {
+        match unreadable.failure {
             GraphBuildFailure::InputUnreadable(unreadable) => {
                 assert!(unreadable.cause.contains("invalid type"), "{unreadable:?}");
             }
@@ -1653,7 +1835,23 @@ mod tests {
         let panicked =
             run_graph_build::<Pipeline>(&specs, &context_with(Some("{\"url\":\"panic\"}")))
                 .expect_err("panic");
-        assert!(failure_message(panicked).contains("the builder panicked"));
+        assert_eq!(
+            panicked.code,
+            ClientCheckCode::GraphBuilderRaisedOnCheckInput
+        );
+        assert!(failure_message(panicked.failure).contains("the builder panicked"));
+    }
+
+    #[test]
+    fn run_graph_build_gives_a_read_of_a_stand_in_its_own_code() {
+        let specs = Arc::new(specs());
+        for url in ["read a value", "read an outcome"] {
+            let input = format!("{{\"url\":\"{url}\"}}");
+            let stopped = run_graph_build::<Pipeline>(&specs, &context_with(Some(&input)))
+                .expect_err("a stand-in has no value");
+            assert_eq!(stopped.code, ClientCheckCode::NodeValueUsedOutsideInput);
+            assert!(failure_message(stopped.failure).contains("into_inner"));
+        }
     }
 
     #[test]

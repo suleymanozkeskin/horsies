@@ -297,6 +297,10 @@ class Steps:
     async def add(ctx, x):
         _ = await ctx.run_step(double, x)
 
+    @staticmethod
+    async def add_all(*values):
+        _ = await values[0].run_step(double, values[1])
+
 
 @dataclass(frozen=True, slots=True)
 class Slots:
@@ -335,6 +339,9 @@ computed = Computed()
         pytest.param('_ = await ctx.run_step(kept.namespace.double, x)\n', id='object'),
         pytest.param('_ = await ctx.run_step(kept.slots.double, x)\n', id='slot_of_an_object'),
         pytest.param('await kept.Steps.add(ctx, x)\n', id='static_method_that_gets_the_context'),
+        pytest.param('await kept.Steps.add(x=x, ctx=ctx)\n', id='static_method_that_gets_the_context_by_its_name'),
+        pytest.param('_ = await ctx.run_step(task=kept.double, input=x)\n', id='task_by_its_name'),
+        pytest.param('_ = (ctx, x)\n_ = await ctx.run_step(kept.double, x)\n', id='beside_an_explicit_discard_of_the_context'),
     ],
 )
 def test_a_step_is_known_wherever_the_app_keeps_its_definition(tmp_path: Path, statement: str) -> None:
@@ -354,6 +361,104 @@ def test_a_step_that_no_object_holds_is_unresolved_and_no_code_runs_to_find_it(t
     assert (scan['step_calls'], scan['unresolved_calls']) == ([], ['TASK'])
     assert [str(problem['code']) for problem in problems] == ['WAIT_TARGETS_NOT_DECLARED']
     assert kept.ran == []
+
+
+def _scan_of(tmp_path: Path, name: str, statement: str) -> tuple[list[dict[str, str]], list[str], list[str]]:
+    """The step calls, the unresolved calls and the codes of a body beside `double`, a task of the module, and `kept`."""
+    _ = _load(tmp_path, 'scan_kept_definitions', _KEPT_DEFINITIONS)
+    imports = 'import scan_kept_definitions as kept\nfrom scan_kept_definitions import double'
+    scan, problems = scan_durable_body(_module_with_body(tmp_path, name, statement, imports).wf)
+    return scan['step_calls'], scan['unresolved_calls'], [str(problem['code']) for problem in problems]
+
+
+@pytest.mark.parametrize(
+    'statement',
+    [
+        pytest.param('for double in kept.slots.many:\n    _ = await ctx.run_step(double, x)\n', id='variable_of_a_loop'),
+        pytest.param('double = kept.Steps.double if x else None\n_ = await ctx.run_step(double, x)\n', id='assigned_name'),
+        pytest.param('_ = [await ctx.run_step(double, x) for double in kept.slots.many]\n', id='variable_of_a_comprehension'),
+        pytest.param('from kept_elsewhere import double\n_ = await ctx.run_step(double, x)\n', id='import_inside_the_body'),
+        pytest.param('kept = x\n_ = await ctx.run_step(kept.double, x)\n', id='first_name_of_a_path'),
+    ],
+)
+def test_a_step_named_by_a_name_that_the_body_binds_is_not_the_task_of_the_module_with_that_name(
+    tmp_path: Path, statement: str
+) -> None:
+    assert _scan_of(tmp_path, 'd1_bound_target', statement) == ([], ['TASK'], ['WAIT_TARGETS_NOT_DECLARED'])
+
+
+def test_a_helper_that_the_body_defines_is_not_the_function_of_the_module_with_that_name(tmp_path: Path) -> None:
+    body = """
+        async def add(context: horsies.AsyncWorkflowContext) -> None:
+            _ = await context.run_step(double, x)
+        await add(ctx)
+        """
+    _ = _load(tmp_path, 'scan_kept_definitions', _KEPT_DEFINITIONS)
+    imports = 'import scan_kept_definitions as kept\nfrom scan_kept_definitions import double\nadd = kept.Steps.add'
+    scan, _problems = scan_durable_body(_module_with_body(tmp_path, 'd1_own_helper', body, imports).wf)
+    assert (scan['step_calls'], scan['unresolved_calls']) == ([], ['ALL'])
+
+
+def test_a_durable_function_that_runs_itself_as_a_child_names_itself(tmp_path: Path) -> None:
+    module = _module_with_body(tmp_path, 'd1_runs_itself', '_ = await ctx.run_child(wf, x)\n')
+    scan, problems = scan_durable_body(module.wf)
+    assert (scan['step_calls'], scan['unresolved_calls'], problems) == ([{'kind': 'WORKFLOW', 'name': 'd1_runs_itself'}], [], [])
+
+
+@pytest.mark.parametrize(
+    'statement',
+    [
+        pytest.param('context = ctx\n_ = await context.run_step(double, x)\n', id='another_name'),
+        pytest.param('run = ctx.run_step\n_ = await run(double, x)\n', id='step_method_as_a_value'),
+        pytest.param('start = ctx.start_child\n_ = await start(kept.flow, x)\n', id='child_method_as_a_value'),
+        pytest.param('steps = {"ctx": ctx}\n_ = await steps["ctx"].run_step(double, x)\n', id='member_of_a_dict'),
+        pytest.param('_ = await (lambda c=ctx: c.run_step(double, x))()\n', id='default_of_a_parameter'),
+        pytest.param('await kept.Steps.add_all(ctx, x)\n', id='one_of_any_number_of_arguments'),
+        pytest.param('await kept.Steps.add(*(ctx, x))\n', id='starred_argument'),
+    ],
+)
+def test_a_context_that_goes_where_the_scan_cannot_follow_is_a_context_passed_on(tmp_path: Path, statement: str) -> None:
+    assert _scan_of(tmp_path, 'd1_passed_on', statement) == ([], ['ALL'], ['WAIT_TARGETS_NOT_DECLARED'])
+
+
+@pytest.mark.parametrize(
+    'statement',
+    [
+        pytest.param('_ = ctx\n', id='discard'),
+        pytest.param('_ = (ctx, x)\n', id='discard_with_other_names'),
+        pytest.param('_ = ctx.run\n', id='read_of_a_fact_of_the_run'),
+        pytest.param('now = ctx.now\n_ = await now()\n', id='method_that_names_no_target_as_a_value'),
+    ],
+)
+def test_a_use_of_the_context_that_can_hide_no_step_is_no_problem(tmp_path: Path, statement: str) -> None:
+    assert _scan_of(tmp_path, 'd1_not_passed_on', statement) == ([], [], [])
+
+
+@pytest.mark.parametrize('call', ['ctx.send(double, x)', 'ctx.send_keyed(double, x, key=1)', 'ctx.send(task=double, input=x)'])
+def test_each_form_of_a_send_names_its_task(tmp_path: Path, call: str) -> None:
+    _ = _load(tmp_path, 'scan_kept_definitions', _KEPT_DEFINITIONS)
+    module = _module_with_body(tmp_path, 'd1_sends', f'_ = await {call}\n', 'from scan_kept_definitions import double')
+    assert scan_durable_body(module.wf)[0]['sent_calls'] == [{'kind': 'TASK', 'name': 'scan_kept_step'}]
+
+
+@pytest.mark.parametrize(
+    'call', ['ctx.start(wf, x)', 'ctx.start_keyed(wf, x, key=1)', 'ctx.signal_or_start(workflow=wf, input=x, payload=1, key=1)']
+)
+def test_each_form_of_a_start_names_its_workflow(tmp_path: Path, call: str) -> None:
+    module = _module_with_body(tmp_path, 'd1_starts', f'_ = await {call}\n')
+    assert scan_durable_body(module.wf)[0]['sent_calls'] == [{'kind': 'WORKFLOW', 'name': 'd1_starts'}]
+
+
+@pytest.mark.parametrize('compute', ['ctx.record(', 'ctx.record(compute='])
+@pytest.mark.parametrize(
+    'function',
+    [
+        pytest.param('lambda: t.time()', id='clock'),
+        pytest.param('lambda: [item for item in {1, 2}]', id='loop_over_a_set'),
+    ],
+)
+def test_the_function_of_a_record_may_give_another_value_in_each_run(tmp_path: Path, compute: str, function: str) -> None:
+    assert _codes(tmp_path, 'd1_record', f'_ = await {compute}{function})\n') == []
 
 
 def test_a_name_that_the_body_binds_itself_never_matches(tmp_path: Path) -> None:

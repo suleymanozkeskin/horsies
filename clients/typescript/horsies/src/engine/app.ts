@@ -200,7 +200,7 @@ import type {
   TaskRunRefInternal,
   WorkflowRunRefInternal,
 } from "./ids.ts";
-import { checkSubject, invalidConfig, invalidConfigOfFractionalDuration } from "../api/invalid_config.ts";
+import { checkSubject, invalidConfig } from "../api/invalid_config.ts";
 import { makeErr, makeOk, makeOutcome } from "../api/outcomes.ts";
 import { parseWithAcorn } from "../check/acorn_parser.ts";
 import { OutcomeLedger } from "../api/outcomes.ts";
@@ -310,8 +310,10 @@ import type {
   Origin,
   OutputChunk,
   Page,
+  ParentCpu,
   PublishedValue,
   Quarantine,
+  RelayWake,
   Retention,
   RunEndKind,
   Scheduler,
@@ -392,39 +394,26 @@ function makeValueErased(call: CallName): ValueErased {
 // Static check
 // =============================================================================
 
+/** Whether a `serve` of this process runs. */
+let serveRuns = false;
+
 /**
- * The problems of the configuration texts that are not valid UTF-16 (a lone surrogate cannot be written as UTF-8), as a
- * non-empty list, or `undefined` when they have none. Pure.
+ * Runs `serve` as the only one of this process. A child of a worker runs the program of the worker again, and each
+ * `serve` in it would read the one socket to the worker, so a program serves one app at a time.
+ * @throws HorsiesDefect when another `serve` of this process runs. That one goes on.
  */
-function textProblemsOfConfig(
-  databaseUrl: string,
-  workerName: string | undefined,
-): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
-  const found: ConfigProblem[] = [];
-
-  if (hasLoneSurrogate(databaseUrl)) {
-    found.push({
-      severity: "PROBLEM",
-      location: { cause: "NOT_CAPTURED" },
-      code: "DATABASE_URL_MALFORMED",
-      subject: checkSubject("database.url"),
-      detail: "the database URL holds a lone surrogate, which is not text",
-    });
+async function asTheOneServeOfThisProcess<T>(serve: () => Promise<T>): Promise<T> {
+  if (serveRuns) {
+    throw new HorsiesDefect("app.serve", "a worker of this program runs already: serve one app for each process");
   }
 
-  if (workerName !== undefined && hasLoneSurrogate(workerName)) {
-    found.push({
-      severity: "PROBLEM",
-      location: { cause: "NOT_CAPTURED" },
-      code: "TEXT_NOT_UTF8",
-      subject: checkSubject("worker name"),
-      detail: "the worker name holds a lone surrogate that UTF-8 cannot encode",
-    });
+  serveRuns = true;
+
+  try {
+    return await serve();
+  } finally {
+    serveRuns = false;
   }
-
-  const [first, ...rest] = found;
-
-  return first === undefined ? undefined : [first, ...rest];
 }
 
 /** The facts of this process that decide the command of its children. */
@@ -434,7 +423,9 @@ function currentProcessCommand(): ProcessCommand {
   const launcherPath = fileURLToPath(new URL(`./child_launcher${launcherExtension}`, import.meta.url));
 
   return {
-    launcher: isBun ? { flag: "--preload", file: launcherPath } : { flag: "--import", file: pathToFileURL(launcherPath).href },
+    launcher: isBun
+      ? { flag: "--preload", file: launcherPath, path: launcherPath }
+      : { flag: "--import", file: pathToFileURL(launcherPath).href, path: launcherPath },
     execPath: process.execPath,
     execArgv: process.execArgv,
     argv: process.argv,
@@ -496,24 +487,114 @@ function configNumberProblem(path: string, value: number): ConfigProblem | undef
   };
 }
 
-/** The configuration problems the bridge cannot take as JSON: a length below zero (`DURATION_NOT_ABOVE_ZERO`), a
- * number outside its range (`VALUE_OUT_OF_BOUND`), and one app database name listed twice
- * (`APP_DATABASE_NAME_REPEATED`). `config` is the part of the configuration of `Horsies.create` that goes to the bridge:
- * plain values, lists and records. Pure. */
+/** The members of each closed choice of the configuration. The types make each list complete. */
+const LOG_FORMATS: Readonly<Record<LogFormat, true>> = { TEXT: true, JSON: true };
+const PARENT_CPUS: Readonly<Record<ParentCpu, true>> = { SHARED: true, OWN_CORE: true };
+const RELAY_WAKES: Readonly<Record<RelayWake["kind"], true>> = { LISTEN_ON_DATABASE_URL: true, LISTEN_ON_SESSION_URL: true, POLL: true };
+
+/** The closed choices of the configuration, by place (`[]` is each entry of a list), with the texts that each one takes. */
+const CONFIG_CHOICES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["telemetry.logs", Object.keys(LOG_FORMATS)],
+  ["worker.parentCpu", Object.keys(PARENT_CPUS)],
+  ["appDatabases[].relayWake.kind", Object.keys(RELAY_WAKES)],
+]);
+
+/** The problem of the choice `value` at `path` of the configuration, which is none of `choices`, or `undefined`. Pure. */
+function configChoiceProblem(path: string, value: unknown, choices: readonly string[]): ConfigProblem | undefined {
+  if (typeof value === "string" && choices.includes(value)) {
+    return undefined;
+  }
+
+  return {
+    severity: "PROBLEM",
+    location: { cause: "NOT_CAPTURED" },
+    code: "VALUE_OUT_OF_BOUND",
+    subject: checkSubject(`config ${path}`),
+    detail: `config ${path} is ${typeof value === "string" ? JSON.stringify(value) : `a ${typeof value}`}; it is one of ${choices.join(", ")}`,
+  };
+}
+
+/** The fields of the configuration that hold a database URL. */
+const CONFIG_URLS: ReadonlySet<string> = new Set(["url", "poolerSessionUrl"]);
+
+/** The problem of the text `value` at `path` of the configuration, which UTF-8 cannot encode, or `undefined`. It shows no
+ * part of the text, which can hold a password. Pure. */
+function configTextProblem(path: string, value: string): ConfigProblem | undefined {
+  if (!hasLoneSurrogate(value)) {
+    return undefined;
+  }
+
+  return {
+    severity: "PROBLEM",
+    location: { cause: "NOT_CAPTURED" },
+    code: CONFIG_URLS.has(path.slice(path.lastIndexOf(".") + 1)) ? "DATABASE_URL_MALFORMED" : "TEXT_NOT_UTF8",
+    subject: checkSubject(`config ${path}`),
+    detail: `config ${path} holds a lone surrogate that UTF-8 cannot encode`,
+  };
+}
+
+/** The problem of a length of `micros` microseconds at `path` of the configuration, or `undefined`: below zero, or with a
+ * part below one microsecond. The core judges the part below one day of a window of the cluster settings. Pure. */
+function configLengthProblem(path: string, micros: number): ConfigProblem | undefined {
+  if (micros < 0) {
+    return {
+      severity: "PROBLEM",
+      location: { cause: "NOT_CAPTURED" },
+      code: "DURATION_NOT_ABOVE_ZERO",
+      subject: checkSubject(`config ${path}`),
+      detail: `config ${path} is ${String(micros)}; a duration is above zero`,
+    };
+  }
+
+  if (Number.isInteger(micros) || path.startsWith(CLUSTER_SETTINGS_PLACE)) {
+    return undefined;
+  }
+
+  return {
+    severity: "PROBLEM",
+    location: { cause: "NOT_CAPTURED" },
+    code: "DURATION_NOT_WHOLE_MICROSECONDS",
+    subject: checkSubject(`config ${path}`),
+    detail: `config ${path} is ${String(micros)} microseconds, which has a part below one microsecond`,
+  };
+}
+
+/** The configuration problems the bridge cannot take as JSON: a choice outside its closed set (`VALUE_OUT_OF_BOUND`), a
+ * text that UTF-8 cannot encode (`TEXT_NOT_UTF8`, or `DATABASE_URL_MALFORMED` for a URL), a length below zero
+ * (`DURATION_NOT_ABOVE_ZERO`) or with a part below one
+ * microsecond (`DURATION_NOT_WHOLE_MICROSECONDS`), a number outside its range (`VALUE_OUT_OF_BOUND`), and one app database
+ * name listed twice (`APP_DATABASE_NAME_REPEATED`). `config` is the part of the configuration of `Horsies.create` that
+ * goes to the bridge: plain values, lists and records. Pure. */
 function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
   const found: ConfigProblem[] = [];
+
+  const add = (problem: ConfigProblem | undefined): void => {
+    if (problem !== undefined) {
+      found.push(problem);
+    }
+  };
 
   const walk = (value: unknown, path: string): void => {
     if (value === null || value === undefined || typeof value === "function") {
       return;
     }
 
-    if (typeof value === "number") {
-      const problem = configNumberProblem(path, value);
+    const choices = CONFIG_CHOICES.get(path.replaceAll(/\[\d+\]/gu, "[]"));
 
-      if (problem !== undefined) {
-        found.push(problem);
-      }
+    if (choices !== undefined) {
+      add(configChoiceProblem(path, value, choices));
+
+      return;
+    }
+
+    if (typeof value === "string") {
+      add(configTextProblem(path, value));
+
+      return;
+    }
+
+    if (typeof value === "number") {
+      add(configNumberProblem(path, value));
 
       return;
     }
@@ -525,17 +606,7 @@ function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
     // SAFETY: the object holds a `microseconds` member, which the `in` check reads; the second read checks its type.
     if ("microseconds" in value && typeof (value as { readonly microseconds?: unknown }).microseconds === "number") {
       // SAFETY: the branch checked that the `microseconds` member is a number.
-      const micros = (value as { readonly microseconds: number }).microseconds;
-
-      if (micros < 0) {
-        found.push({
-          severity: "PROBLEM",
-          location: { cause: "NOT_CAPTURED" },
-          code: "DURATION_NOT_ABOVE_ZERO",
-          subject: checkSubject(`config ${path}`),
-          detail: `config ${path} is ${String(micros)}; a duration is above zero`,
-        });
-      }
+      add(configLengthProblem(path, (value as { readonly microseconds: number }).microseconds));
 
       return;
     }
@@ -653,7 +724,7 @@ function bridgeConfigProblems(config: {
     if (entry.relayWake.kind === "POLL") {
       const every = entry.relayWake.every.microseconds;
 
-      if (Number.isInteger(every) && every < RELAY_POLL_EVERY_MINIMUM_MICROS) {
+      if (Number.isInteger(every) && every >= 0 && every < RELAY_POLL_EVERY_MINIMUM_MICROS) {
         found.push({
           severity: "PROBLEM",
           location: { cause: "NOT_CAPTURED" },
@@ -2798,10 +2869,9 @@ export function serializeAppConfigForBridge(
   },
   giveUpAfterMicros: number | null,
 ): string {
-  const appDatabases: Record<string, unknown> = {};
-
-  if (config.appDatabases !== undefined) {
-    for (const entry of config.appDatabases) {
+  // `Object.fromEntries` makes a member of each name, also of `__proto__`, which an assignment would lose.
+  const appDatabases = Object.fromEntries(
+    (config.appDatabases ?? []).map((entry) => {
       const wake =
         entry.relayWake.kind === "LISTEN_ON_DATABASE_URL"
           ? { kind: "LISTEN_ON_DATABASE_URL" }
@@ -2809,14 +2879,9 @@ export function serializeAppConfigForBridge(
             ? { kind: "LISTEN_ON_SESSION_URL", session_url: entry.relayWake.url }
             : { kind: "POLL", every_micros: durationToMicros(entry.relayWake.every, "appDatabases.relayWake.every") };
 
-      appDatabases[entry.name] = {
-        kind: "SEPARATE",
-        url: entry.url,
-        schema: entry.schema ?? "public",
-        relay_wake: wake,
-      };
-    }
-  }
+      return [entry.name, { kind: "SEPARATE", url: entry.url, schema: entry.schema ?? "public", relay_wake: wake }];
+    }),
+  );
 
   let workerDto: unknown = null;
 
@@ -4956,95 +5021,97 @@ export function createHorsiesApp(
       )) as never;
     },
 
-    async serve() {
-      const seatMarker = readSeatMarker();
+    serve() {
+      return asTheOneServeOfThisProcess(async () => {
+        const seatMarker = readSeatMarker();
 
-      if (seatMarker !== undefined) {
-        // A worker-thread seat of a shared child runs the program again: its `serve` is the seat protocol, never a
-        // new worker.
-        const { serveSeatWorker } = await import("./seat_worker.ts");
+        if (seatMarker !== undefined) {
+          // A worker-thread seat of a shared child runs the program again: its `serve` is the seat protocol, never a
+          // new worker.
+          const { serveSeatWorker } = await import("./seat_worker.ts");
 
-        return serveSeatWorker({ definitions, valueCodec: options.valueCodec });
-      }
-
-      // A marker that the launcher left in the arguments names a worker that is not the parent of this process: the
-      // worker is gone. The child host ends such a process (`PARENT_GONE`); it never serves as a worker of its own.
-      const childState = readChildProcessState() ?? childMarkerAtEnd(process.argv);
-
-      if (childState !== undefined) {
-        // A child of a worker runs the program of the worker again: its `serve` is the child host, never a new worker.
-        const { serveChildProcess } = await import("./child_host.ts");
-        const command = currentProcessCommand();
-        const script = command.argv[1];
-
-        if (script === undefined) {
-          throw new HorsiesDefect("app.serve", "the program has no script argument to load in a seat worker");
+          return serveSeatWorker({ definitions, valueCodec: options.valueCodec });
         }
 
-        const code = await serveChildProcess({
-          ...childState,
-          definitions,
-          valueCodec: options.valueCodec,
-          childProcessStart: options.childProcessStart,
-          logs: options.logs,
-          noticeHandlers,
-          seatTarget: { kind: "PROGRAM_SCRIPT", scriptPath: path.resolve(command.workingDirectory, script) },
-        });
+        // A marker that the launcher left in the arguments names a worker that is not the parent of this process: the
+        // worker is gone. The child host ends such a process (`PARENT_GONE`); it never serves as a worker of its own.
+        const childState = readChildProcessState() ?? childMarkerAtEnd(process.argv);
 
-        process.exit(code);
-      }
+        if (childState !== undefined) {
+          // A child of a worker runs the program of the worker again: its `serve` is the child host, never a new worker.
+          const { serveChildProcess } = await import("./child_host.ts");
+          const command = currentProcessCommand();
+          const script = command.argv[1];
 
-      const entry = workerEntryOf(currentProcessCommand());
-
-      if (entry.kind === "NOT_RERUNNABLE") {
-        const refusal = makeInvalidCall("WORKER_ENTRY_NOT_RERUNNABLE", "SERVE", `${entry.cause}: ${entry.detail}`, "process.argv");
-
-        // SAFETY: the code is one of the invalid-call reasons of `serve`.
-        return makeErr(refusal as ServeFaults, ledger, "app.serve");
-      }
-
-      applyLogFormat(options.logs ?? "TEXT");
-
-      const addon = getAddon();
-      const stopSignal = new addon.CoreStopSignal();
-
-      const onStop = (): void => {
-        try {
-          stopSignal.cancel();
-        } catch {
-          // Ignore stop-signal errors during process shutdown.
-        }
-      };
-
-      process.on("SIGINT", onStop);
-      process.on("SIGTERM", onStop);
-
-      try {
-        const outcome = await unwrapAsync("app.serve", () => client.serve(stopSignal));
-
-        if (!outcome.ok) {
-          if (outcome.refusalMeta === null || outcome.refusalMeta === undefined) {
-            throw new HorsiesDefect("app.serve", "serve returned failure without refusalMeta");
+          if (script === undefined) {
+            throw new HorsiesDefect("app.serve", "the program has no script argument to load in a seat worker");
           }
 
-          // SAFETY: the refusal of `serve` is one of its transient, deploy or invalid-call reasons.
-          return makeErr(refusalFromWireMeta(outcome.refusalMeta) as ServeFaults, ledger, "app.serve");
+          const code = await serveChildProcess({
+            ...childState,
+            definitions,
+            valueCodec: options.valueCodec,
+            childProcessStart: options.childProcessStart,
+            logs: options.logs,
+            noticeHandlers,
+            seatTarget: { kind: "PROGRAM_SCRIPT", scriptPath: path.resolve(command.workingDirectory, script) },
+          });
+
+          process.exit(code);
         }
 
-        const cause: WorkerStopCause =
-          outcome.cause === "DRAIN_REQUEST" ? "DRAIN_REQUEST" : "STOP_SIGNAL";
+        const entry = workerEntryOf(currentProcessCommand());
 
-        if (outcome.stoppedAtUs === undefined || outcome.stoppedAtUs === null) {
-          throw new HorsiesDefect("app.serve", "core fact missing: a stopped worker names no stop time");
+        if (entry.kind === "NOT_RERUNNABLE") {
+          const refusal = makeInvalidCall("WORKER_ENTRY_NOT_RERUNNABLE", "SERVE", `${entry.cause}: ${entry.detail}`, "process.argv");
+
+          // SAFETY: the code is one of the invalid-call reasons of `serve`.
+          return makeErr(refusal as ServeFaults, ledger, "app.serve");
         }
 
-        const stoppedAt = microsToDate(Number(outcome.stoppedAtUs));
+        applyLogFormat(options.logs ?? "TEXT");
 
-        return ok({ cause, stoppedAt });
-      } finally {
-        process.off("SIGINT", onStop);
-        process.off("SIGTERM", onStop);
-      }
+        const addon = getAddon();
+        const stopSignal = new addon.CoreStopSignal();
+
+        const onStop = (): void => {
+          try {
+            stopSignal.cancel();
+          } catch {
+            // Ignore stop-signal errors during process shutdown.
+          }
+        };
+
+        process.on("SIGINT", onStop);
+        process.on("SIGTERM", onStop);
+
+        try {
+          const outcome = await unwrapAsync("app.serve", () => client.serve(stopSignal));
+
+          if (!outcome.ok) {
+            if (outcome.refusalMeta === null || outcome.refusalMeta === undefined) {
+              throw new HorsiesDefect("app.serve", "serve returned failure without refusalMeta");
+            }
+
+            // SAFETY: the refusal of `serve` is one of its transient, deploy or invalid-call reasons.
+            return makeErr(refusalFromWireMeta(outcome.refusalMeta) as ServeFaults, ledger, "app.serve");
+          }
+
+          const cause: WorkerStopCause =
+            outcome.cause === "DRAIN_REQUEST" ? "DRAIN_REQUEST" : "STOP_SIGNAL";
+
+          if (outcome.stoppedAtUs === undefined || outcome.stoppedAtUs === null) {
+            throw new HorsiesDefect("app.serve", "core fact missing: a stopped worker names no stop time");
+          }
+
+          const stoppedAt = microsToDate(Number(outcome.stoppedAtUs));
+
+          return ok({ cause, stoppedAt });
+        } finally {
+          process.off("SIGINT", onStop);
+          process.off("SIGTERM", onStop);
+        }
+      });
     },
 
     async close() {
@@ -5071,6 +5138,35 @@ export function createHorsiesApp(
 // Horsies namespace
 // =============================================================================
 
+/**
+ * The problems that keep `create` from the core, as a non-empty list, or `undefined` when it has none: the texts of the
+ * definitions that the core cannot read, and the values of the configuration that the bridge cannot read. A refused
+ * configuration stands beside the problems that the core finds in the definitions, so one answer holds both. Pure.
+ */
+function problemsBeforeCreate(
+  definitions: Definitions,
+  config: { readonly telemetry?: Telemetry | undefined; readonly appDatabases?: readonly AppDatabase[] | undefined },
+): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  const unreadableDefinitions = problemsBeforeCore(definitions);
+
+  const ofConfig = [
+    ...(metricsPortProblems(config.telemetry?.metricsPort) ?? []),
+    // The value codec is an object of the program and stays in this process: only the rest goes to the bridge.
+    ...configProblemsBeforeCore({ ...config, valueCodec: undefined }),
+    ...(bridgeConfigProblems(config) ?? []),
+  ];
+
+  if (ofConfig.length === 0) {
+    return unreadableDefinitions;
+  }
+
+  const checked = unreadableDefinitions === undefined ? check(definitions) : undefined;
+  const ofDefinitions = checked?.kind === "ERR" ? checked.error.problems : (unreadableDefinitions ?? []);
+  const [first, ...rest] = [...ofDefinitions, ...ofConfig];
+
+  return first === undefined ? undefined : [first, ...rest];
+}
+
 export const Horsies: HorsiesApi = Object.freeze({
   create(
     definitions: Definitions,
@@ -5085,39 +5181,10 @@ export const Horsies: HorsiesApi = Object.freeze({
       readonly refuseSendsAndStarts?: boolean | undefined;
     },
   ): Ok<HorsiesApp> | Err<InvalidConfig> {
-    const refusedDefinitions = problemsBeforeCore(definitions);
+    const refused = problemsBeforeCreate(definitions, config);
 
-    if (refusedDefinitions !== undefined) {
-      return makeErr(invalidConfig(refusedDefinitions, "CREATE"), undefined, "Horsies.create");
-    }
-
-    const refusedConfigProblems: ConfigProblem[] = [];
-    const refusedTexts = textProblemsOfConfig(config.database.url, config.worker?.name);
-
-    if (refusedTexts !== undefined) {
-      refusedConfigProblems.push(...refusedTexts);
-    }
-
-    const refusedMetricsPort = metricsPortProblems(config.telemetry?.metricsPort);
-
-    if (refusedMetricsPort !== undefined) {
-      refusedConfigProblems.push(...refusedMetricsPort);
-    }
-
-    // The value codec is an object of the program and stays in this process: only the rest goes to the bridge.
-    refusedConfigProblems.push(...configProblemsBeforeCore({ ...config, valueCodec: undefined }));
-    refusedConfigProblems.push(...(bridgeConfigProblems(config) ?? []));
-
-    const firstConfig = refusedConfigProblems[0];
-
-    if (firstConfig !== undefined) {
-      return makeErr(invalidConfig([firstConfig, ...refusedConfigProblems.slice(1)], "CREATE"), undefined, "Horsies.create");
-    }
-
-    const giveUpAfterMicros = config.giveUpAfter === undefined ? null : wholeMicrosOrRefusal(config.giveUpAfter, "giveUpAfter");
-
-    if (giveUpAfterMicros instanceof DurationNotWholeMicroseconds) {
-      return makeErr(invalidConfigOfFractionalDuration(giveUpAfterMicros.message, "CREATE"), undefined, "Horsies.create");
+    if (refused !== undefined) {
+      return makeErr(invalidConfig(refused, "CREATE"), undefined, "Horsies.create");
     }
 
     const serialized = serializeDefinitions(definitions, {
@@ -5132,11 +5199,8 @@ export const Horsies: HorsiesApi = Object.freeze({
       codeManifestJson = withChildStartHook(codeManifestJson);
     }
 
-    const configJson = encodingDurations(() => serializeAppConfigForBridge(config, giveUpAfterMicros));
-
-    if (configJson instanceof DurationNotWholeMicroseconds) {
-      return makeErr(invalidConfigOfFractionalDuration(configJson.message, "CREATE"), undefined, "Horsies.create");
-    }
+    const giveUpAfterMicros = config.giveUpAfter === undefined ? null : durationToMicros(config.giveUpAfter, "giveUpAfter");
+    const configJson = serializeAppConfigForBridge(config, giveUpAfterMicros);
 
     // The worker process runs no body and has no host loop: the marks are off.
     const callbacks = createHostCallbacks(

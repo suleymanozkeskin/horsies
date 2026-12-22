@@ -35,9 +35,6 @@ use crate::core::workflow::definition::{
 };
 use crate::workflow_engine::start_fingerprint::compute_workflow_start_digest;
 
-/// Greatest nesting depth of a child workflow run (`0` = root).
-pub const MAX_SUBWORKFLOW_DEPTH: i32 = 32;
-
 /// When a workflow run's first wake-up becomes due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowStartDue {

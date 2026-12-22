@@ -44,6 +44,7 @@ use crate::check::{
 };
 use crate::client::config::CheckedWorker;
 use crate::client::{ClientConfigData, ConnectInputs};
+use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::host::AppCode;
 use crate::worker::from_manifest::AppDefinitions;
 
@@ -111,10 +112,12 @@ pub(crate) fn definition_problems(input: &DefinitionsUnderCheck<'_>) -> Definiti
     DefinitionsChecked { problems, checked }
 }
 
-/// What the check of the config built: the parsed database settings and
-/// the worker with its manifest, each when it has no problem.
+/// What the check of the config built: the parsed database settings, the
+/// parsed app databases and the worker with its manifest, each when its
+/// settings have a form there.
 pub(crate) struct ConfigUnderCheck {
     pub(crate) connect: Option<ConnectInputs>,
+    pub(crate) app_databases: Option<AppDatabasesManifest>,
     pub(crate) worker: Option<CheckedWorker>,
 }
 
@@ -125,6 +128,18 @@ pub(crate) fn config_problems(
 ) -> (ConfigUnderCheck, Vec<CheckProblem>) {
     let mut found = Found::none();
     let connect = config::database_problems(config, &mut found);
-    let worker = config::worker_problems(config, connect.as_ref(), defs, &mut found);
-    (ConfigUnderCheck { connect, worker }, found.into_problems())
+    let app_databases = config::app_database_problems(config, &mut found);
+    let worker = config::worker_problems(
+        config,
+        connect.as_ref(),
+        app_databases.as_ref(),
+        defs,
+        &mut found,
+    );
+    let built = ConfigUnderCheck {
+        connect,
+        app_databases,
+        worker,
+    };
+    (built, found.into_problems())
 }

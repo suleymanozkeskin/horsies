@@ -8,7 +8,7 @@ import { describe, it } from "node:test";
 import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
 import type { ParseProgram } from "../../horsies/src/check/body_scan.ts";
 import { check } from "../../horsies/src/engine/app.ts";
-import { Definitions, defineDurableFunction, implement } from "../../horsies/src/engine/definitions.ts";
+import { Definitions, defineDurableFunction, implement, Patch } from "../../horsies/src/engine/definitions.ts";
 import { h } from "../../horsies/src/engine/schema.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
 import { ok } from "../../horsies/src/engine/results.ts";
@@ -39,6 +39,68 @@ function hostProblems(options?: { readonly parseProgram?: ParseProgram }): reado
   // SAFETY: the bundle is the JSON object that the serializer writes.
   return (bundle as { readonly host_problems: readonly { readonly code: string; readonly subject: unknown }[] }).host_problems;
 }
+
+describe("a patch that the body names and the definition does not declare", () => {
+  const FLOW = { version: 1, input: h.none(), output: h.none(), execution: "SHARED_ASYNC", deadline: null } as const;
+  const NEW_TAX = Patch("new_tax");
+  const withoutPatches = defineDurableFunction({ name: "without_patches", ...FLOW });
+  const withPatch = defineDurableFunction({ name: "with_patch", ...FLOW, patches: [NEW_TAX] });
+
+  function problemsOf(body: ReturnType<typeof implement>): readonly { readonly code: string; readonly detail: string }[] {
+    // SAFETY: the bundle is the JSON object that the serializer writes; the body is an implementation of a workflow.
+    const bundle = JSON.parse(serializeDefinitions(Definitions({ workflows: [body as never] }), { parseProgram }).bundleJson) as {
+      readonly host_problems: readonly { readonly code: string; readonly detail: string }[];
+    };
+
+    return bundle.host_problems;
+  }
+
+  it("is PATCH_NOT_DECLARED for each question when the definition declares no patch", () => {
+    const problems = problemsOf(
+      implement(withoutPatches, async (ctx) => {
+        if (await ctx.patchApplies(NEW_TAX)) {
+          await ctx.patchApplies(Patch("new_rounding"));
+        }
+
+        return ok(null);
+      }),
+    );
+
+    assert.deepEqual(problems.map((problem) => problem.code), ["PATCH_NOT_DECLARED", "PATCH_NOT_DECLARED"]);
+    assert.match(problems[0]?.detail ?? "", /`NEW_TAX`.*declares no patch/u);
+    assert.match(problems[1]?.detail ?? "", /`new_rounding`.*declares no patch/u);
+  });
+
+  it("is PATCH_NOT_DECLARED when the patch is made in place and its name is not in the list", () => {
+    const problems = problemsOf(
+      implement(withPatch, async (ctx) => {
+        if (await ctx.patchApplies(Patch("new_tax"))) {
+          await ctx.patchApplies(Patch("new_rounding"));
+        }
+
+        return ok(null);
+      }),
+    );
+
+    assert.deepEqual(problems.map((problem) => problem.code), ["PATCH_NOT_DECLARED"]);
+    assert.match(problems[0]?.detail ?? "", /`new_rounding`.*declares new_tax/u);
+  });
+
+  it("is no problem for a declared patch, and is not judged for a variable beside a declared patch", () => {
+    const other = Patch("other");
+
+    const problems = problemsOf(
+      implement(withPatch, async (ctx) => {
+        await ctx.patchApplies(NEW_TAX);
+        await ctx.patchApplies(other);
+
+        return ok(null);
+      }),
+    );
+
+    assert.deepEqual(problems, []);
+  });
+});
 
 describe("body scan wiring", () => {
   it("a durable body that reads the clock is a host problem when a parser is given", () => {

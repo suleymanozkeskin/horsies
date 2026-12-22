@@ -62,7 +62,7 @@ use crate::client::ConnectInputs;
 use crate::core::PostgresConfig;
 use crate::db::{
     CheckoutClass, ConnectPlanError, EnvironmentError, LoopWork, PoolRole, Transience,
-    TypedStatement,
+    TypedStatement, UrlError,
 };
 
 #[cfg(test)]
@@ -207,6 +207,11 @@ pub enum ConnectionSettingsSource {
         role: PoolRole,
         cause: ConnectPlanError,
     },
+    /// A set libpq variable would change the connections of the pool `role`,
+    /// and the core does not apply it. The cause names the variable and what
+    /// to do.
+    #[error("the {role} pool does not open: {cause}")]
+    LibpqVariable { role: PoolRole, cause: UrlError },
 }
 
 /// Why a process did not connect: one variant per step and cause. The pools
@@ -215,8 +220,9 @@ pub enum ConnectionSettingsSource {
 #[derive(Debug, thiserror::Error)]
 pub enum ProcessConnectError {
     /// A file or a variable that the settings name could not be read when the
-    /// pools were built. The check of the settings reads no file, so only
-    /// the connect finds this. Not retryable: the same files are read again.
+    /// pools were built, or a set libpq variable is refused. The check of the
+    /// settings reads no file and no variable, so only the connect finds this.
+    /// Not retryable: the same files and variables are read again.
     #[error("the connection settings are unreadable: {source}")]
     ConnectionSettingsUnreadable { source: ConnectionSettingsSource },
     /// The pools were refused for a URL or a size that the check of the
@@ -349,8 +355,9 @@ const fn is_transient(transience: Transience) -> bool {
 }
 
 /// The connect error of a pool settings refusal. A refusal of a URL or a size
-/// is a defect of the check; an unreadable file or variable is the refusal of
-/// the caller's environment. Pure.
+/// is a defect of the check; an unreadable file or variable, and a set libpq
+/// variable that the core does not apply, is the refusal of the caller's
+/// environment. Pure.
 fn settings_error(error: PoolSettingsError) -> ProcessConnectError {
     match error {
         PoolSettingsError::Environment(cause) => {
@@ -361,6 +368,11 @@ fn settings_error(error: PoolSettingsError) -> ProcessConnectError {
         PoolSettingsError::Plan { role, cause } => {
             ProcessConnectError::ConnectionSettingsUnreadable {
                 source: ConnectionSettingsSource::Plan { role, cause },
+            }
+        }
+        PoolSettingsError::LibpqVariable { role, cause } => {
+            ProcessConnectError::ConnectionSettingsUnreadable {
+                source: ConnectionSettingsSource::LibpqVariable { role, cause },
             }
         }
         refused @ (PoolSettingsError::Url { .. } | PoolSettingsError::Sizing { .. }) => {

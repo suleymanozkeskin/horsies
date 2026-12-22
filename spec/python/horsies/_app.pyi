@@ -437,7 +437,7 @@ class ConfigProblem:
 
 @final
 class InvalidConfig(Reason):
-    """`create` or `check` found problems in the configuration or the definitions (all at once, with no I/O).
+    """`create` or `check` found problems in the configuration or the definitions (all at once, with no connection).
     `problems` lists each one. A finding (for example `BODY_SOURCE_NOT_AVAILABLE`) never refuses `create`."""
     @property
     def code(self) -> Literal[ReasonCode.INVALID_CONFIG]: ...
@@ -481,7 +481,8 @@ class CheckPassed:
 
 def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
     """The checks of `horsies check`, with no worker and no database: the definitions, the graphs of the check inputs,
-    retry policies, end hooks, run-limit keys, and the body scan (`_ = <horsies call>` included). Pure."""
+    retry policies, end hooks, run-limit keys, and the body scan (`_ = <horsies call>` included). It reads
+    the source of the bodies."""
 
 # --- Caller transactions
 
@@ -1164,7 +1165,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         scheduler: Scheduler | None = None, app_databases: tuple[AppDatabase, ...] = (), telemetry: Telemetry = ...,
         value_codec: ValueCodec | None = None, refuse_sends_and_starts: bool = False, give_up_after: timedelta = ...,
     ) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
-        """Checks the configuration and the definitions with no I/O (the settings are parsed; no file is read).
+        """Checks the configuration and the definitions. It opens no connection, and it reads no file but the source of
+        the bodies (the settings are parsed).
         `give_up_after`: 5 s by default; zero is one try, with no repeat. `refuse_sends_and_starts=True` refuses every
         call that makes a run
         (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy."""
