@@ -23,7 +23,7 @@ from tests.e2e.body_ends_checks import (
 )
 from tests.e2e.body_ends_lines import Body, Line, LineReader, LineWriter, Mark, bodies_of, lines_of
 from tests.e2e.body_ends_programs import Crew, crews_of, program_of
-from tests.e2e.body_ends_runner import showings_of
+from tests.e2e.body_ends_runner import LINES_OF_WORKERS, showings_of
 
 ONE_PROCESS: Final[int] = 100
 ANOTHER_PROCESS: Final[int] = 200
@@ -122,6 +122,7 @@ DOES_ITS_ROW: Final[dict[Does, Body]] = {
     Does.NEVER_ENDS: _body(1, START, (1.0, Mark.REQUEST), (1.5, Mark.CANCEL), (1.8, Mark.RUNS)),
     Does.LEAVES_WORK: _body(1, START, (0.3, Mark.RETURNS), ends_at=3.3),
     Does.LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL: _body(1, START, (0.3, Mark.RETURNS), (5.3, Mark.CANCEL), ends_at=5.3),
+    Does.LEAVES_WORK_THAT_NEVER_ENDS: _body(1, START, (0.3, Mark.RETURNS), (1.5, Mark.RUNS)),
 }
 
 
@@ -145,6 +146,8 @@ def test_a_body_that_does_what_its_case_says_is_no_finding(does: Does) -> None:
         (Does.LEAVES_WORK, _body(1, START, ends_at=0.3), 'it did not reach its return and its end'),
         (Does.LEAVES_WORK, _body(1, START, (0.3, Mark.RETURNS), ends_at=0.4), 'it wrote lines for only 0.10 s after its return'),
         (Does.LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL, _body(1, START, (5.3, Mark.CANCEL), ends_at=5.3), 'it did not return'),
+        (Does.LEAVES_WORK_THAT_NEVER_ENDS, _body(1, START, (0.3, Mark.RUNS)), 'it did not return'),
+        (Does.LEAVES_WORK_THAT_NEVER_ENDS, _body(1, START, (0.3, Mark.RETURNS), ends_at=0.4), 'its work ended'),
     ],
 )
 def test_a_body_that_does_something_else_is_found(does: Does, body: Body, why: str) -> None:
@@ -229,6 +232,23 @@ def test_a_body_writes_which_processes_of_earlier_bodies_live_at_its_start(tmp_p
 
 
 @pytest.mark.asyncio
+async def test_a_body_that_goes_on_after_its_stop_counts_the_time_from_the_last_one(tmp_path: Path) -> None:
+    path = tmp_path / 'run.lines'
+    writer = LineWriter(path, case='case', run='run', number=1)
+    body = asyncio.create_task(writer.run_on_after_its_stop(0.3, at_most=30.0))
+    for _ in range(2):
+        await asyncio.sleep(0.2)
+        _ = body.cancel()
+    await body
+    lines = lines_of(path)
+    first, last = (line.at for line in lines if line.mark is Mark.CANCEL)
+    assert lines[-1].at - last >= 0.25 and last - first >= 0.15
+    with_no_stop = LineWriter(path, case='case', run='run', number=2)
+    with_no_stop.block_after_its_stop(0.0, at_most=0.1)
+    assert {line.mark for line in lines_of(path) if line.number == 2} == {Mark.RUNS}
+
+
+@pytest.mark.asyncio
 async def test_a_body_writes_each_cancel_and_the_first_time_that_it_reads_a_stop_request(tmp_path: Path) -> None:
     path = tmp_path / 'run.lines'
     writer = LineWriter(path, case='case', run='run', number=1, stop_is_requested=lambda: True)
@@ -256,6 +276,10 @@ async def test_a_body_writes_each_cancel_and_the_first_time_that_it_reads_a_stop
 def test_each_case_of_the_shared_list_has_a_program_and_a_worker(case: Case) -> None:
     assert program_of(case) is not None, f'{case.id}: this client has no program for a {case.body.value} that {case.does.value}'
     assert crews_of(case) != ()
+
+
+def test_each_worker_of_the_suite_runs_in_one_line_of_workers() -> None:
+    assert sorted(crew.value for line in LINES_OF_WORKERS for crew in line) == sorted(crew.value for crew in Crew)
 
 
 def test_the_worker_with_two_seats_shows_bodies_that_go_on_and_work_that_goes_on() -> None:

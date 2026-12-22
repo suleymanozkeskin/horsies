@@ -1,37 +1,66 @@
-// The worker process of the live tests of how a body ends. The variable `HORSIES_BODY_END_PLAN` holds its plan as JSON.
-//
-// With one seat for each child process, a body that is stuck, or that ends its process, takes no other case with it. The
-// linger is off: each suspend of a durable body ends its wake-up.
+// A worker process of the live tests of how a body ends. The variable `HORSIES_BODY_END_PLAN` holds the plan of its stage as
+// JSON.
 
 import { Duration, Horsies } from "../../horsies/src/index.ts";
-import type { Worker } from "../../horsies/src/index.ts";
-import { definitionsOf, WAKE_UP_TIME_LIMIT_MS, type WorkerPlan } from "../support/body_end_cases.ts";
+import type { Worker, WorkflowPolicy } from "../../horsies/src/index.ts";
+import { definitionsOf, SEATS_PER_PROCESS, WAKE_UP_TIME_LIMIT_MS, type Stage, type StagePlan } from "../support/body_end_cases.ts";
 
-/** The child processes of the worker of each plan. */
-const PROCESSES: Readonly<Record<WorkerPlan["processes"], Pick<Worker, "sharedAsync" | "sharedThread" | "isolated">>> = {
-  MANY_WITH_ONE_SEAT: {
-    sharedAsync: { count: 8, seatsPerProcess: 1, maxDrainTime: Duration.seconds(20), databaseStepConnections: 1 },
-    sharedThread: { count: 2, seatsPerProcess: 1, maxDrainTime: Duration.seconds(20) },
+const plan = JSON.parse(process.env["HORSIES_BODY_END_PLAN"] ?? "") as StagePlan;
+const SEATS = { seatsPerProcess: SEATS_PER_PROCESS[plan.stage], maxDrainTime: Duration.seconds(20) } as const;
+
+/** What a stage needs of its worker. */
+type Profile = Pick<Worker, "sharedAsync" | "sharedThread" | "isolated" | "shutdownWaitLimit"> & Required<Pick<WorkflowPolicy, "wakeUpTimeLimit" | "wakeUpTimeSlice" | "linger">>;
+
+/** With no linger, each suspend of a durable body ends its wake-up. */
+const NO_LINGER = Duration.seconds(0);
+
+/** The workers. With one seat for each child process, a body that is stuck, or that ends its process, takes no other case
+ * with it. The retry of a body that was stuck needs an isolated process. */
+const PROFILES: Readonly<Record<Stage, Profile>> = {
+  SEATS_THAT_RUNS_WAIT_FOR: {
+    sharedAsync: { count: 8, ...SEATS, databaseStepConnections: 1 },
+    sharedThread: { count: 2, ...SEATS },
     isolated: { count: 3 },
+    wakeUpTimeLimit: Duration.milliseconds(WAKE_UP_TIME_LIMIT_MS),
+    wakeUpTimeSlice: Duration.seconds(5),
+    linger: NO_LINGER,
   },
-  ONE_WITH_TWO_SEATS: {
-    sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(20) },
+  ONE_PROCESS_WITH_TWO_SEATS: {
+    sharedAsync: { count: 1, ...SEATS },
+    sharedThread: { count: 1, ...SEATS },
+    isolated: { count: 1 },
+    wakeUpTimeLimit: Duration.seconds(30),
+    wakeUpTimeSlice: Duration.seconds(20),
+    linger: NO_LINGER,
+  },
+  // A wake-up lingers only while its time slice has time left, also after a body that went on for a time.
+  WAKE_UPS_THAT_LINGER: {
+    sharedAsync: { count: 4, ...SEATS },
+    wakeUpTimeLimit: Duration.seconds(30),
+    wakeUpTimeSlice: Duration.seconds(20),
+    linger: Duration.seconds(2),
+  },
+  // A durable body makes its calls for as long as the second worker needs to start: no time slice ends its wake-up before.
+  // The drain is longer than a body goes on for a time.
+  A_SECOND_WORKER_TAKES_OVER: {
+    sharedAsync: { count: 4, ...SEATS },
+    sharedThread: { count: 1, ...SEATS },
+    isolated: { count: 1 },
+    shutdownWaitLimit: Duration.seconds(6),
+    wakeUpTimeLimit: Duration.seconds(60),
+    wakeUpTimeSlice: Duration.seconds(40),
+    linger: NO_LINGER,
   },
 };
 
-const plan = JSON.parse(process.env["HORSIES_BODY_END_PLAN"] ?? "") as WorkerPlan;
+const { wakeUpTimeLimit, wakeUpTimeSlice, linger, ...processes } = PROFILES[plan.stage];
 
 const created = Horsies.create(definitionsOf(plan), {
   database: { url: process.env["HORSIES_CLI_DB_URL"] ?? "" },
   worker: {
     name: "body-ends",
-    ...PROCESSES[plan.processes],
-    workflows: {
-      wakeUpCrashLimit: 3,
-      wakeUpTimeLimit: Duration.milliseconds(WAKE_UP_TIME_LIMIT_MS),
-      wakeUpTimeSlice: Duration.seconds(5),
-      linger: Duration.seconds(0),
-    },
+    ...processes,
+    workflows: { wakeUpCrashLimit: 3, wakeUpTimeLimit, wakeUpTimeSlice, linger },
   },
 });
 

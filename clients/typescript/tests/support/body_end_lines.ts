@@ -4,7 +4,7 @@
 // a body starts and does not wait for writes in the name of its body: a line about every 50 ms, and one when it ends by
 // itself. A host that stops such work gives it no last line. A line is one JSON object, and each case has a file of its own.
 
-import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 
 /** The time between two lines of a body that runs. */
@@ -183,6 +183,21 @@ interface RunPlace {
 
 function fileOf({ directory, caseId }: RunPlace): string {
   return path.join(directory, `${caseId}${FILE_END}`);
+}
+
+function stopFileOf({ directory, run }: Omit<RunPlace, "caseId">): string {
+  return path.join(directory, `${run}.stopped`);
+}
+
+/** Tells the first body of a run that the test made its stop. A durable body learns of a cancel or of a drain only in a call
+ * of its context. */
+export function tellOfTheStop(place: Omit<RunPlace, "caseId">): void {
+  writeFileSync(stopFileOf(place), "");
+}
+
+/** Whether the test made the stop of the run. */
+export function isStopMade(place: Omit<RunPlace, "caseId">): boolean {
+  return existsSync(stopFileOf(place));
 }
 
 /** The bodies of a run that started so far. */

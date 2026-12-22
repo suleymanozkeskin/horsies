@@ -51,14 +51,16 @@ def seat_of(body: BodyKind) -> SeatKind:
 
 
 class Stop(Enum):
-    """What asks the first body of a case to stop."""
+    """What asks the first body of a case to stop, or the call at which a durable body leaves its wake-up."""
 
     NOTHING = 'NOTHING'
     TIMEOUT = 'TIMEOUT'
     OPERATOR_CANCEL = 'OPERATOR_CANCEL'
-    SUSPEND = 'SUSPEND'
     WAKE_UP_TIME_LIMIT = 'WAKE_UP_TIME_LIMIT'
     WORKER_DRAIN = 'WORKER_DRAIN'
+    SUSPEND = 'SUSPEND'
+    WAIT_FOR_A_STEP = 'WAIT_FOR_A_STEP'
+    NEW_SEGMENT = 'NEW_SEGMENT'
 
 
 class Does(Enum):
@@ -74,6 +76,14 @@ class Does(Enum):
     BLOCKS_ITS_LOOP = 'BLOCKS_ITS_LOOP'
     LEAVES_WORK = 'LEAVES_WORK'
     LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL = 'LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL'
+    LEAVES_WORK_THAT_NEVER_ENDS = 'LEAVES_WORK_THAT_NEVER_ENDS'
+
+
+class Beside(Enum):
+    """What else runs in the child of the first body."""
+
+    NOTHING = 'NOTHING'
+    A_RUN_WITH_TIME = 'A_RUN_WITH_TIME'
 
 
 class Then(Enum):
@@ -82,6 +92,7 @@ class Then(Enum):
     NOTHING = 'NOTHING'
     RETRY = 'RETRY'
     NEXT_WAKE_UP = 'NEXT_WAKE_UP'
+    SAME_WAKE_UP = 'SAME_WAKE_UP'
 
 
 class ChildAfter(Enum):
@@ -93,13 +104,14 @@ class ChildAfter(Enum):
 
 @dataclass(frozen=True)
 class Case:
-    """One case of the list. `end` is the code of the first attempt, `COMPLETED`, `CANCELLED`, or the end of the first
-    wake-up of a durable body. `without` names the clients that do not have the case."""
+    """One case of the list. `end` is the code of the first attempt or of the first wake-up; a wake-up that ends its run has
+    the end of the run. `without` names the clients that do not have the case."""
 
     id: str
     body: BodyKind
     stop: Stop
     does: Does
+    beside: Beside
     end: str
     then: Then
     child: ChildAfter
@@ -108,13 +120,14 @@ class Case:
 
 # SAFETY: `entry` is one table of a TOML file; each member that a case needs is read by its name and checked by its enum.
 def _case_of(entry: dict[str, Any]) -> Case:
-    known = {'id', 'body', 'stop', 'does', 'end', 'then', 'child', 'alone', 'not_in'}
+    known = {'id', 'body', 'stop', 'does', 'beside', 'end', 'then', 'child', 'not_in'}
     assert entry.keys() <= known, f'{LIST_OF_CASES}: the case {entry.get("id")} has unknown members {sorted(entry.keys() - known)}'
     return Case(
         id=entry['id'],
         body=BodyKind(entry['body']),
         stop=Stop(entry['stop']),
         does=Does(entry['does']),
+        beside=Beside(entry['beside']),
         end=entry['end'],
         then=Then(entry['then']),
         child=ChildAfter(entry['child']),

@@ -118,6 +118,8 @@ def not_done_by(body: Body, does: Does) -> str:
             return _not_gone_on_after(cancels or stops, body, 'its stop') if body.wrote_its_end else ''
         case Does.LEAVES_WORK:
             return _not_gone_on_after(returns, body, 'its return')
+        case Does.LEAVES_WORK_THAT_NEVER_ENDS:
+            return 'it did not return' if not returns else 'its work ended' if body.wrote_its_end else ''
         case Does.LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL:
             return _not_ended_soon_after(cancels, body, 'the cancel of its work') if returns else 'it did not return'
         case _:

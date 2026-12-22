@@ -29,10 +29,10 @@ import type {
   WorkflowImplementation,
 } from "../../horsies/src/index.ts";
 import type { ExecutionKind, TaskExecution } from "../../horsies/src/api/types.ts";
-import { bodiesOfRun, LINE_EVERY_MS, startBody, type BodyWriter } from "./body_end_lines.ts";
+import { bodiesOfRun, isStopMade, LINE_EVERY_MS, startBody, type BodyWriter } from "./body_end_lines.ts";
 
 const BODIES = ["SHARED_ASYNC_TASK", "SHARED_THREAD_TASK", "ISOLATED_TASK", "INLINE_STEP", "BLOCKING_INLINE_STEP", "DATABASE_STEP", "DURABLE_BODY", "BLOCKING_DURABLE_BODY"] as const;
-const STOPS = ["NOTHING", "TIMEOUT", "OPERATOR_CANCEL", "SUSPEND", "WAKE_UP_TIME_LIMIT", "WORKER_DRAIN"] as const;
+const STOPS = ["NOTHING", "TIMEOUT", "WAKE_UP_TIME_LIMIT", "OPERATOR_CANCEL", "WORKER_DRAIN", "SUSPEND", "WAIT_FOR_A_STEP", "NEW_SEGMENT"] as const;
 
 const ACTS = [
   "RETURNS",
@@ -45,9 +45,11 @@ const ACTS = [
   "BLOCKS_ITS_LOOP",
   "LEAVES_WORK",
   "LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL",
+  "LEAVES_WORK_THAT_NEVER_ENDS",
 ] as const;
 
-const NEXT = ["NOTHING", "RETRY", "NEXT_WAKE_UP"] as const;
+const NEXT = ["NOTHING", "RETRY", "NEXT_WAKE_UP", "SAME_WAKE_UP"] as const;
+const BESIDE = ["NOTHING", "A_RUN_WITH_TIME"] as const;
 const CHILD = ["STAYS", "REPLACED"] as const;
 
 type Act = (typeof ACTS)[number];
@@ -62,7 +64,24 @@ export interface BodyEndCase {
   /** The field `then` of the list. */
   readonly next: (typeof NEXT)[number];
   readonly child: (typeof CHILD)[number];
+  readonly beside: (typeof BESIDE)[number];
 }
+
+/** Where a case runs. Each stage has a database and a worker of its own.
+ * - `SEATS_THAT_RUNS_WAIT_FOR`: many child processes with one seat each.
+ * - `ONE_PROCESS_WITH_TWO_SEATS`: the second seat holds a run beside the body.
+ * - `WAKE_UPS_THAT_LINGER`: free seats, so a wake-up keeps its seat while a step runs, and runs its body again.
+ * - `A_SECOND_WORKER_TAKES_OVER`: the first worker drains when every body of the stage runs in it and a second one lives.
+ * In each stage but the one with free seats, other runs wait for the seats all the time. */
+export type Stage = "SEATS_THAT_RUNS_WAIT_FOR" | "ONE_PROCESS_WITH_TWO_SEATS" | "WAKE_UPS_THAT_LINGER" | "A_SECOND_WORKER_TAKES_OVER";
+
+/** The seats of each child process of a stage. */
+export const SEATS_PER_PROCESS: Readonly<Record<Stage, number>> = {
+  SEATS_THAT_RUNS_WAIT_FOR: 1,
+  ONE_PROCESS_WITH_TWO_SEATS: 2,
+  WAKE_UPS_THAT_LINGER: 1,
+  A_SECOND_WORKER_TAKES_OVER: 1,
+};
 
 /** The list, as this client reads it. `absent`: the ids of the cases that the client does not have. */
 export interface BodyEndCases {
@@ -70,7 +89,7 @@ export interface BodyEndCases {
   readonly absent: readonly BodyEndCase[];
 }
 
-/** The limit of the time of a wake-up in the worker of the cases. */
+/** The limit of the time of a wake-up in the stage whose cases reach it. The other stages have a longer one. */
 export const WAKE_UP_TIME_LIMIT_MS = 8_000;
 
 /** The timeout that stops a body. */
@@ -93,6 +112,10 @@ const SUSPEND_MS = 100;
 
 /** The time of a durable body before the call in which its time limit passes. */
 const BEFORE_THE_CALL_MS = 2_000;
+
+/** How long a run holds the seat beside a body: longer than the timeout of the body, its grace and the time that it goes
+ * on, and shorter than the drain time of a child process. */
+const RUN_BESIDE_MS = 8_000;
 
 /** How long a run holds its seat that only waits for one. */
 const WAITING_RUN_MS = 200;
@@ -161,6 +184,7 @@ export function casesOf(parsed: unknown): BodyEndCases {
         end: String(row["end"]),
         next: memberOf(NEXT, row["then"], `${id}, then`),
         child: memberOf(CHILD, row["child"], `${id}, child`),
+        beside: memberOf(BESIDE, row["beside"], `${id}, beside`),
       },
     };
   });
@@ -175,14 +199,19 @@ export function casesOf(parsed: unknown): BodyEndCases {
 // What a body does
 // ---------------------------------------------------------------------------------------------------------------------
 
+/** Runs until `isReached` holds. */
+async function runsUntil(writer: BodyWriter, isReached: () => boolean): Promise<void> {
+  while (!isReached()) {
+    writer.runs();
+    await sleep(LINE_EVERY_MS);
+  }
+}
+
 /** Runs for `milliseconds`. It looks at no stop. */
 async function runsFor(writer: BodyWriter, milliseconds: number): Promise<void> {
   const until = Date.now() + milliseconds;
 
-  while (Date.now() < until) {
-    writer.runs();
-    await sleep(LINE_EVERY_MS);
-  }
+  await runsUntil(writer, () => Date.now() >= until);
 }
 
 /** Runs for `milliseconds` and ends. It looks at no stop. */
@@ -225,11 +254,7 @@ type StopReader = () => boolean;
 
 /** Runs until it sees its stop, and `milliseconds` longer. */
 async function goesOnAfterItsStop(writer: BodyWriter, isStopped: StopReader, milliseconds: number): Promise<void> {
-  while (!isStopped()) {
-    writer.runs();
-    await sleep(LINE_EVERY_MS);
-  }
-
+  await runsUntil(writer, isStopped);
   writer.seesItsStop();
   await goesOn(writer, milliseconds);
 }
@@ -255,7 +280,8 @@ async function stopsAtTheRequest(attempt: Attempt, writer: BodyWriter): Promise<
 type Deed = (writer: BodyWriter, isStopped: StopReader) => Promise<Ok<null>>;
 
 /** The deed of a body with the act `does`. `READS_ITS_REQUEST`: the act gives back the stop request of its attempt. A
- * promise takes no cancel, so no TypeScript body ends at one. Pure. */
+ * promise takes no cancel, so no TypeScript body ends at one. A host clears each timer, so no left work goes on for ever.
+ * Pure. */
 function deedOf(does: Act): Deed | "READS_ITS_REQUEST" | NoProgram {
   switch (does) {
     case "RETURNS":
@@ -319,6 +345,7 @@ function deedOf(does: Act): Deed | "READS_ITS_REQUEST" | NoProgram {
     case "STOPS_AT_THE_REQUEST":
       return "READS_ITS_REQUEST";
     case "ENDS_AT_THE_CANCEL":
+    case "LEAVES_WORK_THAT_NEVER_ENDS":
       return "NO_PROGRAM";
   }
 }
@@ -356,6 +383,7 @@ function deedsAtACall(does: Act): DeedsAtACall | NoProgram {
     case "STOPS_AT_THE_REQUEST":
     case "BLOCKS_ITS_LOOP":
     case "LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL":
+    case "LEAVES_WORK_THAT_NEVER_ENDS":
       return "NO_PROGRAM";
   }
 }
@@ -379,7 +407,15 @@ const PARTS = { input: PLACE, output: h.none(), retention: Retention.days(1) } a
 const RETRY = Retry.fixed({
   maxAttempts: 3,
   delay: Duration.seconds(1),
-  on: ["UNHANDLED_EXCEPTION", "TASK_TIMEOUT", "TASK_STUCK", "TASK_BLOCKED_EVENT_LOOP", "ATTEMPT_CRASHED_ITS_CHILD_PROCESS", ...PROCESS_LOSS_CODES],
+  on: [
+    "UNHANDLED_EXCEPTION",
+    "TASK_TIMEOUT",
+    "TASK_STUCK",
+    "TASK_BLOCKED_EVENT_LOOP",
+    "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+    "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
+    ...PROCESS_LOSS_CODES,
+  ],
 });
 
 /** The timeout of a case: the one that stops its body, or `far`, which no body of the case reaches. Pure. */
@@ -393,6 +429,7 @@ function graceOf({ does }: BodyEndCase): { readonly cancelGrace?: Duration } {
     case "GOES_ON_FOR_A_TIME":
     case "NEVER_ENDS":
     case "LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL":
+    case "LEAVES_WORK_THAT_NEVER_ENDS":
       return { cancelGrace: Duration.milliseconds(SHORT_GRACE_MS) };
     case "RETURNS":
     case "RAISES":
@@ -442,16 +479,26 @@ function taskProgram(bodyCase: BodyEndCase, execution: TaskExecution): Program |
   return attempted === "NO_PROGRAM" ? attempted : { subject: { kind: "TASK", task: attempted.task }, tasks: [attempted.implementation], workflows: [] };
 }
 
+/** The step that a wake-up waits for while it keeps its seat. It writes no line. */
+const ENDS_AT_ONCE = defineTask({ ...PARTS, queue: CASES, name: "ends_at_once", execution: "SHARED_ASYNC", timeout: Duration.milliseconds(FAR_STEP_TIMEOUT_MS) });
+
+const RUNS_THE_STEP_THAT_ENDS_AT_ONCE = implement(ENDS_AT_ONCE, async () => ok(null));
+
 function durableFunction(name: string): DurableFunctionDefinition<Place, null, never> {
-  return defineDurableFunction({ ...PARTS, queue: CASES, name, version: 1, execution: "SHARED_ASYNC", deadline: Duration.minutes(5) });
+  return defineDurableFunction({ ...PARTS, queue: CASES, name, version: 1, execution: "SHARED_ASYNC", deadline: Duration.minutes(5), waitsOn: [ENDS_AT_ONCE] });
 }
 
-/** The durable function that runs the step of `bodyCase` with `runStep`. When the case names a next wake-up, the durable
+/** The durable function that runs the step of `bodyCase` with `runStep`. A step that the time limit of its wake-up stops
+ * starts late in it, because its own timeout is shorter than that limit. When the case names a next wake-up, the durable
  * body suspends right after the step, and the next wake-up is the next body of the run. */
 function stepProgram(bodyCase: BodyEndCase, step: TaskImplementation, runStep: (ctx: WorkflowContext, place: Place) => Promise<void>): Program {
   const workflow = durableFunction(`${bodyCase.id}_flow`);
 
   const flow = implement(workflow, async (ctx, place) => {
+    if (bodyCase.stop === "WAKE_UP_TIME_LIMIT" && bodiesOfRun({ ...place, caseId: bodyCase.id }).length === 0) {
+      await sleep(BEFORE_THE_CALL_MS);
+    }
+
     await runStep(ctx, place);
 
     if (bodyCase.next === "NEXT_WAKE_UP") {
@@ -528,30 +575,113 @@ const RUNS_UNTIL_THE_TIME_LIMIT = implement(UNTIL_THE_TIME_LIMIT, async (attempt
   return stopsAtTheRequest(attempt, { number: attempt.number, runs: noLine, seesItsStop: noLine, ends: noLine, workRuns: noLine, workEnds: noLine });
 });
 
-/** The call of the context in which the first durable body of a case stops. The next wake-up gets its answer. */
-async function callThatStops(bodyCase: BodyEndCase, stop: "SUSPEND" | "WAKE_UP_TIME_LIMIT", ctx: WorkflowContext, place: Place): Promise<void> {
-  switch (stop) {
-    case "SUSPEND":
-      return ctx.sleep(Duration.milliseconds(SUSPEND_MS));
-    case "WAKE_UP_TIME_LIMIT":
-      return ignore(await ctx.runInlineStep(UNTIL_THE_TIME_LIMIT, { caseId: bodyCase.id, place }));
+/** The inline step of a durable body that makes calls until the drain of its worker stops it. Its answer: whether the body
+ * makes one more call. The first body of a run gets no other answer than yes. A later body gets the recorded answers, and
+ * the first new answer ends its calls. */
+const ONE_MORE_CALL = defineTask({
+  name: "one_more_call",
+  queue: CASES,
+  input: h.object({ caseId: h.string(), place: PLACE }),
+  output: h.bool(),
+  execution: "SHARED_ASYNC",
+  timeout: Duration.milliseconds(FAR_STEP_TIMEOUT_MS),
+  retention: Retention.days(1),
+});
+
+const ANSWERS_ONE_CALL = implement(ONE_MORE_CALL, async (_attempt, { caseId, place }) => ok(bodiesOfRun({ ...place, caseId }).length === 1));
+
+/** A call of a durable body that got no value, and is no stop of the body. */
+class CallFailed extends Error {}
+
+/** Runs own code and a call of the context in turns. The first call after the stop of the worker gives no answer. */
+async function makesCalls(bodyCase: BodyEndCase, ctx: WorkflowContext, place: Place, writer: BodyWriter): Promise<void> {
+  for (;;) {
+    if (writer.number === 1) {
+      await runsFor(writer, 2 * LINE_EVERY_MS);
+    }
+
+    const answer = await ctx.runInlineStep(ONE_MORE_CALL, { caseId: bodyCase.id, place });
+
+    if (answer.kind !== "COMPLETED") {
+      throw new CallFailed(`an inline step of the durable body has the outcome ${JSON.stringify(answer)}`);
+    }
+
+    if (!answer.value) {
+      return;
+    }
   }
 }
 
-/** The durable function that no call stops: its body does its deed and returns. */
-function durableProgramWithNoStop(bodyCase: BodyEndCase, workflow: DurableFunctionDefinition<Place, null, never>): WorkflowImplementation | NoProgram {
+/** The stops that a durable body sees in a call of its context. */
+type StopInACall = Exclude<BodyEndCase["stop"], "NOTHING" | "TIMEOUT" | "NEW_SEGMENT">;
+
+/** The call of the context in which the first durable body of a case stops. The next body gets its answer. */
+async function callThatStops(bodyCase: BodyEndCase, stop: StopInACall, ctx: WorkflowContext, place: Place, writer: BodyWriter): Promise<void> {
+  switch (stop) {
+    case "SUSPEND":
+      return ctx.sleep(Duration.milliseconds(SUSPEND_MS));
+    case "WAIT_FOR_A_STEP":
+      return ignore(await ctx.runStep(ENDS_AT_ONCE, place));
+    case "WAKE_UP_TIME_LIMIT":
+      return ignore(await ctx.runInlineStep(UNTIL_THE_TIME_LIMIT, { caseId: bodyCase.id, place }));
+    case "OPERATOR_CANCEL":
+      return ignore(await ctx.runInlineStep(ENDS_AT_ONCE, place));
+    case "WORKER_DRAIN":
+      return makesCalls(bodyCase, ctx, place, writer);
+  }
+}
+
+/** The own code of the first durable body of a case, before the call that stops it. The cancel of the run and the drain of the
+ * worker come in this time, so the next call of the body meets them. */
+async function waitsForItsStop(stop: StopInACall, place: Place, writer: BodyWriter): Promise<void> {
+  switch (stop) {
+    case "OPERATOR_CANCEL":
+    case "WORKER_DRAIN":
+      return runsUntil(writer, () => isStopMade(place));
+    case "WAKE_UP_TIME_LIMIT":
+      return runsFor(writer, BEFORE_THE_CALL_MS);
+    case "SUSPEND":
+    case "WAIT_FOR_A_STEP":
+      return;
+  }
+}
+
+/** The durable function whose first body makes no call: it does its deed, and gives its end when the deed is over. A later
+ * body returns at once. */
+function durableProgramWithNoCall(bodyCase: BodyEndCase, workflow: DurableFunctionDefinition<Place, null, never>): WorkflowImplementation | NoProgram {
   const deed = deedOf(bodyCase.does);
 
   if (deed === "NO_PROGRAM" || deed === "READS_ITS_REQUEST") {
     return "NO_PROGRAM";
   }
 
-  return implement(workflow, async (_ctx, place) => deed(startBody({ ...place, caseId: bodyCase.id, number: "COUNTED" }), () => false));
+  return implement(workflow, async (ctx, place) => {
+    const writer = startBody({ ...place, caseId: bodyCase.id, number: "COUNTED" });
+
+    if (writer.number > 1) {
+      writer.ends();
+
+      return ok(null);
+    }
+
+    const returned = await deed(writer, () => false);
+
+    if (bodyCase.stop !== "NEW_SEGMENT") {
+      return returned;
+    }
+
+    const segment = ctx.newSegment(workflow, place);
+
+    if (segment.kind === "ERR") {
+      throw new Error(`the durable body gets no new segment: ${JSON.stringify(segment)}`);
+    }
+
+    return segment.value;
+  });
 }
 
-/** The durable function whose first body stops in a call of its context. The call answers in the next wake-up, and the body
- * returns. */
-function durableProgramWithStop(bodyCase: BodyEndCase, stop: "SUSPEND" | "WAKE_UP_TIME_LIMIT", workflow: DurableFunctionDefinition<Place, null, never>): WorkflowImplementation | NoProgram {
+/** The durable function whose first body stops in a call of its context. The call answers in the next body, which returns. */
+function durableProgramWithStop(bodyCase: BodyEndCase, stop: StopInACall, workflow: DurableFunctionDefinition<Place, null, never>): WorkflowImplementation | NoProgram {
   const deeds = deedsAtACall(bodyCase.does);
 
   if (deeds === "NO_PROGRAM") {
@@ -563,17 +693,16 @@ function durableProgramWithStop(bodyCase: BodyEndCase, stop: "SUSPEND" | "WAKE_U
 
     if (writer.number === 1) {
       await deeds.beforeTheCall(writer);
-
-      if (stop === "WAKE_UP_TIME_LIMIT") {
-        await runsFor(writer, BEFORE_THE_CALL_MS);
-      }
+      await waitsForItsStop(stop, place, writer);
     }
 
     try {
-      await callThatStops(bodyCase, stop, ctx, place);
+      await callThatStops(bodyCase, stop, ctx, place, writer);
     } catch (signal) {
-      writer.seesItsStop();
-      await deeds.withItsSignal(writer);
+      if (!(signal instanceof CallFailed)) {
+        writer.seesItsStop();
+        await deeds.withItsSignal(writer);
+      }
 
       throw signal;
     }
@@ -594,13 +723,17 @@ function durableProgram(bodyCase: BodyEndCase): Program | NoProgram {
 function durableFlowOf(bodyCase: BodyEndCase, workflow: DurableFunctionDefinition<Place, null, never>): WorkflowImplementation | NoProgram {
   switch (bodyCase.stop) {
     case "NOTHING":
-      return durableProgramWithNoStop(bodyCase, workflow);
+    case "NEW_SEGMENT":
+      return durableProgramWithNoCall(bodyCase, workflow);
     case "SUSPEND":
+    case "WAIT_FOR_A_STEP":
     case "WAKE_UP_TIME_LIMIT":
-      return durableProgramWithStop(bodyCase, bodyCase.stop, workflow);
-    case "TIMEOUT":
     case "OPERATOR_CANCEL":
+      return durableProgramWithStop(bodyCase, bodyCase.stop, workflow);
     case "WORKER_DRAIN":
+      // A body that never ends stays in its own code, and makes no call that could stop it.
+      return bodyCase.does === "NEVER_ENDS" ? durableProgramWithNoCall(bodyCase, workflow) : durableProgramWithStop(bodyCase, bodyCase.stop, workflow);
+    case "TIMEOUT":
       return "NO_PROGRAM";
   }
 }
@@ -649,29 +782,60 @@ export function waitingTask(kind: ExecutionKind): TaskDefinition<Place, null, ne
   return defineTask({ ...PARTS, queue: WAITING, name: `waits_for_a_seat_${kind.toLowerCase()}`, execution: kind, timeout: Duration.milliseconds(FAR_TIMEOUT_MS) });
 }
 
-/** What a worker of the suite serves: the cases, the kinds of its seats, and its child processes. */
-export interface WorkerPlan {
+/** The task of the run beside a body on a seat of the kind `kind`. */
+export function taskBeside(kind: ExecutionKind): TaskDefinition<Place, null, never> {
+  return defineTask({ ...PARTS, queue: CASES, name: `runs_beside_a_body_${kind.toLowerCase()}`, execution: kind, timeout: Duration.milliseconds(FAR_TIMEOUT_MS) });
+}
+
+/** The stage that can show `bodyCase`. Pure. */
+export function stageOf({ beside, stop }: BodyEndCase): Stage {
+  if (beside === "A_RUN_WITH_TIME") {
+    return "ONE_PROCESS_WITH_TWO_SEATS";
+  }
+
+  switch (stop) {
+    case "WAIT_FOR_A_STEP":
+      return "WAKE_UPS_THAT_LINGER";
+    case "WORKER_DRAIN":
+      return "A_SECOND_WORKER_TAKES_OVER";
+    case "NOTHING":
+    case "TIMEOUT":
+    case "WAKE_UP_TIME_LIMIT":
+    case "OPERATOR_CANCEL":
+    case "SUSPEND":
+    case "NEW_SEGMENT":
+      return "SEATS_THAT_RUNS_WAIT_FOR";
+  }
+}
+
+/** What the worker of a stage serves. `waited`: the kinds of the seats that runs wait for all the time. */
+export interface StagePlan {
+  readonly stage: Stage;
   readonly cases: readonly BodyEndCase[];
-  readonly kinds: readonly ExecutionKind[];
-  readonly processes: "MANY_WITH_ONE_SEAT" | "ONE_WITH_TWO_SEATS";
+  readonly waited: readonly ExecutionKind[];
+}
+
+/** The body of `task` holds its seat for `milliseconds` and writes its lines in the name of the task. */
+function holdsItsSeat(task: TaskDefinition<Place, null, never>, milliseconds: number): TaskImplementation {
+  return implement(task, async (attempt, place) => {
+    await goesOn(startBody({ ...place, caseId: task.name, number: attempt.number }), milliseconds);
+
+    return ok(null);
+  });
 }
 
 /** The definitions of the worker with `plan`, and of the test. */
-export function definitionsOf({ cases, kinds }: WorkerPlan): Definitions {
+export function definitionsOf({ cases, waited }: StagePlan): Definitions {
   const programs = cases.map((bodyCase) => programOf(bodyCase)).filter((program) => program !== "NO_PROGRAM");
 
-  const waitingRuns = kinds.map((kind) => {
-    const task = waitingTask(kind);
-
-    return implement(task, async (attempt, place) => {
-      await goesOn(startBody({ ...place, caseId: task.name, number: attempt.number }), WAITING_RUN_MS);
-
-      return ok(null);
-    });
-  });
-
   return Definitions({
-    tasks: [...programs.flatMap((program) => program.tasks), RUNS_UNTIL_THE_TIME_LIMIT, ...waitingRuns],
+    tasks: [
+      ...programs.flatMap((program) => program.tasks),
+      RUNS_UNTIL_THE_TIME_LIMIT,
+      RUNS_THE_STEP_THAT_ENDS_AT_ONCE,
+      ANSWERS_ONE_CALL,
+      ...waited.flatMap((kind) => [holdsItsSeat(waitingTask(kind), WAITING_RUN_MS), holdsItsSeat(taskBeside(kind), RUN_BESIDE_MS)]),
+    ],
     workflows: programs.flatMap((program) => program.workflows),
   });
 }
