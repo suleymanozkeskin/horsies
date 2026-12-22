@@ -42,6 +42,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Duration as ChronoDuration, TimeZone, Utc};
+use tokio_postgres::error::SqlState;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{
@@ -79,8 +80,8 @@ use crate::core::history::rerun::caller::{
 };
 use crate::core::width::item_index_i32;
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, Transaction, TypedStatement,
-    WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, StatementFailure, Transaction,
+    TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::signals::{SignalDelivery, SignalSendAnswer, SignalSender};
 use crate::workflow_engine::start_statement::{StartLineage, StartWorkflowError};
@@ -387,9 +388,19 @@ static PROBE_HORSIES_HELD_CALL: TypedStatement = TypedStatement::new(
 );
 
 /// The status of one caller's transaction, as `pg_xact_status` reads it.
+///
+/// `pg_xact_status` refuses an id that the server did not come to. A standby
+/// that is behind did not come to a transaction that the primary has, so there
+/// the id reads as in progress. A server that is not in recovery gives out the
+/// ids itself, so its refusal is a proof that it never gave this one.
 static CALLER_TRANSACTION_STATUS: TypedStatement = TypedStatement::new(
     "outbox_caller_transaction_status",
-    "SELECT pg_xact_status(($1::text)::xid8) AS status",
+    "SELECT CASE \
+         WHEN pg_is_in_recovery() \
+              AND ($1::text)::xid8 >= pg_snapshot_xmax(pg_current_snapshot()) \
+         THEN 'in progress' \
+         ELSE pg_xact_status(($1::text)::xid8) \
+     END AS status",
     &[ParameterType::Int8],
 );
 
@@ -915,7 +926,8 @@ pub enum CallAnswerOutcome {
     /// Caller's transaction may still be open (shared range lock or app-DB
     /// advisory call lock is still held, or period range is still open).
     NotCommittedYet,
-    /// Caller's transaction definitely did not commit.
+    /// The database has no commit of the caller's transaction, and none can
+    /// come: the transaction rolled back, or a failover lost its commit.
     NotCommitted,
     /// Retention swept or detached/dropped/purged the call's record before the
     /// answer was read.
@@ -2950,6 +2962,12 @@ async fn insert_into_app_outbox(
 /// Resolves the outcome of a same-database caller-transaction call (either
 /// inline or held in `horsies_caller_commands`).
 ///
+/// With no committed record, a held call that names its caller transaction is
+/// answered by the status of that transaction. An open transaction goes on with
+/// the order below. So does a transaction id that the server never gave, and
+/// its [`CallAnswerOutcome::NotCommittedYet`] is
+/// [`CallAnswerOutcome::NotCommitted`], because no open transaction has the id.
+///
 /// Classification order when no committed record is found:
 /// 1. Any period partition range in state `3` (detaching), `4` (dropped), `5`
 ///    (pinned), or closed with `purged_at IS NOT NULL` ->
@@ -3272,10 +3290,30 @@ async fn call_answer_horsies_held(
             CallerTransactionStatus::Committed => {
                 return answer_after_the_commit(&mut conn, log, call, transaction, deadline).await
             }
+            CallerTransactionStatus::NeverGiven => {
+                let absence =
+                    classify_absent_partition_ranges(&rows, &PROBE_HORSIES_HELD_CALL, sweep_loss)?;
+                return Ok(answer_of_a_transaction_never_given(absence));
+            }
             CallerTransactionStatus::InProgress => {}
         }
     }
     classify_absent_partition_ranges(&rows, &PROBE_HORSIES_HELD_CALL, sweep_loss)
+}
+
+/// The answer of a held call with no command row whose caller transaction the
+/// server never gave. `absence` is what the retention says about the missing
+/// row: a row that it may have deleted stays unknowable, because a database that
+/// was restored into another server has none of its old transaction ids. Pure.
+fn answer_of_a_transaction_never_given(absence: CallAnswerOutcome) -> CallAnswerOutcome {
+    match absence {
+        CallAnswerOutcome::NotCommittedYet => CallAnswerOutcome::NotCommitted,
+        answer @ (CallAnswerOutcome::NotCommitted
+        | CallAnswerOutcome::OutcomeUnknowable(_)
+        | CallAnswerOutcome::Applied(_)
+        | CallAnswerOutcome::RefusedAtApply(_)
+        | CallAnswerOutcome::NotYetApplied) => answer,
+    }
 }
 
 /// The status that `pg_xact_status` gives for one caller transaction.
@@ -3283,9 +3321,16 @@ async fn call_answer_horsies_held(
 enum CallerTransactionStatus {
     Committed,
     Aborted,
+    /// The transaction is open, or the server is a standby that has not received
+    /// its end.
     InProgress,
     /// NULL: the transaction is older than the commit log that the server keeps.
     Unknown,
+    /// The refusal of an id in the future: the server gives out ids in order and
+    /// did not come to this one. The app got it from the server before a
+    /// failover to a standby that had not received the transaction, or from
+    /// another server that had the database.
+    NeverGiven,
 }
 
 /// Reads the status of `transaction` with `pg_xact_status`. Reads only.
@@ -3304,9 +3349,16 @@ async fn caller_transaction_status(
         .bind()
         .value(&transaction_id)
         .finish();
-    let rows = query_on(conn, log, &bound, deadline)
-        .await
-        .map_err(BrokerError::from)?;
+    let rows = match query_on(conn, log, &bound, deadline).await {
+        Ok(rows) => rows,
+        // `pg_xact_status` has this code for an id in the future only.
+        Err(StatementFailure::StatementRefused { cause, .. })
+            if *cause.server_error().code() == SqlState::INVALID_PARAMETER_VALUE =>
+        {
+            return Ok(CallerTransactionStatus::NeverGiven);
+        }
+        Err(failure) => return Err(BrokerError::from(failure).into()),
+    };
     let row = one_row(rows, &CALLER_TRANSACTION_STATUS).map_err(BrokerError::from)?;
     let status: Option<String> =
         column(&row, &CALLER_TRANSACTION_STATUS, "status").map_err(BrokerError::from)?;
@@ -4709,6 +4761,53 @@ mod tests {
             ) => assert_eq!(transaction.as_i64(), 3),
             other => panic!("expected CallerTransactionStatusUnknown, got {other:?}"),
         }
+    }
+
+    /// The app kept a held call of a transaction that committed, and the server
+    /// that has the database after a failover did not receive the commit: the
+    /// next transaction id of this server is below the id of the call.
+    #[tokio::test]
+    async fn a_held_call_whose_commit_a_failover_lost_reads_not_committed() {
+        let fx = TaskSendFixture::new().await;
+        let db_name = AppDatabaseName::parse("main").expect("valid db name");
+        let command_id = fx.mint_id_at_db_now().await;
+        let call = DeferredCallRecord {
+            app_database: db_name.clone(),
+            storage: DeferredCallStorage::SameDbHeld,
+            verb: DeferredVerb::of(CallerCommandKind::TaskSend, Keying::Keyed),
+            command_id,
+            caller_transaction: Some(CallerTransactionId::for_test(i64::MAX / 2)),
+            run_entries: vec![DeferredRunEntry::in_class(command_id, fx.period_14d_class)],
+            definition: RunDefinition::Task {
+                task_name: "plain_task".to_owned(),
+            },
+        };
+
+        let answer = call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call).await;
+        assert!(
+            matches!(answer, Ok(CallAnswerOutcome::NotCommitted)),
+            "got {answer:?}"
+        );
+
+        // A record that the retention may have deleted: the call can have applied before the
+        // database came to this server.
+        let _ = sql::query(
+            "UPDATE horsies.horsies_sweep_marks \
+             SET deleted_below = horsies.horsies_now() + interval '2 hours' WHERE record_kind = 1",
+        )
+        .execute(&fx.pool)
+        .await
+        .expect("raise the sweep mark of the caller commands");
+        let answer = call_answer_horsies(&fx.core, StatementLog::Off, &db_name, &call).await;
+        assert!(
+            matches!(
+                answer,
+                Ok(CallAnswerOutcome::OutcomeUnknowable(
+                    OutcomeUnknowableReason::SweptPastMark { .. }
+                ))
+            ),
+            "got {answer:?}"
+        );
     }
 
     #[tokio::test]
