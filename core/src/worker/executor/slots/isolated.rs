@@ -38,15 +38,17 @@
 //!   the pools ([`super::defects`]).
 //! - An operator cancel routed to the run ([`CancelBell`]) sends
 //!   `cancel_run` to the child. The child ends the run as cancelled
-//!   (`run_cancelled`), and the end is `Cancelled`: the cancel statement
-//!   recorded the attempt, and nothing is written. The deadline stays a
+//!   (`run_cancelled`), and the end is `Cancelled`: its write ends the task
+//!   run cancelled, with the cause of the stop request. The deadline stays a
 //!   bound; with [`IsolatedCancelStop::KillAfterGrace`] the slot also kills
 //!   the child once the grace after the cancel passed. A child killed or
 //!   lost after the cancel ends the run as `Cancelled` too, or as the
-//!   stop-requested occupant of the exit of the child. Work that a cancelled
-//!   body left on its loop retires the child. A result that the child sent before
-//!   it read the cancel is the end, as without a cancel; its write finds the
-//!   row moved.
+//!   stop-requested occupant of the exit of the child. A result that the
+//!   child sent before it read the cancel is the end, as without a cancel;
+//!   its write ends the task run cancelled and drops the result.
+//! - Work that a stopped body left and that did not stop can still take
+//!   effect. The slot kills the child first, and gives the end of the run
+//!   once the exit was seen, as for the left work of a body that returned.
 //! - A stop for a lost claim routed to the run sends `cancel_run` with the
 //!   cause `claim_lost`, then kills the child after the task's
 //!   `cancel_grace_micros` when it declares one, else at once
@@ -55,7 +57,7 @@
 //!   it read the stop is the end, as without a stop; its write finds the row
 //!   not held.
 
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -192,8 +194,9 @@ enum EndAtLoss {
     ClaimLost(LostClaimEnd),
     /// The worker killed the child at the deadline of the task.
     TimedOut { timeout: TaskTimeoutMicros },
-    /// An end that the loss does not change: what the body returned, or the
-    /// stop of a stop request whose child the worker killed.
+    /// An end that the loss does not change: what the body returned, the end
+    /// of a stopped run that the child reported, or the stop of a stop
+    /// request whose child the worker killed.
     Own(AttemptEnd),
     /// The task has no end of its own: it is the occupant of the exit of its
     /// child, by the trigger of the rule `trigger`.
@@ -352,7 +355,9 @@ impl TaskAnswer {
     fn settle(&self, answer: Answer, channel: &ChildChannel, lost: ChildLost, end: EndAtLoss) {
         let occupant = self.occupant;
         match end {
-            EndAtLoss::ClaimLost(end) => answer.send(AttemptEnd::ClaimLost(end)),
+            EndAtLoss::ClaimLost(end) | EndAtLoss::Own(AttemptEnd::ClaimLost(end)) => {
+                answer.send(AttemptEnd::ClaimLost(end));
+            }
             end
             @ (EndAtLoss::TimedOut { .. } | EndAtLoss::Own(_) | EndAtLoss::WithChild { .. }) => {
                 self.board
@@ -1624,8 +1629,8 @@ async fn end_after_stop(
             if cancelled.task_id == task_id =>
         {
             drop(held);
-            answer.send(reported_after_stop(cause, &cancelled));
-            after_cancelled_run(&cancelled)
+            let end = reported_after_stop(cause, &cancelled);
+            answer_stopped_run(channel, log, &cancelled, end, answer).await
         }
         FirstAnswer::Wait(FrameWait::Frame(ChildFrame::Result(result)))
             if result.task_id == task_id =>
@@ -1708,15 +1713,64 @@ fn cancelled_end(cancelled: &RunCancelledFrame) -> AttemptEnd {
     ))
 }
 
-/// What the slot does after a cancelled run that the child reported: a child
-/// that ends itself is not served; work that the body left retires the
-/// child; else the child serves on. Pure.
-fn after_cancelled_run(cancelled: &RunCancelledFrame) -> AfterRun {
+/// What follows a stopped run that the child reported (`run_cancelled`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum AfterStoppedRun {
+    /// The child serves on, and `rss` decides a recycle.
+    ServesOn { rss: RssReading },
+    /// The child ends itself: the slot sends it no task.
+    EndsItself,
+    /// `alive` pieces of the work of the body did not stop: the child is
+    /// killed before the run ends.
+    KillForLeftWork { alive: NonZeroU64 },
+}
+
+/// What follows the stopped run that the child reported with `cancelled`.
+/// Pure.
+fn after_stopped_run(cancelled: &RunCancelledFrame) -> AfterStoppedRun {
     match (&cancelled.task_loop, cancelled.child) {
-        (_, ChildAfterFrame::EndsItself) => AfterRun::EndsItself,
-        (CancelledLoop::WorkLeft(_), ChildAfterFrame::ServesOn) => AfterRun::Retire,
+        (CancelledLoop::WorkLeft(left), _) => AfterStoppedRun::KillForLeftWork {
+            alive: left.count(),
+        },
+        (CancelledLoop::NoLeftWork(_), ChildAfterFrame::EndsItself) => AfterStoppedRun::EndsItself,
         (CancelledLoop::NoLeftWork(_), ChildAfterFrame::ServesOn) => {
-            AfterRun::Serve { rss: cancelled.rss }
+            AfterStoppedRun::ServesOn { rss: cancelled.rss }
+        }
+    }
+}
+
+/// Answers a stopped run with `end`, which the child reported with
+/// `cancelled`. The child of a body whose work did not stop is killed first,
+/// and the run ends once none of its code can still write, as after
+/// [`ChildFrame::LeftWorkStuck`].
+async fn answer_stopped_run(
+    channel: &mut ChildChannel,
+    log: AttemptLog,
+    cancelled: &RunCancelledFrame,
+    end: AttemptEnd,
+    answer: &mut TaskAnswer,
+) -> AfterRun {
+    match after_stopped_run(cancelled) {
+        AfterStoppedRun::ServesOn { rss } => {
+            answer.send(end);
+            AfterRun::Serve { rss }
+        }
+        AfterStoppedRun::EndsItself => {
+            answer.send(end);
+            AfterRun::EndsItself
+        }
+        AfterStoppedRun::KillForLeftWork { alive } => {
+            tracing::warn!(
+                task_run_id = %cancelled.task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                alive = alive.get(),
+                "the work a stopped task left did not stop; killing its child",
+            );
+            let lost = lost_after_kill(channel).await;
+            answer.end_at_loss(channel, lost, EndAtLoss::Own(end));
+            AfterRun::ChildGone {
+                finished: TasksFinished::AtLeastOne,
+                reason: ReplaceReason::LeftoverWork,
+            }
         }
     }
 }

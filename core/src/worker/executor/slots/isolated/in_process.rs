@@ -24,8 +24,8 @@ use super::super::in_process::{
 };
 use super::super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::{
-    after_cancelled_run, grace_end_of, isolated_leftover_backstop, killed_after_stop,
-    left_work_grace_of, reported_after_stop, stopped_run_at_loss, timeout_end, AfterRun,
+    after_stopped_run, grace_end_of, isolated_leftover_backstop, killed_after_stop,
+    left_work_grace_of, reported_after_stop, stopped_run_at_loss, timeout_end, AfterStoppedRun,
     CancelBound, CancelSent, EndAtLoss, IsolatedOccupant, ProgressNotGrowing, RunClock,
     EXIT_OF_THE_CHILD,
 };
@@ -208,13 +208,11 @@ async fn end_after_stop(
             {
                 return RunOver {
                     end: reported_after_stop(cause, &cancelled),
-                    child: match after_cancelled_run(&cancelled) {
-                        AfterRun::Serve { .. } => ChildAfterRun::ServesOn,
-                        AfterRun::Retire
-                        | AfterRun::EndsItself
-                        | AfterRun::ChildGone { .. }
-                        | AfterRun::Defect(_)
-                        | AfterRun::NothingRan => ChildAfterRun::Ended,
+                    child: match after_stopped_run(&cancelled) {
+                        AfterStoppedRun::ServesOn { .. } => ChildAfterRun::ServesOn,
+                        AfterStoppedRun::EndsItself | AfterStoppedRun::KillForLeftWork { .. } => {
+                            ChildAfterRun::Ended
+                        }
                     },
                 }
             }

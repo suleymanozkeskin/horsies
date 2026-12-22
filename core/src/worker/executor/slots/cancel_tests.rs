@@ -18,18 +18,18 @@ use super::dispatch::CancelledEnd;
 use super::route::IsolatedCancelStop;
 use super::scripted::{
     act_on_runs, answer_of, boot, cancel_fired, claimed_at, isolated_config, isolated_init, layout,
-    read_frame, reported, run_cancelled, run_ref, run_stuck, send, shared_async_init,
-    shared_cancelled, shared_config, shared_result, shared_thread_init, shell,
+    process_ended, read_frame, reported, run_cancelled, run_ref, run_stuck, send, serving,
+    shared_async_init, shared_cancelled, shared_config, shared_result, shared_thread_init, shell,
     start_isolated_with_live, start_shared_with_live, started_at, submit_isolated,
     submit_isolated_with_cancel_stop, submit_shared, task, ticket, tickets, timeout_micros, until,
-    Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::seat_runs::{
     CancelSend, CloseCulprit, CloseReason, LossSight, OutOfTurn, RunStopReport, RunStopSent,
     RunWork, SeatRun, SeatRuns, SharedChildKind, StopReportFrame, StopStep,
 };
 use super::*;
-use crate::events::{AttemptStart, OperatorCancelEnd};
+use crate::events::{AttemptStart, LostClaimEnd, OperatorCancelEnd};
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};
 use crate::worker::executor::protocol::{
     CancelGraceMicros, CancelledBody, CancelledLoop, ChildAfterFrame, ChildFrame, LeftoverName,
@@ -72,6 +72,11 @@ fn on_cancel(frames: &[ChildFrame]) -> String {
 /// Wait until the registry holds a dispatch of `task`, then route its
 /// cancel as the cancel router does.
 async fn route_cancel_when_held(live: &LiveDispatches, task: &ClaimedTask) {
+    route_stop_when_held(live, task, StopCause::OperatorCancel).await;
+}
+
+/// As [`route_cancel_when_held`], for a stop for `cause`.
+async fn route_stop_when_held(live: &LiveDispatches, task: &ClaimedTask, cause: StopCause) {
     until("the run of the task is held", STATE_WAIT, &[], || {
         live.held_task_ids().contains(&task.task_id)
     })
@@ -79,7 +84,7 @@ async fn route_cancel_when_held(live: &LiveDispatches, task: &ClaimedTask) {
     assert_eq!(
         live.request_stop(
             AttemptFenceKey::new(task.task_id, task.claim_generation),
-            StopCause::OperatorCancel,
+            cause,
         ),
         StopRouting::Routed
     );
@@ -557,63 +562,74 @@ async fn a_deadline_before_the_cancel_is_a_timeout() {
     stop_isolated(pool, spawner).await;
 }
 
-/// Work that a cancelled body left on its loop retires the child: the next
-/// task runs on a new child.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn work_left_by_a_cancelled_body_retires_the_child() {
-    let dir = TestDir::new();
-    let first = task(1, ExecutionMode::Isolated);
-    let second = task(2, ExecutionMode::Isolated);
+/// The children of a test in which the body of `first` left work that does not
+/// stop: the first child reports the stopped run and lives on with that work,
+/// and the second one runs `second`.
+fn children_after_left_work(dir: &TestDir, first: &ClaimedTask, second: &ClaimedTask) -> String {
     let left =
         LoopHoldsTasks::new(NonZeroU64::MIN, vec![LeftoverName::cut("_write_after")]).unwrap();
-    let first_child = isolated_child_answering_the_cancel(
-        &first,
-        &send(&[run_cancelled(
-            &first,
-            CancelledBody::Ran,
-            CancelledLoop::WorkLeft(left),
-        )]),
-    );
+    let stopped = run_cancelled(first, CancelledBody::Ran, CancelledLoop::WorkLeft(left));
+    let first_child =
+        isolated_child_answering_the_cancel(first, &format!("{}exec sleep 60", send(&[stopped])));
     let second_child = format!(
         "{}{}",
         boot(&isolated_init()),
         super::scripted::answer_runs(
-            &[(&second, vec![super::scripted::result_frame(&second, 2)])],
+            &[(second, vec![super::scripted::result_frame(second, 2)])],
             1
         )
     );
-    let script = format!(
+    format!(
         "{}case $n in 1) {first_child};; *) {second_child};; esac",
-        ticket(&dir)
-    );
-    let spawner = Spawner::start().unwrap();
-    let live = LiveDispatches::default();
-    let (pool, board) =
-        start_isolated_with_live(&spawner, 1, isolated_config(shell(&script)), live.clone());
-
-    let receiver = submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline);
-    route_cancel_when_held(&live, &first).await;
-    assert_eq!(
-        answer_of(receiver).await,
-        cancelled(OperatorCancelEnd::ReturnedAfterSignal)
-    );
-    assert_eq!(
-        answer_of(submit_isolated(
-            &pool,
-            &second,
-            IsolatedDeadline::NoDeadline
-        ))
-        .await,
-        reported(2)
-    );
-    until(
-        "a second child ran the next task",
-        STATE_WAIT,
-        &[Shown::Board(&board), Shown::Tickets(&dir)],
-        || tickets(&dir) == 2,
+        ticket(dir)
     )
-    .await;
-    stop_isolated(pool, spawner).await;
+}
+
+/// Work that a stopped body left and that did not stop can still take effect:
+/// the child is killed first, and the end of the run comes after its exit, for
+/// a cancel and for a lost claim. The next task runs on a new child.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopped_body_that_left_work_ends_after_the_exit_of_its_child() {
+    for (cause, end) in [
+        (
+            StopCause::OperatorCancel,
+            cancelled(OperatorCancelEnd::ReturnedAfterSignal),
+        ),
+        (
+            StopCause::ClaimLost,
+            AttemptEnd::ClaimLost(LostClaimEnd::ReportedByChild {
+                start: reported_start(),
+            }),
+        ),
+    ] {
+        let dir = TestDir::new();
+        let first = task(1, ExecutionMode::Isolated);
+        let second = task(2, ExecutionMode::Isolated);
+        let script = children_after_left_work(&dir, &first, &second);
+        let spawner = Spawner::start().unwrap();
+        let live = LiveDispatches::default();
+        let (pool, board) =
+            start_isolated_with_live(&spawner, 1, isolated_config(shell(&script)), live.clone());
+        let child = serving(&board, 0).await;
+
+        let receiver = submit_isolated_with_cancel_stop(
+            &pool,
+            &first,
+            IsolatedDeadline::NoDeadline,
+            IsolatedCancelStop::KillAfterGrace(CancelGraceMicros::new(10_000_000).unwrap()),
+        );
+        route_stop_when_held(&live, &first, cause).await;
+
+        assert_eq!(answer_of(receiver).await, end, "{cause:?}");
+        assert!(
+            process_ended(child.as_pid_t()),
+            "{cause:?}: the run ended while the work of its body could still take effect"
+        );
+        let next = submit_isolated(&pool, &second, IsolatedDeadline::NoDeadline);
+        assert_eq!(answer_of(next).await, reported(2), "{cause:?}");
+        assert_eq!(tickets(&dir), 2, "{cause:?}: the children");
+        stop_isolated(pool, spawner).await;
+    }
 }
 
 // ---------------------------------------------------------------------------

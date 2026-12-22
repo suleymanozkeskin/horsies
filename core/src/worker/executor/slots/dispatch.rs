@@ -220,10 +220,9 @@ pub enum TimeoutCancel {
     Ended(CancelEnd),
 }
 
-/// How a run whose task an operator cancelled ended, as its slot saw it.
-/// The cancel statement recorded the attempt as `CANCELLED` and moved the
-/// row to history before the worker learned of it, so the worker writes
-/// nothing for any of these ends.
+/// How a run whose task an operator cancelled ended, as its slot saw it. The
+/// write of each of these ends ends the task run cancelled, with the cause of
+/// the stop request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelledEnd {
     /// The child reported the end of the cancelled run (`run_cancelled`, or
