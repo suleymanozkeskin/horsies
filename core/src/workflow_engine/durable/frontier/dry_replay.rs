@@ -298,6 +298,7 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         notice_pump: Arc::clone(&inputs.notice_pump),
         emitted_notices: false,
         hook_targets: Arc::new(HookTargetCache::new()),
+        listed_tasks: std::collections::HashMap::new(),
         registry_cache: Arc::new(
             crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
         ),

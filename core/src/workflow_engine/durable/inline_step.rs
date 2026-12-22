@@ -546,7 +546,7 @@ where
             steps_leaf: &steps_leaf,
             outcomes_leaf: &outcomes_leaf,
             task_run_id,
-            task_name_id,
+            task_name_id: req.task.task_name_id,
             attempt,
             began_at,
         };

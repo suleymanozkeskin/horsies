@@ -172,6 +172,7 @@ impl OneSeat {
             | ChildFrame::IsolatedEndPath(_)
             | ChildFrame::HandlerStats(_)
             | ChildFrame::NoticeEvents(_)
+            | ChildFrame::FeedWritten
             | ChildFrame::AttemptCall(_)
             | ChildFrame::WakeUpEnded(_)
             | ChildFrame::WakeUpEndNotWritten(_)
