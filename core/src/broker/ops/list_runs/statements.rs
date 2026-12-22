@@ -74,8 +74,11 @@ macro_rules! finish {
 
 /// The task run list: open task runs (phase 1), then ended not-completed task
 /// runs (phase 2). `$1` scope (1 both, 2 open, 3 not completed), `$2` name,
-/// `$3` open queue states, `$4` outcomes, `$5` before, `$6` cursor phase,
-/// `$7` cursor run, `$8` cursor class, `$9` cursor end position, `$10` rows.
+/// `$3` open queue states, `$4` outcomes, `$5` before (the end time of a run of
+/// phase 2), `$6` and `$7` the run and the class below which phase 1 starts,
+/// `$8` to `$10` the end position, the run and the class below which phase 2
+/// starts, `$11` rows. The start of a phase is always given, because the planner
+/// takes no index range from a parameter that can be NULL.
 pub(super) static TASK_RUNS: TypedStatement = TypedStatement::new(
     "ops_list_runs_task_runs",
     concat!(
@@ -86,15 +89,13 @@ pub(super) static TASK_RUNS: TypedStatement = TypedStatement::new(
                      q.retention_class_id AS class, NULL::bigint AS key_xact, \
                      NULL::integer AS key_seq \
               FROM horsies.horsies_attempt_queue q \
-              WHERE $1::smallint IN (1, 2) AND ($6::smallint IS NULL OR $6 = 1) \
+              WHERE $1::smallint IN (1, 2) \
+                AND (q.task_run_id, q.retention_class_id) < ($6::uuid, $7::smallint) \
                 AND ($3::smallint[] IS NULL OR q.state = ANY ($3)) \
                 AND ($2::text IS NULL OR q.task_name_id = \
                      (SELECT n.task_name_id FROM horsies.horsies_task_names n WHERE n.name = $2)) \
-                AND ($5::timestamptz IS NULL OR horsies.horsies_uuid_time(q.task_run_id) < $5) \
-                AND ($6::smallint IS DISTINCT FROM 1 \
-                     OR (q.task_run_id, q.retention_class_id) < ($7::uuid, $8::smallint)) \
               ORDER BY q.task_run_id DESC, q.retention_class_id DESC \
-              LIMIT $10::bigint) \
+              LIMIT $11::bigint) \
              UNION ALL \
              (SELECT 2::smallint, ended.task_run_id, ended.retention_class_id, ended.xact_id, \
                      NULL::integer \
@@ -106,18 +107,17 @@ pub(super) static TASK_RUNS: TypedStatement = TypedStatement::new(
                 WHERE e.task_name_id = n.task_name_id AND e.outcome = o.outcome \
                   AND e.error_code_id IS NOT NULL AND e.origin <> 4 \
                   AND ($5::timestamptz IS NULL OR e.ended_at < $5) \
-                  AND ($6::smallint IS DISTINCT FROM 2 \
-                       OR (e.xact_id, e.task_run_id, e.retention_class_id) \
-                          < ($9::bigint, $7::uuid, $8::smallint)) \
+                  AND (e.xact_id, e.task_run_id, e.retention_class_id) \
+                      < ($8::bigint, $9::uuid, $10::smallint) \
                 ORDER BY e.xact_id DESC, e.task_run_id DESC, e.retention_class_id DESC \
-                LIMIT $10::bigint \
+                LIMIT $11::bigint \
               ) ended \
               WHERE $1::smallint IN (1, 3) AND ($2::text IS NULL OR n.name = $2) \
               ORDER BY ended.xact_id DESC, ended.task_run_id DESC, ended.retention_class_id DESC \
-              LIMIT $10::bigint) \
+              LIMIT $11::bigint) \
            ) u \
            ORDER BY phase, key_xact DESC NULLS LAST, run_id DESC, class DESC \
-           LIMIT $10::bigint \
+           LIMIT $11::bigint \
          )",
         task_tail!(),
         finish!()
@@ -128,10 +128,44 @@ pub(super) static TASK_RUNS: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,
         ParameterType::Int2Array,
         ParameterType::Timestamptz,
-        ParameterType::Int2,
         ParameterType::Uuid,
         ParameterType::Int2,
         ParameterType::Int8,
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int8,
+    ],
+);
+
+/// The open task runs of one state in which a worker holds the entry: claimed,
+/// begun or stop requested. These entries have an index of their own
+/// (`horsies_attempt_queue_lease`), so the list reads no waiting entry. `$1`
+/// name, `$2` queue state, `$3` and `$4` the run and the class below which the
+/// page starts, `$5` rows.
+pub(super) static HELD_TASK_RUNS: TypedStatement = TypedStatement::new(
+    "ops_list_runs_held_task_runs",
+    concat!(
+        position!(),
+        "d AS ( \
+           SELECT 1::smallint AS phase, q.task_run_id AS run_id, \
+                  q.retention_class_id AS class, NULL::bigint AS key_xact, \
+                  NULL::integer AS key_seq \
+           FROM horsies.horsies_attempt_queue q \
+           WHERE q.claimed_at IS NOT NULL AND q.state = $2::smallint \
+             AND ($1::text IS NULL OR q.task_name_id = \
+                  (SELECT n.task_name_id FROM horsies.horsies_task_names n WHERE n.name = $1)) \
+             AND (q.task_run_id, q.retention_class_id) < ($3::uuid, $4::smallint) \
+           ORDER BY q.task_run_id DESC, q.retention_class_id DESC \
+           LIMIT $5::bigint \
+         )",
+        task_tail!(),
+        finish!()
+    ),
+    &[
+        ParameterType::Text,
+        ParameterType::Int2,
+        ParameterType::Uuid,
+        ParameterType::Int2,
         ParameterType::Int8,
     ],
 );
@@ -291,8 +325,79 @@ pub(super) static WORKFLOW_RERUNS: TypedStatement = TypedStatement::new(
     ],
 );
 
-/// The workflow run list. `$1` name, `$2` version, `$3` states (stored
-/// codes), `$4` before, `$5` cursor run, `$6` cursor class, `$7` rows.
+/// The driver of the workflow runs of one open state. `$predicate` is the
+/// predicate of the partial index that holds the runs of the state: the planner
+/// takes a partial index only when the statement names its predicate. The index
+/// gives the runs of each version newest first, so the list reads no ended run.
+/// `$1` name, `$2` version, `$3` state (stored code), `$4` and `$5` the run and
+/// the class below which the page starts, `$6` rows.
+macro_rules! workflow_runs_of_state {
+    ($predicate:literal) => {
+        concat!(
+            "d AS ( \
+               SELECT NULL::smallint AS phase, newest.id AS run_id, \
+                      newest.retention_class_id AS class, NULL::bigint AS key_xact, \
+                      NULL::integer AS key_seq \
+               FROM horsies.horsies_workflow_versions v \
+               JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
+               CROSS JOIN LATERAL ( \
+                 SELECT w.id, w.retention_class_id \
+                 FROM horsies.horsies_workflow_runs w \
+                 WHERE w.workflow_version_id = v.workflow_version_id AND (",
+            $predicate,
+            ") AND w.state = $3::smallint \
+                   AND (w.id, w.retention_class_id) < ($4::uuid, $5::smallint) \
+                 ORDER BY w.id DESC, w.retention_class_id DESC \
+                 LIMIT $6::bigint \
+               ) newest \
+               WHERE ($1::text IS NULL OR f.name = $1) \
+                 AND ($2::smallint IS NULL OR v.version = $2) \
+               ORDER BY newest.id DESC, newest.retention_class_id DESC \
+               LIMIT $6::bigint \
+             )"
+        )
+    };
+}
+
+const WORKFLOW_RUNS_OF_STATE_TYPES: &[ParameterType] = &[
+    ParameterType::Text,
+    ParameterType::Int2,
+    ParameterType::Int2,
+    ParameterType::Uuid,
+    ParameterType::Int2,
+    ParameterType::Int8,
+];
+
+/// The workflow runs of one open state, by the index of the open runs.
+pub(super) static OPEN_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
+    "ops_list_runs_open_workflow_runs",
+    concat!(
+        position!(),
+        workflow_runs_of_state!("w.ended_at IS NULL"),
+        workflow_tail!(),
+        finish!()
+    ),
+    WORKFLOW_RUNS_OF_STATE_TYPES,
+);
+
+/// The workflow runs of one state with a pause or a quarantine, by the index of
+/// the stopped runs.
+pub(super) static STOPPED_WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
+    "ops_list_runs_stopped_workflow_runs",
+    concat!(
+        position!(),
+        workflow_runs_of_state!("w.pause_reason IS NOT NULL OR w.quarantine_reason IS NOT NULL"),
+        workflow_tail!(),
+        finish!()
+    ),
+    WORKFLOW_RUNS_OF_STATE_TYPES,
+);
+
+/// The workflow run list of every state, or of ended states. `$1` name, `$2`
+/// version, `$3` states (stored codes; NULL: every state), `$4` and `$5` the run
+/// and the class below which the page starts, `$6` rows. No index holds the
+/// ended runs of one state by id, so a list of a rare end reads the newer runs
+/// of the other ends too.
 pub(super) static WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
     "ops_list_runs_workflow_runs",
     concat!(
@@ -301,16 +406,15 @@ pub(super) static WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
            SELECT NULL::smallint AS phase, w.id AS run_id, w.retention_class_id AS class, \
                   NULL::bigint AS key_xact, NULL::integer AS key_seq \
            FROM horsies.horsies_workflow_runs w \
-           WHERE ($3::smallint[] IS NULL OR w.state = ANY ($3)) \
+           WHERE (w.id, w.retention_class_id) < ($4::uuid, $5::smallint) \
+             AND ($3::smallint[] IS NULL OR w.state = ANY ($3)) \
              AND ($1::text IS NULL OR w.workflow_version_id IN ( \
                     SELECT v.workflow_version_id \
                     FROM horsies.horsies_workflow_versions v \
                     JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
                     WHERE f.name = $1 AND ($2::smallint IS NULL OR v.version = $2))) \
-             AND ($4::timestamptz IS NULL OR horsies.horsies_uuid_time(w.id) < $4) \
-             AND ($5::uuid IS NULL OR (w.id, w.retention_class_id) < ($5, $6::smallint)) \
            ORDER BY w.id DESC, w.retention_class_id DESC \
-           LIMIT $7::bigint \
+           LIMIT $6::bigint \
          )",
         workflow_tail!(),
         finish!()
@@ -319,7 +423,6 @@ pub(super) static WORKFLOW_RUNS: TypedStatement = TypedStatement::new(
         ParameterType::Text,
         ParameterType::Int2,
         ParameterType::Int2Array,
-        ParameterType::Timestamptz,
         ParameterType::Uuid,
         ParameterType::Int2,
         ParameterType::Int8,

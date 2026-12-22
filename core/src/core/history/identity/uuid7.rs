@@ -11,7 +11,8 @@ use uuid::{Uuid, Variant, Version};
 
 use crate::core::defaults::MAX_CLIENT_CLOCK_SKEW_SECS;
 
-const MAX_UNIX_MILLISECONDS: i64 = (1_i64 << 48) - 1;
+/// The last time that the 48 bits of an id can hold.
+pub(crate) const MAX_UNIX_MILLISECONDS: i64 = (1_i64 << 48) - 1;
 const MAX_COUNTER: u16 = (1_u16 << 12) - 1;
 const RAND_B_MASK: u64 = (1_u64 << 62) - 1;
 /// The most milliseconds that the last id may be ahead of the clock for the

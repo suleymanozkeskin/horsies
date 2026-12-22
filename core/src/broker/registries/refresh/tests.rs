@@ -475,6 +475,51 @@ async fn two_workers_that_write_at_the_same_time_leave_the_registry_to_the_newer
     db.drop().await;
 }
 
+/// A session of a server that makes `REPEATABLE READ` the default of every
+/// transaction.
+async fn repeatable_read_session(db: &TestDatabase) -> Client {
+    let client = db.connect().await;
+    client
+        .batch_execute("SET default_transaction_isolation = 'repeatable read'")
+        .await
+        .expect("set the default of the session");
+    client
+}
+
+/// The registration that waited for the other one reads what that one wrote, so
+/// both take their own ids, also when the default of the server keeps one
+/// snapshot for a transaction.
+#[tokio::test]
+async fn two_registrations_at_once_pass_with_repeatable_read_as_the_default_of_the_server() {
+    let db = TestDatabase::create().await;
+    let observer = db.connect().await;
+    let mut holder = db.connect().await;
+    let held = holder.transaction().await.expect("begin");
+    let _locked = held
+        .execute(
+            "SELECT pg_advisory_xact_lock($1, $2)",
+            &[&REGISTRY_ORDER_LOCK_KEY1, &REGISTRY_ORDER_LOCK_KEY2],
+        )
+        .await
+        .expect("hold the registry lock");
+    let mut old_client = repeatable_read_session(&db).await;
+    let mut new_client = repeatable_read_session(&db).await;
+    let (old_request, new_request) = (old_build(), new_build());
+
+    let (old, new, ()) = tokio::join!(
+        register_worker(&mut old_client, &old_request),
+        register_worker(&mut new_client, &new_request),
+        async {
+            until_two_sessions_wait_for_the_registry(&observer).await;
+            held.commit().await.expect("give the registry lock back");
+        }
+    );
+
+    assert!(old.is_ok(), "{old:?}");
+    assert!(new.is_ok(), "{new:?}");
+    db.drop().await;
+}
+
 /// The longest wait for the two sessions of a race.
 const RACE_WAIT: Duration = Duration::from_secs(20);
 

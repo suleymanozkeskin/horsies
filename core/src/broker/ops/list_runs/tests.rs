@@ -14,6 +14,9 @@ use std::time::Duration;
 
 use uuid::Uuid;
 
+use super::statements::{
+    HELD_TASK_RUNS, OPEN_WORKFLOW_RUNS, STOPPED_WORKFLOW_RUNS, TASK_RUNS, WORKFLOW_RUNS,
+};
 use super::{
     list_runs, NotCompletedEnd, OpenTaskState, RunFilter, RunForm, RunListCursor, RunListRequest,
     RunListRequestError, RunPage, RunPageScan, RunState, RunSubject, RunsBefore, TaskRunScope,
@@ -33,6 +36,7 @@ use crate::catalog::{
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::history::reads::pages::PageRequestError;
+use crate::db::{ParameterType, TypedStatement};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -709,4 +713,223 @@ fn each_workflow_form_lists_as_its_own_run_form() {
         RunForm::of_workflow(WorkflowForm::DurableFunction),
         RunForm::DurableFunction
     );
+}
+
+/// Every run of the list of `filter`, read in pages of one run.
+async fn ids_page_by_page(pool: &crate::db::CorePool, filter: &RunFilter) -> Vec<Uuid> {
+    /// More pages than a list of these tests has.
+    const PAGES_AT_MOST: usize = 20;
+    let mut found = Vec::new();
+    let mut after = None;
+    for _page in 0..PAGES_AT_MOST {
+        let request = RunListRequest::new(filter.clone(), 1, after).expect("a valid request");
+        let page = list_runs(pool, StatementLog::Off, &request)
+            .await
+            .expect("list one page");
+        found.extend(ids(&page));
+        after = page.next_after;
+        if after.is_none() {
+            return found;
+        }
+    }
+    panic!("the list has more than {PAGES_AT_MOST} pages: {found:?}")
+}
+
+/// The list of each state is the part of the list of every run that is in this
+/// state, in the same order, also page by page. The runs here are active, ending
+/// and paused.
+#[tokio::test]
+async fn the_list_of_each_workflow_state_is_the_part_of_the_whole_list_in_this_state() {
+    let (h, [first, _, _, _]) = four_runs().await;
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,
+    };
+    h.command_applies(first, cancel).await;
+    let every_run = workflow_filter(WorkflowRunScope::EveryRun, WorkflowTarget::EveryWorkflow);
+    let every = page_of(&h.pool, every_run, 10).await;
+    assert_eq!(every.items.len(), 4);
+
+    for code in WorkflowRunStateCode::ALL {
+        let of_state = workflow_filter(
+            WorkflowRunScope::InState(code),
+            WorkflowTarget::EveryWorkflow,
+        );
+        let expected: Vec<Uuid> = ids(&every)
+            .into_iter()
+            .zip(&every.items)
+            .filter(|(_id, item)| item.state == RunState::Workflow(code))
+            .map(|(id, _item)| id)
+            .collect();
+        assert_eq!(
+            ids_page_by_page(&h.pool, &of_state).await,
+            expected,
+            "{code:?}"
+        );
+    }
+    h.teardown().await;
+}
+
+/// The highest place of a list by id, as SQL values: the run and the class.
+const TOP: &str = "'ffffffff-ffff-ffff-ffff-ffffffffffff', 32767::int2";
+
+/// The rows that one run of `statement` with `values` reads and then leaves out,
+/// by the generic plan that every statement of a pool gets.
+async fn rows_left_out(
+    client: &tokio_postgres::Client,
+    statement: &TypedStatement,
+    values: &str,
+) -> i64 {
+    let types: Vec<&str> = statement
+        .parameter_types()
+        .iter()
+        .map(|parameter| ParameterType::sql_name(*parameter))
+        .collect();
+    let prepare = format!(
+        "SET plan_cache_mode = force_generic_plan; PREPARE list_page ({}) AS {}",
+        types.join(", "),
+        statement.sql()
+    );
+    client
+        .batch_execute(&prepare)
+        .await
+        .expect("prepare the list");
+    let plan = client
+        .query(
+            &format!("EXPLAIN (ANALYZE, COSTS OFF, TIMING OFF) EXECUTE list_page ({values})"),
+            &[],
+        )
+        .await
+        .expect("explain the list");
+    client
+        .batch_execute("DEALLOCATE list_page")
+        .await
+        .expect("forget the list");
+    plan.iter()
+        .filter_map(|row| {
+            let line: &str = row.get(0);
+            line.trim().strip_prefix("Rows Removed by Filter: ")
+        })
+        .map(|rows| rows.parse::<i64>().expect("a count of rows"))
+        .sum()
+}
+
+/// The ended runs or the waiting entries beside the few that a list wants.
+const MANY: i32 = 5_000;
+
+/// The most rows that a list may read in vain here: far below [`MANY`], and above
+/// the rows of the fixture in another state.
+const FEW: i64 = 20;
+
+/// An active run, a paused run and [`MANY`] newer cancelled runs.
+async fn few_open_runs_below_many_ended_ones() -> (GraphTestHarness, tokio_postgres::Client) {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder("wf.main", 1, |_| Ok(one_task_graph()));
+    let ended = h.start_graph("wf.main", 1, b"{}").await;
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,
+    };
+    h.command_applies(ended, cancel).await;
+    h.drive_until_quiescent(None, 20).await;
+    let _active = h.start_graph("wf.main", 1, b"{}").await;
+    let paused = h.start_graph("wf.main", 1, b"{}").await;
+    h.command_applies(paused, WorkflowRunCommandAction::Pause)
+        .await;
+    tick().await;
+    let newer: Vec<Uuid> = (0..MANY)
+        .map(|_| mint_workflow_id().expect("a run id"))
+        .collect();
+    let client = crate::test_support::connect(h.db.url()).await;
+    let copied = client
+        .execute(
+            "INSERT INTO horsies.horsies_workflow_runs \
+             SELECT copy.* FROM unnest($2::uuid[]) AS made(id) \
+             CROSS JOIN (SELECT to_jsonb(w) AS run FROM horsies.horsies_workflow_runs w \
+                         WHERE w.id = $1 AND w.ended_at IS NOT NULL) AS model \
+             CROSS JOIN LATERAL jsonb_populate_record( \
+                 NULL::horsies.horsies_workflow_runs, \
+                 model.run || jsonb_build_object('id', made.id, 'root_workflow_run_id', made.id) \
+             ) AS copy",
+            &[&ended, &newer],
+        )
+        .await
+        .expect("copy the ended run");
+    assert_eq!(usize::try_from(copied).expect("a count"), newer.len());
+    client
+        .batch_execute("ANALYZE horsies.horsies_workflow_runs")
+        .await
+        .expect("analyze the runs");
+    (h, client)
+}
+
+/// A list of open or stopped runs reads no ended run: the statement names the
+/// predicate of the index that holds them. A page that starts below the ended
+/// runs reads none of them either.
+#[tokio::test]
+async fn a_list_of_few_open_workflow_runs_does_not_read_the_ended_runs() {
+    let (h, client) = few_open_runs_below_many_ended_ones().await;
+
+    let active = format!("NULL, NULL, 1::int2, {TOP}, 11");
+    let left_out = rows_left_out(&client, &OPEN_WORKFLOW_RUNS, &active).await;
+    assert!(left_out <= FEW, "active: {left_out}");
+    let paused = format!("NULL, NULL, 2::int2, {TOP}, 11");
+    let left_out = rows_left_out(&client, &STOPPED_WORKFLOW_RUNS, &paused).await;
+    assert!(left_out <= FEW, "paused: {left_out}");
+    let below_the_ended: Uuid = client
+        .query_one(
+            "SELECT id FROM horsies.horsies_workflow_runs WHERE ended_at IS NULL \
+             ORDER BY id DESC LIMIT 1",
+            &[],
+        )
+        .await
+        .expect("the newest open run")
+        .get(0);
+    let second_page = format!("NULL, NULL, NULL, '{below_the_ended}', 32767::int2, 11");
+    let left_out = rows_left_out(&client, &WORKFLOW_RUNS, &second_page).await;
+    assert!(left_out <= FEW, "a later page: {left_out}");
+    h.teardown().await;
+}
+
+/// The same for the task run list: the claimed entry is found beside many
+/// waiting ones, and a page of open runs starts at its place.
+#[tokio::test]
+async fn a_list_of_few_held_task_runs_does_not_read_the_waiting_entries() {
+    let fixture = TaskSendFixture::new().await;
+    let _run = send_plain(&fixture, "plain_task").await;
+    claim_one(&fixture).await;
+    let client = crate::test_support::connect(fixture.pool.url()).await;
+    client
+        .execute(
+            "INSERT INTO horsies.horsies_attempt_queue ( \
+                 task_run_id, due_at, route_id, task_name_id, priority, state, attempt, claims, \
+                 origin, suspect_count, retention_class_id \
+             ) SELECT gen_random_uuid(), q.due_at, q.route_id, q.task_name_id, q.priority, 1, 1, 0, \
+                      1, 0, q.retention_class_id \
+               FROM horsies.horsies_attempt_queue q, generate_series(1, $1)",
+            &[&MANY],
+        )
+        .await
+        .expect("make waiting entries");
+    client
+        .batch_execute("ANALYZE horsies.horsies_attempt_queue")
+        .await
+        .expect("analyze the entries");
+
+    let claimed = format!("NULL, 2::int2, {TOP}, 11");
+    let left_out = rows_left_out(&client, &HELD_TASK_RUNS, &claimed).await;
+    assert!(left_out <= FEW, "claimed: {left_out}");
+    let near_the_end: Uuid = client
+        .query_one(
+            "SELECT task_run_id FROM horsies.horsies_attempt_queue ORDER BY task_run_id \
+             OFFSET 2 LIMIT 1",
+            &[],
+        )
+        .await
+        .expect("an open run near the end of the list")
+        .get(0);
+    let last_page = format!(
+        "2::int2, NULL, NULL, '{{2,3,4}}', NULL, '{near_the_end}', 32767::int2, \
+         9223372036854775807, {TOP}, 11"
+    );
+    let left_out = rows_left_out(&client, &TASK_RUNS, &last_page).await;
+    assert!(left_out <= FEW, "the last page: {left_out}");
 }

@@ -11,6 +11,7 @@ use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use uuid::Uuid;
 
 use crate::core::defaults::{LEAVES_PER_PERIOD, RETENTION_PERIOD_MAXIMUM_DAYS};
+use crate::core::history::identity::uuid7::MAX_UNIX_MILLISECONDS;
 
 pub const MIN_RETENTION_DAYS: u16 = 1;
 /// Fifty years, the upper bound of a finite retention class. The baseline
@@ -212,6 +213,23 @@ pub fn boundary_uuid_from_millis(millis: u64) -> Uuid {
     Uuid::from_bytes(bytes)
 }
 
+/// The boundary UUID of the time `at`: exactly the ids below it have a time
+/// before `at` (`horsies_uuid_time(id) < at`), so a list in the order of the ids
+/// takes a time bound as an id. The time of an id is in whole milliseconds, so a
+/// part of a millisecond counts up. A time before 1970 gives the lowest id, and a
+/// time that no id can hold the highest one. Pure.
+pub(crate) fn boundary_uuid_from_time(at: DateTime<Utc>) -> Uuid {
+    let millis = match at.timestamp_subsec_nanos() % 1_000_000 {
+        0 => at.timestamp_millis(),
+        _ => at.timestamp_millis().saturating_add(1),
+    };
+    match u64::try_from(millis) {
+        Err(_before_1970) => Uuid::nil(),
+        Ok(_) if millis > MAX_UNIX_MILLISECONDS => Uuid::max(),
+        Ok(millis) => boundary_uuid_from_millis(millis),
+    }
+}
+
 /// Extracts the 48-bit UTC millisecond timestamp carried in the leading 6 bytes
 /// of a boundary UUID, UUIDv7, or engine UUIDv8.
 pub fn uuid_timestamp_millis(id: Uuid) -> i64 {
@@ -401,6 +419,29 @@ mod tests {
         assert_eq!(
             crate::core::history::periods::sql_days!("c.period_days"),
             "make_interval(hours => 24 * (c.period_days)::integer)"
+        );
+    }
+
+    /// The boundary of a time parts the ids at that time: an id of the same
+    /// millisecond is below it only when the time has a part of a millisecond.
+    #[test]
+    fn the_boundary_uuid_of_a_time_parts_the_ids_before_it_from_the_others() {
+        use crate::core::history::identity::uuid7::mint_task_id_at;
+        const MILLIS: i64 = 1_796_688_123_456;
+        let boundary_at = |micros: i64| {
+            boundary_uuid_from_time(DateTime::from_timestamp_micros(micros).expect("a time"))
+        };
+        let id_at = |millis: i64| mint_task_id_at(millis).expect("an id");
+
+        assert!(id_at(MILLIS - 1) < boundary_at(MILLIS * 1_000));
+        assert!(id_at(MILLIS) >= boundary_at(MILLIS * 1_000));
+        assert!(id_at(MILLIS) < boundary_at(MILLIS * 1_000 + 1));
+        assert!(id_at(MILLIS + 1) >= boundary_at(MILLIS * 1_000 + 1));
+        assert_eq!(boundary_at(-1), Uuid::nil());
+        assert_eq!(boundary_at(-5_000_000), Uuid::nil());
+        assert_eq!(
+            boundary_uuid_from_time(DateTime::<Utc>::MAX_UTC),
+            Uuid::max()
         );
     }
 }
