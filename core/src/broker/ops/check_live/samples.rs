@@ -6,7 +6,7 @@
 //! from its newest row on, one page for each statement, and keeps the keys of
 //! the rows that a sample still takes. [`ScanEnd`] says how it ended. At its
 //! time bound the check goes on with the rows that the scan found, and
-//! [`warn_of_short_samples`] names the owners that have fewer.
+//! [`short_samples`] names the owners that have fewer.
 //!
 //! The values are read by their keys after the scan ([`batches`],
 //! [`read_batch`]), so a slow type check takes no time of a scan. Reads only.
@@ -25,7 +25,7 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
-use super::DecodeSample;
+use super::{DecodeSample, ShortSample};
 use crate::broker::core_rows::{
     checkout_batch, column, count_column, query_on, RowDecodeError, StatementLog,
 };
@@ -215,10 +215,13 @@ static PENDING_CHILD_RUNS_PAGE: TypedStatement = TypedStatement::new(
 /// The results of ended task runs, with the facts of
 /// [`crate::core::value_codec::value_tree_root`], the one rule of the codec
 /// root: the statement reads the facts, and Rust applies the rule.
+/// `open_run_reads_it` says whether a run that has not ended can read the value
+/// again: no run reads the result of a task run that ended.
 static TASK_RESULTS: TypedStatement = TypedStatement::new(
     "check_live_task_results",
     "SELECT k.place, e.task_run_id AS run_id, e.result AS stored, \
-            w.root_workflow_run_id AS owner_root_workflow_run_id, t.rerun_root_task_run_id \
+            w.root_workflow_run_id AS owner_root_workflow_run_id, t.rerun_root_task_run_id, \
+            false AS open_run_reads_it \
      FROM unnest($1::uuid[], $2::integer[], $3::smallint[]) WITH ORDINALITY \
           AS k(run_id, step_seq, class, place) \
      JOIN horsies.horsies_task_run_ends e \
@@ -231,12 +234,16 @@ static TASK_RESULTS: TypedStatement = TypedStatement::new(
     KEY_PARAMETERS,
 );
 
-/// The results of ended workflow runs, in the columns of [`TASK_RESULTS`].
+/// The results of ended workflow runs, in the columns of [`TASK_RESULTS`]. An
+/// open parent run reads the result of its child.
 static WORKFLOW_RESULTS: TypedStatement = TypedStatement::new(
     "check_live_workflow_results",
     "SELECT k.place, r.id AS run_id, r.result_or_error AS stored, \
             r.root_workflow_run_id AS owner_root_workflow_run_id, \
-            NULL::uuid AS rerun_root_task_run_id \
+            NULL::uuid AS rerun_root_task_run_id, \
+            EXISTS (SELECT 1 FROM horsies.horsies_workflow_runs p \
+                    WHERE p.id = r.parent_workflow_run_id AND p.ended_at IS NULL) \
+              AS open_run_reads_it \
      FROM unnest($1::uuid[], $2::integer[], $3::smallint[]) WITH ORDINALITY \
           AS k(run_id, step_seq, class, place) \
      JOIN horsies.horsies_workflow_runs r \
@@ -247,12 +254,13 @@ static WORKFLOW_RESULTS: TypedStatement = TypedStatement::new(
 );
 
 /// The outcomes of steps, in the columns of [`TASK_RESULTS`]. The run is the
-/// workflow run of the step.
+/// workflow run of the step: while it is open, it reads the outcome again.
 static STEP_OUTCOMES: TypedStatement = TypedStatement::new(
     "check_live_step_outcomes",
     "SELECT k.place, r.id AS run_id, o.envelope AS stored, \
             r.root_workflow_run_id AS owner_root_workflow_run_id, \
-            NULL::uuid AS rerun_root_task_run_id \
+            NULL::uuid AS rerun_root_task_run_id, \
+            r.ended_at IS NULL AS open_run_reads_it \
      FROM unnest($1::uuid[], $2::integer[], $3::smallint[]) WITH ORDINALITY \
           AS k(run_id, step_seq, class, place) \
      JOIN horsies.horsies_workflow_run_step_outcomes o \
@@ -400,7 +408,7 @@ pub(super) struct ScanBounds {
 
 impl ScanBounds {
     /// The bounds of a live check on `pool`. A scan starts pages for half of the
-    /// time that a caller gives one unit of work (`pool_timeout_seconds`), so
+    /// time that a caller gives one unit of work, so
     /// that the last page has the other half to end.
     pub(super) fn of_check(pool: &CorePool) -> Self {
         Self {
@@ -737,37 +745,46 @@ pub(super) async fn read_batch(
     Ok(answered)
 }
 
-/// Logs each owner that has fewer rows than `size` in `scan`, when the time
-/// bound ended the scan: how many rows the scan read, its bound, and the rows
-/// of the owner. `owners` names the samples of the scan, in their order. Logs
-/// nothing for another end: no sample can then have more rows.
-pub(super) fn warn_of_short_samples(
+/// The samples of `scan` that have fewer rows than `size` because the time
+/// bound ended the scan. `owners` names the samples of the scan, in their
+/// order. Empty for another end: no sample can then have more rows. Logs the
+/// short samples with the rows that the scan read and its bound.
+pub(super) fn short_samples(
     table: SampledTable,
     scan: &Scan,
     size: DecodeSample,
     bounds: ScanBounds,
     owners: &[String],
-) {
+) -> Vec<ShortSample> {
     match scan.end {
-        ScanEnd::SamplesFull | ScanEnd::EndOfTable => return,
+        ScanEnd::SamplesFull | ScanEnd::EndOfTable => return Vec::new(),
         ScanEnd::TimeBound => {}
     }
     let wanted = size.values();
-    let short: Vec<String> = owners
+    let short: Vec<ShortSample> = owners
         .iter()
         .enumerate()
-        .map(|(sample, owner)| (owner, scan.rows_of(sample)))
-        .filter(|(_, rows)| *rows < wanted)
-        .map(|(owner, rows)| format!("{owner} ({rows})"))
+        .map(|(sample, owner)| ShortSample {
+            values_of: owner.clone(),
+            judged: scan.rows_of(sample),
+            wanted,
+            rows_read: scan.rows_read,
+        })
+        .filter(|sample| sample.judged < wanted)
         .collect();
     let (rows_read, rows, bound) = (scan.rows_read, table.rows_text(), bounds.time);
     for part in short.chunks(OWNERS_PER_LINE) {
-        let named = part.join(", ");
+        let named = part
+            .iter()
+            .map(|sample| format!("{} ({})", sample.values_of, sample.judged))
+            .collect::<Vec<String>>()
+            .join(", ");
         tracing::warn!(
             "the live check read the newest {rows_read} {rows} and stopped at its time bound of \
              {bound:?}; it judges fewer than {wanted} stored values of: {named}"
         );
     }
+    short
 }
 
 #[cfg(test)]

@@ -979,7 +979,8 @@ export interface CtxSendReq {
   readonly taskRunId?: string | null | undefined;
   readonly taskName: string;
   readonly queueOverride?: string | null | undefined;
-  readonly priority: number;
+  readonly priorityOverride?: number | null | undefined;
+  readonly queuePriority: number;
   readonly maxAttempts: number;
   readonly retention?: CtxSendReqRetention | null | undefined;
   readonly plainInput: Uint8Array;
@@ -5018,10 +5019,15 @@ export interface CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMis
   readonly taskRunId: string;
 }
 
+export interface CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused {
+  readonly kind: "value_codec_refused";
+}
+
 export type CtxUnansweredReplyFailedErrorCallDeferredCause =
   | CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall
   | CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen
-  | CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing;
+  | CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing
+  | CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused;
 
 export interface CtxUnansweredReplyFailedErrorCallDeferred {
   readonly class: "call_deferred";
@@ -7341,7 +7347,12 @@ function encCtxSendReq(val: CtxSendReq, enc: WireEncoder): Record<string, WireJs
     obj["queue_override"] = vQueueOverride;
   }
 
-  obj["priority"] = val.priority;
+  if (val.priorityOverride !== undefined && val.priorityOverride !== null) {
+    const vPriorityOverride = val.priorityOverride;
+    obj["priority_override"] = vPriorityOverride;
+  }
+
+  obj["queue_priority"] = val.queuePriority;
   obj["max_attempts"] = val.maxAttempts;
 
   if (val.retention !== undefined && val.retention !== null) {
@@ -19514,6 +19525,12 @@ function decCtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing(
   };
 }
 
+function decCtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused(raw: WireJson | undefined, dec: WireDecoder): CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused {
+  dec.expectObject(raw, "CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused");
+
+  return { kind: "value_codec_refused" };
+}
+
 function decCtxUnansweredReplyFailedErrorCallDeferredCause(raw: WireJson | undefined, dec: WireDecoder): CtxUnansweredReplyFailedErrorCallDeferredCause {
   const obj = dec.expectObject(raw, "CtxUnansweredReplyFailedErrorCallDeferredCause");
   const tagVal = dec.expectStr(obj["kind"], "CtxUnansweredReplyFailedErrorCallDeferredCause.kind");
@@ -19525,6 +19542,8 @@ function decCtxUnansweredReplyFailedErrorCallDeferredCause(raw: WireJson | undef
       return decCtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen(obj, dec);
     case "task_run_end_leaf_missing":
       return decCtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing(obj, dec);
+    case "value_codec_refused":
+      return decCtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused(obj, dec);
     default:
       throw new WireDecodeError(`unknown tag ${JSON.stringify(tagVal)} for CtxUnansweredReplyFailedErrorCallDeferredCause`);
   }

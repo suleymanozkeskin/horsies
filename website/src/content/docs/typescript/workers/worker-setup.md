@@ -147,7 +147,7 @@ FROM A WORKFLOW
 
 | Field | Meaning |
 |-------|---------|
-| `name` | The name of the worker. Required. It is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`. `Horsies.create` refuses another name with `NAME_INVALID`. |
+| `name` | The name of the worker. Required. It is a free text of 1 to 255 bytes. `Horsies.create` refuses another name with `NAME_INVALID`. |
 | `sharedAsync` | A group of shared child processes with async seats. |
 | `sharedThread` | A group of shared child processes with thread seats. It serves `execution: "SHARED_THREAD"` tasks. See [Execution Modes](/horsies/typescript/workers/thread-seats/). |
 | `isolated` | A group of isolated child processes. |
@@ -248,6 +248,8 @@ horsies worker app.ts
 | 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). |
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |
 | 64 | The command line is wrong (`USAGE_INVALID`). |
+
+After the exit code 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment. Child processes that cannot start any more can have a cause that passes, such as a short outage of a service that the start of a child needs: a restart then helps. Use a supervisor that starts the worker again with a growing pause.
 
 | `horsies check` exit code | Meaning |
 |---------------------------|---------|

@@ -309,7 +309,7 @@ members = [
   "END_HOOK_CYCLE", "END_HOOK_TARGET_MAXIMUM_REACHED", "RUN_LIMIT_KEY_ON_END_HOOK_TARGET",
   "RECORD_FUNCTION_CALLS_HORSIES", "RECORD_FUNCTION_DOES_IO", "PATCH_NOT_DECLARED",
   "NEW_SEGMENT_OF_ANOTHER_WORKFLOW", "INLINE_STEP_TASK_PUBLISHES_VALUE", "APP_IMPORT_RAISED",
-  "SCHEDULE_INPUT_TOO_LARGE", "VERSION_DEFINITION_CONFLICT", "VERSION_WITH_OPEN_RUNS_REMOVED",
+  "SCHEDULE_INPUT_TOO_LARGE", "VERSION_DEFINITION_CONFLICT", "WORKFLOW_FORM_CONFLICT", "VERSION_WITH_OPEN_RUNS_REMOVED",
   "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT", "STORED_OUTCOME_TYPE_CHANGED", "AWAITED_SIGNAL_REMOVED",
   "REFERENCED_TASK_REMOVED", "BUILDER_WITH_PENDING_CHILD_CHANGED", "APP_DATABASE_OUTBOX_MISSING",
   "APP_DATABASE_OUTBOX_SCHEMA_OLD", "CONNECTIONS_ABOVE_SERVER_LIMIT", "WORKERS_DISAGREE_ON_TASK_MODE",
@@ -581,6 +581,11 @@ codes = ["VALUE_TOO_LARGE"]
 catalog = "InvalidCallCode"
 source = "core/src/operations/wire/scalars.rs: a text argument (a reason, a key, a match key, a dedup key)"
 codes = ["TEXT_SIZE_OUT_OF_RANGE"]
+
+[family.i_reason]
+catalog = "InvalidCallCode"
+source = "core/src/operations/commands/types.rs (OperatorReason): a reason that holds the character U+0000"
+codes = ["TEXT_FORM_MALFORMED"]
 
 [family.i_time]
 catalog = "InvalidCallCode"
@@ -890,7 +895,7 @@ InvalidCall = ["i_input", "i_payload", "i_text", "i_duration", "i_count", "i_due
 [profile.rerun_task]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_task_target", "d_store_value", "d_new_runs"]
-InvalidCall = ["i_text", "i_name", "i_text_utf8", "i_queue_name"]
+InvalidCall = ["i_text", "i_reason", "i_name", "i_text_utf8", "i_queue_name"]
 
 [profile.rerun_task_keyed]
 from = "rerun_task"
@@ -900,7 +905,7 @@ add_InvalidCall = ["i_duration"]
 [profile.rerun_workflow]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs"]
-InvalidCall = ["i_text", "i_name", "i_text_utf8"]
+InvalidCall = ["i_text", "i_reason", "i_name", "i_text_utf8"]
 
 [profile.rerun_workflow_keyed]
 from = "rerun_workflow"
@@ -908,61 +913,78 @@ add_DeployError = ["d_key_compare"]
 add_InvalidCall = ["i_duration"]
 
 # A repeat applies the stored request of its first call: no argument to check, so no InvalidCall.
+# Its first call may have written, so a fault of the database never answers "nothing was sent": the repeat answers its
+# Maybe outcome with the text of the first call. So a repeat has no code of a database statement, of the connect or of
+# an id range that is not open. `DeployError` states the other families of the first call.
 [profile.repeat_send]
 from = "send"
-drop = ["InvalidCall"]
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_task_target", "d_store_value", "d_new_runs"]
 
 [profile.repeat_send_keyed]
 from = "send_keyed"
-drop = ["InvalidCall"]
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_task_target", "d_store_value", "d_new_runs", "d_key_compare"]
 
 [profile.repeat_send_batch]
 from = "send_batch"
-drop = ["InvalidCall"]
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_task_target", "d_store_value", "d_new_runs", "d_batch"]
 
 [profile.repeat_send_batch_keyed]
 from = "send_batch_keyed"
-drop = ["InvalidCall"]
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_task_target", "d_store_value", "d_new_runs", "d_key_compare", "d_batch"]
 
 [profile.repeat_start]
 from = "start"
-drop = ["InvalidCall"]
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_workflow_target", "d_store_value", "d_new_runs"]
 
 [profile.repeat_start_keyed]
 from = "start_keyed"
-drop = ["InvalidCall"]
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
 
 [profile.repeat_start_batch]
 from = "start_batch"
-drop = ["InvalidCall"]
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_batch"]
 
 [profile.repeat_start_batch_keyed]
 from = "start_batch_keyed"
-drop = ["InvalidCall"]
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare", "d_batch"]
 
 [profile.repeat_signal]
 from = "signal"
-drop = ["InvalidCall"]
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_store_value", "d_key_compare"]
 
 [profile.repeat_signal_or_start]
 from = "signal_or_start"
 drop = ["InvalidCall"]
+TransientError = ["t_key_moved"]
+DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
 
 [profile.repeat_rerun_task]
 from = "rerun_task"
-drop = ["InvalidCall"]
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_task_target", "d_store_value", "d_new_runs"]
 
 [profile.repeat_rerun_workflow]
 from = "rerun_workflow"
-drop = ["InvalidCall"]
+drop = ["InvalidCall", "TransientError"]
+DeployError = ["d_workflow_target", "d_store_value", "d_new_runs"]
 
 [profile.command]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect"]
-InvalidCall = ["i_text", "i_name", "i_text_utf8"]
+InvalidCall = ["i_text", "i_reason", "i_name", "i_text_utf8"]
 
 [profile.command_request_end]
 from = "command"
+add_DeployError = ["d_store_value", "d_version"]
 add_InvalidCall = ["i_duration"]
 
 [profile.command_move_version]
@@ -971,13 +993,13 @@ add_DeployError = ["d_version"]
 add_InvalidCall = ["i_count"]
 
 [profile.recorded_command]
-InvalidCall = ["i_text", "i_name", "i_text_utf8"]
+InvalidCall = ["i_text", "i_reason", "i_name", "i_text_utf8"]
 
 [profile.recorded_request_end]
-InvalidCall = ["i_text", "i_name", "i_duration", "i_text_utf8"]
+InvalidCall = ["i_text", "i_reason", "i_name", "i_duration", "i_text_utf8"]
 
 [profile.recorded_move_version]
-InvalidCall = ["i_text", "i_name", "i_count", "i_text_utf8"]
+InvalidCall = ["i_text", "i_reason", "i_name", "i_count", "i_text_utf8"]
 
 [profile.read_state]
 TransientError = ["t_database", "t_read_completion"]
@@ -1100,7 +1122,7 @@ CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_al
 
 [profile.tx_rerun]
 DeployError = ["d_connect", "d_store_value", "d_new_runs", "d_caller_connection"]
-InvalidCall = ["i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_queue_name"]
+InvalidCall = ["i_text", "i_reason", "i_name", "i_caller_transaction", "i_text_utf8", "i_queue_name"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted"]
 
 [profile.tx_rerun_keyed]
@@ -1111,7 +1133,7 @@ add_InvalidCall = ["i_duration"]
 # A call on a separate app database writes one outbox row with the caller connection; horsies applies it later.
 [profile.outbox_call]
 DeployError = ["d_store_value_for_outbox", "d_new_runs", "d_batch"]
-InvalidCall = ["i_input", "i_payload", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_name", "i_batch", "i_app_database", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_queue_name"]
+InvalidCall = ["i_input", "i_payload", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_reason", "i_name", "i_batch", "i_app_database", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_queue_name"]
 CallerTransactionFailed = ["t_database", "t_app_database", "d_database", "d_database_write", "d_app_database", "x_already_aborted"]
 
 [profile.apply_refused]
@@ -1122,7 +1144,7 @@ InvalidCall = ["i_input", "i_payload", "i_name", "i_text_utf8"]
 [profile.schedule_create]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule_store"]
-InvalidCall = ["i_name", "i_input", "i_time_zone", "i_count", "i_duration", "i_text", "i_text_utf8", "i_pattern"]
+InvalidCall = ["i_name", "i_input", "i_time_zone", "i_count", "i_duration", "i_text", "i_reason", "i_text_utf8", "i_pattern"]
 
 [profile.schedule_change]
 from = "schedule_create"
@@ -1131,12 +1153,12 @@ add_DeployError = ["d_schedule"]
 [profile.schedule_command]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule"]
-InvalidCall = ["i_name", "i_text", "i_text_utf8"]
+InvalidCall = ["i_name", "i_text", "i_reason", "i_text_utf8"]
 
 [profile.schedule_fire]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_schedule", "d_schedule_store"]
-InvalidCall = ["i_name", "i_text", "i_time", "i_fire_time", "i_text_utf8"]
+InvalidCall = ["i_name", "i_text", "i_reason", "i_time", "i_fire_time", "i_text_utf8"]
 
 [profile.schedule_read]
 TransientError = ["t_database", "t_read_completion"]
@@ -1155,7 +1177,7 @@ InvalidCall = ["i_name", "i_text_utf8"]
 [profile.queue_command]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_queue"]
-InvalidCall = ["i_name", "i_text", "i_text_utf8"]
+InvalidCall = ["i_name", "i_text", "i_reason", "i_text_utf8"]
 
 [profile.limit_read]
 TransientError = ["t_database", "t_read_completion"]
@@ -1169,7 +1191,7 @@ add_InvalidCall = ["i_count", "i_cursor", "i_limit_key", "i_text", "i_text_utf8"
 [profile.limit_command]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_run_limit"]
-InvalidCall = ["i_name", "i_count", "i_text", "i_text_utf8"]
+InvalidCall = ["i_name", "i_count", "i_text", "i_reason", "i_text_utf8"]
 
 [profile.feed_register]
 TransientError = ["t_database"]
@@ -1198,7 +1220,7 @@ InvalidCall = ["i_name", "i_count", "i_text_utf8"]
 [profile.ops_drain]
 TransientError = ["t_database"]
 DeployError = ["d_database", "d_database_write", "d_connect"]
-InvalidCall = ["i_text", "i_text_utf8"]
+InvalidCall = ["i_text", "i_reason", "i_text_utf8"]
 
 [profile.outbox_install]
 TransientError = ["t_database", "t_app_database"]
@@ -1403,6 +1425,7 @@ INLINE_STEP_TASK_PUBLISHES_VALUE = "Run the publishing task as a queued step."
 APP_IMPORT_RAISED = "Fix the error that the import raised; the location is the line that raised."
 SCHEDULE_INPUT_TOO_LARGE = "Make the schedule input smaller than the stored value limit."
 VERSION_DEFINITION_CONFLICT = "Give the changed definition a new version number: a registered version keeps its definition."
+WORKFLOW_FORM_CONFLICT = "Give the workflow of the other form a new name: every version of a workflow keeps its form."
 VERSION_WITH_OPEN_RUNS_REMOVED = "Keep the version in this build until its open runs end, or move them to another version first (`move_to_version`)."
 IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT = "Set `idle_in_transaction_session_timeout` of the server below the wake-up time limit."
 STORED_OUTCOME_TYPE_CHANGED = "Keep the stored output type readable (add new fields with defaults), or let the runs end on the old build first."

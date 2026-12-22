@@ -384,6 +384,7 @@ pub(crate) enum FireRefusalCode {
     FireTimeTakenByAnotherRun,
     LimitKeyInvalid,
     StoredInputUnreadable,
+    TargetIsNotAQueuedTask,
 }
 
 /// A schedule fire time that made no run.

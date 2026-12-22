@@ -235,6 +235,9 @@ pub enum DurationSettingRefused {
     /// The length in microseconds is above its bound.
     #[error("it is above {maximum} microseconds")]
     AboveMaximum { maximum: u64 },
+    /// The length is zero: no call could get a connection.
+    #[error("it is not above zero")]
+    NotAboveZero,
 }
 
 /// A named configuration part and the site of its declaration.
@@ -351,7 +354,7 @@ fn whole_micros_u64(
 /// defaults of a config with that URL and session connection.
 ///
 /// Errors: [`ConnectInputsRefused::Duration`] for a length of time with no
-/// form in the config. Pure.
+/// form in the config, and for an `acquire_timeout` of zero. Pure.
 fn postgres_config_of(settings: &DatabaseSettings) -> Result<PostgresConfig, ConnectInputsRefused> {
     let url = settings.url.expose().to_owned();
     let mut config = match &settings.session {
@@ -361,6 +364,12 @@ fn postgres_config_of(settings: &DatabaseSettings) -> Result<PostgresConfig, Con
         }
     };
     config.pool_size = settings.pool_size;
+    if settings.acquire_timeout.is_zero() {
+        return Err(ConnectInputsRefused::Duration {
+            field: DatabaseDurationField::AcquireTimeout,
+            cause: DurationSettingRefused::NotAboveZero,
+        });
+    }
     config.pool_timeout = WholeMicroseconds::from_micros(whole_micros_u64(
         settings.acquire_timeout,
         DatabaseDurationField::AcquireTimeout,

@@ -401,6 +401,8 @@ INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_lim
     run_deadline_kind, registered_at, retention_class_id)
 VALUES (10, 10, 11, 2, 50, 1, 2, 3, NULL, 2, horsies_now(), 3), (11, 11, 12, 2, 50, 1, 2, 1, NULL, 2, horsies_now(), 3), (12, 12, 12, 2, 50, 1, 2, 1, NULL, 2, horsies_now(), 3),
        (13, 13, 12, 2, 50, 1, 2, 1, NULL, 2, horsies_now(), 3), (14, 14, 12, 2, 50, 1, 2, 1, NULL, 2, horsies_now(), 3);
+-- worker 1 serves each of them: the cycle check follows the edges of served versions
+INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) SELECT v, 1 FROM generate_series(10, 14) v;
 -- step_definitions of r.self: itself (kind 1); lowest_target_version 1, the newest version of
 -- r.self at the registration of version 10
 INSERT INTO horsies_workflow_version_waits VALUES (10, 10, 1, 2, 1);

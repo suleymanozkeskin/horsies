@@ -397,4 +397,5 @@ Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost give
 | `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fireTime` is not a fire time of the pattern. |
 | Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The stored schedule input lacks the field that `RunLimit.perKey(key, { field })` of the target names, or holds a non-canonical key text. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `TARGET_IS_NOT_A_QUEUED_TASK` | A later deploy made the target task a database step task. Remove the schedule, or give it a queued task. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `ID_RANGE_CLOSED` | The day of the fire time is closed for new runs. The fire row is recorded and the schedule advances. |

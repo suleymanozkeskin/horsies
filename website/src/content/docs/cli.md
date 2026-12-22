@@ -72,7 +72,9 @@ An example of exit 3:
 worker refused (SCHEDULE_NAME_OWNED_BY_DATA): code schedule `digest_every_2s` conflicts with a data-owned schedule of the same name
 ```
 
-Run `horsies worker` under a supervisor that starts it again after an exit code other than 0. See [Deployment Topology](/horsies/operations/deployment-topology/).
+After the exit code 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment, and a restart alone ends in the same way. Child processes that cannot start any more (`CHILD_START_HOOK_FAILED` and the other child process causes) can have a cause that passes, such as a short outage of the service that a start hook calls: a restart then helps.
+
+Run `horsies worker` under a supervisor that starts it again after an exit code other than 0, with a growing pause. See [Deployment Topology](/horsies/operations/deployment-topology/).
 
 ### Exit Codes of a Child Process
 

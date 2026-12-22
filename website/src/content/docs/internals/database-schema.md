@@ -545,7 +545,7 @@ Fillfactor: 100. CHECK constraints: 1.
 | `owner` | `smallint` | no | 1 the code, 2 data |
 | `target_kind` | `smallint` | no | 1 a task, 2 a workflow |
 | `input` | `bytea` | no | the encoded input of the target (the constant input) |
-| `pattern` | `text` | no | the cron pattern, canonical text |
+| `pattern` | `text` | no | the pattern: the five fields of a cron expression, or the canonical JSON text of another pattern |
 | `time_zone` | `text` | no | an IANA zone name |
 
 Foreign keys: `FOREIGN KEY (retention_class_id) REFERENCES horsies.horsies_retention_classes(retention_class_id)`; `FOREIGN KEY (schedule_name_id) REFERENCES horsies.horsies_schedule_names(schedule_name_id)`; `FOREIGN KEY (task_name_id) REFERENCES horsies.horsies_task_names(task_name_id)`; `FOREIGN KEY (workflow_id) REFERENCES horsies.horsies_workflows(workflow_id)`.
@@ -714,7 +714,7 @@ CHECK constraints: 8.
 | `child_drain_deadline` | `timestamp with time zone[]` | no | the same children: when the worker kills it at the latest |
 | `tasks_without_body` | `integer[]` | no | the task names whose entries it claimed and released since its start because it registered no body for them (the health read lists their names), at most MONITORING_LIST_CAP |
 | `hostname` | `text` | no |  |
-| `profile_name` | `text` | yes | the worker profile; NULL: no profile |
+| `profile_name` | `text` | yes | the name of the worker, a free text; NULL: none |
 
 Indexes:
 
@@ -1564,7 +1564,7 @@ Fillfactor: 100. CHECK constraints: 1.
 | `refused_at` | `timestamp with time zone` | no |  |
 | `schedule_name_id` | `integer` | no |  |
 | `skipped_before` | `integer` | no | fire times skipped since the previous fire (catch-up bound, pause, a fire time before the last resume) |
-| `refusal_cause` | `smallint` | no | 1 id range closed, 2 RUN_LIMIT_FULL, 3 queue not served for the task's mode, 4 value over the registered limit, 5 FIRE_TIME_TAKEN_BY_ANOTHER_RUN, 6 LIMIT_KEY_INVALID, 7 STORED_INPUT_UNREADABLE |
+| `refusal_cause` | `smallint` | no | 1 id range closed, 2 RUN_LIMIT_FULL, 3 queue not served for the task's mode, 4 value over the registered limit, 5 FIRE_TIME_TAKEN_BY_ANOTHER_RUN, 6 LIMIT_KEY_INVALID, 7 STORED_INPUT_UNREADABLE, 8 TARGET_IS_NOT_A_QUEUED_TASK (a database step task now) |
 
 Foreign keys: `FOREIGN KEY (schedule_name_id) REFERENCES horsies.horsies_schedule_names(schedule_name_id)`.
 

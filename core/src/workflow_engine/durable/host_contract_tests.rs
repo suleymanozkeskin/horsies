@@ -19,7 +19,6 @@ use std::time::Duration;
 use futures::FutureExt;
 use uuid::Uuid;
 
-use super::semantics_tests::unblock;
 use super::tests::DurableFixture;
 use super::{
     run_hosted_wake_up, DurableBodyError, DurableBodyResult, DurableHandle, DurableRunOptions,
@@ -29,7 +28,9 @@ use super::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::catalog::QuarantineReason;
-use crate::core::value_codec::{CodecContext, CodecRole, ValueCodec};
+use crate::core::value_codec::{
+    CodecContext, CodecOperation, CodecRole, NoValueCodec, ValueCodec, CODEC_HEADER_CUSTOM,
+};
 use crate::host::{
     AppCode, ContextAnswer, ContextCall, ContextReply, DurableBody, DurableBodyFuture,
     DurableContextHandle, DurableSuspendToken, HostedCode,
@@ -1111,19 +1112,30 @@ async fn a_call_after_a_failure_that_ends_the_wake_up_records_nothing_and_gives_
 }
 
 /// A value codec that asks a key service. While the service is down, the codec
-/// encodes no input.
+/// fails on the operation `fails_on` of an input.
 struct KeyServiceCodec {
     is_down: Arc<AtomicBool>,
+    fails_on: CodecOperation,
+}
+
+impl KeyServiceCodec {
+    /// Panics while the key service is down, for `operation` on an input.
+    fn ask_the_key_service(&self, operation: CodecOperation, context: &CodecContext) {
+        let refuses = context.role == CodecRole::Input
+            && operation == self.fails_on
+            && self.is_down.load(Ordering::SeqCst);
+        assert!(!refuses, "the key service is down");
+    }
 }
 
 impl ValueCodec for KeyServiceCodec {
     fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
-        let refuses = context.role == CodecRole::Input && self.is_down.load(Ordering::SeqCst);
-        assert!(!refuses, "the key service is down");
+        self.ask_the_key_service(CodecOperation::Encode, context);
         data.to_vec()
     }
 
-    fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+    fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+        self.ask_the_key_service(CodecOperation::Decode, context);
         Some(data.to_vec())
     }
 }
@@ -1148,10 +1160,11 @@ async fn run_with_codec(
     .expect("the wake-up runs")
 }
 
-/// The codec refuses the input of the first step, and the body hides the
-/// failure and goes on. The refused step has no record, and the codec can
-/// encode its input later. So the next call records nothing and the run is
-/// quarantined. After an unblock, the step starts with its own number.
+/// The codec fails on the input of the first step, and the body hides the
+/// failure and goes on. The step has no record, and the codec can encode its
+/// input later. So the next call records nothing, and the run is due again
+/// after a delay with no quarantine. The next wake-up starts the step with its
+/// own number.
 #[tokio::test]
 async fn a_body_that_goes_on_after_the_codec_refused_a_step_input_leaves_no_hole_in_the_journal() {
     let fx = DurableFixture::new().await;
@@ -1159,6 +1172,7 @@ async fn a_body_that_goes_on_after_the_codec_refused_a_step_input_leaves_no_hole
     let is_down = Arc::new(AtomicBool::new(true));
     let codec: Arc<dyn ValueCodec> = Arc::new(KeyServiceCodec {
         is_down: Arc::clone(&is_down),
+        fails_on: CodecOperation::Encode,
     });
     let body = |ctx: DurableContextHandle| -> DurableBodyFuture {
         Box::pin(async move {
@@ -1172,20 +1186,10 @@ async fn a_body_that_goes_on_after_the_codec_refused_a_step_input_leaves_no_hole
     let refused = run_with_codec(&fx, &codec, &body).await;
     let recorded = journal(&fx, run).await;
     assert!(recorded.is_empty(), "{recorded:?} after {refused:?}");
-    assert!(
-        matches!(
-            refused.outcome,
-            DurableTurnOutcome::Quarantined {
-                reason: QuarantineReason::RecordUnreadable,
-                ..
-            }
-        ),
-        "{:?}",
-        refused.outcome
-    );
+    assert_due_again(&refused);
 
     is_down.store(false, Ordering::SeqCst);
-    unblock(&fx, run).await;
+    after_the_release_delay(&fx).await;
     let started = run_with_codec(&fx, &codec, &body).await;
     assert!(
         matches!(started.outcome, DurableTurnOutcome::Suspend { .. }),
@@ -1197,6 +1201,79 @@ async fn a_body_that_goes_on_after_the_codec_refused_a_step_input_leaves_no_hole
     assert!(
         matches!(recorded.as_slice(), [(1, kind, _)] if *kind == queued),
         "{recorded:?}"
+    );
+}
+
+/// The codec fails on the input of the run itself: the worker has no answer
+/// about the run, so the run is due again after a delay and is not
+/// quarantined. The next wake-up, with a codec that works, runs the body.
+#[tokio::test]
+async fn a_run_whose_input_the_codec_fails_on_is_due_again_and_is_not_quarantined() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    store_input_with_the_header_of_a_codec(&fx, run).await;
+    let is_down = Arc::new(AtomicBool::new(true));
+    let failing: Arc<dyn ValueCodec> = Arc::new(KeyServiceCodec {
+        is_down: Arc::clone(&is_down),
+        fails_on: CodecOperation::Decode,
+    });
+    let without_codec: Arc<dyn ValueCodec> = Arc::new(NoValueCodec);
+    let body = |_ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move { Ok(DurableBodyResult::Completed(b"\"done\"".to_vec())) })
+    };
+
+    for codec in [&failing, &without_codec] {
+        assert_due_again(&run_with_codec(&fx, codec, &body).await);
+        after_the_release_delay(&fx).await;
+    }
+
+    is_down.store(false, Ordering::SeqCst);
+    let ended = run_with_codec(&fx, &failing, &body).await;
+    assert!(
+        matches!(ended.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        ended.outcome
+    );
+}
+
+/// Advances the test clock past the delay of a deferred call.
+async fn after_the_release_delay(fx: &DurableFixture) {
+    fx.db
+        .client()
+        .execute(
+            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            &[],
+        )
+        .await
+        .expect("advance the test clock");
+}
+
+/// Gives the stored input of `run` the header of a value that a codec encoded.
+async fn store_input_with_the_header_of_a_codec(fx: &DurableFixture, run: Uuid) {
+    let changed = fx
+        .db
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_workflow_runs SET input = set_byte(input, 0, $2) WHERE id = $1",
+            &[&run, &i32::from(CODEC_HEADER_CUSTOM)],
+        )
+        .await
+        .expect("change the header of the stored input");
+    assert_eq!(changed, 1);
+}
+
+/// Asserts that the wake-up of `report` released its run with a due time.
+fn assert_due_again(report: &DurableWakeUpReport) {
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Suspend {
+                next_due_at: Some(_),
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
     );
 }
 

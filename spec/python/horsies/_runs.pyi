@@ -797,7 +797,7 @@ class FireRefused:
     code: Literal[
         ReasonCode.ID_RANGE_CLOSED, ReasonCode.RUN_LIMIT_FULL, DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE,
         DeployCode.VALUE_OVER_REGISTERED_LIMIT, ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
-        BuiltInCode.STORED_INPUT_UNREADABLE, "LIMIT_KEY_INVALID",
+        BuiltInCode.STORED_INPUT_UNREADABLE, "LIMIT_KEY_INVALID", "TARGET_IS_NOT_A_QUEUED_TASK",
     ]
     skipped_before: int
 

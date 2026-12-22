@@ -62,7 +62,7 @@
 //! - Subsequent wake-ups replay the stored `horsies_workflow_run_step_outcomes`
 //!   verbatim without re-running the closure.
 
-use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
+use crate::workflow_engine::durable::invalid_call::step_input_not_encoded;
 use crate::workflow_engine::durable::step_definitions::{listed_task_on, ListedTask};
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -81,7 +81,7 @@ use crate::broker::core_rows::{
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{
     end_direct_step_task_in_tx, DirectStepTaskEnd, EndBatchTime, EndTaskRunItemOutcome,
-    EndTaskRunRetry,
+    EndTaskRunRetry, ErrorDataOverLimit,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
@@ -446,7 +446,7 @@ where
         },
         Some(req.config.stored_value_limit),
     )
-    .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
+    .map_err(|err| step_input_not_encoded(req.step_seq, &err))?;
 
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
@@ -857,7 +857,8 @@ struct InlineFailure {
 /// What ended a failed inline attempt.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum InlineFailureCause {
-    /// The body ended: it failed, or its result cannot be stored.
+    /// The body ended: it failed, or its result or its error data is too large to
+    /// store.
     BodyEnded,
     /// The attempt passed its own timeout.
     AttemptTimeout,
@@ -920,25 +921,35 @@ fn attempt_end_of(
             error_message,
             error_data,
             retryable,
-        }) => InlineFailure {
-            cause: InlineFailureCause::BodyEnded,
-            error_code: declared_error_code_of(&error_code)?,
-            error_message,
-            error_data: error_data.and_then(|plain| recorded_error_data(codec, req, plain)),
-            after: after_declared_failure(retry, attempt, &error_code, retryable),
-        },
+        }) => failure_with_data(
+            codec,
+            req,
+            InlineFailure {
+                cause: InlineFailureCause::BodyEnded,
+                error_code: declared_error_code_of(&error_code)?,
+                error_message,
+                error_data: None,
+                after: after_declared_failure(retry, attempt, &error_code, retryable),
+            },
+            error_data,
+        ),
         BodyRunOutcome::Err(InlineStepBodyError::BuiltIn {
             error_code,
             error_message,
             error_data,
             retryable,
-        }) => InlineFailure {
-            cause: InlineFailureCause::BodyEnded,
-            error_code: ErrorCodeText::engine_written(error_code.as_str()),
-            error_message,
-            error_data: error_data.and_then(|plain| recorded_error_data(codec, req, plain)),
-            after: after_declared_failure(retry, attempt, error_code.as_str(), retryable),
-        },
+        }) => failure_with_data(
+            codec,
+            req,
+            InlineFailure {
+                cause: InlineFailureCause::BodyEnded,
+                error_code: ErrorCodeText::engine_written(error_code.as_str()),
+                error_message,
+                error_data: None,
+                after: after_declared_failure(retry, attempt, error_code.as_str(), retryable),
+            },
+            error_data,
+        ),
         // No worker stop and no timeout asked for it.
         BodyRunOutcome::Err(InlineStepBodyError::StopRequested) => InlineFailure::of_built_in(
             InlineFailureCause::BodyEnded,
@@ -1008,23 +1019,43 @@ fn end_of_returned_body(
     InlineAttemptEnd::Failed(refusal)
 }
 
-/// The error data `plain` of a declared failure as its record holds it.
-/// `None` when the codec refuses the data or its stored form is above the
-/// stored value limit: the record then holds the failure with no data, and
-/// the function receives none, in this wake-up and in every replay. Calls
-/// the codec; writes only the log.
-fn recorded_error_data(
+/// `failure` with the error data `plain` that its body gave, as its record
+/// holds it. Data whose stored form is above the stored value limit ends the
+/// step with `RESULT_TOO_LARGE`, as a result does. When the codec refuses the
+/// data for another cause, the record holds the failure with no data, and the
+/// function receives none, in this wake-up and in every replay. Calls the
+/// codec; writes only the log.
+fn failure_with_data(
     codec: &dyn ValueCodec,
     req: &InlineStepRequest,
-    plain: Vec<u8>,
-) -> Option<RecordedErrorData> {
+    failure: InlineFailure,
+    plain: Option<Vec<u8>>,
+) -> InlineFailure {
+    let Some(plain) = plain else {
+        return failure;
+    };
     let context = CodecContext {
         root: CodecRoot::workflow_run(req.root_workflow_run_id),
         role: CodecRole::ErrorData,
     };
     let limit = Some(req.config.stored_value_limit);
     match encode_stored_bytes(Some(codec), &plain, &context, limit) {
-        Ok(stored) => Some(RecordedErrorData { plain, stored }),
+        Ok(stored) => InlineFailure {
+            error_data: Some(RecordedErrorData { plain, stored }),
+            ..failure
+        },
+        Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
+            let over = ErrorDataOverLimit {
+                actual_bytes: actual,
+                limit_bytes: limit,
+            };
+            InlineFailure::of_built_in(
+                InlineFailureCause::BodyEnded,
+                BuiltInCode::ResultTooLarge,
+                over.message_of(failure.error_code.as_str()),
+                AfterFailure::EndStep,
+            )
+        }
         Err(refused) => {
             tracing::warn!(
                 workflow_run_id = %req.workflow_run_id,
@@ -1032,7 +1063,7 @@ fn recorded_error_data(
                 step_seq = req.step_seq,
                 "the error data of an inline step is not stored: {refused}"
             );
-            None
+            failure
         }
     }
 }

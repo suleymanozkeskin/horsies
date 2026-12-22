@@ -184,7 +184,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
         monkeypatch.setattr(cli_mod, 'load_app_object', fake_load)
         return cli_mod.main(['check', '--live', 'unused:APP'])
 
-    assert run_live_check(horsies.LiveCheckPassed(installation='inst-1')) == 1
+    assert run_live_check(horsies.LiveCheckPassed(installation='inst-1', short_samples=())) == 1
     out = capsys.readouterr()
     assert out.out == 'installation id: inst-1\nlive check passed\n'
     assert out.err == (
@@ -195,7 +195,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
 
     assert (
         run_live_check(
-            horsies.LiveCheckFoundProblems(problems=(live_finding,), installation='inst-1')
+            horsies.LiveCheckFoundProblems(problems=(live_finding,), installation='inst-1', short_samples=())
         )
         == 1
     )
@@ -212,7 +212,7 @@ def test_live_check_carries_static_findings_into_output_and_exit_code(
 
     assert (
         run_live_check(
-            horsies.LiveCheckFoundProblems(problems=(live_problem,), installation='inst-1')
+            horsies.LiveCheckFoundProblems(problems=(live_problem,), installation='inst-1', short_samples=())
         )
         == 2
     )

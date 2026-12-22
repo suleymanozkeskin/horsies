@@ -210,7 +210,7 @@ attempts: 1
 
 ## Waiting for the End
 
-`app.wait(run, max_wait=)` waits for the end of the run for at most `max_wait`. `max_wait` is 0 or more with no maximum. Zero reads the current answer once. A pause of a workflow never ends a wait.
+`app.wait(run, max_wait=)` waits for the end of the run for at most `max_wait`. `max_wait` is 0 or more with no maximum. Zero reads the current answer once. A pause of a workflow never ends a wait. When the database fails during a wait, the wait reads again inside `max_wait`. It answers `TransientError` when no read worked for `give_up_after`, counted from the first failed read.
 
 The answer of a task run is one of these:
 
@@ -242,7 +242,7 @@ A task declares a `PublishedValue(name, type)` in `published=` and writes it wit
 
 ## Live Output
 
-`await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes to the output of the attempt. A chunk of another size is a defect (`HorsiesDefect`). Chunk numbers start at 1 in every attempt. Writes that a body starts at once are appended one after the other.
+`await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes to the output of the attempt. A chunk of another size is a defect (`HorsiesDefect`). Chunk numbers start at 1 in every attempt. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there. Writes that a body starts at once are appended one after the other.
 
 `app.wait_output(run, after=position, max_wait=)` reads the chunks after `position`. With no position it reads from chunk 1 of the newest attempt. `OutputRead` carries the attempt number and up to 1,000 chunks (4 MiB). `OutputDone` says that the run ended and every chunk was read. `NoOutputYet(state)` says that `max_wait` passed with no new chunk.
 

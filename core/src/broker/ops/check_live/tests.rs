@@ -2099,33 +2099,47 @@ fn one_step_body(
     })
 }
 
-/// A database with `runs` completed runs of the durable function `dur.step`,
-/// each with one stored step outcome and one stored run outcome.
-async fn completed_durable_step_runs(runs: usize) -> GraphTestHarness {
-    use crate::workflow_engine::durable::DurableTurnOutcome;
-    use crate::workflow_engine::port_tests::support::TaskHandlerOutcome;
+/// The registry of `dur.step`, a durable function with one step of `t.a`.
+async fn durable_step_harness() -> GraphTestHarness {
     let durable = WorkflowSpecConfig {
         form: WorkflowForm::DurableFunction,
         ..WorkflowSpecConfig::graph("dur.step")
     }
     .with_step_definitions(vec![WaitTarget::Task("t.a".to_owned())]);
-    let mut h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
+    GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await
+}
+
+/// Starts a run of `dur.step` and ends its step: the outcome of the step is
+/// stored, and the run is open.
+async fn open_run_with_an_ended_step(h: &mut GraphTestHarness) {
+    use crate::workflow_engine::durable::DurableTurnOutcome;
+    use crate::workflow_engine::port_tests::support::TaskHandlerOutcome;
     let output = || TaskHandlerOutcome::ok_json(&serde_json::json!({"a": 1}));
     h.on_task("t.a", move |_| output());
+    let _run = h.start_graph("dur.step", 1, b"{}").await;
+    let first = h.durable_turn_of("dur.step", one_step_body).await;
+    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    let running = h
+        .claim_and_begin_one_task()
+        .await
+        .expect("the step task is due");
+    h.finish_running_attempt(&running, output(), None).await;
+}
+
+/// Runs the next wake-up of a run of `dur.step`, which ends it.
+async fn end_the_durable_run(h: &GraphTestHarness) {
+    use crate::workflow_engine::durable::DurableTurnOutcome;
+    let last = h.durable_turn_of("dur.step", one_step_body).await;
+    assert!(matches!(last.outcome, DurableTurnOutcome::Completed { .. }));
+}
+
+/// A database with `runs` completed runs of the durable function `dur.step`,
+/// each with one stored step outcome and one stored run outcome.
+async fn completed_durable_step_runs(runs: usize) -> GraphTestHarness {
+    let mut h = durable_step_harness().await;
     for _ in 0..runs {
-        let _run = h.start_graph("dur.step", 1, b"{}").await;
-        let first = h.durable_turn_of("dur.step", one_step_body).await;
-        assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
-        let running = h
-            .claim_and_begin_one_task()
-            .await
-            .expect("the step task is due");
-        h.finish_running_attempt(&running, output(), None).await;
-        let second = h.durable_turn_of("dur.step", one_step_body).await;
-        assert!(matches!(
-            second.outcome,
-            DurableTurnOutcome::Completed { .. }
-        ));
+        open_run_with_an_ended_step(&mut h).await;
+        end_the_durable_run(&h).await;
     }
     h
 }
@@ -2496,6 +2510,51 @@ fn the_server_settings_that_bound_a_frozen_holder_and_an_unreadable_app_database
     }
 }
 
+/// The stored step outcome of a run blocks a deploy while the run is open: the
+/// next wake-up would quarantine it. After the end of the run it is advice.
+#[tokio::test]
+async fn a_stored_outcome_of_another_type_is_a_problem_until_its_run_ends() {
+    let mut harness = durable_step_harness().await;
+    open_run_with_an_ended_step(&mut harness).await;
+    let config = config_of(harness.db.url());
+    let request = durable_step_registration_request();
+    let owner = StoredValueOwner::DurableStepOutcome {
+        function: name("dur.step"),
+        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("version"),
+        step: name("t.a"),
+    };
+    let host = host_with(owner, vec![]);
+    let inputs = inputs_with(&request, &config, &host);
+
+    let while_open = stored_outcome_severities(&harness.pool, &inputs).await;
+    end_the_durable_run(&harness).await;
+    let after_the_end = stored_outcome_severities(&harness.pool, &inputs).await;
+
+    assert_eq!(while_open, [crate::check::CheckSeverity::Problem]);
+    assert_eq!(after_the_end, [crate::check::CheckSeverity::Finding]);
+    harness.teardown().await;
+}
+
+/// The severity of each stored outcome of another type that a live check of
+/// `inputs` names.
+async fn stored_outcome_severities(
+    pool: &CorePool,
+    inputs: &LiveCheckInputs<'_>,
+) -> Vec<crate::check::CheckSeverity> {
+    let findings = match check_live(pool, StatementLog::Off, inputs)
+        .await
+        .expect("the live check runs")
+    {
+        LiveCheckAnswer::Passed { .. } => Vec::new(),
+        LiveCheckAnswer::Problems { findings, .. } => findings,
+    };
+    findings
+        .iter()
+        .filter(|finding| matches!(finding, LiveFinding::StoredOutcomeTypeChanged { .. }))
+        .map(|finding| super::live_problems_of(finding, &super::LiveSites::empty()).severity)
+        .collect()
+}
+
 #[test]
 fn a_value_codec_that_cannot_decode_a_sample_is_a_problem_that_blocks() {
     use super::live_problems_of;
@@ -2507,6 +2566,36 @@ fn a_value_codec_that_cannot_decode_a_sample_is_a_problem_that_blocks() {
     assert_eq!(
         live_problems_of(&finding, &super::LiveSites::empty()).severity,
         CheckSeverity::Problem
+    );
+}
+
+/// A workflow in the other form and a changed version are two causes with two
+/// remedies, so each has its own code. A worker start gives the same codes.
+#[test]
+fn a_workflow_in_the_other_form_and_a_changed_version_have_two_codes() {
+    let code_of = |conflict| {
+        super::live_problems_of(
+            &LiveFinding::RegistryConflict(conflict),
+            &super::LiveSites::empty(),
+        )
+        .code
+    };
+    assert_eq!(
+        code_of(RegistryConflict::WorkflowForm {
+            workflow: "orders".to_owned(),
+            stored: WorkflowForm::Graph,
+            declared: WorkflowForm::DurableFunction,
+        }),
+        crate::check::CheckProblemCode::WorkflowFormConflict
+    );
+    assert_eq!(
+        code_of(RegistryConflict::VersionDefinition {
+            workflow: "orders".to_owned(),
+            version: 1,
+            field: "wake_up_priority",
+            detail: "stored 50, declared 60".to_owned(),
+        }),
+        crate::check::CheckProblemCode::VersionDefinitionConflict
     );
 }
 
@@ -2583,7 +2672,7 @@ async fn the_live_check_answer_carries_the_recorded_installation_id() {
         panic!("expected a recorded installation, met {stored:?}")
     };
     let installation = match answer {
-        LiveCheckAnswer::Passed { installation } => installation,
+        LiveCheckAnswer::Passed { installation, .. } => installation,
         LiveCheckAnswer::Problems { installation, .. } => installation,
     };
     assert_eq!(installation, RecordedInstallation::Recorded(stored_id));

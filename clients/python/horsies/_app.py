@@ -215,7 +215,8 @@ _DEFAULT_CLUSTER._site = None
 
 @final
 class WorkflowPolicy:
-    """Workflow execution policy for a worker."""
+    """Workflow execution policy for a worker. `wake_up_crash_limit`: consecutive attributed wake-up crashes before
+    quarantine. It also limits the wake-ups in a row of a run whose statement the database refuses."""
 
     __slots__ = ('_wake_up_crash_limit', '_wake_up_time_limit', '_wake_up_time_slice', '_linger')
     _wake_up_crash_limit: int
@@ -1064,6 +1065,21 @@ class ReplayReport:
     tested: int
     not_tested: int
     could_not_test: tuple[ReplayCouldNotTestGroup, ...]
+
+
+@final
+@dataclass(frozen=True)
+class ShortSample:
+    """A sample of stored values that the live check could not fill: it stopped the read of the table at its time bound,
+    before the oldest row. It judged the newest values only.
+
+    `values_of` names a task, a workflow version, a step, or the value codec. `judged` of `wanted` values were judged,
+    after `rows_read` rows of the table."""
+
+    values_of: str
+    judged: int
+    wanted: int
+    rows_read: int
 
 
 class WorkerStopCause(Enum):

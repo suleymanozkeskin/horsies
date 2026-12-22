@@ -127,11 +127,11 @@ cell = "task-end-once/live-output-chunk-fence"
 guarantee = "task-end-once"
 client = "core"
 runner = "cargo"
-id = "horsies-core --exact worker::task_path_fault_tests::fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence"
+id = "horsies-core --exact worker::task_path_fault_tests::fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence"
 requires = ["postgres-createdb"]
 kind = "LINK"
 cargo_target = "lib"
-note = "Synchronous live output chunk post-commit reset retry is idempotent (AlreadyWritten), stale attempt fence is refused after lease loss, and bigint bytes_through tracks cumulative stored bytes"
+note = "A live output chunk written after a post-commit reset takes the number after the committed chunk, a stale attempt fence is refused after lease loss, and bigint bytes_through tracks cumulative stored bytes"
 
 [[entry]]
 cell = "task-end-once/async-failover"

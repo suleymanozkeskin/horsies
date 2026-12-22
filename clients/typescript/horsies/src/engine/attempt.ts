@@ -103,9 +103,8 @@ class AttemptOutputWriter implements OutputWriter {
   readonly #native: NativeCoreAttempt;
   readonly #taskRunUuid: string;
   readonly #retentionClassId: number | null;
-  #nextSeq = 1;
-  /** The end of the write before. Each write waits for it: the core numbers the chunks of an attempt with no gap, and
-   * a write knows its number only when the write before it ended. */
+  /** The end of the write before. Each write waits for it: the database numbers the chunks of an attempt in the order
+   * in which it stores them, so one write at a time keeps the order of the calls. */
   #writeBefore: Promise<void> = Promise.resolve();
 
   constructor(
@@ -132,14 +131,12 @@ class AttemptOutputWriter implements OutputWriter {
 
   /** Writes `chunk` as the next chunk of the attempt. Runs alone: `write` queues the calls. */
   async #writeNext(chunk: Uint8Array): Promise<void> {
-    const seq = this.#nextSeq;
     const retentionClass = requireRetentionClass(this.#retentionClassId, "output.write");
-    const call = encodeWriteOutput({ run: { id: this.#taskRunUuid, retentionClass }, seq, chunk });
+    const call = encodeWriteOutput({ run: { id: this.#taskRunUuid, retentionClass }, chunk });
     const reply = await unwrapAsync("CoreAttempt.runWire", () => this.#native.runWire(call.meta, call.values));
 
     if (reply.answered) {
       decodeWriteOutputAnswer(reply.meta, reply.values);
-      this.#nextSeq += 1;
 
       return;
     }

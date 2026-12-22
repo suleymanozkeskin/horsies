@@ -14,7 +14,8 @@ import pytest
 import horsies
 from tests.task_support import WEEK, shared_task
 
-Q_RERUN = horsies.Queue('rr_queue', priority=7)
+RERUN_QUEUE_PRIORITY = 7
+Q_RERUN = horsies.Queue('rr_queue', priority=RERUN_QUEUE_PRIORITY)
 
 type _IntSendOutcome = horsies.SendOutcome[horsies.TaskRunRef[int, int, Never]]
 
@@ -108,7 +109,7 @@ async def _idle(rt: horsies.TestRuntime) -> None:
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_rerun_of_a_failed_task_keeps_its_input_queue_and_priority_and_names_the_source_as_its_origin_and_root(
+async def test_a_rerun_of_a_failed_task_keeps_its_input_has_the_queue_and_the_priority_of_its_task_and_names_the_source_as_its_origin_and_root(
     db_url: str,
 ) -> None:
     payload = Payload(label='first', numbers=[3, 1, 2])
@@ -127,7 +128,7 @@ async def test_a_rerun_of_a_failed_task_keeps_its_input_queue_and_priority_and_n
     assert isinstance(first_end, Failed) and first_end.seen.startswith('SentByCaller|SentByCaller'), first_end
     assert isinstance(state, horsies.Found), state
     assert state.value.origin == horsies.RerunOf(source=sent.run.id), state.value.origin
-    assert (state.value.task_name, state.value.priority) == ('rr_fails_and_names_its_origin', 11), state.value
+    assert (state.value.task_name, state.value.priority) == ('rr_fails_and_names_its_origin', RERUN_QUEUE_PRIORITY), state.value
     assert getattr(state.value.queue, 'name', None) == 'rr_queue', state.value
     assert isinstance(input_read, horsies.Found) and input_read.value == payload, input_read
     assert isinstance(end, Failed), end

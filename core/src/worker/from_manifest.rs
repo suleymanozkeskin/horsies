@@ -356,7 +356,7 @@ pub enum RegistrationRefused {
     #[error("no connection for the registration: {0}")]
     Checkout(CheckoutFailure),
     /// The registration ran longer than the caller work bound of the main
-    /// pool (`pool_timeout_seconds`); its connection was discarded.
+    /// pool; its connection was discarded.
     #[error("the registration ran longer than its bound of {bound:?}")]
     TimeLimitPassed { bound: Duration },
     /// The registry refused the definitions, or a statement failed.

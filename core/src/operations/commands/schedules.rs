@@ -152,7 +152,8 @@ impl RefusalOf for ScheduleError {
             ScheduleError::ScheduleNameTaken { .. } => {
                 Failure::refused(RefusalKind::ScheduleNameTaken, &detail)
             }
-            ScheduleError::ScheduleTargetNotRegistered { .. } => Failure::refused(
+            ScheduleError::ScheduleTargetNotRegistered { .. }
+            | ScheduleError::ScheduleTargetNotQueued { .. } => Failure::refused(
                 RefusalKind::Deploy(DeployCode::ScheduleTargetNotRegistered),
                 &detail,
             ),

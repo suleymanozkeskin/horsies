@@ -133,7 +133,7 @@ import { definitions } from "./tasks.ts";
 
 const created = Horsies.create(definitions, {
   database: { url: "not a url" },
-  worker: { name: "my worker", sharedAsync: { count: 1, seatsPerProcess: 10, maxDrainTime: Duration.seconds(15) } },
+  worker: { name: "", sharedAsync: { count: 1, seatsPerProcess: 10, maxDrainTime: Duration.seconds(15) } },
 });
 if (created.kind === "ERR") {
   for (const problem of created.error.problems) {
@@ -143,7 +143,7 @@ if (created.kind === "ERR") {
 ```
 
 ```text
-[PROBLEM] NAME_INVALID worker: a worker name is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`; the name is "my worker"
+[PROBLEM] NAME_INVALID worker: a worker name is 1 to 255 bytes with no character U+0000; the name is ""
 [PROBLEM] DATABASE_URL_MALFORMED database: the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
 ```
 
@@ -155,7 +155,7 @@ The check runs with no I/O, and one answer can hold several problems. `horsies c
 |-------|---------|
 | `url` | The PostgreSQL URL. Required. horsies never writes it to a log. A URL with a driver suffix such as `postgresql+psycopg://` is refused. |
 | `poolSize` | The most pooled connections. The default is 5. |
-| `acquireTimeout` | The longest wait for a pooled connection. The default is 30 seconds. |
+| `acquireTimeout` | The longest wait for a pooled connection. The default is 30 seconds. It is above zero: zero is refused with `DURATION_NOT_ABOVE_ZERO`. It does not limit the statements of the call: they have at least 30 s. |
 | `recycleAfter` | The longest age of a pooled connection. The default is 30 minutes. |
 | `tcpUserTimeout` | The TCP retransmit timeout of the database sockets. The default is 30 seconds. |
 | `poolerSessionUrl` | A direct session-mode URL for advisory locks and notices, when a transaction pooler sits in front of PostgreSQL. It must differ from `url` (`POOLER_SESSION_URL_EQUALS_DATABASE_URL`). |

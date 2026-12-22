@@ -182,6 +182,11 @@ fn the_sequencer_stall_rule_fails_at_the_limit_with_groups_pending() {
         decide_feed_sequencer_lag(&pending(limit)).status,
         HealthStatus::Failing
     );
+    let detail = decide_feed_sequencer_lag(&pending(limit)).detail;
+    assert!(
+        detail.contains("this process has seen the same oldest group for 10000 ms"),
+        "{detail}"
+    );
 }
 
 #[test]

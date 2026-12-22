@@ -17,6 +17,7 @@ use uuid::Uuid;
 
 use super::kit::{bounded_text, closed_choice, count, cut_text, StoredVersion, UnsignedCount};
 use super::runs::QUARANTINE_TEXT_WIRE_MAXIMUM;
+use crate::broker::ops::check_live::ShortSample;
 use crate::broker::ops::database_time::read_database_time;
 use crate::broker::ops::registered::{RegisteredVersion, RegisteredWorkflow};
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
@@ -460,17 +461,41 @@ wire_answer!(CheckProblem {
     remedy: Text<CHECK_REMEDY_MAXIMUM_BYTES> = |problem| bounded_text(problem.remedy()),
 });
 
+wire_answer!(ShortSample {
+    values_of: Text<CHECK_TEXT_MAXIMUM_BYTES> = |sample| cut_text(&sample.values_of),
+    judged: UnsignedCount = |sample| size_count(sample.judged),
+    wanted: UnsignedCount = |sample| size_count(sample.wanted),
+    rows_read: UnsignedCount = |sample| {
+        count(u32::try_from(sample.rows_read).unwrap_or(u32::MAX))
+    },
+});
+
+/// A number of values of a sample, which its size bounds far below `u32`.
+fn size_count(values: usize) -> UnsignedCount {
+    count(u32::try_from(values).unwrap_or(u32::MAX))
+}
+
 wire_union!(LiveCheck, "kind", {
-    LiveCheck::Passed(passed, installation) => "passed" {
+    LiveCheck::Passed(passed, reach) => "passed" {
         definitions: UnsignedCount = count(passed.definitions),
         builders_run: UnsignedCount = count(passed.builders_run),
-        installation: Text<CHECK_TEXT_MAXIMUM_BYTES> = bounded_text(&installation.to_string()),
+        installation: Text<CHECK_TEXT_MAXIMUM_BYTES> = {
+            bounded_text(&reach.installation.to_string())
+        },
+        short_samples: Items<ShortSample, CHECK_PROBLEM_LIST_MAXIMUM> = {
+            Items(reach.short_samples.clone())
+        },
     },
-    LiveCheck::Problems(found, installation) => "problems" {
+    LiveCheck::Problems(found, reach) => "problems" {
         problems: Items<CheckProblem, CHECK_PROBLEM_LIST_MAXIMUM> = {
             Items(found.problems.problems().to_vec())
         },
-        installation: Text<CHECK_TEXT_MAXIMUM_BYTES> = bounded_text(&installation.to_string()),
+        installation: Text<CHECK_TEXT_MAXIMUM_BYTES> = {
+            bounded_text(&reach.installation.to_string())
+        },
+        short_samples: Items<ShortSample, CHECK_PROBLEM_LIST_MAXIMUM> = {
+            Items(reach.short_samples.clone())
+        },
     },
 });
 

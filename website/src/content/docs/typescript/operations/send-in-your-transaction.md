@@ -151,6 +151,8 @@ A call in `tx` has one of two forms.
 | `tx.send`, `tx.sendBatch`, `tx.rerun` (no key) | `SENT_ON_COMMIT`, `BATCH_SENT_ON_COMMIT`, `RERUN_ON_COMMIT` | Written with the transaction. The run exists if and only if it commits. |
 | Every other call: `sendKeyed`, `sendBatchKeyed`, `start`, `startKeyed`, `startBatch`, `startBatchKeyed`, `signal`, `signalOrStart`, `rerunKeyed` | `SEND_HELD`, `START_HELD`, `SEND_BATCH_HELD`, `START_BATCH_HELD`, `SIGNAL_HELD`, `SIGNAL_OR_START_HELD`, `RERUN_HELD` | Held: one row, applied after the commit. No writer of horsies waits for your transaction. |
 
+To start a run once and give it a signal in the same transaction, use `signalOrStart`. A `startKeyed` and then a `signal` to `run` of its answer works only for a new key: when the key has a run already, no run ever gets that id, and the signal is refused after the commit.
+
 A held outcome has a `call` and, for a call that makes a run, the pre-assigned `run`. The run that the apply makes is that run. A signal in the same transaction as the start of its run arrives, because the apply finds the run after the commit.
 
 A call that fails inside `tx` gives a `NOT_...` outcome and leaves the transaction able only to roll back. A call in `tx` has no `MAYBE_...` outcome: the commit decides.
@@ -167,7 +169,7 @@ In a database step, `tx.connection.query(text, params)` answers `{ rows, rowCoun
 |--------|---------|
 | `CALL_NOT_COMMITTED_YET` | No record yet. Your transaction may still be open. Read again later. |
 | `CALL_NOT_YET_APPLIED` | The transaction committed. horsies has not applied the call yet. |
-| `CALL_NOT_COMMITTED` | The transaction rolled back. The call never applies. |
+| `CALL_NOT_COMMITTED` | The transaction rolled back, or a failover lost it before it reached the new primary. The call never applies. |
 | The answer of the verb | For example `SENT` for a keyed send. The apply can refuse the call: `NOT_SENT` with `RUN_LIMIT_FULL`, `ID_RANGE_CLOSED` or `APPLY_REFUSED`, or `KEY_CONFLICT` for a keyed call. |
 
 A held call waits in `CALL_NOT_YET_APPLIED` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec throws for a value of the call. A later apply still makes the run, with the id that the call gave you.

@@ -107,7 +107,7 @@ class Cluster:
 @final
 class WorkflowPolicy:
     """Workflow execution policy for a worker. `wake_up_crash_limit` (required): consecutive attributed wake-up crashes
-    before quarantine. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
+    before quarantine. It also limits the wake-ups in a row of a run whose statement the database refuses. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
     flush cadence); `linger` 2 s (idle wait for quick completions before releasing seat; slice + linger < time limit).
     Bounds: `wake_up_crash_limit` 1 to 1,000 (also in `TestRuntime`); `wake_up_time_limit` 1 s to 1 h; `wake_up_time_slice` 1 s to 10 min; `linger` 0 to 60 s."""
     def __init__(
@@ -340,6 +340,7 @@ class CheckProblemCode(StrEnum):
     APP_IMPORT_RAISED = "APP_IMPORT_RAISED"
     SCHEDULE_INPUT_TOO_LARGE = "SCHEDULE_INPUT_TOO_LARGE"
     VERSION_DEFINITION_CONFLICT = "VERSION_DEFINITION_CONFLICT"
+    WORKFLOW_FORM_CONFLICT = "WORKFLOW_FORM_CONFLICT"
     VERSION_WITH_OPEN_RUNS_REMOVED = "VERSION_WITH_OPEN_RUNS_REMOVED"
     IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT = "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT"
     STORED_OUTCOME_TYPE_CHANGED = "STORED_OUTCOME_TYPE_CHANGED"
@@ -856,6 +857,19 @@ class ReplayReport:
     not_tested: int
     could_not_test: tuple[ReplayCouldNotTestGroup, ...]
 
+@final
+@dataclass(frozen=True)
+class ShortSample:
+    """A sample of stored values that the live check could not fill: it stopped the read of the table at its time bound,
+    before the oldest row. It judged the newest values only.
+
+    `values_of` names a task, a workflow version, a step, or the value codec. `judged` of `wanted` values were judged,
+    after `rows_read` rows of the table."""
+    values_of: str
+    judged: int
+    wanted: int
+    rows_read: int
+
 class WorkerStopCause(Enum):
     STOP_SIGNAL = "STOP_SIGNAL"
     DRAIN_REQUEST = "DRAIN_REQUEST"
@@ -1192,7 +1206,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         self, source: TaskRunRef[In, T, E], *, reason: str
     ) -> TaskRerunOutcome[TaskRunRef[In, T, E]]:
         """A new run from a failed, cancelled or deadline-passed run (`Origin`: `RerunOf`; `reason` 1 to 1,024
-        bytes). A rerun keeps the run limit of its definition."""
+        bytes). A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit
+        that the task has now. A rerun of a workflow run keeps the version and the run limit of its source."""
     @overload
     async def rerun[In, T, E](
         self, source: DurableRunRef[In, T, E], *, reason: str

@@ -102,7 +102,7 @@ const FULL_WORKER: Worker = {
   A worker that runs a `runDatabaseStep` needs `databaseStepConnections` of 1 or more. The test runtime needs no setting, and a default worker refuses the step.
 - Worker timing, all with defaults: `claimLease` 60 s, `beatInterval` 30 s, `selfStopAfter` 120 s, `livenessMargin` 30 s, `shutdownWaitLimit` 300 s, `prefetchBuffer` absent.
   `prefetchBuffer` is not compatible with `cluster: { clusterCap }` (`CLUSTER_CAP_WITH_PREFETCH`).
-- `workflows`: `wakeUpCrashLimit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine), `wakeUpTimeLimit` 60 s,
+- `workflows`: `wakeUpCrashLimit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine; also the wake-ups in a row of a run whose statement the database refuses), `wakeUpTimeLimit` 60 s,
   `wakeUpTimeSlice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
 - `cluster` holds the settings that all workers must agree on: `storedValueLimitBytes` (8 MiB), `repeatRecords` 1 day, `workerSnapshots` 7 days,
   `incidentRecords` 30 days, `batchesAtOnce` 4, `clusterCap`. Workers that disagree are a finding of the live check.
@@ -128,7 +128,7 @@ const WITH_SCHEDULE = Definitions({ tasks: [pingBody], schedules: [NIGHTLY_PING]
 
 - A pattern is `interval(every)`, `hourly({ minute, second })`, `daily({ hour, minute })`, `weekly({ days: ["MONDAY"], hour, minute })`,
   `monthly({ day, hour, minute })` or `cron("5-field expression")`. It fires in the IANA zone that you give.
-- `catchUp` (1 to 2,147,483,647): after downtime, the newest `catchUp` missed fires run once each, oldest first. Older ones are skipped and counted.
+- `catchUp` (1 to 2,147,483,647): after downtime, the newest `catchUp` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph. A task target may take `priority` and `deadlineAfter`.
 - Run schedules by giving the app `scheduler: {}` (or `{ checkInterval }`). Several schedulers never fire one slot twice.
 - Code schedules come from `Definitions({ schedules })`. Data schedules come from `app.schedules.create({ name, target, input, pattern, timezone, catchUp, reason })`.

@@ -96,6 +96,8 @@ mod removed_code_schedule_tests;
 #[cfg(test)]
 mod target_change_tests;
 #[cfg(test)]
+mod target_kind_tests;
+#[cfg(test)]
 mod tests;
 #[cfg(test)]
 mod workflow_target_tests;
@@ -269,8 +271,8 @@ impl ScheduleFiredBy {
     }
 }
 
-/// Closed list of all 7 causes of a refused scheduled fire
-/// (`horsies_schedule_fire_refusals.refusal_cause` `1..=7`).
+/// Closed list of all 8 causes of a refused scheduled fire
+/// (`horsies_schedule_fire_refusals.refusal_cause` `1..=8`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ScheduleRefusalCause {
     /// `1`: The period of the fire time ended, and its id range takes no new run: it is closed, or it was never made.
@@ -287,11 +289,13 @@ pub enum ScheduleRefusalCause {
     LimitKeyInvalid,
     /// `7`: The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object).
     StoredInputUnreadable,
+    /// `8`: The target task is a database step task now, and no fire can send it.
+    TargetIsNotAQueuedTask,
 }
 
 impl ScheduleRefusalCause {
-    /// All 7 refused-fire causes in schema-code order (`1..=7`).
-    pub const ALL: [Self; 7] = [
+    /// All 8 refused-fire causes in schema-code order (`1..=8`).
+    pub const ALL: [Self; 8] = [
         Self::IdRangeClosed,
         Self::RunLimitFull,
         Self::QueueNotServedForTaskMode,
@@ -299,6 +303,7 @@ impl ScheduleRefusalCause {
         Self::FireTimeTakenByAnotherRun,
         Self::LimitKeyInvalid,
         Self::StoredInputUnreadable,
+        Self::TargetIsNotAQueuedTask,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -310,6 +315,7 @@ impl ScheduleRefusalCause {
             Self::FireTimeTakenByAnotherRun => "FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
             Self::LimitKeyInvalid => "LIMIT_KEY_INVALID",
             Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
+            Self::TargetIsNotAQueuedTask => "TARGET_IS_NOT_A_QUEUED_TASK",
         }
     }
 
@@ -322,6 +328,7 @@ impl ScheduleRefusalCause {
             Self::FireTimeTakenByAnotherRun => 5,
             Self::LimitKeyInvalid => 6,
             Self::StoredInputUnreadable => 7,
+            Self::TargetIsNotAQueuedTask => 8,
         }
     }
 
@@ -334,6 +341,7 @@ impl ScheduleRefusalCause {
             5 => Some(Self::FireTimeTakenByAnotherRun),
             6 => Some(Self::LimitKeyInvalid),
             7 => Some(Self::StoredInputUnreadable),
+            8 => Some(Self::TargetIsNotAQueuedTask),
             _ => None,
         }
     }
@@ -1003,6 +1011,9 @@ pub enum ScheduleError {
 
     #[error("schedule target {target_name:?} is not registered or not a valid target")]
     ScheduleTargetNotRegistered { target_name: String },
+
+    #[error("schedule {schedule_name:?} fires a task that is a database step task now")]
+    ScheduleTargetNotQueued { schedule_name: String },
 
     #[error("retention class {retention_class_id} is not registered for this target family")]
     RetentionClassNotRegistered { retention_class_id: i16 },
@@ -4120,9 +4131,11 @@ async fn load_task_fire_metadata_in_tx(
     )
     .await
     .map_err(BrokerError::from)?;
+    // The foreign key of the definition holds the task row, so a read of its
+    // queued registration that finds none met a database step task.
     let Some(row) = first_row(rows) else {
-        return Err(ScheduleError::ScheduleTargetNotRegistered {
-            target_name: format!("task_name_id={task_name_id}"),
+        return Err(ScheduleError::ScheduleTargetNotQueued {
+            schedule_name: schedule_name.to_owned(),
         });
     };
     let task_name: String =
@@ -4677,6 +4690,9 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
         ) => Err(ScheduleRefusalCause::LimitKeyInvalid),
         Err(ScheduleError::InvalidInput { .. } | ScheduleError::Codec(_)) => {
             Err(ScheduleRefusalCause::StoredInputUnreadable)
+        }
+        Err(ScheduleError::ScheduleTargetNotQueued { .. }) => {
+            Err(ScheduleRefusalCause::TargetIsNotAQueuedTask)
         }
         Err(other) => return Err(other),
     };

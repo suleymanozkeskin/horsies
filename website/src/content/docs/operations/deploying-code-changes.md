@@ -38,8 +38,9 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `REFERENCED_TASK_REMOVED` | PROBLEM | A workflow version with open runs waits on or hooks a task that this build does not declare. |
 | `GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS` | PROBLEM | `<k> runs wait to be built; this build has no builder`. |
 | `BUILDER_WITH_PENDING_CHILD_CHANGED` | PROBLEM | A run has a pending child and another graph shape. |
-| `STORED_OUTCOME_TYPE_CHANGED` | PROBLEM | A stored outcome of an open run does not fit the type that this build declares. |
-| `VERSION_DEFINITION_CONFLICT` | PROBLEM | The database holds the version with other settings, end hooks, steps or observed runs than this build declares, or it holds the workflow in the other form (a field is named). No worker of this build can start. |
+| `STORED_OUTCOME_TYPE_CHANGED` | PROBLEM or FINDING | A stored outcome does not fit the type that this build declares. It is a problem when an open run reads the outcome again: the run of the step, or the parent of the workflow run. It is a finding when each run that reads it has ended: only a read of the old result fails. |
+| `VERSION_DEFINITION_CONFLICT` | PROBLEM | The database holds the version with other settings, end hooks, steps or observed runs than this build declares (a field is named). No worker of this build can start. |
+| `WORKFLOW_FORM_CONFLICT` | PROBLEM | The database holds the workflow in the other form: a graph workflow became a durable function under the same name, or the reverse. No worker of this build can start. Give the workflow of the other form a new name. |
 | `RUN_LIMIT_DEFINITION_CONFLICT`, `TASK_RUN_LIMIT_CONFLICT` | PROBLEM | A run limit or the limit of a task differs from the stored one. |
 | `END_HOOK_TARGET_MAXIMUM_REACHED` | PROBLEM | The run hooks of this build make more end hook target rows than the maximum. |
 | `SCHEDULE_NAME_OWNED_BY_DATA` | PROBLEM | The name belongs to a schedule that an operator made. |
@@ -75,7 +76,7 @@ The check reads each table from its newest row on. It stops when each owner has 
 the live check read the newest 9650000 ended task runs and stopped at its time bound of 15s; it judges fewer than 100 stored values of: task close_books (3), task yearly_report (0)
 ```
 
-The line does not change the exit code. The outcomes of such an owner that are older were not compared with the types of this build.
+The line does not change the exit code. The call `app.ops.check_live()` gives the same facts in `short_samples` of its answer (`shortSamples` in TypeScript). The outcomes of such an owner that are older were not compared with the types of this build.
 
 ## Workflow Versions
 

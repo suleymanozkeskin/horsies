@@ -276,6 +276,25 @@ fn a_value_refused_in_a_member_that_states_an_argument_names_that_argument() {
     );
 }
 
+/// The reason of a command that a durable function gives is checked as the one
+/// of an app call: a NUL never reaches a statement of the wake-up.
+#[test]
+fn a_recorded_task_cancel_with_a_nul_in_its_reason_is_refused_on_the_reason() {
+    let out = WireOut::new();
+    let members = json!({
+        "target": {
+            "task_run_id": uuid::Uuid::from_u128(1).to_string(),
+            "retention": {"kind": "days", "days": 14},
+        },
+        "scope": "ONLY_IF_NOT_RUNNING",
+        "reason": "import failed: \u{0}",
+    });
+    assert_eq!(
+        refused_field::<super::requests::CancelTaskCall>(&members, &out.into_values()),
+        Some(CallField::Reason)
+    );
+}
+
 #[test]
 fn a_value_refused_in_a_member_that_the_engine_writes_names_no_argument() {
     let out = WireOut::new();
@@ -283,7 +302,7 @@ fn a_value_refused_in_a_member_that_the_engine_writes_names_no_argument() {
         "task_run_id": null,
         "task_name": "t",
         "queue_override": null,
-        "priority": 50,
+        "queue_priority": 50,
         "max_attempts": 32_768,
     });
     assert_eq!(
@@ -817,7 +836,7 @@ fn recorded_send(run_limit: impl FnOnce(&mut WireOut) -> Value) -> (Value, WireO
         "task_run_id": null,
         "task_name": "t",
         "queue_override": null,
-        "priority": 50,
+        "queue_priority": 50,
         "max_attempts": 1,
         "retention": {"kind": "days", "days": 14},
         "plain_input": input,
@@ -871,6 +890,32 @@ fn a_recorded_send_takes_the_key_of_a_send_with_the_recording_run_as_its_creatin
     }
 }
 
+/// The options that a recorded send leaves out come from the definition: its run
+/// has the priority of its queue, and its request does not name one.
+#[test]
+fn a_recorded_send_tells_the_options_that_its_call_names_from_the_ones_of_the_definition() {
+    use crate::core::history::enqueue::OptionSource;
+
+    let recording_run = uuid::Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_00aa);
+    let options_of = |change: fn(&mut Value)| {
+        let (mut members, out) = recorded_send(|_| Value::Null);
+        change(&mut members);
+        let values = out.into_values();
+        let item = SendCall::read_arguments(&Reader::root(&members, ValueArea::new(&values)))
+            .expect("a recorded send")
+            .into_item(1, recording_run);
+        (item.priority, item.priority_source, item.retention_source)
+    };
+    assert_eq!(
+        options_of(|members| members["retention"] = Value::Null),
+        (50, OptionSource::Definition, OptionSource::Definition)
+    );
+    assert_eq!(
+        options_of(|members| members["priority_override"] = json!(5)),
+        (5, OptionSource::Caller, OptionSource::Caller)
+    );
+}
+
 #[test]
 fn a_recorded_send_start_and_signal_or_start_accept_null_retention() {
     use super::requests::StartCall;
@@ -884,7 +929,7 @@ fn a_recorded_send_start_and_signal_or_start_accept_null_retention() {
         "task_run_id": null,
         "task_name": "t",
         "queue_override": null,
-        "priority": 50,
+        "queue_priority": 50,
         "max_attempts": 1,
         "retention": null,
         "plain_input": input,

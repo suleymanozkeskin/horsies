@@ -2538,10 +2538,11 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         taskRunId: null,
         taskName: def.name,
         queueOverride: options?.queue?.name ?? null,
-        // The default is the priority of the queue that the send goes to, as in `app.send`.
-        priority: options?.priority ?? queue._priority,
+        priorityOverride: options?.priority ?? null,
+        // The priority of a send that names none: the one of the queue that it goes to, as in `app.send`.
+        queuePriority: queue._priority,
         maxAttempts: def._maxAttempts,
-        retention: encodeOptCtxRetention(options?.retention ?? def._retention),
+        retention: encodeOptCtxRetention(options?.retention),
         plainInput,
         due: encodeCtxDue(options?.delay),
         deadline: encodeStepDeadline(options?.deadline),
@@ -2670,7 +2671,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         workflowName: def.name,
         version: def.version,
         priorityOverride: options?.priority ?? null,
-        retention: encodeOptCtxRetention(options?.retention ?? def._retention),
+        retention: encodeOptCtxRetention(options?.retention),
         plainInput,
         due: encodeCtxDue(options?.delay),
         deadline:
@@ -2897,7 +2898,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           workflowName: def.name,
           version: def.version,
           priorityOverride: options.priority ?? null,
-          retention: encodeOptCtxRetention(options.retention ?? def._retention),
+          retention: encodeOptCtxRetention(options.retention),
           plainInput,
           due: encodeCtxDue(options.delay),
           deadline:

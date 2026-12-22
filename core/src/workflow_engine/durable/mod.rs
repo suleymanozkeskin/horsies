@@ -689,10 +689,10 @@ pub enum DurableBodyError {
     /// Workflow run row or partition leaf no longer exists.
     #[error("workflow run or retention leaf absent")]
     RunAbsent,
-    /// A recorded call to another run could not complete for a cause that can
-    /// clear; nothing of the call is recorded, and the next wake-up replays to
-    /// the call and makes it again.
-    #[error("the recorded call of step {step_seq} is deferred to the next wake-up: {cause:?}")]
+    /// A call could not complete for a cause that can clear; nothing of the
+    /// call is recorded, and the next wake-up replays to the call and makes it
+    /// again.
+    #[error("the call of step {step_seq} is deferred to the next wake-up: {cause:?}")]
     CallDeferred {
         step_seq: i32,
         cause: DeferredCallCause,
@@ -735,7 +735,8 @@ impl From<ContractBreach> for DurableBodyError {
     }
 }
 
-/// Why a recorded call to another run is deferred to the next wake-up.
+/// Why a call of the body, or the start of the body, is deferred to the next
+/// wake-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeferredCallCause {
     /// The key of a signal-or-start named another run at each of `tries` tries.
@@ -748,6 +749,10 @@ pub enum DeferredCallCause {
     /// The end leaf of the task run that a cancel would end is not created
     /// yet; the partition maintenance creates it.
     TaskRunEndLeafMissing { task_run_id: Uuid },
+    /// The value codec of this worker did not encode a value of the call, or
+    /// did not decode the input of the run. The codec is code of the app: a
+    /// later wake-up, or another worker, can have one that works.
+    ValueCodecRefused,
 }
 
 /// Value returned by a durable function body closure.

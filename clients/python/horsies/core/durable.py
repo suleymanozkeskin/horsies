@@ -1650,9 +1650,6 @@ class DurableContextEngine:
         refused = _times_refused(CallName.SEND, delay, deadline) or _key_refused(CallName.SEND, key)
         if refused is not None:
             return refused
-        from horsies._definitions import explicit_retention
-
-        ret = retention if retention is not None else explicit_retention(task._retention)
         due: wc.CtxSendReqDue
         if delay is None:
             due = wc.CtxSendReqDueImmediate()
@@ -1696,9 +1693,10 @@ class DurableContextEngine:
             task_run_id=None,
             task_name=task.name,
             queue_override=queue.name if queue is not None else None,
-            priority=queue_of_the_run._priority if priority is None else priority,
+            priority_override=priority,
+            queue_priority=queue_of_the_run._priority,
             max_attempts=1 if task._retry._kind == 'NONE' else task._retry._max_attempts,
-            retention=encode_opt_ctx_retention(ret, wc.CtxSendReqRetentionDays, wc.CtxSendReqRetentionForever),
+            retention=encode_opt_ctx_retention(retention, wc.CtxSendReqRetentionDays, wc.CtxSendReqRetentionForever),
             plain_input=plain_input,
             due=due,
             deadline=dl,
@@ -1781,9 +1779,6 @@ class DurableContextEngine:
         refused = _times_refused(CallName.START, delay, deadline) or _key_refused(CallName.START, key)
         if refused is not None:
             return refused
-        from horsies._definitions import explicit_retention
-
-        ret = retention if retention is not None else explicit_retention(workflow._retention)
         due: wc.CtxStartReqDue
         if delay is None:
             due = wc.CtxStartReqDueImmediate()
@@ -1822,7 +1817,7 @@ class DurableContextEngine:
             workflow_name=workflow.name,
             version=workflow.version,
             priority_override=priority,
-            retention=encode_opt_ctx_retention(ret, wc.CtxStartReqRetentionDays, wc.CtxStartReqRetentionForever),
+            retention=encode_opt_ctx_retention(retention, wc.CtxStartReqRetentionDays, wc.CtxStartReqRetentionForever),
             plain_input=plain_input,
             due=due,
             deadline=dl,
@@ -2001,19 +1996,13 @@ class DurableContextEngine:
             if dedup_key is None
             else wc.CtxSignalOrStartReqDedupByKey(key=dedup_key)
         )
-        from horsies._definitions import explicit_retention
-
         req = wc.CtxSignalOrStartReq(
             start=wc.CtxSignalOrStartReqStart(
                 workflow_run_id=None,
                 workflow_name=workflow.name,
                 version=workflow.version,
                 priority_override=None,
-                retention=encode_opt_ctx_retention(
-                    explicit_retention(workflow._retention),
-                    wc.CtxSignalOrStartReqStartRetentionDays,
-                    wc.CtxSignalOrStartReqStartRetentionForever,
-                ),
+                retention=None,
                 plain_input=plain_input,
                 due=wc.CtxSignalOrStartReqStartDueImmediate(),
                 deadline=wc.CtxSignalOrStartReqStartDeadlineOfVersion(),

@@ -5322,7 +5322,9 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
   readonly feed: Feed;
   readonly ops: Ops;
   /** Makes a new run from the input of a run that failed, was cancelled or passed its deadline (origin `RERUN_OF`). A
-   * rerun keeps the run limit of its source. A lost reply is repaired by `app.repeat`. */
+   * rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now.
+   * A rerun of a workflow run keeps the version and the run limit of its source. A lost reply is repaired by
+   * `app.repeat`. */
   rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<RerunTaskOutcome<TaskRunRef<I, O, E>>>;
   rerun<I, O, E>(
     source: DurableRunRef<I, O, E>,

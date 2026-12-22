@@ -357,7 +357,7 @@ refused: SCHEDULE_OWNED_BY_CODE
 removed
 ```
 
-Each call takes a `reason` of up to 1,024 bytes. A call whose reply was lost gives a `Maybe...` outcome with `retry` set to `ONLY_AS_REPEAT`, and `app.repeat` does not take it. A schedule call sets a state, so the same call again is safe, and its answer shows whether the first call was applied. A second `create` answers `ScheduleNameTaken`, and so does the `create` of another caller with the same name: read the schedule with `schedules.state`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+Each call takes a `reason` of up to 1,024 bytes. A reason with the character U+0000 is refused with `TEXT_FORM_MALFORMED`. A call whose reply was lost gives a `Maybe...` outcome with `retry` set to `ONLY_AS_REPEAT`, and `app.repeat` does not take it. A schedule call sets a state, so the same call again is safe, and its answer shows whether the first call was applied. A second `create` answers `ScheduleNameTaken`, and so does the `create` of another caller with the same name: read the schedule with `schedules.state`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 | Call | Outcomes |
 |------|----------|
@@ -392,4 +392,5 @@ Each call takes a `reason` of up to 1,024 bytes. A call whose reply was lost giv
 | `pattern.fire_times` | `WINDOW_ENDS_BEFORE_START` | `end` is before `start`. |
 | Scheduled fire (refused fire row) | `LIMIT_KEY_INVALID` | The stored schedule input lacks the target's `InputField` run-limit key field or holds a non-canonical key text. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `STORED_INPUT_UNREADABLE` | The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object). The fire row is recorded and the schedule advances. |
+| Scheduled fire (refused fire row) | `TARGET_IS_NOT_A_QUEUED_TASK` | A later deploy made the target task a database step task. Remove the schedule, or give it a queued task. The fire row is recorded and the schedule advances. |
 | Scheduled fire (refused fire row) | `ID_RANGE_CLOSED` | The day of the fire time is closed for new runs. See [After Downtime](/horsies/scheduling/scheduler-overview/#after-downtime-catch_up). The fire row is recorded and the schedule advances. |

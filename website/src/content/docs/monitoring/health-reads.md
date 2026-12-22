@@ -243,7 +243,7 @@ The report has `workers` and `checks`. See [Worker & Database Health](/horsies/m
 | `SCHEMA` | The schema of the database is not the schema of this build. |
 | `FUTURE_ID_RANGES` | A retention class has fewer id ranges ahead than it needs, or the partitions of a class that is kept forever do not exist yet. A run sent into a closed range is refused. This is the readiness check for sends. |
 | `FEED_READER_LAG` | A registered feed reader is behind and its saved position is at least 80 percent of its `max_lag` old. At the end of `max_lag` its read answers `FeedGap`. |
-| `FEED_SEQUENCER_LAG` | Event groups are pending and the oldest has waited 100 sequencer ticks (10 seconds). |
+| `FEED_SEQUENCER_LAG` | The sequencer of the event feed has stopped: this process has seen the same oldest pending event group for 10 seconds. The first health read of a process passes, because it sees each group for the first time. A sequencer that is slow but works passes too. |
 | `PINNED_RANGES` | 64 id ranges are pinned. Each pinned range adds work to every statement. |
 | `TASK_BODY_MISSING` | A live worker released tasks because it holds no body for them. |
 | `ENDING_RUNS` | A workflow run has been ending for 10 minutes, or its end window ended more than 60 seconds ago and the run has not moved to ending. |

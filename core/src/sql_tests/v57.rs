@@ -46,11 +46,11 @@ const ALTERNATIVES_SQL: &str = include_str!("cases/v57/alternatives_v57.sql");
 const COMPACT_CHECKS_PROOF_SQL: &str = include_str!("cases/v57/compact_checks_proof.sql");
 
 /// Expected case counts for every baseline SQL suite.
-const EXPECTED_DDL_CASES: usize = 1377;
+const EXPECTED_DDL_CASES: usize = 1380;
 const EXPECTED_DDL_WIDTH_CASES: usize = 122;
 const EXPECTED_DDL_WIDTH_ROWS: usize = 94;
 const EXPECTED_CORRECTNESS_CHECKS: usize = 166;
-const EXPECTED_PLAN_COUNT: usize = 236;
+const EXPECTED_PLAN_COUNT: usize = 234;
 const EXPECTED_PLAN_REMOVED: usize = 14;
 const EXPECTED_CLOCK_READS: usize = 46;
 const EXPECTED_AMENDMENTS_V57_CHECKS: usize = 120;

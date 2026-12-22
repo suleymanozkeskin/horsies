@@ -994,6 +994,7 @@ __all__ = [
     'CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall',
     'CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen',
     'CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing',
+    'CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused',
     'CtxUnansweredReplyFailedErrorCallDeferredCause',
     'CtxUnansweredReplyFailedErrorCallDeferred',
     'CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceJournalMismatch',
@@ -1971,7 +1972,8 @@ class CtxSendReq:
     task_run_id: uuid.UUID | None = None
     task_name: str
     queue_override: str | None = None
-    priority: int
+    priority_override: int | None = None
+    queue_priority: int
     max_attempts: int
     retention: CtxSendReqRetention | None = None
     plain_input: bytes
@@ -5871,7 +5873,12 @@ class CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing:
     task_run_id: uuid.UUID
 
 
-type CtxUnansweredReplyFailedErrorCallDeferredCause = CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall | CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen | CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused:
+    pass
+
+
+type CtxUnansweredReplyFailedErrorCallDeferredCause = CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall | CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen | CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing | CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7885,7 +7892,9 @@ def _enc_CtxSendReq(val: CtxSendReq, enc: WireEncoder) -> dict[str, object]:
     obj['task_name'] = val.task_name
     if (v := val.queue_override) is not None:
         obj['queue_override'] = v
-    obj['priority'] = val.priority
+    if (v := val.priority_override) is not None:
+        obj['priority_override'] = v
+    obj['queue_priority'] = val.queue_priority
     obj['max_attempts'] = val.max_attempts
     if (v := val.retention) is not None:
         obj['retention'] = _enc_CtxSendReqRetention(v, enc)
@@ -17203,6 +17212,11 @@ def _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing(raw
     )
 
 
+def _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused:
+    _ = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused')
+    return CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused()
+
+
 def _dec_CtxUnansweredReplyFailedErrorCallDeferredCause(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorCallDeferredCause:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorCallDeferredCause')
     tag_val = dec.expect_str(obj.get('kind'), 'CtxUnansweredReplyFailedErrorCallDeferredCause.kind')
@@ -17212,6 +17226,8 @@ def _dec_CtxUnansweredReplyFailedErrorCallDeferredCause(raw: object, dec: WireDe
         return _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen(obj, dec)
     elif tag_val == 'task_run_end_leaf_missing':
         return _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing(obj, dec)
+    elif tag_val == 'value_codec_refused':
+        return _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for CtxUnansweredReplyFailedErrorCallDeferredCause')
 
 

@@ -114,7 +114,8 @@ pub enum CallAnswerState {
     /// No record of the call yet, and its id can still commit: the caller's
     /// transaction may still be open.
     NotCommittedYet,
-    /// The caller's transaction rolled back. The call never applies.
+    /// The caller's transaction rolled back, or a failover lost it before it
+    /// reached the new primary. The call never applies.
     NotCommitted,
 }
 

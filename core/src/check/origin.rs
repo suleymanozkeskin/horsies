@@ -155,6 +155,7 @@ impl CheckProblemCode {
             | C::RunLimitKeyOnEndHookTarget
             | C::ScheduleInputTooLarge
             | C::VersionDefinitionConflict
+            | C::WorkflowFormConflict
             | C::StoredOutcomeTypeChanged
             | C::BuilderWithPendingChildChanged
             | C::WorkersDisagreeOnTaskMode
@@ -335,6 +336,7 @@ impl CheckProblemCode {
             CheckProblemCode::TaskRunLimitConflict => CheckOrigin::Live,
             CheckProblemCode::ScheduleNameOwnedByData => CheckOrigin::Live,
             CheckProblemCode::VersionDefinitionConflict => CheckOrigin::Live,
+            CheckProblemCode::WorkflowFormConflict => CheckOrigin::Live,
             CheckProblemCode::EndHookTargetMaximumReached => CheckOrigin::Live,
             CheckProblemCode::ChildProcessExitNotSeen => CheckOrigin::Live,
             CheckProblemCode::SynchronousReplicationOff => CheckOrigin::Live,

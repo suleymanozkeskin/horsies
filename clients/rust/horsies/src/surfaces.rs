@@ -492,6 +492,9 @@ pub(crate) async fn schedule_fires(
                                 ScheduleRefusalCause::StoredInputUnreadable => {
                                     FireRefusalCode::StoredInputUnreadable
                                 }
+                                ScheduleRefusalCause::TargetIsNotAQueuedTask => {
+                                    FireRefusalCode::TargetIsNotAQueuedTask
+                                }
                             },
                             skipped_before: crate::link::narrowed::<_, u32>(
                                 "schedule fires",
@@ -1334,20 +1337,37 @@ pub(crate) async fn check_live(shared: &ClientShared) -> Result<LiveCheckAnswer,
     use horsies_core::operations::ops::check_live::{CheckLive, LiveCheck as Core};
     use horsies_core::operations::wire::families::feed_ops::NoArguments;
     match shared.link.run::<CheckLive>(NoArguments {}).await {
-        Ok(Core::Passed(_, installation)) => Ok(LiveCheckAnswer::LiveCheckPassed {
-            installation: installation.to_string(),
+        Ok(Core::Passed(_, reach)) => Ok(LiveCheckAnswer::LiveCheckPassed {
+            installation: reach.installation.to_string(),
+            short_samples: short_samples_of(reach.short_samples),
         }),
-        Ok(Core::Problems(problems, installation)) => Ok(LiveCheckAnswer::LiveCheckFoundProblems {
+        Ok(Core::Problems(problems, reach)) => Ok(LiveCheckAnswer::LiveCheckFoundProblems {
             problems: problems
                 .problems
                 .problems()
                 .iter()
                 .map(crate::checks::config_problem_of)
                 .collect(),
-            installation: installation.to_string(),
+            installation: reach.installation.to_string(),
+            short_samples: short_samples_of(reach.short_samples),
         }),
         Err(refusal) => Err(refusal_of(refusal)),
     }
+}
+
+/// The short samples of the core as the ones of this client. Pure.
+fn short_samples_of(
+    short: Vec<horsies_core::broker::ops::check_live::ShortSample>,
+) -> Vec<crate::outcomes::ShortSample> {
+    short
+        .into_iter()
+        .map(|sample| crate::outcomes::ShortSample {
+            values_of: sample.values_of,
+            judged: sample.judged,
+            wanted: sample.wanted,
+            rows_read: sample.rows_read,
+        })
+        .collect()
 }
 
 /// `Ops::install_outbox`.
