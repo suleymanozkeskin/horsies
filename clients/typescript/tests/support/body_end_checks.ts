@@ -5,7 +5,7 @@
 
 import type { BodyEndCase } from "./body_end_cases.ts";
 import { TIMEOUT_MS } from "./body_end_cases.ts";
-import { textOfBody, type BodyLife } from "./body_end_lines.ts";
+import { LINE_EVERY_MS, textOfBody, type BodyLife } from "./body_end_lines.ts";
 
 /** The least time that a body goes on after its stop, or that the work of a body goes on after its end. It is longer than
  * the shortest wait of a retry (1 s): a retry or another run that waits for nothing starts in this time. */
@@ -13,6 +13,9 @@ const GOES_ON_FOR_MS = 2_500;
 
 /** The most time from what ends a body to its end. */
 const ENDS_WITHIN_MS = 1_000;
+
+/** The most time between the last line of a body and the end of its process. */
+const A_FEW_LINES_MS = 4 * LINE_EVERY_MS;
 
 /** A body that started beside other ones. `SAME_RUN`: an earlier body of its run still ran. `NO_FREE_SEAT`: as many bodies
  * as its process has seats still ran there. */
@@ -93,8 +96,13 @@ function endsSoon({ stopSeenAt, endedAt }: BodyLife): string {
 }
 
 /** A body that wrote no end went on up to the end of its process. A database step does not see its stop: its timeout
- * passes. */
-function goesOn({ body: kind }: BodyEndCase, { startedAt, stopSeenAt, endedAt }: BodyLife): string {
+ * passes. The worker kills a child whose only thread task passed its timeout, at that timeout, so the task may not see its
+ * stop before. */
+function goesOn({ body: kind }: BodyEndCase, { startedAt, stopSeenAt, endedAt, lastLineAt }: BodyLife): string {
+  if (kind === "SHARED_THREAD_TASK" && stopSeenAt === "NOT_SEEN" && endedAt === "NOT_ENDED") {
+    return lastLineAt - startedAt >= TIMEOUT_MS - A_FEW_LINES_MS ? "DONE" : "it ended before its timeout";
+  }
+
   const stoppedAt = kind === "DATABASE_STEP" ? startedAt + TIMEOUT_MS : stopSeenAt;
 
   if (stoppedAt === "NOT_SEEN") {

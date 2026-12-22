@@ -562,7 +562,7 @@ function expectedOf(bodyCase: BodyEndCase): Seen {
   return {
     end,
     next,
-    bodies: next === "NOTHING" ? 1 : 2,
+    bodies: next === "NOTHING" || next === "NEXT_WAKE_UP_WITH_NO_BODY" ? 1 : 2,
     child,
     row: "DONE",
     startedWhileItRan: [],
