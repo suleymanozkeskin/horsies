@@ -13,7 +13,6 @@
 //!   same keys in every record.
 
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::time::SystemTime;
 
 use chrono::{DateTime, Utc};
 use horsies_core::telemetry::logs::{render_json, Correlation, FieldForm, LogRecord};
