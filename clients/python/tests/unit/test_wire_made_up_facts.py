@@ -41,8 +41,8 @@ _REFLECTION = (
 ALLOWED: dict[Key, str] = {
     ('core/codec.py', '_expand_generic_alias', SiteKind.GET_DEFAULT, "getattr(alias, '__type_params__', ())"): _REFLECTION,
     ('core/codec.py', '_type_arguments', SiteKind.GET_DEFAULT, "getattr(cls, '__parameters__', ())"): _REFLECTION,
-    ('core/codec.py', '_convert_compound_to_json', SiteKind.GET_DEFAULT, "getattr(value, '__dict__', {})"): _REFLECTION,
-    ('core/codec.py', '_convert_compound_to_json', SiteKind.OR_LITERAL, "cast('Mapping[str, object] | None', getattr(value, 'model_extra', None)) or {}"): (
+    ('core/codec.py', 'undeclared_member', SiteKind.GET_DEFAULT, "getattr(value, '__dict__', {})"): _REFLECTION,
+    ('core/codec.py', 'undeclared_member', SiteKind.OR_LITERAL, "cast('Mapping[str, object] | None', getattr(value, 'model_extra', None)) or {}"): (
         'A pydantic model that allows no extra members has `model_extra` `None`: the empty mapping is the true value, a '
         'model with no extra member, not a fact of the core.'
     ),
