@@ -19,8 +19,10 @@
 //!    keeps free.
 //! 4. Orphans: a call whose run ends while it waits for its place never runs
 //!    ([`RelayEnd::RunEndedFirst`]). The parent runs each call that has its place
-//!    to its end. A reply for a child that exited, or for a run that ended, is
-//!    dropped and logged. A write call commits or not as one transaction.
+//!    to its end, and the reply goes to the child also when the run ended before:
+//!    a thread that outlives its attempt can wait for it, and the child drops a
+//!    reply that nobody waits for. A reply for a child that exited is dropped and
+//!    logged. A write call commits or not as one transaction.
 //! 5. The socket: a reply waits for the writers before it, and it is written
 //!    or its child ends. A child that does not take the frame within the write
 //!    bound is killed ([`ReplyNotSent::Stalled`]).
@@ -370,7 +372,7 @@ struct RunningCall<L: ReplyLine> {
 }
 
 impl<L: ReplyLine> RunningCall<L> {
-    /// Runs the call to its end, then answers it unless the run ended.
+    /// Runs the call to its end, then answers it, also when the run ended.
     async fn run(self, call: AttemptCallFrame) {
         let call_id = call.call_id;
         let task_id = call.occupant.task_id();
@@ -397,16 +399,6 @@ impl<L: ReplyLine> RunningCall<L> {
                 return;
             }
         };
-        if self.admitted.ended.is_cancelled() {
-            tracing::warn!(
-                pid = self.pid,
-                task_run_id = %task_id,
-                attempt = self.admitted.attempt.fence.attempt,
-                call_id = call_id.get(),
-                "the run of a relayed call ended before its reply; the reply is dropped",
-            );
-            return;
-        }
         let frame = crate::worker::executor::protocol::AttemptReplyFrame::new(call_id, &reply);
         if let Err(not_sent) = self.line.send(frame).await {
             tracing::warn!(

@@ -351,10 +351,10 @@ async fn the_calls_in_flight_of_one_occupant_do_not_count_against_another() {
         .add_permits(ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT + 1);
 }
 
+/// A thread that outlives its attempt waits for the reply of a call that it made
+/// before the end.
 #[tokio::test]
-async fn the_reply_of_a_run_that_ended_before_its_reply_is_dropped_and_logged() {
-    let capture = LogCapture::new();
-    let _capturing = capture.set_default();
+async fn the_reply_of_a_run_that_ended_before_its_reply_goes_to_the_child() {
     let runner = GatedRunner::closed();
     let Setup {
         relay,
@@ -372,16 +372,8 @@ async fn the_reply_of_a_run_that_ended_before_its_reply_is_dropped_and_logged() 
 
     drop(held);
     runner.gate.add_permits(1);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
-    assert!(line.written().is_empty(), "the reply is not written");
-    assert!(
-        capture
-            .events()
-            .iter()
-            .any(|event| event.message.contains("the reply is dropped")),
-        "the drop is logged"
-    );
+    until_written(&line, 1).await;
+    assert_eq!(line.written().len(), 1);
 }
 
 #[tokio::test]
