@@ -5,7 +5,6 @@ import { lazy, Suspense, type ReactNode } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
 
-import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
 import { NoteLine } from '@/components/ui/note-line';
 import { CommandButton } from '@/components/views/command-button';
@@ -14,7 +13,7 @@ import { ErrorState } from '@/components/views/error-state';
 import { Drawing, SegmentBar, stepKey, StepStrip, type Segment } from '@/components/views/marks';
 import { OpenWaits } from '@/components/views/open-waits';
 import { PublishedValues } from '@/components/views/published-values';
-import type { RunToOpen } from '@/components/views/run-trail';
+import { RunButton, type RunToOpen } from '@/components/views/run-trail';
 import { errorText, ShortId, shortIdText, StateChip, type KeyItem } from '@/components/views/shared';
 import { Signals } from '@/components/views/signals';
 import { nodeNames, StepTable } from '@/components/views/step-table';
@@ -266,14 +265,12 @@ function Facts({ run, onOpen }: { run: WorkflowRun; onOpen: (run: RunToOpen) => 
       </Fact>
       {parentId !== null && (
         <Fact name="parent">
-          <Button
-            variant="outline"
-            size="sm"
-            className="h-6 px-2 text-xs"
-            onClick={() => onOpen({ kind: 'WORKFLOW_RUN', runId: parentId, label: `run ${shortIdText(parentId)}` })}
+          <RunButton
+            run={{ kind: 'WORKFLOW_RUN', runId: parentId, label: `run ${shortIdText(parentId)}` }}
+            onOpen={onOpen}
           >
             Open parent run {shortIdText(parentId)}
-          </Button>
+          </RunButton>
         </Fact>
       )}
       <Fact name="started">

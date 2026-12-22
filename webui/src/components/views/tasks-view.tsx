@@ -73,5 +73,5 @@ function TaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
 
 /** The task runs, or the run that the reader opened from them. */
 export function TasksView(): ReactNode {
-  return <RunOpener list={open => <TaskRuns onOpen={open} />} />;
+  return <RunOpener page="/tasks" list={open => <TaskRuns onOpen={open} />} />;
 }

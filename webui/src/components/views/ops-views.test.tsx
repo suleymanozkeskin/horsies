@@ -1,14 +1,11 @@
 import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { DurableFunctionsView } from '@/components/views/durable-functions-view';
 import { HealthView } from '@/components/views/health-view';
-import { QuarantinesView } from '@/components/views/quarantines-view';
-import { LimitRunsPanel, RunLimitsView } from '@/components/views/run-limits-view';
+import { LimitRuns } from '@/components/views/run-limits-view';
 import { relationFilters, RunDetailView } from '@/components/views/run-detail-view';
 import type { RunToOpen } from '@/components/views/run-trail';
-import { runFilters, RunsView } from '@/components/views/runs-view';
-import { TasksView } from '@/components/views/tasks-view';
+import { runFilters } from '@/components/views/runs-view';
 import { WorkersView } from '@/components/views/workers-view';
 import {
   healthChecks,
@@ -22,6 +19,7 @@ import {
   workflowEntry,
 } from '@/test/fixtures';
 import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
+import { renderPage } from '@/test/render-page';
 import { completedTask, limitRunsPage, quarantinedDurableRun } from '@/test/server-views';
 
 const page = <T,>(entries: T[]) => ({
@@ -79,7 +77,7 @@ describe('the runs view', () => {
 
   it('lists the runs of a list and asks the next list when its button is pressed', async () => {
     const server = stubServer({ '/runs': page([runSummary]) });
-    renderWithQueries(<RunsView />);
+    renderPage('/runs');
 
     expect(await screen.findByText('send_invoice')).toBeTruthy();
     fireEvent.click(screen.getByText('Quarantined'));
@@ -143,20 +141,20 @@ describe('the run detail', () => {
   });
 
   it.each([
-    ['the task runs', TasksView, { '/tasks': page([taskEntry]) }, 'send_invoice'],
-    ['the workflow runs', DurableFunctionsView, { '/workflows': page([workflowEntry]) }, 'onboarding'],
-    ['the run lists', RunsView, { '/runs': page([runSummary]) }, 'send_invoice'],
-    ['the quarantines', QuarantinesView, { '/quarantines': page(quarantines.slice(0, 1)) }, 'onboarding'],
-  ])('opens a run of %s in its place, and leads back to the list with its state', async (_, View, answers, name) => {
+    ['the task runs', '/tasks', { '/tasks': page([taskEntry]) }, 'send_invoice'],
+    ['the workflow runs', '/workflows', { '/workflows': page([workflowEntry]) }, 'onboarding'],
+    ['the run lists', '/runs', { '/runs': page([runSummary]) }, 'send_invoice'],
+    ['the quarantines', '/quarantines', { '/quarantines': page(quarantines.slice(0, 1)) }, 'onboarding'],
+  ])('opens a run of %s in its place, and leads back to the list with its state', async (_, path, answers, name) => {
     stubServer({ '/runs': page([]), '/workflows/': quarantinedDurableRun, '/tasks/': completedTask, ...answers });
-    renderWithQueries(<View />);
+    renderPage(path);
 
-    fireEvent.click(await screen.findByRole('button', { name }));
-    expect(screen.getByRole('button', { name: 'Back to the list' })).toBeTruthy();
-    expect(screen.queryByRole('button', { name })).toBeNull();
+    fireEvent.click(await screen.findByRole('link', { name }));
+    expect(await screen.findByRole('button', { name: 'Back to the list' })).toBeTruthy();
+    expect(screen.queryByRole('link', { name })).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: 'Back to the list' }));
-    expect(screen.getByRole('button', { name })).toBeTruthy();
+    expect(await screen.findByRole('link', { name })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Back to the list' })).toBeNull();
   });
 });
@@ -164,7 +162,7 @@ describe('the run detail', () => {
 describe('the run limit holders', () => {
   it('lists the holders and the waiters of a limit with their standing', async () => {
     stubServer({ '/run-limits/per_customer/runs': page(limitedRuns) });
-    renderWithQueries(<LimitRunsPanel name="per_customer" />);
+    renderWithQueries(<LimitRuns name="per_customer" onOpen={() => undefined} />);
 
     expect(await screen.findByText('place 1')).toBeTruthy();
     expect(screen.getByText('arrival 9')).toBeTruthy();
@@ -175,7 +173,7 @@ describe('the run limit holders', () => {
   // guarantee: E05p
   it('warns next to a place that a quarantined run holds', async () => {
     stubServer({ '/run-limits/per_customer/runs': limitRunsPage });
-    renderWithQueries(<LimitRunsPanel name="per_customer" />);
+    renderWithQueries(<LimitRuns name="per_customer" onOpen={() => undefined} />);
 
     expect((await screen.findByRole('note')).textContent).toBe('limit place held by a quarantined run');
   });
@@ -185,7 +183,7 @@ describe('the run limit holders', () => {
       '/run-limits': page(runLimits),
       '/run-limits/per_customer/runs': page(limitedRuns),
     });
-    renderWithQueries(<RunLimitsView />);
+    renderPage('/run-limits');
 
     fireEvent.click(await screen.findByText('per_customer'));
 

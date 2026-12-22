@@ -4,11 +4,10 @@
 
 import type { ReactNode } from 'react';
 
-import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { runOfStep, STEP_MARKS } from '@/components/views/marks';
-import type { RunToOpen } from '@/components/views/run-trail';
+import { RunButton, type RunToOpen } from '@/components/views/run-trail';
 import { markStyle, shortIdText } from '@/components/views/shared';
 import { formatRelative, formatTime } from '@/lib/format-duration';
 import { statusLabel } from '@/lib/status-utils';
@@ -94,9 +93,9 @@ function RunCell({ step, onOpen }: { step: Step; onOpen: (run: RunToOpen) => voi
     return null;
   }
   return (
-    <Button variant="outline" size="sm" className="h-6 px-2 text-xs" onClick={() => onOpen(run)}>
+    <RunButton run={run} onOpen={onOpen}>
       Open {run.kind === 'WORKFLOW_RUN' ? 'child run' : 'task run'} {shortIdText(run.runId)}
-    </Button>
+    </RunButton>
   );
 }
 

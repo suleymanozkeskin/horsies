@@ -102,7 +102,7 @@ describe('the search and the jumps', () => {
 });
 
 describe('the drawing', () => {
-  const card = (name: RegExp): HTMLElement => screen.getByLabelText(name, { selector: 'button, [role=img]' });
+  const card = (name: RegExp): HTMLElement => screen.getByLabelText(name, { selector: 'a, [role=img]' });
 
   it('has a card for each node, and a card with a run opens it', () => {
     const onOpen = vi.fn();
@@ -113,7 +113,7 @@ describe('the drawing', () => {
     expect(onOpen).toHaveBeenCalledWith({ kind: 'WORKFLOW_RUN', runId: 'wr_child', label: 'pack' });
     fireEvent.click(card(/^load: task, failed, error NO_STOCK/));
     expect(onOpen).toHaveBeenLastCalledWith({ kind: 'TASK_RUN', runId: 'tr_1', label: 'load' });
-    // A node with no run of its own is no button.
+    // A node with no run of its own is no link.
     expect(card(/^gate: /).getAttribute('role')).toBe('img');
   });
 
@@ -122,7 +122,7 @@ describe('the drawing', () => {
     render(<RunGraph graph={GRAPH} steps={failedToo} onOpen={vi.fn()} />);
     const focused = (): string[] =>
       screen
-        .getAllByLabelText(/^\w+: /, { selector: 'button, [role=img]' })
+        .getAllByLabelText(/^\w+: /, { selector: 'a, [role=img]' })
         .filter(each => each.style.outline !== '')
         .map(each => each.getAttribute('aria-label')!.split(':')[0]!);
 

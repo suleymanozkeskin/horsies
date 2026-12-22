@@ -4,7 +4,14 @@
 
 import type { ReactNode } from 'react';
 
-import { createRootRoute, createRoute, createRouter } from '@tanstack/react-router';
+import {
+  createRootRoute,
+  createRoute,
+  createRouter,
+  redirect,
+  type RouteComponent,
+  type RouterHistory,
+} from '@tanstack/react-router';
 
 import { AppShell } from '@/components/app-shell';
 import { DurableFunctionsView } from '@/components/views/durable-functions-view';
@@ -16,28 +23,51 @@ import { SchedulesView } from '@/components/views/schedules-view';
 import { TasksView } from '@/components/views/tasks-view';
 import { WorkersView } from '@/components/views/workers-view';
 import { uiConfig } from '@/lib/config';
+import type { RunPage } from '@/lib/run-address';
 
-const rootRoute = createRootRoute({ component: AppShell });
+/** The router of the page. `shell` draws what stands around each page. With
+ * no `history` the router follows the address of the browser. */
+export function createPageRouter({ shell, history }: { shell: RouteComponent; history?: RouterHistory }) {
+  const rootRoute = createRootRoute({ component: shell });
 
-const route = <Path extends string>(path: Path, component: () => ReactNode) =>
-  createRoute({ getParentRoute: () => rootRoute, path, component });
+  const page = <Path extends string>(path: Path, component: () => ReactNode) =>
+    createRoute({ getParentRoute: () => rootRoute, path, component });
 
-const routeTree = rootRoute.addChildren([
-  route('/', TasksView),
-  route('/workflows', DurableFunctionsView),
-  route('/quarantines', QuarantinesView),
-  route('/run-limits', RunLimitsView),
-  route('/schedules', SchedulesView),
-  route('/runs', RunsView),
-  route('/workers', WorkersView),
-  route('/health', HealthView),
-]);
+  // A page whose list opens runs has one more address: `<path>/<run id>`. It
+  // draws no component: the page reads the id and draws the run itself, so
+  // its list stays mounted.
+  const runPage = <Path extends RunPage>(path: Path, component: () => ReactNode) => {
+    const list = page(path, component);
+    return list.addChildren([createRoute({ getParentRoute: () => list, path: '$runId' })]);
+  };
 
-export const router = createRouter({
-  routeTree,
-  basepath: uiConfig.basePath,
-  defaultPreload: false,
-});
+  const start = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/',
+    beforeLoad: () => {
+      throw redirect({ to: '/tasks', replace: true });
+    },
+  });
+
+  return createRouter({
+    routeTree: rootRoute.addChildren([
+      start,
+      runPage('/tasks', TasksView),
+      runPage('/workflows', DurableFunctionsView),
+      runPage('/quarantines', QuarantinesView),
+      runPage('/run-limits', RunLimitsView),
+      runPage('/runs', RunsView),
+      page('/schedules', SchedulesView),
+      page('/workers', WorkersView),
+      page('/health', HealthView),
+    ]),
+    basepath: uiConfig.basePath,
+    defaultPreload: false,
+    ...(history === undefined ? {} : { history }),
+  });
+}
+
+export const router = createPageRouter({ shell: AppShell });
 
 declare module '@tanstack/react-router' {
   interface Register {

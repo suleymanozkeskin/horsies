@@ -186,5 +186,5 @@ function RunLists({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
 
 /** The run lists, or the run that the reader opened from them. */
 export function RunsView(): ReactNode {
-  return <RunOpener list={open => <RunLists onOpen={open} />} />;
+  return <RunOpener page="/runs" list={open => <RunLists onOpen={open} />} />;
 }

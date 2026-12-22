@@ -240,7 +240,7 @@ describe('the nodes and the steps of a run', () => {
   // guarantee: E03p
   it('opens the child run of a node', () => {
     const opened = renderDetail(waitingGraphRun);
-    fireEvent.click(screen.getByRole('button', { name: /Open child run/ }));
+    fireEvent.click(screen.getByRole('link', { name: /Open child run/ }));
     expect(opened).toEqual([
       { kind: 'WORKFLOW_RUN', runId: waitingGraphRun.steps[3]?.child_workflow_run_id, label: 'ship' },
     ]);
@@ -248,7 +248,7 @@ describe('the nodes and the steps of a run', () => {
 
   it('opens the parent run of a child run', () => {
     const opened = renderDetail(waitingGraphRun);
-    fireEvent.click(screen.getByRole('button', { name: /Open parent run/ }));
+    fireEvent.click(screen.getByRole('link', { name: /Open parent run/ }));
     expect(opened.map(run => run.runId)).toEqual([waitingGraphRun.run.parent_workflow_run_id]);
   });
 

@@ -150,7 +150,7 @@ describe('the end hooks of a run', () => {
   it('opens the run that a hook started', () => {
     const opened: RunToOpen[] = [];
     render(<EndHooks hooks={failedRun.end_hooks} onOpen={run => opened.push(run)} />);
-    fireEvent.click(screen.getByRole('button', { name: /^Open its run/ }));
+    fireEvent.click(screen.getByRole('link', { name: /^Open its run/ }));
     const [started] = failedRun.end_hooks;
     expect(opened).toEqual([{ kind: 'TASK_RUN', runId: started!.outcome.run_id, label: 'notify_owner' }]);
   });

@@ -131,5 +131,5 @@ function QuarantinedRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): Reac
 
 /** The quarantined runs, or the run that the reader opened from them. */
 export function QuarantinesView(): ReactNode {
-  return <RunOpener list={open => <QuarantinedRuns onOpen={open} />} />;
+  return <RunOpener page="/quarantines" list={open => <QuarantinedRuns onOpen={open} />} />;
 }

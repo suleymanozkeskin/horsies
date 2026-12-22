@@ -115,13 +115,13 @@ describe('the steps of a run', () => {
   it('opens the run of a step that works through one, and only of such a step', () => {
     const opened: RunToOpen[] = [];
     render(<StepStrip steps={quarantinedDurableRun.steps} onOpen={run => opened.push(run)} />);
-    const buttons = screen.getAllByRole('button');
-    expect(buttons.map(button => button.getAttribute('aria-label'))).toEqual([
+    const links = screen.getAllByRole('link');
+    expect(links.map(link => link.getAttribute('aria-label'))).toEqual([
       'step 1: queued task, succeeded, open its run',
       'step 2: queued task, failed, error CLAIM_REJECTED, open its run',
       'step 4: child workflow, cancelled, open its run',
     ]);
-    fireEvent.click(buttons[1]!);
+    fireEvent.click(links[1]!);
     expect(opened).toEqual([
       { kind: 'TASK_RUN', runId: quarantinedDurableRun.steps[1]?.task_run_id, label: 'step 2' },
     ]);

@@ -1,12 +1,9 @@
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { DurableFunctionsView } from '@/components/views/durable-functions-view';
-import { QuarantinesView, reasonCounts } from '@/components/views/quarantines-view';
-import { RunLimitsView } from '@/components/views/run-limits-view';
+import { reasonCounts } from '@/components/views/quarantines-view';
 import { SchedulesView } from '@/components/views/schedules-view';
 import { valueText } from '@/components/views/task-detail';
-import { TasksView } from '@/components/views/tasks-view';
 import { livenessChip, WorkersView } from '@/components/views/workers-view';
 import {
   quarantines,
@@ -20,6 +17,7 @@ import {
   workflowEntry,
 } from '@/test/fixtures';
 import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
+import { renderPage } from '@/test/render-page';
 import { workerFacts } from '@/test/server-views';
 
 const page = <T,>(entries: T[]) => ({ entries, next_cursor: null, has_more: false });
@@ -31,7 +29,7 @@ afterEach(() => {
 describe('the task runs view', () => {
   it('lists the runs and opens the detail of the run that a row selects', async () => {
     stubServer({ '/tasks': page([taskEntry]), [`/tasks/${RUN_ID}`]: taskDetail });
-    renderWithQueries(<TasksView />);
+    renderPage('/tasks');
 
     fireEvent.click(await screen.findByText('send_invoice'));
 
@@ -43,7 +41,7 @@ describe('the task runs view', () => {
 
   it('asks only for the live runs when the box is checked', async () => {
     const server = stubServer({ '/tasks': page([taskEntry]) });
-    renderWithQueries(<TasksView />);
+    renderPage('/tasks');
     await screen.findByText('send_invoice');
 
     fireEvent.click(screen.getByLabelText('queued and running only'));
@@ -56,7 +54,7 @@ describe('the task runs view', () => {
       'fetch',
       vi.fn(async () => new Response(JSON.stringify({ code: 'DATABASE_UNAVAILABLE', detail: 'down' }), { status: 503 }))
     );
-    renderWithQueries(<TasksView />);
+    renderPage('/tasks');
 
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByText('DATABASE_UNAVAILABLE: down')).toBeTruthy();
@@ -72,9 +70,9 @@ describe('the task runs view', () => {
 describe('the durable functions view', () => {
   it('shows the quarantine of a run in words, with its steps and its key', async () => {
     stubServer({ '/workflows': page([workflowEntry]), [`/workflows/${RUN_ID}`]: workflowDetail });
-    renderWithQueries(<DurableFunctionsView />);
+    renderPage('/workflows');
 
-    fireEvent.click(await screen.findByRole('button', { name: 'onboarding' }));
+    fireEvent.click(await screen.findByRole('link', { name: 'onboarding' }));
 
     expect(await screen.findByLabelText('Workflow run detail')).toBeTruthy();
     expect(screen.getByText(/Quarantined: journal mismatch/)).toBeTruthy();
@@ -100,12 +98,12 @@ describe('the durable functions view', () => {
       [`/workflows/${childId}`]: child,
       '/tasks/tr_task-run': taskDetail,
     });
-    renderWithQueries(<DurableFunctionsView />);
-    fireEvent.click(await screen.findByRole('button', { name: 'onboarding' }));
+    renderPage('/workflows');
+    fireEvent.click(await screen.findByRole('link', { name: 'onboarding' }));
 
     fireEvent.click(await screen.findByText(/Open child run/));
     expect(await screen.findByRole('heading', { name: 'ship_order' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'onboarding' }));
+    fireEvent.click(screen.getByRole('link', { name: 'onboarding' }));
     expect(await screen.findByRole('heading', { name: 'onboarding' })).toBeTruthy();
 
     fireEvent.click(await screen.findByText(/Open task run/));
@@ -114,8 +112,8 @@ describe('the durable functions view', () => {
 
   it('filters by form through the query of the route', async () => {
     const server = stubServer({ '/workflows': page([workflowEntry]) });
-    renderWithQueries(<DurableFunctionsView />);
-    await screen.findByRole('button', { name: 'onboarding' });
+    renderPage('/workflows');
+    await screen.findByRole('link', { name: 'onboarding' });
 
     fireEvent.change(screen.getByLabelText('form'), { target: { value: 'GRAPH' } });
 
@@ -133,7 +131,7 @@ describe('the quarantines view', () => {
 
   it('draws one bar per reason and one row per run', async () => {
     stubServer({ '/quarantines': page(quarantines) });
-    renderWithQueries(<QuarantinesView />);
+    renderPage('/quarantines');
 
     expect(await screen.findByLabelText('Quarantines by reason')).toBeTruthy();
     expect(screen.getAllByRole('row')).toHaveLength(1 + quarantines.length);
@@ -142,7 +140,7 @@ describe('the quarantines view', () => {
 
   it('says that nothing is quarantined', async () => {
     stubServer({ '/quarantines': page([]) });
-    renderWithQueries(<QuarantinesView />);
+    renderPage('/quarantines');
 
     expect(await screen.findByText('No run is quarantined.')).toBeTruthy();
   });
@@ -151,7 +149,7 @@ describe('the quarantines view', () => {
 describe('the run limits view', () => {
   it('draws the places of each limit and the wait line of a full one', async () => {
     stubServer({ '/run-limits': page(runLimits) });
-    renderWithQueries(<RunLimitsView />);
+    renderPage('/run-limits');
 
     expect(await screen.findByText('per_customer')).toBeTruthy();
     expect(screen.getByText('4/4')).toBeTruthy();

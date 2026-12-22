@@ -31,7 +31,7 @@ export const STANDING_KEY: KeyItem[] = [
 ];
 
 /** The holders of a limit first, then its waiters in arrival order. */
-function LimitRuns({ name, onOpen }: { name: string; onOpen: (run: RunToOpen) => void }): ReactNode {
+export function LimitRuns({ name, onOpen }: { name: string; onOpen: (run: RunToOpen) => void }): ReactNode {
   const pages = usePages<LimitedRun>(
     `limit-runs-${name}`,
     { size: 100 },
@@ -96,12 +96,8 @@ function LimitRuns({ name, onOpen }: { name: string; onOpen: (run: RunToOpen) =>
   );
 }
 
-/** The runs of a limit, or the run that the reader opened from them. */
-export function LimitRunsPanel({ name }: { name: string }): ReactNode {
-  return <RunOpener list={open => <LimitRuns name={name} onOpen={open} />} />;
-}
-
-export function RunLimitsView(): ReactNode {
+/** The run limits, and the runs of the one that the reader selected. */
+function RunLimits({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
   const [selected, setSelected] = useState<string | null>(null);
   const pages = usePages<RunLimit>('run-limits', { size: 100 }, listRunLimits);
   return (
@@ -153,7 +149,12 @@ export function RunLimitsView(): ReactNode {
           </TableBody>
         </Table>
       </ListStates>
-      {selected !== null && <LimitRunsPanel key={selected} name={selected} />}
+      {selected !== null && <LimitRuns key={selected} name={selected} onOpen={onOpen} />}
     </div>
   );
+}
+
+/** The run limits, or the run that the reader opened from the runs of one. */
+export function RunLimitsView(): ReactNode {
+  return <RunOpener page="/run-limits" list={open => <RunLimits onOpen={open} />} />;
 }

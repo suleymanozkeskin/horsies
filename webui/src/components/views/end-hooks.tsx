@@ -3,10 +3,9 @@
 
 import type { ReactNode } from 'react';
 
-import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
 import { Drawing } from '@/components/views/marks';
-import type { RunToOpen } from '@/components/views/run-trail';
+import { RunButton, type RunToOpen } from '@/components/views/run-trail';
 import { markStyle, shortIdText, type KeyItem } from '@/components/views/shared';
 import type { EndHook, HookNotStartedCause } from '@/types/api';
 
@@ -48,9 +47,9 @@ function Outcome({ hook, onOpen }: { hook: EndHook; onOpen: (run: RunToOpen) => 
     case 'started': {
       const run: RunToOpen = { kind: hook.run_kind, runId: outcome.run_id, label: hook.target_name };
       return (
-        <Button variant="outline" size="sm" className="h-6 px-2 text-xs" onClick={() => onOpen(run)}>
+        <RunButton run={run} onOpen={onOpen}>
           Open its run {shortIdText(outcome.run_id)}
-        </Button>
+        </RunButton>
       );
     }
     case 'not_started':

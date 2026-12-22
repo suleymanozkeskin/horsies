@@ -5,7 +5,7 @@
 import type { ReactNode } from 'react';
 
 import { Hint } from '@/components/ui/hint';
-import type { RunToOpen } from '@/components/views/run-trail';
+import { RunLink, type RunToOpen } from '@/components/views/run-trail';
 import { Key, markStyle, type KeyItem } from '@/components/views/shared';
 import { statusLabel } from '@/lib/status-utils';
 import type { Attempt, ChildFacts, Step, StepState } from '@/types/api';
@@ -243,7 +243,7 @@ function stepWords(step: Step): string {
 }
 
 /** One cell for each step, in the order of the record. A step that works
- * through a run of its own is a button: `onOpen` shows that run. */
+ * through a run of its own is a link to that run. */
 export function StepStrip({ steps, onOpen }: { steps: Step[]; onOpen: (run: RunToOpen) => void }): ReactNode {
   return (
     <ol className="flex flex-wrap gap-1" aria-label={`${steps.length} steps`}>
@@ -258,12 +258,12 @@ export function StepStrip({ steps, onOpen }: { steps: Step[]; onOpen: (run: RunT
               </Hint>
             ) : (
               <Hint text={`${stepWords(step)}. Click to open its run.`}>
-                <button
-                  type="button"
+                <RunLink
+                  run={run}
+                  onOpen={onOpen}
                   aria-label={`${stepWords(step)}, open its run`}
-                  className="block size-4 cursor-pointer rounded-sm hover:outline-2 hover:outline-offset-1 hover:outline-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
+                  className="block size-4 rounded-sm hover:outline-2 hover:outline-offset-1 hover:outline-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
                   style={look}
-                  onClick={() => onOpen(run)}
                 />
               </Hint>
             )}

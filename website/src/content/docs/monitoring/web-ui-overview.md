@@ -29,6 +29,19 @@ The page and the API show what the read calls of the client show. See [Health Re
 
 A click on the name of a run in any list opens its detail in the place of the list. A task run and a workflow run each have one detail, whichever list opens it. The detail also lists the reruns of the run and, for a workflow run, its child runs and the runs of its steps. A run opens its parent run, its child runs and its task runs in the same place. The line above the detail shows the way: a click on a name goes back to that run, and "Back to the list" goes back to the list with its filters.
 
+### The Address of a Run
+
+Each run has an address in the page: `<mount>/runs/<run id>`. The run id is the text of the id that a client gives (`to_text()` in Python, `toText()` in TypeScript, `to_string()` in Rust). It starts with `tr_` for a task run and with `wr_` for a workflow run, so one form of address serves both. An app can make the link from the id that it has:
+
+| Mount | Address |
+|-------|---------|
+| `/` | `/runs/wr_AQIBop3uGnKFLLPNaWQKEKpFwvREVQ` |
+| `/ops` | `/ops/runs/wr_AQIBop3uGnKFLLPNaWQKEKpFwvREVQ` |
+
+Each name of a run on the page is a link with this address, so it opens in a new tab and can be copied. A run that a click opens has the address of its list and its id, for example `/workflows/wr_...`. The back button of the browser leads back to the list, with its filters.
+
+The address holds no secret. A viewer needs the same access as for the list.
+
 The detail of a workflow run has these parts:
 
 | Part | Shows |

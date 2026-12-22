@@ -22,7 +22,7 @@ import '@xyflow/react/dist/style.css';
 import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
 import { Drawing, runOfStep, STEP_MARKS, stepKey } from '@/components/views/marks';
-import type { RunToOpen } from '@/components/views/run-trail';
+import { RunLink, type RunToOpen } from '@/components/views/run-trail';
 import { markStyle, type KeyItem } from '@/components/views/shared';
 import { dueText } from '@/components/views/step-table';
 import { useNow } from '@/hooks/use-now';
@@ -205,7 +205,7 @@ function CardText({ node, step, nowMs }: { node: GraphNode; step: Step | null; n
 }
 
 /** One node: the mark of its state, its name, its time. A node that works
- * through a run of its own is a button that opens the run. */
+ * through a run of its own is a link to that run. */
 function Card({ data }: NodeProps<CardNode>): ReactNode {
   const { node, step, isFocused, isFaded, nowMs, onOpen } = data;
   const run = step === null ? null : runOfStep(step);
@@ -226,16 +226,16 @@ function Card({ data }: NodeProps<CardNode>): ReactNode {
             <CardText node={node} step={step} nowMs={nowMs} />
           </span>
         ) : (
-          <button
-            type="button"
+          <RunLink
+            run={run}
+            onOpen={onOpen}
             aria-label={`${words}, open its run`}
-            className={`nodrag nopan ${className} cursor-pointer hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`}
+            className={`nodrag nopan ${className} hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`}
             style={style}
             data-state={step?.state}
-            onClick={() => onOpen(run)}
           >
             <CardText node={node} step={step} nowMs={nowMs} />
-          </button>
+          </RunLink>
         )}
       </Hint>
       <Handle type="source" position={Position.Right} className={HANDLE_CLASS} isConnectable={false} />

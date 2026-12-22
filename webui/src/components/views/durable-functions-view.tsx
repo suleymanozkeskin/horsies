@@ -90,5 +90,5 @@ function WorkflowRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNo
 
 /** The workflow runs, or the run that the reader opened from them. */
 export function DurableFunctionsView(): ReactNode {
-  return <RunOpener list={open => <WorkflowRuns onOpen={open} />} />;
+  return <RunOpener page="/workflows" list={open => <WorkflowRuns onOpen={open} />} />;
 }
