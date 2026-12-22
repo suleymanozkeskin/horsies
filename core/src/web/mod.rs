@@ -22,6 +22,7 @@ mod schedule_fires;
 mod schema;
 mod spa;
 mod started_by;
+mod step_timing;
 mod time_text;
 mod trace_link;
 mod view;
@@ -62,6 +63,12 @@ mod schedule_fires_tests;
 
 #[cfg(test)]
 mod started_by_tests;
+
+#[cfg(test)]
+mod step_timing_tests;
+
+#[cfg(test)]
+mod step_view_tests;
 
 #[cfg(test)]
 mod schema_gate_tests;

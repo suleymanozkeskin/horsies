@@ -47,6 +47,7 @@ use super::schema::{SchemaState, SchemaStatus};
 use super::spa::{
     inject, normalize_base_path, safe_asset_path, AssetStore, WebUiConfig, ASSETS_MISSING_DETAIL,
 };
+use super::step_timing;
 
 /// The body of `/api/meta`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -232,6 +233,7 @@ pub(crate) fn build_router(state: WebState) -> Router {
         .merge(name_list::router())
         .merge(child_exits::router())
         .merge(schedule_fires::router())
+        .merge(step_timing::router())
         .route("/meta", get(read_meta))
         .route("/events", get(feed_stream::events))
         .route_layer(middleware::from_fn_with_state(state.clone(), view_guard));

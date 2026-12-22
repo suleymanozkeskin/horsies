@@ -12,11 +12,12 @@ use crate::catalog::{
     WorkflowRunState, WorkflowRunStateCode,
 };
 use crate::web::started_by::StartedByView;
+use crate::web::step_timing::{AttemptEndView, AttemptTimesView, StepTimesView, StepTimingView};
 use crate::web::view::{
-    quarantined_child_wait, step_kind_text, step_state_text, FailureView, GraphEdgeView,
-    GraphNodeView, PageView, QuarantineEntryView, SegmentFillWarningView, StepView, ValueView,
-    WakeUpCountersView, WakeUpTurnView, WakeUpView, WorkflowDetailView, WorkflowEntryView,
-    WorkflowRunView,
+    quarantined_child_wait, step_kind_text, step_state_text, ChildRunView, FailureView,
+    GraphEdgeView, GraphNodeView, PageView, QuarantineEntryView, SegmentFillWarningView,
+    StepTurnView, StepView, ValueView, WakeUpCountersView, WakeUpTurnView, WakeUpView,
+    WorkflowDetailView, WorkflowEntryView, WorkflowRunView,
 };
 
 const MISMATCH_DETAIL: &str = "step 2: the record has the task step \"assess_claim\", and the \
@@ -50,6 +51,7 @@ fn active_durable_run() -> WorkflowRunView {
         pause_reason: None,
         quarantine_reason: None,
         quarantine_detail: None,
+        quarantine_step_seq: None,
         quarantine_id: None,
         quarantined_at: None,
         wait_summary: None,
@@ -93,6 +95,7 @@ fn quarantined_durable_run() -> WorkflowRunView {
         failed_steps: 1,
         quarantine_reason: Some(QuarantineReason::JournalMismatch),
         quarantine_detail: Some(MISMATCH_DETAIL.to_owned()),
+        quarantine_step_seq: Some(2),
         quarantine_id: Some(11),
         quarantined_at: Some(at_second(120)),
         limit_place_warning: Some("limit place held by a quarantined run".to_owned()),
@@ -124,6 +127,11 @@ fn ended_step(step_seq: i32, kind: WorkflowStepKind, state: WorkflowStepState) -
         node_id: None,
         kind: step_kind_text(kind),
         state: step_state_text(state),
+        name: None,
+        segment: Some(1),
+        turn: StepTurnView::Ended { generation: 1 },
+        wait_members: Vec::new(),
+        child: None,
         task_run_id: None,
         child_workflow_run_id: None,
         due_at: None,
@@ -155,11 +163,21 @@ fn durable_steps() -> Vec<StepView> {
         },
         StepView {
             child_workflow_run_id: Some(run_id(12)),
+            name: Some("ship_order".to_owned()),
+            turn: StepTurnView::OlderThanListed,
+            child: Some(ChildRunView {
+                state: WorkflowRunState::Cancelled,
+                open_steps: 0,
+                ended_steps: 6,
+                failed_steps: 1,
+            }),
             ..ended_step(4, Kind::ChildWorkflow, State::Cancelled)
         },
         StepView {
             due_at: Some(at_second(3_000)),
             ended_at: None,
+            turn: StepTurnView::Running,
+            wait_members: vec![2, 4],
             ..ended_step(5, Kind::WaitForFirst, State::Started)
         },
     ]
@@ -277,6 +295,7 @@ fn node_step(
 ) -> StepView {
     StepView {
         node_id: Some(node_id.to_owned()),
+        segment: None,
         ended_at: None,
         remaining_dependencies: Some(0),
         ..ended_step(step_seq, kind, state)
@@ -484,6 +503,40 @@ fn quarantines() -> PageView<QuarantineEntryView> {
     }
 }
 
+/// The times of a step whose first attempt failed and whose second one runs.
+fn step_timing() -> StepTimingView {
+    let attempt = |attempt, second, end| AttemptTimesView {
+        attempt,
+        due_at: at_second(second),
+        claimed_at: Some(at_second(second + 1)),
+        began_at: Some(at_second(second + 2)),
+        worker_id: Some(7),
+        end,
+    };
+    let retried = AttemptEndView::Retried {
+        ended_at: at_second(5),
+        error_code: "TIMEOUT".to_owned(),
+    };
+    let failed = AttemptEndView::Final {
+        ended_at: at_second(9),
+        outcome: RunEndKind::Failed,
+        error_code: Some("CLAIM_REJECTED".to_owned()),
+    };
+    StepTimingView {
+        steps: vec![
+            StepTimesView {
+                step_seq: 1,
+                attempts: vec![attempt(1, 0, retried), attempt(2, 10, AttemptEndView::Open)],
+            },
+            StepTimesView {
+                step_seq: 2,
+                attempts: vec![attempt(1, 4, failed)],
+            },
+        ],
+        attempts_truncated: false,
+    }
+}
+
 pub(super) fn examples() -> Vec<Example> {
     vec![
         Example::of("workflowPage", "Page<WorkflowEntry>", &entries()),
@@ -495,5 +548,6 @@ pub(super) fn examples() -> Vec<Example> {
         Example::of("waitingGraphRun", "WorkflowDetail", &waiting_graph_detail()),
         Example::of("failedRun", "WorkflowDetail", &failed_detail()),
         Example::of("quarantinePage", "Page<Quarantine>", &quarantines()),
+        Example::of("stepTiming", "StepTiming", &step_timing()),
     ]
 }

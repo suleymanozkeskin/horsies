@@ -43,7 +43,7 @@ use crate::core::history::reads::{
 use crate::core::task::TaskRunOrigin;
 use crate::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
 use crate::workflow_engine::join_tree::GraphJoinTree;
-use crate::workflow_engine::quarantine::detail::render_quarantine_detail;
+use crate::workflow_engine::quarantine::detail::{render_quarantine_detail, QuarantineDetail};
 use crate::workflow_engine::quarantine::list::{QuarantinedRun, QuarantinedRunPage};
 
 use super::common::ApiError;
@@ -657,6 +657,9 @@ pub(crate) struct WorkflowRunView {
     pub pause_reason: Option<PauseReason>,
     pub quarantine_reason: Option<QuarantineReason>,
     pub quarantine_detail: Option<String>,
+    /// The step that the quarantine names; `None` for a run that is not
+    /// quarantined and for a reason that names no step.
+    pub quarantine_step_seq: Option<i32>,
     /// The id of the current quarantine, which an unblock names.
     pub quarantine_id: Option<i64>,
     #[serde(serialize_with = "optional_utc")]
@@ -730,6 +733,10 @@ impl WorkflowRunView {
                 .quarantine
                 .as_ref()
                 .map(|quarantine| render_quarantine_detail(&quarantine.detail)),
+            quarantine_step_seq: run
+                .quarantine
+                .as_ref()
+                .and_then(|quarantine| quarantined_step(&quarantine.detail)),
             quarantine_id: run
                 .quarantine
                 .as_ref()
@@ -762,12 +769,62 @@ impl WorkflowRunView {
     }
 }
 
+/// The child workflow run of a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub(crate) struct ChildRunView {
+    pub state: WorkflowRunState,
+    pub open_steps: i32,
+    pub ended_steps: i32,
+    /// The ended steps that failed.
+    pub failed_steps: i32,
+}
+
+/// The turn of the run that recorded a step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
+pub(crate) enum StepTurnView {
+    /// A turn that ended and that the detail lists.
+    Ended { generation: i64 },
+    /// The turn has not ended.
+    Running,
+    /// The turn ended before the oldest turn that the detail lists.
+    OlderThanListed,
+}
+
+impl StepTurnView {
+    /// The turn of `step`, from the newest turns of its run in the order of
+    /// their time. A step names the turn that recorded it, and a turn is
+    /// listed from its end: a step of no listed turn is newer than all of
+    /// them, or older. Pure.
+    pub(super) fn of(step: &StepFacts, turns: &[WakeUpRow]) -> Self {
+        let listed = turns
+            .iter()
+            .find(|turn| turn.span_id == step.wake_up_span_id);
+        match (listed, turns.last()) {
+            (Some(turn), _) => Self::Ended {
+                generation: turn.generation,
+            },
+            (None, Some(newest)) if step.recorded_at < newest.ended_at => Self::OlderThanListed,
+            (None, Some(_) | None) => Self::Running,
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct StepView {
     pub step_seq: i32,
     pub node_id: Option<String>,
     pub kind: String,
     pub state: String,
+    /// The task of its task run, or the workflow of the run that it started
+    /// or signalled.
+    pub name: Option<String>,
+    /// The segment of a durable function that recorded it.
+    pub segment: Option<i32>,
+    pub turn: StepTurnView,
+    /// The steps that a wait waits for.
+    pub wait_members: Vec<i32>,
+    pub child: Option<ChildRunView>,
     #[serde(serialize_with = "optional_task_run")]
     pub task_run_id: Option<Uuid>,
     #[serde(serialize_with = "optional_workflow_run")]
@@ -788,7 +845,7 @@ pub(crate) struct StepView {
 impl StepView {
     /// The view of `step` in a run with the graph `shape`. `None`: the run is
     /// a durable function run, whose steps have no node.
-    fn of(step: &StepFacts, shape: Option<&DecodedGraphShape>) -> Self {
+    fn of(step: &StepFacts, shape: Option<&DecodedGraphShape>, turns: &[WakeUpRow]) -> Self {
         Self {
             step_seq: step.step_seq,
             node_id: shape
@@ -796,6 +853,16 @@ impl StepView {
                 .map(|node| node.node_id.clone()),
             kind: step_kind_text(step.kind),
             state: step_state_text(step.state),
+            name: step.name.clone(),
+            segment: step.segment,
+            turn: StepTurnView::of(step, turns),
+            wait_members: step.wait_members.clone(),
+            child: step.child.map(|child| ChildRunView {
+                state: child.state,
+                open_steps: child.open_steps,
+                ended_steps: child.ended_steps,
+                failed_steps: child.failed_steps,
+            }),
             task_run_id: step.task_run_id,
             child_workflow_run_id: step.child_workflow_run_id,
             due_at: step.due_at,
@@ -808,9 +875,42 @@ impl StepView {
     }
 }
 
-/// The views of `steps`, with the node names of the graph `shape`.
-pub(crate) fn step_views(steps: &[StepFacts], shape: Option<&DecodedGraphShape>) -> Vec<StepView> {
-    steps.iter().map(|step| StepView::of(step, shape)).collect()
+/// The views of `steps`, with the node names of the graph `shape` and the
+/// turns that recorded them.
+pub(crate) fn step_views(
+    steps: &[StepFacts],
+    shape: Option<&DecodedGraphShape>,
+    turns: &[WakeUpRow],
+) -> Vec<StepView> {
+    steps
+        .iter()
+        .map(|step| StepView::of(step, shape, turns))
+        .collect()
+}
+
+/// The step that a quarantine names. `None`: its reason is about no one step.
+/// Pure.
+pub(super) fn quarantined_step(detail: &QuarantineDetail) -> Option<i32> {
+    match detail {
+        QuarantineDetail::JournalMismatch { step_seq, .. }
+        | QuarantineDetail::StepInputChanged { step_seq, .. }
+        | QuarantineDetail::StepNotInDefinitions { step_seq, .. }
+        | QuarantineDetail::SegmentFull { step_seq, .. }
+        | QuarantineDetail::EndHookTargetNotInDefinitions { step_seq, .. }
+        | QuarantineDetail::StepStartDeploymentProblem { step_seq, .. }
+        | QuarantineDetail::ObservedRunNotInDefinitions { step_seq, .. }
+        | QuarantineDetail::SentRunNotInDefinitions { step_seq, .. }
+        | QuarantineDetail::DurableSuspendSwallowed {
+            suspended_step: step_seq,
+            ..
+        } => Some(*step_seq),
+        QuarantineDetail::WorkflowCodeRaised { .. }
+        | QuarantineDetail::WakeUpCrashLimitReached { .. }
+        | QuarantineDetail::RecordUnreadable { .. }
+        | QuarantineDetail::WakeUpEndNotRecorded { .. }
+        | QuarantineDetail::NewSegmentVersionNotRegistered { .. }
+        | QuarantineDetail::GraphBuildRefused { .. } => None,
+    }
 }
 
 pub(super) fn step_kind_text(kind: WorkflowStepKind) -> String {
