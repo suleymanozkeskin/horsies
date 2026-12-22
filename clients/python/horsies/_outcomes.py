@@ -954,6 +954,13 @@ class NoOutputYet:
 
 @final
 @dataclass(frozen=True, slots=True, match_args=False, eq=True)
+class RunEndedValueTooLarge:
+    """`ChangeOf.end`: the run ended with a value over the recorded-value limit; read it outside with `app.wait`."""
+    __match_args__ = ('end',)
+    end: RunEndKind
+
+@final
+@dataclass(frozen=True, slots=True, match_args=False, eq=True)
 class ReplayClean:
     """Every open run replays on this build with no problem."""
     __match_args__ = ('report',)
@@ -1434,11 +1441,11 @@ type RecordedStateOutcome[S] = Found[S] | _ReadTarget | NotRead[InvalidCall[Reco
 
 type RecordedPublishedOutcome[V] = Published[V] | NotPublishedYet | _ReadTarget | NotRead[ValueErased] | NotRead[InvalidCall[RecordedPublishedInvalid]]
 
-type TaskEndChange[T, E] = Completed[T] | E | NotCompleted[SystemFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]] | NotCompleted[DeadlinePassed[TaskRunEndDeadline]] | NotRead[WaitTargetRunsInsideWakeUp] | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
+type TaskEndChange[T, E] = Completed[T] | E | NotCompleted[SystemFailure[TaskRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[TaskRunEndCancel]] | NotCompleted[DeadlinePassed[TaskRunEndDeadline]] | RunEndedValueTooLarge | NotRead[WaitTargetRunsInsideWakeUp] | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 
-type DurableEndChange[T, E] = Completed[T] | E | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
+type DurableEndChange[T, E] = Completed[T] | E | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | RunEndedValueTooLarge | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 
-type GraphEndChange[T] = Completed[T] | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet] | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
+type GraphEndChange[T] = Completed[T] | NotCompleted[SystemFailure[WorkflowRunEndFailure]] | NotCompleted[FailedOutcomeReturned] | NotCompleted[Cancelled[WorkflowRunEndCancel]] | NotCompleted[DeadlinePassed[WorkflowRunEndDeadline]] | NotCompleted[EndJoinNotMet] | RunEndedValueTooLarge | NotRead[ValueErased] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 
 type StateChange = Seen[WorkflowRunState] | NotRead[TokenOfAnotherRun] | _ReadTarget | NotRead[InvalidCall[RecordedReadInvalid]]
 
@@ -1462,7 +1469,7 @@ type WorkflowResult[T, E: Error = Never] = Ok[T] | Err[E] | WorkflowCallFailure 
 
 'What a durable body returns. A declared error of a step is not here: the author says what it means for the run.'
 
-type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | Created | ScheduleNameTaken | NotCreated | MaybeCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | NotRegistered | MaybeRegistered | ReaderRemoved | ReaderAlreadyAbsent | NotRemoved | MaybeRemoved | FeedWindow | FeedEmpty | MaybeRead | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckFoundProblems | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
+type AnyOutcome = Ok[object] | Err[object] | Sent | NotSent | MaybeSent | KeyConflict | BatchSent | MaybeBatchSent | Started | NotStarted | MaybeStarted | BatchStarted | MaybeBatchStarted | Signaled | NotSignaled | MaybeSignaled | SignaledOpenRun | StartedWithSignal | NotSignaledOrStarted | MaybeSignaledOrStarted | Rerun | NotRerun | MaybeRerun | SentOnCommit | BatchSentOnCommit | RerunOnCommit | SendHeld | SendBatchHeld | StartHeld | StartBatchHeld | SignalHeld | SignalOrStartHeld | RerunHeld | CallNotCommittedYet | CallNotYetApplied | CallNotCommitted | Applied | AlreadyInTargetState | NotApplied | MaybeApplied | EndRequestRecorded | EarlierEndRequestKept | VersionMoveRecorded | MaxOpenChanged | Created | ScheduleNameTaken | NotCreated | MaybeCreated | Fired | AlreadyFired | NotFired | MaybeFired | ReaderRegistered | ReaderAlreadyRegistered | NotRegistered | MaybeRegistered | ReaderRemoved | ReaderAlreadyAbsent | NotRemoved | MaybeRemoved | FeedWindow | FeedEmpty | MaybeRead | Completed | NotCompleted | StillOpen | NotRead | Replied | ReplyNotComing | Found | Published | NotPublishedYet | NoRunForKey | SubjectNotEnded | Seen | NoChangeYet | NoNewValueYet | OutputRead | OutputDone | NoOutputYet | RunEndedValueTooLarge | ReplayClean | ReplayFoundProblems | ReplayIncomplete | NotTested | LiveCheckPassed | LiveCheckFoundProblems | NotChecked | OutboxInstalled | OutboxAlreadyCurrent | OutboxNotInstalled | First[object] | Second[object] | Third[object] | Fourth[object] | Fifth[object] | Sixth[object] | Seventh[object] | Eighth[object]
 
 'Every outcome of a call (no base class joins them).'
 

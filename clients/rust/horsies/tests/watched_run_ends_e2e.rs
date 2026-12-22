@@ -157,6 +157,9 @@ where
 {
     match answer {
         FirstOf1::First(Ok(RunEndAnswer::Ended(end))) => text_of_end::<R>(end),
+        FirstOf1::First(Ok(RunEndAnswer::RunEndedValueTooLarge(too_large))) => {
+            format!("{too_large:?}")
+        }
         FirstOf1::First(Err(reason)) => format!("not read: {reason:?}"),
         FirstOf1::TimeReached(reached) => format!("{reached:?}"),
     }

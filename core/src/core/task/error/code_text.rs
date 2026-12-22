@@ -21,7 +21,7 @@ use crate::core::defaults::DECLARED_ERROR_CODE_MAX_BYTES;
 /// One list, read by the declared-code rule of
 /// [`super::DeclaredErrorCodes::parse`] and [`super::CustomCode::parse`]: the
 /// outcome kinds and the names and codes of the reasons of the model, sorted.
-pub const RESERVED_DECLARED_ERROR_CODES: [&str; 168] = [
+pub const RESERVED_DECLARED_ERROR_CODES: [&str; 169] = [
     "ALREADY_FIRED",
     "ALREADY_IN_TARGET_STATE",
     "APPLIED",
@@ -144,6 +144,7 @@ pub const RESERVED_DECLARED_ERROR_CODES: [&str; 168] = [
     "ROLLED_BACK",
     "RUN_ALREADY_ENDED",
     "RUN_DROPPED_BY_RETENTION",
+    "RUN_ENDED_VALUE_TOO_LARGE",
     "RUN_LIMIT_FULL",
     "RUN_NOT_FOUND",
     "RUN_NOT_FOUND_MAY_STILL_COMMIT",

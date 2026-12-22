@@ -2542,6 +2542,10 @@ export interface OutputDone extends Outcome<"OUTPUT_DONE"> {
 export interface NoOutputYet extends Outcome<"NO_OUTPUT_YET"> {
   readonly state: TaskRunStateCode;
 }
+/** (`ChangeOf.end`) The run ended with a value over the recorded-value limit; read it outside with `app.wait`. */
+export interface RunEndedValueTooLarge extends Outcome<"RUN_ENDED_VALUE_TOO_LARGE"> {
+  readonly end: RunEndKind;
+}
 
 // ── ops.replayTest, ops.checkLive ────────────────────────────────────────────────────────────────────────────────────
 
@@ -4033,6 +4037,7 @@ export declare const ChangeOf: {
     | Completed<O>
     | E
     | NotCompleted<TaskRunEndReason>
+    | RunEndedValueTooLarge
     | NotRead<WaitTargetRunsInsideWakeUp | ValueErased | TargetNotReadable | RecordedReadFaults>,
     "ChangeOf"
   >;
@@ -4043,6 +4048,7 @@ export declare const ChangeOf: {
     | Completed<O>
     | E
     | NotCompleted<WorkflowRunEndReason>
+    | RunEndedValueTooLarge
     | NotRead<ValueErased | TargetNotReadable | RecordedReadFaults>,
     "ChangeOf"
   >;
@@ -4052,6 +4058,7 @@ export declare const ChangeOf: {
   ): WaitMember<
     | Completed<O>
     | NotCompleted<WorkflowRunEndReason | EndJoinNotMet>
+    | RunEndedValueTooLarge
     | NotRead<ValueErased | TargetNotReadable | RecordedReadFaults>,
     "ChangeOf"
   >;
@@ -5878,7 +5885,7 @@ export type OutcomeKind =
   | "OUTPUT_READ" | "PUBLISHED" | "READER_ALREADY_ABSENT"
   | "READER_ALREADY_REGISTERED" | "READER_REGISTERED" | "READER_REMOVED" | "REPLAY_CLEAN" | "REPLAY_FOUND_PROBLEMS"
   | "REPLAY_INCOMPLETE" | "REPLIED" | "REPLY_NOT_COMING" | "RERUN" | "RERUN_HELD" | "RERUN_ON_COMMIT" | "ROLLED_BACK"
-  | "SCHEDULE_NAME_TAKEN" | "SECOND" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
+  | "RUN_ENDED_VALUE_TOO_LARGE" | "SCHEDULE_NAME_TAKEN" | "SECOND" | "SEEN" | "SEND_BATCH_HELD" | "SEND_HELD" | "SENT"
   | "SENT_ON_COMMIT" | "SEVENTH" | "SIGNALED" | "SIGNALED_OPEN_RUN" | "SIGNAL_HELD" | "SIGNAL_OR_START_HELD"
   | "SIGNAL_RECEIVED" | "SIXTH" | "STARTED" | "STARTED_WITH_SIGNAL" | "START_BATCH_HELD" | "START_HELD" | "STILL_OPEN"
   | "STOP_REQUESTED" | "SUBJECT_NOT_ENDED" | "THIRD" | "TIME_REACHED" | "VERSION_MOVE_RECORDED";

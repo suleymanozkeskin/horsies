@@ -404,11 +404,20 @@ pub struct TimeReached {
     pub reached_at: Timestamp,
 }
 
+/// `ChangeOf::end` saw the run end with a value over the recorded value maximum; read its outcome outside the run
+/// with `wait`.
+#[derive(Debug, Clone)]
+#[non_exhaustive]
+pub struct RunEndedValueTooLarge {
+    pub end: RunEndKind,
+}
+
 /// The answer of `ChangeOf::end`: how the run ended (`Ok(value)` is completed; `StepError` holds a declared error
-/// or `NotCompleted`).
-#[must_use = "a run end answers Ended"]
+/// or `NotCompleted`), or that its value is too large to record.
+#[must_use = "a run end answers Ended or RunEndedValueTooLarge"]
 pub enum RunEndAnswer<R: RunRef> {
     Ended(RunOutcome<R>),
+    RunEndedValueTooLarge(RunEndedValueTooLarge),
 }
 
 impl<R: RunRef> fmt::Debug for RunEndAnswer<R>
@@ -420,6 +429,10 @@ where
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Ended(outcome) => f.debug_tuple("Ended").field(outcome).finish(),
+            Self::RunEndedValueTooLarge(too_large) => f
+                .debug_tuple("RunEndedValueTooLarge")
+                .field(too_large)
+                .finish(),
         }
     }
 }
