@@ -17,6 +17,7 @@ import {
   Retention,
   Retry,
 } from "../../horsies/src/index.ts";
+import type { TargetMethod } from "../../horsies/src/check/body_rules.ts";
 import type { CallTarget, ContextTargetCall } from "../../horsies/src/check/body_scan.ts";
 import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
@@ -38,11 +39,11 @@ const CANDIDATES: TargetCandidates = {
 
 const SELF = "order_flow";
 
-function callOf(method: string, target: CallTarget): ContextTargetCall {
+function callOf(method: TargetMethod, target: CallTarget): ContextTargetCall {
   return { method, target, position: { kind: "NOT_KNOWN" } };
 }
 
-function call(method: string, path: string): ContextTargetCall {
+function call(method: TargetMethod, path: string): ContextTargetCall {
   return callOf(method, { kind: "PATH", path });
 }
 

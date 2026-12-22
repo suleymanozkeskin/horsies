@@ -288,6 +288,7 @@ import type {
 } from "./types.ts";
 import { makeErr, makeOk, makeOutcome, NUMBERED_ANSWER_KINDS, OutcomeLedger } from "../api/outcomes.ts";
 import { firstRefusedArgument } from "./call_arguments.ts";
+import { runEndKindOf } from "./end_kind.ts";
 import { firstSendOptionRefusal } from "./send_option_checks.ts";
 import { firstTextNotUtf8, onceKeyText } from "./text_utf8.ts";
 import { DurationNotWholeMicroseconds, durationToMicros, encodingDurations, wholeMicrosOrRefusal } from "./units.ts";
@@ -299,7 +300,6 @@ import {
   decodeWorkflowRunState,
   microsToDate,
   parseOriginJson,
-  runEndKindOf,
 } from "./wire_convert.ts";
 
 // Keep unused wire type reference clean if needed only for type alignment.

@@ -362,7 +362,15 @@ pub(crate) fn decode_state<N: FromAnyRefusal>(
             )),
             skipped: after.skipped_before(state_change_seq),
         }),
-        other => unexpected("ChangeOf::state", "a state", &other),
+        other @ (ChangeAnswer::Observed(
+            ObservedFact::WorkflowEnded { .. }
+            | ObservedFact::WorkflowPublished { .. }
+            | ObservedFact::TaskEnded { .. }
+            | ObservedFact::TaskPublished { .. },
+        )
+        | ChangeAnswer::Replied { .. }
+        | ChangeAnswer::ReplyNotComing { .. }
+        | ChangeAnswer::ReplySignalNotFound) => unexpected("ChangeOf::state", "a state", &other),
     }
 }
 
@@ -406,7 +414,16 @@ pub(crate) fn decode_published<V: Value, N: FromAnyRefusal>(
             stored_value,
             CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(run.uuid())),
         ),
-        other => unexpected("ChangeOf::published", "a published value", &other),
+        other @ (ChangeAnswer::Observed(
+            ObservedFact::WorkflowEnded { .. }
+            | ObservedFact::WorkflowState { .. }
+            | ObservedFact::TaskEnded { .. },
+        )
+        | ChangeAnswer::Replied { .. }
+        | ChangeAnswer::ReplyNotComing { .. }
+        | ChangeAnswer::ReplySignalNotFound) => {
+            unexpected("ChangeOf::published", "a published value", &other)
+        }
     };
     let plain = match watched_value(codec, &stored, root, CoreCodecRole::PublishedValue) {
         DecodedValue::Decoded(plain) => plain,
@@ -490,7 +507,12 @@ pub(crate) fn decode_reply<R: Value>(
         | ChangeAnswer::Refused(ChangeMemberRefusal::RunDroppedByRetention) => Err(from_any(
             refusal_any(subject, ChangeMemberRefusal::RunDroppedByRetention),
         )),
-        other => unexpected("ChangeOf::reply", "a reply", &other),
+        other @ (ChangeAnswer::Observed(_)
+        | ChangeAnswer::Refused(
+            ChangeMemberRefusal::RunNotFound
+            | ChangeMemberRefusal::RunNotFoundMayStillCommit
+            | ChangeMemberRefusal::WaitTargetRunsInsideWakeUp,
+        )) => unexpected("ChangeOf::reply", "a reply", &other),
     }
 }
 
@@ -561,7 +583,9 @@ fn end_read_of(codec: &dyn CoreValueCodec, run: &OtherRun, fact: ObservedFact) -
                 ),
             }
         }
-        other => crate::link::defect(
+        other @ (ObservedFact::WorkflowState { .. }
+        | ObservedFact::WorkflowPublished { .. }
+        | ObservedFact::TaskPublished { .. }) => crate::link::defect(
             call.to_owned(),
             format!("the core answered {other:?} to a wait on an end"),
         ),
@@ -689,7 +713,9 @@ pub(crate) fn decode_end<
     let fact = match answer {
         ChangeAnswer::Refused(refusal) => return Err(from_any(refusal_any(subject, refusal))),
         ChangeAnswer::Observed(fact) => fact,
-        other => unexpected("ChangeOf::end", "an end", &other),
+        other @ (ChangeAnswer::Replied { .. }
+        | ChangeAnswer::ReplyNotComing { .. }
+        | ChangeAnswer::ReplySignalNotFound) => unexpected("ChangeOf::end", "an end", &other),
     };
     let end = end_read_of(codec, run, fact);
     match end_result_of::<T, E, M>(CallName::Wait, end, value_of_json::<T>, E::read_stored) {

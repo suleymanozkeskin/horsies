@@ -56,9 +56,11 @@ The coroutines of one child share one process, one event loop and one memory. On
 
 With `timeout` 2 s and `cancel_grace` 1 s, a body that sleeps 5 s is cancelled 3 s after its begin and ends `TASK_TIMEOUT`. The codes of the other runs of a killed child are in [Choosing an Execution Mode](/horsies/workers/execution-modes/#what-a-crash-or-a-timeout-does-in-each-mode).
 
-An operator cancel, and the end of the workflow run that owns the run, reach the body in the same way: first `attempt.stop_request()`, then, after `cancel_grace`, the cancel of the coroutine.
+An operator cancel, and the end of the workflow run that owns the run, reach the body in the same way: first `attempt.stop_request()`, then, after `cancel_grace`, the cancel of the coroutine. The run ends cancelled when the body has ended, or when its child process is gone.
 
 An attempt ends when its coroutine and the work that it started have ended: the asyncio tasks that it created, and its calls in the default executor of the loop (`asyncio.to_thread`, `loop.run_in_executor(None, ...)`). A thread cannot be cancelled. A call that still runs after the last cancel makes the attempt stuck, so a retry never starts beside the call. A thread or an executor that the body makes itself is not part of the attempt.
+
+Work that goes on after the body returned has `cancel_grace` to end. Then it is cancelled, the child takes no new run, and a new child replaces it. The attempt keeps what its body returned. See [When a Seat Is Free Again](/horsies/workers/execution-modes/#when-a-seat-is-free-again).
 
 ## Connections
 

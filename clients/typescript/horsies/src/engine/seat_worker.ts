@@ -7,7 +7,6 @@
 import { parentPort } from "node:worker_threads";
 
 import type { NativeEnvelope } from "../native/call/envelope.ts";
-import { LOOP_MARKS_OFF } from "./loop_marks.ts";
 import { runTaskBodyAttempt, taskImplementationsOf } from "./app.ts";
 import type {
   NativeAttemptMeta,
@@ -184,7 +183,8 @@ export function serveSeatWorker(options: SeatWorkerOptions): Promise<never> {
           valueCodec: options.valueCodec,
           nativeAttempt: attemptProxy(job, stopCell, sayBodyReturned, requestWire),
           input,
-          loopMarks: LOOP_MARKS_OFF,
+          // The core knows no work of a body on a thread seat but the body itself, and it watches no loop there.
+          callBody: (body) => body(),
         });
       }
     } catch (cause) {

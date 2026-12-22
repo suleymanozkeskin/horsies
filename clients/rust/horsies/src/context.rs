@@ -703,7 +703,11 @@ impl Attempt {
                 ))),
                 ProgressRun::InlineStep,
             ),
-            _ => {
+            horsies_core::client::HeldFence::Here(
+                horsies_core::operations::CallOrigin::App
+                | horsies_core::operations::CallOrigin::Attempt(_),
+            )
+            | horsies_core::client::HeldFence::InWorkerParent => {
                 let retention_class = match RetentionClassId::new(view.retention_class_id) {
                     Ok(retention_class) => retention_class,
                     Err(refused) => crate::link::defect(
@@ -857,7 +861,14 @@ impl<A: 'static> WaitMember<A> {
                 WaitAllAnswer::EarlyEndRequest { requested, .. },
             ) => Ok(self.unerased(decode(requested))),
             (_, WaitAllAnswer::TimeReached { reached_at }) => Err(TimeReached { reached_at }),
-            (_, other) => crate::link::defect(
+            (
+                WaitMemberDecoder::Signal(_)
+                | WaitMemberDecoder::EndRequest(_)
+                | WaitMemberDecoder::Change(_),
+                other @ (WaitAllAnswer::AllEnded { .. }
+                | WaitAllAnswer::EarlySignal { .. }
+                | WaitAllAnswer::EarlyEndRequest { .. }),
+            ) => crate::link::defect(
                 "wait_all_or_signal".to_owned(),
                 format!("the answer {other:?} does not fit the early member"),
             ),
@@ -915,31 +926,26 @@ fn decode_wait_first_list<M: AnyWaitMember>(
     answer: WaitFirstAnswer,
     codec: &dyn CoreValueCodec,
 ) -> FirstOfList<M::Answer> {
-    match answer {
+    let member = match &answer {
+        WaitFirstAnswer::StepEnded { member, .. }
+        | WaitFirstAnswer::SignalReceived { member, .. }
+        | WaitFirstAnswer::EndRequested { member, .. }
+        | WaitFirstAnswer::Changed { member, .. } => *member,
         WaitFirstAnswer::TimeReached { reached_at } => {
-            FirstOfList::TimeReached(TimeReached { reached_at })
-        }
-        other => {
-            let member = match &other {
-                WaitFirstAnswer::StepEnded { member, .. }
-                | WaitFirstAnswer::SignalReceived { member, .. }
-                | WaitFirstAnswer::EndRequested { member, .. }
-                | WaitFirstAnswer::Changed { member, .. } => *member,
-                WaitFirstAnswer::TimeReached { .. } => unreachable!("matched above"),
-            };
-            let chosen = members.get(member).unwrap_or_else(|| {
-                crate::link::defect(
-                    "wait_first_list".to_owned(),
-                    format!(
-                        "the member {member} that came first is outside the members of the wait"
-                    ),
-                )
+            return FirstOfList::TimeReached(TimeReached {
+                reached_at: *reached_at,
             });
-            FirstOfList::First {
-                member,
-                answer: chosen.decode_first(other, codec),
-            }
         }
+    };
+    let chosen = members.get(member).unwrap_or_else(|| {
+        crate::link::defect(
+            "wait_first_list".to_owned(),
+            format!("the member {member} that came first is outside the members of the wait"),
+        )
+    });
+    FirstOfList::First {
+        member,
+        answer: chosen.decode_first(answer, codec),
     }
 }
 
@@ -1090,7 +1096,16 @@ impl<A: 'static> ops::AnyWaitMemberOps for WaitMember<A> {
             (WaitMemberDecoder::Change(decode), WaitFirstAnswer::Changed { answer, .. }) => {
                 self.unerased(decode(&self.kind, answer, codec))
             }
-            (_, other) => crate::link::defect(
+            (
+                WaitMemberDecoder::Signal(_)
+                | WaitMemberDecoder::EndRequest(_)
+                | WaitMemberDecoder::Change(_),
+                other @ (WaitFirstAnswer::StepEnded { .. }
+                | WaitFirstAnswer::SignalReceived { .. }
+                | WaitFirstAnswer::EndRequested { .. }
+                | WaitFirstAnswer::Changed { .. }
+                | WaitFirstAnswer::TimeReached { .. }),
+            ) => crate::link::defect(
                 "wait_first".to_owned(),
                 format!("the answer {other:?} does not fit the kind of the member that came first"),
             ),
@@ -1102,7 +1117,12 @@ impl<A: 'static> ops::AnyWaitMemberOps for WaitMember<A> {
             (WaitMemberDecoder::Change(decode), WaitAllMemberAnswer::Change(answer)) => {
                 self.unerased(decode(&self.kind, answer, codec))
             }
-            (_, other) => crate::link::defect(
+            (
+                WaitMemberDecoder::Signal(_)
+                | WaitMemberDecoder::EndRequest(_)
+                | WaitMemberDecoder::Change(_),
+                other @ (WaitAllMemberAnswer::Step(_) | WaitAllMemberAnswer::Change(_)),
+            ) => crate::link::defect(
                 "wait_all".to_owned(),
                 format!(
                     "a signal or end request member has no answer in a wait for all members: {other:?}"
@@ -1126,7 +1146,10 @@ impl<A> ops::AnyWaitMemberOps for Pending<A> {
     fn decode_first(&self, answer: WaitFirstAnswer, _codec: &dyn CoreValueCodec) -> A {
         match answer {
             WaitFirstAnswer::StepEnded { outcome, .. } => self.decode_outcome(outcome),
-            other => crate::link::defect(
+            other @ (WaitFirstAnswer::SignalReceived { .. }
+            | WaitFirstAnswer::EndRequested { .. }
+            | WaitFirstAnswer::Changed { .. }
+            | WaitFirstAnswer::TimeReached { .. }) => crate::link::defect(
                 "wait_first".to_owned(),
                 format!("a pending member got the answer {other:?}, which is no step end"),
             ),
@@ -1136,7 +1159,7 @@ impl<A> ops::AnyWaitMemberOps for Pending<A> {
     fn decode_all_item(&self, answer: WaitAllMemberAnswer, _codec: &dyn CoreValueCodec) -> A {
         match answer {
             WaitAllMemberAnswer::Step(outcome) => self.decode_outcome(outcome),
-            other => crate::link::defect(
+            other @ WaitAllMemberAnswer::Change(_) => crate::link::defect(
                 "wait_all".to_owned(),
                 format!("a pending member got the answer {other:?}, which is no step end"),
             ),
@@ -1181,7 +1204,7 @@ impl<A> ops::WaitAllPendingOps for Pending<A> {
     fn decode_pending_item(&self, answer: WaitAllMemberAnswer) -> A {
         match answer {
             WaitAllMemberAnswer::Step(outcome) => self.decode_outcome(outcome),
-            other => crate::link::defect(
+            other @ WaitAllMemberAnswer::Change(_) => crate::link::defect(
                 "wait_all".to_owned(),
                 format!("a pending member got the answer {other:?}, which is no step end"),
             ),
@@ -1317,7 +1340,8 @@ where
             (Self::RunEndedValueTooLarge(left), Self::RunEndedValueTooLarge(right)) => {
                 left == right
             }
-            _ => false,
+            (Self::Ended(_), Self::RunEndedValueTooLarge(_))
+            | (Self::RunEndedValueTooLarge(_), Self::Ended(_)) => false,
         }
     }
 }
@@ -1571,24 +1595,21 @@ macro_rules! first_of {
             }
 
             fn decode_wait_first(&self, answer: WaitFirstAnswer, codec: &dyn CoreValueCodec) -> Self::FirstAnswer {
-                match answer {
-                    WaitFirstAnswer::TimeReached { reached_at } => $name::TimeReached(TimeReached { reached_at }),
-                    other => {
-                        let member = match &other {
-                            WaitFirstAnswer::StepEnded { member, .. }
-                            | WaitFirstAnswer::SignalReceived { member, .. }
-                            | WaitFirstAnswer::EndRequested { member, .. }
-                            | WaitFirstAnswer::Changed { member, .. } => *member,
-                            WaitFirstAnswer::TimeReached { .. } => unreachable!("matched above"),
-                        };
-                        match member {
-                            $($idx => $name::$variant(self.$idx.decode_first(other, codec)),)+
-                            out_of_range => crate::link::defect(
-                                "wait_first".to_owned(),
-                                format!("the member {out_of_range} that came first is outside the members of the wait"),
-                            ),
-                        }
+                let member = match &answer {
+                    WaitFirstAnswer::StepEnded { member, .. }
+                    | WaitFirstAnswer::SignalReceived { member, .. }
+                    | WaitFirstAnswer::EndRequested { member, .. }
+                    | WaitFirstAnswer::Changed { member, .. } => *member,
+                    WaitFirstAnswer::TimeReached { reached_at } => {
+                        return $name::TimeReached(TimeReached { reached_at: *reached_at });
                     }
+                };
+                match member {
+                    $($idx => $name::$variant(self.$idx.decode_first(answer, codec)),)+
+                    out_of_range => crate::link::defect(
+                        "wait_first".to_owned(),
+                        format!("the member {out_of_range} that came first is outside the members of the wait"),
+                    ),
                 }
             }
 
@@ -2209,7 +2230,9 @@ impl WorkflowContext {
         let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), None).await;
         self.inner.reading(|| match answer {
             WaitAllAnswer::AllEnded { members } => pending.decode_pending_tuple(members),
-            other => crate::link::defect(
+            other @ (WaitAllAnswer::EarlySignal { .. }
+            | WaitAllAnswer::EarlyEndRequest { .. }
+            | WaitAllAnswer::TimeReached { .. }) => crate::link::defect(
                 "wait_all".to_owned(),
                 format!("an unbounded wait_all got the answer {other:?}"),
             ),
@@ -2234,10 +2257,12 @@ impl WorkflowContext {
             WaitAllAnswer::TimeReached { reached_at } => {
                 FirstOf1::TimeReached(TimeReached { reached_at })
             }
-            other => crate::link::defect(
-                "wait_all_until".to_owned(),
-                format!("wait_all_until got the answer {other:?}"),
-            ),
+            other @ (WaitAllAnswer::EarlySignal { .. } | WaitAllAnswer::EarlyEndRequest { .. }) => {
+                crate::link::defect(
+                    "wait_all_until".to_owned(),
+                    format!("wait_all_until got the answer {other:?}"),
+                )
+            }
         })
     }
     /// Waits for every member (1 to 8), or stops early when `early` (such as `EndRequest::arrival()`) comes or `until`
@@ -2261,7 +2286,9 @@ impl WorkflowContext {
             WaitAllAnswer::AllEnded { members: answers } => {
                 FirstOf2::First(members.decode_wait_all_tuple(answers, codec))
             }
-            other => match early.decode_early(other) {
+            other @ (WaitAllAnswer::EarlySignal { .. }
+            | WaitAllAnswer::EarlyEndRequest { .. }
+            | WaitAllAnswer::TimeReached { .. }) => match early.decode_early(other) {
                 Ok(early_answer) => FirstOf2::Second(early_answer),
                 Err(reached) => FirstOf2::TimeReached(reached),
             },
@@ -2277,7 +2304,9 @@ impl WorkflowContext {
         let answer = durable_calls::run_wait_all(&self.inner, wires, Vec::new(), None).await;
         self.inner.reading(|| match answer {
             WaitAllAnswer::AllEnded { members } => decode_pending_list(&pending, members),
-            other => crate::link::defect(
+            other @ (WaitAllAnswer::EarlySignal { .. }
+            | WaitAllAnswer::EarlyEndRequest { .. }
+            | WaitAllAnswer::TimeReached { .. }) => crate::link::defect(
                 "wait_all_list".to_owned(),
                 format!("an unbounded wait_all_list got the answer {other:?}"),
             ),
@@ -2302,10 +2331,12 @@ impl WorkflowContext {
             WaitAllAnswer::TimeReached { reached_at } => {
                 FirstOf1::TimeReached(TimeReached { reached_at })
             }
-            other => crate::link::defect(
-                "wait_all_list_until".to_owned(),
-                format!("wait_all_list_until got the answer {other:?}"),
-            ),
+            other @ (WaitAllAnswer::EarlySignal { .. } | WaitAllAnswer::EarlyEndRequest { .. }) => {
+                crate::link::defect(
+                    "wait_all_list_until".to_owned(),
+                    format!("wait_all_list_until got the answer {other:?}"),
+                )
+            }
         })
     }
     /// As `wait_all_list`, stopping early when `early` comes or `until` passes.
@@ -2328,7 +2359,9 @@ impl WorkflowContext {
             WaitAllAnswer::AllEnded { members } => {
                 FirstOf2::First(decode_pending_list(&pending, members))
             }
-            other => match early.decode_early(other) {
+            other @ (WaitAllAnswer::EarlySignal { .. }
+            | WaitAllAnswer::EarlyEndRequest { .. }
+            | WaitAllAnswer::TimeReached { .. }) => match early.decode_early(other) {
                 Ok(early_answer) => FirstOf2::Second(early_answer),
                 Err(reached) => FirstOf2::TimeReached(reached),
             },

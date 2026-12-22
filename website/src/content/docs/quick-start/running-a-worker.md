@@ -18,7 +18,7 @@ A task declares where it runs with `execution=` and the kind of its body.
 |-------------|--------------|-----------------------------------|
 | `Execution.SHARED`, `async def` body | an async seat in a shared child process | `shared_async=SharedAsyncProcesses(...)` |
 | `Execution.SHARED`, `def` body | a thread seat in a shared child process | `shared_thread=SharedThreadProcesses(...)` |
-| `Execution.ISOLATED`, `async def` or `def` body | a child process of its own, for this run only | `isolated=IsolatedProcesses(...)` |
+| `Execution.ISOLATED`, `async def` or `def` body | a whole child process, for one run at a time | `isolated=IsolatedProcesses(...)` |
 
 A worker has one or more of the three groups. A worker with no group is refused with `WORKER_HAS_NO_CHILD_PROCESSES`. A worker with no group for the mode of a task is refused with `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`, unless the worker has an isolated group. An isolated child serves a task of any mode.
 
@@ -28,7 +28,7 @@ A worker that serves a workflow sets `workflows=WorkflowPolicy(wake_up_crash_lim
 |-----------|-------|---------|
 | `count` | all | The number of child processes. |
 | `seats_per_process` | shared | The number of runs that one child process serves at the same time. |
-| `max_drain_time` | shared | The drain time of a child process at a stop. |
+| `max_drain_time` | shared | The longest time that a child process with a stuck run goes on for its other runs. Then the worker kills it. |
 | `database_step_connections` | shared | The database connections of a child process for database step tasks. The default is 0. |
 | `recycle_after_count` | all | Recycle a child process after it served this number of runs. The default is no recycling. |
 | `recycle_above_memory_bytes` | all | Recycle a child process above this memory size in bytes. The default is no limit. |

@@ -12,6 +12,7 @@ use CheckoutClass
 use CheckoutFailure
 use ClientFile
 use ClientIdentity
+use CommandCount
 use ConnectError
 use ConnectFailure
 use ConnectPlan
@@ -21,6 +22,7 @@ use ConnectionAge
 use ConnectionEnvironment
 use ConnectionSettings
 use CorePool
+use CountedRows
 use DEFAULT_CLIENT_CERTIFICATE_FILE
 use DEFAULT_CLIENT_KEY_FILE
 use DEFAULT_CONNECT_TIMEOUT

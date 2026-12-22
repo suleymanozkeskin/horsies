@@ -37,6 +37,7 @@ import type {
   NativeCallerColumn,
   NativeCallerParam,
   NativeCallerStatement,
+  NativeCommandCount,
   NativeCoreClient,
   NativeCoreStepTx,
   NativeStepCell,
@@ -839,17 +840,32 @@ function decodeStepCell(cell: NativeStepCell): unknown {
   }
 }
 
+/** The count of the command of a statement, as `rowCount` of node-postgres: `null` for a command that has none. */
+function rowCountOfCommand(count: NativeCommandCount): number | null {
+  switch (count.kind) {
+    case "ROWS":
+      return Number(bridgeSlot(count.rows, "rows", count.kind));
+    case "NO_COUNT":
+      return null;
+    default:
+      throw new HorsiesDefect("CoreStepTx.executeStatement", `unknown command count kind ${count.kind}`);
+  }
+}
+
 /** The error of a statement of a database step that did not run, or whose answer has no form: `code` says why. */
 function refusedStatement(code: string, message: string): Error & { readonly code: string } {
   return Object.assign(new Error(`${code}: ${message}`), { code });
 }
 
+/** What a statement of a database step answers. A row is the list of its values in column order. */
+interface StepStatementAnswer {
+  readonly rows: ReadonlyArray<ReadonlyArray<unknown>>;
+  readonly rowCount: number | null;
+}
+
 function createStepConnection(stepTx: NativeCoreStepTx): CallerConnection {
   return Object.freeze({
-    async query(
-      text: string,
-      params?: readonly unknown[],
-    ): Promise<{ readonly rows: ReadonlyArray<ReadonlyArray<unknown>>; readonly rowCount: number }> {
+    async query(text: string, params?: readonly unknown[]): Promise<StepStatementAnswer> {
       const encodedParams: NativeStepParam[] = (params ?? []).map(encodeStepParam);
 
       const outcome = await unwrapAsync("CoreStepTx.executeStatement", () =>
@@ -859,7 +875,7 @@ function createStepConnection(stepTx: NativeCoreStepTx): CallerConnection {
       if (outcome.kind === "ROWS") {
         const rows = bridgeSlot(outcome.rows, "rows", outcome.kind).map((row) => row.map(decodeStepCell));
 
-        return { rows, rowCount: rows.length };
+        return { rows, rowCount: rowCountOfCommand(bridgeSlot(outcome.count, "count", outcome.kind)) };
       }
 
       if (outcome.kind === "FAILED") {

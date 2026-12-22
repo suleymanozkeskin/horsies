@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use horsies_core::catalog::WorkflowRunState as CoreWorkflowRunState;
 use horsies_core::host::{
-    CommandAnswer, CommandRefusal, ContextAnswer, EndRequestAnswer as CoreEndRequestAnswer,
+    CommandAnswer, CommandRefusal, EndRequestAnswer as CoreEndRequestAnswer,
     EndRequestRefusal as CoreEndRequestRefusal, RecordedEndRequest, RecordedRead,
     RecordedReadRefusal, RecordedReply, RecordedRunRefusal, RecordedSend, RecordedSignal,
     RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal, RecordedStart,
@@ -51,6 +51,10 @@ use uuid::Uuid;
 use crate::calls::reason_of_invalid;
 use crate::code_sets::*;
 use crate::context::SignalReceived;
+use crate::context_answers::{
+    command_answer, end_request_answer, read_answer, send_answer, signal_answer, start_answer,
+    task_cancel_answer,
+};
 use crate::definitions::{
     HorsiesError, Once, PublishedValue, SignalCall, StartCall, TaskCall, Value,
 };
@@ -262,13 +266,6 @@ fn reason_of_refusal<N: FromAnyRefusal>(
     }
 }
 
-fn unexpected_answer(call: CallName, answer: &ContextAnswer) -> ! {
-    crate::link::defect(
-        format!("{call:?}"),
-        format!("the core answered a recorded call with {answer:?}"),
-    )
-}
-
 /// `WorkflowContext::send`.
 pub(crate) async fn send<In: Value, T: Value, E: HorsiesError>(
     inner: &DurableInner,
@@ -281,22 +278,21 @@ pub(crate) async fn send<In: Value, T: Value, E: HorsiesError>(
         .dispatch_named(name, WireContextCall::Send(wire_call))
         .await
         .map_err(reason_of_invalid::<RecordedNewRunReason>)?;
-    match answer {
-        ContextAnswer::Sent(RecordedSend::Sent { task_run_id, .. }) => Ok(Sent {
+    match send_answer(name, answer) {
+        RecordedSend::Sent { task_run_id, .. } => Ok(Sent {
             run: crate::calls::task_ref_of_core(call.task_name(), task_run_id),
             already_sent: false,
         }),
-        ContextAnswer::Sent(RecordedSend::KeyReplayed { task_run_id, .. }) => Ok(Sent {
+        RecordedSend::KeyReplayed { task_run_id, .. } => Ok(Sent {
             run: crate::calls::task_ref_of_core(call.task_name(), task_run_id),
             already_sent: true,
         }),
-        ContextAnswer::Sent(RecordedSend::Refused(refusal)) => Err(reason_of_refusal(
+        RecordedSend::Refused(refusal) => Err(reason_of_refusal(
             name,
             NameKind::Task,
             call.task_name(),
             refusal,
         )),
-        other => unexpected_answer(name, &other),
     }
 }
 
@@ -313,30 +309,26 @@ pub(crate) async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         .dispatch_named(name, WireContextCall::Send(wire_call))
         .await
         .map_err(reason_of_invalid::<RecordedKeyedNewRunReason>)?;
-    match answer {
-        ContextAnswer::Sent(RecordedSend::Sent { task_run_id, .. }) => Ok(KeyedSent::Sent(Sent {
+    match send_answer(name, answer) {
+        RecordedSend::Sent { task_run_id, .. } => Ok(KeyedSent::Sent(Sent {
             run: crate::calls::task_ref_of_core(call.task_name(), task_run_id),
             already_sent: false,
         })),
-        ContextAnswer::Sent(RecordedSend::KeyReplayed { task_run_id, .. }) => {
-            Ok(KeyedSent::Sent(Sent {
-                run: crate::calls::task_ref_of_core(call.task_name(), task_run_id),
-                already_sent: true,
-            }))
-        }
-        ContextAnswer::Sent(RecordedSend::Refused(RecordedRunRefusal::KeyConflict {
-            existing_run_id,
-            ..
-        })) => Ok(KeyedSent::KeyConflict(KeyConflict {
+        RecordedSend::KeyReplayed { task_run_id, .. } => Ok(KeyedSent::Sent(Sent {
+            run: crate::calls::task_ref_of_core(call.task_name(), task_run_id),
+            already_sent: true,
+        })),
+        RecordedSend::Refused(RecordedRunRefusal::KeyConflict {
+            existing_run_id, ..
+        }) => Ok(KeyedSent::KeyConflict(KeyConflict {
             run: crate::calls::task_ref_of_core(call.task_name(), existing_run_id),
         })),
-        ContextAnswer::Sent(RecordedSend::Refused(refusal)) => Err(reason_of_refusal(
+        RecordedSend::Refused(refusal) => Err(reason_of_refusal(
             name,
             NameKind::Task,
             call.task_name(),
             refusal,
         )),
-        other => unexpected_answer(name, &other),
     }
 }
 
@@ -353,26 +345,25 @@ pub(crate) async fn start<S: StartCall>(
         .await
         .map_err(reason_of_invalid::<RecordedNewRunReason>)?;
     let parts = call.start_parts();
-    match answer {
-        ContextAnswer::Started(RecordedStart::Started {
+    match start_answer(name, answer) {
+        RecordedStart::Started {
             workflow_run_id, ..
-        }) => Ok(Started {
+        } => Ok(Started {
             run: call.run_of(workflow_id_of_core(workflow_run_id)),
             already_started: false,
         }),
-        ContextAnswer::Started(RecordedStart::KeyReplayed {
+        RecordedStart::KeyReplayed {
             workflow_run_id, ..
-        }) => Ok(Started {
+        } => Ok(Started {
             run: call.run_of(workflow_id_of_core(workflow_run_id)),
             already_started: true,
         }),
-        ContextAnswer::Started(RecordedStart::Refused(refusal)) => Err(reason_of_refusal(
+        RecordedStart::Refused(refusal) => Err(reason_of_refusal(
             name,
             NameKind::Workflow,
             parts.name,
             refusal,
         )),
-        other => unexpected_answer(name, &other),
     }
 }
 
@@ -390,32 +381,30 @@ pub(crate) async fn start_keyed<S: StartCall>(
         .await
         .map_err(reason_of_invalid::<RecordedKeyedNewRunReason>)?;
     let parts = call.start_parts();
-    match answer {
-        ContextAnswer::Started(RecordedStart::Started {
+    match start_answer(name, answer) {
+        RecordedStart::Started {
             workflow_run_id, ..
-        }) => Ok(KeyedStarted::Started(Started {
+        } => Ok(KeyedStarted::Started(Started {
             run: call.run_of(workflow_id_of_core(workflow_run_id)),
             already_started: false,
         })),
-        ContextAnswer::Started(RecordedStart::KeyReplayed {
+        RecordedStart::KeyReplayed {
             workflow_run_id, ..
-        }) => Ok(KeyedStarted::Started(Started {
+        } => Ok(KeyedStarted::Started(Started {
             run: call.run_of(workflow_id_of_core(workflow_run_id)),
             already_started: true,
         })),
-        ContextAnswer::Started(RecordedStart::Refused(RecordedRunRefusal::KeyConflict {
-            existing_run_id,
-            ..
-        })) => Ok(KeyedStarted::KeyConflict(KeyConflict {
+        RecordedStart::Refused(RecordedRunRefusal::KeyConflict {
+            existing_run_id, ..
+        }) => Ok(KeyedStarted::KeyConflict(KeyConflict {
             run: call.run_of(workflow_id_of_core(existing_run_id)),
         })),
-        ContextAnswer::Started(RecordedStart::Refused(refusal)) => Err(reason_of_refusal(
+        RecordedStart::Refused(refusal) => Err(reason_of_refusal(
             name,
             NameKind::Workflow,
             parts.name,
             refusal,
         )),
-        other => unexpected_answer(name, &other),
     }
 }
 
@@ -697,29 +686,20 @@ pub(crate) async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostR
         },
         request_id,
     };
-    match inner
+    let answer = inner
         .dispatch_named(call, WireContextCall::Signal(wire_call))
         .await
-        .map_err(invalid)?
-    {
-        ContextAnswer::Signalled(RecordedSignal::Accepted { answer, .. }) => {
+        .map_err(invalid)?;
+    match signal_answer(call, answer) {
+        RecordedSignal::Accepted { answer, .. } => {
             Ok(crate::calls::signaled_with_retention(answer, retention))
         }
-        ContextAnswer::Signalled(RecordedSignal::Refused(RecordedSignalRefusal::Absent(
-            absence,
-        ))) => Err(from_any(absence_refusal(
-            call,
-            target.subject(call),
-            absence,
-        ))),
-        ContextAnswer::Signalled(RecordedSignal::Refused(RecordedSignalRefusal::Signal(
-            refusal,
-        ))) => Err(from_any(signal_refusal_any(
-            call,
-            target.subject(call),
-            refusal,
-        ))),
-        other => unexpected_answer(call, &other),
+        RecordedSignal::Refused(RecordedSignalRefusal::Absent(absence)) => Err(from_any(
+            absence_refusal(call, target.subject(call), absence),
+        )),
+        RecordedSignal::Refused(RecordedSignalRefusal::Signal(refusal)) => Err(from_any(
+            signal_refusal_any(call, target.subject(call), refusal),
+        )),
     }
 }
 
@@ -917,12 +897,12 @@ async fn read_other_run<N: FromAnyRefusal>(
         target: read_target_of(call, target).map_err(reason_of_invalid::<N>)?,
         what,
     };
-    match inner
+    let answer = inner
         .dispatch_named(call, WireContextCall::ReadOtherRun(wire_call))
         .await
-        .map_err(reason_of_invalid::<N>)?
-    {
-        ContextAnswer::Read(RecordedRead::Refused(refusal)) => Err(from_any(read_refusal_any(
+        .map_err(reason_of_invalid::<N>)?;
+    match read_answer(call, answer) {
+        RecordedRead::Refused(refusal) => Err(from_any(read_refusal_any(
             call,
             match target.id {
                 RunId::Task(_) => NameKind::Task,
@@ -931,8 +911,11 @@ async fn read_other_run<N: FromAnyRefusal>(
             target.subject(call),
             refusal,
         ))),
-        ContextAnswer::Read(read) => Ok(read),
-        other => unexpected_answer(call, &other),
+        read @ (RecordedRead::WorkflowState { .. }
+        | RecordedRead::TaskState { .. }
+        | RecordedRead::WorkflowPublished { .. }
+        | RecordedRead::TaskPublished { .. }
+        | RecordedRead::NotPublished) => Ok(read),
     }
 }
 
@@ -940,7 +923,11 @@ async fn read_other_run<N: FromAnyRefusal>(
 pub(crate) fn task_state_of(read: RecordedRead) -> Result<TaskRunState, RecordedRead> {
     match read {
         RecordedRead::TaskState { state } => Ok(crate::state_map::task_run_state_of(&state)),
-        other => Err(other),
+        other @ (RecordedRead::WorkflowState { .. }
+        | RecordedRead::WorkflowPublished { .. }
+        | RecordedRead::TaskPublished { .. }
+        | RecordedRead::NotPublished
+        | RecordedRead::Refused(_)) => Err(other),
     }
 }
 
@@ -950,7 +937,11 @@ pub(crate) fn workflow_state_of(read: RecordedRead) -> Result<WorkflowRunState, 
         RecordedRead::WorkflowState { state } => {
             Ok(crate::state_map::workflow_run_state_of(&state))
         }
-        other => Err(other),
+        other @ (RecordedRead::TaskState { .. }
+        | RecordedRead::WorkflowPublished { .. }
+        | RecordedRead::TaskPublished { .. }
+        | RecordedRead::NotPublished
+        | RecordedRead::Refused(_)) => Err(other),
     }
 }
 
@@ -999,7 +990,9 @@ pub(crate) async fn published<R: RunRef, V: Value>(
                 stored_value,
                 CoreCodecRoot::WorkflowRun(horsies_core::refusal::WorkflowRunId::new(codec_root)),
             ),
-            other => crate::link::defect(
+            other @ (RecordedRead::WorkflowState { .. }
+            | RecordedRead::TaskState { .. }
+            | RecordedRead::Refused(_)) => crate::link::defect(
                 format!("{call:?}"),
                 format!("the core answered a published read with {other:?}"),
             ),
@@ -1190,19 +1183,23 @@ async fn command_workflow_run<N: FromAnyRefusal>(
         action,
         reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
     };
-    match inner
+    let answer = inner
         .dispatch_named(call, WireContextCall::CommandWorkflowRun(wire_call))
         .await
-        .map_err(reason_of_invalid::<N>)?
-    {
-        ContextAnswer::Commanded(RecordedWorkflowCommand::Answered(answer)) => Ok(answer),
-        ContextAnswer::Commanded(RecordedWorkflowCommand::Refused(refusal)) => Err(from_any(
-            command_refusal_any(call, target.subject(call), target.workflow_run(), refusal),
-        )),
-        ContextAnswer::Commanded(RecordedWorkflowCommand::Absent(absence)) => Err(from_any(
-            absence_refusal(call, target.subject(call), absence),
-        )),
-        other => unexpected_answer(call, &other),
+        .map_err(reason_of_invalid::<N>)?;
+    match command_answer(call, answer) {
+        RecordedWorkflowCommand::Answered(answer) => Ok(answer),
+        RecordedWorkflowCommand::Refused(refusal) => Err(from_any(command_refusal_any(
+            call,
+            target.subject(call),
+            target.workflow_run(),
+            refusal,
+        ))),
+        RecordedWorkflowCommand::Absent(absence) => Err(from_any(absence_refusal(
+            call,
+            target.subject(call),
+            absence,
+        ))),
     }
 }
 
@@ -1380,12 +1377,12 @@ pub(crate) async fn request_end<N: FromAnyRefusal>(
         window: window_wire(call, window).map_err(reason_of_invalid::<N>)?,
         reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
     };
-    match inner
+    let answer = inner
         .dispatch_named(call, WireContextCall::RequestEnd(wire_call))
         .await
-        .map_err(reason_of_invalid::<N>)?
-    {
-        ContextAnswer::EndRequested(RecordedEndRequest::Answered(answer)) => Ok(match answer {
+        .map_err(reason_of_invalid::<N>)?;
+    match end_request_answer(call, answer) {
+        RecordedEndRequest::Answered(answer) => Ok(match answer {
             CoreEndRequestAnswer::Recorded { window_ends_at }
             | CoreEndRequestAnswer::AlreadyApplied { window_ends_at } => {
                 EndRequestAnswer::EndRequestRecorded { window_ends_at }
@@ -1394,13 +1391,16 @@ pub(crate) async fn request_end<N: FromAnyRefusal>(
                 EndRequestAnswer::EarlierEndRequestKept { window_ends_at }
             }
         }),
-        ContextAnswer::EndRequested(RecordedEndRequest::Refused(refusal)) => Err(from_any(
-            end_request_refusal_any(call, target.subject(call), refusal),
-        )),
-        ContextAnswer::EndRequested(RecordedEndRequest::Absent(absence)) => Err(from_any(
-            absence_refusal(call, target.subject(call), absence),
-        )),
-        other => unexpected_answer(call, &other),
+        RecordedEndRequest::Refused(refusal) => Err(from_any(end_request_refusal_any(
+            call,
+            target.subject(call),
+            refusal,
+        ))),
+        RecordedEndRequest::Absent(absence) => Err(from_any(absence_refusal(
+            call,
+            target.subject(call),
+            absence,
+        ))),
     }
 }
 
@@ -1452,18 +1452,16 @@ pub(crate) async fn cancel_task<N: FromAnyRefusal>(
         reason: operator_reason_text(call, reason).map_err(reason_of_invalid::<N>)?,
     };
     let subject = target.subject(call);
-    match inner
+    let answer = inner
         .dispatch_named(call, WireContextCall::CancelTaskRun(wire_call))
         .await
-        .map_err(reason_of_invalid::<N>)?
-    {
-        ContextAnswer::TaskCancelled(RecordedTaskRunCancel::Applied { applied_at, .. }) => {
+        .map_err(reason_of_invalid::<N>)?;
+    match task_cancel_answer(call, answer) {
+        RecordedTaskRunCancel::Applied { applied_at, .. } => {
             Ok(CommandApplied::Applied { applied_at })
         }
-        ContextAnswer::TaskCancelled(RecordedTaskRunCancel::AlreadyCancelling { .. }) => {
-            Ok(CommandApplied::AlreadyInTargetState)
-        }
-        ContextAnswer::TaskCancelled(RecordedTaskRunCancel::AlreadyEnded { outcome, ended_at }) => {
+        RecordedTaskRunCancel::AlreadyCancelling { .. } => Ok(CommandApplied::AlreadyInTargetState),
+        RecordedTaskRunCancel::AlreadyEnded { outcome, ended_at } => {
             Err(from_any(AnyRefusal::RunAlreadyEnded(RunAlreadyEnded {
                 end: crate::mirror::run_end_kind_of_core(outcome),
                 ended_at,
@@ -1471,26 +1469,25 @@ pub(crate) async fn cancel_task<N: FromAnyRefusal>(
                 detail: "the task run has ended".to_owned(),
             })))
         }
-        ContextAnswer::TaskCancelled(RecordedTaskRunCancel::RefusedTaskRunning) => Err(from_any(
+        RecordedTaskRunCancel::RefusedTaskRunning => Err(from_any(
             AnyRefusal::CancelRefusedTaskRunning(CancelRefusedTaskRunning {
                 subject,
                 detail: "the body of the task run is running".to_owned(),
             }),
         )),
-        ContextAnswer::TaskCancelled(RecordedTaskRunCancel::TaskRunIsStepOfWorkflowRun {
-            workflow_run_id,
-        }) => Err(from_any(AnyRefusal::TaskRunIsStepOfWorkflowRun(
-            TaskRunIsStepOfWorkflowRun {
+        RecordedTaskRunCancel::TaskRunIsStepOfWorkflowRun { workflow_run_id } => Err(from_any(
+            AnyRefusal::TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun {
                 workflow_run: workflow_id_of_core(workflow_run_id),
                 subject,
                 detail: "the task run is a step of a workflow run, which its workflow run commands"
                     .to_owned(),
-            },
-        ))),
-        ContextAnswer::TaskCancelled(RecordedTaskRunCancel::Absent) => Err(from_any(
-            absence_refusal(call, subject, WorkflowAbsenceReason::RunNotFound),
+            }),
         )),
-        other => unexpected_answer(call, &other),
+        RecordedTaskRunCancel::Absent => Err(from_any(absence_refusal(
+            call,
+            subject,
+            WorkflowAbsenceReason::RunNotFound,
+        ))),
     }
 }
 

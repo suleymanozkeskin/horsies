@@ -107,7 +107,7 @@ def _run_id(text: str) -> horsies.WorkflowRunId:
     return parsed.value
 
 
-def _found_by(outcome: object) -> str:
+def _found_by(outcome: horsies.RecordedRequestEndOutcome | horsies.RecordedMoveToVersionOutcome) -> str:
     """The definition that a refused command found, or the whole outcome."""
     match outcome:
         case horsies.NotApplied(reason=horsies.RunOfAnotherDefinition(found=found)):
@@ -214,44 +214,62 @@ async def test_a_durable_body_that_asks_a_graph_run_to_end_or_to_move_gets_the_g
     assert end.value == [GRAPH_NAME, GRAPH_NAME], end
 
 
+@dataclass(frozen=True)
+class _Read:
+    """What a read answered. `definition`: the one that a refused read found, `None` for each other answer."""
+
+    definition: str | None
+    answer: str
+
+
+# SAFETY: the outcome of any read or wait of the app. One arm names the only one that holds a definition.
+def _read(outcome: object) -> _Read:
+    answer = str(outcome)
+    match outcome:
+        case horsies.NotRead(reason=horsies.RunOfAnotherDefinition(found=found)):
+            return _Read(found.name, answer)
+        case _:
+            return _Read(None, answer)
+
+
 async def _reads_of_either_form(
     app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, token: horsies.ChangeToken
-) -> dict[str, object]:
+) -> dict[str, _Read]:
     """What each read and each wait that takes a run of either form answers."""
     now = timedelta(0)
     return {
-        'state': await app.state(run),
-        'input': await app.input(run),
-        'published': await app.published(run, STATUS),
-        'end_hooks': await app.end_hooks(run),
-        'history': await app.history(run, page_size=10),
-        'wait': await app.wait(run, max_wait=now),
-        'wait_change': await app.wait_change(run, max_wait=now),
-        'wait_change after a token': await app.wait_change(run, after=token, max_wait=now),
-        'wait_published': await app.wait_published(run, STATUS, max_wait=now),
-        'wait_published after a token': await app.wait_published(run, STATUS, after=token, max_wait=now),
+        'state': _read(await app.state(run)),
+        'input': _read(await app.input(run)),
+        'published': _read(await app.published(run, STATUS)),
+        'end_hooks': _read(await app.end_hooks(run)),
+        'history': _read(await app.history(run, page_size=10)),
+        'wait': _read(await app.wait(run, max_wait=now)),
+        'wait_change': _read(await app.wait_change(run, max_wait=now)),
+        'wait_change after a token': _read(await app.wait_change(run, after=token, max_wait=now)),
+        'wait_published': _read(await app.wait_published(run, STATUS, max_wait=now)),
+        'wait_published after a token': _read(await app.wait_published(run, STATUS, after=token, max_wait=now)),
     }
 
 
 async def _each_read_of_a_durable_ref(
     app: horsies.AsyncHorsies, run: horsies.AnyDurableRunRef, token: horsies.ChangeToken
-) -> dict[str, object]:
+) -> dict[str, _Read]:
     return {
         **await _reads_of_either_form(app, run, token),
-        'steps': await app.steps(run, page_size=10),
-        'step': await app.step(run, 1, _echo),
-        'end_hooks of a step': await app.end_hooks(run, step=1),
+        'steps': _read(await app.steps(run, page_size=10)),
+        'step': _read(await app.step(run, 1, _echo)),
+        'end_hooks of a step': _read(await app.end_hooks(run, step=1)),
     }
 
 
 async def _each_read_of_a_graph_ref(
     app: horsies.AsyncHorsies, run: horsies.GraphRunRef[object, object], token: horsies.ChangeToken
-) -> dict[str, object]:
+) -> dict[str, _Read]:
     return {
         **await _reads_of_either_form(app, run, token),
-        'steps': await app.steps(run, page_size=10),
-        'step': await app.step(run, 'node', _echo),
-        'end_hooks of a node': await app.end_hooks(run, step='node'),
+        'steps': _read(await app.steps(run, page_size=10)),
+        'step': _read(await app.step(run, 'node', _echo)),
+        'end_hooks of a node': _read(await app.end_hooks(run, step='node')),
     }
 
 
@@ -259,15 +277,6 @@ async def _state_token(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef
     seen = await app.wait_change(run, max_wait=timedelta(0))
     assert isinstance(seen, horsies.Seen), seen
     return seen.token
-
-
-def _definition_found(outcome: object) -> str | None:
-    """The definition that a refused read found; `None` for each other answer."""
-    match outcome:
-        case horsies.NotRead(reason=horsies.RunOfAnotherDefinition(found=found)):
-            return found.name
-        case _:
-            return None
 
 
 @pytest.mark.integration
@@ -293,8 +302,8 @@ async def test_each_read_and_wait_by_a_ref_of_the_other_form_answers_the_workflo
         (graph_by_id, None),
     ]:
         assert len(reads) == 13
-        for call, outcome in reads.items():
-            assert _definition_found(outcome) == found, f'{call}: {outcome}'
+        for call, read in reads.items():
+            assert read.definition == found, f'{call}: {read.answer}'
 
 
 async def _cancelled_runs(rt: horsies.TestRuntime) -> tuple[horsies.TaskRunId, horsies.WorkflowRunId]:
@@ -313,6 +322,7 @@ async def _cancelled_runs(rt: horsies.TestRuntime) -> tuple[horsies.TaskRunId, h
     return sent.run.id, started.run.id
 
 
+# SAFETY: the outcome of any rerun: of a task run or a workflow run, by the app or in a transaction, with or without a key.
 def _source_found(outcome: object) -> str | None:
     """The definition that a refused rerun found; `None` for each other answer."""
     match outcome:

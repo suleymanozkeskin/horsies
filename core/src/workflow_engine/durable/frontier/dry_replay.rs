@@ -45,8 +45,9 @@ use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, IsolationLevel, WorkDeadline};
 use crate::host::hosted_steps::CodeAccess;
 use crate::host::{DurableBody, DurableContextHandle};
+use crate::worker::executor::child_host::{WakeUpBodyScope, WakeUpTime};
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
-use crate::workflow_engine::durable::body_panic::{legacy_result, settle_raw_body_end, CaughtBody};
+use crate::workflow_engine::durable::body_panic::{legacy_result, settle_ended_body, CaughtBody};
 use crate::workflow_engine::durable::replay::ReplayCursor;
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult};
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
@@ -265,6 +266,13 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         origin,
         root_origin,
     } = parts;
+    let cancel = tokio_util::sync::CancellationToken::new();
+    // The body of a dry replay holds no seat: nothing waits for its work.
+    let no_time = WakeUpTime {
+        left: std::time::Duration::ZERO,
+        cancel_grace: std::time::Duration::ZERO,
+    };
+    let work = WakeUpBodyScope::new(inputs.run.workflow_run_id, no_time, cancel.clone());
     DurableContext {
         pool: Arc::clone(inputs.pool),
         step_pool: super::StepPool::SameAsWakeUp,
@@ -285,7 +293,8 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         next_ended_rank: row.next_ended_rank,
         phase: WakeUpPhaseTracker::default(),
         wake_up_deadline: Instant::now() + DRY_REPLAY_TIME_LIMIT,
-        cancel: tokio_util::sync::CancellationToken::new(),
+        cancel,
+        work: Arc::new(work),
         notice_pump: Arc::clone(&inputs.notice_pump),
         emitted_notices: false,
         hook_targets: Arc::new(HookTargetCache::new()),
@@ -450,8 +459,10 @@ pub(crate) async fn dry_replay_hosted(
         Err(not_replayable) => return Ok(not_replayable.end()),
     };
     let handle = DurableContextHandle::with_code(loaded.context, inputs.code.clone());
-    let raw_end = CaughtBody::watching(body.run(handle.clone()), handle.clone()).await;
-    let result = settle_raw_body_end(&handle, raw_end).await;
+    let ended = CaughtBody::watching(body.run(handle.clone()), handle.clone())
+        .run_and_drop()
+        .await;
+    let result = settle_ended_body(&handle, ended).await;
     let context = handle.context().lock().await;
     Ok(end_of(result, &context))
 }

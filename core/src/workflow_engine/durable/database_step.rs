@@ -106,9 +106,10 @@ use crate::core::value_codec::{
 };
 use crate::db::{classify_transient_or_deploy, SqlStateClassification};
 use crate::db::{
-    CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, DiscardReason, FirstRows,
-    IsolationLevel, LateCancel, NotSentCause, ParameterType, PoolRole, PooledConnection,
-    RollbackOutcome, SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
+    CancelRequestOutcome, CancelTarget, CheckoutFailure, CorePool, CountedFirstRows, CountedRows,
+    DiscardReason, IsolationLevel, LateCancel, NotSentCause, ParameterType, PoolRole,
+    PooledConnection, RollbackOutcome, SqlScript, StatementFailure, Transaction, TypedStatement,
+    WorkDeadline,
 };
 use crate::operations::caller::call_error::CallerCallError;
 use crate::operations::caller::failure::lift_refusal;
@@ -380,18 +381,25 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         WorkDeadline::database_step_body(Duration::from_millis(self.remaining_ms))
     }
 
-    /// The deadline of the statement `statement` of the body's own SQL, which
-    /// starts now.
+    /// Starts the statement `statement` of the body's own SQL, whose text is
+    /// `sql`: writes its record in the statement log and gives its deadline.
+    /// Each way to run a statement of the body takes its deadline here, so
+    /// each statement has a record.
     ///
     /// Errors: the watchdog fired (the attempt passed its budget, or its
-    /// wake-up was stopped). The statement is not sent, and the transaction
-    /// stays as it was, so it can still write the end of the attempt.
-    fn statement_deadline(
+    /// wake-up was stopped). The statement is not sent and has no record, and
+    /// the transaction stays as it was, so it can still write the end of the
+    /// attempt.
+    fn start_statement(
         &self,
         statement: &'static str,
+        sql: &str,
     ) -> Result<WorkDeadline, StatementFailure> {
         match self.fired.read() {
-            WatchdogFire::NotFired => Ok(self.unit_deadline()),
+            WatchdogFire::NotFired => {
+                self.log.log_text(statement, sql);
+                Ok(self.unit_deadline())
+            }
             WatchdogFire::StepTimeout | WatchdogFire::WakeUpLimit => {
                 Err(StatementFailure::NotSent {
                     statement,
@@ -536,8 +544,9 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         param_types: &[ParameterType],
         params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
     ) -> Result<(), StatementFailure> {
-        let deadline = self.statement_deadline(name)?;
-        execute_unnamed_in(self.tx, self.log, name, sql, param_types, params, deadline).await
+        Box::pin(self.query_sql(name, sql, param_types, params))
+            .await
+            .map(|_answer| ())
     }
 
     /// Executes an arbitrary SQL statement inside the database step
@@ -549,42 +558,38 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         param_types: &[ParameterType],
         params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
     ) -> Result<u64, StatementFailure> {
-        let deadline = self.statement_deadline(name)?;
-        match self.log {
-            StatementLog::Off => {}
-            StatementLog::Info => {
-                tracing::info!(target: "horsies.sql", statement = name, "{sql}");
-            }
-        }
+        let deadline = self.start_statement(name, sql)?;
         self.tx
             .execute_unnamed(name, sql, param_types, params, deadline)
             .await
     }
 
-    /// Executes an arbitrary SQL query returning rows inside the database step transaction.
+    /// Executes an arbitrary SQL statement inside the database step
+    /// transaction and answers its rows and the count of its command.
     pub async fn query_sql(
         &mut self,
         name: &'static str,
         sql: &str,
         param_types: &[ParameterType],
         params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
-    ) -> Result<Vec<tokio_postgres::Row>, StatementFailure> {
-        let deadline = self.statement_deadline(name)?;
+    ) -> Result<CountedRows, StatementFailure> {
+        let deadline = self.start_statement(name, sql)?;
         self.tx
             .query_unnamed(name, sql, param_types, params, deadline)
             .await
     }
 
-    /// Runs an arbitrary SQL query inside the database step transaction and
-    /// keeps the first `most` rows of its answer, with the count of all rows.
+    /// Runs an arbitrary SQL statement inside the database step transaction and
+    /// keeps the first `most` rows of its answer, with the count of all rows and
+    /// the count of its command.
     pub(crate) async fn query_first_rows_sql(
         &mut self,
         name: &'static str,
         sql: &str,
         parameters: &[(ParameterType, &(dyn tokio_postgres::types::ToSql + Sync))],
         most: usize,
-    ) -> Result<FirstRows<tokio_postgres::Row>, StatementFailure> {
-        let deadline = self.statement_deadline(name)?;
+    ) -> Result<CountedFirstRows, StatementFailure> {
+        let deadline = self.start_statement(name, sql)?;
         self.tx
             .query_first_rows_unnamed(name, sql, parameters, most, deadline)
             .await

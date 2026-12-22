@@ -310,16 +310,14 @@ def test_every_label_of_a_send_outcome_is_a_member_of_the_catalog_set() -> None:
     assert labels <= set(pm_catalog.CALL_RESULT_VALUES)
 
 
-def test_an_outcome_with_no_label_is_a_defect_not_the_invalid_call_label() -> None:
-    with pytest.raises(HorsiesDefect) as raised:
-        _result_label(_FakeOutcome())
-    assert '_FakeOutcome' in raised.value.cause
+def test_an_outcome_with_no_label_fails_loudly_and_does_not_get_the_invalid_call_label() -> None:
+    with pytest.raises(AssertionError, match='_FakeOutcome'):
+        _result_label(cast('Any', _FakeOutcome()))  # SAFETY: the class is no outcome of a send or a start: the test passes it on purpose
 
 
-def test_a_reason_with_no_label_is_a_defect_not_the_invalid_call_label() -> None:
-    with pytest.raises(HorsiesDefect) as raised:
+def test_a_reason_with_no_label_fails_loudly_and_does_not_get_the_invalid_call_label() -> None:
+    with pytest.raises(AssertionError, match='_FakeReason'):
         _result_label(NotSent(reason=cast('Any', _FakeReason())))  # SAFETY: the reason is typed `Any` so that one `NotSent` takes the reason classes of any call, or a class that is no reason; `_result_label` reads the class of the reason
-    assert '_FakeReason' in raised.value.cause
 
 
 def test_a_driver_result_with_no_rows_no_list_and_no_row_count_is_a_defect() -> None:

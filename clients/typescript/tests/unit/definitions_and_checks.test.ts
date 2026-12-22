@@ -35,6 +35,10 @@ import {
 import type { GraphBody, GraphDefinition } from "../../horsies/src/index.ts";
 import { makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
 
+/** The latest time that a `Date` holds (ECMAScript: 100,000,000 days after 1970), in the year 275760. The core ends in the
+ * year 262142. */
+const LATEST_DATE_MILLISECONDS = 8.64e15;
+
 const defaultQueue = Queue("default", { priority: 1 });
 const slowQueue = Queue("slow", { priority: 5, cap: Cap.atMost(4) });
 const NotFound = defineError("NOT_FOUND");
@@ -408,6 +412,22 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
     assert.equal(zeroLimit.error.kind, "INVALID_CALL");
     assert.equal(zeroLimit.error.code, "COUNT_OUT_OF_RANGE");
   });
+
+  for (const argument of ["start", "end"] as const) {
+    it(`names ${argument} as the refused argument of fireTimes when it is past the last year of the core`, () => {
+      const refused = SchedulePattern.daily({ hour: 9, minute: 0 }).fireTimes({
+        timezone: "UTC",
+        start: new Date("2026-06-01T00:00:00.000Z"),
+        end: new Date("2026-06-02T00:00:00.000Z"),
+        limit: 5,
+        [argument]: new Date(LATEST_DATE_MILLISECONDS),
+      });
+
+      assert.equal(refused.kind, "ERR");
+      assert.equal(refused.error.code, "DURATION_OUT_OF_RANGE");
+      assert.equal(refused.error.field, argument);
+    });
+  }
 
   for (const [what, pattern] of [
     ["a daily time at half past nine as a number", SchedulePattern.daily({ hour: 9.5, minute: 0 })],
@@ -884,6 +904,39 @@ describe("check(definitions) static verification", () => {
       ["workflow throwing_graph version 1 check input 0"],
     );
     void taskDef;
+  });
+
+  it("reports GRAPH_BUILDER_RAISED_ON_CHECK_INPUT when the build throws a value with no readable text", () => {
+    const { impl: taskImpl } = makeBaseTask("graph_step_no_text");
+
+    const badGraph = defineGraph({
+      name: "throwing_no_text",
+      version: 1,
+      input: h.object({ id: h.string() }), output: h.object({ done: h.bool() }),
+      execution: "SHARED_ASYNC", queue: defaultQueue,
+      deadline: Duration.minutes(5),
+      retention: Retention.days(7),
+    });
+
+    const res = check(
+      Definitions({
+        tasks: [taskImpl],
+        workflows: [
+          implement(badGraph, {
+            checkInputs: [{ id: "boom" }],
+            build() {
+              throw Object.create(null); // oxlint-disable-line no-throw-literal -- the test throws a value that has no text
+            },
+          }),
+        ],
+      }),
+    );
+
+    assert.equal(res.kind, "ERR");
+    assert.deepEqual(
+      res.error.problems.filter((p) => p.code === "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT").map((p) => p.detail),
+      ["a thrown value with no readable text"],
+    );
   });
 
   it("reports GRAPH_CHECK_INPUT_DOES_NOT_ENCODE, not a builder error, when a checkInput does not encode", () => {

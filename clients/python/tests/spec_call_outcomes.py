@@ -6,7 +6,9 @@ import tomllib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Final
+from typing import Final
+
+from tests.json_values import Json, JsonObject, list_of, object_of, objects_of, text_of
 
 _MODEL: Final[Path] = Path(__file__).resolve().parents[3] / 'spec' / 'model'
 
@@ -32,40 +34,44 @@ class CallOutcomes:
         return not reasons if reason is None else reason in reasons
 
 
-# SAFETY: the parsed TOML of the spec: each outcome is a text or a table with `name` and `reasons`; a reason with `@` names a reason group of the same file.
-def _call_outcomes(outcomes: Sequence[Any], groups: Mapping[str, Sequence[str]]) -> CallOutcomes:
+def _call_outcomes(outcomes: Sequence[Json], groups: JsonObject) -> CallOutcomes:
+    """The outcomes of a call of the spec. Each one is a text, or a table with `name` and `reasons`. A reason with `@` names
+    a reason group of the same file."""
     reasons_of: dict[str, frozenset[str]] = {}
     for outcome in outcomes:
         if isinstance(outcome, str):
             reasons_of['DECLARED' if outcome == _DECLARED else outcome] = frozenset()
             continue
+        table = object_of(outcome)
         names: set[str] = set()
-        for reason in outcome['reasons']:
+        for reason in map(text_of, list_of(table['reasons'])):
             if reason.startswith('@'):
-                names.update(groups[reason[1:]])
+                names.update(map(text_of, list_of(groups[reason[1:]])))
             elif reason == 'LostReply':
                 names.update(LOST_REPLY_REASONS)
             else:
                 names.add(reason)
-        reasons_of[outcome['name']] = frozenset(names)
+        reasons_of[text_of(table['name'])] = frozenset(names)
     return CallOutcomes(reasons_of)
 
 
 def outcomes_of_calls() -> dict[str, CallOutcomes]:
     """The outcomes of every call by its id. A read of a held call has one entry per verb: `app.call_answer <verb>`."""
     found: dict[str, CallOutcomes] = {}
-    held: dict[str, Sequence[Any]] = {}
-    read_of_held: Sequence[Any] = ()
+    held: dict[str, list[Json]] = {}
+    read_of_held: list[Json] = []
     for path in sorted(_MODEL.glob('calls-*.toml')):
-        document = tomllib.loads(path.read_text(encoding='utf-8'))
-        groups = document.get('reason_group', {})
-        held.update({verb: entry['outcomes'] for verb, entry in document.get('held_answer', {}).items()})
-        for call in document.get('call', []):
-            outcomes = call.get('outcomes', [])
+        # The model holds no date and no time, the two forms of TOML that JSON does not have.
+        document: JsonObject = tomllib.loads(path.read_text(encoding='utf-8'))
+        groups = object_of(document.get('reason_group', {}))
+        answers = object_of(document.get('held_answer', {}))
+        held.update({verb: list_of(object_of(entry)['outcomes']) for verb, entry in answers.items()})
+        for call in objects_of(document.get('call', [])):
+            outcomes = list_of(call.get('outcomes', []))
             if _HELD_ANSWER in outcomes:
                 read_of_held = [outcome for outcome in outcomes if outcome != _HELD_ANSWER]
                 continue
-            found[call['id']] = _call_outcomes(outcomes, groups)
+            found[text_of(call['id'])] = _call_outcomes(outcomes, groups)
     for verb, outcomes in held.items():
         found[f'app.call_answer {verb}'] = _call_outcomes([*outcomes, *read_of_held], {})
     return found

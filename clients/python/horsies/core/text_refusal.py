@@ -7,8 +7,12 @@ cause, its own code). The check is made before a call is built, so the core neve
 
 from __future__ import annotations
 
-from horsies._definitions import Once
+from typing import TYPE_CHECKING
+
 from horsies._reasons import CallName, InvalidCall, InvalidCallCode, ReasonSubject
+
+if TYPE_CHECKING:
+    from horsies._definitions import Once
 
 
 def has_lone_surrogate(text: str) -> bool:

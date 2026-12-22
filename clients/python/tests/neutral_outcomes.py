@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import base64
+import inspect
 import json
 import re
 from collections.abc import Mapping, Sequence, Set
@@ -22,8 +23,7 @@ from typing import Final, cast
 from uuid import UUID
 
 from horsies import DeferredCall, StepKind
-
-type Json = None | bool | int | float | str | list[Json] | dict[str, Json]
+from tests.json_values import Json, JsonObject
 
 _WORD_START: Final[re.Pattern[str]] = re.compile(r'(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])')
 _EPOCH: Final[datetime] = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -51,26 +51,31 @@ def neutral(value: object) -> Json:
         case UUID():
             return str(value)
         case Mapping():
-            return {str(key): neutral(item) for key, item in cast('Mapping[object, object]', value).items()}
+            # SAFETY: the arm tested the class; the items can be of any type, and `neutral` takes each of them.
+            items = cast('Mapping[object, object]', value)
+            return {str(key): neutral(item) for key, item in items.items()}
         case tuple() | list():
-            return [neutral(item) for item in cast('Sequence[object]', value)]
+            # SAFETY: the arm tested the class; the items can be of any type, and `neutral` takes each of them.
+            sequence = cast('Sequence[object]', value)
+            return [neutral(item) for item in sequence]
         case set() | frozenset():
-            return sorted((neutral(item) for item in cast('Set[object]', value)), key=json.dumps)
+            # SAFETY: the arm tested the class; the items can be of any type, and `neutral` takes each of them.
+            members = cast('Set[object]', value)
+            return sorted((neutral(item) for item in members), key=json.dumps)
         case _:
             return _members(value)
 
 
+# SAFETY: `value` is an outcome, or a member of one, that no arm of `neutral` took: an object of a public class.
 def _members(value: object) -> Json:
     to_text = getattr(value, 'to_text', None)
     if callable(to_text) and not hasattr(value, 'reason'):
         text = str(to_text())
         return {'kind': kind_of_class(type(value).__name__), 'text': text} if isinstance(value, DeferredCall) else text
-    names = [name for name in dir(value) if not name.startswith('_')]
-    members = {name: getattr(value, name) for name in names}
-    found: dict[str, Json] = {'kind': kind_of_class(type(value).__name__)}
+    found: JsonObject = {'kind': kind_of_class(type(value).__name__)}
     if type(value).__str__ is not object.__str__:
         found['text'] = str(value)
-    for name, member in members.items():
-        if member is not None and not callable(member):
+    for name, member in inspect.getmembers(value, lambda member: member is not None and not callable(member)):
+        if not name.startswith('_'):
             found['step_kind' if isinstance(member, StepKind) else name] = neutral(member)
     return found

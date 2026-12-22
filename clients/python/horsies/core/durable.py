@@ -280,10 +280,9 @@ class _UnreadableRecord(BaseException):
 # SAFETY: `tp` is a Python type expression (class, alias, generic, union): the standard library has no type for it, and the function reads only its name.
 def type_text(tp: object) -> str:
     """The name of a declared Python type for the subject of an unreadable record."""
-    for attr in ('__qualname__', '__name__'):
-        value = getattr(tp, attr, None)
-        if isinstance(value, str) and value:
-            return value
+    for name in (getattr(tp, '__qualname__', None), getattr(tp, '__name__', None)):
+        if isinstance(name, str) and name:
+            return name
     return str(tp)
 
 
@@ -298,6 +297,7 @@ def _unreadable(record: _RecordName, declared_type: object, cause: str) -> Never
     raise _UnreadableRecord(record, type_text(declared_type), cause)
 
 
+# SAFETY: `declared_type` is a type expression of the author (any typing form) or a name; only `_unreadable` reads it, for the text of the end.
 def _decoded_or_unreadable(
     decoded: Ok[object] | Err[DecodeFailure], record: _RecordName, declared_type: object, what: str
 ) -> object:
@@ -424,16 +424,19 @@ def _handle_unanswered(
                         return _make_invalid(call, code, field, detail)
                     raise HorsiesDefect(f'ctx.{call.value}', f'{code} ({field}): {detail}')
                 case wc.CtxUnansweredReplyFailedErrorNewSegment(detail=detail, refusal=ref):
-                    if allow_new_segment_refusal and isinstance(
-                        ref, wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps
-                    ):
-                        return NewSegmentWithOpenSteps(
-                            open_steps=ref.open_steps,
-                            subject=_subject(call),
-                            detail=detail,
-                        )
-                    refusal_name = type(ref).__name__.rpartition('Refusal')[-1] or type(ref).__name__
-                    raise HorsiesDefect(f'ctx.{call.value}', f'new_segment refused ({refusal_name}): {detail}')
+                    match ref:
+                        case wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps(open_steps=steps) if allow_new_segment_refusal:
+                            return NewSegmentWithOpenSteps(open_steps=steps, subject=_subject(call), detail=detail)
+                        case (
+                            wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalNewSegmentWithOpenSteps()
+                            | wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalCarryValueTooLarge()
+                            | wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalCodec()
+                            | wc.CtxUnansweredReplyFailedErrorNewSegmentRefusalBroker()
+                        ):
+                            refusal_name = type(ref).__name__.rpartition('Refusal')[-1]
+                            raise HorsiesDefect(f'ctx.{call.value}', f'new_segment refused ({refusal_name}): {detail}')
+                        case _:
+                            assert_never(ref)
                 case wc.CtxUnansweredReplyFailedErrorRunNotActive():
                     raise _HorsiesSuspend()
                 case wc.CtxUnansweredReplyFailedErrorQuarantine(detail=detail, reason=reason):
@@ -513,64 +516,70 @@ def decode_step_outcome_fields(
     error_map: Mapping[str, type],
 ) -> _StepOrChildOutcome:
     """The `StepOutcome` or `ChildOutcome` of an ended step or child: `Completed`, a declared error, or `NotCompleted`."""
-    if isinstance(
-        ans,
-        (
-            wc.CtxRunStepAnsSucceeded,
-            wc.CtxAwaitStepAnsSucceeded,
-            wc.CtxRunInlineStepAnsSucceeded,
-            wc.CtxRunDatabaseStepAnsSucceeded,
-            wc.CtxRunChildAnsSucceeded,
-        ),
-    ):
-        return Completed(
-            _decoded_or_unreadable(
-                decode_bytes(ans.output, ok_type, error_map=error_map),
-                'STEP_OUTCOME',
-                ok_type,
-                'the stored output of a step does not decode into its declared type',
+    match ans:
+        case (
+            wc.CtxRunStepAnsSucceeded(output=output)
+            | wc.CtxAwaitStepAnsSucceeded(output=output)
+            | wc.CtxRunInlineStepAnsSucceeded(output=output)
+            | wc.CtxRunDatabaseStepAnsSucceeded(output=output)
+            | wc.CtxRunChildAnsSucceeded(output=output)
+        ):
+            return _completed_step(output, ok_type, error_map)
+        case (
+            wc.CtxRunStepAnsFailed()
+            | wc.CtxAwaitStepAnsFailed()
+            | wc.CtxRunInlineStepAnsFailed()
+            | wc.CtxRunDatabaseStepAnsFailed()
+            | wc.CtxRunChildAnsFailed()
+        ):
+            # SAFETY: the runtime declared error map of the step or child gives one outcome of its declared outcome union.
+            return cast(
+                '_StepOrChildOutcome',
+                _decode_failed_step_outcome(
+                    ans.error_code, ans.error_message, ans.error_data, ans.ended_at, ans.deadline_cause, error_map
+                ),
             )
+        case (
+            wc.CtxRunStepAnsCancelled()
+            | wc.CtxAwaitStepAnsCancelled()
+            | wc.CtxRunInlineStepAnsCancelled()
+            | wc.CtxRunDatabaseStepAnsCancelled()
+            | wc.CtxRunChildAnsCancelled()
+        ):
+            # SAFETY: a cancelled step or child gives the cancelled or deadline-passed variant of its outcome union.
+            return cast(
+                '_StepOrChildOutcome',
+                cancelled_ordeadline_passed_end(
+                    'ctx.step_outcome',
+                    ended_at=ans.ended_at,
+                    cancel_cause=ans.cancel_cause,
+                    deadline_cause=ans.deadline_cause,
+                    reason_subject=_subject(CallName.STEP),
+                ),
+            )
+        case (
+            wc.CtxRunStepAnsReleased(child_run=child, released_at=at)
+            | wc.CtxAwaitStepAnsReleased(child_run=child, released_at=at)
+            | wc.CtxRunInlineStepAnsReleased(child_run=child, released_at=at)
+            | wc.CtxRunDatabaseStepAnsReleased(child_run=child, released_at=at)
+            | wc.CtxRunChildAnsReleased(child_run=child, released_at=at)
+        ):
+            # SAFETY: a released child step is the released variant of a child workflow step outcome.
+            return cast('_StepOrChildOutcome', _child_step_released(WorkflowRunId._from_uuid(child), at))
+        case _:
+            assert_never(ans)
+
+
+# SAFETY: `ok_type` is the declared output type of a step (any typing form); `decode_bytes` refuses a stored value that does not decode into it.
+def _completed_step(output: bytes, ok_type: object, error_map: Mapping[str, type]) -> Completed[object]:
+    return Completed(
+        _decoded_or_unreadable(
+            decode_bytes(output, ok_type, error_map=error_map),
+            'STEP_OUTCOME',
+            ok_type,
+            'the stored output of a step does not decode into its declared type',
         )
-    if isinstance(
-        ans,
-        (
-            wc.CtxRunStepAnsFailed,
-            wc.CtxAwaitStepAnsFailed,
-            wc.CtxRunInlineStepAnsFailed,
-            wc.CtxRunDatabaseStepAnsFailed,
-            wc.CtxRunChildAnsFailed,
-        ),
-    ):
-        # SAFETY: the runtime declared error map of the step or child gives one outcome of its declared outcome union.
-        return cast(
-            '_StepOrChildOutcome',
-            _decode_failed_step_outcome(
-                ans.error_code, ans.error_message, ans.error_data, ans.ended_at, ans.deadline_cause, error_map
-            ),
-        )
-    if isinstance(
-        ans,
-        (
-            wc.CtxRunStepAnsCancelled,
-            wc.CtxAwaitStepAnsCancelled,
-            wc.CtxRunInlineStepAnsCancelled,
-            wc.CtxRunDatabaseStepAnsCancelled,
-            wc.CtxRunChildAnsCancelled,
-        ),
-    ):
-        # SAFETY: a cancelled step or child gives the cancelled or deadline-passed variant of its outcome union.
-        return cast(
-            '_StepOrChildOutcome',
-            cancelled_ordeadline_passed_end(
-                'ctx.step_outcome',
-                ended_at=ans.ended_at,
-                cancel_cause=ans.cancel_cause,
-                deadline_cause=ans.deadline_cause,
-                reason_subject=_subject(CallName.STEP),
-            ),
-        )
-    # SAFETY: a released child step is the released variant of a child workflow step outcome.
-    return cast('_StepOrChildOutcome', _child_step_released(WorkflowRunId._from_uuid(ans.child_run), ans.released_at))
+    )
 
 
 def _child_step_released(child: WorkflowRunId, released_at: datetime) -> NotCompleted[ChildStepReleased]:
@@ -652,41 +661,42 @@ def _decode_wait_step_outcome(
     ok_type: object,
     error_map: Mapping[str, type],
 ) -> object:
-    if isinstance(outcome, (wc.CtxWaitFirstAnsStepEndedOutcomeSucceeded, wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeSucceeded)):
-        return Completed(
-            _decoded_or_unreadable(
-                decode_bytes(outcome.output, ok_type, error_map=error_map),
-                'STEP_OUTCOME',
-                ok_type,
-                'the stored output of a step does not decode into its declared type',
+    match outcome:
+        case (
+            wc.CtxWaitFirstAnsStepEndedOutcomeSucceeded(output=output)
+            | wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeSucceeded(output=output)
+        ):
+            return _completed_step(output, ok_type, error_map)
+        case (
+            wc.CtxWaitFirstAnsStepEndedOutcomeFailed()
+            | wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeFailed()
+        ):
+            return _decode_failed_step_outcome(
+                outcome.error_code,
+                outcome.error_message,
+                outcome.error_data,
+                outcome.ended_at,
+                outcome.deadline_cause,
+                error_map,
             )
-        )
-    if isinstance(outcome, (wc.CtxWaitFirstAnsStepEndedOutcomeFailed, wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeFailed)):
-        return _decode_failed_step_outcome(
-            outcome.error_code,
-            outcome.error_message,
-            outcome.error_data,
-            outcome.ended_at,
-            outcome.deadline_cause,
-            error_map,
-        )
-    if isinstance(outcome, (wc.CtxWaitFirstAnsStepEndedOutcomeCancelled, wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled)):
-        return cancelled_ordeadline_passed_end(
-            'ctx.wait_step_outcome',
-            ended_at=outcome.ended_at,
-            cancel_cause=outcome.cancel_cause,
-            deadline_cause=outcome.deadline_cause,
-            reason_subject=_subject(CallName.STEP),
-        )
-    return _child_step_released(WorkflowRunId._from_uuid(outcome.child_run), outcome.released_at)
-
-
-_FAILURE_MESSAGE_GIVEN = (
-    wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven,
-    wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven,
-    wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven,
-    wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven,
-)
+        case (
+            wc.CtxWaitFirstAnsStepEndedOutcomeCancelled()
+            | wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled()
+        ):
+            return cancelled_ordeadline_passed_end(
+                'ctx.wait_step_outcome',
+                ended_at=outcome.ended_at,
+                cancel_cause=outcome.cancel_cause,
+                deadline_cause=outcome.deadline_cause,
+                reason_subject=_subject(CallName.STEP),
+            )
+        case (
+            wc.CtxWaitFirstAnsStepEndedOutcomeReleased(child_run=child, released_at=at)
+            | wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased(child_run=child, released_at=at)
+        ):
+            return _child_step_released(WorkflowRunId._from_uuid(child), at)
+        case _:
+            assert_never(outcome)
 
 
 @dataclass(frozen=True, slots=True)
@@ -751,9 +761,23 @@ def _ended_failure_of(
     """The code and the message of a failed run's ended fact; `None` for a message that the run did not give."""
     if failure is None:
         raise HorsiesDefect('ctx.wait', 'core contract broken: the ended fact of a failed run carries no failure')
-    if isinstance(failure.message, _FAILURE_MESSAGE_GIVEN):
-        return failure.error_code, failure.message.text
-    return failure.error_code, None
+    match failure.message:
+        case (
+            wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven(text=text)
+            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven(text=text)
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven(text=text)
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven(text=text)
+        ):
+            return failure.error_code, text
+        case (
+            wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven()
+            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven()
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven()
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven()
+        ):
+            return failure.error_code, None
+        case _:
+            assert_never(failure.message)
 
 
 def _workflow_state_enum(text: str) -> WorkflowRunStateCode:
@@ -770,13 +794,19 @@ def _end_kind_from_wf_state(text: str, subject: str) -> RunEndKind:
     return run_end_kind_of(text, subject)
 
 
-def _decode_absent_reason(reason: str, call: CallName) -> RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit:
+def _decode_absent_reason(
+    reason: Literal['RUN_NOT_FOUND', 'RUN_DROPPED_BY_RETENTION', 'RUN_NOT_FOUND_MAY_STILL_COMMIT'], call: CallName
+) -> RunNotFound | RunDroppedByRetention | RunNotFoundMayStillCommit:
     subj = _subject(call)
-    if reason == 'RUN_DROPPED_BY_RETENTION':
-        return RunDroppedByRetention(subject=subj, detail=reason)
-    if reason == 'RUN_NOT_FOUND_MAY_STILL_COMMIT':
-        return RunNotFoundMayStillCommit(subject=subj, detail=reason)
-    return RunNotFound(subject=subj, detail=reason)
+    match reason:
+        case 'RUN_NOT_FOUND':
+            return RunNotFound(subject=subj, detail=reason)
+        case 'RUN_DROPPED_BY_RETENTION':
+            return RunDroppedByRetention(subject=subj, detail=reason)
+        case 'RUN_NOT_FOUND_MAY_STILL_COMMIT':
+            return RunNotFoundMayStillCommit(subject=subj, detail=reason)
+        case _:
+            assert_never(reason)
 
 
 def _unwrap_stored_bytes(
@@ -1846,12 +1876,15 @@ class DurableContextEngine:
         reply_tp = extract_signal_reply_type(type(payload))
         match ans:
             case wc.CtxSignalAnsAccepted(answer=inner, sent=sent_meta):
-                if isinstance(inner, wc.CtxSignalAnsAcceptedAnswerAccepted | wc.CtxSignalAnsAcceptedAnswerAlreadyApplied):
-                    delivery = SignalDelivery(inner.delivery)
-                    buffered: int | None = inner.buffered
-                else:
-                    delivery = SignalDelivery.DUPLICATE
-                    buffered = None
+                match inner:
+                    case wc.CtxSignalAnsAcceptedAnswerAccepted() | wc.CtxSignalAnsAcceptedAnswerAlreadyApplied():
+                        delivery = SignalDelivery(inner.delivery)
+                        buffered: int | None = inner.buffered
+                    case wc.CtxSignalAnsAcceptedAnswerDuplicate():
+                        delivery = SignalDelivery.DUPLICATE
+                        buffered = None
+                    case _:
+                        assert_never(inner)
                 return Signaled(
                     _signal_sent_of(run.id, delivery, buffered, inner.signal_seq, reply_tp, sent_meta)
                 )
@@ -1963,16 +1996,18 @@ class DurableContextEngine:
                 return StartedWithSignal(workflow.ref(wf_id), sent)
             case wc.CtxSignalOrStartAnsSignaledOpenRun(workflow_run_id=uid, answer=inner, sent=sent_meta):
                 wf_id = WorkflowRunId._from_uuid(uid)
-                if isinstance(
-                    inner,
-                    wc.CtxSignalOrStartAnsSignaledOpenRunAnswerAccepted
-                    | wc.CtxSignalOrStartAnsSignaledOpenRunAnswerAlreadyApplied,
-                ):
-                    deliv_enum = SignalDelivery(inner.delivery)
-                    buf_val: int | None = inner.buffered
-                else:
-                    deliv_enum = SignalDelivery.DUPLICATE
-                    buf_val = None
+                match inner:
+                    case (
+                        wc.CtxSignalOrStartAnsSignaledOpenRunAnswerAccepted()
+                        | wc.CtxSignalOrStartAnsSignaledOpenRunAnswerAlreadyApplied()
+                    ):
+                        deliv_enum = SignalDelivery(inner.delivery)
+                        buf_val: int | None = inner.buffered
+                    case wc.CtxSignalOrStartAnsSignaledOpenRunAnswerDuplicate():
+                        deliv_enum = SignalDelivery.DUPLICATE
+                        buf_val = None
+                    case _:
+                        assert_never(inner)
                 sent = _signal_sent_of(wf_id, deliv_enum, buf_val, inner.signal_seq, reply_tp, sent_meta)
                 return SignaledOpenRun(workflow.ref(wf_id), sent)
             case wc.CtxSignalOrStartAnsRefused(refusal=ref):
@@ -1990,8 +2025,14 @@ class DurableContextEngine:
                 return Found(decode_task_state_record(st, CallName.STATE))
             case wc.CtxReadOtherRunAnsRefused(refusal=r):
                 return NotRead(_decode_read_refusal(r, _name_kind_of_run(run), CallName.STATE))
-            case _:
+            case (
+                wc.CtxReadOtherRunAnsWorkflowPublished()
+                | wc.CtxReadOtherRunAnsTaskPublished()
+                | wc.CtxReadOtherRunAnsNotPublished()
+            ):
                 raise HorsiesDefect('ctx.state', f'unexpected state read answer {type(ans).__name__}')
+            case _:
+                assert_never(ans)
 
     def decode_read_published_answer[V](
         self,
@@ -2014,8 +2055,10 @@ class DurableContextEngine:
                     'RecordedPublishedOutcome[V]',
                     NotRead(_decode_read_refusal(r, _name_kind_of_run(run), CallName.PUBLISHED)),
                 )
-            case _:
+            case wc.CtxReadOtherRunAnsWorkflowState() | wc.CtxReadOtherRunAnsTaskState():
                 raise HorsiesDefect('ctx.published', f'unexpected published read answer {type(ans).__name__}')
+            case _:
+                assert_never(ans)
         plain = _unwrap_stored_bytes(
             raw,
             role=CodecRole.PUBLISHED_VALUE,
@@ -2116,15 +2159,16 @@ class DurableContextEngine:
                     raise HorsiesDefect('ctx.wait', f'the core answered {len(items)} members, and the wait has {len(members)}')
                 results: list[object] = []
                 for m, item in zip(members, items, strict=True):
-                    if isinstance(item, wc.CtxWaitAllAnsAllEndedMembersItemStep):
-                        pending = _pending_member(m)
-                        results.append(
-                            _decode_wait_step_outcome(
-                                item.outcome, ok_type=pending._ok_type, error_map=pending._error_map
+                    match item:
+                        case wc.CtxWaitAllAnsAllEndedMembersItemStep(outcome=outcome):
+                            pending = _pending_member(m)
+                            results.append(
+                                _decode_wait_step_outcome(outcome, ok_type=pending._ok_type, error_map=pending._error_map)
                             )
-                        )
-                    else:
-                        results.append(_decode_change_answer(item.answer, m, value_codec=self._value_codec))
+                        case wc.CtxWaitAllAnsAllEndedMembersItemChange(answer=answer):
+                            results.append(_decode_change_answer(answer, m, value_codec=self._value_codec))
+                        case _:
+                            assert_never(item)
                 return tuple(results)
             case _:
                 assert_never(ans)
@@ -2312,10 +2356,19 @@ class DurableContextEngine:
                 return Err(res)
             raise HorsiesDefect('ctx.new_segment', 'the core refused new_segment with a reason that is not a catalog entry')
         ans = wc.decode_ctx_new_segment_answer(ans_meta, ans_values)
-        if isinstance(ans, wc.CtxNewSegmentAnsNewSegment):
-            tv = ans.target_version if ans.target_version is not None else workflow.version
-            return Ok(NewSegment(_carry=ans.carry, _target_version=tv))
-        return Ok(NewSegment(_carry=carry, _target_version=workflow.version))
+        match ans:
+            case wc.CtxNewSegmentAnsNewSegment(carry=recorded, target_version=version):
+                return Ok(NewSegment(_carry=recorded, _target_version=workflow.version if version is None else version))
+            case (
+                wc.CtxNewSegmentAnsCompleted()
+                | wc.CtxNewSegmentAnsFailed()
+                | wc.CtxNewSegmentAnsYield()
+                | wc.CtxNewSegmentAnsCancelledByEndRequest()
+            ):
+                # The core answers this call with a new segment only.
+                return Ok(NewSegment(_carry=carry, _target_version=workflow.version))
+            case _:
+                assert_never(ans)
 
 class _SentReceiverMeta(Protocol):
     """The receiver record of the `sent` metadata that each signal answer of the core carries."""
@@ -2457,13 +2510,17 @@ def _decode_ctx_sos_refusal(ref: wc.CtxSignalOrStartAnsRefusedRefusal, workflow:
         case wc.CtxSignalOrStartAnsRefusedRefusalSignal(refusal=sig):
             return NotSignaledOrStarted(_signal_refusal_of_open_run(sig, subj))
         case wc.CtxSignalOrStartAnsRefusedRefusalStart(refusal=st):
-            if isinstance(st, wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict):
-                return KeyConflict(workflow.ref(WorkflowRunId._from_uuid(st.existing_run_id)))
-            if isinstance(st, wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull):
-                return NotSignaledOrStarted(_run_limit_full(workflow._run_limit, st.max_open, subj))
-            return NotSignaledOrStarted(
-                _make_invalid(CallName.SIGNAL_OR_START, InvalidCallCode.INPUT_REFUSED.value, 'input', st.cause)
-            )
+            match st:
+                case wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalKeyConflict(existing_run_id=existing):
+                    return KeyConflict(workflow.ref(WorkflowRunId._from_uuid(existing)))
+                case wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalRunLimitFull(max_open=max_open):
+                    return NotSignaledOrStarted(_run_limit_full(workflow._run_limit, max_open, subj))
+                case wc.CtxSignalOrStartAnsRefusedRefusalStartRefusalInputRefused(cause=cause):
+                    return NotSignaledOrStarted(
+                        _make_invalid(CallName.SIGNAL_OR_START, InvalidCallCode.INPUT_REFUSED.value, 'input', cause)
+                    )
+                case _:
+                    assert_never(st)
         case _:
             assert_never(ref)
 
@@ -2541,8 +2598,17 @@ def decode_recorded_value(outcome: _RecordedOutcome, declared: object) -> Ok[obj
         ) if code == BuiltInCode.VALUE_TOO_LARGE_TO_RECORD.value:
             detail = code if message is None else message
             return Err(_make_invalid(CallName.START, InvalidCallCode.VALUE_TOO_LARGE.value, 'compute', detail))
-        case _:
+        case (
+            wc.CtxRecordBeginAnsRecordedOutcomeFailed()
+            | wc.CtxRecordBeginAnsRecordedOutcomeCancelled()
+            | wc.CtxRecordBeginAnsRecordedOutcomeReleased()
+            | wc.CtxRecordFinishAnsFailed()
+            | wc.CtxRecordFinishAnsCancelled()
+            | wc.CtxRecordFinishAnsReleased()
+        ):
             raise HorsiesDefect('ctx.record', f'core contract broken: a recorded value ended as {outcome!r}')
+        case _:
+            assert_never(outcome)
 
 
 # SAFETY: `value` is the reply of a user body (any type); `encoded_or_defect` refuses one that does not fit the reply type of the signal.
@@ -2566,8 +2632,13 @@ def decode_publish_answer(meta: bytes, values: bytes) -> None:
 def decode_reply_answer(meta: bytes, values: bytes) -> None:
     """`ctx.reply` gives no outcome. A second reply to one signal is a defect."""
     ans = wc.decode_ctx_reply_answer(meta, values)
-    if isinstance(ans, wc.CtxReplyAnsAlreadyReplied):
-        raise HorsiesDefect('ctx.reply', 'a second reply to one signal')
+    match ans:
+        case wc.CtxReplyAnsReplied():
+            return
+        case wc.CtxReplyAnsAlreadyReplied():
+            raise HorsiesDefect('ctx.reply', 'a second reply to one signal')
+        case _:
+            assert_never(ans)
 
 
 # SAFETY: `result` is the return value of a user durable body (any type); `judge_body_end` and `encode_durable_return_dict` accept `Ok`, `Err`, `EndRunCancelled`, `NewSegment` or a failed outcome, and raise a defect for every other value. `ok_type` is the declared output type of the function (any typing form), which only `encode_as_declared` reads.

@@ -248,10 +248,6 @@ async def test_the_data_of_a_declared_error_is_stored_in_its_wire_form_and_the_e
     assert ended == OddData(data=expected)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason='open decision (typed values, items-open-after-train5.md): a declared error whose data cannot be stored keeps its code (the 0.8 form), or ends the run as RETURN_TYPE_MISMATCH (the form that the client answers today: seen NotCompleted(SystemFailure(RETURN_TYPE_MISMATCH)) with the text of the encode refusal, for all six values)',
-)
 @pytest.mark.integration
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
@@ -265,14 +261,16 @@ async def test_the_data_of_a_declared_error_is_stored_in_its_wire_form_and_the_e
         pytest.param(12, id='dict-with-an-opaque-value'),
     ],
 )
-async def test_a_declared_error_whose_data_cannot_be_stored_keeps_its_code(db_url: str, number: int) -> None:
+async def test_a_declared_error_whose_data_cannot_be_stored_ends_the_run_as_a_return_type_mismatch(
+    db_url: str, number: int
+) -> None:
     runtime = await _open(db_url)
     async with runtime:
         sent = await runtime.app.send(_fail_with_data, Num(n=number))
         assert isinstance(sent, horsies.Sent), sent
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
-    assert isinstance(ended, OddData), ended
+    assert system_failure_text(ended).code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH
 
 
 @pytest.mark.integration

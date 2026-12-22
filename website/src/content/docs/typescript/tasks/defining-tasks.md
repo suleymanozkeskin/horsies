@@ -207,7 +207,7 @@ The input and the output types come from the schemas. The type of the body, the 
 | Kind | Seat | Supported by the TypeScript client |
 |------|------|------------------------------------|
 | `"SHARED_ASYNC"` | an async seat in a shared child process | yes |
-| `"ISOLATED"` | a child process for this run only | yes |
+| `"ISOLATED"` | a whole child process, for one run at a time | yes |
 | `"SHARED_THREAD"` | a thread seat in a shared child process | yes |
 
 `SUPPORTED_EXECUTION_KINDS` lists the kinds that the TypeScript client runs: `ISOLATED`, `SHARED_ASYNC` and `SHARED_THREAD`. A `"SHARED_THREAD"` task runs its body on a worker thread of a shared child process and takes no `cancelGrace` or `onStopRequest`: a thread cannot be cancelled. A workflow with `execution: "SHARED_THREAD"` is refused by `Horsies.create` and `horsies check` with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`.

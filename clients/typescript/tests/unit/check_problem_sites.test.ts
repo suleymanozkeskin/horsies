@@ -12,7 +12,7 @@ import { fileURLToPath } from "node:url";
 import { parseWithAcorn } from "../../horsies/src/check/acorn_parser.ts";
 import { raiseSite } from "../../horsies/src/engine/caller_site.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
-import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, ignore, implement, ok, RunLimit } from "../../horsies/src/index.ts";
+import { AllOf, check, defineDurableFunction, defineGraph, Definitions, defineTask, Duration, h, ignore, implement, ok, QuorumOf, RunLimit } from "../../horsies/src/index.ts";
 
 const THIS_FILE = fileURLToPath(import.meta.url);
 const LINES = readFileSync(THIS_FILE, "utf8").split("\n");
@@ -118,6 +118,28 @@ describe("the place of a problem that the client finds", () => {
     const [problem] = result.error.problems;
     assert.ok(problem !== undefined && "line" in problem.location, JSON.stringify(problem));
     assert.equal(problem.location.line, lineOf("the definition with the wrong key"));
+  });
+
+  it("is the call that made the node for a problem of its join, and the detail names the node and the numbers", () => {
+    const joined = defineGraph({ name: "sites_quorum", ...RUNS });
+
+    const joinedBody = implement(joined, {
+      checkInputs: [1],
+      build(g, input) {
+        const a = g.task("a", step, input);
+        const b = g.task("b", step, input, { waitsFor: QuorumOf(2, [a]) }); // the node that waits for the quorum
+
+        return g.end({ output: b, completesWhen: AllOf([b]) });
+      },
+    });
+
+    const result = check(Definitions({ tasks: [implement(step, async () => ok(1))], workflows: [joinedBody] }));
+    assert.ok(result.kind === "ERR");
+    const problem = result.error.problems.find((found) => found.code === "QUORUM_ABOVE_DEPENDENCY_COUNT");
+    assert.ok(problem !== undefined, JSON.stringify(result.error.problems));
+    assert.equal(problem.detail, "the join that the node `b` waits for needs 2 members, and it has 1");
+    assert.ok("line" in problem.location, JSON.stringify(problem));
+    assert.equal(problem.location.line, lineOf("the node that waits for the quorum"));
   });
 });
 

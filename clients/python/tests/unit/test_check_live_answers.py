@@ -7,16 +7,17 @@ import json
 import pytest
 
 import horsies
+from tests.json_values import Json, JsonObject
 from tests.wire_answer_calls import CoreStandIn, outcome_of, surface_over
 from tests.wire_answer_samples import WireReplyBytes
 
 
-def _check_live(answer: object) -> object:
+def _check_live(answer: Json) -> object:
     reply = WireReplyBytes(json.dumps({'answer': answer}).encode('utf-8'), b'')
     return outcome_of(surface_over(CoreStandIn(True, reply)).app.ops.check_live())
 
 
-def _problem(code: str) -> dict[str, object]:
+def _problem(code: str) -> JsonObject:
     return {
         'code': code,
         'severity': 'PROBLEM',
@@ -28,7 +29,7 @@ def _problem(code: str) -> dict[str, object]:
 
 
 def test_a_problem_code_that_only_another_client_gives_is_a_defect_that_names_it() -> None:
-    answer = {'kind': 'problems', 'problems': [_problem('PANIC_STRATEGY_IS_ABORT')], 'installation': 'text'}
+    answer: Json = {'kind': 'problems', 'problems': [_problem('PANIC_STRATEGY_IS_ABORT')], 'installation': 'text'}
     with pytest.raises(horsies.HorsiesDefect, match='PANIC_STRATEGY_IS_ABORT'):
         _check_live(answer)
 
@@ -39,7 +40,7 @@ def test_an_answer_of_problems_that_lists_none_is_a_defect_and_not_a_passed_chec
 
 
 def test_a_listed_problem_is_read() -> None:
-    answer = {'kind': 'problems', 'problems': [_problem('NODE_ID_REPEATED')], 'installation': 'text'}
+    answer: Json = {'kind': 'problems', 'problems': [_problem('NODE_ID_REPEATED')], 'installation': 'text'}
     found = _check_live(answer)
     assert isinstance(found, horsies.LiveCheckFoundProblems), found
     assert found.problems[0].code is horsies.CheckProblemCode.NODE_ID_REPEATED

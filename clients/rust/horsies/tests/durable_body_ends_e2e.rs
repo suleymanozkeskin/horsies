@@ -1,6 +1,6 @@
 //! End-to-end PostgreSQL tests (`TestRuntime`) of each way that a durable body can end: a value, a declared error, a
 //! failed step, and each kind of panic. The async form and the blocking form of one body end the run the same way. A
-//! body that handles the refusal of a second call at the same time does not end its run.
+//! body that handles the panic of a refused call does not end its run.
 //!
 //! Each test makes its own database (`horsies_test_support::database::TestDatabase`) and drops it at the end.
 
@@ -163,13 +163,21 @@ async fn handled_second_call(ctx: &WorkflowContext) -> bool {
     second.is_err()
 }
 
+/// A refused call that the body handles.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+enum RefusedCall {
+    SecondCallAtTheSameTime,
+    SleepOfZero,
+}
+
+/// Handles the panic of a refused call, and returns whether the call was refused.
 struct HandlesARefusedCall;
 
 #[horsies::workflow]
 impl DurableFunction for HandlesARefusedCall {
     const NAME: &'static str = "ends_handles_a_refused_call";
     const VERSION: u16 = 1;
-    type Input = i64;
+    type Input = RefusedCall;
     type Output = bool;
     type Error = horsies::NoError;
 
@@ -178,8 +186,14 @@ impl DurableFunction for HandlesARefusedCall {
             .waits_on(Breaks::definition())
     }
 
-    async fn run(ctx: WorkflowContext, _input: i64) -> Result<bool, RunStop<horsies::NoError>> {
-        Ok(handled_second_call(&ctx).await)
+    async fn run(
+        ctx: WorkflowContext,
+        input: RefusedCall,
+    ) -> Result<bool, RunStop<horsies::NoError>> {
+        Ok(match input {
+            RefusedCall::SecondCallAtTheSameTime => handled_second_call(&ctx).await,
+            RefusedCall::SleepOfZero => caught(ctx.sleep(Duration::ZERO)).await.is_err(),
+        })
     }
 }
 
@@ -258,8 +272,8 @@ async fn each_end_of_a_durable_body_ends_the_run_the_same_way_in_both_forms() {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_body_that_handles_the_refusal_of_a_second_call_at_the_same_time_is_quarantined() {
+/// The reason and the detail of the quarantine of a run whose body handles `refused` and returns a value.
+async fn quarantine_after(refused: RefusedCall) -> String {
     let database = TestDatabase::create().await;
     let answer: Result<String, TestRuntimeReason> = TestRuntime::run(
         Definitions::new()
@@ -267,7 +281,12 @@ async fn a_body_that_handles_the_refusal_of_a_second_call_at_the_same_time_is_qu
             .durable_function::<HandlesARefusedCall>(),
         TestSettings::new(database.url().to_owned()),
         async |runtime| {
-            let run = started(runtime.app().start(HandlesARefusedCall::call(1)).await);
+            let run = started(
+                runtime
+                    .app()
+                    .start(HandlesARefusedCall::call(refused))
+                    .await,
+            );
             let _steps = runtime.run_until_idle(100).await.expect("idle");
             Ok(
                 match runtime.app().state(&run).await.expect("a state").state {
@@ -280,7 +299,22 @@ async fn a_body_that_handles_the_refusal_of_a_second_call_at_the_same_time_is_qu
         },
     )
     .await;
-    let held = answer.expect("scope");
+    answer.expect("scope")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_that_handles_the_refusal_of_a_second_call_at_the_same_time_is_quarantined() {
+    let held = quarantine_after(RefusedCall::SecondCallAtTheSameTime).await;
     assert!(held.starts_with("WorkflowCodeRaised: "), "{held}");
     assert!(held.contains("while another context call runs"), "{held}");
+}
+
+/// The answer of a sleep holds no refusal, so a refused sleep is a defect of the body. The quarantine names the call and
+/// the code of the refusal.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_body_that_handles_the_refusal_of_a_sleep_of_zero_is_quarantined() {
+    let held = quarantine_after(RefusedCall::SleepOfZero).await;
+    assert!(held.starts_with("WorkflowCodeRaised: "), "{held}");
+    assert!(held.contains("ctx.sleep is refused: "), "{held}");
+    assert!(held.contains("(DURATION_OUT_OF_RANGE)"), "{held}");
 }

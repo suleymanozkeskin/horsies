@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Final, Literal, NoReturn
 import horsies._core as _core
 from horsies._reasons import HorsiesDefect
 from horsies.core.compile import compile_app_code
+from horsies.core.exception_text import exception_message
 from horsies.core.settings import forget_app_locator
 from horsies.core.worker import load_app_object
 from horsies.core.worker.arguments import BadArguments, parse_process_arguments
@@ -131,7 +132,7 @@ def report_boot_failure(socket_fd: int, error: BaseException, repeating: Repeati
     `boot_failed` frame of `error` on `socket_fd`. Call it only before the child host starts, which owns the socket."""
     cause, shortage = _boot_failure_cause(error, repeating)
     # A path in the text of an import error can hold bytes that are no UTF-8 (lone surrogates): the frame escapes them.
-    detail = str(error).encode('utf-8', 'backslashreplace').decode('utf-8')
+    detail = exception_message(error).encode('utf-8', 'backslashreplace').decode('utf-8')
     # The worker writes the name of the error before its text.
     frame = _core.encode_boot_failed_frame(cause, shortage, type(error).__name__, detail)
     # The worker also learns the failure from the exit code below, so a failed write is reported on stderr and stops there.
@@ -301,7 +302,7 @@ def main(argv: list[str] | None = None) -> None:
     try:
         app_obj = load_app_object(app_locator)
     except BaseException as exc:
-        sys.stderr.write(f'horsies child boot failed loading {app_locator!r}: {exc}\n')
+        sys.stderr.write(f'horsies child boot failed loading {app_locator!r}: {exception_message(exc)}\n')
         report_boot_failure(socket_fd, exc, 'APP_LOAD_FAILED')
     end_child(run_child_with_app(socket_fd, worker_pid, app_obj))
 

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::defaults::{GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES};
 use crate::workflow_engine::graph_runtime::{
-    GraphEdge, GraphJoinRule, GraphNodeKind, GraphNodeSpec, GraphValidationProblem,
+    GraphEdge, GraphJoinRule, GraphNodeKind, GraphNodeSpec, GraphValidationProblem, JoinPlace,
 };
 
 /// A single member inside a [`GraphJoinTree`]: either a leaf dependency on a
@@ -194,14 +194,14 @@ pub(crate) enum JoinEval {
 /// Returns `true` iff both bounds hold (safe for recursive traversal). Pure.
 pub(crate) fn check_join_tree_bounds(
     tree: &GraphJoinTree,
-    context: &str,
+    place: &JoinPlace,
     problems: &mut Vec<GraphValidationProblem>,
 ) -> bool {
     let (depth, items) = tree.metrics();
     let mut ok = true;
     if depth > GRAPH_JOIN_TREE_MAX_DEPTH {
         problems.push(GraphValidationProblem::JoinTreeTooDeep {
-            context: context.to_owned(),
+            place: place.clone(),
             depth,
             max_depth: GRAPH_JOIN_TREE_MAX_DEPTH,
         });
@@ -209,7 +209,7 @@ pub(crate) fn check_join_tree_bounds(
     }
     if items > GRAPH_JOIN_TREE_MAX_NODES {
         problems.push(GraphValidationProblem::JoinTreeTooLarge {
-            context: context.to_owned(),
+            place: place.clone(),
             items,
             max_items: GRAPH_JOIN_TREE_MAX_NODES,
         });
@@ -220,7 +220,7 @@ pub(crate) fn check_join_tree_bounds(
 
 /// Validates a quorum threshold at one combinator level. Pure.
 fn check_quorum(
-    context: &str,
+    place: &JoinPlace,
     rule: GraphJoinRule,
     member_count: usize,
     problems: &mut Vec<GraphValidationProblem>,
@@ -230,12 +230,12 @@ fn check_quorum(
     };
     if min_met == 0 {
         problems.push(GraphValidationProblem::QuorumNotAboveZero {
-            context: context.to_owned(),
+            place: place.clone(),
             member_count,
         });
     } else if usize::from(min_met) > member_count {
         problems.push(GraphValidationProblem::QuorumAboveMemberCount {
-            context: context.to_owned(),
+            place: place.clone(),
             min_met,
             member_count,
         });
@@ -250,14 +250,17 @@ pub(crate) fn validate_node_join_tree(
     node_by_seq: &HashMap<i32, &GraphNodeSpec>,
     problems: &mut Vec<GraphValidationProblem>,
 ) -> BTreeSet<i32> {
-    let context = format!("node {}", node.node_id);
-    if !check_join_tree_bounds(tree, &context, problems) {
+    let place = JoinPlace::Node {
+        step_seq: node.step_seq,
+        node_id: node.node_id.clone(),
+    };
+    if !check_join_tree_bounds(tree, &place, problems) {
         return BTreeSet::new();
     }
     let mut valid_deps = BTreeSet::new();
     validate_node_level(
         node.step_seq,
-        &context,
+        &place,
         tree,
         node_by_seq,
         &mut valid_deps,
@@ -268,7 +271,7 @@ pub(crate) fn validate_node_join_tree(
 
 fn validate_node_level(
     owner_step_seq: i32,
-    context: &str,
+    place: &JoinPlace,
     tree: &GraphJoinTree,
     node_by_seq: &HashMap<i32, &GraphNodeSpec>,
     valid_deps: &mut BTreeSet<i32>,
@@ -276,11 +279,11 @@ fn validate_node_level(
 ) {
     if tree.members.is_empty() {
         problems.push(GraphValidationProblem::EmptyJoin {
-            context: context.to_owned(),
+            place: place.clone(),
         });
         return;
     }
-    check_quorum(context, tree.rule, tree.members.len(), problems);
+    check_quorum(place, tree.rule, tree.members.len(), problems);
     let mut seen_here: HashSet<i32> = HashSet::with_capacity(tree.members.len());
     for member in &tree.members {
         match member {
@@ -304,7 +307,7 @@ fn validate_node_level(
             GraphJoinMember::Join(sub) => {
                 validate_node_level(
                     owner_step_seq,
-                    context,
+                    place,
                     sub,
                     node_by_seq,
                     valid_deps,
@@ -322,17 +325,15 @@ pub(crate) fn validate_end_join_tree(
     node_by_seq: &HashMap<i32, &GraphNodeSpec>,
     problems: &mut Vec<GraphValidationProblem>,
 ) -> HashSet<i32> {
-    const CONTEXT: &str = "g.end(completes_when)";
-    if !check_join_tree_bounds(tree, CONTEXT, problems) {
+    if !check_join_tree_bounds(tree, &JoinPlace::End, problems) {
         return HashSet::new();
     }
     let mut seen_any = HashSet::new();
-    validate_end_level(CONTEXT, tree, node_by_seq, &mut seen_any, problems);
+    validate_end_level(tree, node_by_seq, &mut seen_any, problems);
     seen_any
 }
 
 fn validate_end_level(
-    context: &str,
     tree: &GraphJoinTree,
     node_by_seq: &HashMap<i32, &GraphNodeSpec>,
     seen_any: &mut HashSet<i32>,
@@ -340,11 +341,11 @@ fn validate_end_level(
 ) {
     if tree.members.is_empty() {
         problems.push(GraphValidationProblem::EmptyJoin {
-            context: context.to_owned(),
+            place: JoinPlace::End,
         });
         return;
     }
-    check_quorum(context, tree.rule, tree.members.len(), problems);
+    check_quorum(&JoinPlace::End, tree.rule, tree.members.len(), problems);
     let mut seen_here: HashSet<i32> = HashSet::with_capacity(tree.members.len());
     for member in &tree.members {
         match member {
@@ -362,7 +363,7 @@ fn validate_end_level(
                 }
             }
             GraphJoinMember::Join(sub) => {
-                validate_end_level(context, sub, node_by_seq, seen_any, problems);
+                validate_end_level(sub, node_by_seq, seen_any, problems);
             }
         }
     }

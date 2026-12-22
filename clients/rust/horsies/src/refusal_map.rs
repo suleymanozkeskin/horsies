@@ -172,6 +172,43 @@ impl AnyRefusal {
     }
 }
 
+/// What a refusal is for the call that meets it: an answer, a lost reply, or a reason. [`AnyRefusal::form`] sorts each
+/// refusal once, for every call. A call that treats one form in its own way matches on all of them, so a new form does
+/// not compile until each such call names it.
+#[derive(Debug, Clone)]
+pub(crate) enum RefusalForm {
+    /// As [`AnyRefusal::KeyConflict`].
+    KeyConflict { existing: RunId },
+    /// As [`AnyRefusal::ScheduleNameTaken`].
+    ScheduleNameTaken,
+    /// As [`AnyRefusal::LostReplyRepeatable`].
+    LostReplyRepeatable {
+        reply: LostReply<RepairByRepeat>,
+        lost_call: LostCallFacts,
+    },
+    /// As [`AnyRefusal::LostReplySameCall`].
+    LostReplySameCall(LostReply<RepairBySameCall>),
+    /// As [`AnyRefusal::CoreOnly`]: the API model gives it no reason.
+    CoreOnly(CoreOnlyRefusal),
+    /// A refusal with a reason. The set of the call takes it, or it is a defect ([`from_any`]).
+    Reason(AnyRefusal),
+}
+
+impl From<RefusalForm> for AnyRefusal {
+    fn from(form: RefusalForm) -> Self {
+        match form {
+            RefusalForm::KeyConflict { existing } => AnyRefusal::KeyConflict { existing },
+            RefusalForm::ScheduleNameTaken => AnyRefusal::ScheduleNameTaken,
+            RefusalForm::LostReplyRepeatable { reply, lost_call } => {
+                AnyRefusal::LostReplyRepeatable { reply, lost_call }
+            }
+            RefusalForm::LostReplySameCall(reply) => AnyRefusal::LostReplySameCall(reply),
+            RefusalForm::CoreOnly(refusal) => AnyRefusal::CoreOnly(refusal),
+            RefusalForm::Reason(refusal) => refusal,
+        }
+    }
+}
+
 /// A type that is built from one [`AnyRefusal`]: a reason struct (by its variant), or the reason set of a call (by
 /// the first variant that takes it).
 pub trait FromAnyRefusal: Sized {
@@ -202,6 +239,24 @@ macro_rules! struct_from_any {
                     Self::LostReplyRepeatable { reply, .. } => Some(reply),
                     Self::LostReplySameCall(reply) => Some(reply),
                     Self::KeyConflict { .. } | Self::ScheduleNameTaken | Self::CoreOnly(_) => None,
+                }
+            }
+
+            /// The form of the refusal: THE PLACE that sorts a refusal into an answer, a lost reply or a reason.
+            /// Pure.
+            pub(crate) fn form(self) -> RefusalForm {
+                match self {
+                    Self::KeyConflict { existing } => RefusalForm::KeyConflict { existing },
+                    Self::ScheduleNameTaken => RefusalForm::ScheduleNameTaken,
+                    Self::LostReplyRepeatable { reply, lost_call } => {
+                        RefusalForm::LostReplyRepeatable { reply, lost_call }
+                    }
+                    Self::LostReplySameCall(reply) => RefusalForm::LostReplySameCall(reply),
+                    Self::CoreOnly(refusal) => RefusalForm::CoreOnly(refusal),
+                    refusal @ (Self::TransientError(_)
+                    | Self::DeployError(_)
+                    | Self::InvalidCall(_)
+                    $(| Self::$name(_))*) => RefusalForm::Reason(refusal),
                 }
             }
         }
@@ -258,24 +313,6 @@ struct_from_any!(
     OutcomeUnknowable,
     CallerTransactionFailed,
 );
-
-impl FromAnyRefusal for LostReply<RepairByRepeat> {
-    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
-        match any {
-            AnyRefusal::LostReplyRepeatable { reply, .. } => Ok(reply),
-            other => Err(other),
-        }
-    }
-}
-
-impl FromAnyRefusal for LostReply<RepairBySameCall> {
-    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
-        match any {
-            AnyRefusal::LostReplySameCall(reply) => Ok(reply),
-            other => Err(other),
-        }
-    }
-}
 
 /// The reason set `E` of a call, from the core refusal. A refusal outside the set is a defect.
 pub(crate) fn refusal_of<E: FromAnyRefusal>(refusal: core_refusal::Refusal) -> E {
@@ -347,7 +384,8 @@ pub(crate) fn any_refusal(refusal: core_refusal::Refusal) -> AnyRefusal {
     any_refusal_parts(refusal.kind, &refusal.subject, refusal.detail.as_str())
 }
 
-/// The reason or answer of the parts of a core refusal. Pure.
+/// The reason or answer of the parts of a core refusal: one arm for each kind of the closed set, so a new kind of the
+/// core does not compile until it has its place here. Pure.
 pub(crate) fn any_refusal_parts(
     kind: RefusalKind,
     subject: &core_refusal::RefusalSubject,
@@ -405,13 +443,6 @@ pub(crate) fn any_refusal_parts(
             detail,
             RetryCondition::SameCallAgain,
         )),
-        kind => any_domain_refusal(kind, subject, detail),
-    }
-}
-
-/// The refusals that are no coded reason, no answer and no lost reply.
-fn any_domain_refusal(kind: RefusalKind, subject: ReasonSubject, detail: String) -> AnyRefusal {
-    match kind {
         RefusalKind::RunOfAnotherDefinition { found } => {
             AnyRefusal::RunOfAnotherDefinition(RunOfAnotherDefinition {
                 found: named_target_of(&found),
@@ -524,13 +555,6 @@ fn any_domain_refusal(kind: RefusalKind, subject: ReasonSubject, detail: String)
                 detail,
             })
         }
-        kind => any_command_refusal(kind, subject, detail),
-    }
-}
-
-/// The refusals of commands, schedules, the feed, reads and workers.
-fn any_command_refusal(kind: RefusalKind, subject: ReasonSubject, detail: String) -> AnyRefusal {
-    match kind {
         RefusalKind::RerunSourceIsChild { root } => {
             AnyRefusal::RerunSourceIsChild(RerunSourceIsChild {
                 root: WorkflowRunId::of_core(root),
@@ -666,9 +690,12 @@ fn any_command_refusal(kind: RefusalKind, subject: ReasonSubject, detail: String
         RefusalKind::FeedReaderNotRegistered => {
             AnyRefusal::FeedReaderNotRegistered(FeedReaderNotRegistered { subject, detail })
         }
-        other => crate::link::defect(
-            "refusal_map".to_owned(),
-            format!("the core refusal {other:?} is mapped in no group of this client"),
+        // The end of a child step (`NotCompleted`). No operation of the core lists it as the refusal of a call.
+        RefusalKind::ChildStepReleased { child, released_at } => crate::link::defect(
+            format!("{:?}", subject.call),
+            format!(
+                "the core refused the call with the release of the child run {child:?} at {released_at}, which is the end of a child step and no refusal"
+            ),
         ),
     }
 }
@@ -1002,6 +1029,59 @@ mod tests {
                 defect.subject
             );
         }
+    }
+
+    #[test]
+    fn a_refusal_has_one_form_and_the_form_gives_the_same_refusal_back() {
+        let run = core_refusal::RunId::Task(core_refusal::TaskRunId::new(uuid::Uuid::from_u128(9)));
+        let lost_call = lost_call_of(horsies_core::operations::LostCallKeying::Unkeyed);
+        let cases: [(RefusalKind, fn(&RefusalForm) -> bool); 6] = [
+            (RefusalKind::KeyConflict { existing: run }, |form| {
+                matches!(form, RefusalForm::KeyConflict { .. })
+            }),
+            (RefusalKind::ScheduleNameTaken, |form| {
+                matches!(form, RefusalForm::ScheduleNameTaken)
+            }),
+            (RefusalKind::OutcomeUnknown { lost_call }, |form| {
+                matches!(form, RefusalForm::LostReplyRepeatable { .. })
+            }),
+            (RefusalKind::OutcomeUnknownCallAgain, |form| {
+                matches!(form, RefusalForm::LostReplySameCall(_))
+            }),
+            (RefusalKind::AttemptLostClaim, |form| {
+                matches!(form, RefusalForm::CoreOnly(_))
+            }),
+            (RefusalKind::RunNotFound, |form| {
+                matches!(form, RefusalForm::Reason(AnyRefusal::RunNotFound(_)))
+            }),
+        ];
+        for (kind, has_its_form) in cases {
+            let any = any_refusal(core_refusal(kind));
+            let before = format!("{any:?}");
+            let form = any.form();
+            assert!(has_its_form(&form), "{form:?}");
+            assert_eq!(format!("{:?}", AnyRefusal::from(form)), before);
+        }
+    }
+
+    #[test]
+    fn the_end_of_a_child_step_that_comes_as_a_refusal_is_a_defect_that_names_the_call() {
+        let caught = std::panic::catch_unwind(|| {
+            any_refusal(core_refusal(RefusalKind::ChildStepReleased {
+                child: core_refusal::WorkflowRunId::new(uuid::Uuid::from_u128(7)),
+                released_at: chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
+            }))
+        });
+        let defect = caught
+            .expect_err("a defect")
+            .downcast::<crate::HorsiesDefect>()
+            .expect("a HorsiesDefect");
+        assert_eq!(defect.subject, "Send");
+        assert!(
+            defect.cause.contains("the release of the child run"),
+            "{}",
+            defect.cause
+        );
     }
 
     #[test]

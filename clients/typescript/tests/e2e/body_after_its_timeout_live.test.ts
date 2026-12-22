@@ -1,8 +1,8 @@
 // JavaScript cannot stop a running function. A shared async body that goes on after its timeout and its `cancelGrace`
 // stays work of its run: the next attempt starts only after that body settled, or after its child process ended. A body
-// that goes on after a cancel holds nothing, and a body that waited for a busy event loop never starts after its attempt
-// ended. A quiet neighbour keeps the child process of the body alive meanwhile. Real worker process, real Postgres, on
-// Bun and on Node.
+// that goes on after a cancel stays work of its run too: the run ends cancelled only then. A body that waited for a busy
+// event loop never starts after its attempt ended. A quiet neighbour keeps the child process of the body alive meanwhile.
+// Real worker process, real Postgres, on Bun and on Node.
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
@@ -146,26 +146,26 @@ describe("a shared async body", () => {
       });
     }, TIMEOUT_MS);
 
-    test(`that goes on after a cancel holds nothing: its run ends cancelled while its neighbour runs [${runtime}]`, async () => {
+    test(`that goes on after a cancel ends cancelled when its child process ended, after its neighbour [${runtime}]`, async () => {
       await served(runtime, runtimePath, async (program) => {
         const { app, file } = program;
-        const neighbourEnd = await withNeighbour(program, 12_000);
+        const neighbourEnd = await withNeighbour(program, 9_000);
         const sent = await app.send(IGNORES_ITS_CANCEL, file);
 
         assert.ok(sent.kind === "SENT", JSON.stringify(sent));
         await untilLine(program, "attempt 1 starts");
 
-        const cancelledAt = Date.now();
         const cancelled = await app.cancel(sent.run, { scope: "STOP_IF_RUNNING", reason: "the test stops it" });
 
         assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
 
         const end = await app.wait(sent.run, MAX_WAIT);
-        const took = Date.now() - cancelledAt;
+        const linesAtItsEnd = linesOf(file).length;
 
         assert.equal(end.kind === "NOT_COMPLETED" ? end.reason.kind : JSON.stringify(end), "CANCELLED");
-        assert.ok(took < 6_000, `the cancelled run ended after ${String(took)} ms, with a grace of 1,000 ms`);
         assert.equal(await neighbourEnd(), "COMPLETED");
+        await sleep(NEXT_LINE_MS);
+        assert.equal(linesOf(file).length, linesAtItsEnd, "the body went on after the end of its run");
       });
     }, TIMEOUT_MS);
 

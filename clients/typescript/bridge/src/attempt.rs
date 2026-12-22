@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::call::guard::{sync_call, CallKind};
 use crate::call::operation::spawn_operation;
 use crate::call::thrown::Envelope;
+use crate::child::loop_watch::LoopOccupant;
 use crate::values::boundary::bigint_of_i64;
 use crate::wire::{wire_call_of, NativeWireReply};
 
@@ -169,6 +170,20 @@ impl CoreAttempt {
             meta,
             cancel_signal: run_cancel_signal().ok(),
             end_path: None,
+        }
+    }
+
+    /// Whose code the body of this attempt is on the event loop: its task run,
+    /// or, for an inline step, the wake-up that runs it. Pure.
+    pub(crate) fn occupant(&self) -> LoopOccupant {
+        match self.handle.fence() {
+            HeldFence::Here(CallOrigin::InlineStep(step)) => LoopOccupant::WakeUp {
+                workflow_run_id: step.workflow_run.uuid().to_string(),
+            },
+            HeldFence::Here(CallOrigin::Attempt(_) | CallOrigin::App)
+            | HeldFence::InWorkerParent => LoopOccupant::TaskRun {
+                task_run_id: self.meta.task_run_id.clone(),
+            },
         }
     }
 }

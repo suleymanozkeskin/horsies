@@ -46,7 +46,7 @@ const BODY_OUTPUT: &[u8] = b"\"the output of the body\"";
 const OPERATOR_REASON: &str = "stopped by the operator during the body";
 
 /// Runs the operator's `action` on `run` and requires that it applies.
-async fn operator_command(
+pub(super) async fn operator_command(
     pool: &CorePool,
     run: Uuid,
     class: i16,
@@ -75,7 +75,7 @@ async fn operator_command(
     );
 }
 
-const CANCEL: WorkflowRunCommandAction = WorkflowRunCommandAction::Cancel {
+pub(super) const CANCEL: WorkflowRunCommandAction = WorkflowRunCommandAction::Cancel {
     running_steps: EndingTaskPolicy::IncludeRunning,
 };
 

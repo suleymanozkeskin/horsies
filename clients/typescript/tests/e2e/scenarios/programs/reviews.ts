@@ -324,8 +324,8 @@ export function program(mode: Mode): Program {
         throw new Error(`abandoned_writer ${value.label}: the gate ${closed.gate} was never opened`);
       }
 
-      // After cancelGrace on a shared async seat, the body was abandoned and keeps running on the event loop.
-      // Its later horsies writes must be fenced and change nothing.
+      // After its cancel and `cancelGrace`, the body keeps running on the event loop, and its run has ended. Its later
+      // horsies writes must be fenced and change nothing.
       try {
         await attempt.publish(ABANDONED_PUB, "late");
         await ledger.recordStart("abandoned_publish_ok", value.label, facts);

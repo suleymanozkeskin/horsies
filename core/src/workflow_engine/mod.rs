@@ -12,6 +12,7 @@ pub(crate) mod engine_clock;
 pub(crate) mod engine_failure;
 pub mod error;
 pub mod graph_blueprint_data;
+pub(crate) mod graph_problem_text;
 pub mod graph_runtime;
 pub(crate) mod graph_shape_sweep;
 pub(crate) mod graph_step_definitions;

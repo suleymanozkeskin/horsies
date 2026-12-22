@@ -110,12 +110,23 @@ pub struct NativeChangeTokenFacts {
     pub detail: Option<String>,
 }
 
+/// An instant of a `schedule_fire_times` call, by the name of its argument.
+#[napi(string_enum = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FireTimesInstant {
+    Start,
+    End,
+}
+
 #[napi(object)]
 pub struct NativeFireTimesOutcome {
     pub ok: bool,
     pub times_us: Option<Vec<BigInt>>,
     pub code: Option<String>,
     pub detail: Option<String>,
+    /// The instant that the core cannot hold. Only a refusal with the code
+    /// `DURATION_OUT_OF_RANGE` has it.
+    pub field: Option<FireTimesInstant>,
 }
 
 /// The runs that a lost call text names, and what they are runs of. `form`
@@ -639,6 +650,41 @@ pub fn lost_call_runs(text: String) -> Envelope<NativeLostCallRunsOutcome> {
     })
 }
 
+/// The instant of `micros` epoch microseconds; `None` for one that the core
+/// cannot hold (a `Date` reaches more years). Pure.
+fn instant_of(micros: &BigInt) -> Option<DateTime<Utc>> {
+    i64_of_bigint("instant", micros)
+        .ok()
+        .and_then(DateTime::<Utc>::from_timestamp_micros)
+}
+
+fn fire_times_refused(
+    code: &str,
+    detail: String,
+    field: Option<FireTimesInstant>,
+) -> Envelope<NativeFireTimesOutcome> {
+    Envelope::Value(NativeFireTimesOutcome {
+        ok: false,
+        times_us: None,
+        code: Some(code.to_owned()),
+        detail: Some(detail),
+        field,
+    })
+}
+
+/// The refusal of the instant `field`, which the core cannot hold.
+fn instant_refused(field: FireTimesInstant) -> Envelope<NativeFireTimesOutcome> {
+    let name = match field {
+        FireTimesInstant::Start => "start",
+        FireTimesInstant::End => "end",
+    };
+    fire_times_refused(
+        "DURATION_OUT_OF_RANGE",
+        format!("{name} out of timestamp range"),
+        Some(field),
+    )
+}
+
 #[napi(ts_return_type = "NativeEnvelope<NativeFireTimesOutcome>")]
 pub fn schedule_fire_times(
     pattern_json: String,
@@ -651,45 +697,15 @@ pub fn schedule_fire_times(
         let pattern = match parse_schedule_pattern(&pattern_json) {
             Ok(p) => p,
             Err(err) => {
-                return Envelope::Value(NativeFireTimesOutcome {
-                    ok: false,
-                    times_us: None,
-                    code: Some("TEXT_FORM_MALFORMED".to_owned()),
-                    detail: Some(format!("invalid pattern: {err}")),
-                });
+                let detail = format!("invalid pattern: {err}");
+                return fire_times_refused("TEXT_FORM_MALFORMED", detail, None);
             }
         };
-        let Ok(start_i64) = i64_of_bigint("start_us", &start_us) else {
-            return Envelope::Value(NativeFireTimesOutcome {
-                ok: false,
-                times_us: None,
-                code: Some("DURATION_OUT_OF_RANGE".to_owned()),
-                detail: Some("start_us out of i64 range".to_owned()),
-            });
+        let Some(start) = instant_of(&start_us) else {
+            return instant_refused(FireTimesInstant::Start);
         };
-        let Ok(end_i64) = i64_of_bigint("end_us", &end_us) else {
-            return Envelope::Value(NativeFireTimesOutcome {
-                ok: false,
-                times_us: None,
-                code: Some("DURATION_OUT_OF_RANGE".to_owned()),
-                detail: Some("end_us out of i64 range".to_owned()),
-            });
-        };
-        let Some(start) = DateTime::<Utc>::from_timestamp_micros(start_i64) else {
-            return Envelope::Value(NativeFireTimesOutcome {
-                ok: false,
-                times_us: None,
-                code: Some("DURATION_OUT_OF_RANGE".to_owned()),
-                detail: Some("start out of timestamp range".to_owned()),
-            });
-        };
-        let Some(end) = DateTime::<Utc>::from_timestamp_micros(end_i64) else {
-            return Envelope::Value(NativeFireTimesOutcome {
-                ok: false,
-                times_us: None,
-                code: Some("DURATION_OUT_OF_RANGE".to_owned()),
-                detail: Some("end out of timestamp range".to_owned()),
-            });
+        let Some(end) = instant_of(&end_us) else {
+            return instant_refused(FireTimesInstant::End);
         };
         match fire_times_between(&pattern, &time_zone, start, end, limit as usize) {
             Ok(times) => Envelope::Value(NativeFireTimesOutcome {
@@ -702,13 +718,9 @@ pub fn schedule_fire_times(
                 ),
                 code: None,
                 detail: None,
+                field: None,
             }),
-            Err(err) => Envelope::Value(NativeFireTimesOutcome {
-                ok: false,
-                times_us: None,
-                code: Some(err.invalid_call_code().as_str().to_owned()),
-                detail: Some(err.to_string()),
-            }),
+            Err(err) => fire_times_refused(err.invalid_call_code().as_str(), err.to_string(), None),
         }
     })
 }

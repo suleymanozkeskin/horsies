@@ -32,12 +32,17 @@ def _place(mark: str) -> tuple[str, int, int]:
     raise AssertionError(f'no line of this file ends with `# {mark}`')
 
 
-def _sites(definitions: horsies.Definitions) -> dict[str, tuple[object, object, object] | None]:
-    """The place of each problem that the client finds, by its code."""
-    found: dict[str, tuple[object, object, object] | None] = {}
+def _sites(definitions: horsies.Definitions) -> dict[str, tuple[str, int, int] | None]:
+    """The file, the line and the column of each problem that the client finds, by its code."""
+    found: dict[str, tuple[str, int, int] | None] = {}
     for problem in run_client_checks(definitions).host_problems:
         site = problem['site']
-        found[str(problem['code'])] = None if site is None else (site['file'], site['line'], site['column'])
+        if site is None:
+            found[str(problem['code'])] = None
+            continue
+        file, line, column = site['file'], site['line'], site['column']
+        assert isinstance(file, str) and isinstance(line, int) and isinstance(column, int), site
+        found[str(problem['code'])] = (file, line, column)
     return found
 
 

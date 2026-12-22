@@ -16,7 +16,7 @@ A task declares where it runs with `execution`.
 | Declaration | The run gets | Child process group of the worker |
 |-------------|--------------|-----------------------------------|
 | `"SHARED_ASYNC"` | an async seat in a shared child process | `sharedAsync: { count, seatsPerProcess, maxDrainTime }` |
-| `"ISOLATED"` | a child process of its own, for this run only | `isolated: { count }` |
+| `"ISOLATED"` | a whole child process, for one run at a time | `isolated: { count }` |
 | `"SHARED_THREAD"` | a thread seat in a shared child process | `sharedThread: { count, seatsPerProcess, maxDrainTime }` |
 
 The TypeScript client runs `"SHARED_ASYNC"`, `"SHARED_THREAD"` and `"ISOLATED"` task bodies on Node and Bun. `SUPPORTED_EXECUTION_KINDS` lists them. A workflow with `"SHARED_THREAD"` is refused with `EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT`. A thread seat takes no `cancelGrace` or `onStopRequest`: a thread cannot be cancelled.
@@ -29,7 +29,7 @@ A worker that serves a workflow sets `workflows: { wakeUpCrashLimit }`. A defini
 |-------|-------|---------|
 | `count` | all | The number of child processes. |
 | `seatsPerProcess` | shared | The number of runs that one child process serves at the same time. |
-| `maxDrainTime` | shared | The drain time of a child process at a stop. |
+| `maxDrainTime` | shared | The longest time that a child process with a stuck run goes on for its other runs. Then the worker kills it. |
 | `databaseStepConnections` | shared | The database connections of a child process for database step tasks. The default is 0. |
 | `recycleAfterCount` | all | Recycle a child process after it served this number of runs. The default is no recycling. |
 | `recycleAboveMemoryBytes` | all | Recycle a child process above this memory size in bytes. The default is no limit. |

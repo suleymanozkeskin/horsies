@@ -4,12 +4,13 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use super::*;
 use crate::broker::error::{BrokerError, InstallLockFailure};
-use crate::catalog::QuarantineReason;
-use crate::refusal::DefectCause;
+use crate::catalog::{InvalidCallCode, QuarantineReason};
+use crate::refusal::{CallField, DefectCause};
 use crate::workflow_engine::durable::{
     DeferredCallCause, DurableSuspendReason, InvalidDurableCall,
 };
 use crate::workflow_engine::quarantine::UnreadableRecord;
+use crate::workflow_engine::signals::SignalValidationError;
 
 fn signal() -> DurableSuspendSignal {
     DurableSuspendSignal {
@@ -267,7 +268,7 @@ fn each_end_of_a_body_over_a_failure_that_ends_the_wake_up_gives_that_failure() 
             let Err(error) = settled else {
                 panic!("failure {index} over {end:?} must fail");
             };
-            let Keeping::Kept(kept) = EndingFailure::keep(error) else {
+            let Keeping::Kept(kept) = EndingFailure::keep(ContextCallName::Now, error) else {
                 panic!(
                     "the error of failure {index} over {end:?} is a failure that ends the wake-up"
                 );
@@ -279,34 +280,29 @@ fn each_end_of_a_body_over_a_failure_that_ends_the_wake_up_gives_that_failure() 
 
 #[test]
 fn the_errors_that_end_a_wake_up_are_kept_by_the_seal_and_the_others_are_not() {
+    let keep = |error| EndingFailure::keep(ContextCallName::Now, error);
     assert!(matches!(
-        EndingFailure::keep(DurableBodyError::LostClaim),
+        keep(DurableBodyError::LostClaim),
         Keeping::Kept(EndingFailure::LostClaim)
     ));
     assert!(matches!(
-        EndingFailure::keep(DurableBodyError::RunAbsent),
+        keep(DurableBodyError::RunAbsent),
         Keeping::Kept(EndingFailure::RunAbsent)
     ));
     assert!(
         matches!(
-            EndingFailure::keep(DurableBodyError::Quarantine(swallowed_by_return_detail())),
+            keep(DurableBodyError::Quarantine(swallowed_by_return_detail())),
             Keeping::NotKept(DurableBodyError::Quarantine(_))
         ),
         "a swallowed suspend is kept as a swallow, not as a failure"
     );
     assert!(matches!(
-        EndingFailure::keep(DurableBodyError::InvalidCall(
-            InvalidDurableCall::SleepNotAboveZero
-        )),
-        Keeping::NotKept(DurableBodyError::InvalidCall(_))
-    ));
-    assert!(matches!(
-        EndingFailure::keep(DurableBodyError::WakeUpTimeLimit { step_seq: 1 }),
+        keep(DurableBodyError::WakeUpTimeLimit { step_seq: 1 }),
         Keeping::NotKept(DurableBodyError::WakeUpTimeLimit { step_seq: 1 })
     ));
     assert!(
         matches!(
-            EndingFailure::keep(DurableBodyError::DatabaseFailureOfCall {
+            keep(DurableBodyError::DatabaseFailureOfCall {
                 detail: BoundedText::new("the database failed")
             }),
             Keeping::NotKept(DurableBodyError::DatabaseFailureOfCall { .. })
@@ -315,10 +311,13 @@ fn the_errors_that_end_a_wake_up_are_kept_by_the_seal_and_the_others_are_not() {
     );
 }
 
-/// The quarantine that the seal keeps for a call that `cause` refused, or
-/// `None` when the refusal stays with the body.
-fn kept_quarantine_of(cause: InvalidDurableCall) -> Option<QuarantineDetail> {
-    match EndingFailure::keep(DurableBodyError::InvalidCall(cause)) {
+/// The quarantine that the seal keeps for the call `call` that `cause`
+/// refused, or `None` when the refusal stays with the body.
+fn kept_quarantine_of(
+    call: ContextCallName,
+    cause: InvalidDurableCall,
+) -> Option<QuarantineDetail> {
+    match EndingFailure::keep(call, DurableBodyError::InvalidCall(cause)) {
         Keeping::Kept(EndingFailure::Quarantine(detail)) => Some(detail),
         Keeping::NotKept(DurableBodyError::InvalidCall(_)) => None,
         other @ (Keeping::Kept(_) | Keeping::NotKept(_)) => {
@@ -332,77 +331,91 @@ fn kept_quarantine_of(cause: InvalidDurableCall) -> Option<QuarantineDetail> {
 #[test]
 fn a_call_whose_value_the_codec_refused_quarantines_the_run_as_a_value_that_does_not_encode() {
     let detail = "the key service is down";
-    for (cause, text) in [
+    for (call, cause, text) in [
         (
+            ContextCallName::RunStep,
             InvalidDurableCall::StepInputRefusedByCodec {
                 detail: detail.to_owned(),
             },
-            "the value codec refused the step input: the key service is down",
+            "ctx.run_step is refused: the value codec refused the step input: \
+             the key service is down (INPUT_REFUSED)",
         ),
         (
+            ContextCallName::Reply,
             InvalidDurableCall::ReplyValueRefusedByCodec {
                 detail: detail.to_owned(),
             },
-            "the value codec refused the reply value: the key service is down",
+            "ctx.reply is refused: the value codec refused the reply value: \
+             the key service is down (INPUT_REFUSED)",
         ),
     ] {
         let expected = QuarantineDetail::record_unreadable(UnreadableRecord::ValueToStore, text);
-        assert_eq!(kept_quarantine_of(cause), Some(expected));
+        assert_eq!(kept_quarantine_of(call, cause), Some(expected));
     }
 }
 
-/// A deploy can raise a limit or register a definition, so such a refusal ends
-/// the wake-up too. The quarantine names its code.
+/// The type of such a call has no outcome for a refusal, so each cause is a
+/// defect of the code. The quarantine names the call and the code of the cause.
 #[test]
-fn a_refused_call_that_a_deploy_can_clear_quarantines_the_run_as_code_that_raised() {
-    for (cause, text) in [
+fn a_refused_call_with_no_outcome_for_it_quarantines_the_run_as_code_that_raised() {
+    for (call, cause, text) in [
         (
+            ContextCallName::StartStep,
             InvalidDurableCall::StepInputTooLarge {
                 actual: 9,
                 limit: 4,
             },
-            "the step input of 9 bytes is above the limit of 4 bytes (VALUE_TOO_LARGE)",
+            "ctx.start_step is refused: the step input of 9 bytes is above the limit of 4 bytes \
+             (VALUE_TOO_LARGE)",
         ),
         (
-            InvalidDurableCall::ReplyValueTooLarge {
-                actual: 9,
-                limit: 4,
-            },
-            "the reply value of 9 bytes is above the limit of 4 bytes (VALUE_TOO_LARGE)",
+            ContextCallName::Sleep,
+            InvalidDurableCall::SleepNotAboveZero,
+            "ctx.sleep is refused: a durable sleep needs a duration above zero \
+             (DURATION_OUT_OF_RANGE)",
         ),
         (
-            InvalidDurableCall::SignalMemberNotDeclared {
-                name: "approval".to_owned(),
+            ContextCallName::Publish,
+            InvalidDurableCall::PublishedValueNotDeclared {
+                name: "status".to_owned(),
+                workflow: "order".to_owned(),
             },
-            "the workflow declares no signal named \"approval\" (SIGNAL_NOT_DECLARED)",
+            "ctx.publish is refused: published value name \"status\" is not registered for \
+             workflow \"order\" (PUBLISHED_VALUE_NOT_DECLARED)",
         ),
         (
-            InvalidDurableCall::EndHookTargetNotQueuedTask {
-                detail: "the target runs inside its wake-up".to_owned(),
+            ContextCallName::RunStep,
+            InvalidDurableCall::WireValueRefused {
+                code: InvalidCallCode::TextSizeOutOfRange,
+                field: CallField::Task,
+                detail: "meta.task_name: 256 bytes".to_owned(),
             },
-            "the target runs inside its wake-up (END_HOOK_TARGET_NOT_QUEUED_TASK)",
+            "ctx.run_step is refused: meta.task_name: 256 bytes (TEXT_SIZE_OUT_OF_RANGE)",
         ),
     ] {
         let expected = QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, text);
-        assert_eq!(kept_quarantine_of(cause), Some(expected));
+        assert_eq!(kept_quarantine_of(call, cause), Some(expected));
     }
 }
 
-/// A refusal that each replay meets again stays an answer that the body sees.
+/// The type of such a call has the outcome `InvalidCall`: the body gets the
+/// refusal as the answer of the call and goes on.
 #[test]
-fn a_refused_call_that_each_replay_meets_again_does_not_end_the_wake_up() {
-    for cause in [
-        InvalidDurableCall::SleepNotAboveZero,
-        InvalidDurableCall::PublishedValueTooLarge {
-            actual: 9,
-            limit: 4,
-        },
-        InvalidDurableCall::PublishedValueNotDeclared {
-            name: "status".to_owned(),
-            workflow: "order".to_owned(),
-        },
+fn a_refusal_that_is_an_answer_of_its_call_does_not_end_the_wake_up() {
+    for (call, cause) in [
+        (
+            ContextCallName::ReadOtherRun,
+            InvalidDurableCall::PublishedValueNotDeclared {
+                name: "status".to_owned(),
+                workflow: "order".to_owned(),
+            },
+        ),
+        (
+            ContextCallName::Signal,
+            InvalidDurableCall::SignalRefused(SignalValidationError::MatchKeyLength { bytes: 256 }),
+        ),
     ] {
-        assert_eq!(kept_quarantine_of(cause), None);
+        assert_eq!(kept_quarantine_of(call, cause), None);
     }
 }
 
@@ -410,7 +423,8 @@ fn a_refused_call_that_each_replay_meets_again_does_not_end_the_wake_up() {
 /// variant and with its own text, whatever the end of the body. The engine
 /// reads its retry fact from that error.
 fn broker_error_of_settled(failure: BrokerError, end: HostBodyEnd) -> BrokerError {
-    let Keeping::Kept(kept) = EndingFailure::keep(DurableBodyError::Broker(failure)) else {
+    let kept = EndingFailure::keep(ContextCallName::Now, DurableBodyError::Broker(failure));
+    let Keeping::Kept(kept) = kept else {
         panic!("a broker failure ends the wake-up");
     };
     match settle_by_seal(end, BodySeal::Failed(kept), place()) {

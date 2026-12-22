@@ -13,6 +13,7 @@ import pytest
 import horsies
 from horsies.core.codec import decode_error_outcome
 from horsies.core.codec_failures import ErrorCodeNotDeclared
+from tests.json_values import JsonObject
 from tests.wire_answer_calls import CALLS, CoreStandIn, SampleError, outcome_of, surface_over
 from tests.wire_answer_samples import WireReplyBytes
 
@@ -21,8 +22,8 @@ _AT = 1_700_000_000_000_000
 _NEW_CODE = 'CARD_EXPIRED'
 
 
-def _failed_task_run() -> dict[str, object]:
-    end = {
+def _failed_task_run() -> JsonObject:
+    end: JsonObject = {
         'task_run_id': _RUN,
         'origin': 'SEND',
         'outcome': 'FAILED',

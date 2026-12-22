@@ -6,7 +6,6 @@ import { describe, test } from "node:test";
 
 import { runTaskBodyAttempt, taskImplementationsOf } from "../../horsies/src/engine/app.ts";
 import type { NativeCoreAttempt, NativeEndPathAnswer, NativeTaskAnswer } from "../../horsies/src/engine/bridge.ts";
-import { LOOP_MARKS_OFF } from "../../horsies/src/engine/loop_marks.ts";
 import { type Attempt, Definitions, defineTask, Duration, h, implement, ok, Retention, type TaskResult } from "../../horsies/src/index.ts";
 
 const WORK = defineTask({
@@ -57,7 +56,7 @@ async function played(
     valueCodec: undefined,
     nativeAttempt: attempt,
     input: new TextEncoder().encode("null"),
-    loopMarks: LOOP_MARKS_OFF,
+    callBody: (call) => call(),
   });
 
   return { answer, events };

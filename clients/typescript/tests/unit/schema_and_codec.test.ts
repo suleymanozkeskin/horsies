@@ -23,7 +23,7 @@ import {
 } from "../../horsies/src/engine/schema.ts";
 import type { SchemaFailure, SchemaResult } from "../../horsies/src/engine/schema.ts";
 import { Instant, isInstant } from "../../horsies/src/engine/value_kinds.ts";
-import { runEndKindOf } from "../../horsies/src/engine/wire_convert.ts";
+import { runEndKindOf } from "../../horsies/src/engine/end_kind.ts";
 
 /** The test adapter of a refused schema result: the failure that the schema named, thrown to the assertion. */
 class SchemaRefused extends Error {
@@ -532,6 +532,43 @@ describe("h.nodeOutcome, h.runEndHookInput, and h.stepEndHookInput", () => {
       assert.fail("a released step gives NOT_COMPLETED with a CHILD_STEP_RELEASED reason");
     }
   });
+
+  // One row for each way that a step ends, as the core writes it. A child step is `FAILED` also when its child run was
+  // cancelled or passed its deadline: `end_cause` names that end.
+  const NO_OUTCOME = { kind: "NONE" };
+  const STORED_ERROR = { kind: "STORED_ERROR" };
+  const RETURNED_OUTCOME = { v: 1, kind: "FAILED_OUTCOME", code: "RUN_LIMIT_FULL", message: null, data_text: null };
+
+  const STEP_ENDS: readonly (readonly [what: string, end: Record<string, unknown>, endKind: string, reason: string | undefined])[] = [
+    ["a declared error", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "DECLINED", data: { reason: "no" } } }, "FAILED", undefined],
+    ["a failure of horsies", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "TASK_TIMEOUT", message: "m" } }, "FAILED", "SYSTEM_FAILURE"],
+    ["a returned failed outcome", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "FAILED_OUTCOME_RETURNED", data: RETURNED_OUTCOME } }, "FAILED", "FAILED_OUTCOME_RETURNED"],
+    ["an unmet end join of a child graph", { step_state: "FAILED", end_cause: STORED_ERROR, outcome: { kind: "ERROR", code: "END_JOIN_NOT_MET", data: { not_completed_node_ids: ["a"], total_not_completed: 1 } } }, "FAILED", "END_JOIN_NOT_MET"],
+    ["a fail command on the child run", { step_state: "FAILED", end_cause: { kind: "WORKFLOW_FAILURE", code: "FAILED_BY_OPERATOR", reason: "r" }, outcome: NO_OUTCOME }, "FAILED", "SYSTEM_FAILURE"],
+    ["a cancel", { step_state: "CANCELLED", end_cause: { kind: "CANCEL", code: "CANCELLED_BY_RUN" }, outcome: NO_OUTCOME }, "CANCELLED", "CANCELLED"],
+    ["a cancel of the child run", { step_state: "FAILED", end_cause: { kind: "CANCEL", code: "CANCELLED_BY_OPERATOR" }, outcome: { kind: "ERROR", code: "CANCELLED_BY_OPERATOR" } }, "CANCELLED", "CANCELLED"],
+    ["a full run limit", { step_state: "FAILED", end_cause: { kind: "CANCEL", code: "REFUSED_BY_RUN_LIMIT" }, outcome: { kind: "ERROR", code: "RUN_LIMIT_FULL", message: "run limit is full" } }, "CANCELLED", "CANCELLED"],
+    ["a passed deadline", { step_state: "CANCELLED", end_cause: { kind: "DEADLINE", code: "DEADLINE_PASSED_BEFORE_ATTEMPT" }, outcome: NO_OUTCOME }, "DEADLINE_PASSED", "DEADLINE_PASSED"],
+    ["a passed deadline of the child run", { step_state: "FAILED", end_cause: { kind: "DEADLINE", code: "WORKFLOW_RUN_DEADLINE_PASSED" }, outcome: { kind: "ERROR", code: "WORKFLOW_RUN_DEADLINE_PASSED" } }, "DEADLINE_PASSED", "DEADLINE_PASSED"],
+  ];
+
+  for (const [what, end, endKind, reason] of STEP_ENDS) {
+    it(`gives the hook of a step that ended by ${what} the end kind ${endKind}`, () => {
+      const hook = fromWireJsonValue(h.stepEndHookInput(orderWf), {
+        end_hook_input: 2,
+        subject: "STEP_END",
+        run_id: SAMPLE_WF_UUID,
+        step_seq: 4,
+        work: { kind: "CHILD_RUN", id: SAMPLE_CHILD_UUID },
+        input: { orderId: "ord-102" },
+        ended_at: "2026-06-15T11:00:00.000000Z",
+        ...end,
+      });
+
+      assert.equal(hook.endKind, endKind);
+      assert.equal(hook.end.kind === "NOT_COMPLETED" ? hook.end.reason.kind : undefined, reason);
+    });
+  }
 
   it("writes an outcome of a node that a caller passes on so that it reads back the same, for each way to end", () => {
     const schema = h.nodeOutcome(chargeTask);

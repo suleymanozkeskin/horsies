@@ -6,7 +6,7 @@ import tomllib
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, assert_never
 
 LIST_OF_CASES: Final[Path] = (
     Path(__file__).resolve().parents[4] / 'core' / 'tests' / 'fixtures' / 'body_ends' / 'cases.toml'
@@ -27,6 +27,27 @@ class BodyKind(Enum):
     DATABASE_STEP = 'DATABASE_STEP'
     DURABLE_BODY = 'DURABLE_BODY'
     BLOCKING_DURABLE_BODY = 'BLOCKING_DURABLE_BODY'
+
+
+class SeatKind(Enum):
+    """The kinds of seats that a worker has."""
+
+    ASYNC = 'async'
+    THREAD = 'thread'
+    ISOLATED = 'isolated'
+
+
+def seat_of(body: BodyKind) -> SeatKind:
+    """The seat that holds a body of this kind. A step that runs in a wake-up is on the seat of its durable function."""
+    match body:
+        case BodyKind.SHARED_ASYNC_TASK | BodyKind.INLINE_STEP | BodyKind.DATABASE_STEP | BodyKind.DURABLE_BODY:
+            return SeatKind.ASYNC
+        case BodyKind.SHARED_THREAD_TASK | BodyKind.BLOCKING_INLINE_STEP | BodyKind.BLOCKING_DURABLE_BODY:
+            return SeatKind.THREAD
+        case BodyKind.ISOLATED_TASK:
+            return SeatKind.ISOLATED
+        case _:
+            assert_never(body)
 
 
 class Stop(Enum):

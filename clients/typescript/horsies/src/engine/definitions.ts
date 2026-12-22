@@ -7,8 +7,10 @@
 import { QUEUE_DEFAULT_PRIORITY, WORKFLOW_MAX_STEPS_PER_SEGMENT } from "../_catalog/defaults.ts";
 import { DEFAULT_RETENTION_DAYS } from "./generated_defaults.ts";
 import { getAddon, LARGEST_BRIDGE_COUNT, unwrapSync } from "./bridge.ts";
+import type { NativeFireTimesOutcome } from "./bridge.ts";
 import { callerSite, type SourceSite } from "./caller_site.ts";
 import { makeOutcome } from "../api/outcomes.ts";
+import type { MaybeWrittenKind } from "../api/write_outcomes.ts";
 import { makeTaskRunRef, makeWorkflowRunRef } from "./ids.ts";
 import { err, HorsiesDefect, lostCallText, makeInvalidCall, ok, parseLostCallTextForm, PROCESS_LOSS_CODES } from "./results.ts";
 import type { LostRunsFacts } from "./results.ts";
@@ -827,8 +829,21 @@ export const EndHook: EndHookApi = Object.freeze({
   },
 });
 
+/** The operation of a lost call, as the core names it. */
+type LostCallSubtag =
+  | "TASK_SEND"
+  | "TASK_SEND_BATCH"
+  | "WORKFLOW_START"
+  | "WORKFLOW_START_BATCH"
+  | "SIGNAL"
+  | "SIGNAL_OR_START"
+  | "TASK_RERUN"
+  | "WORKFLOW_RERUN";
+
 /** The `MAYBE_...` outcome kind and the run field of each lost-call operation of the core. */
-const LOST_CALL_OUTCOMES = {
+const LOST_CALL_OUTCOMES: Readonly<
+  Record<LostCallSubtag, { readonly kind: MaybeWrittenKind; readonly runField: "run" | "runs" | "none" }>
+> = {
   TASK_SEND: { kind: "MAYBE_SENT", runField: "run" },
   TASK_SEND_BATCH: { kind: "MAYBE_BATCH_SENT", runField: "runs" },
   WORKFLOW_START: { kind: "MAYBE_STARTED", runField: "run" },
@@ -837,9 +852,7 @@ const LOST_CALL_OUTCOMES = {
   SIGNAL_OR_START: { kind: "MAYBE_SIGNALED_OR_STARTED", runField: "run" },
   TASK_RERUN: { kind: "MAYBE_RERUN", runField: "run" },
   WORKFLOW_RERUN: { kind: "MAYBE_RERUN", runField: "run" },
-} as const;
-
-type LostCallSubtag = keyof typeof LOST_CALL_OUTCOMES;
+};
 
 function isLostCallSubtag(subtag: string): subtag is LostCallSubtag {
   return Object.hasOwn(LOST_CALL_OUTCOMES, subtag);
@@ -847,7 +860,7 @@ function isLostCallSubtag(subtag: string): subtag is LostCallSubtag {
 
 /** The definition that a typed parse reads a lost call as: a task or a workflow, which makes the refs of the runs. */
 interface LostCallDefinition {
-  readonly kind: string;
+  readonly kind: "TASK" | "DURABLE_FUNCTION" | "GRAPH";
   readonly name: string;
   readonly version?: number | undefined;
   ref(id: TaskRunId | WorkflowRunId): unknown;
@@ -915,7 +928,7 @@ export function parseLostWrite(
   text: string,
   expectedSubtag?: LostCallSubtag,
   definition?: LostCallDefinition,
-): Ok<{ readonly kind: string; readonly reason: LostReply<"ONLY_AS_REPEAT">; toText(): string }> | Err<InvalidCall<ParseLostInvalid>> {
+): Ok<{ readonly kind: MaybeWrittenKind; readonly reason: LostReply<"ONLY_AS_REPEAT">; toText(): string }> | Err<InvalidCall<ParseLostInvalid>> {
   const parsed = parseLostCallTextForm(text, expectedSubtag);
 
   if (parsed.kind !== "OK") {
@@ -1228,24 +1241,53 @@ function fractionalIsoSeconds(microseconds: number): string {
 }
 
 /** The refusal of `fireTimes`: the code of the core and the argument that it is for. */
-function refusedFireTimes(code: InvalidCallCode, field: string, detail: string): Err<InvalidCall<FireTimesInvalid>> {
-  // SAFETY: each caller gives a code that the declared refusals of `fireTimes` name.
+function refusedFireTimes(code: FireTimesInvalid, field: string, detail: string): Err<InvalidCall<FireTimesInvalid>> {
+  // SAFETY: `makeInvalidCall` keeps the code that it gets, and `code` is one of the declared refusals of `fireTimes`.
   return err(makeInvalidCall(code, "PARSE", detail, field) as InvalidCall<FireTimesInvalid>);
 }
 
-/** The argument of `fireTimes` that a refusal of the core is for. */
-function fieldOfFireTimesCode(code: string): string {
+/** The argument of `fireTimes` that a refusal with `code` is for. `instant`: the one that the core cannot hold, when the
+ * bridge names one. Defect: a code that no check of these arguments gives. Pure. */
+function fieldOfFireTimesCode(
+  code: FireTimesInvalid,
+  instant: NativeFireTimesOutcome["field"],
+): "pattern" | "timezone" | "start" | "end" | "limit" {
   switch (code) {
+    case "TEXT_FORM_MALFORMED":
+      return "pattern";
     case "TIME_ZONE_MISSING":
       return "timezone";
     case "COUNT_OUT_OF_RANGE":
       return "limit";
     case "WINDOW_ENDS_BEFORE_START":
-    case "DURATION_OUT_OF_RANGE":
       return "end";
+    case "DURATION_OUT_OF_RANGE":
+      if (instant === null || instant === undefined) {
+        throw new HorsiesDefect("SchedulePattern.fireTimes", "core fact missing: the refusal of an instant does not say which one it is for");
+      }
+
+      return instant;
+    case "TIME_BEFORE_MINIMUM":
+    case "TIME_NOT_WHOLE_MICROSECONDS":
+    case "TEXT_OF_ANOTHER_KIND":
+    case "TEXT_FROM_NEWER_FORMAT":
+    case "DURATION_OVER_MAXIMUM":
+    case "DURATION_NOT_WHOLE_MICROSECONDS":
     default:
-      return "pattern";
+      throw new HorsiesDefect("SchedulePattern.fireTimes", `the core refused the arguments with ${code}, a code that none of its checks gives`);
   }
+}
+
+/** The refusal of `fireTimes` that the bridge gave. Defect: a refusal with no code or no text. Pure. */
+function refusalOfFireTimes({ code, detail, field }: NativeFireTimesOutcome): Err<InvalidCall<FireTimesInvalid>> {
+  if (typeof code !== "string" || typeof detail !== "string") {
+    throw new HorsiesDefect("SchedulePattern.fireTimes", "core fact missing: the refusal of the arguments has no code or no text");
+  }
+
+  // SAFETY: `fieldOfFireTimesCode` refuses a text that is none of the codes.
+  const refused = code as FireTimesInvalid;
+
+  return refusedFireTimes(refused, fieldOfFireTimesCode(refused, field), detail);
 }
 
 function makeSchedulePattern(
@@ -1287,15 +1329,12 @@ function makeSchedulePattern(
         ),
       );
 
-      if (!res.ok || res.timesUs === null || res.timesUs === undefined) {
-        const code = res.code ?? "TEXT_FORM_MALFORMED";
+      if (!res.ok) {
+        return refusalOfFireTimes(res);
+      }
 
-        return refusedFireTimes(
-          // SAFETY: the bridge gives the code of a refusal of the core for these arguments.
-          code as InvalidCallCode,
-          fieldOfFireTimesCode(code),
-          res.detail ?? "invalid schedule fireTimes arguments",
-        );
+      if (res.timesUs === null || res.timesUs === undefined) {
+        throw new HorsiesDefect("SchedulePattern.fireTimes", "core fact missing: the answer holds no fire times");
       }
 
       return ok(res.timesUs.map((us) => new Date(Number(us / 1_000n))));

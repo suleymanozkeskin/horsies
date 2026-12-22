@@ -17,6 +17,7 @@
 
 pub mod attempt_scope;
 pub mod body_end;
+pub mod call_name;
 pub mod callback_bound;
 pub mod callback_mark;
 pub mod code;
@@ -36,6 +37,7 @@ pub use body_end::{
     settle_by_seal, BodySeal, DurableSuspendToken, EndingFailure, HostBodyEnd, Keeping,
     RecordUnreadablePlace,
 };
+pub use call_name::{ContextCallName, RefusalOfCall};
 pub use callback_bound::{
     run_bounded_host_callback, HostCallbackGate, HostCallbackTimedOut, HOST_CALLBACK_BOUND,
 };
@@ -181,8 +183,9 @@ pub use crate::workflow_engine::lifecycle::{
     CommandAnswer, CommandRefusal, WorkflowRunCommandAction,
 };
 pub use crate::workflow_engine::quarantine::{
-    CodePlace, DetailProblem, DetailTarget, DetailText, NextCall, QuarantineDetail,
-    QuarantineDetailUnreadable, SentCall, StepCallKind, StepDefinitionMiss, UnreadableRecord,
+    render_quarantine_detail, CodePlace, DetailProblem, DetailTarget, DetailText, NextCall,
+    QuarantineDetail, QuarantineDetailUnreadable, SentCall, StepCallKind, StepDefinitionMiss,
+    UnreadableRecord,
 };
 pub use crate::workflow_engine::signals::{
     signal_match_key_digest, EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled,

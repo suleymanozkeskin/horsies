@@ -13,12 +13,12 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use horsies_core::definitions::{EndHookDeadline, HookTargetSpec};
 use horsies_core::host::{
-    ChildAtParentEnd as CoreChildAtParentEnd, ContextAnswer, ContextReply,
+    ChildAtParentEnd as CoreChildAtParentEnd, CodePlace, ContextAnswer, ContextReply,
     DatabaseStepCall as CoreDatabaseStepCall, DatabaseStepConfig, DurableBodyError,
     DurableBodyResult, DurableChildRequest, DurableContextHandle, DurableHandle,
     DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, GraphTimerTarget,
     InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError,
-    QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord,
+    QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord, render_quarantine_detail,
 };
 use horsies_core::host::{WaitAllAnswer, WaitFirstAnswer};
 use horsies_core::operations::wire::context::calls::WireContextCall;
@@ -41,6 +41,7 @@ use crate::code_sets::*;
 use crate::context::{
     ChildAtParentEnd, ChildPending, NewSegment, Pending, StepEndHookInput, WaitMemberKind,
 };
+use crate::context_answers::{wait_all_answer, wait_first_answer};
 use crate::definitions::{
     DatabaseStepCall, EndHook, HorsiesError, InlineStepCall, PublishedValue, TaskCall, Value,
 };
@@ -293,9 +294,9 @@ enum BodyCallAction {
 ///
 /// A `Suspend`, a `WakeUpTimeLimit`, a kept wake-up failure (including `DatabaseFailureOfCall`, whose seal already
 /// holds the `Broker` error) and a swallowed-suspend quarantine have a seal that ends a pending body. Every other
-/// quarantine (a second call at the same time, a record that does not read) raises the durable-context defect, as the
-/// wire clients do: the seal holds it too, except the quarantine of a closed client. A `WorkflowFailed` error has no
-/// seal: it raises the defect of the call, as Python does.
+/// quarantine (a second call at the same time, a record that does not read) raises its defect ([`quarantine_defect`]):
+/// the seal holds it too, except the quarantine of a closed client. A `WorkflowFailed` error has no seal: it raises the
+/// defect of the call, as Python does.
 fn body_call_action(call: CallName, error: DurableBodyError) -> BodyCallAction {
     let rendered = error.to_string();
     match error {
@@ -315,10 +316,7 @@ fn body_call_action(call: CallName, error: DurableBodyError) -> BodyCallAction {
         DurableBodyError::Quarantine(QuarantineDetail::DurableSuspendSwallowed { .. }) => {
             BodyCallAction::Suspend
         }
-        DurableBodyError::Quarantine(detail) => BodyCallAction::Defect {
-            subject: "durable context".to_owned(),
-            cause: quarantine_defect_cause(&detail),
-        },
+        DurableBodyError::Quarantine(detail) => quarantine_defect(call, &detail),
         DurableBodyError::NewSegment(refused) => BodyCallAction::Defect {
             subject: format!("{call:?}"),
             cause: format!(
@@ -332,11 +330,46 @@ fn body_call_action(call: CallName, error: DurableBodyError) -> BodyCallAction {
     }
 }
 
-/// The defect cause of a guard quarantine: the wire defect text of the durable context. Pure.
-fn quarantine_defect_cause(detail: &QuarantineDetail) -> String {
+/// The defect that a quarantine of the run raises in the body, with the subject and the text of the Python and
+/// TypeScript clients. Pure.
+///
+/// A call that the context does not take (a second call at the same time, a call of a closed client) is a defect of the
+/// durable context, with its own text. Every other quarantine is a defect of the call: it names the reason, and the core
+/// gives the text.
+fn quarantine_defect(call: CallName, detail: &QuarantineDetail) -> BodyCallAction {
     match detail {
-        QuarantineDetail::WorkflowCodeRaised { message, .. } => message.as_str().to_owned(),
-        other => format!("{other:?}"),
+        QuarantineDetail::WorkflowCodeRaised {
+            place: CodePlace::DurableFunctionBody,
+            message,
+        } => BodyCallAction::Defect {
+            subject: "durable context".to_owned(),
+            cause: message.as_str().to_owned(),
+        },
+        QuarantineDetail::WorkflowCodeRaised {
+            place: CodePlace::GraphBuilder | CodePlace::RecordedFunction,
+            ..
+        }
+        | QuarantineDetail::JournalMismatch { .. }
+        | QuarantineDetail::StepInputChanged { .. }
+        | QuarantineDetail::WakeUpCrashLimitReached { .. }
+        | QuarantineDetail::StepNotInDefinitions { .. }
+        | QuarantineDetail::SegmentFull { .. }
+        | QuarantineDetail::RecordUnreadable { .. }
+        | QuarantineDetail::WakeUpEndNotRecorded { .. }
+        | QuarantineDetail::NewSegmentVersionNotRegistered { .. }
+        | QuarantineDetail::GraphBuildRefused { .. }
+        | QuarantineDetail::DurableSuspendSwallowed { .. }
+        | QuarantineDetail::EndHookTargetNotInDefinitions { .. }
+        | QuarantineDetail::StepStartDeploymentProblem { .. }
+        | QuarantineDetail::ObservedRunNotInDefinitions { .. }
+        | QuarantineDetail::SentRunNotInDefinitions { .. } => BodyCallAction::Defect {
+            subject: format!("ctx.{}", call.wire_text()),
+            cause: format!(
+                "the run is quarantined ({}): {}",
+                detail.reason().as_str(),
+                render_quarantine_detail(detail)
+            ),
+        },
     }
 }
 
@@ -961,7 +994,9 @@ pub(crate) async fn record<V: Value>(
             subject: subject_none(call),
             detail: error_message.unwrap_or(error_code),
         }),
-        other => crate::link::defect(
+        other @ (DurableStepOutcome::Failed { .. }
+        | DurableStepOutcome::Cancelled { .. }
+        | DurableStepOutcome::Released { .. }) => crate::link::defect(
             "record".to_owned(),
             format!("the core gave the recorded value the outcome {other:?}"),
         ),
@@ -1164,18 +1199,11 @@ pub(crate) async fn run_wait_first(
         Ok(answer) => answer,
         Err(invalid) => defect_on_invalid(call, invalid),
     };
-    match answer {
-        ContextAnswer::WaitFirst(answer) => {
-            if let WaitFirstAnswer::EndRequested { requested, .. } = &answer {
-                inner.record_end_run_cancelled(requested.end_run_cancelled());
-            }
-            answer
-        }
-        other => crate::link::defect(
-            format!("{call:?}"),
-            format!("the core gave wait_first the answer {other:?}"),
-        ),
+    let answer = wait_first_answer(call, answer);
+    if let WaitFirstAnswer::EndRequested { requested, .. } = &answer {
+        inner.record_end_run_cancelled(requested.end_run_cancelled());
     }
+    answer
 }
 
 pub(crate) async fn run_wait_all(
@@ -1203,18 +1231,11 @@ pub(crate) async fn run_wait_all(
         Ok(answer) => answer,
         Err(invalid) => defect_on_invalid(call, invalid),
     };
-    match answer {
-        ContextAnswer::WaitAll(answer) => {
-            if let WaitAllAnswer::EarlyEndRequest { requested, .. } = &answer {
-                inner.record_end_run_cancelled(requested.end_run_cancelled());
-            }
-            answer
-        }
-        other => crate::link::defect(
-            format!("{call:?}"),
-            format!("the core gave wait_all the answer {other:?}"),
-        ),
+    let answer = wait_all_answer(call, answer);
+    if let WaitAllAnswer::EarlyEndRequest { requested, .. } = &answer {
+        inner.record_end_run_cancelled(requested.end_run_cancelled());
     }
+    answer
 }
 
 #[cfg(test)]
@@ -1515,6 +1536,39 @@ mod tests {
                 );
             }
             other => panic!("a guard quarantine is not a suspend: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_quarantine_of_the_run_raises_a_defect_that_names_the_call_the_reason_and_the_facts() {
+        let full = QuarantineDetail::SegmentFull {
+            step_seq: 1_001,
+            segment: 2,
+            step_limit: 1_000,
+        };
+        let raised = QuarantineDetail::code_raised(CodePlace::RecordedFunction, "panic: no rate");
+        let expected = [
+            (
+                CallName::Wait,
+                full,
+                "ctx.WAIT",
+                "the run is quarantined (SEGMENT_FULL): step 1001: segment 2 reached its step limit of 1000",
+            ),
+            (
+                CallName::Start,
+                raised,
+                "ctx.START",
+                "the run is quarantined (WORKFLOW_CODE_RAISED): the compute function of a recorded value raised: panic: no rate",
+            ),
+        ];
+        for (call, detail, subject_wanted, cause_wanted) in expected {
+            match body_call_action(call, DurableBodyError::Quarantine(detail)) {
+                BodyCallAction::Defect { subject, cause } => {
+                    assert_eq!(subject, subject_wanted);
+                    assert_eq!(cause, cause_wanted);
+                }
+                other => panic!("a quarantine is a defect in the body: {other:?}"),
+            }
         }
     }
 

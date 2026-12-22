@@ -222,9 +222,11 @@ pub enum TimeoutCancel {
     Ended(CancelEnd),
 }
 
-/// How a run whose task an operator cancelled ended, as its slot saw it. The
-/// write of each of these ends ends the task run cancelled, with the cause of
-/// the stop request.
+/// How a run that got a stop request ended, as its slot saw it: a cancel, the
+/// ending of its workflow run, or a stop of its step. The stop request left the
+/// entry of the attempt in the queue, and the run ends only now: the worker
+/// writes the end ([`super::outcome`]), and the end statement ends the run as
+/// cancelled with the cause of the stop request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelledEnd {
     /// The child reported the end of the cancelled run (`run_cancelled`, or
@@ -315,9 +317,10 @@ pub enum AttemptEnd {
     /// attempt to the queue (`horsies_release_begun_attempt`): the attempt
     /// number and the retry count stay, and no retry is used.
     ReleasedAtDrain { start: AttemptStart },
-    /// An operator cancelled the task while it ran (`cancel_task` with the
-    /// policy `INCLUDE_RUNNING`). The write of this end ends the task run
-    /// cancelled, with the cause of the stop request.
+    /// The run got a stop request while it ran (a cancel, the ending of its
+    /// workflow run, or a stop of its step), and its body ended or its child is
+    /// gone. The end statement ends the run as cancelled, whatever the body
+    /// returned.
     Cancelled(CancelledEnd),
     /// The claim of the run was lost while it ran (recovery or another claim
     /// took the task), and the worker stopped the run. Nothing is written:

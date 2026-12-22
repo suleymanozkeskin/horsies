@@ -44,7 +44,7 @@ In Python and Rust, a task declares `SHARED` or `ISOLATED`, and the kind of its 
 |------|------|---------------|
 | Shared, `async def` | An async seat. | A shared child runs many bodies as coroutines. |
 | Shared, `def` | A thread seat. | A shared child runs many bodies on threads. |
-| Isolated | One child process for one attempt. | The child ends with the attempt. |
+| Isolated | A whole child process. | An isolated child runs one body at a time. The next run can use the same child. |
 
 A worker describes its child processes with `SharedAsyncProcesses`, `SharedThreadProcesses` and `IsolatedProcesses`. A crash of an isolated child ends one attempt. A crash of a shared child loses the attempts that it held. See [Running a Worker](/horsies/quick-start/running-a-worker/).
 

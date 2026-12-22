@@ -224,6 +224,10 @@ pub(super) async fn resolve_retention_wire(
     }
 }
 
+/// The registered id of the published value `name` of a wait member.
+///
+/// Errors: [`InvalidDurableCall::PublishedValueNotDeclared`] for a name that
+/// `owner` does not register.
 async fn resolve_value_name_id(
     context: &DurableContext,
     owner: &ValueNameOwner,
@@ -290,36 +294,23 @@ async fn resolve_read_other_run(
     context: &DurableContext,
     call: ReadOtherRunCall,
 ) -> Result<ContextCall, DurableBodyError> {
-    let (target, owner) = match call.target {
+    let target = match call.target {
         ReadTargetWire::WorkflowRun { run, workflow_name } => {
-            let resolved = resolve_run_location(context, run, StepCallKind::ReadOtherRun).await?;
-            let owner = ValueNameOwner::Workflow(workflow_name.0.clone());
-            (
-                RecordedReadTargetRequest::WorkflowRun {
-                    run: resolved,
-                    workflow_name: workflow_name.0,
-                },
-                owner,
-            )
+            RecordedReadTargetRequest::WorkflowRun {
+                run: resolve_run_location(context, run, StepCallKind::ReadOtherRun).await?,
+                workflow_name: workflow_name.0,
+            }
         }
-        ReadTargetWire::TaskRun { run, task_name } => {
-            let resolved = resolve_task_location(context, run, StepCallKind::ReadOtherRun).await?;
-            let owner = ValueNameOwner::Task(task_name.0.clone());
-            (
-                RecordedReadTargetRequest::TaskRun {
-                    run: resolved,
-                    task_name: task_name.0,
-                },
-                owner,
-            )
-        }
+        ReadTargetWire::TaskRun { run, task_name } => RecordedReadTargetRequest::TaskRun {
+            run: resolve_task_location(context, run, StepCallKind::ReadOtherRun).await?,
+            task_name: task_name.0,
+        },
     };
     let what = match call.what {
         ReadWhatWire::State {} => RecordedReadWhat::State,
-        ReadWhatWire::PublishedValue { value_name } => {
-            let value_name_id = resolve_value_name_id(context, &owner, &value_name.0).await?;
-            RecordedReadWhat::PublishedValue { value_name_id }
-        }
+        ReadWhatWire::PublishedValue { value_name } => RecordedReadWhat::PublishedValue {
+            value_name: value_name.0,
+        },
     };
     Ok(ContextCall::ReadOtherRun { target, what })
 }

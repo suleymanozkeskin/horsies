@@ -411,7 +411,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
         // guarantee: X12
         assert.deepEqual(doneBeforeTheGate, [], "the body ended with its run: it was not abandoned");
 
-        // Now let the abandoned promise resume on the still-living shared child and perform late writes.
+        // Now let the body go on after its cancel, and write. The neighbour keeps the shared child alive.
         await ledger.openGate(url, `abandoned_writer:${label}`);
         await helpers.waitBodyKeys(url, "abandoned_late_done", new Set([label]));
 

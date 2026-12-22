@@ -51,7 +51,29 @@ async def _named_transaction(attempt: horsies.AsyncAttempt, value: WithTransacti
     return horsies.Ok(f'{value.transaction}:{value.count}')
 
 
-DEFS = horsies.Definitions(tasks=(_double, _reject, _named_transaction))
+@horsies.durable_function(
+    'ctx_report', version=1, execution=horsies.Execution.SHARED, deadline=timedelta(days=1), retention=WEEK
+)
+async def _report_of_version_1(
+    ctx: horsies.AsyncWorkflowContext, value: int
+) -> horsies.WorkflowResult[int, Rejected]:
+    _ = ctx
+    return horsies.Err(Rejected(why=f'rejected {value}'))
+
+
+@horsies.durable_function(
+    'ctx_report', version=2, execution=horsies.Execution.SHARED, deadline=timedelta(days=1), retention=WEEK
+)
+async def _report_of_version_2(
+    ctx: horsies.AsyncWorkflowContext, value: int
+) -> horsies.WorkflowResult[int, Rejected]:
+    _ = ctx
+    return horsies.Ok(value * 2)
+
+
+DEFS = horsies.Definitions(
+    tasks=(_double, _reject, _named_transaction), workflows=(_report_of_version_1, _report_of_version_2)
+)
 
 
 async def _open(db_url: str) -> horsies.TestRuntime:
@@ -367,6 +389,34 @@ async def test_a_keyed_rerun_in_a_caller_transaction_is_held_and_its_call_text_p
         assert isinstance(held, horsies.RerunHeld), held
         parsed = horsies.DeferredCall.parse(held.call.to_text())
     assert isinstance(parsed, horsies.Ok), parsed
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+@pytest.mark.parametrize('keyed', [False, True], ids=['unkeyed', 'keyed'])
+async def test_a_rerun_by_a_ref_of_a_newer_version_is_a_run_of_the_version_of_its_source(db_url: str, keyed: bool) -> None:
+    """A program that has version 2 makes the ref of a stored run id with version 2, and the run keeps version 1."""
+    async with await _open(db_url) as rt:
+        started = await rt.app.start(_report_of_version_1, 3)
+        assert isinstance(started, horsies.Started), started
+        await _idle(rt)
+        source = _report_of_version_2.ref(started.run.id)
+        async with await psycopg.AsyncConnection.connect(db_url) as connection:
+            async with connection.transaction():
+                transaction = rt.app.transaction(connection)
+                key = horsies.Once('ctx-rerun-version', keep=timedelta(days=1))
+                answer = (
+                    await transaction.rerun_keyed(source, reason='again', key=key)
+                    if keyed
+                    else await transaction.rerun(source, reason='again')
+                )
+        assert isinstance(answer, (horsies.RerunHeld, horsies.RerunOnCommit)), answer
+        await _idle(rt)
+        state = await rt.app.state(answer.run)
+    assert isinstance(state, horsies.Found), state
+    assert (answer.run.workflow_name, answer.run.workflow_version) == ('ctx_report', 1), answer
+    assert (state.value.workflow_name, state.value.workflow_version) == ('ctx_report', 1), state
+    assert state.value.origin == horsies.RerunOf(source=started.run.id), state
 
 
 # --- the blocking client in a caller transaction

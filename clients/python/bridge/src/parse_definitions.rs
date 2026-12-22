@@ -26,8 +26,8 @@ use horsies_core::catalog::{BuiltInCode, CodeEnum};
 use std::collections::BTreeMap;
 
 use horsies_core::check::{
-    BodyKind, BuiltBlueprint, CheckProblem, CheckProblemCode, CheckSeverity, CheckSubject,
-    ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem, DeclaredBackoff,
+    BodyKind, BuilderAnswer, BuiltBlueprint, CheckProblem, CheckProblemCode, CheckSeverity,
+    CheckSubject, ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem, DeclaredBackoff,
     DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule,
     DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline, DeclaredHookTarget,
     DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest, DeclaredPublishedValue,
@@ -42,7 +42,6 @@ use horsies_core::definitions::{
     ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
     WorkflowForm,
 };
-use horsies_core::host::parse_graph_blueprint_data;
 use horsies_core::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect, WirePath};
 use pyo3::exceptions::{PyOverflowError, PyValueError};
 use pyo3::prelude::*;
@@ -366,14 +365,15 @@ fn calls_at_sites(
         .collect())
 }
 
-/// Parse `BuiltBlueprint` list (parses each `GraphBlueprintData` JSON string via core).
+/// The answers of the graph builders to their check inputs. The core reads the
+/// `blueprint_json` of each one ([`BuilderAnswer::of_data`]).
 pub fn parse_blueprints(list: &Bound<'_, PyList>) -> PyResult<Vec<BuiltBlueprint>> {
     each_dict(list, "blueprint", |d| {
         let workflow_name = req_str(d, "workflow_name")?;
         let version = req_number(d, "version")?;
         let check_input = req_bytes(d, "check_input")?;
         let blueprint_json = req_str(d, "blueprint_json")?;
-        let blueprint = parse_graph_blueprint_data(&blueprint_json).map_err(|err| {
+        let answer = BuilderAnswer::of_data(&blueprint_json).map_err(|err| {
             PyValueError::new_err(format!(
                 "invalid GraphBlueprintData for {workflow_name} v{version}: {err}"
             ))
@@ -391,7 +391,7 @@ pub fn parse_blueprints(list: &Bound<'_, PyList>) -> PyResult<Vec<BuiltBlueprint
             workflow_name,
             version,
             check_input,
-            blueprint,
+            answer,
             node_sites,
         })
     })

@@ -2,6 +2,7 @@
 //! wake-ups and database step SQL statements + caller-transaction wire calls.
 
 use chrono::{DateTime, Utc};
+use horsies_core::db::CommandCount;
 use horsies_core::host::{
     DurableContextHandle, HookSubject, StepParam, StepRow, StepStatement, StepStatementFailure,
     StepStatementOutcome, StepStatementRefusal, StepValue, WorkflowRunOrigin,
@@ -18,7 +19,7 @@ use uuid::Uuid;
 use crate::call::guard::{sync_call, CallKind};
 use crate::call::operation::spawn_operation;
 use crate::call::thrown::{Envelope, NativeThrown};
-use crate::values::boundary::i64_of_bigint;
+use crate::values::boundary::{bigint_of_u64, i64_of_bigint};
 use crate::wire::{wire_call_of, NativeWireReply};
 
 #[napi(object)]
@@ -164,11 +165,21 @@ pub struct NativeStepCell {
     pub bool_value: Option<bool>,
 }
 
-/// Result of executing one SQL statement inside a database step.
+/// The count of the command of a statement: `ROWS` with `rows`, or
+/// `NO_COUNT` for a command that has none.
+#[napi(object)]
+pub struct NativeCommandCount {
+    pub kind: String,
+    pub rows: Option<BigInt>,
+}
+
+/// Result of executing one SQL statement inside a database step. An outcome of
+/// the kind `ROWS` has `rows` and `count`.
 #[napi(object)]
 pub struct NativeStepOutcome {
     pub kind: String,
     pub rows: Option<Vec<Vec<NativeStepCell>>>,
+    pub count: Option<NativeCommandCount>,
     pub failure: Option<String>,
     pub sqlstate: Option<String>,
     pub refusal: Option<String>,
@@ -356,9 +367,10 @@ fn parse_step_params(params: Vec<NativeStepParam>) -> Result<Vec<StepParam>, Str
 
 fn native_step_outcome(outcome: StepStatementOutcome) -> NativeStepOutcome {
     match outcome {
-        StepStatementOutcome::Rows(rows) => NativeStepOutcome {
+        StepStatementOutcome::Rows { rows, count } => NativeStepOutcome {
             kind: "ROWS".to_owned(),
             rows: Some(rows.into_iter().map(native_step_row).collect()),
+            count: Some(native_command_count(count)),
             failure: None,
             sqlstate: None,
             refusal: None,
@@ -368,6 +380,7 @@ fn native_step_outcome(outcome: StepStatementOutcome) -> NativeStepOutcome {
             StepStatementFailure::ServerRefused { sqlstate, message } => NativeStepOutcome {
                 kind: "FAILED".to_owned(),
                 rows: None,
+                count: None,
                 failure: Some("SERVER_REFUSED".to_owned()),
                 sqlstate: Some(sqlstate),
                 refusal: None,
@@ -376,6 +389,7 @@ fn native_step_outcome(outcome: StepStatementOutcome) -> NativeStepOutcome {
             StepStatementFailure::NotSent { message } => NativeStepOutcome {
                 kind: "FAILED".to_owned(),
                 rows: None,
+                count: None,
                 failure: Some("NOT_SENT".to_owned()),
                 sqlstate: None,
                 refusal: None,
@@ -384,6 +398,7 @@ fn native_step_outcome(outcome: StepStatementOutcome) -> NativeStepOutcome {
             StepStatementFailure::OutcomeUnknown { message } => NativeStepOutcome {
                 kind: "FAILED".to_owned(),
                 rows: None,
+                count: None,
                 failure: Some("OUTCOME_UNKNOWN".to_owned()),
                 sqlstate: None,
                 refusal: None,
@@ -400,12 +415,26 @@ fn native_step_outcome(outcome: StepStatementOutcome) -> NativeStepOutcome {
             NativeStepOutcome {
                 kind: "REFUSED".to_owned(),
                 rows: None,
+                count: None,
                 failure: None,
                 sqlstate: None,
                 refusal: Some(code.to_owned()),
                 message: Some(refusal.to_string()),
             }
         }
+    }
+}
+
+fn native_command_count(count: CommandCount) -> NativeCommandCount {
+    match count {
+        CommandCount::Rows(rows) => NativeCommandCount {
+            kind: "ROWS".to_owned(),
+            rows: Some(bigint_of_u64(rows)),
+        },
+        CommandCount::NoCount => NativeCommandCount {
+            kind: "NO_COUNT".to_owned(),
+            rows: None,
+        },
     }
 }
 

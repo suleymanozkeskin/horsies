@@ -18,7 +18,8 @@ pub fn generated_files() -> Vec<GeneratedFile> {
 
 const WIRE_COMMON_SECTIONS: &[&str] = &[
     r#"import { HorsiesDefect } from "../defect.ts";
-import type { CallName, RefusalCode } from "./catalog.ts";"#,
+import { CallName, DomainRefusalCode, RetryCondition } from "./catalog.ts";
+import type { RefusalCode } from "./catalog.ts";"#,
     r#"const UTF8_ENCODER: TextEncoder = new TextEncoder();
 const UTF8_DECODER: TextDecoder = new TextDecoder("utf-8", { fatal: true });
 const CANONICAL_UUID_PATTERN: RegExp = /^[\da-f]{8}-[\da-f]{4}-[\da-f]{4}-[\da-f]{4}-[\da-f]{12}$/u;
@@ -31,6 +32,9 @@ const DECIMAL_INTEGER_PATTERN: RegExp = /^-?(?:0|[1-9]\d*)$/u;"#,
   "detail",
   "field",
 ]);"#,
+    r#"const CALL_NAMES: ReadonlyArray<CallName> = Object.values(CallName);
+const RETRY_CONDITIONS: ReadonlyArray<RetryCondition> = Object.values(RetryCondition);
+const DOMAIN_REFUSAL_CODES: ReadonlyArray<DomainRefusalCode> = Object.values(DomainRefusalCode);"#,
     r#"/** One JSON value carried inside wire metadata. */
 export type WireJson =
   | null
@@ -82,17 +86,26 @@ export interface OperationMeta {
   readonly reachedFrom: "app_only" | "app_and_attempt";
   readonly refusals: ReadonlyArray<RefusalCode>;
 }"#,
-    r#"/** Decoded wire refusal record produced by horsies-core. */
-export interface RefusalRecord {
-  readonly refusalClass: string;
-  readonly code: string;
-  readonly retry: string;
-  readonly call: string;
+    r#"/** The members that every refusal record has. */
+export interface RefusalFacts {
+  readonly retry: RetryCondition;
+  readonly call: CallName;
   readonly target: WireJsonObject | null;
   readonly detail: string;
-  readonly field: string | null;
   readonly payload: WireJsonObject;
 }"#,
+    r#"/** A refusal whose code is in no shared code list. horsies-core writes the name of its kind as the class, and the code
+ * names the same kind. */
+export interface DomainRefusalRecord extends RefusalFacts {
+  readonly refusalClass: "Domain";
+  readonly code: DomainRefusalCode;
+}"#,
+    r#"/** Decoded wire refusal record produced by horsies-core. The code of a class with a shared code list is text: the
+ * client writes the refusals of its own checks in this form too, with codes that horsies-core does not have. */
+export type RefusalRecord =
+  | (RefusalFacts & { readonly refusalClass: "Transient" | "Deploy"; readonly code: string })
+  | (RefusalFacts & { readonly refusalClass: "InvalidCall"; readonly code: string; readonly field: string })
+  | DomainRefusalRecord;"#,
     r#"function isPlainObject(value: WireJson | undefined): value is WireJsonObject {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }"#,
@@ -298,21 +311,9 @@ export function decodeAnswerEnvelope(meta: Uint8Array): WireJson {
 
   return answer;
 }"#,
-    r#"/** Parse a core refusal JSON record into a structured `RefusalRecord`. */
-export function decodeRefusalRecord(meta: Uint8Array): RefusalRecord {
-  const parsed = parseWireJson(meta, "refusal metadata");
-  const dec = new WireDecoder(new Uint8Array(0));
-  const obj = dec.expectObject(parsed, "refusal");
-  const refusalClass = dec.expectStr(obj["class"], "refusal.class");
-  const code = dec.expectStr(obj["code"], "refusal.code");
-  const retry = dec.expectStr(obj["retry"], "refusal.retry");
+    r#"function decodeRefusalFacts(dec: WireDecoder, obj: WireJsonObject): RefusalFacts {
   const subject = dec.expectObject(obj["subject"], "refusal.subject");
-  const call = dec.expectStr(subject["call"], "refusal.subject.call");
   const rawTarget = subject["target"];
-  const target = rawTarget === undefined || rawTarget === null ? null : dec.expectObject(rawTarget, "refusal.subject.target");
-  const detail = dec.expectStr(obj["detail"], "refusal.detail");
-  const rawField = obj["field"];
-  const field = rawField === undefined || rawField === null ? null : dec.expectStr(rawField, "refusal.field");
   const payload: Record<string, WireJson> = {};
 
   for (const [key, value] of Object.entries(obj)) {
@@ -322,15 +323,35 @@ export function decodeRefusalRecord(meta: Uint8Array): RefusalRecord {
   }
 
   return {
-    refusalClass,
-    code,
-    retry,
-    call,
-    target,
-    detail,
-    field,
+    retry: dec.expectChoice(obj["retry"], RETRY_CONDITIONS, "refusal.retry"),
+    call: dec.expectChoice(subject["call"], CALL_NAMES, "refusal.subject.call"),
+    target: rawTarget === undefined || rawTarget === null ? null : dec.expectObject(rawTarget, "refusal.subject.target"),
+    detail: dec.expectStr(obj["detail"], "refusal.detail"),
     payload,
   };
+}"#,
+    r#"/** Parse a core refusal JSON record into a structured `RefusalRecord`. */
+export function decodeRefusalRecord(meta: Uint8Array): RefusalRecord {
+  const parsed = parseWireJson(meta, "refusal metadata");
+  const dec = new WireDecoder(new Uint8Array(0));
+  const obj = dec.expectObject(parsed, "refusal");
+  const facts = decodeRefusalFacts(dec, obj);
+  const refusalClass = dec.expectStr(obj["class"], "refusal.class");
+
+  switch (refusalClass) {
+    case "Transient":
+    case "Deploy":
+      return { ...facts, refusalClass, code: dec.expectStr(obj["code"], "refusal.code") };
+    case "InvalidCall":
+      return {
+        ...facts,
+        refusalClass,
+        code: dec.expectStr(obj["code"], "refusal.code"),
+        field: dec.expectStr(obj["field"], "refusal.field"),
+      };
+    default:
+      return { ...facts, refusalClass: "Domain", code: dec.expectChoice(obj["code"], DOMAIN_REFUSAL_CODES, "refusal.code") };
+  }
 }"#,
 ];
 
@@ -356,7 +377,8 @@ mod tests {
             "export interface WireCall",
             "export interface WireSlot",
             "export interface OperationMeta",
-            "export interface RefusalRecord",
+            "export interface DomainRefusalRecord",
+            "export type RefusalRecord",
             "export class WireEncoder",
             "export class WireDecoder",
             "export function decodeAnswerEnvelope",

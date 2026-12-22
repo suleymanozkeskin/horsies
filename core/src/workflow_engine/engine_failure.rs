@@ -39,6 +39,7 @@ use crate::db::{
     sqlstate_transience, CorePool, IsolationLevel, NotSentCause, ParameterType, StatementFailure,
     Transaction, Transience, TypedStatement, WorkDeadline, IN_FAILED_SQL_TRANSACTION,
 };
+use crate::worker::executor::child_host::WakeUpBodyScope;
 use crate::workflow_engine::quarantine::{
     commit_quarantine, render_quarantine_detail, LastWriteQuarantine, QuarantineDetail,
     QuarantineWrite, UnreadableRecord,
@@ -146,6 +147,15 @@ pub(crate) enum FailedWakeUpEnd {
     /// [`end_failed_wake_up`] wrote its end with the quarantine of the run, or
     /// found that the run or the claim was gone, so no end is owed.
     Settled,
+}
+
+/// An engine that stopped with an error, and the work that the code of its
+/// wake-up left. The cancel rounds of that work are over. A quarantine with the
+/// cause is written now ([`end_failed_wake_up`]): work that does not stop must not
+/// hide it. Every other end of the wake-up waits until the work ended.
+pub(crate) struct StoppedEngine {
+    pub(crate) error: BrokerError,
+    pub(crate) left_work: Arc<WakeUpBodyScope>,
 }
 
 /// The wake-up whose engine stopped, and where its end is written.

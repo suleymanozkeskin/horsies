@@ -126,6 +126,8 @@ export interface NativeFireTimesOutcome {
   readonly timesUs?: ReadonlyArray<bigint> | null;
   readonly code?: string | null;
   readonly detail?: string | null;
+  /** The instant that the core cannot hold: only a refusal with the code `DURATION_OUT_OF_RANGE` names one. */
+  readonly field?: "start" | "end" | null;
 }
 
 export interface NativeCheckOutcome {
@@ -202,9 +204,17 @@ export interface NativeStepCell {
   readonly boolValue?: boolean | null;
 }
 
+/** The count of the command of a statement: `ROWS` with `rows`, or `NO_COUNT` for a command that has none. */
+export interface NativeCommandCount {
+  readonly kind: string;
+  readonly rows?: bigint | null;
+}
+
+/** An outcome of the kind `ROWS` has `rows` and `count`. */
 export interface NativeStepOutcome {
   readonly kind: string;
   readonly rows?: ReadonlyArray<ReadonlyArray<NativeStepCell>> | null;
+  readonly count?: NativeCommandCount | null;
   readonly failure?: string | null;
   readonly sqlstate?: string | null;
   readonly refusal?: string | null;
@@ -256,18 +266,32 @@ export interface NativeCallerAnswer {
   readonly message?: string | null;
 }
 
+/** Whose code a body is on the event loop of its process: a task run, or the wake-up of a workflow run (its durable body or
+ * its graph builder, or an inline step or a database step that runs inside it). The core names it when that code blocks the
+ * loop. */
+export type NativeLoopOccupant =
+  | { readonly kind: "taskRun"; readonly taskRunId: string }
+  | { readonly kind: "wakeUp"; readonly workflowRunId: string };
+
+/** The place of a body in its process. */
+export interface NativeBodyPlace {
+  readonly occupant: NativeLoopOccupant;
+  /** The token of the work of the run or the wake-up of this body; absent or null outside of one. */
+  readonly runWorkToken?: bigint | null | undefined;
+}
+
 export interface NativeTaskInvocation {
   readonly taskName: string;
   readonly attempt: NativeCoreAttempt;
   readonly input: Uint8Array;
-  /** The token of the host-held work of the run of this body; absent or null outside a run. */
-  readonly runWorkToken?: bigint | null | undefined;
+  readonly place: NativeBodyPlace;
 }
 
 export interface NativeDbStepInvocation {
   readonly taskName: string;
   readonly tx: NativeCoreStepTx;
   readonly input: Uint8Array;
+  readonly place: NativeBodyPlace;
 }
 
 export interface NativeTaskAnswer {
@@ -289,6 +313,7 @@ export interface NativeDurableInvocation {
   readonly workflowName: string;
   readonly version: number;
   readonly context: NativeCoreDurableContext;
+  readonly place: NativeBodyPlace;
 }
 
 export interface NativeDurableAnswer {
@@ -320,6 +345,7 @@ export interface NativeGraphInvocation {
   readonly input: Uint8Array;
   readonly originJson: string;
   readonly rootOriginJson: string;
+  readonly place: NativeBodyPlace;
 }
 
 /** The answer of a graph builder: the blueprint text, the message of an error that the builder code threw, or a stored
@@ -503,6 +529,9 @@ export interface NativeWebHeader {
   readonly value: string;
 }
 
+/** What the program says about a request before the core serves it. */
+export type NativeWebVerdict = "ALLOWED" | "REFUSED" | "NOT_ASKED";
+
 export interface NativeWebRequest {
   readonly method: string;
   readonly path: string;
@@ -511,8 +540,8 @@ export interface NativeWebRequest {
   readonly contentType?: string | null;
   readonly body: Uint8Array;
   readonly basePath: string;
-  readonly viewVerdict: string;
-  readonly actVerdict: string;
+  readonly viewVerdict: NativeWebVerdict;
+  readonly actVerdict: NativeWebVerdict;
 }
 
 export interface NativeWebResponse {
@@ -683,6 +712,7 @@ export interface BridgeAddon {
   ): Promise<NativeEnvelope<number>>;
   loopTurned(): NativeEnvelope<undefined>;
   loopHold(taskId: string): NativeEnvelope<undefined>;
+  loopHoldWakeUp(workflowRunId: string): NativeEnvelope<undefined>;
   loopRelease(): NativeEnvelope<undefined>;
   setHostWorkStop(stop: (runToken: bigint, pieceId: bigint) => void): NativeEnvelope<undefined>;
   hostWorkBound(): NativeEnvelope<number>;

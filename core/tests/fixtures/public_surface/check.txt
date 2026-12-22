@@ -13,6 +13,7 @@ mod types
 use BODY_SCAN_DEPTH_MAXIMUM
 use BODY_SCAN_SOURCE_MAXIMUM_BYTES
 use BodyKind
+use BuilderAnswer
 use BuiltBlueprint
 use CHECK_INPUT_LIST_MAXIMUM
 use CHECK_PROBLEM_LIST_MAXIMUM

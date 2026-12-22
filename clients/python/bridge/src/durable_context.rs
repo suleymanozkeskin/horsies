@@ -410,7 +410,8 @@ fn step_outcome_to_py<'py>(
 ) -> PyResult<Bound<'py, PyDict>> {
     let d = PyDict::new(py);
     match outcome {
-        StepStatementOutcome::Rows(rows) => {
+        // `execute` of the client answers the rows only.
+        StepStatementOutcome::Rows { rows, count: _ } => {
             d.set_item("kind", "ROWS")?;
             d.set_item("rows", step_rows_to_py(py, rows)?)?;
         }

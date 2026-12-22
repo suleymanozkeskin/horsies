@@ -375,8 +375,8 @@ struct EndData {
 /// Parses the JSON text of a graph blueprint (the graph blueprint data that
 /// a builder in another language answers) into the [`GraphBlueprint`] that
 /// the build validates. A bridge registers such a builder with
-/// [`TextGraphBuilder`], and gives the check the blueprint of each check
-/// input through this parse.
+/// [`TextGraphBuilder`], and gives the check the answer to each check input
+/// with [`BuilderAnswer::of_data`](crate::check::BuilderAnswer::of_data).
 ///
 /// Input: at most [`GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM`] bytes of JSON, one
 /// object `{"data_version", "nodes", "end"}`:

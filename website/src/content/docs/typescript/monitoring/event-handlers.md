@@ -222,7 +222,7 @@ The health check `FEED_READER_LAG` of `app.ops.health()` fails before a reader r
 
 ## Local Notices
 
-`app.ops.onNotice(handler)` registers a local callback for each event that this worker process writes. It is best effort and not durable: an event that comes while no handler is registered, or while the process is down, is not replayed.
+`app.ops.onNotice(handler)` registers a local callback for each event that this worker process writes. It is best effort and not durable: an event that comes while no handler is registered, or while the process is down, is not replayed. The events of a workflow wake-up come when the wake-up is over. Timers that its body left can delay them up to the time limit of the wake-up; the feed has them before that.
 
 <!-- ts-check: skip partial -- uses app -->
 ```ts

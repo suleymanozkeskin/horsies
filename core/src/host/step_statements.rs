@@ -25,7 +25,7 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::types::{FromSql, ToSql, Type};
 use uuid::Uuid;
 
-use crate::db::{FirstRows, ParameterType, StatementFailure};
+use crate::db::{starts_with_words, CommandCount, FirstRows, ParameterType, StatementFailure};
 use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 
 /// The most rows that one statement answers over the wire. Reason: the
@@ -37,8 +37,10 @@ pub const STEP_STATEMENT_ROWS_MAXIMUM: usize = 10_000;
 const HOST_STATEMENT_LOG_NAME: &str = "host_database_step_statement";
 
 /// The words that start a statement of transaction control. The step's end
-/// owns the transaction and its savepoint.
-const TRANSACTION_CONTROL_WORDS: [&str; 8] = [
+/// owns the transaction and its savepoint. `PREPARE TRANSACTION` takes the
+/// transaction out of its session, with its rows and its locks; a `PREPARE` of
+/// a statement does not.
+const TRANSACTION_CONTROL_WORDS: [&str; 9] = [
     "COMMIT",
     "END",
     "ROLLBACK",
@@ -47,12 +49,8 @@ const TRANSACTION_CONTROL_WORDS: [&str; 8] = [
     "SAVEPOINT",
     "BEGIN",
     "START",
+    "PREPARE TRANSACTION",
 ];
-
-/// The statement that gives the transaction to a later session. `PREPARE` with
-/// any other second word names a prepared statement and is no transaction
-/// control.
-const PREPARE_TRANSACTION: &str = "PREPARE TRANSACTION";
 
 /// One parameter of a statement: a closed set.
 ///
@@ -137,80 +135,24 @@ pub enum StepStatementFailure {
 /// What a statement answers.
 #[derive(Debug, Clone, PartialEq)]
 pub enum StepStatementOutcome {
-    /// The statement ran. A statement with no result set answers no rows.
-    Rows(Vec<StepRow>),
+    /// The statement ran. A statement with no result set answers no rows;
+    /// `count` is the count of its command in each case.
+    Rows {
+        rows: Vec<StepRow>,
+        count: CommandCount,
+    },
     /// The statement failed.
     Failed(StepStatementFailure),
     /// The core did not run or answer the statement.
     Refused(StepStatementRefusal),
 }
 
-/// The transaction control word that `sql` starts with, as the server reads it,
-/// if it has one. Pure.
+/// The words of transaction control that the command `sql` starts with, if it
+/// has them. A comment before or between the words does not hide them. Pure.
 pub fn transaction_control_word(sql: &str) -> Option<&'static str> {
-    let (first, after_first) = first_word(from_first_token(sql));
-    if first.eq_ignore_ascii_case("PREPARE") {
-        let (second, _) = first_word(from_first_token(after_first));
-        return second
-            .eq_ignore_ascii_case("TRANSACTION")
-            .then_some(PREPARE_TRANSACTION);
-    }
     TRANSACTION_CONTROL_WORDS
         .into_iter()
-        .find(|word| word.eq_ignore_ascii_case(first))
-}
-
-/// The ASCII letters that `text` starts with, and the text after them. Pure.
-fn first_word(text: &str) -> (&str, &str) {
-    let end = text
-        .find(|c: char| !c.is_ascii_alphabetic())
-        .unwrap_or(text.len());
-    text.split_at(end)
-}
-
-/// `text` from its first token: the white space, the comments and the empty
-/// statements before it are cut. Empty when a comment does not end. Pure.
-fn from_first_token(text: &str) -> &str {
-    let mut rest = text;
-    // Each pass cuts one comment, so the length of the text bounds the loop.
-    loop {
-        let trimmed = rest.trim_start_matches(|c: char| c.is_whitespace() || c == ';');
-        rest = match (trimmed.strip_prefix("--"), trimmed.strip_prefix("/*")) {
-            (Some(comment), _) => after_line_comment(comment),
-            (None, Some(comment)) => after_block_comment(comment),
-            (None, None) => return trimmed,
-        };
-    }
-}
-
-/// The text after the line comment `comment`, given without its `--`. Pure.
-fn after_line_comment(comment: &str) -> &str {
-    comment
-        .split_once(['\n', '\r'])
-        .map_or("", |(_, rest)| rest)
-}
-
-/// The text after the block comment `comment`, given without its first `/*`.
-/// Block comments nest. Empty when the comment does not end. Pure.
-fn after_block_comment(comment: &str) -> &str {
-    let bytes = comment.as_bytes();
-    let mut depth = 1_usize;
-    let mut at = 0_usize;
-    while let Some(&[first, second]) = bytes.get(at..at + 2) {
-        match (first, second) {
-            (b'/', b'*') => {
-                depth += 1;
-                at += 2;
-            }
-            (b'*', b'/') if depth == 1 => return &comment[at + 2..],
-            (b'*', b'/') => {
-                depth -= 1;
-                at += 2;
-            }
-            (_, _) => at += 1,
-        }
-    }
-    ""
+        .find(|words| starts_with_words(sql, words))
 }
 
 /// The declared types and the values of `params`, in order. Pure.
@@ -422,8 +364,11 @@ pub async fn run_step_statement(
         )
         .await;
     match answer {
-        Ok(first) => match step_rows(&first) {
-            Ok(rows) => StepStatementOutcome::Rows(rows),
+        Ok(answer) => match step_rows(&answer.first) {
+            Ok(rows) => StepStatementOutcome::Rows {
+                rows,
+                count: answer.count,
+            },
             Err(refusal) => StepStatementOutcome::Refused(refusal),
         },
         Err(failure) => StepStatementOutcome::Failed(failure_of(&failure)),
@@ -435,13 +380,28 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_transaction_control_statement_is_named_by_its_first_word() {
+    fn a_transaction_control_statement_is_named_by_its_first_words() {
         for (sql, word) in [
             ("COMMIT", Some("COMMIT")),
             ("  rollback to savepoint x", Some("ROLLBACK")),
             ("release savepoint horsies_db_step_body", Some("RELEASE")),
             ("Begin", Some("BEGIN")),
             ("start transaction", Some("START")),
+            ("/* paid */ COMMIT", Some("COMMIT")),
+            ("-- paid\nCOMMIT", Some("COMMIT")),
+            (";COMMIT", Some("COMMIT")),
+            ("PREPARE TRANSACTION 'x'", Some("PREPARE TRANSACTION")),
+            (
+                "prepare /* it */ transaction 'x'",
+                Some("PREPARE TRANSACTION"),
+            ),
+            (
+                "PREPARE -- it\n TRANSACTION 'x'",
+                Some("PREPARE TRANSACTION"),
+            ),
+            ("PREPARE find_order AS SELECT 1", None),
+            ("PREPARE", None),
+            ("/* COMMIT */ SELECT 1", None),
             ("SELECT 1", None),
             ("INSERT INTO t VALUES (1)", None),
             ("", None),
@@ -469,23 +429,6 @@ mod tests {
             ("/* a /* b */ COMMIT", None),
             ("SELECT 1 /* x */", None),
             ("/", None),
-        ] {
-            assert_eq!(transaction_control_word(sql), word, "{sql}");
-        }
-    }
-
-    /// `PREPARE TRANSACTION` ends the transaction of the session; `PREPARE` of
-    /// a statement does not.
-    #[test]
-    fn prepare_transaction_is_transaction_control_and_a_prepared_statement_is_not() {
-        for (sql, word) in [
-            ("PREPARE TRANSACTION 'x'", Some("PREPARE TRANSACTION")),
-            (
-                "prepare /* x */ transaction 'x'",
-                Some("PREPARE TRANSACTION"),
-            ),
-            ("PREPARE find_row AS SELECT 1", None),
-            ("PREPARE", None),
         ] {
             assert_eq!(transaction_control_word(sql), word, "{sql}");
         }

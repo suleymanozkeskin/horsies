@@ -116,7 +116,7 @@ def _unreached_app() -> horsies.AsyncHorsies:
     return surface_over(CoreStandIn(True, WireReplyBytes(b'', b''))).app
 
 
-def _assert_input_refused(outcome: object) -> None:
+def _assert_input_refused[R](outcome: horsies.SendOutcome[R]) -> None:
     match outcome:
         case horsies.NotSent(reason=horsies.InvalidCall(code=horsies.InvalidCallCode.INPUT_REFUSED, field='input')):
             return
@@ -257,7 +257,6 @@ _RUN_ID = _PARSED_RUN.value
 _PAUSE = _Pause(wait=_SECOND, token=b'\x00\x01\xff')
 
 
-# SAFETY: `value` is an instance of `value_type`, a Python type expression: the cases give values of different types.
 @pytest.mark.parametrize(
     ('value', 'value_type'),
     [
@@ -283,6 +282,7 @@ _PAUSE = _Pause(wait=_SECOND, token=b'\x00\x01\xff')
         ),
     ],
 )
+# SAFETY: `value` is an instance of `value_type`, and each case has a class of its own.
 def test_a_pydantic_model_that_check_accepts_reads_back_as_the_same_value(value: object, value_type: type[object]) -> None:
     assert check_wire_type(value_type, subject='input') == []
     encoded = encode_value(value)
@@ -311,7 +311,6 @@ def test_a_model_field_that_reads_an_older_stored_form_through_an_alias_gets_the
     assert isinstance(shorter, horsies.Ok), shorter
 
 
-# SAFETY: `union` is a Python type expression, which the standard library has no type for.
 @pytest.mark.parametrize(
     ('value', 'union'),
     [
@@ -322,6 +321,7 @@ def test_a_model_field_that_reads_an_older_stored_form_through_an_alias_gets_the
         pytest.param(_SECOND, float | timedelta, id='a length beside a float'),
     ],
 )
+# SAFETY: `union` is a type expression, and Python 3.13 has no type for those. `value` is a number of one of its members.
 def test_a_number_in_a_union_reads_back_as_the_member_that_wrote_it(value: object, union: object) -> None:
     encoded = encode_value(value)
     assert isinstance(encoded, horsies.Ok), encoded
@@ -335,7 +335,6 @@ class _Mode(enum.Enum):
     SLOW = 'slow'
 
 
-# SAFETY: `declared` is a `Literal` type expression, which the standard library has no type for.
 @pytest.mark.parametrize(
     ('value', 'declared'),
     [
@@ -344,6 +343,7 @@ class _Mode(enum.Enum):
         pytest.param('fast', Literal['fast'], id='a text'),
     ],
 )
+# SAFETY: `declared` is a `Literal` type expression, and Python 3.13 has no type for those. `value` is one that it names.
 def test_a_literal_reads_back_as_the_value_that_its_type_names(value: object, declared: object) -> None:
     encoded = encode_value(value)
     assert isinstance(encoded, horsies.Ok), encoded
@@ -355,7 +355,6 @@ def test_a_literal_reads_back_as_the_value_that_its_type_names(value: object, de
 # --- types that hold themselves ---------------------------------------------------------------------------------------
 
 
-# SAFETY: `value_type` is a Python type expression: the cases give values of different types.
 @pytest.mark.parametrize(
     ('value', 'value_type'),
     [
@@ -364,6 +363,7 @@ def test_a_literal_reads_back_as_the_value_that_its_type_names(value: object, de
         pytest.param(_TaggedRecord(_Currency.EURO, _Version.ONE), _TaggedRecord, id='a record with literals of enum members'),
     ],
 )
+# SAFETY: `value_type` is a class or a generic alias, and Python 3.13 has no type for both. `value` is a value of it.
 def test_a_value_of_a_type_that_names_itself_reads_back_as_the_same_value(value: object, value_type: object) -> None:
     assert check_wire_type(value_type, subject='input') == []
     encoded = encode_value(value)

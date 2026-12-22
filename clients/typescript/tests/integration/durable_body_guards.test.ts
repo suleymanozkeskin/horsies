@@ -45,6 +45,7 @@ const CASES = h.enumOf([
   "STEPS_LEFT_WHILE_A_CALL_RUNS",
   "NEW_SEGMENT_WHILE_A_CALL_RUNS",
   "HANDLES_THE_REFUSAL_OF_A_SECOND_CALL",
+  "HANDLES_THE_REFUSAL_OF_A_SLEEP_OF_ZERO",
   "RECORD_OVER_THE_LIMIT",
   "RECORD_OF_A_CHANGED_TYPE",
   "THROWS_A_MESSAGE_THAT_IS_AN_OBJECT",
@@ -151,6 +152,13 @@ const DEFINITIONS = Definitions({
 
         case "HANDLES_THE_REFUSAL_OF_A_SECOND_CALL":
           return ok(await handledSecondCall(ctx));
+        case "HANDLES_THE_REFUSAL_OF_A_SLEEP_OF_ZERO":
+          return ok(
+            await ctx.sleep(Duration.seconds(0)).then(
+              () => "ANSWERED",
+              () => "REFUSED",
+            ),
+          );
         case "RECORD_OVER_THE_LIMIT": {
           const recorded = await ctx.record(h.string(), () => OVER_THE_RECORD_LIMIT);
 
@@ -222,6 +230,15 @@ describe("a durable body that breaks a rule of its context", () => {
       });
     });
   }
+
+  test("a body that handles the refusal of a sleep of zero: the run is quarantined and the detail names the call and the code", { timeout: TEST_TIMEOUT_MS }, async () => {
+    await onRuntime("guards_refused", async (rt) => {
+      const quarantine = await quarantineOfCase(rt, "HANDLES_THE_REFUSAL_OF_A_SLEEP_OF_ZERO");
+
+      assert.equal(quarantine.reason, "WORKFLOW_CODE_RAISED");
+      assert.match(quarantine.detail, /ctx\.sleep is refused: .*\(DURATION_OUT_OF_RANGE\)/u);
+    });
+  });
 
   test("a recorded value over its limit answers VALUE_TOO_LARGE for the argument compute, and the run goes on", { timeout: TEST_TIMEOUT_MS }, async () => {
     await onRuntime("guards_record", async (rt) => {

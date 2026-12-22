@@ -4,12 +4,14 @@
 import { HorsiesDefect } from "../defect.ts";
 import { BuiltInCode, PROCESS_LOSS_CODES as CORE_PROCESS_LOSS_CODES } from "../_catalog/catalog.ts";
 import { decodeRefusalRecord } from "../_catalog/wire_common.ts";
-import type { RefusalRecord, WireJson, WireJsonObject } from "../_catalog/wire_common.ts";
+import type { DomainRefusalRecord, RefusalRecord, WireJson, WireJsonObject } from "../_catalog/wire_common.ts";
 import { makeErr, makeOk } from "../api/outcomes.ts";
+import { runEndKindOf } from "./end_kind.ts";
 import type { SchemaFailure } from "./schema.ts";
 import { brand } from "./types.ts";
 import type {
   RetryableBuiltInCode,
+  CallerTransactionCode,
   CallName,
   DeployCode,
   DeployError,
@@ -403,12 +405,11 @@ function optionalRecordInstant(obj: WireJsonObject, key: string): Date | undefin
   return val === undefined || val === null ? undefined : instantOf(val, key);
 }
 
-const RUN_END_KINDS: readonly RunEndKind[] = ["COMPLETED", "FAILED", "CANCELLED", "DEADLINE_PASSED"];
-
+/** The end kind at `key`, or `undefined` when the record has no such key. */
 function optionalRunEndKind(obj: WireJsonObject, key: string): RunEndKind | undefined {
   const raw = obj[key];
 
-  return RUN_END_KINDS.find((kind) => kind === raw);
+  return raw === undefined || raw === null ? undefined : runEndKindOf(recordText(obj, key), REFUSAL_SUBJECT);
 }
 
 const NAME_KINDS: readonly NameKind[] = ["TASK", "WORKFLOW", "SCHEDULE", "QUEUE", "RUN_LIMIT"];
@@ -487,10 +488,8 @@ function parseSubjectTarget(
 
 function decodeSubject(record: RefusalRecord): ReasonSubject {
   const target = parseSubjectTarget(record.target);
-  // SAFETY: runtime check and wire contract guarantee this narrowed type.
-  const call = record.call as CallName;
 
-  return target !== undefined ? { call, target } : { call };
+  return target !== undefined ? { call: record.call, target } : { call: record.call };
 }
 
 /** Decode wire refusal JSON metadata bytes into a `WireRefusal`. */
@@ -500,55 +499,34 @@ export function refusalFromWireMeta(meta: Uint8Array): WireRefusal {
   return refusalFromRecord(record);
 }
 
-/** The argument that an `InvalidCall` record names. The core writes it for the class; a record without it is a defect. */
-function requiredCallField(record: RefusalRecord): string {
-  if (record.field === null) {
-    throw new HorsiesDefect(REFUSAL_SUBJECT, "core fact missing: an InvalidCall record has no field");
-  }
-
-  return record.field;
-}
-
 /** Convert a decoded `RefusalRecord` into the `WireRefusal` of its code: a v10 `Reason`, or one of the three wire
  * facts that a call site turns into the outcome of its own call. */
 export function refusalFromRecord(record: RefusalRecord): WireRefusal {
   const subject = decodeSubject(record);
   const detail = record.detail;
-  const p = record.payload;
-  const makers = reqIdMakers();
 
+  // The class names the shared list that holds the code. A test of the generator compares the three lists with the core,
+  // and `tsc` compares them with the three types (`reason_codes.ts`).
   switch (record.refusalClass) {
     case "Transient":
-    case "TRANSIENT_ERROR":
-      return {
-        kind: "TRANSIENT_ERROR",
-        code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ record.code as TransientCode,
-        retry: "LATER",
-        subject,
-        detail,
-      };
+      // SAFETY: the class names the list of the type.
+      return { kind: "TRANSIENT_ERROR", code: record.code as TransientCode, retry: "LATER", subject, detail };
     case "Deploy":
-    case "DEPLOY_ERROR":
-      return {
-        kind: "DEPLOY_ERROR",
-        code: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ record.code as DeployCode,
-        retry: "AFTER_DEPLOYMENT_CHANGE",
-        subject,
-        detail,
-      };
+      // SAFETY: the class names the list of the type.
+      return { kind: "DEPLOY_ERROR", code: record.code as DeployCode, retry: "AFTER_DEPLOYMENT_CHANGE", subject, detail };
     case "InvalidCall":
-    case "INVALID_CALL":
-      return {
-        kind: "INVALID_CALL",
-        code: /* SAFETY: core refusal envelope narrows to the declared refusal union for this operation. */ record.code as InvalidCallCode,
-        retry: "AFTER_CALL_CHANGE",
-        subject,
-        detail,
-        field: requiredCallField(record),
-      };
-    default:
-      break;
+      // SAFETY: the class names the list of the type.
+      return { kind: "INVALID_CALL", code: record.code as InvalidCallCode, retry: "AFTER_CALL_CHANGE", subject, detail, field: record.field };
+    case "Domain":
+      return domainRefusalOf(record, subject);
   }
+}
+
+/** The `WireRefusal` of a refusal with a code of its own. Defect: a record that lacks a fact of its code. */
+function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): WireRefusal {
+  const detail = record.detail;
+  const p = record.payload;
+  const makers = reqIdMakers();
 
   switch (record.code) {
     case "KEY_CONFLICT":
@@ -1098,7 +1076,7 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
       // cause is that code.
       const rawCause = recordObject(p, "cause");
       // SAFETY: core refusal envelope narrows the code of each cause class to the declared catalogs.
-      const cause = recordText(rawCause, "code") as TransientCode | DeployCode;
+      const cause = recordText(rawCause, "code") as TransientCode | DeployCode | CallerTransactionCode;
 
       return {
         kind: "CALLER_TRANSACTION_FAILED",
@@ -1110,11 +1088,11 @@ export function refusalFromRecord(record: RefusalRecord): WireRefusal {
       };
     }
 
-    default:
-      throw new HorsiesDefect(
-        "refusalFromRecord",
-        `unrecognized wire refusal class=${record.refusalClass} code=${record.code}`,
-      );
+    case "CHILD_STEP_RELEASED":
+    case "TRANSACTION_ALREADY_ABORTED":
+      // The core refuses no call with these codes: the first is how a step ended, the second is a cause of
+      // `CALLER_TRANSACTION_FAILED`.
+      throw new HorsiesDefect(REFUSAL_SUBJECT, `core fact unknown: a call was refused with ${record.code}, which is no refusal of a call`);
   }
 }
 

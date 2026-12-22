@@ -110,10 +110,10 @@ pub use session_lock::{
     LockSession, LockStatement, SessionEnd, SessionLockFailure, SESSION_LOCK_RECONNECT_FIRST,
     SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
-pub(crate) use statement::FirstRows;
+pub(crate) use statement::{starts_with_words, CountedFirstRows, FirstRows};
 pub use statement::{
-    BoundStatement, ParameterBinder, ParameterType, SqlScript, StatementProtocol, TypedStatement,
-    CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    BoundStatement, CommandCount, CountedRows, ParameterBinder, ParameterType, SqlScript,
+    StatementProtocol, TypedStatement, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 pub use tls::{
     plan_tls, probe_default_tls_files, AttemptOrder, ClientFile, ClientIdentity, DefaultFile,

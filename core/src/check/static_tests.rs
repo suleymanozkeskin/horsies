@@ -336,7 +336,7 @@ impl Fixture {
                 workflow_name: "wf.g".to_owned(),
                 version: 1.into(),
                 check_input: Vec::new(),
-                blueprint: one_task_blueprint(),
+                answer: BuilderAnswer::Graph(one_task_blueprint()),
                 node_sites: BTreeMap::new(),
             }],
             task_facts: Vec::new(),
@@ -481,7 +481,7 @@ fn node(seq: i32, id: &str, deps: Vec<GraphEdge>) -> GraphNodeSpec {
 }
 
 fn set_blueprint(f: &mut Fixture, blueprint: GraphBlueprint) {
-    f.blueprints[0].blueprint = blueprint;
+    f.blueprints[0].answer = BuilderAnswer::Graph(blueprint);
 }
 
 fn both_end() -> GraphEndRule {
@@ -1966,8 +1966,11 @@ fn a_graph_that_starts_another_graph_is_not_reported() {
     fixture.defs.workflow_versions[0]
         .step_definitions
         .push(WaitTarget::Workflow("wf.d".to_owned()));
+    let BuilderAnswer::Graph(graph) = &mut fixture.blueprints[0].answer else {
+        panic!("the fixture holds a graph");
+    };
     if let crate::workflow_engine::graph_runtime::GraphNodeKind::ChildWorkflow(spec) =
-        &mut fixture.blueprints[0].blueprint.nodes[0].kind
+        &mut graph.nodes[0].kind
     {
         spec.workflow_name = "wf.d".to_owned();
     }
@@ -2144,6 +2147,49 @@ fn a_blueprint_text_over_the_bound_is_graph_too_large() {
         crate::check::rules::route_of(&problem),
         crate::check::rules::BlueprintProblemRoute::Code(CheckProblemCode::GraphTooLarge)
     );
+}
+
+#[test]
+fn a_builder_whose_data_is_above_the_bound_has_the_one_problem_graph_too_large_at_its_version() {
+    let site = source_location("app/flows.py", 12, 1);
+    let mut fixture = Fixture::clean();
+    fixture.declared_edits.push(Box::new({
+        let site = site.clone();
+        move |declared| {
+            let version = declared
+                .workflow_versions
+                .iter_mut()
+                .find(|version| version.workflow_name == "wf.g")
+                .expect("the clean definitions list the graph");
+            version.site = DefinitionSite::Captured(site);
+        }
+    }));
+    fixture.blueprints[0].answer = BuilderAnswer::DataTooLong {
+        length: GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM + 1,
+        maximum: GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM,
+    };
+    let problems = problems_with_location(fixture);
+    let [problem] = problems.as_slice() else {
+        panic!("one problem, not {problems:?}");
+    };
+    assert_eq!(problem.code, CheckProblemCode::GraphTooLarge);
+    assert_eq!(problem.location, ProblemLocation::at_source(site));
+}
+
+#[test]
+fn graph_blueprint_data_above_the_bound_is_an_answer_and_a_refused_field_is_an_error() {
+    let long = " ".repeat(GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM + 1);
+    assert_eq!(
+        BuilderAnswer::of_data(&long),
+        Ok(BuilderAnswer::DataTooLong {
+            length: GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM + 1,
+            maximum: GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM,
+        })
+    );
+    assert!(matches!(
+        BuilderAnswer::of_data("{}"),
+        Err(GraphBlueprintDataRefused::FieldRefused { .. })
+    ));
 }
 
 #[test]
@@ -3972,8 +4018,10 @@ fn a_definition_problem_carries_the_captured_site_of_the_definition() {
 fn a_node_problem_carries_the_captured_site_of_the_node_making_call() {
     let site = source_location("app/flows.ts", 21, 3);
     let mut fixture = Fixture::clean();
-    fixture.blueprints[0].blueprint =
-        bp(vec![node(1, "a", vec![]), node(2, "a", vec![])], both_end());
+    set_blueprint(
+        &mut fixture,
+        bp(vec![node(1, "a", vec![]), node(2, "a", vec![])], both_end()),
+    );
     fixture.blueprints[0]
         .node_sites
         .insert(2, DefinitionSite::Captured(site.clone()));
@@ -3982,6 +4030,35 @@ fn a_node_problem_carries_the_captured_site_of_the_node_making_call() {
         .iter()
         .find(|problem| problem.code == CheckProblemCode::NodeIdRepeated)
         .expect("the second node repeats the id");
+    assert_eq!(problem.location, ProblemLocation::at_source(site));
+}
+
+#[test]
+fn a_problem_of_the_join_of_a_node_names_the_node_and_points_at_the_call_that_made_it() {
+    let site = source_location("app/flows.ts", 34, 7);
+    let mut fixture = Fixture::clean();
+    let waiting = node(2, "b", vec![GraphEdge::succeeded(1)]).with_join_rule(
+        crate::workflow_engine::graph_runtime::GraphJoinRule::QuorumOf { min_met: 2 },
+    );
+    set_blueprint(
+        &mut fixture,
+        bp(
+            vec![node(1, "a", vec![]), waiting],
+            GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        ),
+    );
+    fixture.blueprints[0]
+        .node_sites
+        .insert(2, DefinitionSite::Captured(site.clone()));
+    let problems = problems_with_location(fixture);
+    let problem = problems
+        .iter()
+        .find(|problem| problem.code == CheckProblemCode::QuorumAboveDependencyCount)
+        .expect("the quorum is above the members of the join");
+    assert_eq!(
+        problem.detail.as_str(),
+        "the join that the node `b` waits for needs 2 members, and it has 1"
+    );
     assert_eq!(problem.location, ProblemLocation::at_source(site));
 }
 

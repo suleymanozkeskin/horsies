@@ -18,15 +18,26 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
-from typing import Any, Final, cast
+from typing import Final
 
 import horsies
 from tests.answer_record import OutcomeKinds, RecordWriter, compact, kinds_of, print_never_read, write_record
 from tests.context_answer_outcomes import write_context_record
-from tests.neutral_outcomes import Json, kind_of_class, neutral
+from tests.json_values import (
+    Json,
+    JsonObject,
+    list_of,
+    object_of,
+    objects_in,
+    objects_of,
+    parsed,
+    text_of,
+    whole_number_of,
+)
+from tests.neutral_outcomes import kind_of_class, neutral
 from tests.spec_call_outcomes import LOST_REPLY_REASONS, outcomes_of_calls
 from tests.wire_answer_calls import CALLS, WORKFLOW_UUID, Call, CoreStandIn, outcome_on, surface_over
 from tests.wire_answer_samples import FIXTURES, AnswerSample, AnswerShapes, SampleValues, WireReplyBytes, event_samples
@@ -36,8 +47,15 @@ RECORDED_REFUSALS: Final = FIXTURES / 'refusal_outcomes.json'
 
 # --- What the core guarantees and a shape does not state
 
-_EVENTS: Final[dict[str, object]] = event_samples()
+_EVENTS: Final[dict[str, Json]] = event_samples()
 _POSITION: Final[str] = horsies.FeedPosition('EVENT', 1, 9).to_text()
+
+
+def _family_of(event: Json) -> str:
+    """The family of a wire event: `["FeedNotice", [<family>, <notice>]]` (`core/tests/fixtures/event_wire/vectors.json`)."""
+    _, notice = list_of(event)
+    return text_of(list_of(notice)[0])
+
 
 _OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = {
     'send_task_in_caller': {'verb': ('task_send', 'task_send_keyed'), 'definition': ('task',)},
@@ -54,8 +72,7 @@ _OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = {
     },
     'signal_workflow_in_caller': {'verb': ('signal',), 'definition': ('signal_target',)},
     'signal_or_start_workflow_in_caller': {'verb': ('signal_or_start',), 'definition': ('workflow',)},
-    # SAFETY: a wire event is `["FeedNotice", [<family>, <notice>]]` (`core/tests/fixtures/event_wire/vectors.json`)
-    'read_history': {'notice': tuple(name for name, wire in _EVENTS.items() if cast('Any', wire)[1][0] == 'WorkflowRun')},
+    'read_history': {'notice': tuple(name for name, event in _EVENTS.items() if _family_of(event) == 'WorkflowRun')},
     'repeat': {
         'repaired': (
             'send_task',
@@ -123,12 +140,14 @@ _END_BY_OUTCOME: Final[Mapping[str, str]] = {
 """The end of a step by its outcome. A step that was skipped or released, or that is open, has no end."""
 
 
-# SAFETY: the functions below read and complete the JSON of one answer; each member that they name is in the shape of its operation (`shapes.json`).
-def _settle_step(step: dict[str, Any]) -> bool:
+# The functions below read and complete the JSON of one answer. Each member that they name is in the shape of its operation
+# (`shapes.json`), and a kind that they do not name fails with its name.
+
+
+def _settle_step(step: JsonObject) -> bool:
     """The state, the end and the times of a step follow from its outcome (`broker/workflow_reads.rs`)."""
-    outcome: dict[str, Any] = step.get('outcome') or {'kind': 'none'}
-    kind: str = outcome['kind']
-    match kind:
+    outcome = object_of(step.get('outcome') or {'kind': 'none'})
+    match text_of(outcome['kind']):
         case 'none':
             # An ended step with no outcome is a join, or the record of a call whose answer is no value.
             step['state'] = step['state'] if step['state'] in _OPEN_STATES else 'SUCCEEDED'
@@ -142,19 +161,20 @@ def _settle_step(step: dict[str, Any]) -> bool:
         case 'child_step_released':
             step.update(state='RELEASED', end=None, kind='CHILD', child_workflow_run_id=outcome['child'])
             step['ended_at'] = outcome['released_at']
-        case _:
-            step['end'] = _END_BY_OUTCOME[kind]
+        case kind:
+            end = _END_BY_OUTCOME[kind]
             by_end = {'COMPLETED': 'SUCCEEDED', 'FAILED': 'FAILED'}
             # A child step whose run was cancelled is stored as failed; a step that the run stopped, as cancelled.
-            step['state'] = by_end.get(step['end'], 'CANCELLED' if step['state'] == 'CANCELLED' else 'FAILED')
+            step['end'] = end
+            step['state'] = by_end.get(end, 'CANCELLED' if step['state'] == 'CANCELLED' else 'FAILED')
     is_open = step['state'] in _OPEN_STATES
     return is_open == (step.get('ended_at') is None)
 
 
-def _settle_attempt(attempt: dict[str, Any]) -> bool:
+def _settle_attempt(attempt: JsonObject) -> bool:
     """The end of an attempt follows from its cause, and an ended attempt has a worker and its times."""
-    ended = attempt['status']['kind'] == 'final'
-    match attempt['cause']['kind']:
+    status = object_of(attempt['status'])
+    match text_of(object_of(attempt['cause'])['kind']):
         case 'no_cause':
             end = 'COMPLETED'
         case 'cancel':
@@ -163,143 +183,87 @@ def _settle_attempt(attempt: dict[str, Any]) -> bool:
             end = 'DEADLINE_PASSED'
         case 'stopped_at_stop_request':
             return False
-        case _:
+        case 'built_in' | 'declared_error':
             end = 'FAILED'
-    if ended:
-        attempt['status']['end'] = end
-    return not ended or all(attempt.get(name) is not None for name in ('worker_id', 'claimed_at', 'ended_at', 'ended_by'))
+        case other:
+            raise AssertionError(f'an attempt has a cause of the unknown kind {other!r}')
+    if status['kind'] != 'final':
+        return True
+    status['end'] = end
+    return all(attempt.get(name) is not None for name in ('worker_id', 'claimed_at', 'ended_at', 'ended_by'))
 
 
-def _settle_listed_run(run: dict[str, Any]) -> bool:
+def _settle_listed_run(run: JsonObject) -> bool:
     """The kind of a listed run, its form, its state and its version agree."""
-    of_task = run['run']['kind'] == 'task'
+    of_task = object_of(run['run'])['kind'] == 'task'
     return (
         of_task
         == (run['form'] == 'TASK')
-        == (run['state']['kind'] == 'task')
+        == (object_of(run['state'])['kind'] == 'task')
         == (run.get('workflow_version') is None)
     )
 
 
-def _error_data_fits(value: object, area: bytes) -> bool:
-    """Whether each end with error data has the data of its code: only an end whose body returned a failed outcome holds
-    a stored outcome, and it always does."""
-    match value:
-        case dict():
-            # SAFETY: a part of the parsed JSON of an answer; a value slot has `offset` and `length`
-            members = cast('dict[str, Any]', value)
-            code = _end_code_of(members)
-            data = members.get('data', members.get('error_data'))
-            if code is not None and ('data' in members or 'error_data' in members or code == _RETURNED_CODE):
-                slot = data['value'] if data is not None and data['kind'] == 'decoded' else None
-                stored = None if slot is None else area[slot['offset'] : slot['offset'] + slot['length']]
-                erased = data is not None and slot is None
-                if not erased and (stored == _RETURNED_OUTCOME) != (code == _RETURNED_CODE):
-                    return False
-            return all(_error_data_fits(member, area) for member in members.values())
-        case list():
-            return all(_error_data_fits(item, area) for item in cast('list[object]', value))
-        case _:
-            return True
+def _error_data_fits(part: JsonObject, area: bytes) -> bool:
+    """Whether an end with error data has the data of its code: only an end whose body returned a failed outcome holds a
+    stored outcome, and it always does. An object that is no failed end fits."""
+    code = _end_code_of(part)
+    if code is None or not ('data' in part or 'error_data' in part or code == _RETURNED_CODE):
+        return True
+    held = part.get('data', part.get('error_data'))
+    data = None if held is None else object_of(held)
+    slot = object_of(data['value']) if data is not None and data['kind'] == 'decoded' else None
+    is_erased = data is not None and slot is None
+    return is_erased or (_bytes_of(slot, area) == _RETURNED_OUTCOME) == (code == _RETURNED_CODE)
+
+
+def _bytes_of(slot: JsonObject | None, area: bytes) -> bytes | None:
+    if slot is None:
+        return None
+    offset = whole_number_of(slot['offset'])
+    return area[offset : offset + whole_number_of(slot['length'])]
 
 
 _RETURNED_CODE: Final[str] = 'FAILED_OUTCOME_RETURNED'
 
 
-# SAFETY: `members` is an object of the parsed JSON of an answer: the end of a run or of a step has `code`, the end of an attempt or of a task run `cause`.
-def _end_code_of(members: Mapping[str, Any]) -> str | None:
-    """The code of a failed end: its own `code`, or the code of its `cause`. `None`: the object is no failed end."""
-    if members.get('kind') == 'failed':
-        return members['code']
-    cause = members.get('cause')
-    if not isinstance(cause, dict) or 'error_data' not in members and 'attempt' not in members:
+def _end_code_of(part: JsonObject) -> str | None:
+    """The code of a failed end: its own `code` (the end of a run or of a step), or the code of its `cause` (the end of an
+    attempt or of a task run). `None`: the object is no failed end."""
+    if part.get('kind') == 'failed':
+        return text_of(part['code'])
+    cause = part.get('cause')
+    if not isinstance(cause, dict) or ('error_data' not in part and 'attempt' not in part):
         return None
-    of_cause = cast('dict[str, Any]', cause)
-    match of_cause['kind']:
+    match text_of(cause['kind']):
         case 'built_in':
-            return of_cause['code']
+            return text_of(cause['code'])
         case 'declared_error':
-            return of_cause['error']['code']
-        case _:
+            return text_of(object_of(cause['error'])['code'])
+        case 'no_cause' | 'cancel' | 'deadline' | 'stopped_at_stop_request':
             return None
+        case other:
+            raise AssertionError(f'an end has a cause of the unknown kind {other!r}')
 
 
-def settle(operation: str, sample: AnswerSample) -> bool:
-    """Gives the members of an answer that depend on another member the value that the core gives them. `False`: the core
-    never makes such an answer."""
-    return _settle_answer(operation, sample.answer) and _error_data_fits(sample.answer, sample.values)
-
-
-def _settle_answer(operation: str, answer: dict[str, Any]) -> bool:
-    match operation:
-        case 'read_step':
-            return _settle_step(answer)
-        case 'read_steps':
-            return all(_settle_step(step) for step in answer['items'])
-        case 'read_attempts':
-            return all(_settle_attempt(attempt) for attempt in answer['attempts'])
-        case 'list_runs':
-            return all(_settle_listed_run(run) for run in answer['items'])
-        case 'list_limit_runs':
-            return all(_settle_listed_run(limited['summary']) for limited in answer['runs'])
-        case 'check_live':
-            return answer['kind'] != 'problems' or bool(answer['problems'])
-        case _ if operation in _WORKFLOW_READS:
-            return all(_settle_workflow_detail(detail) for detail in _workflow_details(answer))
-        case _ if operation in _IN_CALLER:
-            return all(_named_runs(answer))
-        case _:
-            return True
-
-
-def _named_runs(value: object) -> Iterator[bool]:
-    """For each list of the runs of a held call, whether it names one: a held call always names its runs."""
-    match value:
-        case dict():
-            for name, member in cast('dict[str, object]', value).items():
-                if name == 'runs':
-                    yield bool(member)
-                yield from _named_runs(member)
-        case list():
-            for item in cast('list[object]', value):
-                yield from _named_runs(item)
-        case _:
-            return
-
-
-def _definitions_in(value: object) -> Iterator[Mapping[str, Any]]:
-    """The definition of each held call in an answer."""
-    match value:
-        case dict():
-            # SAFETY: a part of the parsed JSON of an answer
-            for name, member in cast('dict[str, Any]', value).items():
-                if name == 'definition':
-                    yield member
-                else:
-                    yield from _definitions_in(member)
-        case list():
-            for item in cast('list[object]', value):
-                yield from _definitions_in(item)
-        case _:
-            return
-
-
-def _names_the_target(call: str, definition: Mapping[str, Any]) -> bool:
+def _names_the_target(call: str, definition: JsonObject) -> bool:
     """Whether a held call of `call` has `definition`: a call by an id names no definition, and the others name the one
     of their target."""
     by_id, graph = 'by id' in call, 'graph' in call
-    match definition['kind']:
+    match text_of(definition['kind']):
         case 'workflow':
-            fits = (definition['form']['kind'] == 'graph') == graph == (definition['workflow_name'] == 'sample_graph')
-            return fits and not by_id
+            is_graph = object_of(definition['form'])['kind'] == 'graph'
+            return is_graph == graph == (definition['workflow_name'] == 'sample_graph') and not by_id
         case 'workflow_by_id':
-            return by_id and (definition['form']['kind'] == 'graph') == graph
+            return by_id and (object_of(definition['form'])['kind'] == 'graph') == graph
         case 'task':
             return not by_id
         case 'task_by_id':
             return by_id
-        case _:
+        case 'signal_target':
             return True
+        case other:
+            raise AssertionError(f'a held call has a definition of the unknown kind {other!r}')
 
 
 _OUTBOX_ANSWERS: Final[frozenset[str]] = frozenset({'queued', 'app_outbox', 'deferred', 'outboxed'})
@@ -312,28 +276,51 @@ _WORKFLOW_READS: Final[frozenset[str]] = frozenset(
 """The operations whose answer holds the facts of one workflow run."""
 
 
-def _workflow_details(value: object) -> Iterator[dict[str, Any]]:
+def _workflow_details(answer: Json) -> Iterator[JsonObject]:
     """The facts of each workflow run in an answer: the objects that name a form beside a workflow run id."""
-    match value:
-        case dict():
-            # SAFETY: a part of the parsed JSON of an answer
-            members = cast('dict[str, Any]', value)
-            if 'run' in members and isinstance(members['run'], dict) and 'form' in members['run']:
-                yield members
-            for member in members.values():
-                yield from _workflow_details(member)
-        case list():
-            for item in cast('list[object]', value):
-                yield from _workflow_details(item)
-        case _:
-            return
+    for part in objects_in(answer):
+        run = part.get('run')
+        if isinstance(run, dict) and 'form' in run:
+            yield part
 
 
-def _settle_workflow_detail(detail: dict[str, Any]) -> bool:
+def _settle_workflow_detail(detail: JsonObject) -> bool:
     """Only a graph run ends with an unmet end join."""
-    if str((detail.get('end') or {'kind': 'open'})['kind']).startswith('end_join_not_met'):
-        detail['run']['form'] = 'GRAPH'
+    end = detail.get('end')
+    if end is not None and text_of(object_of(end)['kind']).startswith('end_join_not_met'):
+        object_of(detail['run'])['form'] = 'GRAPH'
     return True
+
+
+def _names_its_runs(answer: JsonObject) -> bool:
+    """A held call always names its runs."""
+    return all(bool(part['runs']) for part in objects_in(answer) if 'runs' in part)
+
+
+_SETTLES: Final[Mapping[str, Callable[[JsonObject], bool]]] = {
+    'read_step': _settle_step,
+    'read_steps': lambda answer: all(map(_settle_step, objects_of(answer['items']))),
+    'read_attempts': lambda answer: all(map(_settle_attempt, objects_of(answer['attempts']))),
+    'list_runs': lambda answer: all(map(_settle_listed_run, objects_of(answer['items']))),
+    'list_limit_runs': lambda answer: all(
+        _settle_listed_run(object_of(limited['summary'])) for limited in objects_of(answer['runs'])
+    ),
+    'check_live': lambda answer: answer['kind'] != 'problems' or bool(answer['problems']),
+    **dict.fromkeys(_WORKFLOW_READS, lambda answer: all(map(_settle_workflow_detail, _workflow_details(answer)))),
+    **dict.fromkeys(_IN_CALLER, _names_its_runs),
+}
+"""What gives the members of an answer that depend on another member the value that the core gives them, by operation.
+`False`: the core never makes such an answer. In the answers of the other operations each member stands for itself."""
+
+assert _SETTLES.keys() <= CALLS.keys(), 'a name in this table is no operation'
+
+
+def settle(operation: str, sample: AnswerSample) -> bool:
+    """Settles the answer of `sample` in place. `False`: the core never makes such an answer."""
+    settles = _SETTLES.get(operation)
+    if settles is not None and not settles(object_of(sample.answer)):
+        return False
+    return all(_error_data_fits(part, sample.values) for part in objects_in(sample.answer))
 
 
 def _form_that_reads(call: str) -> str | None:
@@ -343,20 +330,23 @@ def _form_that_reads(call: str) -> str | None:
     return 'GRAPH' if call.endswith(('.graph', '(graph)')) else 'DURABLE_FUNCTION'
 
 
-def can_read(operation: str, call: str, answer: Mapping[str, Any]) -> bool:
+def can_read(operation: str, call: str, answer: Json) -> bool:
     """Whether the core gives `answer` to `call`: another call of the same operation can have other variants."""
     if operation in _WORKFLOW_READS:
         form = _form_that_reads(call)
-        return form is None or all(detail['run']['form'] == form for detail in _workflow_details(answer))
+        return form is None or all(object_of(detail['run'])['form'] == form for detail in _workflow_details(answer))
     if operation not in _IN_CALLER:
         return True
-    if call.startswith('outbox_transaction.') != (answer['kind'] in _OUTBOX_ANSWERS):
+    members = object_of(answer)
+    kind = text_of(members['kind'])
+    if call.startswith('outbox_transaction.') != (kind in _OUTBOX_ANSWERS):
         return False
-    if not all(_names_the_target(call, definition) for definition in _definitions_in(answer)):
+    definitions = [object_of(part['definition']) for part in objects_in(answer) if 'definition' in part]
+    if not all(_names_the_target(call, definition) for definition in definitions):
         return False
-    written = answer['kind'] == 'written' or answer.get('outcome', {}).get('kind') == 'written'
-    may_be_written = answer['kind'] in ('written', 'horsies', 'held') and 'rerun' in call or 'send' in call
-    return answer['kind'] in _OUTBOX_ANSWERS or not may_be_written or written != ('_keyed' in call)
+    is_written = kind == 'written' or object_of(members.get('outcome', {})).get('kind') == 'written'
+    may_be_written = kind in ('written', 'horsies', 'held') and 'rerun' in call or 'send' in call
+    return kind in _OUTBOX_ANSWERS or not may_be_written or is_written != ('_keyed' in call)
 
 
 # --- The kinds of an outcome
@@ -394,18 +384,29 @@ def spec_id_of(call: str) -> str:
 # --- The record
 
 
+@dataclass(frozen=True)
+class NotForThisCall:
+    """The call raises a defect for the reply. An answer: a held send does not read the answer of a held start. A refusal: it
+    names a run of the other kind, or a class that only another call of the operation meets."""
+
+    defect: str
+
+
+def _outcome_of_reply(runner: asyncio.Runner, call: Call, core: CoreStandIn) -> Json | NotForThisCall:
+    """The neutral outcome of `call` when `core` answers it."""
+    try:
+        outcome = outcome_on(runner, call(surface_over(core)))
+    except horsies.HorsiesDefect as defect:
+        return NotForThisCall(str(defect))
+    return neutral(outcome)
+
+
 def outcomes_of(runner: asyncio.Runner, operation: str, sample: AnswerSample) -> dict[str, Json]:
-    """The neutral outcome of each call that reads `sample`. A call that the answer is not for raises a defect: it has
-    no entry (a held send does not read the answer of a held start)."""
-    found: dict[str, Json] = {}
-    for name, call in CALLS[operation].items():
-        if not can_read(operation, name, sample.answer):
-            continue
-        try:
-            found[name] = neutral(outcome_on(runner, call(surface_over(CoreStandIn(True, sample.reply())))))
-        except horsies.HorsiesDefect:
-            continue
-    return found
+    """The neutral outcome of each call that reads `sample`. A call that the answer is not for has no entry."""
+    core = CoreStandIn(True, sample.reply())
+    readers = {name: call for name, call in CALLS[operation].items() if can_read(operation, name, sample.answer)}
+    outcomes = {name: _outcome_of_reply(runner, call, core) for name, call in readers.items()}
+    return {name: outcome for name, outcome in outcomes.items() if not isinstance(outcome, NotForThisCall)}
 
 
 @dataclass(frozen=True)
@@ -420,7 +421,7 @@ class AppFamily:
         return tuple(CALLS)
 
     def answer_type(self, shapes: AnswerShapes, operation: str) -> int:
-        return shapes.operations[operation]['answer']
+        return shapes.answer_of_operation[operation]
 
     def sample_values(self, operation: str) -> SampleValues:
         return sample_values_of(operation)
@@ -440,14 +441,20 @@ class AppFamily:
 # --- The refusals
 
 
-# SAFETY: a record of `refusals.json` is a JSON object; `field` holds the text of each client family (`answer_fixtures.rs`).
-def refusal_records() -> list[dict[str, Any]]:
-    """Each refusal record of the core, with the texts of the Python client."""
-    fixture = json.loads((FIXTURES / 'refusals.json').read_text(encoding='utf-8'))
-    return [
-        {**record, 'field': record['field']['PYTHON']} if isinstance(record.get('field'), dict) else record
-        for record in fixture['records']
-    ]
+@cache
+def _refusal_fixture() -> JsonObject:
+    """`refusals.json`, which `answer_fixtures.rs` writes."""
+    return object_of(parsed((FIXTURES / 'refusals.json').read_text(encoding='utf-8')))
+
+
+def refusal_records() -> list[JsonObject]:
+    """Each refusal record of the core, with the texts of the Python client: `field` holds a text for each client family."""
+
+    def in_python(record: JsonObject) -> JsonObject:
+        field = record.get('field')
+        return {**record, 'field': field['PYTHON']} if isinstance(field, dict) else record
+
+    return [in_python(record) for record in objects_of(_refusal_fixture()['records'])]
 
 
 _REPAIRED_BY_THE_SAME_CALL: Final[frozenset[str]] = frozenset(
@@ -468,60 +475,45 @@ _CODES_OF_AN_ATTEMPT: Final[frozenset[str]] = frozenset({'COMMAND_ON_OWN_RUN'})
 
 def refusal_codes_of(operation: str, call: str) -> frozenset[str]:
     """The refusal codes that the core can give to `call`, a call of `operation`."""
-    fixture = json.loads((FIXTURES / 'refusals.json').read_text(encoding='utf-8'))
-    listed = {code for index in fixture['codes_of_operations'][operation] for code in fixture['code_lists'][index]}
+    code_lists = list_of(_refusal_fixture()['code_lists'])
+    of_operation = map(whole_number_of, list_of(object_of(_refusal_fixture()['codes_of_operations'])[operation]))
+    listed = {text_of(code) for index in of_operation for code in list_of(code_lists[index])}
     of_attempt = _CODES_OF_AN_ATTEMPT if call.startswith('no_wait_app.') else frozenset[str]()
     return frozenset({*listed, _lost_reply_code_of(operation), *of_attempt})
 
 
-@dataclass(frozen=True)
-class RecordNotForThisCall:
-    """The call raises a defect for the record: it names a run of the other kind, or a class that only another call of
-    the operation meets."""
+def _refused_by(record: JsonObject) -> CoreStandIn:
+    """A core that refuses each call with `record`."""
+    return CoreStandIn(False, WireReplyBytes(json.dumps(record).encode('utf-8'), b''))
 
 
-def refused_outcome(runner: asyncio.Runner, call: Call, record: Mapping[str, Any]) -> object | RecordNotForThisCall:
-    """The outcome of `call` when the core refuses it with `record`."""
-    reply = WireReplyBytes(json.dumps(record).encode('utf-8'), b'')
-    try:
-        return outcome_on(runner, call(surface_over(CoreStandIn(False, reply))))
-    except horsies.HorsiesDefect:
-        return RecordNotForThisCall()
-
-
-def refusal_outcomes(
-    runner: asyncio.Runner,
-) -> tuple[dict[int, dict[str, Json]], dict[str, dict[str, OutcomeKinds]]]:
+def refusal_outcomes(runner: asyncio.Runner) -> tuple[dict[int, JsonObject], dict[str, dict[str, OutcomeKinds]]]:
     """The neutral reason of each record that some call takes, by its index, and the outcomes of each call by the class
     of the refusal. Two codes of one class that a call answers in two ways are an error of the client."""
     records = refusal_records()
-    reasons: dict[int, dict[str, Json]] = {}
+    reasons: dict[int, JsonObject] = {}
     of_calls: dict[str, dict[str, OutcomeKinds]] = {}
     for operation, calls in CALLS.items():
         for name, call in calls.items():
             codes = refusal_codes_of(operation, name)
             of_classes = of_calls.setdefault(name, {})
             for index, record in enumerate(records):
-                if record['code'] not in codes:
+                if text_of(record['code']) not in codes:
                     continue
-                outcome = refused_outcome(runner, call, record)
-                if isinstance(outcome, RecordNotForThisCall):
+                outcome = _outcome_of_reply(runner, call, _refused_by(record))
+                if isinstance(outcome, NotForThisCall):
                     continue
-                found = neutral(outcome)
-                kinds = kinds_of(found)
+                kinds = kinds_of(outcome)
                 if kinds not in kinds_of_spec()[spec_id_of(name)]:
                     continue
-                assert of_classes.setdefault(record['class'], kinds) == kinds, (name, record, kinds)
+                assert of_classes.setdefault(text_of(record['class']), kinds) == kinds, (name, record, kinds)
                 if kinds.reason is not None:
-                    # SAFETY: a neutral outcome with a reason is an object with the object `reason`.
-                    reason = cast('dict[str, dict[str, Json]]', found)['reason']
+                    reason = object_of(object_of(outcome)['reason'])
                     assert reasons.setdefault(index, reason) == reason, (name, record, reason)
     return reasons, of_calls
 
 
-def refusal_record_text(
-    reasons: Mapping[int, Mapping[str, Json]], of_calls: Mapping[str, Mapping[str, OutcomeKinds]]
-) -> str:
+def refusal_record_text(reasons: Mapping[int, JsonObject], of_calls: Mapping[str, Mapping[str, OutcomeKinds]]) -> str:
     """The text of `refusal_outcomes.json`: one line for each reason and for each call."""
     lines = [f'{json.dumps(str(index))}:{compact(reason)}' for index, reason in sorted(reasons.items())]
     calls = [
@@ -542,7 +534,7 @@ def main() -> None:
     text = refusal_record_text(reasons, of_calls)
     _ = RECORDED_REFUSALS.write_text(text, encoding='utf-8')
     print(f'{len(reasons)} reasons and {len(of_calls)} calls in {RECORDED_REFUSALS} ({len(text):,} bytes)')
-    unread = sorted({record['code'] for index, record in enumerate(refusal_records()) if index not in reasons})
+    unread = sorted({text_of(record['code']) for index, record in enumerate(refusal_records()) if index not in reasons})
     print(f'records whose reason no call gives: {unread}')
 
 

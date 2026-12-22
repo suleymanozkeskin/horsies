@@ -930,6 +930,26 @@ impl Graph for BadGraphPanics {
     }
 }
 
+/// The static input of its node is above the stored value limit of a cluster with the default settings (8 MiB).
+struct GraphWithLargeNodeInput;
+impl Graph for GraphWithLargeNodeInput {
+    const NAME: &'static str = "graph_with_large_node_input";
+    const VERSION: u16 = 1;
+    const BODY_FACTS: BodyFacts = BodyFacts::written_by_workflow_attribute();
+    type Input = ();
+    type Output = i64;
+    fn spec() -> GraphSpec<Self> {
+        GraphSpec::new(Execution::Shared, RunDeadline::NoDeadline, ())
+            .queue(Q_DEFAULT)
+            .retention(Retention::days(7))
+    }
+    fn build(g: &mut GraphBuilder, _input: ()) -> GraphEnd<i64> {
+        let tenant = "x".repeat(8 * 1024 * 1024);
+        let large = g.task("large", GoodTask::call(KeyedIn { tenant, id: 1 }));
+        g.end(&large, AllOf::new().completed(&large))
+    }
+}
+
 fn has_code(err: &horsies::InvalidConfig, code: CheckProblemCode) -> bool {
     err.problems.iter().any(|p| p.code == code)
 }
@@ -1500,6 +1520,24 @@ fn graph_static_checks_catch_duplicate_node_quorum_sink_and_panic() {
     .expect_err("builder panic must fail check");
     assert!(
         has_code(&err, CheckProblemCode::GraphBuilderRaisedOnCheckInput),
+        "{err:?}"
+    );
+}
+
+#[test]
+fn a_node_input_above_the_stored_value_limit_has_its_own_code_and_is_no_builder_that_raised() {
+    let err = horsies::check(
+        &Definitions::new()
+            .task::<GoodTask>()
+            .graph::<GraphWithLargeNodeInput>(),
+    )
+    .expect_err("the node input is above the stored value limit");
+    assert!(
+        has_code(&err, CheckProblemCode::NodeInputTooLarge),
+        "{err:?}"
+    );
+    assert!(
+        !has_code(&err, CheckProblemCode::GraphBuilderRaisedOnCheckInput),
         "{err:?}"
     );
 }

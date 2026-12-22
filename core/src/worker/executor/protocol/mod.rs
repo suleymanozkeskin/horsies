@@ -188,8 +188,8 @@
 //!
 //! - The parent frame `cancel_run` with its `target`: `isolated` with the
 //!   `task_id`, or `shared` with the `dispatch` and the `task_id`. The
-//!   cancel statement has moved the row to history and recorded the
-//!   attempt as `CANCELLED`; the child gives the cancel to the task code. A
+//!   cancel statement left a stop request on the entry of the attempt; the
+//!   child gives the cancel to the task code. A
 //!   `cancel_run` for a run that the child does not run is ignored: the end
 //!   of the run and the cancel can cross.
 //! - The child frame `cancel_fired` (`dispatch`, `task_id`): a shared child

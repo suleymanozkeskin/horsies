@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Never, cast
 
 import pytest
@@ -22,6 +22,8 @@ BAD_TEXT = 'bad \ud800 text'
 
 NO_ZONE = datetime(2030, 1, 1, 12, 0, 0)
 """A datetime that names no time zone."""
+
+LONG_AGO = datetime(2020, 1, 1, tzinfo=UTC)
 
 HOUR = timedelta(hours=1)
 MINUTE = timedelta(minutes=1)
@@ -431,6 +433,44 @@ async def test_two_calls_of_a_body_at_the_same_time_hold_the_run_also_when_the_b
     assert isinstance(state, horsies.WorkflowRunQuarantined), state
     assert state.quarantine.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, state.quarantine
     assert 'while another context call runs' in state.quarantine.detail, state.quarantine
+
+
+# --- a refused call whose answer holds no refusal
+
+
+@horsies.durable_function(
+    'refusals_hidden', version=1, execution=horsies.Execution.SHARED, deadline=HOUR, retention=WEEK, waits_on=(ok_task,)
+)
+async def hides_a_refusal(ctx: horsies.AsyncWorkflowContext, call: str) -> horsies.WorkflowResult[str]:
+    """Makes a call that the engine refuses, catches what it raises, and ends as if the call had worked."""
+    try:
+        match call:
+            case 'start_step':
+                _ = await ctx.start_step(ok_task, Num(n=1), deadline=horsies.Deadline.first_attempt(LONG_AGO))
+            case _:
+                await ctx.sleep(timedelta(0))
+    except horsies.HorsiesDefect:  # kein-slop: ignore[no-swallowed-failure] -- the test reads what the run makes of a defect that its body hides
+        return horsies.Ok('hidden')
+    return horsies.Ok('answered')
+
+
+@pytest.mark.parametrize(
+    ('call', 'code'), [('start_step', 'DEADLINE_NOT_AFTER_DUE_TIME'), ('sleep', 'DURATION_OUT_OF_RANGE')]
+)
+async def test_a_body_that_catches_the_defect_of_a_refused_call_and_returns_is_quarantined_with_the_call(
+    db_url: str, call: str, code: str
+) -> None:
+    runtime = await open_runtime(horsies.Definitions(tasks=FLOW_TASKS, workflows=(hides_a_refusal,)), db_url)
+    async with runtime:
+        started = await runtime.app.start(hides_a_refusal, call)
+        assert isinstance(started, horsies.Started), started
+        await run_idle(runtime)
+        state = await run_state_of(runtime, started.run)
+        sent_tasks = await task_run_count(db_url)
+    assert isinstance(state, horsies.WorkflowRunQuarantined), state
+    assert state.quarantine.reason is horsies.QuarantineReason.WORKFLOW_CODE_RAISED, state.quarantine
+    assert f'ctx.{call} is refused: ' in state.quarantine.detail and f'({code})' in state.quarantine.detail, state.quarantine
+    assert sent_tasks == 0
 
 
 # --- commands that change nothing

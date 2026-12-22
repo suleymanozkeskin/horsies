@@ -10,12 +10,11 @@ import time
 import uuid
 from dataclasses import dataclass
 from types import ModuleType
-from typing import Any, Final, Protocol, TypeVar
+from typing import TYPE_CHECKING, Any, Final, Protocol, TypeVar, assert_never
 
 from horsies._catalog import producer_metrics as pm
 from horsies._outcomes import (
     BatchSent,
-    BatchSentOnCommit,
     BatchStarted,
     KeyConflict,
     MaybeBatchSent,
@@ -25,7 +24,6 @@ from horsies._outcomes import (
     NotSent,
     NotStarted,
     Sent,
-    SentOnCommit,
     Started,
 )
 from horsies._reasons import (
@@ -33,13 +31,40 @@ from horsies._reasons import (
     BatchItemRefused,
     BatchItemRunLimitFull,
     DeployError,
-    HorsiesDefect,
     InvalidCall,
-    Reason,
     RunLimitFull,
     TransientError,
 )
 from horsies.core.logging import HORSIES_LOGGER_NAME
+
+if TYPE_CHECKING:
+    from horsies._outcomes import (
+        BatchSendOutcome,
+        BatchStartOutcome,
+        KeyedBatchSendOutcome,
+        KeyedBatchStartOutcome,
+        KeyedSendOutcome,
+        KeyedStartOutcome,
+        SendOutcome,
+        StartOutcome,
+    )
+
+type _CountedSend = SendOutcome[Any] | KeyedSendOutcome[Any] | BatchSendOutcome[Any] | KeyedBatchSendOutcome[Any]
+"""The outcomes of the sends that the producer metrics count."""
+
+type _CountedStart = StartOutcome[Any] | KeyedStartOutcome[Any] | BatchStartOutcome[Any] | KeyedBatchStartOutcome[Any]
+"""The outcomes of the starts that the producer metrics count."""
+
+type _NotSentReason = (
+    InvalidCall
+    | RunLimitFull
+    | DeployError
+    | TransientError
+    | BatchItemRefused
+    | BatchItemRunLimitFull
+    | BatchItemKeyConflict
+)
+"""The reasons of a counted send or start that wrote nothing."""
 
 _PROPAGATOR_FAILURES_PER_REPORT: Final[int] = 1_000
 """One report of a failing propagator stands for this many failures: a program that sends often must not fill its log.
@@ -132,14 +157,10 @@ def context_trace_of(trace_type: type[_ContextTraceT]) -> _ContextTraceT | None:
     return trace_type(trace_id=trace_id, trace_carrier=text)
 
 
-# SAFETY: `outcome` is the result of a send, a start or a batch, in any of its variants; the match below tests each variant and the default is `INVALID_CALL`.
-def _result_label(outcome: object) -> str:
-    """The metric label of the outcome of a send, a start or a batch: one value of `pm.CALL_RESULT_VALUES`.
-
-    An outcome that no send or start gives (and a reason that `_reason_label` does not name) is a defect, not a label.
-    """
+def _result_label(outcome: _CountedSend | _CountedStart) -> str:
+    """The metric label of the outcome of a send, a start or a batch: one value of `pm.CALL_RESULT_VALUES`."""
     match outcome:
-        case Sent() | Started() | BatchSent() | BatchStarted() | SentOnCommit() | BatchSentOnCommit():
+        case Sent() | Started() | BatchSent() | BatchStarted():
             return pm.SEND_OK_RESULT
         case KeyConflict():
             return 'KEY_CONFLICT'
@@ -148,10 +169,10 @@ def _result_label(outcome: object) -> str:
         case NotSent(reason=reason) | NotStarted(reason=reason):
             return _reason_label(reason)
         case _:
-            raise HorsiesDefect('telemetry.result_label', f'no metric label for the outcome {type(outcome).__name__}')
+            assert_never(outcome)
 
 
-def _reason_label(reason: Reason) -> str:
+def _reason_label(reason: _NotSentReason) -> str:
     """The metric label of the reason of a refused send or start: one value of `pm.CALL_RESULT_VALUES`."""
     match reason:
         case RunLimitFull() | BatchItemRunLimitFull():
@@ -165,7 +186,7 @@ def _reason_label(reason: Reason) -> str:
         case BatchItemKeyConflict():
             return 'KEY_CONFLICT'
         case _:
-            raise HorsiesDefect('telemetry.reason_label', f'no metric label for the reason {type(reason).__name__}')
+            assert_never(reason)
 
 
 class ProducerMetrics:
@@ -237,8 +258,7 @@ class ProducerMetrics:
     def start_timer(self) -> float:
         return time.perf_counter()
 
-    # SAFETY: `outcome` is the result of a send, in any of its variants; `_result_label` tests each variant.
-    def record_task_send(self, task_name: str, queue_name: str, outcome: object, started_at: float) -> None:
+    def record_task_send(self, task_name: str, queue_name: str, outcome: _CountedSend, started_at: float) -> None:
         if not self._ensure_instruments():
             return
         counter_attrs = {
@@ -257,8 +277,7 @@ class ProducerMetrics:
         except Exception:  # noqa: S110 -- the reason is on the kein-slop suppression line above
             pass
 
-    # SAFETY: `outcome` is the result of a start, in any of its variants; `_result_label` tests each variant.
-    def record_workflow_start(self, workflow_name: str, outcome: object, started_at: float) -> None:
+    def record_workflow_start(self, workflow_name: str, outcome: _CountedStart, started_at: float) -> None:
         if not self._ensure_instruments():
             return
         counter_attrs = {

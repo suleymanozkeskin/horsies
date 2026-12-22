@@ -89,19 +89,6 @@ export function dateToMicros(date: Date): number {
   return date.getTime() * 1_000;
 }
 
-/** The end kind named by the core. A kind this client does not know is a defect of the client build. */
-export function runEndKindOf(raw: string, subject: string): RunEndKind {
-  switch (raw) {
-    case "COMPLETED":
-    case "FAILED":
-    case "CANCELLED":
-    case "DEADLINE_PASSED":
-      return raw;
-    default:
-      throw new HorsiesDefect(subject, `the core gave the end kind ${JSON.stringify(raw)}, which is not an end kind of this client`);
-  }
-}
-
 /** Convert epoch nanoseconds (event wire bigint) to JS `Date`. */
 export function nanosToDate(ns: bigint): Date {
   return new Date(Number(ns / 1_000_000n));

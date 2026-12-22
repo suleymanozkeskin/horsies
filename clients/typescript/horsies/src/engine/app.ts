@@ -112,9 +112,13 @@ import {
 import type {
   CallAnswerAnsAppliedOutcome,
   RepeatAnsRepaired,
+  RerunTaskRunAns,
+  RerunWorkflowRunAnsAnswer,
   ReadAttemptsAnsAttemptsItem,
   ReadStepAnsOutcome,
+  ReadTaskPublishedAns,
   ReadTaskStateAns,
+  ReadWorkflowPublishedAns,
   SendTaskBatchReqItemsItem,
   SendTaskReqItemDeadline,
   SendTaskReqItemDue,
@@ -138,6 +142,7 @@ import type {
   NativeChildHookInvocation,
   NativeCodecAnswer,
   NativeCodecArg,
+  NativeBodyPlace,
   NativeCoreAttempt,
   NativeCoreClient,
   NativeDbStepInvocation,
@@ -208,11 +213,14 @@ import type { LedgerSlot } from "../api/outcomes.ts";
 import {
   failedCommand,
   failedWrite,
+  isMaybeWrittenKind,
+  maybeWrittenRuns,
+  notWrittenKindOf,
   onlyRun,
   repeatPlanOf,
   specWithPlan,
 } from "../api/write_outcomes.ts";
-import type { FailedWriteSpec, RepeatPlan } from "../api/write_outcomes.ts";
+import type { FailedWriteSpec, MaybeWrittenKind, RepeatPlan } from "../api/write_outcomes.ts";
 import { decodeStepFacts } from "./step_run.ts";
 import { HorsiesDefect, isWireReason, makeBatchItemRefused, makeInvalidCall, makeRunValueUnreadable, makeValueUnreadable, ok, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
@@ -1095,15 +1103,27 @@ export async function durableBodyAnswer(ledger: DurableLedger, body: () => Promi
 // Host callbacks dispatcher
 // =============================================================================
 
-/** Build all native host callbacks wiring JS task/db-step/durable/graph/codec/type-check handlers. */
-/** Calls a task body with its run held by the host-loop marks when the process has a loop. Gives what `call` gives. */
-function heldBodyCall<T>(loopMarks: LoopMarks, taskRunId: string, sharedAsync: boolean, call: () => T): T {
-  switch (loopMarks.kind) {
-    case "OFF":
-      return call();
-    case "ON":
-      return loopMarks.heldCall(taskRunId, sharedAsync, call);
-  }
+/** Calls a body in its place, and gives what the body gives. */
+export type BodyCaller = <T>(body: () => Promise<T>) => Promise<T>;
+
+/**
+ * The caller of a body at `place` on the event loop of this process:
+ * - the timers that the body leaves are work of its run or its wake-up;
+ * - in a process with a watched loop, the core names the occupant of `place` when the body blocks the loop.
+ *
+ * `sharedAsync`: the body is declared for a shared async seat.
+ */
+function bodyCallerAt({ occupant, runWorkToken }: NativeBodyPlace, loopMarks: LoopMarks, sharedAsync: boolean): BodyCaller {
+  return <T>(body: () => Promise<T>): Promise<T> => {
+    const call = (): Promise<T> => withLeftWork(runWorkToken, body);
+
+    switch (loopMarks.kind) {
+      case "OFF":
+        return call();
+      case "ON":
+        return loopMarks.heldCall(occupant, sharedAsync, call);
+    }
+  };
 }
 
 /** The task implementations of `definitions`, by task name. */
@@ -1125,7 +1145,7 @@ export function taskImplementationsOf(definitions: Definitions): Map<string, Tas
 }
 
 /** Run the body of task `impl` for `nativeAttempt` and the stored input `input`, and encode its answer for the bridge.
- * The body is called with the ledger and `loopMarks` of the thread that runs it.
+ * `callBody` calls the body on the thread that runs it.
  *
  * The return of the body fixes the end of the attempt, so the core learns of it before the encode: a timeout that passes
  * while the value is encoded does not end the attempt. When a stop came before the return, the core drops what the body
@@ -1136,10 +1156,9 @@ export async function runTaskBodyAttempt(options: {
   readonly valueCodec: ValueCodec | undefined;
   readonly nativeAttempt: NativeCoreAttempt;
   readonly input: Uint8Array;
-  readonly loopMarks: LoopMarks;
-  readonly runWorkToken?: bigint | null | undefined;
+  readonly callBody: BodyCaller;
 }): Promise<NativeTaskAnswer> {
-  const { impl, definitions, valueCodec, nativeAttempt, input, loopMarks, runWorkToken } = options;
+  const { impl, definitions, valueCodec, nativeAttempt, input, callBody } = options;
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
   const ledger = new OutcomeLedger();
@@ -1153,13 +1172,7 @@ export async function runTaskBodyAttempt(options: {
       return storedInputUnreadableAnswer(decodedInput.error);
     }
 
-    const sharedAsync = def._execution._mode === "SHARED_ASYNC";
-
-    const result = await whileRunning(taskRunId, () =>
-      heldBodyCall(loopMarks, taskRunId, sharedAsync, () =>
-        withLeftWork(runWorkToken, () => impl._body(attempt, decodedInput.value)),
-      ),
-    );
+    const result = await whileRunning(taskRunId, () => callBody(() => impl._body(attempt, decodedInput.value)));
 
     if (!answersStopRequest(result)) {
       const first = await unwrapAsync("CoreAttempt.enterEndPath", () => nativeAttempt.enterEndPath());
@@ -1191,7 +1204,7 @@ function raisedFacts(thrown: unknown): { readonly errorType: string; readonly me
   return { errorType: facts.kind === "ERROR" ? facts.name : "Error", message: facts.message };
 }
 
-/** The callbacks of the app code for the core. `loopMarks`: the run marks of the host-loop watch (`ON` in a served
+/** The callbacks of the app code for the core. `loopMarks`: the marks of the host-loop watch (`ON` in a served
  * child, `OFF` where the process has no loop). `seatRunner`: runs a `SHARED_THREAD` task body in a worker-thread seat
  * of a served child; without one (the test runtime) the body runs on the JavaScript thread. */
 export function createHostCallbacks(
@@ -1265,8 +1278,7 @@ export function createHostCallbacks(
             valueCodec,
             nativeAttempt: inv.attempt,
             input: inv.input,
-            loopMarks,
-            runWorkToken: inv.runWorkToken,
+            callBody: bodyCallerAt(inv.place, loopMarks, def._execution._mode === "SHARED_ASYNC"),
           });
         })
       : null;
@@ -1294,7 +1306,9 @@ export function createHostCallbacks(
               return storedInputUnreadableAnswer(decodedInput.error);
             }
 
-            const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => impl._body(tx, decodedInput.value));
+            // The durable body of the wake-up ran before this step: it started the culprit method of a shared async child.
+            const callBody = bodyCallerAt(inv.place, loopMarks, false);
+            const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => callBody(() => impl._body(tx, decodedInput.value)));
 
             return encodeTaskResultToNativeAnswer(
               result,
@@ -1331,6 +1345,7 @@ export function createHostCallbacks(
           const def = impl._definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
           const ctx = createWorkflowContext(inv.context, { valueCodec, workflowName: inv.workflowName });
           const ledger = ctx.ledger;
+          const callBody = bodyCallerAt(inv.place, loopMarks, def._execution._mode === "SHARED_ASYNC");
 
           return durableBodyAnswer(ledger, async () => {
             const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
@@ -1340,7 +1355,7 @@ export function createHostCallbacks(
               return unreadableRecordAnswer(new UnreadableRecordSignal("RUN_INPUT", schemaTypeText(def._signature.input), decodedInput.error.message));
             }
 
-            const result = await body(ctx, decodedInput.value);
+            const result = await callBody(() => body(ctx, decodedInput.value));
 
             return encodeDurableResultToNativeAnswer(
               result,
@@ -1354,11 +1369,12 @@ export function createHostCallbacks(
 
   const graphBuilder =
     graphMap.size > 0
-      ? wrapNativeCallback<NativeGraphInvocation, NativeGraphAnswer>((inv) => {
+      ? wrapNativeCallback<NativeGraphInvocation, NativeGraphAnswer>(async (inv) => {
           const key = `${inv.workflowName}@${inv.version}`;
           const impl = graphMap.get(key);
+          const graphBody = impl?._graphBody;
 
-          if (impl === undefined || impl._graphBody === undefined) {
+          if (impl === undefined || graphBody === undefined) {
             return { kind: "RAISED", message: `graph workflow ${key} is not registered` };
           }
 
@@ -1378,13 +1394,8 @@ export function createHostCallbacks(
 
             const origin = parseOriginJson(inv.originJson);
             const rootOrigin = parseOriginJson(inv.rootOriginJson);
-
-            const blueprintJson = buildGraphBlueprintJson(
-              impl._graphBody,
-              decodedInput.value,
-              origin,
-              rootOrigin,
-            );
+            const callBody = bodyCallerAt(inv.place, loopMarks, def._execution._mode === "SHARED_ASYNC");
+            const blueprintJson = await callBody(async () => buildGraphBlueprintJson(graphBody, decodedInput.value, origin, rootOrigin));
 
             return { kind: "BLUEPRINT", blueprintJson };
           } catch (err) {
@@ -2436,30 +2447,7 @@ function decodeSignalOrStartAnswerObject<R>(
   };
 }
 
-
-function notKindOfVerb(verb: DeferredVerb): string {
-  switch (verb) {
-    case "SEND":
-    case "SEND_KEYED":
-    case "SEND_BATCH":
-    case "SEND_BATCH_KEYED":
-      return "NOT_SENT";
-    case "START":
-    case "START_KEYED":
-    case "START_BATCH":
-    case "START_BATCH_KEYED":
-      return "NOT_STARTED";
-    case "SIGNAL":
-      return "NOT_SIGNALED";
-    case "SIGNAL_OR_START":
-      return "NOT_SIGNALED_OR_STARTED";
-    case "RERUN":
-    case "RERUN_KEYED":
-      return "NOT_RERUN";
-  }
-}
-
-function maybeKindOfVerb(verb: DeferredVerb): string {
+function maybeKindOfVerb(verb: DeferredVerb): MaybeWrittenKind {
   switch (verb) {
     case "SEND":
     case "SEND_KEYED":
@@ -2594,24 +2582,15 @@ function heldRefusalOutcome(
   subject: string,
 ): object {
   const verb = call.kind;
+  const maybe = maybeKindOfVerb(verb);
   const refOf = (id: TaskRunId | WorkflowRunId): unknown => (id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id));
 
   const spec: FailedWriteSpec = {
-    kinds: { not: notKindOfVerb(verb), maybe: maybeKindOfVerb(verb) },
+    kinds: { not: notWrittenKindOf(maybe), maybe },
     keyed: false,
     subject,
     ledger,
-    maybeFields: (runs) => {
-      switch (maybeKindOfVerb(verb)) {
-        case "MAYBE_BATCH_SENT":
-        case "MAYBE_BATCH_STARTED":
-          return { runs: runs.map(refOf) };
-        case "MAYBE_SIGNALED":
-          return {};
-        default:
-          return { run: refOf(onlyRun(runs, subject)) };
-      }
-    },
+    maybeFields: (runs) => maybeWrittenRuns(maybe, runs, refOf, subject),
     keyConflict: verbHasKeyConflict(verb) ? (run) => ({ run: refOf(run) }) : undefined,
   };
 
@@ -2647,53 +2626,27 @@ function refsOfParsedWrite(maybe: ParsedLostWrite<unknown>): WriteRefs {
 function parsedRepeatPlan(maybe: ParsedLostWrite<unknown>, ledger: LedgerSlot): RepeatPlan {
   const subject = "app.repeat";
   const refs = refsOfParsedWrite(maybe);
+  const refOf = (id: TaskRunId | WorkflowRunId): unknown => (id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id));
   const maybeKind = maybe.kind;
+
+  // A program with no type check can give an outcome that is no lost write, for example `MAYBE_APPLIED`.
+  if (!isMaybeWrittenKind(maybeKind)) {
+    throw new HorsiesDefect(subject, `${maybeKind} is not a lost write that app.repeat takes`);
+  }
 
   const spec = specWithPlan(
     {
-      kinds: { not: notKindOfMaybe(maybeKind), maybe: maybeKind },
+      kinds: { not: notWrittenKindOf(maybeKind), maybe: maybeKind },
       keyed: false,
       subject,
       ledger,
-      maybeFields: (runs) => {
-        switch (maybeKind) {
-          case "MAYBE_BATCH_SENT":
-          case "MAYBE_BATCH_STARTED":
-            return { runs: runs.map((id) => (id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id))) };
-          case "MAYBE_SIGNALED":
-            return {};
-          default: {
-            const id = onlyRun(runs, subject);
-
-            return { run: id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id) };
-          }
-        }
-      },
+      maybeFields: (runs) => maybeWrittenRuns(maybeKind, runs, refOf, subject),
     },
     (repaired) => decodeRepairedWrite(repaired, refs),
   );
 
   // SAFETY: `specWithPlan` always sets the plan.
   return spec.plan as RepeatPlan;
-}
-
-function notKindOfMaybe(maybeKind: string): string {
-  switch (maybeKind) {
-    case "MAYBE_SENT":
-    case "MAYBE_BATCH_SENT":
-      return "NOT_SENT";
-    case "MAYBE_STARTED":
-    case "MAYBE_BATCH_STARTED":
-      return "NOT_STARTED";
-    case "MAYBE_SIGNALED":
-      return "NOT_SIGNALED";
-    case "MAYBE_SIGNALED_OR_STARTED":
-      return "NOT_SIGNALED_OR_STARTED";
-    case "MAYBE_RERUN":
-      return "NOT_RERUN";
-    default:
-      throw new HorsiesDefect("app.repeat", `${maybeKind} is not a lost write that app.repeat takes`);
-  }
 }
 
 /** The applied outcomes that the apply of a held verb makes. The answer of a verb reads only these. */
@@ -3033,9 +2986,17 @@ function batchSentOutcome(answers: readonly object[]): object {
   return makeOutcome("BATCH_SENT", { answers }, undefined, "sent");
 }
 
-/** `true` when the key named a run of an earlier, equal rerun. */
-function rerunReplayed(ans: { readonly kind: string; readonly replayed?: boolean }): boolean {
-  return ans.kind === "key_replayed" ? true : ans.kind === "already_applied" ? ans.replayed === true : false;
+/** `true` when the key named a run of an earlier, equal rerun. Pure. */
+function rerunReplayed(ans: RerunTaskRunAns | RerunWorkflowRunAnsAnswer): boolean {
+  switch (ans.kind) {
+    case "enqueued":
+    case "started":
+      return false;
+    case "key_replayed":
+      return true;
+    case "already_applied":
+      return ans.replayed;
+  }
 }
 
 function signalOrStartOutcome(
@@ -3171,6 +3132,19 @@ const ENCODED_WRITE_REFS: WriteRefs = {
     return locatedForm === "GRAPH" ? GraphRunRefValue.ofId(workflowId) : DurableRunRefValue.ofId(workflowId);
   },
 };
+
+/** What asked the worker to stop. Defect: a cause that this client does not know. Pure. */
+export function workerStopCauseOf(raw: string | null | undefined): WorkerStopCause {
+  switch (raw) {
+    case "STOP_SIGNAL":
+    case "DRAIN_REQUEST":
+      return raw;
+    case null:
+    case undefined:
+    default:
+      throw new HorsiesDefect("app.serve", `core fact unknown: the stop cause ${String(raw)} is neither STOP_SIGNAL nor DRAIN_REQUEST`);
+  }
+}
 
 /** The form of a workflow run on the wire as the client's form literal. */
 function locatedFormOf(form: { readonly kind: "graph" | "durable_function" }): "GRAPH" | "DURABLE_FUNCTION" {
@@ -4613,8 +4587,8 @@ export function createHorsiesApp(
       const pubInternal = published as unknown as PublishedValueInternal<V>;
 
       // SAFETY: each branch makes `NOT_PUBLISHED_YET` or `PUBLISHED`, outcomes that `published` gives.
-      const finish = (ans: { readonly kind: string; readonly value?: Uint8Array }): never => {
-        if (ans.kind === "not_published_yet" || ans.value === undefined) {
+      const finish = (ans: ReadTaskPublishedAns | ReadWorkflowPublishedAns): never => {
+        if (ans.kind === "not_published_yet") {
           // SAFETY: the answer is `NOT_PUBLISHED_YET` of the call.
           return makeOutcome("NOT_PUBLISHED_YET", {}, undefined, "app.published") as never;
         }
@@ -5097,8 +5071,7 @@ export function createHorsiesApp(
             return makeErr(refusalFromWireMeta(outcome.refusalMeta) as ServeFaults, ledger, "app.serve");
           }
 
-          const cause: WorkerStopCause =
-            outcome.cause === "DRAIN_REQUEST" ? "DRAIN_REQUEST" : "STOP_SIGNAL";
+          const cause = workerStopCauseOf(outcome.cause);
 
           if (outcome.stoppedAtUs === undefined || outcome.stoppedAtUs === null) {
             throw new HorsiesDefect("app.serve", "core fact missing: a stopped worker names no stop time");

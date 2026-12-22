@@ -1042,10 +1042,17 @@ reason = "Unit factors: seconds per day, microseconds per second."
 
 [[structural]]
 language = "python"
+file = "clients/python/horsies/_context_calls.py"
+scopes = ["_LATEST_INSTANT"]
+values = [1970]
+reason = "The year of the Unix epoch."
+
+[[structural]]
+language = "python"
 file = "clients/python/horsies/_definitions.py"
-scopes = ["_format_iso_interval", "_to_epoch_micros"]
-values = [60, 3600, 86400, 1000000]
-reason = "Unit factors: seconds per minute, hour and day; microseconds per second."
+scopes = ["_format_iso_interval"]
+values = [60, 3600, 86400]
+reason = "Unit factors: seconds per minute, hour and day."
 
 [[structural]]
 language = "python"
@@ -1432,10 +1439,24 @@ reason = "ECMAScript object key order: an integer key below 2^32 - 1 is an array
 
 [[structural]]
 language = "typescript"
+file = "clients/typescript/horsies/src/tools/worker-exit.ts"
+scopes = ["WORKER_CONFIG_MISSING_EXIT_STATUS", "DEPLOYMENT_PROBLEM_EXIT_STATUS", "DATABASE_UNREACHABLE_EXIT_STATUS"]
+values = [2, 3, 4]
+reason = "The process exit codes of the worker command for a refusal of `serve`, one number per code of the closed set `WorkerExitCode`."
+
+[[structural]]
+language = "typescript"
 file = "clients/typescript/horsies/src/tools/bin.ts"
-scopes = ["MODULE_IMPORT_FAILED_EXIT_STATUS", "WORKER_CONFIG_MISSING_EXIT_STATUS", "DEPLOYMENT_PROBLEM_EXIT_STATUS", "DATABASE_UNREACHABLE_EXIT_STATUS", "USAGE_INVALID_EXIT_STATUS"]
-values = [2, 3, 4, 6, 64]
-reason = "The process exit codes of the worker command, one number per code of the closed set `WorkerExitCode`, and 64 for a command line called wrong (`EX_USAGE` of sysexits.h)."
+scopes = ["MODULE_IMPORT_FAILED_EXIT_STATUS", "USAGE_INVALID_EXIT_STATUS"]
+values = [6, 64]
+reason = "The process exit codes of the worker command before `serve`: 6 when the import of the module raised, and 64 for a command line called wrong (`EX_USAGE` of sysexits.h)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/tools/command-texts.ts"
+scopes = ["stoppedWorkerLine"]
+values = [3]
+reason = "A count of milliseconds below one second has at most three digits."
 
 [[structural]]
 language = "typescript"

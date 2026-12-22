@@ -65,6 +65,8 @@ mod pause_new_work_tests;
 #[cfg(test)]
 mod paused_queue_timer_tests;
 pub mod recorded_calls;
+#[cfg(test)]
+mod refused_calls_tests;
 pub(crate) mod registry_cache;
 pub mod replay;
 #[cfg(test)]
@@ -106,6 +108,8 @@ pub use step_retry::StepRetry;
 pub use step_retry::StepRetryPolicy;
 pub mod version_move;
 pub mod waits;
+#[cfg(test)]
+mod wake_up_work_tests;
 
 #[cfg(test)]
 mod tests;
@@ -139,7 +143,8 @@ pub use database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
 };
 pub(crate) use frontier::{
-    run_durable_wake_up, run_hosted_wake_up, DurableContext, DurableRunOptions, DurableTurnEnd,
+    drive_hosted_wake_up, run_durable_wake_up, run_hosted_wake_up, DurableContext,
+    DurableRunOptions, DurableTurnEnd, RunEndNote,
 };
 pub use frontier::{
     DurableChildRequest, DurableSleepRequest, DurableTaskRequest, DurableWakeUpReport, RecordBegun,
@@ -150,7 +155,7 @@ pub use inline_step::{
     InlineAttemptFacts, InlineStepBodyError, InlineStepConfig, InlineStepOutcome,
     InlineStepRequest, LostInlineRecoveryReport,
 };
-pub use invalid_call::{CodedArgument, InvalidDurableCall, RefusalEffect, StepHandleArgument};
+pub use invalid_call::{CodedArgument, InvalidDurableCall, StepHandleArgument};
 pub(crate) use linger::{LingerWait, LingerWindow, NextDue};
 pub use origin::{HookSubject, WorkflowRunOrigin};
 pub(crate) use origin::{OriginFacts, RunLineage};

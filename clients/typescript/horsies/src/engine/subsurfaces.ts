@@ -81,6 +81,7 @@ import type {
   NativeNoticeAnswer,
   NativeNoticeInvocation,
   NativeSegmentLimit,
+  NativeWebVerdict,
 } from "./bridge.ts";
 import type {
   DefinitionsInternal,
@@ -456,12 +457,33 @@ export function appliedOutcome(
   return makeOutcome("ALREADY_IN_TARGET_STATE", {}, ledger, "command");
 }
 
+/** The outcome kind of a call of a surface that the core refused. */
+export type SurfaceNotKind =
+  | "NOT_APPLIED"
+  | "NOT_CREATED"
+  | "NOT_FIRED"
+  | "NOT_READ"
+  | "NOT_REGISTERED"
+  | "NOT_REMOVED"
+  | "NOT_CHECKED"
+  | "NOT_TESTED"
+  | "OUTBOX_NOT_INSTALLED";
+
+/** The outcome kind of a write of a surface whose reply was lost. */
+export type SurfaceMaybeKind =
+  | "MAYBE_APPLIED"
+  | "MAYBE_CREATED"
+  | "MAYBE_FIRED"
+  | "MAYBE_REGISTERED"
+  | "MAYBE_REMOVED"
+  | "MAYBE_READ";
+
 /**
  * The expected `LostReply.retry` value for a subsurface `MAYBE_...` outcome.
  * Commands and schedule create/fire use the core's unkeyed command record (`ONLY_AS_REPEAT`);
  * feed writes use `OutcomeUnknownCallAgain` (`SAME_CALL_AGAIN`).
  */
-function expectedMaybeRetry(maybeKind: string, subject: string): "ONLY_AS_REPEAT" | "SAME_CALL_AGAIN" {
+function expectedMaybeRetry(maybeKind: SurfaceMaybeKind): "ONLY_AS_REPEAT" | "SAME_CALL_AGAIN" {
   switch (maybeKind) {
     case "MAYBE_APPLIED":
     case "MAYBE_CREATED":
@@ -471,8 +493,6 @@ function expectedMaybeRetry(maybeKind: string, subject: string): "ONLY_AS_REPEAT
     case "MAYBE_REMOVED":
     case "MAYBE_READ":
       return "SAME_CALL_AGAIN";
-    default:
-      throw new HorsiesDefect(subject, `unknown maybe outcome kind ${maybeKind}`);
   }
 }
 
@@ -484,8 +504,8 @@ function expectedMaybeRetry(maybeKind: string, subject: string): "ONLY_AS_REPEAT
  */
 export function failedOutcome(
   refusal: WireRefusal,
-  notKind: string,
-  maybeKind: string | undefined,
+  notKind: SurfaceNotKind,
+  maybeKind: SurfaceMaybeKind | undefined,
   ledger: LedgerSlot,
   subject: string,
 ): never {
@@ -505,7 +525,7 @@ export function failedOutcome(
       throw new HorsiesDefect(subject, "the core lost the reply of a call that writes nothing");
     }
 
-    const expected = expectedMaybeRetry(maybeKind, subject);
+    const expected = expectedMaybeRetry(maybeKind);
 
     if (refusal.retry !== expected) {
       throw new HorsiesDefect(
@@ -1717,6 +1737,23 @@ function segmentLimitsOf(definitions: Definitions): readonly NativeSegmentLimit[
   return limits;
 }
 
+/** The verdicts for a request of a route that needs `access`. The program that serves the web interface decides who
+ * reaches it, so a view is allowed; a command is allowed when the interface allows commands. Defect: an access that this
+ * client does not know. Pure. */
+export function webVerdictsOf(access: string, allowCommands: boolean): { readonly view: NativeWebVerdict; readonly act: NativeWebVerdict } {
+  switch (access) {
+    case "PUBLIC":
+      return { view: "NOT_ASKED", act: "NOT_ASKED" };
+    case "VIEW":
+      return { view: "ALLOWED", act: "NOT_ASKED" };
+    case "VIEW_REPORT_ACT":
+    case "VIEW_AND_ACT":
+      return { view: "ALLOWED", act: allowCommands ? "ALLOWED" : "REFUSED" };
+    default:
+      throw new HorsiesDefect("webUi.handle", `core fact unknown: a route needs the access ${JSON.stringify(access)}`);
+  }
+}
+
 export function createWebUi(
   client: NativeCoreClient,
   options: { readonly allowCommands: boolean; readonly definitions: Definitions },
@@ -1747,19 +1784,7 @@ export function createWebUi(
         handler.routeAccess(request.method, pathOnly),
       );
 
-      let viewVerdict: string;
-      let actVerdict: string;
-
-      if (access.kind === "PUBLIC") {
-        viewVerdict = "NOT_ASKED";
-        actVerdict = "NOT_ASKED";
-      } else if (access.kind === "VIEW") {
-        viewVerdict = "ALLOWED";
-        actVerdict = "NOT_ASKED";
-      } else {
-        viewVerdict = "ALLOWED";
-        actVerdict = options.allowCommands ? "ALLOWED" : "REFUSED";
-      }
+      const verdicts = webVerdictsOf(access.kind, options.allowCommands);
 
       const intentHeader = findHeaderCaseInsensitive(request.headers, "x-horsies-intent");
       const contentType = findHeaderCaseInsensitive(request.headers, "content-type");
@@ -1773,8 +1798,8 @@ export function createWebUi(
           ...(contentType !== null ? { contentType } : {}),
           body: request.body,
           basePath: "",
-          viewVerdict,
-          actVerdict,
+          viewVerdict: verdicts.view,
+          actVerdict: verdicts.act,
         }),
       );
 

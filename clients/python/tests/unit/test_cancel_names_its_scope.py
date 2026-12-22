@@ -28,7 +28,7 @@ def _no_wait_cancel(surface: Surface) -> object:
     ('run', 'missing'), [(TASK_RUN, 'scope'), (FLOW_RUN, 'running_steps'), (GRAPH_RUN, 'running_steps')]
 )
 def test_a_cancel_that_does_not_name_what_happens_to_the_running_work_is_a_defect(
-    cancel_of: Callable[[Surface], object], run: object, missing: str
+    cancel_of: Callable[[Surface], object], run: horsies.AnyRunRef, missing: str
 ) -> None:
     # SAFETY: the call of a program with no type check: it leaves out an argument that every overload needs
     cancel = cast('Callable[..., Awaitable[object]]', cancel_of(surface_over(_NEVER_READ)))

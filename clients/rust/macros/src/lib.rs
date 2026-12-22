@@ -99,7 +99,10 @@ fn parse_variants(body: TokenStream) -> Result<Vec<CodedVariant>, String> {
             TokenTree::Punct(punct) if punct.as_char() == ',' => {
                 segments.push(std::mem::take(&mut segment));
             }
-            _ => segment.push(token),
+            TokenTree::Punct(_)
+            | TokenTree::Group(_)
+            | TokenTree::Ident(_)
+            | TokenTree::Literal(_) => segment.push(token),
         }
     }
     if !segment.is_empty() {

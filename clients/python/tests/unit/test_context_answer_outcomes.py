@@ -8,7 +8,7 @@ import asyncio
 import json
 from collections.abc import Iterator, Mapping, Sequence
 from functools import cache
-from typing import Any, Final, cast
+from typing import Final
 
 import pytest
 
@@ -29,7 +29,7 @@ from tests.context_answer_outcomes import (
     member_kinds_of_spec,
     spec_id_of,
 )
-from tests.neutral_outcomes import Json
+from tests.json_values import Json, object_of
 
 _NEVER_MADE: Final[Mapping[str, str]] = {
     r'record_(begin|finish) .*(= |<)(cancelled|failed|released)\b.*': 'a recorded value ends with its value only',
@@ -90,8 +90,7 @@ def _answers_of_members(outcome: Json) -> Sequence[Json]:
     """The answers of the members that the outcome of a wait holds."""
     if isinstance(outcome, list):
         return outcome
-    # SAFETY: a neutral outcome that is no list is an object with its `kind`
-    found = cast('dict[str, Any]', outcome)
+    found = object_of(outcome)
     return [found['value']] if found['kind'] in _PLACES else []
 
 

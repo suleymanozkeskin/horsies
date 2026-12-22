@@ -26,6 +26,7 @@ import { asSchemaInternal, encodeSchemaBytes, fromWireJsonValue, schemaOk } from
 import type { SchemaResult } from "./schema.ts";
 import { UTF8_DECODER } from "./ids.ts";
 import { HorsiesDefect } from "../defect.ts";
+import { readThrown } from "../native/call/thrown-facts.ts";
 import { schedulePatternText } from "./schedule_checks.ts";
 import { durationToMicros, MICROS_PER_DAY, MICROS_PER_SECOND } from "./units.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
@@ -457,11 +458,15 @@ function serializeHookTarget(hook: EndHookInternal<unknown>): unknown {
   return { kind: "WORKFLOW_VERSION", workflow_name: hook._workflowName, version: hook._workflowVersion };
 }
 
-export function serializeWaitTarget(target: { readonly kind: string; readonly name: string }): unknown {
+/** The target of a wait that a definition declares. Defect: a value that is no definition (a program with no type check
+ * can give any value). Pure. */
+export function serializeWaitTarget(target: {
+  readonly kind: "TASK" | "DATABASE_STEP_TASK" | "DURABLE_FUNCTION" | "GRAPH";
+  readonly name: string;
+}): WaitTargetDto {
   switch (target.kind) {
     case "TASK":
     case "DATABASE_STEP_TASK":
-    case "DATABASE_STEP":
       return { kind: "TASK", name: target.name };
     case "DURABLE_FUNCTION":
     case "GRAPH":
@@ -851,7 +856,7 @@ export function serializeDefinitions(
         hostProblemsDto.push(...toHostProblemDtos(problems.map((detail) => ({ code: "PATCH_NOT_DECLARED", subject, detail, site: impl._site }))));
       }
 
-      const explicitWaits = durDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
+      const explicitWaits = durDef._waitsOn.map((target) => serializeWaitTarget(target));
 
       const sites: SeenCallSites =
         bodyScan?.kind === "SCANNED"
@@ -948,7 +953,7 @@ export function serializeDefinitions(
         version: graphDef.version,
       });
 
-      const graphStepTargets: WaitTargetDto[] = graphDef._waitsOn.map((t) => /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ serializeWaitTarget(t) as WaitTargetDto);
+      const graphStepTargets = graphDef._waitsOn.map((target) => serializeWaitTarget(target));
 
       if (options?.parseProgram !== undefined && impl._graphBody !== undefined) {
         hostProblemsDto.push(
@@ -1036,7 +1041,7 @@ export function serializeDefinitions(
                 {
                   code: err instanceof GraphBuildMistake ? err.code : "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT",
                   subject: checkInputSubject,
-                  detail: err instanceof Error ? err.message : String(err),
+                  detail: readThrown(err).message,
                   site: raiseSite(err) ?? impl._site,
                 },
               ]),

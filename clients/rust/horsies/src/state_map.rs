@@ -334,7 +334,10 @@ pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
                     ended_at: end.ended_at,
                 })
             }
-            other => defect(
+            other @ (CoreEndCause::NoCause
+            | CoreEndCause::Cancel(_)
+            | CoreEndCause::StoppedAtStopRequest
+            | CoreEndCause::Deadline(_)) => defect(
                 "wait".to_owned(),
                 format!("a failed task run has the end cause {other:?}"),
             ),
@@ -344,7 +347,11 @@ pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
                 cause: mirror::cancel_cause_of_core(*cause),
                 ended_at: end.ended_at,
             }),
-            other => defect(
+            other @ (CoreEndCause::NoCause
+            | CoreEndCause::BuiltIn(_)
+            | CoreEndCause::StoppedAtStopRequest
+            | CoreEndCause::Deadline(_)
+            | CoreEndCause::DeclaredError(_)) => defect(
                 "wait".to_owned(),
                 format!("a cancelled task run has the end cause {other:?}"),
             ),
@@ -354,7 +361,11 @@ pub(crate) fn task_end_read(end: &PublicTaskRunEnd) -> EndRead {
                 cause: mirror::deadline_cause_of_core(*cause),
                 ended_at: end.ended_at,
             }),
-            other => defect(
+            other @ (CoreEndCause::NoCause
+            | CoreEndCause::BuiltIn(_)
+            | CoreEndCause::Cancel(_)
+            | CoreEndCause::StoppedAtStopRequest
+            | CoreEndCause::DeclaredError(_)) => defect(
                 "wait".to_owned(),
                 format!("a deadline-passed task run has the end cause {other:?}"),
             ),
@@ -843,7 +854,18 @@ pub(crate) fn step_facts_of(step: &PublicWorkflowStep) -> StepFacts {
                     released_at: *released_at,
                 })
             }
-            _ => defect(
+            Some(
+                PublicStepOutcome::Succeeded { .. }
+                | PublicStepOutcome::Failed { .. }
+                | PublicStepOutcome::SignalConsumed { .. }
+                | PublicStepOutcome::SystemFailure { .. }
+                | PublicStepOutcome::Cancelled { .. }
+                | PublicStepOutcome::DeadlinePassed { .. }
+                | PublicStepOutcome::EndJoinNotMet { .. }
+                | PublicStepOutcome::EndJoinNotMetErased { .. }
+                | PublicStepOutcome::NodeSkipped { .. },
+            )
+            | None => defect(
                 "steps".to_owned(),
                 format!("the released step {number} has no release record"),
             ),
