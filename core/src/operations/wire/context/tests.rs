@@ -426,7 +426,9 @@ fn a_key_window_of_a_recorded_call_has_the_bound_of_an_app_call() {
         let keep = json!({"kind": "after_end", "micros": micros.to_string()});
         read_record::<OnceWire>(&json!({"key": "k", "keep": keep}), &[])
     };
-    let longest: SendOnce = read(JSON_INTEGER_MAXIMUM).expect("the longest window").into();
+    let longest: SendOnce = read(JSON_INTEGER_MAXIMUM)
+        .expect("the longest window")
+        .into();
     assert_eq!(
         longest.keep_micros,
         Some(JSON_INTEGER_MAXIMUM.unsigned_abs())
