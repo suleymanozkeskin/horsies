@@ -9,6 +9,7 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
+    TEST_DEATH_SPAN,
 };
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
@@ -46,6 +47,7 @@ fn worker_req(name: &str) -> RegistrationRequest {
             hostname: "snapshot-host".to_owned(),
             process_name: name.to_owned(),
             capabilities: vec![1],
+            death_span: TEST_DEATH_SPAN,
         },
         prefetch_buffer: 0,
         retention_classes: vec![],

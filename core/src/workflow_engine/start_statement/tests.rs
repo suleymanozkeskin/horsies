@@ -43,7 +43,7 @@ use crate::broker::registries::WorkflowRunDeadline;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkerIdentity,
-    WorkflowDeclaration, WorkflowVersionBody, WorkflowVersionDeclaration,
+    WorkflowDeclaration, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DEATH_SPAN,
 };
 use crate::core::history::commands::CoverageOptions;
 use crate::test_support::TestDatabase;
@@ -209,6 +209,7 @@ async fn start_fixture() -> StartFixture {
             hostname: "start-statement-host".to_owned(),
             process_name: "start-statement-worker".to_owned(),
             capabilities: vec![1],
+            death_span: TEST_DEATH_SPAN,
         },
         prefetch_buffer: 0,
         retention_classes: vec![class],

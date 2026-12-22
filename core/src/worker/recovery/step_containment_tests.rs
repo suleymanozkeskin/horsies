@@ -79,7 +79,7 @@ async fn a_step_that_fails_on_every_pass_does_not_stop_the_steps_after_it() {
         .execute(&fx.pool)
         .await
         .unwrap();
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
     let never_stopped = CancellationToken::new();
 
     for pass in 0..FAIL_EVERY_PASS_PASSES {
@@ -250,7 +250,7 @@ async fn a_failing_leaf_does_not_block_the_other_leaves_of_the_coverage() {
 async fn a_cancelled_worker_stop_ends_the_pass_before_any_step_runs() {
     let fx = TaskSendFixture::new().await;
     let releaser = releaser_of(&fx);
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
     let stop = CancellationToken::new();
     stop.cancel();
 
@@ -272,7 +272,7 @@ async fn a_cancelled_worker_stop_ends_the_pass_before_any_step_runs() {
 async fn a_closed_pool_ends_the_pass_and_is_not_a_failed_step() {
     let fx = TaskSendFixture::new().await;
     let releaser = releaser_of(&fx);
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
     fx.core.close();
 
     let report = one_pass(&fx, &releaser, &mut memory, &CancellationToken::new()).await;
@@ -355,7 +355,7 @@ async fn a_deadline_pass_whose_batch_cannot_run_returns_an_error_and_is_recorded
         .await
         .expect("rename attempt queue");
     let releaser = releaser_of(&fx);
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
     let options = ReaperPassOptions {
         run_lease_expiry: false,
         run_deadline_expiry: true,
@@ -541,7 +541,7 @@ async fn the_reaper_recovers_on_the_main_pool_and_maintains_on_the_session_pool(
         2,
     );
     let releaser = releaser_of(&fx);
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
     let stop = CancellationToken::new();
     let report = run_reaper_pass(
         ReaperPassContext {

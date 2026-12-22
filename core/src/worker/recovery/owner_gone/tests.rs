@@ -13,7 +13,8 @@ use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, WorkflowDeclaration,
-    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+    WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DEATH_SPAN,
+    TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
@@ -59,6 +60,7 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
             hostname: "reaper-test-host".to_owned(),
             process_name: name.to_owned(),
             capabilities: vec![1],
+            death_span: TEST_DEATH_SPAN,
         },
         prefetch_buffer: 0,
         retention_classes: vec![],
@@ -88,6 +90,7 @@ fn full_worker_request(name: &str) -> RegistrationRequest {
             hostname: "reaper-test-host".to_owned(),
             process_name: name.to_owned(),
             capabilities: vec![1, 2],
+            death_span: TEST_DEATH_SPAN,
         },
         prefetch_buffer: 0,
         retention_classes: vec![
@@ -324,21 +327,91 @@ async fn refuse_updates(client: &tokio_postgres::Client, table: &str, row: &str)
         .expect("install the refusing trigger");
 }
 
+/// The live worker `worker_id` with the beat count `beat_count` and a death span
+/// of 10 s.
+fn live(worker_id: i32, beat_count: i64) -> LiveWorker {
+    LiveWorker {
+        worker_id,
+        beat_count,
+        death_span: Duration::from_secs(10),
+    }
+}
+
+/// The settings of the reaping worker play no part: a worker with slow beats is
+/// healthy for its own span, and one with fast beats is dead after its own.
+#[test]
+fn each_worker_is_judged_by_the_death_span_that_it_registered() {
+    let slow_beats = LiveWorker {
+        death_span: Duration::from_secs(185),
+        ..live(2, 5)
+    };
+    let fast_beats = live(3, 7);
+    let mut tracker = OwnerDeathTracker::new();
+    let t0 = Instant::now();
+    let mut stalled_at = |seconds: u64| {
+        let now = t0 + Duration::from_secs(seconds);
+        tracker.observe_live_workers(&[live(1, 0), slow_beats, fast_beats], now, Some(1))
+    };
+    assert_eq!(stalled_at(0), vec![]);
+    assert_eq!(stalled_at(9), vec![]);
+    assert_eq!(stalled_at(10), vec![(3, 7)]);
+    assert_eq!(stalled_at(184), vec![(3, 7)]);
+    assert_eq!(stalled_at(185), vec![(2, 5), (3, 7)]);
+}
+
+/// The span that a worker registered reaches the reaper through its row.
+#[tokio::test]
+async fn a_reaper_declares_a_peer_dead_after_the_span_of_the_peer_and_not_after_its_own() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let pool = core_pool_for(db.url());
+    let with_span = |name: &str, seconds: u64| {
+        let mut request = minimal_worker_request(name);
+        request.worker.death_span = Duration::from_secs(seconds);
+        request
+    };
+    let reaper = register_worker(&mut client, &with_span("fast-reaper", 10))
+        .await
+        .expect("register the reaper");
+    let slow = register_worker(&mut client, &with_span("slow-peer", 185))
+        .await
+        .expect("register the peer with slow beats");
+    let fast = register_worker(&mut client, &with_span("fast-peer", 10))
+        .await
+        .expect("register the peer with fast beats");
+    let mut tracker = OwnerDeathTracker::new();
+    let t0 = Instant::now();
+    let mut declared = Vec::new();
+    for seconds in [0, 11, 184, 186] {
+        let now = t0 + Duration::from_secs(seconds);
+        let itself = Some(reaper.worker_id);
+        let dead =
+            declare_stalled_workers_dead(&pool, StatementLog::Off, &mut tracker, now, itself)
+                .await
+                .expect("the pass");
+        declared.push(dead.iter().map(|one| one.worker_id).collect::<Vec<i32>>());
+    }
+    assert_eq!(
+        declared,
+        vec![vec![], vec![fast.worker_id], vec![], vec![slow.worker_id]]
+    );
+}
+
 #[test]
 fn owner_death_tracker_judges_strictly_on_local_monotonic_clock() {
-    let mut tracker = OwnerDeathTracker::new(Duration::from_secs(10));
+    let mut tracker = OwnerDeathTracker::new();
     let t0 = Instant::now();
 
     // First observation never declares anyone dead; self worker (1) is excluded.
     assert!(tracker
-        .observe_live_workers(&[(1, 0), (2, 5), (3, 7)], t0, Some(1))
+        .observe_live_workers(&[live(1, 0), live(2, 5), live(3, 7)], t0, Some(1))
         .is_empty());
     assert_eq!(tracker.tracked_count(), 2);
 
     // Before death_span: nobody stalled.
     assert!(tracker
         .observe_live_workers(
-            &[(1, 0), (2, 5), (3, 8)],
+            &[live(1, 0), live(2, 5), live(3, 8)],
             t0 + Duration::from_secs(9),
             Some(1)
         )
@@ -348,7 +421,7 @@ fn owner_death_tracker_judges_strictly_on_local_monotonic_clock() {
     // worker 3 advanced to 8 at t0 + 9s so only 1s has elapsed.
     assert_eq!(
         tracker.observe_live_workers(
-            &[(1, 0), (2, 5), (3, 8)],
+            &[live(1, 0), live(2, 5), live(3, 8)],
             t0 + Duration::from_secs(10),
             Some(1)
         ),
@@ -357,7 +430,11 @@ fn owner_death_tracker_judges_strictly_on_local_monotonic_clock() {
 
     // Worker 2 leaves live set (declared dead) -> pruned automatically.
     assert!(tracker
-        .observe_live_workers(&[(1, 0), (3, 8)], t0 + Duration::from_secs(12), Some(1))
+        .observe_live_workers(
+            &[live(1, 0), live(3, 8)],
+            t0 + Duration::from_secs(12),
+            Some(1)
+        )
         .is_empty());
     assert_eq!(tracker.tracked_count(), 1);
 }
@@ -388,7 +465,8 @@ async fn advancing_beat_count_never_declared_dead_across_large_db_clock_jump() {
         .await
         .expect("install controllable horsies_now test clock");
 
-    let mut tracker = OwnerDeathTracker::new(Duration::from_millis(300));
+    crate::test_support::set_death_spans(db.url(), Duration::from_millis(300)).await;
+    let mut tracker = OwnerDeathTracker::new();
     let t0 = Instant::now();
 
     let first = declare_stalled_workers_dead(
@@ -489,7 +567,8 @@ async fn stalled_worker_declared_dead_and_racing_beat_survives_cas() {
         .await
         .expect("register racing worker");
 
-    let mut tracker = OwnerDeathTracker::new(Duration::from_millis(200));
+    crate::test_support::set_death_spans(db.url(), Duration::from_millis(200)).await;
+    let mut tracker = OwnerDeathTracker::new();
     let t0 = Instant::now();
 
     assert!(
@@ -946,7 +1025,8 @@ async fn a_declaration_that_fails_does_not_stop_the_next_one() {
     assert!(refused.worker_id < next.worker_id);
     let row = format!("OLD.worker_id = {}", refused.worker_id);
     refuse_updates(&client, "horsies_workers", &row).await;
-    let mut tracker = OwnerDeathTracker::new(Duration::from_millis(200));
+    crate::test_support::set_death_spans(db.url(), Duration::from_millis(200)).await;
+    let mut tracker = OwnerDeathTracker::new();
     let first_read = Instant::now();
     let none_yet =
         declare_stalled_workers_dead(&pool, StatementLog::Off, &mut tracker, first_read, None)
@@ -1213,7 +1293,7 @@ async fn a_release_that_fails_is_the_failed_reap_step_of_its_pass() {
     let row = format!("OLD.task_run_id = '{refused}'");
     refuse_updates(&client, "horsies_attempt_queue", &row).await;
     declare_dead_by_hand(&client, ids.worker_id).await;
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
 
     let report = crate::worker::recovery::run_death_watch_pass(
         ReaperPassContext {
@@ -1273,7 +1353,7 @@ async fn the_worker_stop_cuts_a_reap_that_waits_for_a_held_entry() {
         .await
         .expect("hold the wake-up entry");
     let stop = CancellationToken::new();
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
     let options = ReaperPassOptions::default();
     let pass = crate::worker::recovery::run_death_watch_pass(
         ReaperPassContext {
@@ -1526,7 +1606,8 @@ async fn run_reaper_pass_combines_death_declaration_reaping_partitions_and_sweep
         .await
         .expect("seed claimed attempt");
 
-    let mut memory = ReaperPassMemory::new(Duration::from_millis(100));
+    crate::test_support::set_death_spans(db.url(), Duration::from_millis(100)).await;
+    let mut memory = ReaperPassMemory::new();
     let t0 = Instant::now();
     let options = ReaperPassOptions::default();
 
@@ -1629,7 +1710,7 @@ async fn the_purge_step_runs_once_in_its_interval_and_its_report_is_in_the_pass_
         .await
         .expect("register the worker");
 
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
     let options = ReaperPassOptions::default();
     let t0 = Instant::now();
     let every = options.purge_every;
@@ -1680,29 +1761,36 @@ async fn the_purge_step_runs_once_in_its_interval_and_its_report_is_in_the_pass_
 
 #[test]
 fn owner_death_tracker_clears_observations_past_max_tracked_workers_and_delays_judgement() {
-    let mut tracker = OwnerDeathTracker::new(Duration::from_secs(30));
+    let mut tracker = OwnerDeathTracker::new();
     let t0 = Instant::now();
     // 50,001 workers: observed.len() + live_ids.len() = 100,002 > MAX_TRACKED_WORKERS (100,000).
     let half_plus_one = (MAX_TRACKED_WORKERS / 2) + 1;
-    let live: Vec<(i32, i64)> = (1..=i32::try_from(half_plus_one).expect("fits i32"))
-        .map(|id| (id, 10))
+    let with_30_s = |worker_id: i32| LiveWorker {
+        death_span: Duration::from_secs(30),
+        ..live(worker_id, 10)
+    };
+    let every_worker: Vec<LiveWorker> = (1..=i32::try_from(half_plus_one).expect("fits i32"))
+        .map(with_30_s)
         .collect();
 
-    assert!(tracker.observe_live_workers(&live, t0, None).is_empty());
+    assert!(tracker
+        .observe_live_workers(&every_worker, t0, None)
+        .is_empty());
     assert_eq!(tracker.tracked_count(), half_plus_one);
 
     // Past death_span, exceeding MAX_TRACKED_WORKERS clears prior observations so no worker is
     // declared dead prematurely.
-    let stalled_at_clear = tracker.observe_live_workers(&live, t0 + Duration::from_secs(45), None);
+    let stalled_at_clear =
+        tracker.observe_live_workers(&every_worker, t0 + Duration::from_secs(45), None);
     assert!(stalled_at_clear.is_empty());
     assert_eq!(tracker.tracked_count(), half_plus_one);
 
     // A smaller subsequent snapshot containing worker 1 keeps the reset timestamp from t0 + 45s.
     assert!(tracker
-        .observe_live_workers(&[(1, 10)], t0 + Duration::from_secs(60), None)
+        .observe_live_workers(&[with_30_s(1)], t0 + Duration::from_secs(60), None)
         .is_empty());
     assert_eq!(
-        tracker.observe_live_workers(&[(1, 10)], t0 + Duration::from_secs(75), None),
+        tracker.observe_live_workers(&[with_30_s(1)], t0 + Duration::from_secs(75), None),
         vec![(1, 10)]
     );
 }

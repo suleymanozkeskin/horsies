@@ -28,6 +28,7 @@ use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendM
 use crate::broker::partition_maintenance::run_partition_maintenance_pass;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
+    TEST_DEATH_SPAN,
 };
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions, DropOptions};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
@@ -51,6 +52,7 @@ fn declaring_nothing() -> RegistrationRequest {
             hostname: "retention-host".to_owned(),
             process_name: "declares-nothing".to_owned(),
             capabilities: vec![1],
+            death_span: TEST_DEATH_SPAN,
         },
         prefetch_buffer: 0,
         retention_classes: vec![],
@@ -271,7 +273,7 @@ async fn full_reaper_pass(fx: &TaskSendFixture) {
             relay_inputs: ReaperRelayInputs { codec: None },
             stop: &CancellationToken::new(),
         },
-        &mut ReaperPassMemory::new(Duration::from_secs(75)),
+        &mut ReaperPassMemory::new(),
         Instant::now(),
         &ReaperPassOptions::default(),
     )

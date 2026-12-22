@@ -23,9 +23,10 @@
 //!   beat answers on both paths.
 //! - The local monotonic clock (`Instant`) tracks the send time of the last
 //!   committed beat. If `self_stop_after` elapses without a committed beat, the
-//!   watchdog closes the claim gate, kills held children, and exits before any
-//!   peer's `death_span` (`self_stop_after + beat_interval + child_kill_wait +
-//!   liveness_margin`) can expire.
+//!   watchdog closes the claim gate, kills held children, and exits before its
+//!   own `death_span` (`self_stop_after + beat_interval + child_kill_wait +
+//!   liveness_margin`) can expire. The worker registers that span, and every
+//!   peer judges it by it.
 
 #[cfg(test)]
 mod fault_tests;

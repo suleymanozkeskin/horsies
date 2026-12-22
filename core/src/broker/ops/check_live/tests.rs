@@ -26,7 +26,7 @@ use crate::broker::registries::{
     ClusterSettingsDeclaration, ExecutionMode, RegistrationRequest, RunLimitDeclaration,
     RunLimitScope, RunLimitWhenFull, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
     TaskPlacement, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DEATH_SPAN,
 };
 use crate::core::config::app_databases::{
     AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
@@ -77,6 +77,7 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
             hostname: "check".to_owned(),
             process_name: "check".to_owned(),
             capabilities: vec![1],
+            death_span: TEST_DEATH_SPAN,
         },
         prefetch_buffer: 0,
         retention_classes: default_retention_classes(),

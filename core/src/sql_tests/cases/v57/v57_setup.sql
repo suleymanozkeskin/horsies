@@ -103,8 +103,8 @@ $$;
 INSERT INTO horsies_queues VALUES (1, 50, 1, 'default'), (2, 50, 1, 'wakeups');
 INSERT INTO horsies_task_options VALUES (1, '00000000-0000-0000-0000-000000000001', decode(repeat('0a', 60), 'hex'));
 INSERT INTO horsies_workers (worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, drain_requested_at,
-    drain_command_id, pid, hostname, process_name, capabilities, schema_version)
-SELECT w, 0, now(), now(), NULL, NULL, NULL, NULL, 4000 + w, 'bench-host', 'bench-worker', decode(repeat('04', 64), 'hex'), 1
+    drain_command_id, pid, hostname, process_name, capabilities, schema_version, death_span)
+SELECT w, 0, now(), now(), NULL, NULL, NULL, NULL, 4000 + w, 'bench-host', 'bench-worker', decode(repeat('04', 64), 'hex'), 1, interval '185 seconds'
 FROM generate_series(1, 200) w;
 INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_limit_id, queue_id, kind,
     execution_mode, run_limit_scope, name, retention_class_id)

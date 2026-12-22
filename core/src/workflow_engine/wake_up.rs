@@ -1704,7 +1704,7 @@ mod tests {
         RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
         RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkerIdentity,
         WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-        TEST_DURABLE_SEGMENT_STEPS,
+        TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
     };
     use crate::broker::workflow_start::{
         prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -1770,6 +1770,7 @@ mod tests {
                 hostname: "wu-host".to_owned(),
                 process_name: name.to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
             },
             prefetch_buffer: 0,
             retention_classes: vec![period_rc],

@@ -103,14 +103,14 @@ pub(crate) async fn insert_worker(client: &tokio_postgres::Client, dead: bool, d
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities, \
-                 schema_version \
+                 schema_version, death_span \
              ) VALUES ( \
                  nextval('horsies.horsies_worker_id'), 0, horsies.horsies_now(), \
                  horsies.horsies_now(), \
                  CASE WHEN $1 THEN horsies.horsies_now() END, NULL, \
                  CASE WHEN $2 THEN horsies.horsies_now() END, \
                  CASE WHEN $2 THEN '00000000-0000-7000-8000-000000000001'::uuid END, \
-                 9100, 'extra-host', 'extra-worker', E'\\\\x01'::bytea, 1 \
+                 9100, 'extra-host', 'extra-worker', E'\\\\x01'::bytea, 1, interval '185 seconds' \
              ) RETURNING worker_id",
             &[&dead, &drain],
         )

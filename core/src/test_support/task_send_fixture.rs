@@ -13,7 +13,7 @@ use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration, RegisteredIds,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, TaskDeclaration,
-    TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity,
+    TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_DEATH_SPAN,
 };
 use crate::core::history::commands::CoverageOptions;
 use crate::db::CorePool;
@@ -61,6 +61,7 @@ impl TaskSendFixture {
                 hostname: "test-worker-host".to_owned(),
                 process_name: "task-send-fixture".to_owned(),
                 capabilities: vec![1, 2, 3],
+                death_span: TEST_DEATH_SPAN,
             },
             prefetch_buffer: 0,
             retention_classes: vec![class_14d, class_30d, class_forever],

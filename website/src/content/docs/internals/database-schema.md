@@ -635,14 +635,15 @@ Foreign keys: `FOREIGN KEY (pool_id) REFERENCES horsies.horsies_queue_permit_poo
 
 #### `horsies_workers`
 
-One worker process. Rows are kept, because fact rows name `worker_id`. The reaper judges a worker by its beat counter, not by `alive_at`.
+One worker process. Rows are kept, because fact rows name `worker_id`. The reaper judges a worker by its beat counter and its death span, not by `alive_at`.
 
-Fillfactor: 50. CHECK constraints: 6.
+Fillfactor: 50. CHECK constraints: 7.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `worker_id` | `integer` | no |  |
 | `beat_count` | `bigint` | no | the worker's own beat counter: each beat writes the next value of a counter in the worker's memory, so no value repeats after a lost commit; the reaper judges death by this count |
+| `death_span` | `interval` | no | the time that `beat_count` may stand still before another worker declares this one dead: its own `self_stop_after` + `beat_interval` + the kill wait of its children + `liveness_margin`, written at its registration; each reaper counts it on its own monotonic clock |
 | `booted_at` | `timestamp with time zone` | no |  |
 | `alive_at` | `timestamp with time zone` | no | the database time of the last beat (display only; not used to judge death) |
 | `dead_at` | `timestamp with time zone` | yes | written once, by the reaper, as greatest(horsies_now, alive_at) |

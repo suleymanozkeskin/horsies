@@ -12,6 +12,7 @@ fn default_worker(name: &str) -> WorkerIdentity {
         hostname: "worker-host-1".to_owned(),
         process_name: name.to_owned(),
         capabilities: vec![1, 2, 3],
+        death_span: TEST_DEATH_SPAN,
     }
 }
 

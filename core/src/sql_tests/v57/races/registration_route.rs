@@ -26,7 +26,7 @@ use crate::broker::enqueue_task::{
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_DEATH_SPAN,
 };
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig};
 use crate::core::task::SendOnce;
@@ -47,6 +47,7 @@ fn moving_deploy() -> RegistrationRequest {
             hostname: "test-worker-host".to_owned(),
             process_name: "the next deploy".to_owned(),
             capabilities: vec![1, 2, 3],
+            death_span: TEST_DEATH_SPAN,
         },
         prefetch_buffer: 0,
         retention_classes: vec![RetentionClassDeclaration {

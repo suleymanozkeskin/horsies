@@ -707,8 +707,8 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
     let w1 = fx.ids.worker_id;
     let w2: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9002, 'h2', 'w2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9002, 'h2', 'w2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -716,8 +716,8 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
     .expect("insert w2");
     let w_dead: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9003, 'h3', 'w3', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version, death_span \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9003, 'h3', 'w3', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -1038,8 +1038,8 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
     let w_down_1 = fx.ids.worker_id;
     let w_down_2: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9101, 'h2', 'w-down-2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9101, 'h2', 'w-down-2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -1047,8 +1047,8 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
     .expect("w_down_2");
     let w_recovered: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9102, 'h3', 'w-rec', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9102, 'h3', 'w-rec', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -1056,8 +1056,8 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
     .expect("w_recovered");
     let w_dead: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9103, 'h4', 'w-dead', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version, death_span \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9103, 'h4', 'w-dead', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)

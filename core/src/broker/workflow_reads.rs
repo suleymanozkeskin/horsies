@@ -3993,7 +3993,7 @@ mod tests {
         register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
         RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
         SignalDeclaration, WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
-        WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+        WorkflowVersionDeclaration, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
     };
     use crate::broker::workflow_start::{
         prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -4073,6 +4073,7 @@ mod tests {
                 hostname: "wf-reads-host".to_owned(),
                 process_name: "wf-reads-worker".to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
             },
             prefetch_buffer: 0,
             retention_classes: vec![period_rc, forever_rc],

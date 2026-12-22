@@ -23,7 +23,7 @@ use super::wake_up_seat_tests::{app_definitions, Children, TestWorker};
 use super::AppDefinitions;
 use crate::broker::registries::{
     register_worker, ExecutionMode, QueueDeclaration, RegistrationRequest, TaskOptionsSpec,
-    WorkerIdentity, REGISTRY_REFRESH_INTERVAL,
+    WorkerIdentity, REGISTRY_REFRESH_INTERVAL, TEST_DEATH_SPAN,
 };
 use crate::test_support::TestDatabase;
 
@@ -86,6 +86,7 @@ async fn register_other_worker(database: &TestDatabase, serving: &AppDefinitions
             hostname: "another-host".to_owned(),
             process_name: "horsies-worker".to_owned(),
             capabilities: vec![1],
+            death_span: TEST_DEATH_SPAN,
         },
         prefetch_buffer: 0,
         retention_classes: serving.retention_classes.clone(),

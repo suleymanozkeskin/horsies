@@ -48,11 +48,13 @@ A frozen client also holds its open transaction and its locks. Set `idle_in_tran
 
 ## The Reaper
 
-Every worker runs the reaper in a background loop. The death watch runs at every the smaller of the check interval of the scheduler and `beat_interval`. The full reaper pass runs every 30 s. No `Worker` option changes the 30 s. A reaper declares a worker dead when it reads the beat counter of the worker twice, at least the death span apart on its own monotonic clock, and the counter did not change.
+Every worker runs the reaper in a background loop. The death watch runs at every the smaller of the check interval of the scheduler and `beat_interval`. The full reaper pass runs every 30 s. No `Worker` option changes the 30 s. A reaper declares a worker dead when it reads the beat counter of the worker twice, at least the death span of that worker apart on its own monotonic clock, and the counter did not change.
 
 ```text
 death span = self_stop_after + beat_interval + 5 s + liveness_margin
 ```
+
+Each worker writes its own death span into its row when it starts, and every reaper judges the worker by it. So workers with different settings can run side by side: a worker with a `beat_interval` of 30 s is healthy beside a reaper with a `beat_interval` of 1 s.
 
 The 5 s are the time that the worker has to kill its children. With the defaults the death span is 185 s. `horsies check` refuses a `Worker` whose `self_stop_after` is not above `beat_interval` (`SELF_STOP_NOT_ABOVE_BEAT_INTERVAL`).
 

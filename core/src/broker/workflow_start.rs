@@ -34,7 +34,8 @@ mod tests {
         RegistrationError, RegistrationRequest, RetentionClassDeclaration, RetentionFamily,
         RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
         SignalDeclaration, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-        WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+        WorkflowVersionBody, WorkflowVersionDeclaration, TEST_DEATH_SPAN,
+        TEST_DURABLE_SEGMENT_STEPS,
     };
     use crate::broker::repeat::{
         repeat_workflow_start, repeat_workflow_start_batch, OutcomeUnknownWorkflowStart,
@@ -100,6 +101,7 @@ mod tests {
                 hostname: "wf-test-host".to_owned(),
                 process_name: "wf-test-worker".to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
             },
             prefetch_buffer: 0,
             retention_classes: vec![period_rc, forever_rc],
@@ -1673,6 +1675,7 @@ mod tests {
                 hostname: "cycle-host".to_owned(),
                 process_name: "cycle-worker".to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
             },
             prefetch_buffer: 0,
             retention_classes: vec![wf_rc],
@@ -1778,6 +1781,7 @@ mod tests {
                 hostname: "cycle-host".to_owned(),
                 process_name: "cycle-worker-2".to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
             },
             workflows: vec![bad_decl.to_workflow_declaration().unwrap()],
             workflow_versions: vec![bad_decl.to_workflow_version_declaration().unwrap()],

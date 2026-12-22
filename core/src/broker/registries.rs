@@ -523,6 +523,11 @@ impl WorkflowVersionBody {
     }
 }
 
+/// The death span that the workers of the tests register: longer than the
+/// passes of a test take, unless the test moves the clock of its reaper.
+#[cfg(test)]
+pub(crate) const TEST_DEATH_SPAN: Duration = Duration::from_secs(30);
+
 /// The step limit that the tests of the core give a durable function version.
 #[cfg(test)]
 pub(crate) const TEST_DURABLE_SEGMENT_STEPS: SegmentStepLimit =
@@ -1054,6 +1059,10 @@ pub struct WorkerIdentity {
     pub hostname: String,
     pub process_name: String,
     pub capabilities: Vec<u8>,
+    /// How long the beat count of this worker may stand still before another
+    /// worker declares it dead
+    /// ([`WorkerTiming::death_span`](crate::worker::liveness::WorkerTiming::death_span)).
+    pub death_span: Duration,
 }
 
 /// Complete registration payload submitted by a starting worker.
@@ -2703,15 +2712,17 @@ async fn register_worker_in_tx(
     // 4. Allocate worker_id and insert the worker process row. The row records the schema version of
     // this build: an installer refuses a migration that this version cannot serve while the worker lives.
     let schema_version: i64 = crate::broker::migrations::expected_schema_version();
+    // A span past the range of the column holds for ever, as the largest one does.
+    let death_span_micros = i64::try_from(req.worker.death_span.as_micros()).unwrap_or(i64::MAX);
     let worker_id: i32 = tx
         .query_one(
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities, \
-                 schema_version \
+                 schema_version, death_span \
              ) VALUES ( \
                  nextval('horsies.horsies_worker_id')::integer, 0, horsies.horsies_now(), horsies.horsies_now(), \
-                 NULL, NULL, NULL, NULL, $1, $2, $3, $4, $5 \
+                 NULL, NULL, NULL, NULL, $1, $2, $3, $4, $5, $6::bigint * interval '1 microsecond' \
              ) \
              RETURNING worker_id",
             &[
@@ -2720,6 +2731,7 @@ async fn register_worker_in_tx(
                 &req.worker.process_name,
                 &req.worker.capabilities,
                 &schema_version,
+                &death_span_micros,
             ],
         )
         .await?

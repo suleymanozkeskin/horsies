@@ -328,6 +328,7 @@ pub(super) fn registration_of(
             hostname: gethostname::gethostname().to_string_lossy().into_owned(),
             process_name: WORKER_PROCESS_NAME.to_owned(),
             capabilities: capabilities_of(&plan.selected),
+            death_span: plan.timing.death_span(),
         },
         prefetch_buffer: plan.prefetch_buffer,
         retention_classes: definitions.retention_classes.clone(),

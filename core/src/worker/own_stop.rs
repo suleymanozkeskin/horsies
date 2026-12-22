@@ -180,7 +180,8 @@ mod tests {
         let written = write_own_stop(&fixture.core, StatementLog::Off, fixture.ids.worker_id).await;
         assert!(matches!(written, OwnStopWrite::NotMatched), "{written:?}");
         assert_eq!(row_of(&fixture).await, (false, false));
-        let mut tracker = OwnerDeathTracker::new(Duration::from_millis(100));
+        crate::test_support::set_death_spans(fixture.pool.url(), Duration::from_millis(100)).await;
+        let mut tracker = OwnerDeathTracker::new();
         let start = Instant::now();
         let first = declare_stalled_workers_dead(
             &fixture.core,
@@ -230,7 +231,8 @@ mod tests {
         let written = write_own_stop(&closed, StatementLog::Off, fixture.ids.worker_id).await;
         assert!(matches!(written, OwnStopWrite::Failed(_)), "{written:?}");
         assert_eq!(row_of(&fixture).await, (false, false));
-        let mut tracker = OwnerDeathTracker::new(Duration::from_millis(100));
+        crate::test_support::set_death_spans(fixture.pool.url(), Duration::from_millis(100)).await;
+        let mut tracker = OwnerDeathTracker::new();
         let start = Instant::now();
         let _first = declare_stalled_workers_dead(
             &fixture.core,
@@ -262,7 +264,8 @@ mod tests {
             matches!(written, OwnStopWrite::Written { .. }),
             "{written:?}"
         );
-        let mut tracker = OwnerDeathTracker::new(Duration::from_millis(100));
+        crate::test_support::set_death_spans(fixture.pool.url(), Duration::from_millis(100)).await;
+        let mut tracker = OwnerDeathTracker::new();
         let start = Instant::now();
         for offset in [0_u64, 150, 300] {
             let declared = declare_stalled_workers_dead(

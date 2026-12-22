@@ -648,6 +648,10 @@ CREATE TABLE horsies_workers (
     beat_count bigint NOT NULL,           -- the worker's own beat counter: each beat writes the next value of a
                                           -- counter in the worker's memory, so no value repeats after a lost commit;
                                           -- the reaper judges death by this count
+    death_span interval NOT NULL,         -- the time that beat_count may stand still before another worker declares this
+                                          -- one dead: its own self_stop_after + beat_interval + the kill wait of its
+                                          -- children + liveness_margin, written at its registration. Each reaper counts
+                                          -- it on its own monotonic clock
     booted_at timestamptz NOT NULL,
     alive_at timestamptz NOT NULL,        -- the database time of the last beat (display only; not used to judge
                                           -- death)
@@ -672,6 +676,7 @@ CREATE TABLE horsies_workers (
                                           -- reaper never declares it dead
     CONSTRAINT horsies_workers_pkey PRIMARY KEY (worker_id),
     CONSTRAINT horsies_workers_beat_count_nonnegative CHECK (beat_count >= 0),
+    CONSTRAINT horsies_workers_death_span_positive CHECK (death_span > interval '0'),
     CONSTRAINT horsies_workers_dead_after_alive CHECK (dead_at IS NULL OR dead_at >= alive_at),
     CONSTRAINT horsies_workers_stopped_after_alive CHECK (stopped_at IS NULL OR stopped_at >= alive_at),
     CONSTRAINT horsies_workers_not_stopped_and_dead CHECK (stopped_at IS NULL OR dead_at IS NULL),

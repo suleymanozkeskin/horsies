@@ -230,6 +230,7 @@ fn declared_of(definitions: &AppDefinitions) -> RegistrationRequest {
             hostname: String::new(),
             process_name: LIVE_CHECK_PROCESS_NAME.to_owned(),
             capabilities: Vec::new(),
+            death_span: Duration::ZERO,
         },
         prefetch_buffer: 0,
         retention_classes: definitions.retention_classes.clone(),

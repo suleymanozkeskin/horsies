@@ -1370,8 +1370,9 @@ pub async fn run_reaper_pass(
 /// observed by the next full pass too. It runs more often than a full pass,
 /// so a dead worker is declared and reaped within its death span plus one
 /// tick of the caller, not within a multiple of the full pass interval.
-/// A declaration still needs two reads of an unchanged beat count that are
-/// `death_span` apart on the local monotonic clock, whatever the tick.
+/// A declaration still needs two reads of an unchanged beat count that are the
+/// death span of that worker apart on the local monotonic clock, whatever the
+/// tick.
 pub async fn run_death_watch_pass(
     context: ReaperPassContext<'_>,
     memory: &mut ReaperPassMemory,
@@ -1486,10 +1487,10 @@ mod dead_worker_releaser_tests {
         let dead_worker_id: i32 = sql::query_scalar(
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities, \
-                 schema_version \
+                 schema_version, death_span \
              ) VALUES ( \
                  nextval('horsies.horsies_worker_id'), horsies.horsies_now(), horsies.horsies_now(), 1, 7777, \
-                 'dead-host', 'dead-worker', E'\\\\x01'::bytea, 1 \
+                 'dead-host', 'dead-worker', E'\\\\x01'::bytea, 1, interval '185 seconds' \
              ) RETURNING worker_id",
         )
         .fetch_one(&fx.pool)
@@ -1598,7 +1599,8 @@ mod dead_worker_releaser_tests {
         .await
         .unwrap();
 
-        let mut memory = ReaperPassMemory::new(Duration::from_millis(50));
+        crate::test_support::set_death_spans(fx.pool.url(), Duration::from_millis(50)).await;
+        let mut memory = ReaperPassMemory::new();
         let t0 = Instant::now();
         let opts = ReaperPassOptions {
             run_partition_maintenance: false,
@@ -1719,7 +1721,7 @@ mod dead_worker_releaser_tests {
             register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
             RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
             WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
-            WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+            WorkflowVersionDeclaration, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
         };
         use crate::broker::workflow_start::{
             prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -1742,6 +1744,7 @@ mod dead_worker_releaser_tests {
                 hostname: "reap-wu-host".to_owned(),
                 process_name: name.to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
             },
             prefetch_buffer: 0,
             retention_classes: vec![rc],
@@ -1898,7 +1901,8 @@ mod dead_worker_releaser_tests {
 
         // Observe the dead worker, then advance past its death span. The reap reads one entry at a
         // time, and one pass releases both wake-ups and stamps reaped_at.
-        let mut memory = ReaperPassMemory::new(Duration::from_millis(50));
+        crate::test_support::set_death_spans(db.url(), Duration::from_millis(50)).await;
+        let mut memory = ReaperPassMemory::new();
         let t0 = Instant::now();
         let mut opts = ReaperPassOptions {
             run_partition_maintenance: false,
@@ -2042,7 +2046,7 @@ mod dead_worker_releaser_tests {
             ..ReaperPassOptions::default()
         };
         let turn = |at: Instant| {
-            let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+            let mut memory = ReaperPassMemory::new();
             let fx = &fx;
             let options = &options;
             let releaser = &releaser;
@@ -2099,10 +2103,10 @@ mod dead_worker_releaser_tests {
         let worker_id: i32 = sql::query_scalar(
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities, \
-                 schema_version \
+                 schema_version, death_span \
              ) VALUES ( \
                  nextval('horsies.horsies_worker_id'), horsies.horsies_now(), horsies.horsies_now(), 1, 7788, \
-                 'stalled-host', 'stalled-worker', E'\\\\x01'::bytea, 1 \
+                 'stalled-host', 'stalled-worker', E'\\\\x01'::bytea, 1, interval '185 seconds' \
              ) RETURNING worker_id",
         )
         .fetch_one(&fx.pool)
@@ -2192,7 +2196,7 @@ mod dead_worker_releaser_tests {
             .expect("hold the single batch connection");
 
         let options = ReaperPassOptions::default();
-        let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+        let mut memory = ReaperPassMemory::new();
         let stop = CancellationToken::new();
         let t0 = Instant::now();
         let ctx = ReaperPassContext {

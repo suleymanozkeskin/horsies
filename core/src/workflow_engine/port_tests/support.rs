@@ -29,7 +29,7 @@ use crate::broker::registries::{
     RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, SignalDeclaration,
     TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkerIdentity,
     WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-    TEST_DURABLE_SEGMENT_STEPS,
+    TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind, EndTaskRunRetry,
@@ -696,6 +696,7 @@ fn registration_request(
             hostname: "graph-port-host".to_owned(),
             process_name: "graph-port-worker".to_owned(),
             capabilities: vec![1],
+            death_span: TEST_DEATH_SPAN,
         },
         prefetch_buffer: 0,
         retention_classes: workflow_classes_below

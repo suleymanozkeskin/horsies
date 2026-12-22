@@ -266,7 +266,7 @@ mod tests {
     use super::*;
     use crate::broker::ops::check_live::{DecodeSample, WakeUpTimeLimit};
     use crate::broker::registries::{
-        ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
+        ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity, TEST_DEATH_SPAN,
     };
     use crate::core::config::bounded::BoundedU32;
     use crate::core::config::worker_profile::{
@@ -314,6 +314,7 @@ mod tests {
                 hostname: "check".to_owned(),
                 process_name: "check".to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
             },
             prefetch_buffer: 0,
             retention_classes: Vec::new(),

@@ -119,6 +119,10 @@ pub struct WorkerCoordinatorConfig {
     /// is held in it and sent by the one resend rule of the end path; its
     /// confirmations of liveness after a loss are the end batcher's.
     pub held_ends: HeldEnds,
+    /// The death span of this worker: a begun attempt that it lost sight of for
+    /// so long is ended by the worker itself
+    /// ([`WorkerCoordinator::end_unsettled_attempts`]). The reaper judges each
+    /// other worker by the span which that worker registered.
     pub owner_death_span: Duration,
     pub reaper_options: ReaperPassOptions,
     /// The wake-ups that the children of the worker hold, the registry that
@@ -643,7 +647,7 @@ impl WorkerCoordinator {
             learned_skips: Mutex::new(LearnedSkips::new()),
             live_wake_ups: config.live_wake_ups,
             wake_up_reconcile: WakeUpReconcile::default(),
-            pass_memory: Mutex::new(ReaperPassMemory::new(config.owner_death_span)),
+            pass_memory: Mutex::new(ReaperPassMemory::new()),
             reaper_options: config.reaper_options,
         }
     }
@@ -2114,7 +2118,7 @@ mod tests {
             register_worker, ClusterSettingsDeclaration, QueueDeclaration, RegistrationRequest,
             RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkerIdentity,
             WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-            TEST_DURABLE_SEGMENT_STEPS,
+            TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
         };
         use crate::broker::workflow_start::{
             prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -2138,6 +2142,7 @@ mod tests {
                     hostname: "coord-wu-host".to_owned(),
                     process_name: "coord-wu-worker".to_owned(),
                     capabilities: vec![1],
+                    death_span: TEST_DEATH_SPAN,
                 },
                 prefetch_buffer: 0,
                 retention_classes: vec![rc],
