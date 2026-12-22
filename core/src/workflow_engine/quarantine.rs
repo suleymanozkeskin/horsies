@@ -50,9 +50,11 @@ use crate::catalog::{QuarantineReason, WorkflowRunState};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::child_cascade::enter_ending_by_waiting_cancel_in;
 
+mod commit;
 pub mod detail;
 pub mod list;
 
+pub(crate) use commit::{commit_quarantine, LastWriteQuarantine};
 pub use detail::{
     render_quarantine_detail, CodePlace, DetailProblem, DetailTarget, DetailText, NextCall,
     QuarantineDetail, QuarantineDetailUnreadable, SentCall, StepCallKind, StepDefinitionMiss,

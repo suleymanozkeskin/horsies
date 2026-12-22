@@ -129,3 +129,53 @@ fn a_cascade_cancel_without_its_policy_is_a_defect() {
         other => panic!("expected a row shape error, got {other}"),
     }
 }
+
+const QUEUE: i16 = 1;
+const MODE: i16 = 2;
+
+/// The registry row of a queued task, or of a database step task.
+fn task_row(kind: i16) -> TaskDispatchMeta {
+    let queued = kind == 1;
+    TaskDispatchMeta {
+        task_name_id: 1,
+        kind,
+        default_queue: queued.then_some(DefaultQueue {
+            queue_id: QUEUE,
+            priority: 50,
+        }),
+        execution_mode: queued.then_some(MODE),
+        options_id: 1,
+        max_attempts: 1,
+        run_limit_id: None,
+        run_limit_scope: None,
+        run_limit_name: None,
+        run_limit_key_field: None,
+    }
+}
+
+/// The engine once named each of these causes `TASK_NOT_REGISTERED`.
+#[test]
+fn each_deployment_cause_of_a_task_node_has_its_own_code() {
+    let mut reg = RegistryLookup::default();
+    let _ = reg.tasks.insert("t.queued".to_owned(), task_row(1));
+    let _ = reg.tasks.insert("t.database".to_owned(), task_row(2));
+    let _ = reg.queues_by_name.insert("other".to_owned(), (2, 50));
+    let _ = reg.attempt_routes.insert((QUEUE, MODE), 7);
+    let cause = |task: &str, queue: Option<&str>| {
+        let mut spec = GraphTaskNodeSpec::new(task);
+        spec.queue_override = queue.map(str::to_owned);
+        reg.resolve_task_route(&spec)
+            .map(|(route_id, _priority, _task)| route_id)
+    };
+    assert_eq!(cause("t.queued", None), Ok(7));
+    assert_eq!(cause("t.gone", None), Err(DeployCode::TaskNotRegistered));
+    assert_eq!(cause("t.database", None), Err(DeployCode::TaskNotQueued));
+    assert_eq!(
+        cause("t.queued", Some("gone")),
+        Err(DeployCode::QueueNotRegistered)
+    );
+    assert_eq!(
+        cause("t.queued", Some("other")),
+        Err(DeployCode::QueueNotServedForTaskMode)
+    );
+}

@@ -1337,6 +1337,16 @@ async fn fail_deadline_passed_in(
     Ok(DispatchStepResult::FailedImmediately)
 }
 
+/// The quarantine of the step `step_seq`, whose start meets the deployment cause
+/// `deploy_code`. Pure.
+fn deployment_problem(step_seq: i32, deploy_code: DeployCode) -> DispatchStepResult {
+    DispatchStepResult::Quarantine(QuarantineDetail::StepStartDeploymentProblem {
+        step_seq,
+        call: StepCallKind::GraphNode,
+        deploy_code,
+    })
+}
+
 /// The limit of a task root, when its task declares one, with the key that
 /// the build stored on the step row `step`. Pure.
 ///
@@ -1397,14 +1407,9 @@ pub(super) async fn prepare_task_root_in(
     step_seq: i32,
     spec: &GraphTaskNodeSpec,
 ) -> Result<DispatchStepResult, BrokerError> {
-    let Some((route_id, priority, meta)) = ctx.reg.resolve_task_route(spec) else {
-        return Ok(DispatchStepResult::Quarantine(
-            QuarantineDetail::StepStartDeploymentProblem {
-                step_seq,
-                call: StepCallKind::GraphNode,
-                deploy_code: DeployCode::TaskNotRegistered,
-            },
-        ));
+    let (route_id, priority, meta) = match ctx.reg.resolve_task_route(spec) {
+        Ok(placed) => placed,
+        Err(deploy_code) => return Ok(deployment_problem(step_seq, deploy_code)),
     };
     let task_run_id = mint_step_task_run_id(run.root_workflow_run_id, run.id, step_seq)?;
     let rank_bound = run.next_ended_rank;
@@ -1575,13 +1580,8 @@ pub(super) async fn prepare_child_root_in(
         .reg
         .resolve_child_version(&spec.workflow_name, spec.version)
     else {
-        return Ok(DispatchStepResult::Quarantine(
-            QuarantineDetail::StepStartDeploymentProblem {
-                step_seq,
-                call: StepCallKind::GraphNode,
-                deploy_code: DeployCode::WorkflowVersionNotRegistered,
-            },
-        ));
+        let not_registered = DeployCode::WorkflowVersionNotRegistered;
+        return Ok(deployment_problem(step_seq, not_registered));
     };
     let child_run_id = mint_child_workflow_run_id(run.root_workflow_run_id, run.id, step_seq)?;
     let input_spec = RootInputSpec::new(step_seq, &spec.input_bindings, "child step");

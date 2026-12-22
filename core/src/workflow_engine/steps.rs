@@ -33,6 +33,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in, query_on,
     query_unnamed_in, roll_back, RowDecodeError, StatementLog,
@@ -64,7 +65,8 @@ use crate::workflow_engine::child_cascade::{
 };
 use crate::workflow_engine::durable::step_hooks::hook_detail_target;
 use crate::workflow_engine::durable::{
-    insert_durable_workflow_event_in, resolved_signal_event_at, DurableWorkflowEvent,
+    insert_durable_workflow_event_in, lookup_error_code_id_in, resolved_signal_event_at,
+    stored_error_code_of, DurableWorkflowEvent,
 };
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::graph_runtime::{
@@ -73,9 +75,9 @@ use crate::workflow_engine::graph_runtime::{
     GraphNodeKind, GraphTaskNodeSpec, GraphValidationProblem, DEFAULT_SHAPE_TRIES,
 };
 use crate::workflow_engine::graph_step_definitions::nodes_outside_step_definitions_on;
-use crate::workflow_engine::hooks::model::{DeclaredEndHooks, EndHookList};
+use crate::workflow_engine::hooks::model::{DeclaredEndHooks, EndHookList, HookRun};
 use crate::workflow_engine::hooks::read::shape_node_hooks;
-use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text_in;
+use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text_in, StoredHookInput};
 use crate::workflow_engine::hooks::run_end::{
     end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
 };
@@ -87,8 +89,8 @@ use crate::workflow_engine::join_tree::{
 };
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
-    self, quarantine_run_in, CodePlace, CurrentQuarantine, DetailProblem, QuarantineDetail,
-    QuarantineRequest, QuarantineWrite, StepCallKind, UnreadableRecord, WakeUpFence,
+    self, commit_quarantine, CodePlace, CurrentQuarantine, DetailProblem, LastWriteQuarantine,
+    QuarantineDetail, QuarantineWrite, StepCallKind, UnreadableRecord,
 };
 use crate::workflow_engine::run_ending::{
     ending_command_policy, lock_run_state_in, EndingFacts, LockedRunState,
@@ -97,7 +99,8 @@ use crate::workflow_engine::signals::workflow_run_leaves_in;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
     rearm_wake_up, suspend_wake_up, yield_wake_up, BegunWakeUp, CleanReleaseOutcome,
-    RearmWakeUpRequest, SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
+    RearmWakeUpRequest, StepsRecorded, SuspendWakeUpRequest, WakeUpReleaseOutcome,
+    YieldWakeUpRequest,
 };
 pub(crate) use root_dispatch::owe_start_notices_on_routes_in;
 use root_dispatch::upstream_value_role;
@@ -366,17 +369,6 @@ static PEEK_OPEN_TASK_ATTEMPTS: TypedStatement = TypedStatement::new(
      FROM horsies.horsies_attempt_queue \
      WHERE task_run_id = ANY($1::uuid[])",
     &[ParameterType::UuidArray],
-);
-
-static MARK_RUNNING_TASKS_STOP_REQUESTED: TypedStatement = TypedStatement::new(
-    "graph_steps_mark_running_tasks_stop_requested",
-    "UPDATE horsies.horsies_attempt_queue \
-     SET state = 5::smallint, \
-         stop_cause = 4::smallint, \
-         stop_requested_at = greatest($2, begun_at) \
-     WHERE task_run_id = ANY($1::uuid[]) \
-       AND state = 3",
-    &[ParameterType::UuidArray, ParameterType::Timestamptz],
 );
 
 static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
@@ -808,33 +800,36 @@ impl RegistryLookup {
         }
     }
 
+    /// The route and the priority of the task run of the task node `spec`, with the
+    /// registry row of its task. Pure.
+    ///
+    /// Errors: the deployment cause that keeps the step from its start.
     fn resolve_task_route(
         &self,
         spec: &GraphTaskNodeSpec,
-    ) -> Option<(i32, i16, &TaskDispatchMeta)> {
-        let meta = self.tasks.get(&spec.task_name)?;
-        if meta.kind != 1 {
-            return None;
-        }
-        let mode = meta.execution_mode?;
-        let (queue_id, default_prio) = match spec.queue_override.as_deref() {
-            Some(qname) => *self.queues_by_name.get(qname)?,
-            None => {
-                let queue = meta.default_queue?;
-                (queue.queue_id, queue.priority)
-            }
+    ) -> Result<(i32, i16, &TaskDispatchMeta), DeployCode> {
+        let meta = self
+            .tasks
+            .get(&spec.task_name)
+            .ok_or(DeployCode::TaskNotRegistered)?;
+        // A database step task has no queue and no mode.
+        let (1, Some(queue), Some(mode)) = (meta.kind, meta.default_queue, meta.execution_mode)
+        else {
+            return Err(DeployCode::TaskNotQueued);
         };
-        let route_id = *self.attempt_routes.get(&(queue_id, mode))?;
-        let prio = spec.priority_override.unwrap_or(default_prio);
-        Some((route_id, prio, meta))
-    }
-
-    fn error_code_id(&self, code: &str) -> Result<i32, BrokerError> {
-        self.error_code_ids.get(code).copied().ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "required error code {code:?} is not registered in horsies_error_codes"
-            ))
-        })
+        let (queue_id, queue_priority) = match spec.queue_override.as_deref() {
+            Some(name) => *self
+                .queues_by_name
+                .get(name)
+                .ok_or(DeployCode::QueueNotRegistered)?,
+            None => (queue.queue_id, queue.priority),
+        };
+        let route_id = *self
+            .attempt_routes
+            .get(&(queue_id, mode))
+            .ok_or(DeployCode::QueueNotServedForTaskMode)?;
+        let priority = spec.priority_override.unwrap_or(queue_priority);
+        Ok((route_id, priority, meta))
     }
 }
 
@@ -1137,7 +1132,7 @@ pub async fn run_graph_wake_up(
             parent_workflow_run_id: initial_run.parent_workflow_run_id,
             lineage: initial_run.lineage,
         }
-        .origin();
+        .origin()?;
         let root_origin = if initial_run.root_workflow_run_id == initial_run.id {
             origin.clone()
         } else {
@@ -1850,24 +1845,28 @@ pub(crate) fn child_entry_deadline(
 }
 
 /// The hook lists of `open` from the shape's nodes (steps with no hook are
-/// left out).
+/// left out). Pure.
+///
+/// Errors: a stored step that the shape does not have, or a stored list that is
+/// no hook list.
 fn graph_step_hook_lists(
     shape: &DecodedGraphShape,
     open: &BTreeSet<i32>,
-) -> BTreeMap<i32, EndHookList> {
+) -> Result<BTreeMap<i32, EndHookList>, ContractBreach> {
     let mut lists = BTreeMap::new();
     for seq in open {
-        let Some(node) = shape.node(*seq) else {
-            panic!("graph step {seq} has no node in the shape that wrote it");
-        };
-        match shape_node_hooks(*seq, &node.hook_target_ids) {
+        let node = shape.node(*seq).ok_or_else(|| {
+            let step = format!("graph step {seq}");
+            ContractBreach::fact_missing(step, "node in the shape that wrote it")
+        })?;
+        match shape_node_hooks(*seq, &node.hook_target_ids)? {
             DeclaredEndHooks::NoHooks => {}
             DeclaredEndHooks::Listed(list) => {
                 let _replaced = lists.insert(*seq, list);
             }
         }
     }
-    lists
+    Ok(lists)
 }
 
 // ---------------------------------------------------------------------------
@@ -2389,23 +2388,14 @@ async fn quarantine_run(
         drop(conn);
         return yield_graph_wake_up(pool, log, begun, steps_recorded, notice_pump).await;
     }
-    let request = QuarantineRequest {
-        run,
+    let quarantine = LastWriteQuarantine {
+        begun,
         detail,
-        fence: WakeUpFence {
-            worker_id: begun.worker_id,
-            claim_generation: begun.claim_generation,
-        },
-        steps_recorded,
+        steps_recorded: StepsRecorded::Known(steps_recorded),
+        notice_pump,
     };
-    let written = quarantine_run_in(&mut tx, log, &request, deadline).await?;
-    tx.commit(deadline).await?;
-    crash_site(CrashPoint::AfterQuarantineCommit);
-    let outcome = match written {
+    let outcome = match commit_quarantine(tx, log, &quarantine, deadline).await? {
         QuarantineWrite::Quarantined(current) | QuarantineWrite::AlreadyQuarantined(current) => {
-            if let Some(open_pools) = notice_pump {
-                NoticePump::poke(open_pools);
-            }
             GraphWakeUpOutcome::Quarantined {
                 reason: detail.reason(),
                 quarantine_event_seq: current.quarantine.event_seq(),
@@ -2628,10 +2618,8 @@ async fn build_input_on(
     deadline: WorkDeadline,
 ) -> Result<Result<Vec<u8>, String>, BrokerError> {
     let Some(origin) = WorkflowOrigin::from_db_code(run.origin) else {
-        panic!(
-            "graph run {} has origin {}, outside its CHECK",
-            run.id, run.origin
-        );
+        let subject = format!("workflow run {}", run.id);
+        return Err(ContractBreach::outside_its_set(subject, "origin", run.origin).into());
     };
     let owner = StoredInputOwner {
         workflow_run_id: run.id,
@@ -2640,11 +2628,14 @@ async fn build_input_on(
         segment: None,
         schedule_name: run.schedule_name.as_deref(),
     };
-    match owner.input_form() {
+    match owner.input_form()? {
         StoredInputForm::SubjectReference => {
+            let stored = StoredHookInput {
+                hook_run: HookRun::Workflow(run.id),
+                reference: &run.input,
+            };
             let mut tx = conn.begin(IsolationLevel::RepeatableRead, deadline).await?;
-            let text =
-                resolve_end_hook_input_text_in(&mut tx, log, &run.input, codec, deadline).await;
+            let text = resolve_end_hook_input_text_in(&mut tx, log, stored, codec, deadline).await;
             roll_back(tx, deadline).await?;
             Ok(text?.map_err(|cause| cause.to_string()))
         }
@@ -3264,7 +3255,7 @@ async fn record_immediate_step_failure_in(
     db_now: DateTime<Utc>,
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let err_id = resolve_or_fallback_error_code_id(tx, log, reg, error_code, deadline).await?;
+    let err_id = error_code_id_in(tx, log, reg, error_code, deadline).await?;
     let env = encode_step_error_envelope(error_code, Some(message), None);
     insert_step_outcome_in(
         tx,
@@ -3537,9 +3528,9 @@ async fn load_registry_lookup_in(
 }
 
 /// The quarantine of the first node whose target the registry does not hold:
-/// a task or its claim route, a child workflow version (a deployment cause of
-/// the node's start), or a signal name that the workflow does not declare (a
-/// build problem). Pure.
+/// a task, its queue or its claim route, a child workflow version (a deployment
+/// cause of the node's start), or a signal name that the workflow does not declare
+/// (a build problem). Pure.
 fn validate_registry_targets(
     shape: &DecodedGraphShape,
     reg: &RegistryLookup,
@@ -3554,8 +3545,8 @@ fn validate_registry_targets(
     for node in &shape.nodes {
         match &node.kind {
             GraphNodeKind::Task(spec) => {
-                if reg.resolve_task_route(spec).is_none() {
-                    return deployment(node.step_seq, DeployCode::TaskNotRegistered);
+                if let Err(deploy_code) = reg.resolve_task_route(spec) {
+                    return deployment(node.step_seq, deploy_code);
                 }
             }
             GraphNodeKind::ChildWorkflow(spec) => {
@@ -3599,60 +3590,22 @@ fn validate_registry_targets(
     None
 }
 
-async fn resolve_or_fallback_error_code_id(
+/// The registry id of the error code `code`: from the codes that the slice read
+/// with the registry, else from [`lookup_error_code_id_in`], which registers a new
+/// one.
+///
+/// Errors: `code` is no error code text, or a statement failed.
+async fn error_code_id_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     reg: &RegistryLookup,
     code: &str,
     deadline: WorkDeadline,
 ) -> Result<i32, BrokerError> {
-    if let Ok(id) = reg.error_code_id(code) {
-        return Ok(id);
+    match reg.error_code_ids.get(code) {
+        Some(id) => Ok(*id),
+        None => lookup_error_code_id_in(tx, log, &stored_error_code_of(code)?, deadline).await,
     }
-    let rows = query_in(
-        tx,
-        log,
-        &LOAD_ERROR_CODES_BY_NAME
-            .bind()
-            .value(&vec![code.to_owned()])
-            .finish(),
-        deadline,
-    )
-    .await?;
-    if let Some(row) = first_row(rows) {
-        return Ok(column(&row, &LOAD_ERROR_CODES_BY_NAME, "error_code_id")?);
-    }
-    static ENSURE_ENGINE_ERROR_CODE: TypedStatement = TypedStatement::new(
-        "graph_steps_ensure_engine_error_code",
-        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
-         SELECT (coalesce(max(error_code_id), 0) + 1)::integer, $1 \
-         FROM horsies.horsies_error_codes \
-         ON CONFLICT (code) DO NOTHING \
-         RETURNING error_code_id",
-        &[ParameterType::Text],
-    );
-    let ins_rows = query_in(
-        tx,
-        log,
-        &ENSURE_ENGINE_ERROR_CODE.bind().value(&code).finish(),
-        deadline,
-    )
-    .await?;
-    if let Some(row) = first_row(ins_rows) {
-        return Ok(column(&row, &ENSURE_ENGINE_ERROR_CODE, "error_code_id")?);
-    }
-    let rows2 = query_in(
-        tx,
-        log,
-        &LOAD_ERROR_CODES_BY_NAME
-            .bind()
-            .value(&vec![code.to_owned()])
-            .finish(),
-        deadline,
-    )
-    .await?;
-    let row = one_row(rows2, &LOAD_ERROR_CODES_BY_NAME)?;
-    Ok(column(&row, &LOAD_ERROR_CODES_BY_NAME, "error_code_id")?)
 }
 
 // ---------------------------------------------------------------------------

@@ -33,7 +33,9 @@ use crate::workflow_engine::args_merge::encode_plain_null_bytes;
 use crate::workflow_engine::child_cascade::{
     keep_carried_items_in, write_change_by_parent_in, ChangeByParent,
 };
-use crate::workflow_engine::child_failure::{child_run_failure_in, ChildRunFailure, EndedChild};
+use crate::workflow_engine::child_failure::{
+    child_ended_with_its_parent, child_run_failure_in, ChildRunFailure, EndedChild,
+};
 use crate::workflow_engine::durable::waits::{LockedTargets, OpenWaitSettled};
 use crate::workflow_engine::slice_work::SlicePiece;
 use crate::workflow_engine::step_events::{
@@ -754,7 +756,7 @@ async fn apply_step_or_child_end(
         )
         .await;
     }
-    let new_state = match okind {
+    let reported = match okind {
         1 => DurableStepState::Succeeded,
         2 => DurableStepState::Failed,
         3 => DurableStepState::Cancelled,
@@ -766,23 +768,50 @@ async fn apply_step_or_child_end(
             ))
         }
     };
-    // The outcome of a child becomes the outcome of its step, so the replay reads
-    // one leaf.
-    if item.kind == 3 {
-        let child = child_run_of_step(cx.begun.workflow_run_id, &state.steps[idx])?;
-        match new_state {
-            DurableStepState::Succeeded => state.unwritten.completed_children.push((sseq, child)),
-            DurableStepState::Failed => mirror_failed_child(tx, cx, sseq, child).await?,
-            DurableStepState::Cancelled
-            | DurableStepState::Pending
-            | DurableStepState::Ready
-            | DurableStepState::Started
-            | DurableStepState::Skipped
-            | DurableStepState::Released => {}
-        }
-    }
+    let new_state = match item.kind {
+        3 => take_outcome_of_child(tx, cx, state, idx, reported).await?,
+        _ => reported,
+    };
     end_step_in_memory(state, idx, new_state, cx.db_now);
     Ok(())
+}
+
+/// Takes the outcome of the ended child of the open step at `idx` as the outcome of
+/// the step, so the replay reads one leaf. `reported` is the end that the inbox item
+/// names. Gives the state in which the step ends: a child that ended with this run
+/// ([`child_ended_with_its_parent`]) cancels its step.
+///
+/// Errors: the step names no child, or as [`mirror_failed_child`].
+async fn take_outcome_of_child(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+    state: &mut Phase1State,
+    idx: usize,
+    reported: DurableStepState,
+) -> Result<DurableStepState, BrokerError> {
+    let step_seq = state.steps[idx].step_seq;
+    let child = child_run_of_step(cx.begun.workflow_run_id, &state.steps[idx])?;
+    match reported {
+        DurableStepState::Succeeded => {
+            state.unwritten.completed_children.push((step_seq, child));
+            Ok(reported)
+        }
+        DurableStepState::Failed => {
+            let child_state = mirror_failed_child(tx, cx, step_seq, child).await?;
+            Ok(
+                match child_ended_with_its_parent(child_state, state.run.state) {
+                    true => DurableStepState::Cancelled,
+                    false => DurableStepState::Failed,
+                },
+            )
+        }
+        DurableStepState::Cancelled
+        | DurableStepState::Pending
+        | DurableStepState::Ready
+        | DurableStepState::Started
+        | DurableStepState::Skipped
+        | DurableStepState::Released => Ok(reported),
+    }
 }
 
 /// The defect of a child step whose ended child has no row: the end of a child
@@ -873,7 +902,7 @@ async fn mirror_completed_children_in(
 }
 
 /// Writes the failure of the ended child run `child_run_id` as the outcome of the
-/// step `step_seq`.
+/// step `step_seq`. Gives the state in which the child ended.
 ///
 /// Errors: a statement failed, the child has no row ([`ended_child_without_row`]),
 /// or as [`child_run_failure_in`].
@@ -882,7 +911,7 @@ async fn mirror_failed_child(
     cx: &Phase1Context<'_>,
     step_seq: i32,
     child_run_id: Uuid,
-) -> Result<(), BrokerError> {
+) -> Result<i16, BrokerError> {
     let run_leaf = &cx.leaves.run_leaf;
     let class = cx.begun.retention_class_id;
     let child =
@@ -890,7 +919,9 @@ async fn mirror_failed_child(
     let Some(child) = child else {
         return Err(ended_child_without_row(cx, step_seq, child_run_id));
     };
-    insert_child_failed_outcome(tx, cx, step_seq, child).await
+    let ended_in = child.state;
+    insert_child_failed_outcome(tx, cx, step_seq, child).await?;
+    Ok(ended_in)
 }
 
 /// Inserts the failed outcome of a step that ended with its child's failure.

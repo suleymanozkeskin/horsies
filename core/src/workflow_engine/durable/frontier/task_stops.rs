@@ -24,6 +24,7 @@ use super::*;
 use crate::broker::terminalization::EndTaskRunItemOutcome;
 use crate::core::defaults::END_BATCH_MAXIMUM;
 use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
+use crate::workflow_engine::stop_notices::{request_stops_in, StopRequestTime};
 
 /// Who stops the steps.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -339,14 +340,15 @@ impl TaskStop<'_> {
         tx: &mut Transaction<'_>,
         begun: &[Uuid],
     ) -> Result<(), BrokerError> {
-        let stop_cause = self.stopper.ended_by().to_db_code();
-        let mark = MARK_RUNNING_TASKS_STOP_REQUESTED
-            .bind()
-            .value(&begun)
-            .value(&self.at)
-            .value(&stop_cause)
-            .finish();
-        let _asked: u64 = execute_in(tx, self.log, &mark, self.deadline).await?;
-        owe_stop_notices_in(tx, self.log, begun, self.deadline).await
+        let _stopped = request_stops_in(
+            tx,
+            self.log,
+            begun,
+            self.stopper.ended_by(),
+            StopRequestTime::RunLocked(self.at),
+            self.deadline,
+        )
+        .await?;
+        Ok(())
     }
 }

@@ -1,6 +1,7 @@
-//! The failure that a parent records for its child step when the child run
-//! ended failed, cancelled or expired. Both engines (a graph child node and a
-//! durable child call) record it the same way.
+//! The end that a parent records for its child step when the child run ended
+//! failed, cancelled or expired: the state of the step, and the failure that is
+//! its outcome. Both engines (a graph child node and a durable child call) record
+//! it the same way.
 
 use uuid::Uuid;
 
@@ -33,6 +34,15 @@ pub(crate) struct EndedChild<'row> {
     pub(crate) state: i16,
     /// The child's `result_or_error`.
     pub(crate) stored: Option<&'row [u8]>,
+}
+
+/// Whether a child run in the state `child_state` ended with its parent: it ended
+/// cancelled, and the parent, in the state `parent_state`, is in its ending. The
+/// step of such a child is cancelled, as the open task steps of that ending are.
+/// Every other child that ended with no output fails its step. Pure.
+pub(crate) const fn child_ended_with_its_parent(child_state: i16, parent_state: i16) -> bool {
+    child_state == WorkflowRunState::Cancelled.to_db_code()
+        && parent_state == WorkflowRunState::Ending.to_db_code()
 }
 
 /// The failure of the ended child `child`, from its stored error, or else
@@ -167,6 +177,24 @@ mod tests {
             failed_end_of(child(), 10).ok(),
             Some(RunEndKind::DeadlinePassed)
         );
+    }
+
+    #[test]
+    fn only_a_cancelled_child_of_an_ending_parent_ended_with_it() {
+        let (failed, cancelled, expired) = (8, 9, 10);
+        let (active, paused, ending) = (1, 2, 4);
+        assert!(child_ended_with_its_parent(cancelled, ending));
+        for (child, parent) in [
+            (cancelled, active),
+            (cancelled, paused),
+            (failed, ending),
+            (expired, ending),
+        ] {
+            assert!(
+                !child_ended_with_its_parent(child, parent),
+                "child {child}, parent {parent}"
+            );
+        }
     }
 
     #[test]

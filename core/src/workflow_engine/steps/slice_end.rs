@@ -169,7 +169,8 @@ pub(super) async fn fail_by_end_rule_in(
 }
 
 /// The decision of a slice whose run is active or paused and has started every node
-/// that it can.
+/// that it can. A paused run starts no node and does not end. Its open waits go on, so
+/// its next wake-up is due with the first of them.
 ///
 /// Errors: a statement failed.
 pub(super) async fn decide_open_run_in(
@@ -178,15 +179,14 @@ pub(super) async fn decide_open_run_in(
     state: &mut SliceState,
 ) -> Result<SliceDecision, BrokerError> {
     let steps = &state.steps;
-    if steps.run.state != RUN_ACTIVE {
-        return Ok(SliceDecision::WaitForInbox);
-    }
-    if !steps.ready.is_empty() {
-        return Ok(SliceDecision::GoOn);
-    }
-    let every_step_ended = steps.rows.values().all(|step| step.state >= STEP_SUCCEEDED);
-    if steps.run.open_steps == 0 && every_step_ended {
-        return Box::pin(end_of_ended_graph_in(tx, ctx, state)).await;
+    if steps.run.state == RUN_ACTIVE {
+        if !steps.ready.is_empty() {
+            return Ok(SliceDecision::GoOn);
+        }
+        let every_step_ended = steps.rows.values().all(|step| step.state >= STEP_SUCCEEDED);
+        if steps.run.open_steps == 0 && every_step_ended {
+            return Box::pin(end_of_ended_graph_in(tx, ctx, state)).await;
+        }
     }
     let due_times = state.open_waits.values().filter_map(|(_, due_at)| *due_at);
     Ok(match due_times.min() {

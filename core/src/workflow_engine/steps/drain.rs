@@ -39,23 +39,24 @@ use super::slice::{SliceContext, SliceState};
 use super::slice_end::{end_of_drained_run_in, SliceDecision};
 use super::{
     child_at_parent_end_of, started_child_step_without_child, DELETE_INBOX_BY_STEPS,
-    MARK_RUNNING_TASKS_STOP_REQUESTED, PEEK_OPEN_TASK_ATTEMPTS,
+    PEEK_OPEN_TASK_ATTEMPTS,
 };
 use crate::broker::core_rows::{column, execute_in, query_in};
 use crate::broker::error::BrokerError;
 use crate::broker::terminalization::{
     end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome, EndTaskRunKind,
 };
-use crate::catalog::{AttemptEndedBy, CancelCause, EndingTaskPolicy, WorkflowEventKind};
+use crate::catalog::{AttemptEndedBy, CancelCause, EndingTaskPolicy};
 use crate::core::defaults::END_BATCH_MAXIMUM;
 use crate::core::value_codec::CodecRoot;
 use crate::db::Transaction;
 use crate::workflow_engine::child_cascade::ChildCommand;
-use crate::workflow_engine::durable::{insert_durable_workflow_event_in, DurableWorkflowEvent};
 use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
 use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
-use crate::workflow_engine::step_events::events_leaf_of;
-use crate::workflow_engine::stop_notices::owe_stop_notices_in;
+use crate::workflow_engine::step_events::{
+    events_leaf_of, record_released_children_in, StepEventScope,
+};
+use crate::workflow_engine::stop_notices::{request_stops_in, StopRequestTime};
 
 /// What a part of the drain left open that the next slice ends or releases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -318,14 +319,15 @@ async fn ask_to_stop_in(
     if running.is_empty() {
         return Ok(());
     }
-    let (log, deadline) = (ctx.start.log, ctx.start.deadline);
-    let mark = MARK_RUNNING_TASKS_STOP_REQUESTED
-        .bind()
-        .value(&running)
-        .value(&ctx.start.db_now)
-        .finish();
-    let _asked: u64 = execute_in(tx, log, &mark, deadline).await?;
-    owe_stop_notices_in(tx, log, running, deadline).await?;
+    let _stopped = request_stops_in(
+        tx,
+        ctx.start.log,
+        running,
+        AttemptEndedBy::WorkflowRunEnding,
+        StopRequestTime::RunLocked(ctx.start.db_now),
+        ctx.start.deadline,
+    )
+    .await?;
     state.emitted_notices = true;
     Ok(())
 }
@@ -365,35 +367,36 @@ async fn release_children_in(
     state: &mut SliceState,
     room: &mut PhaseRoom,
 ) -> Result<DrainRest, BrokerError> {
-    let begun = ctx.start.begun;
-    let events_leaf = events_leaf_of(ctx.leaves.runs);
-    for (step_seq, child) in open_children(ctx, state, ChildAtParentEnd::KeepRunning)? {
-        let hook_runs = state.hooks.hook_count_of(step_seq);
-        if !room.take(SlicePiece::with_statements(hook_runs)) {
-            return Ok(DrainRest::OpenWork);
-        }
+    let (log, deadline) = (ctx.start.log, ctx.start.deadline);
+    let (begun, db_now) = (ctx.start.begun, ctx.start.db_now);
+    let children = open_children(ctx, state, ChildAtParentEnd::KeepRunning)?;
+    let with_room = children
+        .iter()
+        .take_while(|(step_seq, _child)| {
+            // The event of its step, and the event that names the child.
+            let rows = 2 + state.hooks.hook_count_of(*step_seq);
+            room.take(SlicePiece::in_set_statements(rows))
+        })
+        .count();
+    let released = &children[..with_room];
+    for (step_seq, _child) in released {
         state
             .steps
-            .end_unpropagated(step_seq, StepEnd::Released, ctx.start.db_now);
-        let event = DurableWorkflowEvent {
-            at: ctx.start.db_now,
-            kind: WorkflowEventKind::ReleasedChildStep,
-            code: None,
-            step_seq: Some(step_seq),
-            data: Some(child.as_bytes()),
-            state_after: None,
-        };
-        let _event_seq = Box::pin(insert_durable_workflow_event_in(
-            tx,
-            ctx.start.log,
-            &events_leaf,
-            (begun.workflow_run_id, begun.retention_class_id),
-            &event,
-            ctx.start.deadline,
-        ))
-        .await?;
+            .end_unpropagated(*step_seq, StepEnd::Released, db_now);
     }
-    Ok(DrainRest::Nothing)
+    let events_leaf = events_leaf_of(ctx.leaves.runs);
+    let scope = StepEventScope {
+        events_leaf: &events_leaf,
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+        wake_up_generation: begun.claim_generation,
+    };
+    let record = record_released_children_in(tx, log, scope, released, db_now, deadline);
+    Box::pin(record).await?;
+    Ok(match with_room == children.len() {
+        true => DrainRest::Nothing,
+        false => DrainRest::OpenWork,
+    })
 }
 
 /// Sends the cancel to every open child run that ends with its parent. The delivery

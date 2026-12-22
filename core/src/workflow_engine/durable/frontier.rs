@@ -28,6 +28,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in, query_on,
     query_unnamed_in, roll_back, RowDecodeError, StatementLog,
@@ -130,8 +131,8 @@ use crate::workflow_engine::engine_clock::{
 use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, ChildAtParentEnd, GraphTimerTarget,
 };
-use crate::workflow_engine::hooks::model::DeclaredEndHooks;
-use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
+use crate::workflow_engine::hooks::model::{DeclaredEndHooks, HookRun};
+use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, StoredHookInput};
 use crate::workflow_engine::hooks::run_end::{
     end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
 };
@@ -139,18 +140,17 @@ use crate::workflow_engine::hooks::steps::{lock_limit_key_pairs_in, StepHookPlan
 use crate::workflow_engine::hooks::target_ids::HookTargetCache;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, ScopeKey, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
-    self, quarantine_run_in, CodePlace, DetailTarget, QuarantineDetail, QuarantineRequest,
+    self, commit_quarantine, CodePlace, DetailTarget, LastWriteQuarantine, QuarantineDetail,
     QuarantineWrite, StepCallKind, StepDefinitionMiss, UnreadableRecord, WakeUpFence,
 };
 use crate::workflow_engine::run_ending::{ending_command_policy, EndingFacts, EnterEndingAnswer};
 use crate::workflow_engine::start::WorkflowStartDeadline;
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 use crate::workflow_engine::steps::child_entry_deadline;
-use crate::workflow_engine::stop_notices::owe_stop_notices_in;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
-    suspend_wake_up, yield_wake_up, BegunWakeUp, CleanReleaseOutcome, SuspendWakeUpRequest,
-    WakeUpReleaseOutcome, YieldWakeUpRequest,
+    suspend_wake_up, yield_wake_up, BegunWakeUp, CleanReleaseOutcome, StepsRecorded,
+    SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
 mod after_phase1;
@@ -580,21 +580,6 @@ static PEEK_OPEN_TASK_ATTEMPTS: TypedStatement = TypedStatement::new(
     &[ParameterType::UuidArray],
 );
 
-static MARK_RUNNING_TASKS_STOP_REQUESTED: TypedStatement = TypedStatement::new(
-    "durable_frontier_mark_running_tasks_stop_requested",
-    "UPDATE horsies.horsies_attempt_queue \
-     SET state = 5::smallint, \
-         stop_cause = $3, \
-         stop_requested_at = greatest($2, begun_at) \
-     WHERE task_run_id = ANY($1::uuid[]) \
-       AND state = 3",
-    &[
-        ParameterType::UuidArray,
-        ParameterType::Timestamptz,
-        ParameterType::Int2,
-    ],
-);
-
 static PARK_WAITING_STEP_TASKS: TypedStatement = TypedStatement::new(
     "durable_frontier_park_waiting_step_tasks",
     "UPDATE horsies.horsies_attempt_queue \
@@ -1002,7 +987,9 @@ impl DurableRunRow {
     }
 
     /// The origin of the run, from its row. Pure.
-    fn run_origin(&self) -> WorkflowRunOrigin {
+    ///
+    /// Errors: as [`OriginFacts::origin`].
+    fn run_origin(&self) -> Result<WorkflowRunOrigin, ContractBreach> {
         OriginFacts {
             run: self.id,
             origin: self.origin,
@@ -5204,7 +5191,7 @@ where
         ))
         .await?;
     }
-    let origin = run.run_origin();
+    let origin = run.run_origin()?;
     let root_origin = match run.root_workflow_run_id == run.id {
         true => origin.clone(),
         false => {
@@ -6431,29 +6418,14 @@ async fn quarantine_durable_run(
 ) -> Result<QuarantineWrite, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, quarantine::first_statement(), deadline).await?;
-    let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-    let request = QuarantineRequest {
-        run: WorkflowRunLocation {
-            workflow_run_id: begun.workflow_run_id,
-            retention_class_id: begun.retention_class_id,
-        },
+    let tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let quarantine = LastWriteQuarantine {
+        begun,
         detail,
-        fence: WakeUpFence {
-            worker_id: begun.worker_id,
-            claim_generation: begun.claim_generation,
-        },
-        steps_recorded,
+        steps_recorded: StepsRecorded::Known(steps_recorded),
+        notice_pump,
     };
-    let written = quarantine_run_in(&mut tx, log, &request, deadline).await?;
-    tx.commit(deadline).await.map_err(BrokerError::from)?;
-    crash_site(CrashPoint::AfterQuarantineCommit);
-    if let Some(open_pools) = notice_pump {
-        NoticePump::poke(open_pools);
-    }
-    Ok(written)
+    commit_quarantine(tx, log, &quarantine, deadline).await
 }
 
 // ---------------------------------------------------------------------------
@@ -6656,9 +6628,13 @@ async fn durable_run_input(
         segment: Some(run.segment),
         schedule_name: run.schedule_name.as_deref(),
     };
-    match owner.input_form() {
+    match owner.input_form()? {
         StoredInputForm::SubjectReference => {
-            let text = resolve_end_hook_input_text(pool, log, &run.input, Some(codec)).await?;
+            let stored = StoredHookInput {
+                hook_run: HookRun::Workflow(run.id),
+                reference: &run.input,
+            };
+            let text = resolve_end_hook_input_text(pool, log, stored, Some(codec)).await?;
             Ok(text.map_err(|cause| cause.to_string()))
         }
         StoredInputForm::Value(context) => {

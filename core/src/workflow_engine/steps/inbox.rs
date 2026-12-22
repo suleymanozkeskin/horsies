@@ -19,10 +19,10 @@ use uuid::Uuid;
 
 use super::commands::take_command_in;
 use super::run_steps::{RunSteps, StepEnd, STEP_RELEASED, STEP_SUCCEEDED};
-use super::slice::{SliceContext, SliceState, RUN_ENDING};
+use super::slice::{SliceContext, SliceState};
 use super::{
-    inbox_shape_defect, inbox_step_missing, insert_step_outcome_in, load_run_row_in,
-    resolve_or_fallback_error_code_id, started_child_step_without_child, try_match_graph_signal_in,
+    error_code_id_in, inbox_shape_defect, inbox_step_missing, insert_step_outcome_in,
+    load_run_row_in, started_child_step_without_child, try_match_graph_signal_in,
     upsert_published_value_in, InboxRow, RunRowProbe, StepOutcomeRow, WorkflowRunLeafRow,
     DELETE_INBOX_ITEMS,
 };
@@ -33,7 +33,9 @@ use crate::catalog::WorkflowRunState;
 use crate::db::Transaction;
 use crate::workflow_engine::args_merge::encode_plain_null_bytes;
 use crate::workflow_engine::child_cascade::keep_carried_items_in;
-use crate::workflow_engine::child_failure::{child_run_failure_in, ChildRunFailure, EndedChild};
+use crate::workflow_engine::child_failure::{
+    child_ended_with_its_parent, child_run_failure_in, ChildRunFailure, EndedChild,
+};
 use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
 use crate::workflow_engine::step_events::{
     events_leaf_of, record_duplicate_inbox_item_in, DroppedInboxKind, StepEventScope,
@@ -344,8 +346,8 @@ async fn read_ended_child_in(
 
 /// Records the outcome of the step `step_seq` from its ended child, and answers
 /// how the step ended. The output of a completed child is copied as stored, and
-/// a failure keeps the code of the child. A child that ended cancelled while
-/// this run is in its ending cancels the step; else it fails the step.
+/// a failure keeps the code of the child. A child that ended with this run
+/// ([`child_ended_with_its_parent`]) cancels the step; else it fails the step.
 async fn record_child_outcome_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
@@ -371,11 +373,9 @@ async fn record_child_outcome_in(
         };
         let failure = Box::pin(child_run_failure_in(tx, log, ended, deadline)).await?;
         let ChildRunFailure { code, envelope } = failure;
-        let find = resolve_or_fallback_error_code_id(tx, log, ctx.start.reg, &code, deadline);
+        let find = error_code_id_in(tx, log, ctx.start.reg, &code, deadline);
         let error_code_id = Box::pin(find).await?;
-        let with_its_parent = child.state == WorkflowRunState::Cancelled.to_db_code()
-            && state.steps.run.state == RUN_ENDING;
-        let end = match with_its_parent {
+        let end = match child_ended_with_its_parent(child.state, state.steps.run.state) {
             true => StepEnd::Cancelled,
             false => StepEnd::Failed,
         };

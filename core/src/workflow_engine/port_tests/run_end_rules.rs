@@ -291,6 +291,37 @@ async fn a_sleep_that_comes_due_while_the_run_is_paused_resolves_and_starts_no_s
     h.teardown().await;
 }
 
+/// The wake-up of the pause runs before the sleep is due. The next one is due with the
+/// sleep, and not only with the resume.
+#[tokio::test]
+async fn a_sleep_that_comes_due_after_the_wake_up_of_the_pause_resolves_during_the_pause() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.install_test_clock().await;
+    h.register_builder("wf.main", 1, |_| Ok(sleep_then_task_graph()));
+
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _sleeps = h.drive_until_quiescent(None, 20).await;
+    h.command_applies(run, WorkflowRunCommandAction::Pause)
+        .await;
+    let _paused = h.drive_until_quiescent(None, 20).await;
+    h.advance_clock(61).await;
+    let _due = h.drive_until_quiescent(None, 20).await;
+
+    let nap = step_of(&h, run, "nap").await;
+    assert_eq!(
+        nap.state,
+        WorkflowStepState::Succeeded,
+        "the sleep resolves"
+    );
+    let after = step_of(&h, run, "after_nap").await;
+    assert_eq!(after.task_run_id, None, "a paused run starts no step");
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Paused
+    );
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn a_signal_wait_resolves_while_the_run_is_paused() {
     let cfg = HarnessConfig::default()

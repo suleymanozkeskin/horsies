@@ -20,8 +20,8 @@ use super::run_steps::{StepEnd, SIGNAL_WAIT_STEP, SLEEP_STEP, STEP_STARTED};
 use super::slice::{SliceContext, SliceState};
 use super::starts::NodeStart;
 use super::{
-    resolve_or_fallback_error_code_id, try_consume_buffered_signal_in, StepOutcomeRow,
-    DELETE_OPEN_WAITS, INSERT_OPEN_WAIT,
+    error_code_id_in, try_consume_buffered_signal_in, StepOutcomeRow, DELETE_OPEN_WAITS,
+    INSERT_OPEN_WAIT,
 };
 use crate::broker::core_rows::{execute_in, execute_unnamed_in};
 use crate::broker::error::BrokerError;
@@ -236,7 +236,7 @@ async fn record_ended_waits_in(
         WaitEnd::NoSignalCame => {
             let code = BuiltInCode::SignalWaitTimedOut.as_str();
             let (log, reg, deadline) = (ctx.start.log, ctx.start.reg, ctx.start.deadline);
-            let find = resolve_or_fallback_error_code_id(tx, log, reg, code, deadline);
+            let find = error_code_id_in(tx, log, reg, code, deadline);
             let error_code_id = Box::pin(find).await?;
             let error = encode_step_error_envelope(code, Some("graph signal wait timed out"), None);
             (2, Some(error_code_id), error)

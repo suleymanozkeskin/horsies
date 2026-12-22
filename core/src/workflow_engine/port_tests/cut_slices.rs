@@ -22,8 +22,8 @@ use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
 use crate::test_support::LogCapture;
 use crate::workflow_engine::graph_runtime::{
-    GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphSignalWaitNodeSpec,
-    GraphTaskNodeSpec, GraphTimerTarget,
+    ChildAtParentEnd, GraphBlueprint, GraphChildNodeSpec, GraphEdge, GraphEndRule, GraphNodeSpec,
+    GraphSignalWaitNodeSpec, GraphTaskNodeSpec, GraphTimerTarget,
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::run_end_support::send_test_signal;
@@ -36,6 +36,7 @@ use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 const GRAPH: &str = "wf.cut";
 /// The same kind of graph as [`GRAPH`] with more steps.
 const LARGER_GRAPH: &str = "wf.cut_larger";
+const CHILD: &str = "wf.child";
 const GO: &str = "go";
 const HOOK_TASK: &str = "t.hook";
 /// The due time of each wait of these graphs.
@@ -352,5 +353,42 @@ async fn a_cancel_of_hooked_steps_runs_the_same_statements_for_two_and_for_forty
         assert_eq!(step_hook_runs(&h, run).await, steps, "{workflow}");
     }
     assert_eq!(statements[0], statements[1]);
+    h.teardown().await;
+}
+
+/// `count` roots, each a child run that goes on after the end of the run.
+fn kept_children(count: usize) -> GraphBlueprint {
+    roots(count, |step| {
+        let mut spec = GraphChildNodeSpec::new(CHILD);
+        spec.when_parent_ends = ChildAtParentEnd::KeepRunning;
+        GraphNodeSpec::child(step, format!("child{step}"), spec, vec![])
+    })
+}
+
+#[tokio::test]
+async fn the_release_of_children_runs_the_same_statements_for_two_and_for_forty() {
+    let mut h = harness_of(|| kept_children(2), || kept_children(40)).await;
+    h.register_builder(CHILD, 1, |_| {
+        Ok(roots(1, |step| {
+            GraphNodeSpec::task(step, "task", GraphTaskNodeSpec::new("t.a"), vec![])
+        }))
+    });
+    let mut statements = Vec::new();
+    // The first run registers what the runs after it find, and is not compared.
+    for workflow in [GRAPH, GRAPH, LARGER_GRAPH] {
+        let run = h.start_graph(workflow, 1, b"{}").await;
+        let _started = outcomes_of_the_due_wake_ups(&h).await;
+        let cancel = WorkflowRunCommandAction::Cancel {
+            running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,
+        };
+        h.command_applies(run, cancel).await;
+        statements.push(statements_of_the_next_wake_up(&h, workflow).await);
+        assert_eq!(
+            h.read_run(run, None).await.run.state,
+            WorkflowRunState::Cancelled,
+            "{workflow} does not wait for the children that it released"
+        );
+    }
+    assert_eq!(statements[1], statements[2]);
     h.teardown().await;
 }

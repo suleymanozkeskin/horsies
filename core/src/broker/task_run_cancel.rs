@@ -61,12 +61,12 @@ use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
-use crate::worker::cancel_router::CANCEL_CHANNEL;
 use crate::workflow_engine::lifecycle::{
     insert_command_record_in, probe_command_id_in, CommandIssuer, CommandProbe, CommandRecord,
     CommandRecordKey, OperatorCommandKind, OtherCommand, StoredAnswer,
 };
 use crate::workflow_engine::signals::wait_for_replication;
+use crate::workflow_engine::stop_notices::{request_stops_in, StopRequestTime};
 
 static PEEK_CANCEL_LOCKS: TypedStatement = TypedStatement::new(
     "lifecycle_peek_cancel_locks",
@@ -93,24 +93,6 @@ static LOCK_ATTEMPT_FOR_CANCEL: TypedStatement = TypedStatement::new(
      WHERE task_run_id = $1 \
      FOR NO KEY UPDATE",
     &[ParameterType::Uuid],
-);
-
-static REQUEST_STOP_RUNNING_ATTEMPT: TypedStatement = TypedStatement::new(
-    "lifecycle_request_stop_running_attempt",
-    "UPDATE horsies.horsies_attempt_queue \
-     SET state = 5, \
-         stop_cause = $2, \
-         stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
-     WHERE task_run_id = $1 \
-       AND state = 3 \
-     RETURNING worker_id, claim_generation, stop_requested_at",
-    &[ParameterType::Uuid, ParameterType::Int2],
-);
-
-static OWE_CANCEL_NOTICE: TypedStatement = TypedStatement::new(
-    "lifecycle_owe_cancel_notice",
-    "SELECT horsies.horsies_owe_notice($1, $2)",
-    &[ParameterType::Text, ParameterType::Text],
 );
 
 static CHECK_LEAF_EXISTS: TypedStatement = TypedStatement::new(
@@ -661,47 +643,38 @@ async fn request_stop_in(
     cancel: &TaskRunCancel,
     deadline: WorkDeadline,
 ) -> Result<(CancelTaskRunOutcome, CancelWrites), CancelTaskRunError> {
-    let stop_cause_code = CancelTaskRunCause::of(cancel.issuer)
-        .ended_by()
-        .to_db_code();
-    let update = REQUEST_STOP_RUNNING_ATTEMPT
-        .bind()
-        .value(&cancel.task_run_id)
-        .value(&stop_cause_code)
-        .finish();
-    let row = one_row(
-        query_in(tx, log, &update, deadline).await?,
-        &REQUEST_STOP_RUNNING_ATTEMPT,
-    )?;
-    let worker_id: i32 = column(&row, &REQUEST_STOP_RUNNING_ATTEMPT, "worker_id")?;
-    let claim_generation: i64 = column(&row, &REQUEST_STOP_RUNNING_ATTEMPT, "claim_generation")?;
-    let stop_requested_at: DateTime<Utc> =
-        column(&row, &REQUEST_STOP_RUNNING_ATTEMPT, "stop_requested_at")?;
-    // The worker's cancel router reads "<task_run_id> <claim_generation> <stop_cause>".
-    let payload = format!(
-        "{} {claim_generation} {stop_cause_code}",
-        cancel.task_run_id
-    );
-    let notice = OWE_CANCEL_NOTICE
-        .bind()
-        .value(&CANCEL_CHANNEL)
-        .value(&payload)
-        .finish();
-    let _owed_notice_rows = query_in(tx, log, &notice, deadline).await?;
+    let stops = request_stops_in(
+        tx,
+        log,
+        &[cancel.task_run_id],
+        CancelTaskRunCause::of(cancel.issuer).ended_by(),
+        StopRequestTime::OfTheStatement,
+        deadline,
+    )
+    .await?;
+    let [stopped] = stops.as_slice() else {
+        // This transaction holds the lock of the entry, and read it begun.
+        return Err(BrokerError::TerminalizationContract(format!(
+            "the stop request of task run {}, whose locked entry is begun, reached {} attempts",
+            cancel.task_run_id,
+            stops.len()
+        ))
+        .into());
+    };
     record_cancel_in(
         tx,
         log,
         cancel,
         StoredAnswer::StopRequested,
-        stop_requested_at,
+        stopped.stop_requested_at,
         deadline,
     )
     .await?;
     Ok((
         CancelTaskRunOutcome::CancelRequested {
-            worker_id,
-            claim_generation,
-            stop_requested_at,
+            worker_id: stopped.worker_id,
+            claim_generation: stopped.claim_generation,
+            stop_requested_at: stopped.stop_requested_at,
         },
         CancelWrites::WrittenWithNotice,
     ))

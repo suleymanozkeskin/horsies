@@ -92,10 +92,10 @@ impl DurableContext {
     /// Reads the registry rows of the task of the new step `step_seq`. It takes
     /// no lock and writes nothing.
     ///
-    /// Errors: [`DurableBodyError::Quarantine`] when the task is not registered
-    /// or not in the version's `step_definitions`, or its queue or its route is
-    /// not registered. The caller gives such a refusal only after the fence. A
-    /// failed statement, or stored options that do not read.
+    /// Errors: [`DurableBodyError::Quarantine`] when the task is not registered,
+    /// is no queued task or is not in the version's `step_definitions`, or its
+    /// queue or its route is not registered. The caller gives such a refusal only
+    /// after the fence. A failed statement, or stored options that do not read.
     pub(super) async fn registered_step_task_in(
         &self,
         tx: &mut Transaction<'_>,
@@ -135,10 +135,13 @@ impl DurableContext {
             deadline,
         )
         .await?;
+        // A database step task has no mode and no queue (a CHECK of its row).
+        let execution_mode: Option<i16> = column(task, meta, "execution_mode")?;
+        let execution_mode = execution_mode
+            .ok_or_else(|| step_start_deployment_problem(step_seq, DeployCode::TaskNotQueued))?;
         let queue = self
             .queue_of_step_in(tx, step_seq, req, task, deadline)
             .await?;
-        let execution_mode: i16 = column(task, meta, "execution_mode")?;
         let route_id = self
             .route_of_step_in(tx, step_seq, (queue.queue_id, execution_mode), deadline)
             .await?;
