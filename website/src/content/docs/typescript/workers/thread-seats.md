@@ -246,14 +246,18 @@ slow_fetch: TASK_TIMEOUT
 
 | Event | Code of the run | Why |
 |-------|-----------------|-----|
-| An isolated child dies while it runs a task | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | One run was in the child: the child is the culprit. |
+| A fresh isolated child dies while it runs a task | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | One run was in the child, and the child had run nothing before: the run is the culprit. |
+| A reused isolated child dies while it runs a task | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
 | A shared child that has run nothing yet dies with one run in it | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | A fresh child with one run: the run is the culprit. |
-| A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. A retry of the run runs in a fresh child process. |
-| A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A run runs again, alone in an isolated child, only if its retry policy lists this code. Otherwise the run ends failed. |
-| An async body is still running at its timeout | `TASK_TIMEOUT` | The worker cancels the body after `timeout`. |
-| A thread body is still running at its timeout | `TASK_TIMEOUT` or `TASK_STUCK` | A thread cannot be cancelled: the run ends after its body returns, or when the worker kills the child. |
+| A shared child that already ran work dies with one run in it | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | An earlier run could have left the cause. No run is blamed. |
+| A shared child dies with two or more runs in it | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` for every run | The culprit is unknown. Each run is a suspect. A run runs again only if its retry policy lists this code. Otherwise the run ends failed. |
+| An isolated body is still running at its timeout | `TASK_TIMEOUT` | The worker kills the child process at the timeout. The body gets no stop request and no grace. |
+| A shared async body is still running at its timeout | `TASK_TIMEOUT` | The body gets a stop request at the timeout. When `cancelGrace` passes and the body has not ended, horsies ends the attempt and abandons the body: JavaScript cannot cancel a running promise. |
+| A thread body is still running at its timeout | `TASK_TIMEOUT` or `TASK_STUCK` | A thread cannot be cancelled. The run ends `TASK_TIMEOUT` when its body returns. The child takes no new run, and the worker kills it when only stuck runs remain in it, or `maxDrainTime` later at the latest. A body that still runs then ends `TASK_STUCK`. |
 
 A retry of a lost run needs the code in the `on` list of its `Retry`. See [Retry Policy](/horsies/tasks/retry-policy/).
+
+After a crash, the next attempt of a shared task and the next wake-up of a workflow run in an isolated child. They wait until a worker with an `isolated` group serves the queue, so give at least one worker such a group. See [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs).
 
 ## Next Steps
 

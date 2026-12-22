@@ -275,7 +275,7 @@ A run of a durable function is a record of calls. The worker runs the body in a 
 4. A call that has to wait (a step that has not ended, a signal that has not come, a sleep) suspends the body. The wake-up ends, and the run holds no seat.
 5. When the wait is over (a step ended, a signal arrived, the time passed), a new wake-up replays the record up to the wait and goes on.
 
-A stop or a crash of a worker ends its wake-up. The next wake-up replays the record, so a run goes on from where it was. The run holds no state in the process: a run that waits for a signal goes on after every worker stopped, and a signal that is sent while no worker runs is stored until a worker starts. A run that crashes its wake-ups `wake_up_crash_limit` times (`WorkflowPolicy`) is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`, so that a bug does not loop for ever.
+A stop or a crash of a worker ends its wake-up. The next wake-up replays the record, so a run goes on from where it was. The run holds no state in the process: a run that waits for a signal goes on after every worker stopped, and a signal that is sent while no worker runs is stored until a worker starts. After a crash of a shared child process, the next wake-up of the run waits for a worker with an isolated group (see [Where the Next Attempt Runs](/horsies/workers/execution-modes/#where-the-next-attempt-runs)). A run that crashes its wake-ups `wake_up_crash_limit` times (`WorkflowPolicy`) is quarantined with `WAKE_UP_CRASH_LIMIT_REACHED`, so that a bug does not loop for ever.
 
 A step that the record holds is not run again. A step that was started before a crash, and has not ended, is claimed by a worker as any task run: the retry policy of the task applies.
 
@@ -285,9 +285,9 @@ Replay needs a body that makes the same calls in the same order, given the same 
 
 - reads no clock, no randomness, no file, no network and no database directly. It reads time with `await ctx.now()`, makes an id with `await ctx.new_id()`, and puts every other effect in a task. `await ctx.record(compute)` runs a pure function once and records its value.
 - does not catch the suspend. A body that catches the exception of a suspend and goes on is quarantined with `DURABLE_SUSPEND_SWALLOWED`.
-- makes the calls of a replay in the same order. A replay that meets another kind of call, another name or another order quarantines the run with `JOURNAL_MISMATCH`. A replay that meets another input for a recorded step quarantines it with `STEP_INPUT_CHANGED`.
+- makes the calls of a replay in the same order. A replay that meets another kind of call, another name or another order quarantines the run with `JOURNAL_MISMATCH`, and so does a body that returns before it made every recorded call. A replay that meets another input for a recorded step quarantines it with `STEP_INPUT_CHANGED`.
 
-`horsies check` scans the body for direct reads of a clock, randomness, files and the network. See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
+`horsies check` scans the body for direct reads of a clock, randomness, the environment and files, for network and database calls, for iteration over a set, for threads and language tasks, and for a handler that catches the suspend (the `DURABLE_BODY_*` codes). See [Versions and Patches](#versions-and-patches) for a code change that keeps open runs valid.
 
 The body scan reads only direct calls in the body source. It cannot see a call through helpers, type aliases or renamed imports, and it cannot see a body whose source it cannot read. A step or child call that the scan cannot name needs `waits_on`; a side effect in a helper that reaches no recorded context call can repeat on every replay.
 
@@ -296,6 +296,8 @@ The body scan reads only direct calls in the body source. It cannot see a call t
 The wait edges of a durable function version are the tasks and child workflows that its body names at step and child call sites, plus the targets declared in `waits_on`. `waits_on=(task_or_workflow, ...)` on `@horsies.durable_function` declares possible step or child targets that the body scan cannot name: a call through a helper or a variable, a body the scan cannot read, or a context passed to another function. `@horsies.graph` accepts `waits_on` too.
 
 `horsies check` and `AsyncHorsies.create` refuse a durable body with an unnameable step or child call, an unreadable body, or a context passed on, when it declares no `waits_on`, with the problem `WAIT_TARGETS_NOT_DECLARED`. Name every possible target in `waits_on`, or name each target directly at its call site. The wait edges stay the same when the build adds an unrelated task or workflow, so the next deploy does not refuse the version with `VERSION_DEFINITION_CONFLICT`.
+
+A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf.end`, `ChangeOf.state`, `ChangeOf.published`, `ChangeOf.reply`) lists the definition of that run in `waits_on`. A child of the run is another run too. The body scan does not name these targets, and `horsies check` does not report them. A read or a wait of a run whose definition is not listed quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
 <!-- check: skip partial -- shows a step chosen by a helper and its declared wait target -->
 ```python
@@ -321,21 +323,34 @@ async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResul
 | `run_step(task, input)` | Sends a task run as a step and waits for its end. The answer is `Completed(value)`, a declared error of the task as itself, or a `NotCompleted`. |
 | `start_step(task, input)` | Sends a step with no wait. It gives a `Pending`. Pass it to `wait_first`, `wait_all` or `stop_steps`. |
 | `run_inline_step(task, input)` | Runs a short task in the seat of the wake-up, with no queue. It takes no deadline and no priority. The retry policy of the task applies. `check` refuses `INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`, `INLINE_STEP_OF_LIMITED_TASK`, `INLINE_STEP_TASK_PUBLISHES_VALUE` and `INLINE_STEP_ISOLATION_REFUSED`. |
-| `run_database_step(task, input)` | Runs a `@horsies.database_step_task` inside the transaction of the wake-up, once. |
+| `run_database_step(task, input)` | Runs a `@horsies.database_step_task`. Its body writes your tables in the transaction that records the step. See [Database Steps](#database-steps). |
 | `run_child(workflow, input)` / `start_child(...)` | Starts a durable function or a graph as a child run. See [Child Workflows](/horsies/concepts/workflows/subworkflows/). |
-| `send`, `send_keyed`, `start`, `start_keyed`, `signal`, `signal_or_start` | The writes of an app, recorded. The body does not wait for the run that it made. |
-| `state(run)`, `published(run, value)` | Reads, recorded. |
+| `send`, `send_keyed`, `start`, `start_keyed`, `signal`, `signal_or_start` | The writes of an app, recorded. The body does not wait for the run that it made. A target that is not registered quarantines the run with `SENT_RUN_NOT_IN_DEFINITIONS`. |
+| `state(run)`, `published(run, value)` | Reads, recorded. List the definition of the other run in `waits_on`. |
 | `publish(value, v)` | Writes a published value of this run. A failed write gives no outcome: horsies records it and the run goes on. A value over the registered limit quarantines the run. |
 | `reply(received, value)` | Answers a received signal that has a reply type. A second reply to one signal is a defect. |
-| `wait_first(m1, ..., until=)` | Waits for the first of 1 to 8 members (a signal, a `Pending`, a `ChangeOf` member), or for `until`. The answer names the member: `First(x)`, `Second(x)`, ..., or `TimeReached`. |
+| `wait_first(m1, ..., until=)` | Waits for the first of 1 to 8 members (a signal, a `Pending`, a `ChangeOf` member), or for `until`. The answer names the member: `First(x)`, `Second(x)`, ..., or `TimeReached`. List the definition of the run of a `ChangeOf` member in `waits_on`. |
 | `wait_all(m1, ..., until=, on_signal=)` | Waits for 1 to 8 members. `wait_all_list(list)` takes 1 to 10,000. A signal in `on_signal` ends the wait early. |
 | `stop_steps(*pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
 | `sleep(until)` | Suspends for a `timedelta` or until a `datetime`. A sleep longer than the deadline of the run is refused with `SLEEP_LONGER_THAN_DEADLINE`. |
 | `now()`, `new_id()`, `record(f)` | Recorded values. |
-| `patch_applies(patch)` | Recorded: true in runs that started after the patch was declared. |
+| `patch_applies(patch)` | Recorded: true in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
 | `new_segment(workflow, input)` | Goes on in a fresh record with the same run id. See below. |
 | `cancel`, `pause`, `resume`, `unblock`, `fail`, `request_end`, `move_to_version` | The commands of an app, recorded. A body cannot command its own run (`CommandOnOwnRun`). |
-| `segment_steps_left()`, `origin()`, `root_origin()` | Facts of the run. |
+| `segment_steps_left()` | The calls left in the segment. |
+| `origin()`, `root_origin()` | What made this run, and the origin of the root run of its tree. A rerun starts a new tree, so its `root_origin()` is `RerunOf` with its direct source. |
+
+## The Kinds of a Step
+
+| Call | Where the body runs | Use it for |
+|------|---------------------|------------|
+| `run_step`, `start_step` | In a task run of its own. It waits in the queue of the task, and each worker that serves the queue can run it. | Most work. |
+| `run_inline_step` | In the seat of the wake-up, with no queue. | Short work. The `timeout` of the task is below `WorkflowPolicy(wake_up_time_limit=)`, 60 s by default. |
+| `run_database_step` | In the seat of the wake-up, in the transaction that records the step. | Writes to your own tables in the horsies database. See [Database Steps](#database-steps). |
+
+- Each kind keeps its result in the record of the run. A replay does not run the body again.
+- A worker that dies during a `run_step` or a `run_inline_step` ends the attempt with a code of `PROCESS_LOSS_CODES`. The step is tried again only when the `retry=` policy of the task lists the code. A database step runs again without a policy: nothing of it was recorded.
+- An inline step has no live output. horsies records a call of `attempt.output.write` as a failure, and the body goes on.
 
 ## Steps and Their Failure
 
@@ -343,15 +358,118 @@ A step that ends with a declared error of its task comes back as that error: `ca
 
 A step that fails, is cancelled or misses its deadline comes back as `NotCompleted(...)`. A body that returns that `NotCompleted` ends the run as failed, with the step as the cause (`FAILED_OUTCOME_RETURNED`). A body that never looks at a failed step ends the run with `UNHANDLED_FAILED_OUTCOME`. `ignore(outcome)` is the written discard.
 
+## Database Steps
+
+A database step writes your own tables and the record of the step in one transaction. Both commit, or neither does. Declare the task with `@horsies.database_step_task`, list it in `Definitions(tasks=(...))`, and call it with `ctx.run_database_step(task, input)`:
+
+<!-- check: alone -->
+```python
+from dataclasses import dataclass
+from datetime import timedelta
+
+import horsies
+from horsies import (
+    AsyncAttempt,
+    AsyncCallerTransaction,
+    AsyncWorkflowContext,
+    Completed,
+    Execution,
+    NotCompleted,
+    NotSent,
+    Ok,
+    SentOnCommit,
+    TaskResult,
+    WorkflowResult,
+)
+
+
+@dataclass(frozen=True)
+class Payment:
+    order_id: str
+    cents: int
+
+
+@horsies.task("send_receipt", execution=Execution.SHARED, timeout=timedelta(seconds=30))
+async def send_receipt(attempt: AsyncAttempt, input: Payment) -> TaskResult[str]:
+    return Ok(f"receipt for {input.order_id}")
+
+
+@horsies.database_step_task("record_payment", timeout=timedelta(seconds=10))
+async def record_payment(tx: AsyncCallerTransaction, input: Payment) -> TaskResult[str]:
+    await tx.connection.execute(
+        "UPDATE orders SET paid_cents = paid_cents + $1 WHERE order_id = $2",
+        (input.cents, input.order_id),
+    )
+    match await tx.send(send_receipt, input):
+        case SentOnCommit() as sent:
+            return Ok(sent.run.id.to_text())
+        case NotSent() as refused:
+            return refused
+
+
+@horsies.durable_function(
+    "take_payment",
+    version=1,
+    execution=Execution.SHARED,
+    deadline=timedelta(hours=1),
+)
+async def take_payment(ctx: AsyncWorkflowContext, input: Payment) -> WorkflowResult[str]:
+    match await ctx.run_database_step(record_payment, input):
+        case Completed(receipt_run):
+            return Ok(receipt_run)
+        case NotCompleted() as failure:
+            return failure
+```
+
+The tables of a database step are in the horsies database, and the database role of the worker has the rights to write them. For another database, use a task whose write is safe to repeat.
+
+`tx` is a [caller transaction](/horsies/operations/send-in-your-transaction/). An unkeyed `tx.send` is written with the step. A keyed send, a `tx.start` and a `tx.signal` are held: horsies applies them after the commit.
+
+### How a Database Step Ends
+
+| The body | Your writes | The step |
+|----------|-------------|----------|
+| Returns `Ok(value)` | Commit | Ends `Completed(value)`. |
+| Returns a declared error, raises, or runs past its `timeout` | Roll back | Ends with that error. When the `retry=` policy of the task lists the code, the body runs again in a new transaction. |
+| Loses its connection, or meets the time limit of the wake-up | Roll back | Is not recorded. The next wake-up runs the body again. This uses no attempt of the policy. |
+
+So the body can run more than one time, and its writes commit one time. Do nothing else in the body: a call to another system belongs in a task.
+
+A deadlock and a serialization failure raise in the body as each failed statement does, and the step ends `UNHANDLED_EXCEPTION`. The writes of the body rolled back, so a new attempt is safe. For a body that can meet one, list the code in the policy: `retry=Retry.fixed(max_attempts=3, delay=timedelta(seconds=1), on=(BuiltInCode.UNHANDLED_EXCEPTION,))`.
+
+The step runs in the seat of the wake-up and holds one database connection until it ends. Keep it short. At its `timeout` (1 second or more) horsies cancels the statement that runs. It does not interrupt other code: the step ends when the body returns. Set the `timeout` below `WorkflowPolicy(wake_up_time_limit=)`, 60 s by default: `horsies check` does not compare the two for a database step.
+
+### The SQL of a Database Step
+
+`tx.connection` is a connection of horsies, not of your driver. It has one method, `execute(sql, params)`, with the placeholders `$1`, `$2` and so on. It gives the rows as a list of tuples. A `def` body takes a `CallerTransaction` and calls the method with no `await`.
+
+| Subject | Rule |
+|---------|------|
+| Parameters | `None`, `bool`, `int`, `float`, `str`, `bytes`, `uuid.UUID`, a `datetime` with a time zone, and a `dict` or a `list` (as `jsonb`). Pass a value of another type as text and cast it: `$1::numeric`. `None` goes as `text`: cast it for a column of another type (`$1::integer`). |
+| Columns of an answer | `boolean`, the integer types, `real`, `double precision`, the text types, `bytea`, `uuid`, `timestamptz`, `json` and `jsonb`. Cast a column of another type: `amount::text`. |
+| Rows of an answer | At most 10,000 for each statement. |
+| Transaction control | A statement that starts with `BEGIN`, `COMMIT`, `ROLLBACK`, `SAVEPOINT` or a similar word is refused. |
+| A failed statement | `execute` raises an exception with the attribute `sqlstate`. PostgreSQL refuses each later statement of the transaction, and nothing of it can commit. Let the exception leave the body, or return an error. **Do not catch it and return a value.** |
+
+## Open Steps When the Body Returns
+
+A member that loses a `wait_first` goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(pending)`.
+
+When the body returns, horsies stops every step that is still open. A waiting step is cancelled, and a running step gets a stop request (`WORKFLOW_RUN_ENDING`). A child of `start_child` follows its `when_parent_ends`. The run ends with the result of the body after the last open step ended.
+
+For work that must go on after the run, use `ctx.send` or `ctx.start`. The run that they make is not a part of this run, and its end does not stop it.
+
 ## Segments
 
 A run record holds up to `max_steps_per_segment` calls (1 to 10,000, default 1,000). A body that loops without end, such as a polling loop or a subscription, must end its segment before the record is full. `ctx.new_segment(workflow, input)` is not awaited. It returns `Ok(NewSegment)` or `Err(NewSegmentWithOpenSteps)`. Return the `NewSegment` value from the body: the run goes on from line 1 of the function with the new input, a fresh record and the same run id. It needs every step of the old segment to be ended (`NEW_SEGMENT_WITH_OPEN_STEPS`). A full record quarantines the run with `SEGMENT_FULL`.
 
 ## Versions and Patches
 
-A durable function has a `version` from 1 to 32,767. Several versions of one name can be registered in one `Definitions`. `app.start(definition, input)` starts the version of the definition object that the call names. A run that is open stays on its version, so the `Definitions` of a worker must hold every version that has open runs.
+A durable function has a `version` from 1 to 32,767. Several versions of one name can be registered in one `Definitions`. `app.start(definition, input)` starts the version of the definition object that the call names. A rerun runs the version of its source. A run that is open stays on its version, so the `Definitions` of a worker must hold every version that has open runs.
 
-A **patch** is a named change inside a version. `await ctx.patch_applies(PATCH)` is true in runs that started after the patch was declared and false in older runs, so one body serves both. `app.move_to_version(run, version=2, reason=...)` makes the next wake-up of an open run replay on another version.
+A wake-up decodes the input of the run and each recorded value (a step outcome, a child outcome, a signal payload, a reply) with the type that the build declares. A value that does not decode quarantines the run with `RECORD_UNREADABLE` at its first wake-up on that build. Deploy a build that reads the value, then unblock the run. `horsies check --live` reads the newest stored outcomes of each step before the deploy and reports `STORED_OUTCOME_TYPE_CHANGED`. The subject names the function, the version and the step.
+
+A **patch** is a named change inside a version. `await ctx.patch_applies(PATCH)` is true in a run that reaches the call for the first time on a build with the patch, and false in a run whose record already goes past it. So one body serves both. An open run that has not reached the call takes the new branch. Call it at one place and keep the answer in a variable: each call answers for its own place in the record, so one run can get false at the first place and true at a later place. `app.move_to_version(run, version=2, reason=...)` makes the next wake-up of an open run replay on another version.
 
 `workflow_v2.py` declares a second version with a patch. It is checked with the type checker:
 

@@ -116,6 +116,15 @@ horsies worker app.ts
 
 ```text
 check passed: 5 definitions, 1 builders
+[DEFAULT] queue (task send_digest): default (priority 50)
+[DEFAULT] retry (task send_digest): none (at most one attempt)
+[DEFAULT] retention (task send_digest): 7 days
+[DEFAULT] cancel_grace (task send_digest): 5 s
+[DEFAULT] queue (task rollup_step): default (priority 50)
+[DEFAULT] retry (task rollup_step): none (at most one attempt)
+[DEFAULT] retention (task rollup_step): 7 days
+[DEFAULT] cancel_grace (task rollup_step): 5 s
+[DEFAULT] queue (workflow nightly_rollup version 1): default (priority 50)
 ```
 
 The worker installs the schedules in the database. Then it fires `digest_every_2s` every 2 seconds. `rollup_daily` fires at 02:30 in `Europe/Berlin`.
@@ -138,7 +147,9 @@ The worker installs the schedules in the database. Then it fires `digest_every_2
 
 A workflow target takes neither `priority` nor `deadlineAfter`. The type checker refuses them.
 
-A schedule has no timeout, retry or execution of its own. The run takes them from its target. `Definitions({ schedules })` takes up to 10,000 schedules.
+A schedule has no timeout, retry or execution of its own. The run takes them from its target. A schedule of a workflow starts the version of the target that it names. `Definitions({ schedules })` takes up to 10,000 schedules.
+
+Give every worker of one database the same schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list. See [List the Same Code Schedules in Every Worker](/horsies/scheduling/scheduler-overview/#list-the-same-code-schedules-in-every-worker).
 
 ## `SchedulePattern`
 

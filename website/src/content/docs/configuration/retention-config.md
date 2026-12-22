@@ -31,7 +31,7 @@ The text and the code examples of this page are Python.
 | Value | Meaning |
 |-------|---------|
 | `Retention.days(count)` | Whole days, 1 to 18,250. |
-| `Retention.forever()` | The record is never dropped. |
+| `Retention.forever()` | The record is kept forever. It is never dropped and never purged. |
 
 ## Where It Is Set
 
@@ -41,6 +41,8 @@ The text and the code examples of this page are Python.
 The core resolves the retention of a run. A send or start that names no retention (`retention=None` or no `retention=` argument) carries none; the core takes the class of the registered definition: its `retention`, else the `default_retention` of `Definitions`. A call that names a `retention` uses that class for the run. The class must be registered: a registration or call that names a class with no registered worker returns the deploy error `RETENTION_CLASS_NOT_REGISTERED`.
 
 A schedule has its own `retention=`. A schedule that names none uses the retention class of its target.
+
+A workflow run, its steps, its child runs and the runs of its end hooks are one tree. Every run of the tree has the retention of the root workflow run. The `retention` of a step task or of a child workflow applies only when that definition is sent or started on its own (`app.send`, `app.start`, `ctx.send`, `ctx.start`).
 
 When a worker registers an existing workflow name and version with another declared `retention`, the stored class of that version becomes the new declared class for new runs. Open runs keep the class they started with.
 
@@ -72,9 +74,12 @@ The storage groups the records of one retention into leaves. A leaf holds the ru
 leaf_days = max(1, ceil(retention_days / 16))
 ```
 
-The storage drops a whole leaf, with a `DETACH PARTITION ... CONCURRENTLY`, when every run of the leaf is older than the retention. A record therefore lives at least its retention and at most its retention plus `leaf_days`. A retention of 90 days keeps a record for 90 to 96 days. A retention of 7 days keeps it for 7 to 8 days.
+1. A leaf closes when its window has passed and no run of it is open.
+2. The storage drops a closed leaf as a whole, with a `DETACH PARTITION ... CONCURRENTLY`, when the retention has passed since the leaf closed.
 
-A leaf that holds a run that is still open is not dropped. The health check `PINNED_RANGES` of `app.ops.health()` reports the id windows that open runs pin, and the oldest open run.
+So the record of an ended run lives at least its retention after the end of the run. When no run of its leaf stays open, it is dropped at most `leaf_days` later: a retention of 90 days keeps a record for 90 to 96 days, and a retention of 7 days keeps it for 7 to 8 days.
+
+A run that stays open pins its leaf: the leaf does not close. When the retention has passed since the window of a pinned leaf, horsies purges the leaf row by row. The ended runs go when their own retention has passed. The open run stays, and so does every run of its tree. The health check `PINNED_RANGES` of `app.ops.health()` reports the id windows that open runs pin, and the oldest open run.
 
 ## Cluster Retention
 

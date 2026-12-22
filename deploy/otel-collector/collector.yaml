@@ -32,7 +32,7 @@ receivers:
         - job_name: horsies-worker
           static_configs:
             - targets:
-                - 127.0.0.1:9464
+                - localhost:9464
         - job_name: horsies-fleet
           static_configs:
             - targets:

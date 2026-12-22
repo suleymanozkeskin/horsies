@@ -68,7 +68,8 @@ Rules of a definition:
 - Wire schemas (`h`): each kind has one value type and one stored form. A value that does not fit its schema is refused at the call (`INPUT_REFUSED`).
   An object member that the schema does not name is refused too, at a send and at a read. The type check accepts such an object when it is not a literal: build the input with exactly the fields of the schema.
   `h.optional(value)`, `h.array(item)`, `h.object({...})`, `h.enumOf([...])`, `h.intEnumOf([1, 3])`, `h.map(value)` and `h.nodeOutcome(definition)` (see `workflows.md`) build on the kinds below.
-- Change a stored type with care: add a field with `h.optional`. Stored data is read strictly.
+- Change a stored type with care. Add a field with `h.optional`, and deploy the workers before the producers: a build refuses a stored value that has a field its schema does not have, and the run then ends `STORED_INPUT_UNREADABLE`.
+  To remove, rename or retype a field, declare a new task name or a new workflow version, and keep the old one until its runs have ended.
 
 | Schema | Value | Stored form |
 |---|---|---|
@@ -88,7 +89,7 @@ Rules of a definition:
 - A repeated key in stored JSON is refused when the value is read.
 - There is no schema for unions: build the value from these kinds.
 
-List the implementation of every task in `Definitions` (see `configs.md`). A send of a task that the app does not list gives `NOT_SENT` with the `DEPLOY_ERROR` code `TASK_NOT_REGISTERED`.
+List the implementation of every task in `Definitions` (see `configs.md`). A send of a task that no worker registered gives `NOT_SENT` with the `DEPLOY_ERROR` code `TASK_NOT_REGISTERED`.
 
 ## Execution modes
 
@@ -128,12 +129,14 @@ const renderReportBody = implement(renderReport, async (_attempt, input): Promis
 
 - Shared async: do not block the event loop. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`).
   An async attempt ends only after the timers that its body started end. Clear an interval before you return.
+  A cancel, the timeout and a drain first give a stop request (`attempt.stopRequest()`), and the body runs on. When it has not ended `cancelGrace` after a cancel or the timeout, horsies ends the attempt and refuses the later writes of the body: JavaScript cannot cancel a running promise.
+  No call waits for a stop request. A body that sleeps (a `Retry-After`) sleeps in short parts and reads `attempt.stopRequest()` between them. At a drain no grace runs: the worker waits for the body up to `shutdownWaitLimit`.
 - Shared thread: the body runs on a worker thread of a shared child process. A body that blocks its thread holds only its seat. A thread cannot be cancelled and it takes no `cancelGrace` or `onStopRequest`.
   A body past its `timeout` ends `TASK_TIMEOUT` when it returns, or `TASK_STUCK` when its child process is killed.
-- Isolated: the process is the boundary. After a stop request it is killed after `cancelGrace` (`"KILL_AFTER_GRACE"`, the default),
-  or it is left to the body (`"LEAVE_TO_BODY"`): the body checks `attempt.stopRequest()`. Only an isolated task names `onStopRequest`.
+- Isolated: the process is the boundary. `cancelGrace` after a cancel it is killed (`"KILL_AFTER_GRACE"`, the default),
+  or it is left to the body (`"LEAVE_TO_BODY"`): the body checks `attempt.stopRequest()`. Only an isolated task names `onStopRequest`. At its `timeout` it is killed at once, with no stop request.
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (a member of `PROCESS_LOSS_CODES`).
-  A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. That retry waits until a worker has an `isolated` group.
+  A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. After a crash, a retry and the next wake-up of a workflow wait until a worker has an `isolated` group. Give at least one worker `isolated: { count: 1 }`.
   With the default `Retry.none()` the run ends failed.
 
 ## Retry
@@ -157,6 +160,8 @@ const STEADY = Retry.fixed({ maxAttempts: 3, delay: Duration.seconds(5), on: [Ca
 - `maxAttempts` counts every attempt. The delay before attempt `n` is `min(base * 2^(n-2), maxDelay)`, moved by up to `jitterPct` percent.
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause.
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: the type of `on` refuses it, and `create` refuses a policy that names it.
+  `create` also refuses `STORED_INPUT_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
+- Do not name a code of 0.8 such as `WORKER_CRASHED`, `TASK_EXCEPTION` or `TASK_BLOCKED_LOOP`: `create` accepts it, and it never starts a retry. Name `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` with `...PROCESS_LOSS_CODES`, `UNHANDLED_EXCEPTION` or `TASK_BLOCKED_EVENT_LOOP`.
 - `attempt.operationKey` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
 - `attempt.fencingToken` grows with every attempt. Pass it only to a store that refuses a lower token.
 
@@ -184,7 +189,8 @@ const syncAccount = defineTask({
 - `Retention.days(n)` (1 to 18,250) or `Retention.forever()` sets how long an ended run is kept. `Definitions({ defaultRetention })` sets the default.
 - A `RunLimit` bounds the open runs under one name. `whenFull: "WAIT"` queues the run in arrival order (bounded by its deadline).
   A workflow with a `WAIT` run limit takes a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
-  `"REFUSE"` gives `NOT_SENT` with `RUN_LIMIT_FULL` and writes nothing. `perKey(key, { field })` limits per key of the input. `perCreatingRun()` limits per creating run.
+  `"REFUSE"` gives `NOT_SENT` with `RUN_LIMIT_FULL` and writes nothing. `perKey(key, { field })` limits per key of the input. `perCreatingRun()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
+  `placeReuseDelay` keeps a place taken for at least that time after it was taken. It is not a pause between two runs: for a pause, the body waits at its end.
 - Change the live bound with `app.limits.setMaxOpen(...)`. See `monitoring.md`.
 
 ## The attempt
@@ -196,7 +202,8 @@ The first argument of a body is the attempt.
 | `attempt.operationKey` | Same in every attempt of the run. The equality key for outside systems. |
 | `attempt.fencingToken` | Strictly grows per attempt. |
 | `attempt.number`, `attempt.run`, `attempt.worker` | The 1-based attempt number, the run id, the worker id. |
-| `attempt.origin`, `attempt.rootOrigin` | What made this run (`SENT_BY_CALLER`, `SCHEDULED_FIRE`, `SENT_BY_RUN`, `RERUN_OF`, `END_HOOK_OF`). |
+| `attempt.origin` | What made this run (`SENT_BY_CALLER`, `SCHEDULED_FIRE`, `SENT_BY_RUN`, `RERUN_OF`, `END_HOOK_OF`). |
+| `attempt.rootOrigin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RERUN_OF` with the direct source of the rerun. |
 | `attempt.app` | The calls that a body may make. They never wait for another run. |
 | `attempt.output` | Live output chunks (`await attempt.output.write(bytes)`, a `Uint8Array`). |
 | `attempt.publish(declaration, value)` | Publish a named value that readers see (see below). It gives no outcome. |
@@ -296,8 +303,9 @@ async function sendChargeOnce(app: Horsies, orderId: string): Promise<string> {
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run with `alreadySent: true`.
   Another request with the same key gives `KEY_CONFLICT`. `Once.forever(key)` keeps the key with no end.
-- A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition, and
-  the repaired same call answers `SENT` with `alreadySent: false`.
+- A key belongs to one definition name. A request is the input and the options (delay, deadline, priority, retention, queue): another option under the key is another request. Give a delay or a deadline as a `Duration`, not as a `Date` that the code computes again.
+- A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
+  `SENT` with `alreadySent: false`.
 - A lost reply of a keyed send is repaired by the same call again.
 - `app.runForKey(task, "key-text")` reads the run that a key names (`FOUND`, `NO_RUN_FOR_KEY` or `NOT_READ`).
 
@@ -305,7 +313,8 @@ async function sendChargeOnce(app: Horsies, orderId: string): Promise<string> {
 
 `app.sendBatch(task, [{ input }, ...])` writes 1 to 1,000 runs in one transaction. `sendBatchKeyed` takes items with a `key`.
 The outcome is `BATCH_SENT` with `answers` (one `SENT` per item, in input order), `MAYBE_BATCH_SENT`, or one `NOT_SENT` for the whole batch
-(`BATCH_EMPTY` for 0 items, `COUNT_OUT_OF_RANGE` above 1,000 items).
+(`BATCH_EMPTY` for 0 items, `COUNT_OUT_OF_RANGE` above 1,000 items): a batch commits every item or none.
+These reasons name the item (`item`, from 0) that stopped the batch: `BATCH_ITEM_REFUSED` (`cause`), `BATCH_ITEM_KEY_CONFLICT` (`existing`: the run that the key names) and `BATCH_ITEM_RUN_LIMIT_FULL` (`limit`).
 
 ## Wait and read
 
@@ -348,6 +357,8 @@ async function waitForCharge(app: Horsies, run: RunRefOf<typeof chargeCard>): Pr
 - `STILL_OPEN` (`state`) means `maxWait` passed. It is not a failure.
 - Do not wait inside a task body. `attempt.app` has no waits.
 - Reads: `app.state(run)`, `app.input(run)`, `app.attempts(run)`, `app.history(run, { pageSize })` (workflow runs). See `monitoring.md`.
+- A stored id: `TaskRunId.parse(text)` gives `OK` with the id or `ERR`, and `chargeCard.ref(id)` makes the typed ref for `app.wait` and the reads.
+  `TaskRunRef.ofId(id)` is for a tool that has no definition: it leaves the values encoded.
 
 ## Lost replies
 

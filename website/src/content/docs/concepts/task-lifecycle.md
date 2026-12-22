@@ -15,8 +15,8 @@ A send makes a **task run**. A run has one state at a time. A run goes through o
 | State | Meaning |
 |-------|---------|
 | `WAITING` | The run is stored. No worker holds it. It waits for its due time, for a free place under a run limit, for its queue to resume, or for a worker. |
-| `WAITS_FOR_WORKFLOW_RUN` | The run is a step of a workflow run and waits for that workflow run. |
-| `CLAIMED` | A worker claimed the run. The attempt has not started. |
+| `WAITS_FOR_WORKFLOW_RUN` | The run is a step, and its workflow run is paused. No worker claims it until the workflow run resumes. |
+| `CLAIMED` | A worker claimed the run. Its body has not begun. |
 | `RUNNING` | An attempt runs. |
 | `CANCELLING` | A cancel was recorded while an attempt runs. The body is asked to stop. |
 | `ENDED` | The run ended. The end kind is one of the four below. |
@@ -25,10 +25,15 @@ A send makes a **task run**. A run has one state at a time. A run goes through o
 |----------|---------|
 | `COMPLETED` | An attempt returned `Ok(value)`. |
 | `FAILED` | The last attempt ended with an error that no retry covers: a declared error that the task returned, or a built-in code (a timeout, an unhandled exception, the loss of the child process). |
-| `CANCELLED` | An operator cancelled the run, or the cancel came from a workflow: `CANCELLED_BY_WORKFLOW_ENDING`, `STOPPED_BY_WORKFLOW_CODE`. A delayed run that arrived at a full run limit with `WhenFull.REFUSE` also ends `CANCELLED`, with `REFUSED_BY_RUN_LIMIT`. |
+| `CANCELLED` | A cancel ended the run. The cause names who cancelled it: an operator (`TASK_RUN_CANCELLED_BY_OPERATOR`), another run (`CANCELLED_BY_RUN`), the end of the workflow run that owns the step (`CANCELLED_BY_WORKFLOW_ENDING`) or its body (`STOPPED_BY_WORKFLOW_CODE`). A delayed run that arrived at a full run limit with `WhenFull.REFUSE` also ends `CANCELLED`, with `REFUSED_BY_RUN_LIMIT`. |
 | `DEADLINE_PASSED` | The deadline passed before an attempt began. |
 
 `ENDED` is final. A run never leaves it. A rerun makes a new run whose origin names the source run.
+
+A claimed run whose body has not begun can go back:
+
+- It goes back to `WAITING` when its worker stops, when the lease of the claim expires, or when its worker is declared dead. This is no end and no retry: the attempt leaves no record, and the attempt number does not grow.
+- A step of a workflow run that was paused after the claim goes to `WAITS_FOR_WORKFLOW_RUN` in place of its begin, with the same attempt number.
 
 ## Reads
 
@@ -48,7 +53,7 @@ An attempt is one execution of the body. `attempt.number` counts from 1. A run h
 | `AttemptCompleted` | The body returned `Ok(value)`. |
 | `AttemptFailed` | The body returned a declared error. |
 | `AttemptEndedByHorsies` | horsies ended the attempt with a built-in code (for example `TASK_TIMEOUT`, or the loss of the process that ran the body), or with the deadline cause of the run. |
-| `AttemptCancelled` | An operator cancelled the run while the attempt ran. A cancel never retries. |
+| `AttemptCancelled` | A cancel stopped the running attempt. `cause` names who cancelled it. A cancel never retries. |
 
 An attempt that its worker released at a drain (`AttemptReleasedAtDrain`) has not ended. Its number appears again when a worker claims it again.
 
@@ -62,7 +67,7 @@ After a failed attempt, the retry policy of the task decides. The default is `Re
 | `Retry.fixed(max_attempts=, delay=, on=, jitter_pct=0)` | A constant delay of at least 1 second. |
 | `Retry.exponential(max_attempts=, base=, max_delay=, jitter_pct=, on=)` | The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, changed by up to `jitter_pct` percent in both directions. |
 
-`on` lists the failures that start another attempt: declared error classes and built-in codes. A failure that `on` does not list ends the run as `FAILED`. A policy that lists a code that its task cannot produce is refused by `horsies check`.
+`on` lists the failures that start another attempt: declared error classes and built-in codes. A failure that `on` does not list ends the run as `FAILED`. `horsies check` refuses a declared error that the task does not declare, and the built-in codes that a retry never names. See [What `on` Can Name](/horsies/tasks/retry-policy/#what-on-can-name).
 
 The built-in codes of a failure that the library names include `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH`, `RESULT_TOO_LARGE`, `TASK_TIMEOUT` and `TASK_STUCK`. The codes of a lost process are `PROCESS_LOSS_CODES`:
 
@@ -202,7 +207,11 @@ state: ENDED FAILED
 
 - `timeout` is the time limit of one attempt, from 1 second to 49.7 days. An attempt that runs longer ends as `FAILED` with `TASK_TIMEOUT`.
 - A `Deadline` is the latest time at which an attempt may begin. A run that has not begun by then ends as `DEADLINE_PASSED`, with `DEADLINE_PASSED_BEFORE_ATTEMPT`, `DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE` or `DEADLINE_PASSED_WHILE_QUEUE_PAUSED` as its cause.
-- `cancel_grace` is the time after a stop request before the child drains. The default is 5 seconds. A blocking SHARED task takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). An ISOLATED task is killed after the grace unless it sets `on_stop_request=OnStopRequest.LEAVE_TO_BODY`.
+- An isolated child process is killed at its `timeout`, with no stop request.
+- `cancel_grace` is the time that a body has to stop after a cancel, and on a shared async seat after the timeout too. The default is 5 seconds. The body reads the request with `attempt.stop_request()` (TypeScript `attempt.stopRequest()`). After the grace, the seat decides:
+  - An isolated child is killed, unless the task sets `on_stop_request=OnStopRequest.LEAVE_TO_BODY`.
+  - On a shared async seat, Python raises `asyncio.CancelledError` at the current `await`, and Rust drops the future. TypeScript abandons the body, because JavaScript cannot stop a running function: the body runs on, and horsies refuses its later writes.
+  - A shared thread seat has no grace (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). Its body runs on.
 
 ## Workflow Runs
 

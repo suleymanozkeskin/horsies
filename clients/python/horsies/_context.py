@@ -88,7 +88,7 @@ def numbered_answer(index: int, answer: object) -> NumberedAnswer:
 
 
 class ChildAtParentEnd(Enum):
-    """What a started child workflow run does when its parent ends."""
+    """What a started child run does when its parent ends."""
 
     CANCEL = 'CANCEL'
     KEEP_RUNNING = 'KEEP_RUNNING'
@@ -98,18 +98,18 @@ class ChildAtParentEnd(Enum):
 
 
 class WaitMember[A]:
-    """One member of a durable wait (`wait_first`). `A` is the value returned when this member resolves."""
+    """One member of a durable wait (`wait_first`). `A` is the answer when this member comes first."""
 
     def _answer(self) -> A:
         raise HorsiesDefect('WaitMember._answer', 'type-check marker only')
 
 
 class WaitAllMember[A](WaitMember[A]):
-    """Wait member eligible for both `wait_first` and `wait_all` (`Pending` or `ChangeOf`)."""
+    """A member that `wait_all` also takes (`Pending` or a `ChangeOf` member)."""
 
 
 class SignalArrival[A](WaitMember[A]):
-    """Signal or `EndRequest` arrival member for `wait_first` or `wait_all(..., on_signal=...)`."""
+    """The arrival of a signal, or of the end request."""
 
     __slots__ = ('_signal_cls', '_match_key', '_is_end_request')
     _signal_cls: type[object] | None
@@ -191,7 +191,7 @@ class _ChangeMember[A](WaitAllMember[A]):
 
 @final
 class SignalReceived[S]:
-    """A signal delivered to a wait. Reply via `ctx.reply(it, value)` when the signal declares a reply type."""
+    """A signal that a wait took. Reply with `ctx.reply(it, value)` when the signal has a reply type."""
 
     __match_args__ = ('payload', 'match_key', 'sent_at')
     __slots__ = ('_payload', '_match_key', '_sent_at', '_signal_seq', '_raw_payload', '_dedup_digest')
@@ -320,7 +320,8 @@ class NewSegment:
 
 
 class Pending[A](WaitAllMember[A]):
-    """A started step not yet awaited; pass to `wait_first`, `wait_all`, `wait_all_list`, or `stop_steps`."""
+    """A started step that is not waited for yet; pass it to `wait_first`, `wait_all`, `wait_all_list` or `stop_steps`.
+    """
 
     __slots__ = ('_step_seq', '_kind', '_task_run_id', '_child_workflow_run_id', '_ok_type', '_error_map')
     _step_seq: int
@@ -351,8 +352,9 @@ class Pending[A](WaitAllMember[A]):
 
 @final
 class ChildPending[A, R](Pending[A]):
-    """A started child workflow run not yet awaited; `run` is the child's typed run ref. Pass it to `wait_first`,
-    `wait_all`, `wait_all_list`, or `stop_steps`."""
+    """A started child workflow run that is not waited for yet; `run` is the child's typed run ref. Pass it to
+    `wait_first`, `wait_all`, `wait_all_list` or `stop_steps`.
+    """
 
     __slots__ = ('_run',)
     _run: R
@@ -482,7 +484,7 @@ class ChangeOf:
 
 
 class Node:
-    """A graph node being built; as a join member it requires this node to complete."""
+    """A graph node; as a join member it needs this node to complete."""
 
     __slots__ = ('_id', '_step_seq', '_builder_id')
     _id: str
@@ -499,13 +501,13 @@ class Node:
         return self._id
 
     def ended(self) -> Ended:
-        """Join member satisfied when this node ends with any outcome."""
+        """A join member that holds when this node ends with any outcome."""
         return Ended(self)
 
 
 @final
 class Ended:
-    """Join member satisfied when a node ends with any outcome (`node.ended()`)."""
+    """A join member that holds when a node ends with any outcome (`node.ended()`)."""
 
     __slots__ = ('_node',)
     _node: Node
@@ -519,17 +521,17 @@ type JoinMember = Node | Ended | Join
 
 @final
 class WorkNode[T, E](Node):
-    """Graph node running a task or child workflow."""
+    """A graph node that runs a task or a durable function."""
 
     __slots__ = ()
 
     def value(self) -> T:
-        """Placeholder for the node's output inside a downstream node's input."""
+        """Stands for the output of the node inside the input of a later node (it must complete; elsewhere a defect)."""
         # SAFETY: a placeholder; the core binds the stored value of the node (type `T`) before the task runs.
         return cast('T', NodeBindingPlaceholder(kind='NODE_VALUE', builder_id=self._builder_id, node_id=self._id))
 
     def outcome(self) -> NodeOutcome[T, E]:
-        """Placeholder for the node's full outcome inside a downstream node's input."""
+        """Stands for the outcome of the node inside the input of a later node."""
         # SAFETY: a placeholder; the core binds the stored outcome of the node (`NodeOutcome[T, E]`) before the task runs.
         return cast(
             'NodeOutcome[T, E]',
@@ -544,7 +546,8 @@ class GraphChildNode[T](Node):
     __slots__ = ()
 
     def value(self) -> T:
-        """Stands for the output of the node inside the input of a later node (it must complete; elsewhere a defect)."""
+        """Stands for the output of the node inside the input of a later node (the node must complete; elsewhere a defect).
+        """
         # SAFETY: a placeholder; the core binds the stored value of the child node (type `T`) before the task runs.
         return cast('T', NodeBindingPlaceholder(kind='NODE_VALUE', builder_id=self._builder_id, node_id=self._id))
 
@@ -559,7 +562,9 @@ class GraphChildNode[T](Node):
 
 @final
 class SignalWaitNode[S](Node):
-    """Graph node waiting for a signal (no reply)."""
+    """A graph node that waits for a signal with no reply. If `until` passes first, the node fails
+    (`SIGNAL_WAIT_TIMED_OUT`), the nodes that read its value are skipped, and `.ended()` joins go on.
+    """
 
     __slots__ = ()
 
@@ -570,20 +575,20 @@ class SignalWaitNode[S](Node):
 
 @final
 class SleepNode(Node):
-    """Graph node waiting until its duration (from becoming ready) or timestamp elapses."""
+    """A graph node that waits for a length (from the time it is ready) or a time."""
 
     __slots__ = ()
 
 
 @final
 class JoinNode(Node):
-    """Graph node holding a reusable join; completes when its join holds."""
+    """A graph node that holds a join."""
 
     __slots__ = ()
 
 
 class Join:
-    """Dependency or completion rule for `waits_for` and `completes_when`."""
+    """A rule for `waits_for` and `completes_when`."""
 
     __slots__ = ('_members',)
     _members: tuple[JoinMember, ...]
@@ -594,8 +599,7 @@ class Join:
 
 @final
 class AllOf(Join):
-    """At least one member: the type refuses an empty join. A join built with no member anyway is the check problem
-    `GRAPH_JOIN_WITHOUT_MEMBERS`."""
+    """At least one member: the type refuses an empty join (`GRAPH_JOIN_WITHOUT_MEMBERS` when one is built anyway)."""
 
     __slots__ = ()
 
@@ -605,8 +609,7 @@ class AllOf(Join):
 
 @final
 class AnyOf(Join):
-    """At least one member: the type refuses an empty join. A join built with no member anyway is the check problem
-    `GRAPH_JOIN_WITHOUT_MEMBERS`."""
+    """At least one member: the type refuses an empty join (`GRAPH_JOIN_WITHOUT_MEMBERS` when one is built anyway)."""
 
     __slots__ = ()
 
@@ -616,8 +619,9 @@ class AnyOf(Join):
 
 @final
 class QuorumOf(Join):
-    """Holds when at least `min_completed` members hold (completed nodes, `.ended()` nodes, or nested joins). At least
-    one member, as `AllOf`."""
+    """Holds when at least `min_completed` members hold (`QUORUM_ABOVE_DEPENDENCY_COUNT`). At least one member, as
+    `AllOf`.
+    """
 
     __slots__ = ('_min_completed',)
     _min_completed: int
@@ -628,12 +632,14 @@ class QuorumOf(Join):
 
 
 @overload
-def outcomes_of[T, E](nodes: Sequence[WorkNode[T, E]]) -> tuple[NodeOutcome[T, E], ...]: ...
+def outcomes_of[T, E](nodes: Sequence[WorkNode[T, E]]) -> tuple[NodeOutcome[T, E], ...]:
+    """Stands for the outcomes of `nodes`, in order, inside the input of a later node. The nodes are all task or durable function nodes, or all child graph nodes.
+    """
 @overload
 def outcomes_of[T](nodes: Sequence[GraphChildNode[T]]) -> tuple[GraphChildNodeOutcome[T], ...]: ...
 def outcomes_of(nodes: Sequence[WorkNode[Any, Any]] | Sequence[GraphChildNode[Any]]) -> tuple[object, ...]:
-    """Placeholder for the outcomes of `nodes` in order, for use in a downstream node's input. The nodes are all
-    task or durable function nodes, or all child graph nodes."""
+    """Stands for the outcomes of `nodes`, in order, inside the input of a later node. The nodes are all task or durable function nodes, or all child graph nodes.
+    """
     builder_id = nodes[0]._builder_id if nodes else 0
     for n in nodes:
         if n._builder_id != builder_id:
@@ -652,12 +658,14 @@ def outcomes_of(nodes: Sequence[WorkNode[Any, Any]] | Sequence[GraphChildNode[An
 
 
 @overload
-def values_of[T](nodes: Sequence[WorkNode[T, object]]) -> tuple[T, ...]: ...
+def values_of[T](nodes: Sequence[WorkNode[T, object]]) -> tuple[T, ...]:
+    """Stands for the values of `nodes`, in order, inside the input of a later node. The nodes are all task or durable function nodes, or all child graph nodes.
+    """
 @overload
 def values_of[T](nodes: Sequence[GraphChildNode[T]]) -> tuple[T, ...]: ...
 def values_of(nodes: Sequence[WorkNode[Any, object]] | Sequence[GraphChildNode[Any]]) -> tuple[object, ...]:
-    """Placeholder for the values of `nodes` in order, for use in a downstream node's input. The nodes are all task or
-    durable function nodes, or all child graph nodes."""
+    """Stands for the values of `nodes`, in order, inside the input of a later node. The nodes are all task or durable function nodes, or all child graph nodes.
+    """
     builder_id = nodes[0]._builder_id if nodes else 0
     for n in nodes:
         if n._builder_id != builder_id:
@@ -677,7 +685,7 @@ def values_of(nodes: Sequence[WorkNode[Any, object]] | Sequence[GraphChildNode[A
 
 @final
 class GraphEnd[T]:
-    """Graph end rule: its output node and completion join."""
+    """The end rule of a graph: its output node and its completion join."""
 
     __slots__ = ('_output', '_completes_when')
     _output: WorkNode[T, Any] | GraphChildNode[T]
@@ -693,7 +701,7 @@ class GraphEnd[T]:
 
 @final
 class GraphBuilder:
-    """Builds up to 10,000 nodes for one graph run from its input (unique node ids, 1 to 255 bytes)."""
+    """Builds the nodes of one graph run from its input (up to 10,000 nodes; unique ids of 1 to 255 bytes)."""
 
     __slots__ = ('_state',)
     _state: GraphBuildState
@@ -712,6 +720,7 @@ class GraphBuilder:
         publish_as: PublishedValue[T] | None = None,
         end_hooks: Sequence[EndHook] = (),
     ) -> WorkNode[T, E]:
+        """A task node (no `waits_for`: it runs at once; a join that can no longer hold skips it)."""
         seq = self._state.add_task(
             node_id, task, input, waits_for=waits_for, deadline=deadline, publish_as=publish_as, end_hooks=end_hooks
         )
@@ -774,10 +783,14 @@ class GraphBuilder:
         return SleepNode(node_id, seq, self._state.builder_id)
 
     def join(self, node_id: str, join: Join) -> JoinNode:
+        """Names a join as a node, so several later nodes can wait for it."""
         seq = self._state.add_join(node_id, join)
         return JoinNode(node_id, seq, self._state.builder_id)
 
     def end[T](self, *, output: WorkNode[T, object] | GraphChildNode[T], completes_when: Join) -> GraphEnd[T]:
+        """Completes with the value of `output` when `completes_when` holds; else the run ends `NotCompleted
+        (EndJoinNotMet)`. Every sink node is in `completes_when`.
+        """
         self._state.set_end(output=output, completes_when=completes_when)
         return GraphEnd(output, completes_when)
 
@@ -793,7 +806,7 @@ class GraphBuilder:
 
 @final
 class RunEndHookInput[In, T, E]:
-    """Input passed to a workflow run end hook: the run ref, its input, and how it ended."""
+    """The input of a workflow-run end hook: the run, its input, and how it ended."""
 
     __slots__ = ('_run', '_input', '_end', '_end_kind')
     _run: DurableRunRef[In, T, E] | GraphRunRef[In, T]
@@ -833,7 +846,9 @@ class RunEndHookInput[In, T, E]:
 
 @final
 class StepEndHookInput[In, T, E]:
-    """Input passed to a step end hook: the workflow run id, 1-based `step`, its input, and how it ended."""
+    """The input of a step end hook: the workflow run, the 1-based `step`, its input, and how it ended
+    (`NotCompleted(ChildStepReleased)` when the parent ended and released the child run of the step).
+    """
 
     __slots__ = ('_run', '_step', '_input', '_end', '_end_kind')
     _run: WorkflowRunId

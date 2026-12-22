@@ -25,7 +25,7 @@ Each client ships one skill folder named `horsies`.
 - Errors Reference -- Every code that a run can end with, every reason of a client call, the retry conditions, and the closed code sets of transient, deployment and invalid-call reasons. -> /horsies/tasks/errors/
 - Fencing Token -- The fencing token and the operation key of an attempt, how a store refuses the late writes of a stale attempt with the token, how a store drops a repeated write with the key, and the limits of both. -> /horsies/concepts/fencing-token/
 ### Workflows
-- Workflow Semantics -- The states of a workflow run and of its steps, the commands that move a run between states, deadlines, quarantine, and the rules that hold for a graph and for a durable function alike. -> /horsies/concepts/workflows/workflow-semantics/
+- Workflow Semantics -- The calls that start a workflow run, the states of a run and of its steps, the commands that move a run between states, deadlines, quarantine, end hooks, and the rules that hold for a graph and for a durable function alike. -> /horsies/concepts/workflows/workflow-semantics/
 ### Workers
 - Worker Architecture -- The processes of a worker, what runs in the worker process and what runs in child processes, the steps of one attempt, the database connections of each process, and how to read the state of a worker. -> /horsies/workers/worker-architecture/
 - Choosing an Execution Mode -- The three execution modes of a task or workflow (isolated, shared async, shared thread), which child process group runs each, what a crash or a timeout does in each, and how a worker places a mode that it has no group for. -> /horsies/workers/execution-modes/
@@ -55,8 +55,9 @@ Each client ships one skill folder named `horsies`.
 ### Operations
 - Deployment Topology -- Where to run the horsies database relative to the application database, what each topology gives for an application write plus a send, and the server settings that matter for durability. -> /horsies/operations/deployment-topology/
 - Upgrading the Release Line -- How a new build of horsies reaches the database - the schema install at the start of the first worker, the refusals of a schema that does not fit the build, and the drain of the workers of the old build. -> /horsies/operations/upgrading-the-release-line/
-- Deploying Code Changes -- What horsies check --live compares between the code of a build and the database before a deploy - versions with open runs, signals, tasks, builders, run limits, outcome types, workers - and the order of a safe rolling deploy with a drain. -> /horsies/operations/deploying-code-changes/
+- Deploying Code Changes -- What horsies check --live compares between the code of a build and the database before a deploy - versions with open runs, signals, tasks, builders, run limits, outcome types, workers. What a change of a stored type does, how to rename a task, and the order of a safe rolling deploy with a drain. -> /horsies/operations/deploying-code-changes/
 - Autovacuum Tuning -- The per-table autovacuum settings that the horsies schema applies to its high-churn tables, the one server setting that horsies check --live reads (autovacuum_naptime), and the queries that verify that vacuum keeps up. -> /horsies/operations/autovacuum-tuning/
+- App Outbox SQL -- The exact DDL of the horsies_app_outbox table and its queue index in a separate app database, generated from the install statements of the core. -> /horsies/operations/app-outbox-ddl/
 - PgBouncer Troubleshooting -- Run horsies behind PgBouncer in transaction mode with a second, session-capable URL, and read the refusals that a wrong setup gives. -> /horsies/troubleshooting/pgbouncer/
 ### Internals
 - Database Schema -- The PostgreSQL schema of horsies 0.9.0 - the install, the table groups, the partitioned fact tables, retention, the notices and the locks. The table reference is generated from the installed schema. -> /horsies/internals/database-schema/
@@ -76,7 +77,7 @@ Each client ships one skill folder named `horsies`.
 - Sending Tasks -- Send a task run with send, send_keyed and send_batch, set a delay, a deadline and a priority, and repair a send whose reply was lost. -> /horsies/tasks/sending-tasks/
 - Retrieving Results -- Wait for the end of a task run, read its state and input, follow its published values and live output, and read its attempts. -> /horsies/tasks/retrieving-results/
 - Retry Policy -- Choose which failures start a new attempt of a task run, how long the delay is, and how to make a retried body safe. -> /horsies/tasks/retry-policy/
-- Error Handling -- The ways a task run ends without a value (declared error, horsies failure, cancel, deadline), how a body handles the outcomes of its own calls, and how a body ends cleanly at a stop request. -> /horsies/tasks/error-handling/
+- Error Handling -- The ways a task run ends without a value (declared error, horsies failure, cancel, deadline), how a body handles the outcomes of its own calls and a stop request, and how to cancel or rerun a run. -> /horsies/tasks/error-handling/
 - Outcomes -- How every call of the client answers with a value, the three facts of a write (done, not done, maybe done), the reasons, and the repair of a lost reply. -> /horsies/concepts/result-handling/
 ### Workflows
 - Durable Functions -- A workflow that you write as an async function. The body runs tasks, waits for signals and time, and branches with ordinary code. The run survives crashes and deployments because every call is recorded and replayed. -> /horsies/concepts/workflows/durable-functions/
@@ -106,7 +107,7 @@ Each client ships one skill folder named `horsies`.
 - Tracing Setup -- Set Telemetry(otlp_trace_endpoint=...) to export spans, start the handler child, and check the setting. -> /horsies/observability/tracing-setup/
 - Log Setup -- Write the records of the core and of your task bodies as JSON lines with Python logging, and put the task run and the attempt on the records of a task body. -> /horsies/observability/log-setup/
 ### Operations
-- Send in Your Transaction -- Caller transactions - make a send, a start, a signal or a rerun inside the database transaction of your own code, on the horsies database or on a separate app database with an outbox, so that the run exists if and only if your transaction commits. -> /horsies/operations/send-in-your-transaction/
+- Send in Your Transaction -- Caller transactions - make a send, a start, a signal or a rerun inside the database transaction of your own code, on the horsies database or on a separate app database with an outbox. Which calls are written in the transaction, and which calls horsies applies after the commit. -> /horsies/operations/send-in-your-transaction/
 - Async Frameworks -- Own the app in the lifespan of an ASGI framework, call the async forms from coroutines, and use the blocking Horsies app only in plain def routes. -> /horsies/guides/async-frameworks/
 - Send from an HTTP Route -- A FastAPI service that sends a task from a route and answers 202 with the run id, takes an idempotency key from the request, maps a refusal to an HTTP status by what must change before a retry can work, and reads the state of a run by its id. -> /horsies/guides/send-from-http-route/
 - Testing -- TestRuntime runs the definitions of the app in the test process on a real PostgreSQL test database, with a clock that the test moves and calls that make a worker crash, so that retries, delays and recovery are tested without a worker process. -> /horsies/operations/testing/
@@ -142,7 +143,7 @@ Each client ships one skill folder named `horsies`.
 ### Monitoring
 - Health Reads -- Read the health report, database time and registered workflows, drain a worker, run the live check and replay open durable runs with the Rust client. -> /horsies/rust/monitoring/health-reads/
 - Monitoring Queries -- Read and list runs, drain the event feed, control queues and run limits, cancel, rerun, pause, resume, unblock and change workflows and quarantine runs. -> /horsies/rust/monitoring/monitoring-queries/
-- Web UI Mount -- Call ops().web_ui(allow_commands) to get a WebUi, handle a method and path with ui.handle, and put authentication and routing in your own HTTP server. -> /horsies/rust/monitoring/web-ui-mount/
+- Web UI Mount -- Serve the read-only web UI from a Rust process - get a WebUi with ops().web_ui(false), answer a method and a path with ui.handle, and put the routing, the content types and the authentication in your own HTTP server. -> /horsies/rust/monitoring/web-ui-mount/
 - Event Handlers -- Register local best-effort notice handlers before serve with ops().on_notice, and use the durable event feed for events that must not be missed. -> /horsies/rust/monitoring/event-handlers/
 ### Observability
 - Tracing Setup -- Configure logs, the Prometheus metrics port and OTLP traces with Telemetry on Config, and run the worker from your binary with serve. -> /horsies/rust/observability/tracing-setup/
@@ -206,7 +207,7 @@ Each client ships one skill folder named `horsies`.
 - Migrating to 0.7.0 -- What to change to upgrade from 0.6.x to 0.7.0, in upgrade order - psycopg 3.3.7, worker profiles in place of worker flags, child pools per child kind in place of the PostgresConfig child pool fields, the snapshot interval cap, new error code cases, result waits inside a task, workflow limits, a... -> /horsies/migrations/migration-to-0-7-0/
 - Migrating to 0.8.0 -- What to change to upgrade from 0.7.x to 0.8.0, in upgrade order - the database URL without a driver, the connection settings that the core reads, the native extension, a new database in place of the 0.7 database, task ids as uuid.UUID, the class of a database failure, the errors after a fork or a... -> /horsies/migrations/migration-to-0-8-0/
 - Migrating to 0.8.2 -- What to change to upgrade from 0.8.1 to 0.8.2 - the upgrade order (stop every process, drain tasks and workflows, three database migrations), then the renamed names by area - errors and codes, results and reads, tasks and sends, retry policy, workflows, config, health reads, monitoring and the web... -> /horsies/migrations/migration-to-0-8-2/
-- Migrating to 0.9.0 -- What to change to move a program from 0.8.2 to 0.9.0 - the new model of definitions, outcomes and workers, the renamed settings, the commands that are gone, and what happens to the database. -> /horsies/migrations/migration-to-0-9-0/
+- Migrating to 0.9.0 -- What to change to move a Python, TypeScript or Rust program from 0.8.2 to 0.9.0 - the new model of definitions, outcomes and workers, the renamed settings, metrics and codes, the commands that are gone, and what happens to the database. -> /horsies/migrations/migration-to-0-9-0/
 
 ## Changelog
 - Changelog -- Notable changes per release. 0.9.0 (not released) runs graphs and durable functions on one engine in the Python, TypeScript and Rust clients, returns every outcome as a value, starts on a new schema with no upgrade from 0.8, and is breaking in all three clients. -> /horsies/changelog/

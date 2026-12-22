@@ -14,6 +14,7 @@ tags: [workers, events, handlers, notice, feed]
 |------|-------|
 | Where it runs | A handler child process of the worker. It has no seats. The task children never run handlers. |
 | Delivery | Best effort. The callback sees the events of its own worker process only, and a worker that stops or crashes can drop events. For delivery that does not lose events, register a feed reader with `app.feed`. |
+| Form | A `def` function. Nothing awaits an `async def` handler, so its body does not run. |
 | Registration | Before `serve()`, on an app that has a `Worker`. At most 32 handlers. A call without a `Worker`, after `serve()`, or past the 32nd handler is a defect (`HorsiesDefect`). |
 | Failure | A handler that raises or blocks does not change a run outcome and does not stop the worker. |
 

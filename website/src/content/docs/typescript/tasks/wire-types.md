@@ -143,6 +143,9 @@ bun producer.ts
 
 ```text
 check passed: 1 definitions, 0 builders
+[DEFAULT] queue (task echo_profile): default (priority 50)
+[DEFAULT] retry (task echo_profile): none (at most one attempt)
+[DEFAULT] cancel_grace (task echo_profile): 5 s
 round trip: ada 3 2026-12-18T10:30:00.123Z admin,beta
 nickname is absent: true
 visits 1.5: INVALID_CALL INPUT_REFUSED
@@ -162,7 +165,7 @@ joinedAt a text: INVALID_CALL INPUT_REFUSED
 | `h.float()` | `number` | A finite number. `NaN` and the infinities are refused. |
 | `h.bool()` | `boolean` | `true` or `false`. |
 | `h.int64()` | `bigint` | A whole number from -2^63 to 2^63 - 1. Use it for a number above 2^53. |
-| `h.instant()` | `Instant` | An instant in whole microseconds, in the years 1 to 9999. It is stored as `YYYY-MM-DDTHH:MM:SS[.ffffff]Z`. A `Date`, a text or a number is refused. |
+| `h.instant()` | `Instant` | An instant in whole microseconds, in the years 1 to 9999. It is stored as `YYYY-MM-DDTHH:MM:SS[.ffffff]Z`. A `Date`, a text or a number is refused. Make one with `Instant.fromDate(date)` or `Instant.fromEpochMicroseconds(count)`, and read it with `toDate()` or `epochMicroseconds`. |
 | `h.plainDate()` | `{ year, month, day }` | A calendar date with no zone. |
 | `h.plainTime()` | `{ hour, minute, second, microsecond }` | A time of day with no zone. |
 | `h.plainDateTime()` | `{ date, time }` | A date and a time of day with no zone. |
@@ -199,7 +202,7 @@ See [Workflow API](/horsies/typescript/concepts/workflows/workflow-api/).
 | The body returns | The value against the output schema. A declared error against its data schema. | The attempt ends with `RETURN_TYPE_MISMATCH`. |
 | A stored value is read | The stored value against the schema. | The attempt ends with `STORED_INPUT_UNREADABLE`, or the read gives `NOT_READ`. |
 
-`Definitions` checks that every type can cross the wire. A schema that cannot is refused by `Horsies.create` with `TYPE_CANNOT_CROSS_WIRE`. A value over the size limit of a stored value is refused with `VALUE_TOO_LARGE` at the call, or ends the run with `RESULT_TOO_LARGE`.
+`Definitions` checks that every type can cross the wire. A schema that cannot is refused by `Horsies.create` with `TYPE_CANNOT_CROSS_WIRE`. An input or a payload over the size limit of a stored value is refused at the call with `VALUE_OVER_REGISTERED_LIMIT`. A result over the limit ends the run with `RESULT_TOO_LARGE`.
 
 ## Next Steps
 

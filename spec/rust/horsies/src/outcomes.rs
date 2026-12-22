@@ -1216,8 +1216,11 @@ pub struct ReplayReport {
 pub enum ReplayAnswer {
     /// Every open run replays on this build with no problem.
     ReplayClean { report: ReplayReport },
-    /// This build would quarantine open runs (`groups` is not empty).
-    ReplayFoundProblems { groups: Vec<ReplayQuarantineGroup> },
+    /// This build would quarantine open runs (`groups` is not empty). `report` holds the counts of the test.
+    ReplayFoundProblems {
+        groups: Vec<ReplayQuarantineGroup>,
+        report: ReplayReport,
+    },
     /// No problem found, but some runs were not tested (`report.could_not_test` or `report.not_tested`).
     ReplayIncomplete { report: ReplayReport },
 }
@@ -1268,7 +1271,7 @@ pub struct WorkerStopped {
     pub stopped_at: Timestamp,
 }
 
-/// The name of every outcome of the model, for a log line or a metric label. `text()` gives the stable text
+/// The name of every outcome of every call, for a log line or a metric label. `text()` gives the stable text
 /// (`"NOT_SENT"`).
 // `OutcomeKind` is exported in all three clients. The Rust outcome types do not
 // carry it: a `match` on the outcome enums names them.
@@ -1386,6 +1389,7 @@ pub enum OutcomeKind {
 }
 
 impl OutcomeKind {
+    /// The stable text of the outcome (`NotSent` gives `"NOT_SENT"`).
     pub fn text(self) -> &'static str {
         unimplemented!("API design crate")
     }

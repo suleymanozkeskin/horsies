@@ -40,6 +40,22 @@ export default defineConfig({
 		'/rust/scheduling/schedule-patterns': '/horsies/rust/scheduling/schedule-config/',
 		'/rust/monitoring/web-ui-deployment': '/horsies/rust/monitoring/web-ui-mount/',
 		'/rust/operations/cutover-runbook': '/horsies/rust/migrations/switching-to-0-8-0/',
+		// A page of 0.8.2 that has no page in 0.9.0 redirects to the page that holds its subject now.
+		'/concepts/workflows/typed-node-builder': '/horsies/concepts/workflows/graphs/',
+		'/concepts/workflows/workflow-api': '/horsies/concepts/workflows/graphs/',
+		'/configuration/recovery-config': '/horsies/workers/heartbeats-recovery/',
+		'/operations/atomic-enqueue-and-topology': '/horsies/operations/send-in-your-transaction/',
+		'/operations/code-change-examples': '/horsies/operations/deploying-code-changes/',
+		'/operations/rerun-in-your-transaction': '/horsies/operations/send-in-your-transaction/',
+		'/quick-start/01-configuring-horsies': '/horsies/quick-start/getting-started/',
+		'/quick-start/02-producing-tasks': '/horsies/tasks/sending-tasks/',
+		'/quick-start/03-defining-workflows': '/horsies/quick-start/first-graph/',
+		'/quick-start/04-scheduling': '/horsies/scheduling/schedule-config/',
+		'/quick-start/05-workflow-patterns': '/horsies/concepts/workflows/workflow-examples/',
+		'/quick-start/06-showcase': '/horsies/quick-start/getting-started/',
+		'/tasks/error-types': '/horsies/tasks/errors/',
+		'/tasks/task-types': '/horsies/tasks/defining-tasks/',
+		'/workers/worker-profiles': '/horsies/quick-start/running-a-worker/',
 	},
 	integrations: [
 		starlight({

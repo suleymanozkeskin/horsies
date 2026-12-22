@@ -269,6 +269,16 @@ bun producer.ts
 
 ```text
 check passed: 5 definitions, 0 builders
+[DEFAULT] queue (task cooperative): default (priority 50)
+[DEFAULT] queue (task stubborn): default (priority 50)
+[DEFAULT] retry (task stubborn): none (at most one attempt)
+[DEFAULT] queue (task tidy): default (priority 50)
+[DEFAULT] retry (task tidy): none (at most one attempt)
+[DEFAULT] queue (task sleeper): default (priority 50)
+[DEFAULT] retry (task sleeper): none (at most one attempt)
+[DEFAULT] queue (task quick): default (priority 50)
+[DEFAULT] retry (task quick): none (at most one attempt)
+[DEFAULT] cancel_grace (task quick): 5 s
 waiting run, cancel: APPLIED -> CANCELLED TASK_RUN_CANCELLED_BY_OPERATOR
 running run, ONLY_IF_NOT_RUNNING: NOT_APPLIED CANCEL_REFUSED_TASK_RUNNING
 running run, STOP_IF_RUNNING: APPLIED | again: ALREADY_IN_TARGET_STATE -> CANCELLED TASK_RUN_CANCELLED_BY_OPERATOR
@@ -301,15 +311,23 @@ ended run, cancel: NOT_APPLIED RUN_ALREADY_ENDED
 
 `attempt.stopRequest()` returns `NO_STOP_REQUEST`, or `STOP_REQUESTED` with a `cause` and `requestedAt`. The causes are `TASK_RUN_CANCEL`, `TASK_RUN_CANCEL_BY_RUN`, `WORKFLOW_RUN_ENDING`, `STOPPED_BY_WORKFLOW_CODE`, `TIMEOUT_PASSED`, `WAKE_UP_TIME_LIMIT`, `WORKER_DRAINING` and `CLAIM_LOST`.
 
+`stopRequest()` is a read: it does not interrupt a call that the body awaits, and horsies gives the body no `AbortSignal`. Give each call of a client its own limit below the `timeout` of the task, for example `fetch(url, { signal: AbortSignal.timeout(5_000) })`, and read `stopRequest()` between the calls. A body that sleeps, for example for the time of a `Retry-After` header, sleeps in short parts and reads the request between them.
+
 A body that sees `STOP_REQUESTED` cleans up and returns that value as its result. The end follows the cause. The four cancel causes end the run cancelled. `WORKER_DRAINING` releases the attempt: the run waits for the next claim, with no failure and no retry. `TIMEOUT_PASSED`, `WAKE_UP_TIME_LIMIT` and `CLAIM_LOST` keep the end that horsies writes for them.
 
-| Task | At a stop request |
-|------|-------------------|
-| `"SHARED_ASYNC"` | The body has `cancelGrace` (default 5 seconds) to stop. After that its shared child process drains. A body that never looks ends with the run cancelled. |
+| Task | After a cancel |
+|------|----------------|
+| `"SHARED_ASYNC"` | The body has `cancelGrace` (default 5 seconds) to stop. After that horsies ends the attempt, and the run ends cancelled. JavaScript cannot cancel a running promise: the abandoned body runs on, and horsies refuses its later writes. The child process takes no new run, and it stops when its other runs have ended. |
+| `"SHARED_THREAD"` | The body can read the request. It runs on until it returns or its `timeout` passes: a thread cannot be cancelled. |
 | `"ISOLATED"` with `onStopRequest: "KILL_AFTER_GRACE"` (default) | The body has `cancelGrace` to stop. After that its child process is killed. |
 | `"ISOLATED"` with `onStopRequest: "LEAVE_TO_BODY"` | horsies does not kill the child process. The body reads `attempt.stopRequest()` and decides. |
 
-`cancelGrace` is a `Duration` above zero. The `timeout` of the task and a worker drain also send a stop request.
+`cancelGrace` is a `Duration` above zero. A body gets a stop request in two other cases:
+
+- **The `timeout` of a shared task** (`TIMEOUT_PASSED`). A `"SHARED_ASYNC"` body that has not ended when `cancelGrace` passes is stopped as after a cancel. A `"SHARED_THREAD"` body runs on. The attempt ends `TASK_TIMEOUT`, or `TASK_STUCK` when its child process is killed.
+- **A worker drain** (`WORKER_DRAINING`). No grace runs: the worker waits for the body up to `shutdownWaitLimit`.
+
+An `"ISOLATED"` child process is killed at its `timeout`, with no stop request and no grace.
 
 ## Work Left by an Async Body
 
