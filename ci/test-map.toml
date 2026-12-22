@@ -39,32 +39,36 @@ group = "fallback"
 
 # Core crate modules.
 [[rules]]
+paths = ["clients/python/tests/e2e/statement_costs/**"]
+groups = ["python-statement-costs"]
+
+[[rules]]
 paths = ["core/src/broker/claims/**"]
-groups = ["core-claims"]
+groups = ["core-claims", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/broker/outbox/**"]
-groups = ["core-broker-outbox"]
+groups = ["core-broker-outbox", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/broker/ops/**"]
-groups = ["core-broker-ops"]
+groups = ["core-broker-ops", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/broker/migrations/**"]
-groups = ["core-broker-migrations"]
+groups = ["core-broker-migrations", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/broker/schedules/**"]
-groups = ["core-broker-schedules"]
+groups = ["core-broker-schedules", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/broker/partition_maintenance/**"]
-groups = ["core-broker-partitions"]
+groups = ["core-broker-partitions", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/broker/**"]
-groups = ["core-broker"]
+groups = ["core-broker", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/operations/caller/**"]
@@ -92,55 +96,55 @@ groups = ["core-operations"]
 
 [[rules]]
 paths = ["core/src/worker/liveness/fault_tests.rs"]
-groups = ["core-worker-liveness-faults"]
+groups = ["core-worker-liveness-faults", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/liveness/**"]
-groups = ["core-worker-liveness"]
+groups = ["core-worker-liveness", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/executor/supervisor/**"]
-groups = ["core-worker-supervisor"]
+groups = ["core-worker-supervisor", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/executor/slots/**"]
-groups = ["core-worker-slots"]
+groups = ["core-worker-slots", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/executor/**"]
-groups = ["core-worker-executor"]
+groups = ["core-worker-executor", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/from_manifest/**"]
-groups = ["core-worker-serve"]
+groups = ["core-worker-serve", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/recovery/**"]
-groups = ["core-worker-recovery"]
+groups = ["core-worker-recovery", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/retry/**"]
-groups = ["core-worker-retry"]
+groups = ["core-worker-retry", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/scheduler/**"]
-groups = ["core-worker-scheduler"]
+groups = ["core-worker-scheduler", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/runner_beats/**"]
-groups = ["core-worker-runner-beats"]
+groups = ["core-worker-runner-beats", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/worker.rs"]
-groups = ["core-worker-lifecycle"]
+groups = ["core-worker-lifecycle", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/worker/**"]
-groups = ["core-worker"]
+groups = ["core-worker", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/workflow_engine/**"]
-groups = ["core-workflow-engine"]
+groups = ["core-workflow-engine", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/client/**"]
@@ -368,6 +372,14 @@ groups = ["docs-python"]
 
 # Test groups. `runner` is pytest, cargo, bun, node or shell. `targets` are the
 # test paths or name prefixes that the group covers, for quarantine matching.
+# The exact number of transactions of each call and each step, on a live worker behind a counting proxy. A change of the
+# broker, the worker or the workflow engine can add one that no other test sees. 34 s after the build.
+[groups.python-statement-costs]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/statement_costs"
+timeout_seconds = 180
+runner = "pytest"
+targets = ["clients/python/tests/e2e/statement_costs"]
+
 [groups.smoke-python-isolated]
 command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/e2e/scenarios/test_mod_04_one_seat.py -k 'isolated'"
 timeout_seconds = 180
