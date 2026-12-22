@@ -297,6 +297,56 @@ async fn a_names_form_outbox_send_of_an_unknown_task_is_refused_at_apply_and_rea
     app.close().await;
 }
 
+/// The stored options of the task of one send do not read. The send stays queued
+/// with an error that names the task, and the relay applies the call behind it.
+#[tokio::test]
+async fn an_outbox_send_of_a_task_with_broken_options_stays_queued_and_the_next_call_applies() {
+    if !in_own_process() {
+        return;
+    }
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let mut defs = outbox_definitions();
+    let mut behind = defs.tasks[0].clone();
+    behind.name = "shared_task".to_owned();
+    defs.tasks.push(behind);
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let input = b"{}";
+    for name in ["plain_task", "shared_task"] {
+        let call = json!({ "task": task(name), "item": task_item(whole(input)) });
+        let (_record, answer) = app
+            .call_wire(&client, "send_task_in_caller", call, input)
+            .await;
+        assert_eq!(answer["kind"], "queued", "{answer}");
+    }
+    sql::query(
+        "WITH broken AS ( \
+             INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
+             VALUES (9999, gen_random_uuid(), convert_to('no options', 'UTF8')) \
+             RETURNING options_id \
+         ) \
+         UPDATE horsies.horsies_task_names SET options_id = (SELECT options_id FROM broken) \
+         WHERE name = 'plain_task'",
+    )
+    .execute(&fx.pool)
+    .await
+    .expect("break the stored options of the task");
+
+    let report = relay_pass(&fx.core, &app).await;
+
+    assert_eq!(report.applied, 1, "the call behind the broken one applies");
+    let [failure] = report.failed.as_slice() else {
+        panic!("one send has broken options: {:?}", report.failed);
+    };
+    let text = failure.cause.to_string();
+    assert!(
+        text.starts_with("the options row of task \"plain_task\" does not decode"),
+        "{text}"
+    );
+    assert_eq!(app.row_count().await, 1, "the broken send stays queued");
+    app.close().await;
+}
+
 #[tokio::test]
 async fn an_outbox_task_send_with_no_retention_takes_the_registered_task_class() {
     if !in_own_process() {

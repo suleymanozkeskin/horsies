@@ -19,6 +19,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::outbox::call_names::{OutboxRetention, OutboxStartItem, OutboxTaskItem};
@@ -171,10 +172,10 @@ fn named_retentions(retentions: impl Iterator<Item = OutboxRetention>) -> BTreeS
     retentions.filter_map(OutboxRetention::kind).collect()
 }
 
-/// # Panics
+/// The registered tasks that `items` name, each with its defaults.
 ///
-/// When the stored options of a task do not read: the registration of a task
-/// refuses such options.
+/// Errors: a failed statement, a row that does not decode, or stored options
+/// that do not give the attempts of their task.
 async fn read_tasks(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -190,9 +191,12 @@ async fn read_tasks(
     for row in &rows {
         let name: String = column(row, statement, "name")?;
         let options: Vec<u8> = column(row, statement, "task_options")?;
-        let Ok(max_attempts) = max_attempts_of_options(&options) else {
-            panic!("a stored task options row of {name} does not read")
-        };
+        let max_attempts = max_attempts_of_options(&options).map_err(|failure| {
+            ContractBreach::does_not_decode(
+                format!("the options row of task {name:?}"),
+                format_args!("it does not give the attempts of the task: {failure:?}"),
+            )
+        })?;
         let defaults = TaskDefaults {
             queue_priority: column(row, statement, "queue_priority")?,
             max_attempts,
