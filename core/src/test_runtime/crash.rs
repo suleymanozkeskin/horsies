@@ -35,6 +35,10 @@ pub enum CrashPoint {
     AfterEndCommit,
     AfterWakeUpClaimCommit,
     AfterWakeUpBeginCommit,
+    /// The child process of a wake-up dies before the wake-up commits its end. The
+    /// worker lives on and settles the exit: the wake-up counts as a crash of the
+    /// workflow run.
+    ChildProcessDiesInWakeUp,
     BeforeWakeUpSliceCommit,
     AfterWakeUpSliceCommit,
     /// After the workflow run's step frontier commits.
@@ -47,7 +51,7 @@ pub enum CrashPoint {
 
 impl CrashPoint {
     /// Every crash point, in the order of the declaration.
-    pub const ALL: [CrashPoint; 14] = [
+    pub const ALL: [CrashPoint; 15] = [
         CrashPoint::AfterSendCommit,
         CrashPoint::AfterClaimCommit,
         CrashPoint::AfterBeginCommit,
@@ -56,6 +60,7 @@ impl CrashPoint {
         CrashPoint::AfterEndCommit,
         CrashPoint::AfterWakeUpClaimCommit,
         CrashPoint::AfterWakeUpBeginCommit,
+        CrashPoint::ChildProcessDiesInWakeUp,
         CrashPoint::BeforeWakeUpSliceCommit,
         CrashPoint::AfterWakeUpSliceCommit,
         CrashPoint::AfterFrontierCommit,
@@ -77,6 +82,7 @@ impl CrashPoint {
             CrashPoint::AfterEndCommit => "AFTER_END_COMMIT",
             CrashPoint::AfterWakeUpClaimCommit => "AFTER_WAKE_UP_CLAIM_COMMIT",
             CrashPoint::AfterWakeUpBeginCommit => "AFTER_WAKE_UP_BEGIN_COMMIT",
+            CrashPoint::ChildProcessDiesInWakeUp => "CHILD_PROCESS_DIES_IN_WAKE_UP",
             CrashPoint::BeforeWakeUpSliceCommit => "BEFORE_WAKE_UP_SLICE_COMMIT",
             CrashPoint::AfterWakeUpSliceCommit => "AFTER_WAKE_UP_SLICE_COMMIT",
             CrashPoint::AfterFrontierCommit => "AFTER_FRONTIER_COMMIT",
@@ -193,6 +199,27 @@ pub(crate) async fn run_with_plan<F: Future>(
             },
         )
         .await
+}
+
+/// The child process that ran a wake-up died: [`CrashPoint::ChildProcessDiesInWakeUp`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct WakeUpChildDied;
+
+/// Runs `wake_up`, the engine of a wake-up, on the crash plan of its task.
+///
+/// Errors: [`WakeUpChildDied`] when the child process of the wake-up died. Every
+/// other crash is one of the worker: it goes on unwinding.
+pub(crate) async fn until_the_child_dies<F: Future>(
+    wake_up: F,
+) -> Result<F::Output, WakeUpChildDied> {
+    let ran = CatchCrash {
+        future: Box::pin(wake_up),
+    };
+    match ran.await {
+        Ok(output) => Ok(output),
+        Err(crash) if crash.point == CrashPoint::ChildProcessDiesInWakeUp => Err(WakeUpChildDied),
+        Err(crash) => resume_unwind(Box::new(crash)),
+    }
 }
 
 /// A future whose crash unwind is caught in the poll that raised it.

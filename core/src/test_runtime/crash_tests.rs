@@ -1,4 +1,4 @@
-//! The 14 crash points of a test runtime: each point fires at its site in the
+//! The 15 crash points of a test runtime: each point fires at its site in the
 //! engine, the runtime recovers as a new worker would, and the work ends as
 //! the engine promises (no lost step, no duplicate step).
 
@@ -13,12 +13,13 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::time::Duration;
 
 use uuid::Uuid;
 
 use super::tests::{
-    app_call, end_outcome, idle, runtime_on, send_args, send_echo, start_flow, workflow_state,
-    ECHO, FOREIGN_WRITE_FLOW, PANIC_FLOW, STOP_FLOW, STOP_FLOW_FIRST_STEP_RECORDED,
+    app_call, definitions, end_outcome, idle, runtime_on, send_args, send_echo, start_flow,
+    workflow_state, ECHO, FOREIGN_WRITE_FLOW, PANIC_FLOW, STOP_FLOW, STOP_FLOW_FIRST_STEP_RECORDED,
     STOP_FLOW_GO_ON, TASK_FLOW, WRITE_FLOW,
 };
 use super::*;
@@ -60,6 +61,7 @@ fn scenario_of(point: CrashPoint) -> Scenario {
         },
         CrashPoint::AfterWakeUpClaimCommit
         | CrashPoint::AfterWakeUpBeginCommit
+        | CrashPoint::ChildProcessDiesInWakeUp
         | CrashPoint::BeforeWakeUpSliceCommit
         | CrashPoint::AfterWakeUpSliceCommit
         | CrashPoint::AfterFrontierCommit
@@ -245,6 +247,10 @@ crash_point_test!(
     CrashPoint::AfterWakeUpBeginCommit
 );
 crash_point_test!(
+    a_child_process_that_dies_in_a_wake_up_runs_the_wake_up_again_and_the_flow_completes,
+    CrashPoint::ChildProcessDiesInWakeUp
+);
+crash_point_test!(
     a_crash_before_the_wake_up_slice_commit_loses_the_slice_and_the_flow_completes,
     CrashPoint::BeforeWakeUpSliceCommit
 );
@@ -269,12 +275,65 @@ crash_point_test!(
     CrashPoint::AfterRunEndBeforeNotice
 );
 
-/// Every crash point has a scenario, and the scenarios name 14 points.
+/// Runs due items until the armed crash fired, and moves the clock over the delay
+/// of a due time when nothing is due.
+async fn step_until_the_crash(runtime: &TestRuntime) {
+    const MOST_STEPS: usize = 100;
+    for _step in 0..MOST_STEPS {
+        if runtime.crash_armed().is_none() {
+            return;
+        }
+        if !runtime.step().await.expect("a step") {
+            let moved = runtime.clock().advance(Duration::from_secs(60)).await;
+            let _now = moved.expect("the clock advances");
+        }
+    }
+    panic!("the crash did not fire in {MOST_STEPS} steps");
+}
+
+/// The crash limit of the runtime counts the child processes that died with a
+/// wake-up of the run: the run is quarantined when the last of them died, and the
+/// worker lives on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_child_processes_die_is_quarantined_at_the_crash_limit_of_the_runtime() {
+    const LIMIT: u32 = 2;
+    let database = TestDatabase::create_empty().await;
+    let created = TestRuntime::create(definitions(), database.url())
+        .wake_up_crash_limit(LIMIT)
+        .await;
+    let runtime = match created {
+        Ok(runtime) => runtime,
+        Err(refused) => panic!("the test runtime was refused: {refused}"),
+    };
+    let worker = runtime.registered_ids().await.worker_id;
+    let run = start_flow(&runtime, TASK_FLOW).await;
+    for death in 1..=LIMIT {
+        assert_ne!(
+            workflow_state(&database, run).await,
+            WorkflowRunState::Quarantined,
+            "before death {death}"
+        );
+        runtime.crash_at(CrashPoint::ChildProcessDiesInWakeUp);
+        step_until_the_crash(&runtime).await;
+    }
+    assert_eq!(
+        workflow_state(&database, run).await,
+        WorkflowRunState::Quarantined
+    );
+    assert_eq!(
+        runtime.registered_ids().await.worker_id,
+        worker,
+        "the worker lives on"
+    );
+    runtime.close().await.expect("close");
+}
+
+/// Every crash point has a scenario, and the scenarios name 15 points.
 #[test]
-fn every_crash_point_has_a_scenario_and_the_list_names_fourteen() {
-    assert_eq!(CrashPoint::ALL.len(), 14);
+fn every_crash_point_has_a_scenario_and_the_list_names_fifteen() {
+    assert_eq!(CrashPoint::ALL.len(), 15);
     let distinct: std::collections::HashSet<_> = CrashPoint::ALL.iter().copied().collect();
-    assert_eq!(distinct.len(), 14);
+    assert_eq!(distinct.len(), 15);
     for point in CrashPoint::ALL {
         let _scenario = scenario_of(point);
     }

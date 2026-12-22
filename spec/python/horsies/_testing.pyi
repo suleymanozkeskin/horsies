@@ -30,6 +30,9 @@ class CrashPoint(Enum):
     AFTER_END_COMMIT = "AFTER_END_COMMIT"
     AFTER_WAKE_UP_CLAIM_COMMIT = "AFTER_WAKE_UP_CLAIM_COMMIT"
     AFTER_WAKE_UP_BEGIN_COMMIT = "AFTER_WAKE_UP_BEGIN_COMMIT"
+    CHILD_PROCESS_DIES_IN_WAKE_UP = "CHILD_PROCESS_DIES_IN_WAKE_UP"
+    """The child process of a wake-up dies before the wake-up commits its end: it counts as a crash of the run, up to the
+    crash limit, and the worker lives on."""
     BEFORE_WAKE_UP_SLICE_COMMIT = "BEFORE_WAKE_UP_SLICE_COMMIT"
     AFTER_WAKE_UP_SLICE_COMMIT = "AFTER_WAKE_UP_SLICE_COMMIT"
     AFTER_FRONTIER_COMMIT = "AFTER_FRONTIER_COMMIT"

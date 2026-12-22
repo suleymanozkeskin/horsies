@@ -30,6 +30,9 @@ pub enum CrashPoint {
     AfterEndCommit,
     AfterWakeUpClaimCommit,
     AfterWakeUpBeginCommit,
+    /// The child process of a wake-up dies before the wake-up commits its end: it counts as a crash of the run, up to the
+    /// crash limit, and the worker lives on.
+    ChildProcessDiesInWakeUp,
     BeforeWakeUpSliceCommit,
     AfterWakeUpSliceCommit,
     /// After the step frontier of a workflow run commits.

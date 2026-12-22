@@ -5538,6 +5538,9 @@ export type CrashPoint =
   | "AFTER_END_COMMIT"
   | "AFTER_WAKE_UP_CLAIM_COMMIT"
   | "AFTER_WAKE_UP_BEGIN_COMMIT"
+  /** The child process of a wake-up dies before the wake-up commits its end: it counts as a crash of the run, up to the
+   * crash limit, and the worker lives on. */
+  | "CHILD_PROCESS_DIES_IN_WAKE_UP"
   | "BEFORE_WAKE_UP_SLICE_COMMIT"
   | "AFTER_WAKE_UP_SLICE_COMMIT"
   /** Right after a graph commits its newly ready nodes, before it dispatches them. */

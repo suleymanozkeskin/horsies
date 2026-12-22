@@ -31,7 +31,7 @@ tags: [testing, test runtime, clock, crash, recovery]
 
 A jump over more than one due time is an outage of the fleet: nothing ran between, and the next step sees every time as passed. A jump of three hours over a wait of one hour and a run deadline of two hours ends the run by its deadline. To see each time answered in its turn, move the clock in parts and run the due items after each part.
 
-`CrashPoint` names the points where a pass can die: `AFTER_SEND_COMMIT`, `AFTER_CLAIM_COMMIT`, `AFTER_BEGIN_COMMIT`, `CHILD_PROCESS_DIES_IN_BODY`, `BEFORE_END_COMMIT`, `AFTER_END_COMMIT`, `AFTER_WAKE_UP_CLAIM_COMMIT`, `AFTER_WAKE_UP_BEGIN_COMMIT`, `BEFORE_WAKE_UP_SLICE_COMMIT`, `AFTER_WAKE_UP_SLICE_COMMIT`, `AFTER_FRONTIER_COMMIT`, `BEFORE_DATABASE_STEP_COMMIT`, `AFTER_QUARANTINE_COMMIT`, `AFTER_RUN_END_BEFORE_NOTICE`.
+`CrashPoint` names the points where a pass can die: `AFTER_SEND_COMMIT`, `AFTER_CLAIM_COMMIT`, `AFTER_BEGIN_COMMIT`, `CHILD_PROCESS_DIES_IN_BODY`, `BEFORE_END_COMMIT`, `AFTER_END_COMMIT`, `AFTER_WAKE_UP_CLAIM_COMMIT`, `AFTER_WAKE_UP_BEGIN_COMMIT`, `CHILD_PROCESS_DIES_IN_WAKE_UP`, `BEFORE_WAKE_UP_SLICE_COMMIT`, `AFTER_WAKE_UP_SLICE_COMMIT`, `AFTER_FRONTIER_COMMIT`, `BEFORE_DATABASE_STEP_COMMIT`, `AFTER_QUARANTINE_COMMIT`, `AFTER_RUN_END_BEFORE_NOTICE`.
 
 ## Example
 
@@ -185,7 +185,7 @@ The same functions run under `pytest` with an async plugin. Each test creates it
 
 ## What the Test Runtime Does Not Do
 
-- It starts no child process. The body of a task runs in the test process with the timeout, the stop request and the cancel grace that a worker gives it, and these times pass in real time, not on the test clock. A worker kills the child process of a body that does not stop. The runtime gives the attempt the same end, and a thread that the body holds runs on in the test process. `CrashPoint.CHILD_PROCESS_DIES_IN_BODY` lets the body run to its end, then ends the attempt as if its child process had died. The effects of the body stay, and a retry makes them again. A test that needs a real crash of a child process runs a worker (see [Running a Worker](/horsies/quick-start/running-a-worker/)).
+- It starts no child process. The body of a task runs in the test process with the timeout, the stop request and the cancel grace that a worker gives it, and these times pass in real time, not on the test clock. A worker kills the child process of a body that does not stop. The runtime gives the attempt the same end, and a thread that the body holds runs on in the test process. `CrashPoint.CHILD_PROCESS_DIES_IN_BODY` lets the body run to its end, then ends the attempt as if its child process had died. The effects of the body stay, and a retry makes them again. `CrashPoint.CHILD_PROCESS_DIES_IN_WAKE_UP` lets the child process of a wake-up die before the wake-up commits its end. The wake-up runs again, and the run is quarantined at the wake-up crash limit of the runtime. A test that needs a real crash of a child process runs a worker (see [Running a Worker](/horsies/quick-start/running-a-worker/)).
 - It needs PostgreSQL. There is no in-memory mode.
 
 ## Next Steps
