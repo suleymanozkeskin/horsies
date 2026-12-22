@@ -1,0 +1,327 @@
+//! Live PostgreSQL tests of the four take statements (attempts and wake-ups,
+//! each with and without a tight queue cap) over several routes of one
+//! priority level: the oldest due entries come first, whatever their routes,
+//! and a take locks only the entries that it takes, so a worker that claims
+//! at the same moment gets the next ones.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use uuid::Uuid;
+
+use super::{
+    AttemptsPass, ClaimAttemptsRequest, ClaimKind, ClaimLimit, ClaimRouteInput,
+    ClaimWakeUpsRequest, PassRoute, TakeBindings, WakeUpsPass,
+};
+use crate::broker::claims::SkippedTaskNameIds;
+use crate::broker::core_rows::{checkout_batch, query_in, StatementLog};
+use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::registries::ExecutionMode;
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::db::{CorePool, IsolationLevel, PooledConnection};
+use crate::test_support::task_send_fixture::{TaskSendFixture, RETRYING_TASK};
+use crate::workflow_engine::port_tests::support::GraphTestHarness;
+
+/// How many entries one take asks for.
+const TAKEN_AT_ONCE: usize = 4;
+/// The limit of each queue in the form with a tight queue cap.
+const QUEUE_CAP: usize = 3;
+/// The entries of each route. The first claim could lock all of them if it
+/// locked up to its limits in every route.
+const DUE_IN_EACH_ROUTE: usize = QUEUE_CAP;
+/// The one queue priority of every route in these tests.
+const QUEUE_PRIORITY: i16 = 50;
+
+/// The two forms of a take statement.
+#[derive(Debug, Clone, Copy)]
+enum Form {
+    /// No queue cap is tighter than the limit of the claim.
+    Simple,
+    /// Each queue gives at most [`QUEUE_CAP`] entries.
+    Capped,
+}
+
+const FORMS: [Form; 2] = [Form::Simple, Form::Capped];
+
+fn limit() -> ClaimLimit {
+    ClaimLimit::try_from(TAKEN_AT_ONCE).expect("a limit above zero")
+}
+
+fn bindings(form: Form, routes: &[PassRoute]) -> TakeBindings {
+    let simple = TakeBindings {
+        only_without_permit_pools: false,
+        ..TakeBindings::without_permits(routes, limit())
+    };
+    match form {
+        Form::Simple => simple,
+        Form::Capped => TakeBindings {
+            queue_limits: vec![i32::try_from(QUEUE_CAP).expect("a small cap"); routes.len()],
+            needs_per_queue_cap: true,
+            ..simple
+        },
+    }
+}
+
+/// The entries that one take must give when nothing else claims: the first of
+/// `due` (oldest first, each with its queue) inside the limits of `form`.
+fn first_due(form: Form, due: &[(Uuid, i16)]) -> Vec<Uuid> {
+    let cap = match form {
+        Form::Simple => TAKEN_AT_ONCE,
+        Form::Capped => QUEUE_CAP,
+    };
+    let mut in_queue: BTreeMap<i16, usize> = BTreeMap::new();
+    let mut first = Vec::new();
+    for &(id, queue_id) in due {
+        let used = in_queue.entry(queue_id).or_default();
+        if first.len() < TAKEN_AT_ONCE && *used < cap {
+            *used += 1;
+            first.push(id);
+        }
+    }
+    first
+}
+
+/// How many entries a take gives at least while another take holds the oldest
+/// ones and enough entries are due. In the capped form two routes of one queue
+/// can fill the places before the cap of the queue drops some of them; the
+/// worker then claims again at once, as after every take that is not empty.
+fn least_beside_another_take(form: Form) -> usize {
+    match form {
+        Form::Simple => TAKEN_AT_ONCE,
+        Form::Capped => 1,
+    }
+}
+
+/// Runs the take of `kind` on a transaction of `conn` and hands the ids of the
+/// taken entries, in take order, to `after`, while the transaction is open.
+/// The transaction then rolls back.
+macro_rules! with_open_take {
+    ($conn:ident, $pool:expr, $kind:expr, $bindings:expr, $id:ident, |$ids:ident| $after:expr) => {{
+        let deadline = $pool.worker_parent_work_deadline();
+        let mut tx = $conn
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin");
+        let (statement, bound) = $kind.bound($bindings);
+        let rows = query_in(&mut tx, StatementLog::Off, &bound, deadline)
+            .await
+            .expect("the take");
+        let taken = $kind.decode(statement, &rows).expect("the taken rows");
+        assert!(taken.worker_found, "the worker is live");
+        let $ids: Vec<Uuid> = taken.claimed.iter().map(|entry| entry.$id).collect();
+        $after;
+        crate::broker::core_rows::roll_back(tx, deadline)
+            .await
+            .expect("roll back");
+    }};
+}
+
+async fn connection(pool: &CorePool) -> PooledConnection {
+    checkout_batch(
+        pool,
+        &super::LOCK_LIVE_WORKER_FOR_SHARE,
+        pool.worker_parent_work_deadline(),
+    )
+    .await
+    .expect("a connection")
+}
+
+/// Three attempt routes of one level: two execution modes of the default
+/// queue, and a second queue. The entries become due in turn, the route with
+/// the highest id first.
+async fn due_attempts(
+    fx: &TaskSendFixture,
+    rounds: usize,
+) -> (Vec<ClaimRouteInput>, Vec<(Uuid, i16)>) {
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let mut routes = Vec::new();
+    for (task, queue, mode) in [
+        ("plain_task", "default", ExecutionMode::Isolated),
+        ("shared_task", "default", ExecutionMode::SharedAsync),
+        (RETRYING_TASK, "secondary", ExecutionMode::Isolated),
+    ] {
+        let queue_id = fx.ids.queues[queue];
+        let route_id: i32 = client
+            .query_one(
+                "SELECT route_id FROM horsies.horsies_claim_routes \
+                 WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2",
+                &[&queue_id, &mode.to_db_code()],
+            )
+            .await
+            .expect("the route")
+            .get(0);
+        let route = ClaimRouteInput {
+            route_id,
+            queue_id,
+            queue_priority: QUEUE_PRIORITY,
+            execution_mode: mode,
+        };
+        routes.push((task, route));
+    }
+    routes.sort_by_key(|(_, route)| std::cmp::Reverse(route.route_id));
+    let mut due = Vec::new();
+    for round in 0..rounds {
+        for (task, route) in &routes {
+            let item =
+                TaskSendItem::new(*task, fx.period_14d_class, format!("{round}").into_bytes());
+            let prepared =
+                prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare the send");
+            let sent = send_task(
+                &fx.core,
+                StatementLog::Off,
+                NoticeDrain::LeaveInOutbox,
+                &prepared,
+                SendMode::Fresh,
+            )
+            .await
+            .expect("the send");
+            let SendItemOutcome::Sent { task_run_id, .. } = sent.item else {
+                panic!("the send makes a run: {:?}", sent.item)
+            };
+            due.push((task_run_id, route.queue_id));
+        }
+    }
+    (routes.into_iter().map(|(_, route)| route).collect(), due)
+}
+
+fn attempts_request(fx: &TaskSendFixture, routes: Vec<ClaimRouteInput>) -> ClaimAttemptsRequest {
+    ClaimAttemptsRequest {
+        worker_id: fx.ids.worker_id,
+        routes,
+        limit: limit(),
+        lease: Duration::from_secs(60),
+        skipped_task_name_ids: SkippedTaskNameIds::none(),
+        runs_held_by_worker: Vec::new(),
+    }
+}
+
+/// The wake-ups of three workflows, each with a route of its own in one
+/// queue. The runs start in turn, the workflow with the highest route id
+/// first.
+async fn due_wake_ups(
+    h: &GraphTestHarness,
+    rounds: usize,
+) -> (ClaimWakeUpsRequest, Vec<(Uuid, i16)>) {
+    let mut routes = h.all_wake_up_routes();
+    routes.sort_by_key(|route| std::cmp::Reverse(route.route_id));
+    let client = crate::test_support::connect(h.db.url()).await;
+    let mut due = Vec::new();
+    for _round in 0..rounds {
+        for route in &routes {
+            let name: String = client
+                .query_one(
+                    "SELECT w.name FROM horsies.horsies_workflow_versions v \
+                     JOIN horsies.horsies_workflows w ON w.workflow_id = v.workflow_id \
+                     WHERE v.workflow_version_id = $1",
+                    &[&route.workflow_version_id],
+                )
+                .await
+                .expect("the workflow of the route")
+                .get(0);
+            due.push((h.start_graph(&name, 1, b"{}").await, route.queue_id));
+        }
+    }
+    let request = ClaimWakeUpsRequest {
+        worker_id: h.ids.worker_id,
+        routes: routes
+            .into_iter()
+            .map(|route| super::WakeUpClaimRouteInput {
+                queue_priority: QUEUE_PRIORITY,
+                ..route
+            })
+            .collect(),
+        limit: limit(),
+        runs_held_by_worker: Vec::new(),
+    };
+    (request, due)
+}
+
+/// Runs the take of `$kind` in both forms: alone, it gives the oldest due
+/// entries in order; while it is open, a second take gives other entries.
+macro_rules! assert_order_and_locks {
+    ($pool:expr, $kind:expr, $due:expr, $id:ident) => {{
+        for form in FORMS {
+            let bindings = bindings(form, &$kind.routes());
+            let wanted = first_due(form, $due);
+            let mut first = connection($pool).await;
+            let mut second = connection($pool).await;
+            with_open_take!(first, $pool, $kind, &bindings, $id, |taken| {
+                assert_eq!(taken, wanted, "{form:?}: the oldest due entries, in order");
+                with_open_take!(second, $pool, $kind, &bindings, $id, |next| {
+                    assert!(
+                        next.len() >= least_beside_another_take(form),
+                        "{form:?}: a worker that claims at the same moment gets {} entries",
+                        next.len()
+                    );
+                    assert!(next.iter().all(|id| !taken.contains(id)), "{form:?}");
+                });
+            });
+        }
+    }};
+}
+
+/// Promise C2: queue priority, task priority, due time, id. The routes of a
+/// queue (its execution modes) and the queues of one priority are one level.
+#[tokio::test]
+async fn attempts_of_several_routes_are_taken_by_due_time_and_leave_the_rest_unlocked() {
+    let fx = TaskSendFixture::new().await;
+    let (routes, due) = due_attempts(&fx, DUE_IN_EACH_ROUTE).await;
+    let request = attempts_request(&fx, routes);
+    let pass = AttemptsPass::new(&request, 60_000_000);
+    assert_order_and_locks!(&fx.core, pass, &due, task_run_id);
+}
+
+/// The same for the wake-ups of several workflows: each workflow version has
+/// a route of its own.
+#[tokio::test]
+async fn wake_ups_of_several_workflows_are_taken_by_due_time_and_leave_the_rest_unlocked() {
+    let h = GraphTestHarness::default_harness().await;
+    let (request, due) = due_wake_ups(&h, DUE_IN_EACH_ROUTE).await;
+    let pass = WakeUpsPass { request: &request };
+    assert_order_and_locks!(&h.pool, pass, &due, workflow_run_id);
+    h.teardown().await;
+}
+
+/// The oldest entries are all on one route, and another worker holds them:
+/// the take goes on with the other routes and does not come back empty.
+#[tokio::test]
+async fn a_take_whose_first_entries_are_held_goes_on_with_the_other_routes() {
+    let fx = TaskSendFixture::new().await;
+    let (routes, due) = due_attempts(&fx, DUE_IN_EACH_ROUTE).await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let held_queue = fx.ids.queues["secondary"];
+    let held: Vec<Uuid> = due
+        .iter()
+        .filter(|(_, queue_id)| *queue_id == held_queue)
+        .map(|(id, _)| *id)
+        .collect();
+    let _ = client
+        .execute(
+            "UPDATE horsies.horsies_attempt_queue \
+             SET due_at = due_at - interval '1 hour' WHERE task_run_id = ANY($1)",
+            &[&held],
+        )
+        .await
+        .expect("make the entries of one route the oldest");
+    client.batch_execute("BEGIN").await.expect("begin");
+    let locked = client
+        .query(
+            "SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = ANY($1) FOR UPDATE",
+            &[&held],
+        )
+        .await
+        .expect("hold the oldest entries");
+    assert_eq!(locked.len(), QUEUE_CAP);
+
+    let request = attempts_request(&fx, routes);
+    let pass = AttemptsPass::new(&request, 60_000_000);
+    for (form, wanted) in [(Form::Simple, TAKEN_AT_ONCE), (Form::Capped, QUEUE_CAP)] {
+        let bindings = bindings(form, &pass.routes());
+        let mut conn = connection(&fx.core).await;
+        with_open_take!(conn, fx.core, pass, &bindings, task_run_id, |taken| {
+            assert_eq!(taken.len(), wanted, "{form:?}");
+            assert!(taken.iter().all(|id| !held.contains(id)), "{form:?}");
+        });
+    }
+    client.batch_execute("ROLLBACK").await.expect("roll back");
+}

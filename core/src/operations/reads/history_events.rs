@@ -350,8 +350,12 @@ fn ended_event(
     let end = run.end_kind.ok_or_else(|| {
         HistoryBuildError::Shape("an end event of a run that has not ended".to_owned())
     })?;
+    // A run that went through its ending holds the cause on its row. A run that
+    // took its end request and ended in one step has it only in its end event.
+    let cause_of_event = || row.code.and_then(WorkflowStateChangeCause::from_db_code);
     let stored = || {
         run.ending_cause
+            .or_else(cause_of_event)
             .and_then(|stored| workflow_end_cause_of_stored(end, stored))
             .ok_or_else(|| {
                 HistoryBuildError::Shape("an ended run holds no valid ending cause".to_owned())

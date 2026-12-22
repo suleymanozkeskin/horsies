@@ -12,12 +12,17 @@ Time: window w starts when the clock jumps to the window start. Outside events a
 window settles: all fast work (attempts, wake-ups, child starts) finishes inside the window. A timer of k units made in
 window w fires in window w + k. Fast retries never cross a window; a retry delay of one unit crosses exactly one.
 
-Inside one window a graph run keeps a finer order, because the graph ending (G4) depends on which node end comes first.
-A moment is a `Key = (window, pass, rank)`. A pass is one run to idle at one clock reading: the first attempt of a node
-runs in the pass in which the node was dispatched, a fast retry runs one pass later (the clock must move to make it
+Inside one window the runs keep a finer order, because the graph ending (G4) depends on which node end comes first. A run is
+at one moment: the end that woke it last (`_Run.moment`). What it starts begins there, and its own end is there.
+A moment is a `Key`: window, pass, due order, rank. A pass is one run to idle at one clock reading: the first attempt of a
+node runs in the pass in which the node was dispatched, a fast retry runs one pass later (the clock must move to make it
 due), a retry after a delay of whole units runs in the pass of the attempt before it, a timer fires first in its window.
-The rank orders what one pass holds: the order in which attempts were queued. Nodes that become ready in one wake-up are
-queued in the order that the engine took (`Choices.start_ranks`; design decision "sibling start order is a pick").
+Inside a pass the claim order is the due time (C2). The due order gives it for work that became due in different ways: a
+retry is due its delay after the attempt before it (R5), so it comes before everything that its own pass queues, and the
+shorter delay comes first. The rank gives it for the rest: the order in which attempts were queued. A retry keeps the rank
+of its task run, so retries of one delay run in the order of the attempts before them. Nodes that become ready in one
+wake-up are queued in the order that the engine took (`Choices.start_ranks`; design decision "sibling start order is a
+pick").
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from itertools import combinations
-from typing import Final, Literal, TypeAlias
+from typing import Final, Literal, NamedTuple, TypeAlias
 
 from tests.e2e.generated.bounds import MAX_WINDOWS
 from tests.e2e.generated.case import (
@@ -88,7 +93,15 @@ from tests.e2e.generated.case import (
     WaitFirst,
     Work,
 )
-from tests.e2e.generated.palette_spec import CRASH_POINTS, DATABASE_TASKS, LIMIT_OF_TASK, RETRY_SPECS, SIGNAL_BUFFER_LIMITS
+from tests.e2e.generated.palette_spec import (
+    CRASH_POINTS,
+    DATABASE_TASKS,
+    EXPONENTIAL_RETRY_SECONDS_MAXIMUM,
+    LIMIT_OF_TASK,
+    RETRY_SPECS,
+    SIGNAL_BUFFER_LIMITS,
+    fast_retry_seconds,
+)
 
 JsonObject: TypeAlias = 'dict[str, object]'  # SAFETY: a JSON object of the model forms: text keys, values of any JSON type
 
@@ -474,7 +487,8 @@ QuarantineExpectation: TypeAlias = NeverQuarantined | QuarantinedByRaisedBody
 
 @dataclass(frozen=True, slots=True)
 class RunExpectation:
-    """What must hold for one run. `possible`: a cancel in the window the run started may have stopped it first."""
+    """What must hold for one run. `possible`: the run may be absent, because a cancel in the window of its start may have come
+    first, or because its maker never existed."""
 
     path: str
     form: Literal['durable', 'graph']
@@ -562,14 +576,30 @@ class ModelRefusal(Exception):
 # --- Internal state of one simulation ---------------------------------------------------------------------------
 
 
-Key: TypeAlias = tuple[int, int, int]
-"""A moment of a run: `(window, pass, rank)`, compared in this order (module docstring)."""
+class Key(NamedTuple):
+    """A moment of a run, compared field by field (module docstring)."""
 
-TIMER_RANK: Final[int] = -1
-"""The rank of a timer or a delivered signal: it fires at the start of its window, before any attempt of its pass."""
+    window: int
+    pass_number: int
+    due_order: int
+    """How the work became due, as its order inside the pass: `DUE_AT_WINDOW_START`, the delay of a fast retry in seconds,
+    `DUE_AFTER_UNITS` or `QUEUED_IN_PASS`."""
+    rank: int
 
-CHILD_END_NO_ATTEMPT_PASS: Final[int] = 0
-"""The pass of the end of a child that made no attempt in its end window: its wake-up runs before any attempt."""
+
+DUE_AT_WINDOW_START: Final[int] = 0
+"""A timer or a delivered signal: before any attempt of its window."""
+
+DUE_AFTER_UNITS: Final[int] = EXPONENTIAL_RETRY_SECONDS_MAXIMUM + 1
+"""A retry after whole units: after the fast retries of its pass, which the pass before made due."""
+
+QUEUED_IN_PASS: Final[int] = DUE_AFTER_UNITS + 1
+"""A first attempt that a wake-up of the pass itself queued: after everything that was due when the pass began."""
+
+
+def window_start(window: int) -> Key:
+    """The moment at which the timers and the delivered signals of `window` take effect. Equal for all of them."""
+    return Key(window, 0, DUE_AT_WINDOW_START, 0)
 
 
 @dataclass(slots=True)
@@ -715,6 +745,9 @@ class _Run:
     end_window: int | None = None
     possible: bool = False
     wakes: int = 1
+    moment: Key = window_start(0)
+    """The wake-up that the run is in, or was in last: the moment of the end that woke it. What the run starts begins in the
+    pass of this moment, and the end of the run has this moment."""
     # durable state
     pc: int = 0
     block: _Block | None = None
@@ -725,8 +758,6 @@ class _Run:
     events: list[tuple[Key, str]] = field(default_factory=lambda: [])
     begun: bool = False
     ending: bool = False
-    start_key: Key = (0, 0, 0)
-    dispatch_key: Key | None = None
     # signals
     buffer: dict[str, list[_Buffered]] = field(default_factory=lambda: {})
     dedup_seen: dict[str, tuple[str, str | None, str]] = field(default_factory=lambda: {})
@@ -817,7 +848,8 @@ def _simulate_step(
     `BEFORE_DATABASE_STEP_COMMIT` fault. A failed attempt is retried when its trigger is in the policy's `retry_on`
     and attempts are left; the next attempt starts `delay_units` windows later. A raise is not a declared error: no
     palette task retries it. Each attempt has a `Key`: the first runs in `start_pass`; a retry without delay runs one
-    pass later; a retry after whole units runs in the pass of the attempt before it (module docstring).
+    pass later; a retry after whole units runs in the pass of the attempt before it. A retry keeps the rank of its task run
+    (module docstring).
     """
     spec = RETRY_SPECS[work.palette_task]
     if kind == 'database' and work.palette_task not in DATABASE_TASKS:
@@ -827,7 +859,7 @@ def _simulate_step(
     if kind == 'database' and lost:
         raise ModelRefusal(work.path, 'a database step has no lost attempt: its transaction rolls back (O11)')
     attempts: list[_Attempt] = []
-    key: Key = (start_window, start_pass, next_rank() if first_rank is None else first_rank)
+    key = Key(start_window, start_pass, QUEUED_IN_PASS, next_rank() if first_rank is None else first_rank)
     body_start = 1
     for number in range(1, spec.max_attempts + 1):
         extra = extra_starts.get(number, 0) if kind == 'database' else 0
@@ -841,9 +873,9 @@ def _simulate_step(
         if not retry:
             break
         if spec.delay_units == 0:
-            key = (key[0], key[1] + 1, next_rank())
+            key = Key(key.window, key.pass_number + 1, fast_retry_seconds(work.palette_task, number), key.rank)
         else:
-            key = (key[0] + spec.delay_units, key[1], next_rank())
+            key = Key(key.window + spec.delay_units, key.pass_number, DUE_AFTER_UNITS, key.rank)
     extra_lost = set(lost) - {a.number for a in attempts}
     if extra_lost:
         raise ModelRefusal(work.path, f'lost attempts {sorted(extra_lost)} were never run: only {len(attempts)} attempts ran')
@@ -945,19 +977,22 @@ class _World:
             taken, defaulted = given, False
         else:
             raise ModelRefusal(key, f'pick {given!r} is not in the allowed set {sorted(allowed)}')
-        if len(allowed) > 1:
-            self.choice_points.append(PickChoice(key, allowed, taken, defaulted))
+        point = PickChoice(key, allowed, taken, defaulted)
+        if len(allowed) > 1 and point not in self.choice_points:
+            self.choice_points.append(point)  # one fact of the engine is one point, however often the model asks for it
         return taken
 
     # --- run starts ------------------------------------------------------------------------------------------
 
-    def start_run(
-        self, spec: Run, parent: _Run | None, keep_running: bool, start_pass: int = 0, starter: _Run | None = None
-    ) -> _Run:
+    def start_run(self, spec: Run, parent: _Run | None, keep_running: bool, starter: _Run | None = None) -> _Run:
         """A run begins. `parent`: the run whose step or node it is. `starter`: the run whose `StartRun` made it, a root of its
-        own tree that no end of the starter reaches."""
+        own tree that no end of the starter reaches. Its first wake-up comes right after the wake-up of its maker, before every
+        attempt (design 3.1), so it has the moment of its maker."""
         run = _Run(spec, parent, self.window, keep_running, starter=starter)
-        run.start_key = (self.window, start_pass, self.next_rank())
+        maker = starter if parent is None else parent
+        if maker is not None:
+            run.moment = maker.moment
+            run.possible = self.never_existed(maker)
         if isinstance(spec, Durable):
             run.body = spec.body
             run.current_ending = spec.ending
@@ -970,11 +1005,10 @@ class _World:
             run.nodes = {n.id: _Node(i, 'waiting') for i, n in enumerate(spec.nodes)}
         return run
 
-    def start_step(
-        self, run: _Run, work: Work, kind: StepKindName, start_pass: int = 0, first_rank: int | None = None
-    ) -> _Step:
-        step = self.simulate_work(run, work, kind, self.window, start_pass, first_rank)
+    def start_step(self, run: _Run, work: Work, kind: StepKindName, first_rank: int | None = None) -> _Step:
+        step = self.simulate_work(run, work, kind, self.window, run.moment.pass_number, first_rank)
         step.start_wakes = run.wakes
+        step.possible = self.never_existed(run)
         run.steps.append(step)
         return step
 
@@ -1008,6 +1042,7 @@ class _World:
             case 'WAIT':
                 start_window = self.place_window(work)
         step = self.simulate_work(run, work, 'queued', start_window, 0)
+        step.possible = self.never_existed(run)
         sent = _Sent(step, run, self.window, run.wakes)
         self.sent.append(sent)
         run.sent.append(sent)
@@ -1111,13 +1146,13 @@ class _World:
                 break
 
     def settle(self) -> None:
-        """Runs the window to its end: every run moves as far as it can with no event of a graph; then the one graph event
-        with the lowest key is taken (`take_graph_event`); then the runs move again; and so on. A wait that only a pick
-        decides is resolved when nothing else can move."""
+        """Runs the window to its end: every run moves as far as it can in the wake-up that it is in; then the one event with
+        the lowest key is taken (`take_event`); then the runs move again; and so on. A wait that only a pick decides is resolved
+        when nothing else can move."""
         while True:
             if self.advance_all():
                 continue
-            if self.take_graph_event():
+            if self.take_event():
                 continue
             if self.resolve_waits():
                 continue
@@ -1262,6 +1297,7 @@ class _World:
         window may have run first (the pick `cancel_race`). `KEEP_RUNNING` children go on."""
         run.end = EndCancelled(cause)
         run.end_window = self.window
+        run.moment = window_start(self.window)
         run.block = None
         run.consumers = []
         for step in run.steps:
@@ -1275,8 +1311,10 @@ class _World:
                 self.cancel_queue.append(_CancelRun(child))  # a cascade is not atomic with the cancel: the window-end race
 
     def never_existed(self, run: _Run) -> bool:
-        """True when the engine never made `run`: its start was refused in the window of a cancel (`possible`). The engine's
-        fact is a pick (`run_exists:<path>`); a run that is not `possible` always exists."""
+        """True when the engine never made `run`: its start was refused in the window of a cancel, or its maker never existed
+        (`possible`). The engine's fact is a pick (`run_exists:<path>`); a run that is not `possible` always exists. A run that
+        never existed makes no step, no send and no run in any later window; a `KEEP_RUNNING` child that exists goes on, so
+        everything it makes after the cancel must exist (D16p)."""
         return run.possible and self.pick(f'run_exists:{run.path}', frozenset({'exists', 'never_existed'})) == 'never_existed'
 
     def apply_signal(self, index: int, kind: SendSignal) -> None:
@@ -1370,10 +1408,11 @@ class _World:
                     run.pc += 1
                     run.wakes += 1
                 case _HandlesBlock():
-                    if not self.handles_ready(block.handles):
-                        return progressed
+                    if not self.handles_ready(block.handles) or self.end_of_handles(run, block.handles) > run.moment:
+                        return progressed  # a later end wakes the run: `take_event` takes it in its turn
                     self.resume_handles(run, block)
                 case None:
+                    self.wake(run, window_start(self.window))
                     if run.pc >= len(run.body):
                         self.finish_durable(run, spec)
                     elif run.paused and self.starts_new_work(run.body[run.pc]):
@@ -1394,8 +1433,31 @@ class _World:
             case _:
                 raise AssertionError(f'unknown statement {stmt!r}')
 
+    def wake(self, run: _Run, at: Key) -> None:
+        """The durable run `run` is in a wake-up at `at`. A wake-up of this window is not before the start of the window."""
+        run.moment = max(run.moment, window_start(self.window), at)
+
     def handles_ready(self, handles: list[_Handle]) -> bool:
         return all((end := h.end_window()) is not None and end <= self.window for h in handles)
+
+    def end_of_handles(self, run: _Run, handles: list[_Handle]) -> Key:
+        """The moment at which the last of `handles` had ended, as their run `run` sees it."""
+        ends: list[Key] = []
+        for handle in handles:
+            ends.extend(self.end_of_step(run, step) for step in handle.steps)
+            if handle.child is not None:
+                ends.append(handle.child.moment)
+        return max(ends)
+
+    def end_of_step(self, run: _Run, step: _Step) -> Key:
+        """A queued step ends with its last attempt. An inline or a database step runs inside the wake-up of `run`: its first
+        attempt ends there, and a retry needs a wake-up of its own, which comes before the attempts of its pass (design 3.1)."""
+        last = step.attempts[-1].key
+        match step.kind:
+            case 'queued':
+                return last
+            case 'inline' | 'database':
+                return run.moment if len(step.attempts) == 1 else Key(last.window, last.pass_number, DUE_AT_WINDOW_START, 0)
 
     def finish_durable(self, run: _Run, spec: Durable) -> None:
         ending_spec = run.current_ending
@@ -1419,24 +1481,33 @@ class _World:
                 run.pending_version = None
                 run.wakes += 1
             case BodyRaises():
-                # The run blocks and has no end. Its open steps and children keep their state and go on; only a
-                # later cancel ends them by its policy. A task step that the same
-                # body execution started and that the engine had not claimed before the body raised stays waiting.
+                # D34p: the run blocks and has no end. Its open steps and children keep their state; only a later cancel ends
+                # them by its policy.
                 run.block = _QuarantineBlock(self.window)
                 run.quarantined = True
                 run.consumers = []
                 for handle in run.handles.values():
-                    if handle.consumed or handle.stopped or handle.kind not in ('step', 'list'):
-                        continue
-                    for step in handle.steps:
-                        if (
-                            step.start == self.window
-                            and step.end_window >= self.window
-                            and run.wakes == step.start_wakes
-                            and not isinstance(step.view, ViewCancelled)
-                        ):
-                            step.held_open = True
-                            step.attempts = []
+                    if not handle.consumed and not handle.stopped:
+                        for step in handle.steps:
+                            self.hold_step(run, step)
+
+    def hold_step(self, run: _Run, step: _Step) -> None:
+        """The body of `run` raised while `step` was open. The step keeps its state (D34p): the attempts that had begun stay, no
+        other attempt begins, and the step waits for the cancel. An attempt of an earlier window had begun. An attempt that is
+        due in this window had begun when the engine took it before the wake-up in which the body raised; how many had is a
+        pick (`quarantine_attempts:<path>`), because steps that are due together begin in any order (G1) and a step may wait
+        for a place of its limit (D17p). A step that this same wake-up started has no attempt: a wake-up comes before an
+        attempt (design 3.1)."""
+        if step.end_window < self.window or isinstance(step.view, ViewCancelled):
+            return
+        earlier = sum(1 for a in step.attempts if a.window < self.window)
+        started_now = step.start == self.window and step.start_wakes == run.wakes
+        due = earlier if started_now else sum(1 for a in step.attempts if a.window <= self.window)
+        allowed = frozenset(str(count) for count in range(earlier, due + 1))
+        begun = int(self.pick(f'quarantine_attempts:{step.work.path}', allowed))
+        if begun < len(step.attempts):
+            step.held_open = True
+            step.attempts = step.attempts[:begun]
 
     def finish(self, run: _Run, end: RunEnd) -> None:
         """Ends `run` in this window. Its open handles are cancelled at the window's end (D16, D18, R32)."""
@@ -1677,6 +1748,7 @@ class _World:
                     self.return_delivery_to_buffer(run, consumer)
                 handle = run.handles[label]
                 handle.consumed = True
+                self.wake(run, self.end_of_handles(run, [handle]))
                 entry['view'] = view_json(self.handle_view(handle))
         run.consumers = [c for c in run.consumers if c.group != block.group]
         run.entries.append(entry)
@@ -1740,68 +1812,64 @@ class _World:
         return 'pending'
 
     def advance_graph(self, run: _Run, spec: Graph) -> bool:
-        """The first wake-up of a graph run. The events of its nodes are taken by `take_graph_event`, one at a time over all
-        graph runs. Gives whether anything happened."""
+        """The first wake-up of a graph run. The events of its nodes are taken by `take_event`, one at a time over all runs.
+        Gives whether anything happened."""
         if run.begun:
             return False
         run.begun = True
-        self.wake_up(run, spec, (self.window, 0, self.next_rank()))
+        self.wake_up(run, spec, run.moment)
         return True
 
-    def take_graph_event(self) -> bool:
-        """Takes the one event with the lowest `Key` over all open graph runs of this window and gives whether there was one.
+    def take_event(self) -> bool:
+        """Takes the one event with the lowest `Key` over all open runs of this window and gives whether there was one. An event is
+        the end of a graph node, or the end of the last thing that a durable body waits for.
 
         The engine does one wake-up or one attempt at a time and a wake-up comes before an attempt (design 3.1), so a wake-up
         that an attempt causes comes before the next attempt of any run. Keys compare across runs because ranks are one
-        counter. Taking one event at a time lets a run that the event began take its first wake-up before the next event, as the
-        engine does. Equal keys (timers at the start of a window) go in the start order of the runs."""
-        graphs = [r for r in self.in_start_order([r for r in self.runs if r.end is None]) if isinstance(r.spec, Graph)]
+        counter. Taking one event at a time lets a run that the event began take its first wake-up before the next event, and
+        gives the work of each wake-up its rank in the order in which the engine queues it. Equal keys (timers at the start of
+        a window) go in the start order of the runs. The order between the nodes of two wake-ups is no pick: the claim order is
+        the due time (C2), so a node of an earlier wake-up begins first."""
         best: tuple[Key, int, str, _Run] | None = None
-        for position, run in enumerate(graphs):
-            assert isinstance(run.spec, Graph)
-            self.schedule_child_ends(run, run.spec)
-            for key, node_id in run.events:
-                if key[0] <= self.window and (best is None or (key, position, node_id) < best[:3]):
+        for position, run in enumerate(self.in_start_order([r for r in self.runs if r.end is None])):
+            for key, node_id in self.due_events(run):
+                if best is None or (key, position, node_id) < best[:3]:
                     best = (key, position, node_id, run)
         if best is None:
             return False
         key, _, node_id, run = best
-        assert isinstance(run.spec, Graph)
-        run.events.remove((key, node_id))
-        self.end_node(run, run.spec, node_id, key)
+        match run.spec:
+            case Graph():
+                run.events.remove((key, node_id))
+                self.end_node(run, run.spec, node_id, key)
+            case Durable():
+                assert isinstance(run.block, _HandlesBlock), f'{run.path}: only a wait for handles has an event'
+                self.wake(run, key)
+                self.resume_handles(run, run.block)
         return True
 
+    def due_events(self, run: _Run) -> list[tuple[Key, str]]:
+        """The events of `run` that this window holds, with the node of a graph event (empty text for a durable run)."""
+        match run.spec:
+            case Graph():
+                self.schedule_child_ends(run, run.spec)
+                return [(key, node_id) for key, node_id in run.events if key.window <= self.window]
+            case Durable():
+                if isinstance(run.block, _HandlesBlock) and self.handles_ready(run.block.handles):
+                    return [(self.end_of_handles(run, run.block.handles), '')]
+                return []
+
     def schedule_child_ends(self, run: _Run, spec: Graph) -> None:
-        """A child node ends when its child run has ended; the event gets the moment of the child's last attempt."""
+        """A child node ends when its child run has ended, at the moment of the child's last wake-up. A durable body returns after
+        its last wait: a step or a child that no wait used is stopped or goes on by itself, and the end does not wait for it
+        (D16p, D18p)."""
         for node in spec.nodes:
             state = run.nodes[node.id]
             if isinstance(node, ChildNode) and state.state == 'running' and not state.end_scheduled:
                 assert state.child is not None
                 if state.child.end is not None:
                     state.end_scheduled = True
-                    run.events.append((self.child_end_key(state.child), node.id))
-
-    def child_end_key(self, child: _Run) -> Key:
-        """The moment at which a child run ended, as its maker sees it. A wake-up comes before any attempt in the engine's
-        order of work (design 3.1), so an inline or database step, which runs inside a wake-up, is not an attempt of this
-        order. The end is after the last queued attempt of the child (and of its descendants) in the end window; else, when
-        the child ended in the window of its start, right after the wake-up of its maker that began it (before every attempt
-        already queued); else at the start of the end window (a timer or a signal)."""
-        assert child.end_window is not None
-        window = child.end_window
-        keys = [a.key for step in self.steps_of_tree(child) if step.kind == 'queued' for a in step.attempts if a.key[0] == window]
-        if keys:
-            return max(keys)
-        if child.start_key[0] == window:
-            assert child.dispatch_key is not None, f'{child.path}: a child node is dispatched by a wake-up of its graph'
-            return child.dispatch_key
-        return (window, CHILD_END_NO_ATTEMPT_PASS, TIMER_RANK)
-
-    def steps_of_tree(self, run: _Run) -> list[_Step]:
-        found = list(run.steps)
-        for child in run.children_started:
-            found.extend(self.steps_of_tree(child))
-        return found
+                    run.events.append((state.child.moment, node.id))
 
     def end_node(self, run: _Run, spec: Graph, node_id: str, at: Key) -> None:
         """The end of node `node_id` at `at`: its view is set, then the wake-up that the end causes."""
@@ -1831,6 +1899,7 @@ class _World:
 
     def wake_up(self, run: _Run, spec: Graph, at: Key) -> None:
         """One wake-up slice of a graph at `at`: skip, look at the end join (G4), dispatch, until nothing changes."""
+        run.moment = at
         while run.end is None:
             self.skip_and_ready(run, spec, at)
             if self.join_status(run, spec.end.completes_when) == 'impossible':
@@ -1882,12 +1951,11 @@ class _World:
                 case TaskNode():
                     self.start_task_node(run, node, state, at, task_ranks[node.id])
                 case ChildNode(child=child):
-                    state.child = self.start_run(child, run, False, at[1])
-                    state.child.dispatch_key = at
+                    state.child = self.start_run(child, run, False)
                     state.state = 'running'
                 case SleepNode(units=units):
                     state.state = 'running'
-                    run.events.append(((at[0] + units, 0, TIMER_RANK), node.id))
+                    run.events.append((window_start(at.window + units), node.id))
                 case SignalWaitNode():
                     ended_at_once = self.start_signal_node(run, node, state, at) or ended_at_once
                 case JoinNode():
@@ -1916,7 +1984,7 @@ class _World:
         return ordered
 
     def start_task_node(self, run: _Run, node: TaskNode, state: _Node, at: Key, first_rank: int | None = None) -> None:
-        step = self.start_step(run, node.work, 'queued', at[1], first_rank)
+        step = self.start_step(run, node.work, 'queued', first_rank)
         state.step = step
         state.view = step.view
         state.state = 'running'
@@ -1987,15 +2055,20 @@ class _World:
         stop is cooperative: its body may have applied its effect). The engine's pick is the number of attempts that began
         (`ending_attempts:<path>`) and, when one began after `at`, how it ended (`ending_end:<path>`). Only an attempt that is due
         in the window of the ending can be in that race; an attempt due in a later window (a retry after a delay) cannot have
-        begun, and no retry starts after an ending (G4): a retry that the attempt would have made is cancelled."""
+        begun, and no retry starts after an ending (G4): a retry that the attempt would have made is cancelled. When an ended
+        ancestor cancels this graph in the same window, its cancel may have come before the graph's own ending, so any smaller
+        number of attempts is allowed too."""
         final = step.attempts[-1]
         later = [a for a in step.attempts if a.key > at]
         kept = [a for a in step.attempts if a.key <= at]
         began = False
         if later:
             races_the_ending = later[0].key[0] == at[0]  # an attempt due in a later window cannot have begun (G4: no retry starts)
-            counts = {str(len(kept)), str(len(kept) + 1)} if self.case.runtime == 'live' and races_the_ending else {str(len(kept))}
-            began = self.pick(f'ending_attempts:{step.work.path}', frozenset(counts)) != str(len(kept))
+            most = len(kept) + 1 if self.case.runtime == 'live' and races_the_ending else len(kept)
+            fewest = 0 if self.ancestor_ended(run) else len(kept)
+            begun = int(self.pick(f'ending_attempts:{step.work.path}', frozenset(str(n) for n in range(fewest, most + 1))))
+            began = begun > len(kept)
+            kept = kept[:begun]
         if not began:
             step.attempts = kept
             step.natural_view = step.view = ViewCancelled('parent_ended')
@@ -2012,9 +2085,17 @@ class _World:
                     step.stop_may_apply = first.result == 'ok'
         step.end_window = step.attempts[-1].window if step.attempts else at[0]
 
+    def ancestor_ended(self, run: _Run) -> bool:
+        """Whether the end of an ancestor reaches `run`: an ancestor has ended, and no run between them is kept running."""
+        while run.parent is not None and not run.keep_running:
+            run = run.parent
+            if run.end is not None:
+                return True
+        return False
+
     def resolve_graph_signal_nodes(self) -> None:
         """At the start of a window, after the outside events: a signal wait node that was open before the window ends by
-        its signal or by its timeout. Both facts are known now. It ends first in its window (rank `TIMER_RANK`)."""
+        its signal or by its timeout. Both facts are known now. It ends first in its window (`window_start`)."""
         for run in self.runs:
             if run.end is not None or not isinstance(run.spec, Graph):
                 continue
@@ -2029,7 +2110,7 @@ class _World:
                     options.add('timeout')
                 if options:
                     self.resolve_signal_node(run, node.id, frozenset(options))
-                    run.events.append(((self.window, 0, TIMER_RANK), node.id))
+                    run.events.append((window_start(self.window), node.id))
 
     def resolve_signal_node(self, run: _Run, node_id: str, allowed: frozenset[str]) -> None:
         state = run.nodes[node_id]
@@ -2130,6 +2211,8 @@ class _World:
                 self.cancel_queue.append(_CancelRun(child))
 
     def mark_possible(self, run: _Run, window: int) -> None:
+        """A cancel in `window` may have kept `run` and what it made in this window from being made. What it makes in a later
+        window follows the engine's fact (`never_existed`)."""
         if run.start == window:
             run.possible = True
         for step in run.steps:

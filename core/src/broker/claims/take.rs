@@ -49,6 +49,9 @@ use crate::db::{
 };
 use crate::workflow_engine::wake_up::release_wake_up_unhosted;
 
+#[cfg(test)]
+mod order_tests;
+
 /// The most stripes that one statement of more stripes locks.
 const MORE_STRIPES_PER_STATEMENT: usize = 64;
 
@@ -424,8 +427,11 @@ impl ClaimKind for AttemptsPass<'_> {
             )
             .await;
             if let Err(error) = released {
+                // The claim row holds no step position: the record names the
+                // task run and its attempt.
                 tracing::warn!(
                     %task_run_id,
+                    attempt = column::<i16>(row, statement, "attempt").ok(),
                     %error,
                     "a claimed attempt that a refused claim pass read could not be given back: {error}"
                 );
@@ -578,6 +584,7 @@ impl ClaimKind for WakeUpsPass<'_> {
             if let Err(error) = released {
                 tracing::warn!(
                     %workflow_run_id,
+                    wake_up_generation = claim_generation,
                     %error,
                     "a claimed wake-up that a refused claim pass read could not be given back: {error}"
                 );

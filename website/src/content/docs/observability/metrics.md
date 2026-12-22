@@ -114,7 +114,7 @@ The [Metric Reference](/horsies/observability/metric-reference/) lists every met
 | Task attempts | `horsies.task.attempts`, `horsies.task.attempts.end_not_known`, `horsies.task.run.duration`, `horsies.task.queue.duration`, `horsies.task.slot_wait.duration`, `horsies.task.record.duration`, `horsies.task.retries`, `horsies.task.claims.released` |
 | End path | `horsies.end_path.retries`, `horsies.end_path.held_bytes`, `horsies.end_path.held_ends`, `horsies.end_path.held_ends.refused`, `horsies.end_path.span_ended` |
 | Recovery | `horsies.recovery.rows`, `horsies.recovery.pass.failures` |
-| Workflows | `horsies.workflow.wake_ups`, `horsies.workflow.wake_ups.unwritten`, `horsies.workflow.wake_up.duration`, `horsies.workflow.steps.recorded`, `horsies.workflow.quarantines`, `horsies.workflow.hooks.not_started` |
+| Workflows | `horsies.workflow.wake_ups`, `horsies.workflow.wake_ups.unwritten`, `horsies.workflow.wake_up.duration`, `horsies.workflow.steps.recorded`, `horsies.workflow.quarantines`, `horsies.workflow.hooks.started`, `horsies.workflow.hooks.not_started`, `horsies.workflow.signals` |
 | Schedules and relay | `horsies.schedule.fires.refused`, `horsies.relay.commands` |
 | Children and seats | `horsies.worker.children.started`, `horsies.worker.children.replaced`, `horsies.worker.child.boot.duration`, `horsies.worker.seats`, `horsies.worker.seats.in_use`, `horsies.worker.slots.down` |
 | Claim loop and database | `horsies.worker.claim.passes`, `horsies.worker.beats.failed`, `horsies.worker.listener.events`, `horsies.db.pool.oversized_evictions` |
@@ -126,7 +126,9 @@ The [Metric Reference](/horsies/observability/metric-reference/) lists every met
 
 - A Prometheus name is the metric name with `.` replaced by `_`, then the unit suffix, then `_total` for a counter. `horsies.task.attempts` is `horsies_task_attempts_total`.
 - A counter whose labels are all closed sets has each of its series at 0 from the start of the worker. A scrape shows those series before any event. Any other series exists from its first sample, and a scrape has no line for a metric that no event has touched.
-- `horsies.feed.events`, `horsies.runs.ended`, `horsies.workflow.quarantines` and `horsies.workflow.hooks.not_started` are counted by the worker whose feed sequencer moved the event. Only one worker holds the sequencer at a time, so the sum over the workers counts each event once.
+- `horsies.feed.events`, `horsies.runs.ended`, `horsies.workflow.quarantines`, `horsies.workflow.hooks.started`, `horsies.workflow.hooks.not_started` and `horsies.workflow.signals` are counted by the worker whose feed sequencer moved the event. Only one worker holds the sequencer at a time, so the sum over the workers counts each event once.
+
+- `horsies.workflow.signals` counts each accepted signal once, when its fate is known: `CONSUMED` when a wait takes it, `NOT_CONSUMED_AT_END` when the run ends first. A signal that still waits in the buffer of an open run is in neither. An end request is a stored signal, so it counts too.
 
 ## Label Rules
 

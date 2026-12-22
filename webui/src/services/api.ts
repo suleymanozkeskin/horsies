@@ -5,6 +5,7 @@ import type {
   DataSchedule,
   Health,
   LimitRunsPage,
+  LoadWindow,
   RunPage,
   Meta,
   Page,
@@ -14,6 +15,7 @@ import type {
   TaskDetail,
   TaskEntry,
   WorkerFactsRead,
+  WorkerLoad,
   WorkflowDetail,
   WorkflowEntry,
 } from '@/types/api';
@@ -46,6 +48,9 @@ export const listPausedQueues = (): Promise<PausedQueue[]> =>
 
 export const listWorkers = (params: QueryParams): Promise<WorkerFactsRead> =>
   apiGet<WorkerFactsRead>('/workers', params);
+
+export const getWorkerHistory = (workerId: number, window: LoadWindow): Promise<WorkerLoad> =>
+  apiGet<WorkerLoad>(`/workers/${workerId}/history`, { window });
 
 export const getHealth = (): Promise<Health> => apiGet<Health>('/health');
 

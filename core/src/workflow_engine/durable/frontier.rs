@@ -158,10 +158,11 @@ use crate::workflow_engine::steps::child_entry_deadline;
 use crate::workflow_engine::stop_notices::owe_stop_notices_in;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 use crate::workflow_engine::wake_up::{
-    suspend_wake_up, yield_wake_up, BegunWakeUp, CleanReleaseOutcome, SuspendWakeUpRequest,
-    WakeUpReleaseOutcome, YieldWakeUpRequest,
+    suspend_before_inline_retry, suspend_wake_up, yield_wake_up, BegunWakeUp, CleanReleaseOutcome,
+    SuspendWakeUpRequest, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
+mod changed_input;
 pub(crate) mod dry_replay;
 mod phase1;
 use phase1::{
@@ -1454,7 +1455,7 @@ impl DurableContext {
             task_name: req.task_name.clone(),
             input_digest,
         };
-        let step_seq = match self.advance_cursor(&op).await? {
+        let step_seq = match self.advance_with_input(&op, &req.plain_input).await? {
             ReplayDecision::Replayed(row) => {
                 return Ok(DurableHandle {
                     step_seq: row.step_seq,
@@ -2132,7 +2133,7 @@ impl DurableContext {
             version: req.version,
             input_digest,
         };
-        let step_seq = match self.advance_cursor(&op).await? {
+        let step_seq = match self.advance_with_input(&op, &req.plain_input).await? {
             ReplayDecision::Replayed(row) => {
                 return self.child_handle(row.step_seq, row.child_workflow_run_id);
             }
@@ -3931,7 +3932,7 @@ impl DurableContext {
             name: name.to_owned(),
             input_digest,
         };
-        let step_seq = match self.advance_cursor(&op).await? {
+        let step_seq = match self.advance_with_input(&op, plain_value).await? {
             ReplayDecision::Replayed(row) => {
                 if row.state == DurableStepState::Failed {
                     return Ok(DurablePublishOutcome::ValueTooLarge {
@@ -4129,13 +4130,14 @@ impl DurableContext {
             task_name: task_name.to_owned(),
             input_digest,
         };
-        let (step_seq, open_before_this_call) = match self.advance_cursor(&op).await? {
+        let advanced = self.advance_with_input(&op, &plain_input).await?;
+        let (step_seq, open_before_this_call) = match advanced {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
                 return self.recorded_step_outcome(row.step_seq);
             }
-            // A started step has a retry due (or a lost attempt that a
-            // later wake-up recovered): its next attempt runs now, and its
-            // end closes one of the run's open steps.
+            // A started step has a retry (after a failure, or after a lost
+            // attempt that a later wake-up recovered): its next attempt runs
+            // when it is due, and its end closes one of the run's open steps.
             ReplayDecision::Replayed(row) => (row.step_seq, StepAtCall::OpenBefore),
             ReplayDecision::NewStep { step_seq } => (step_seq, StepAtCall::New),
         };
@@ -4327,6 +4329,19 @@ impl DurableContext {
                 self.cursor.arm_suspend(signal.clone());
                 Err(DurableBodyError::Suspend(signal))
             }
+            InlineStepOutcome::RetryNotDue {
+                step_seq,
+                retry_due_at,
+            } => {
+                let signal = DurableSuspendSignal {
+                    step_seq,
+                    wake_up_generation: self.wake_up.generation(),
+                    reason: DurableSuspendReason::WaitingOnInlineRetry,
+                    next_due_at: Some(retry_due_at),
+                };
+                self.cursor.arm_suspend_before_inline_retry(signal.clone());
+                Err(DurableBodyError::Suspend(signal))
+            }
             InlineStepOutcome::LostClaim => Err(DurableBodyError::LostClaim),
             InlineStepOutcome::RunAbsent => Err(DurableBodyError::RunAbsent),
         }
@@ -4360,7 +4375,8 @@ impl DurableContext {
             task_name: task_name.to_owned(),
             input_digest,
         };
-        let (step_seq, open_before_this_call) = match self.advance_cursor(&op).await? {
+        let advanced = self.advance_with_input(&op, &plain_input).await?;
+        let (step_seq, open_before_this_call) = match advanced {
             ReplayDecision::Replayed(row) if row.state.is_ended() => {
                 return self.recorded_step_outcome(row.step_seq);
             }
@@ -4672,15 +4688,38 @@ impl DurableContext {
         .await
     }
 
+    /// The decision of the journal for a call that stores no input.
     pub(super) async fn advance_cursor(
         &mut self,
         op: &DurableReplayOp,
+    ) -> Result<ReplayDecision, DurableBodyError> {
+        self.advance_call(op, None).await
+    }
+
+    /// The decision of the journal for a call that stores `live_input`. When
+    /// the record has another input, the difference names the fields that
+    /// changed.
+    pub(super) async fn advance_with_input(
+        &mut self,
+        op: &DurableReplayOp,
+        live_input: &[u8],
+    ) -> Result<ReplayDecision, DurableBodyError> {
+        self.advance_call(op, Some(live_input)).await
+    }
+
+    async fn advance_call(
+        &mut self,
+        op: &DurableReplayOp,
+        live_input: Option<&[u8]>,
     ) -> Result<ReplayDecision, DurableBodyError> {
         self.write_staged_segment_refusals().await?;
         if self.pending_record.is_some() {
             return Err(crate::host::CallWhileAnotherRuns.body_error());
         }
-        let advanced = self.cursor.advance(op);
+        let advanced = match (self.cursor.advance(op), live_input) {
+            (Err(mismatch), Some(live)) => Err(self.with_changed_fields(mismatch, live).await),
+            (advanced, _) => advanced,
+        };
         if self.wake_up.is_dry_replay() {
             return self.advance_dry_replay(advanced);
         }
@@ -5991,6 +6030,7 @@ where
                 SuspendFacts {
                     steps_recorded: total_steps_recorded,
                     next_due_at: earliest_due(sig.next_due_at, end_window_ends_at),
+                    before_inline_retry: ctx.cursor.stands_before_inline_retry(),
                 },
             )
             .await?,
@@ -8178,6 +8218,8 @@ fn return_end_cause(intended_end: i16) -> WorkflowStateChangeCause {
 struct SuspendFacts {
     steps_recorded: i32,
     next_due_at: Option<DateTime<Utc>>,
+    /// The body stands at an inline step whose retry is not due yet.
+    before_inline_retry: bool,
 }
 
 /// The end of a turn whose body suspended at `sig`: with the window
@@ -8203,20 +8245,19 @@ async fn suspend_or_linger(
             wait,
         }),
         LingerReading::Suspend => {
-            let released = suspend_wake_up(
-                pool,
-                log,
-                &SuspendWakeUpRequest {
-                    workflow_run_id: begun.workflow_run_id,
-                    retention_class_id: begun.retention_class_id,
-                    worker_id: begun.worker_id,
-                    claim_generation: begun.claim_generation,
-                    steps_recorded: facts.steps_recorded,
-                    next_due_at: facts.next_due_at,
-                    next_route_id: None,
-                },
-            )
-            .await?;
+            let request = SuspendWakeUpRequest {
+                workflow_run_id: begun.workflow_run_id,
+                retention_class_id: begun.retention_class_id,
+                worker_id: begun.worker_id,
+                claim_generation: begun.claim_generation,
+                steps_recorded: facts.steps_recorded,
+                next_due_at: facts.next_due_at,
+                next_route_id: None,
+            };
+            let released = match facts.before_inline_retry {
+                true => suspend_before_inline_retry(pool, log, &request).await?,
+                false => suspend_wake_up(pool, log, &request).await?,
+            };
             turn_outcome_of_release(
                 begun,
                 released,
