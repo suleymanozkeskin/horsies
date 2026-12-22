@@ -38,6 +38,8 @@ An inline or database step has no separate attempt span. Its step span covers it
 
 Span attributes carry names, ids, codes and times only. They carry no user payload.
 
+An id attribute holds the text form of the id of the API, the same text as `to_text()` of the id and as the [log fields](/horsies/observability/logs/): `horsies.workflow.id` and `horsies.workflow.root_id` read `wr_...`, `horsies.task.id` reads `tr_...`, and `horsies.worker.id` reads `wk_...`.
+
 Run span attributes: `horsies.workflow.id`, `horsies.workflow.name`, `horsies.workflow.form`, `horsies.workflow.version`, `horsies.workflow.root_id`, `horsies.workflow.depth`, `horsies.workflow.origin`, `horsies.workflow.end`.
 
 `horsies.workflow.version` holds the registry row id of the workflow version, not the version that the definition declares. `horsies.workflow.origin` is an integer: 1 caller start, 2 schedule fire, 3 child start, 4 rerun, 5 durable start, 6 end hook, 7 started by a task run.

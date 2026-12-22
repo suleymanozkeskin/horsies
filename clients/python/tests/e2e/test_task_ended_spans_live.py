@@ -217,7 +217,7 @@ async def test_a_workflow_task_killed_at_its_timeout_gets_one_span_that_names_it
     span = spans[0]
     assert span.attributes['error.type'] == 'TASK_TIMEOUT'
     assert 'horsies.workflow.node_index' in span.attributes, span.attributes
-    assert span.attributes['horsies.workflow.root_id'] == str(started.run.id._uuid), span.attributes
+    assert span.attributes['horsies.workflow.root_id'] == started.run.id.to_text(), span.attributes
 
 
 @pytest.mark.e2e
@@ -429,7 +429,7 @@ async def test_each_node_of_a_graph_that_its_children_completed_has_a_span_that_
     finally:
         server.shutdown()
     assert isinstance(out, horsies.Completed), out
-    run_id = str(started.run.id._uuid)
+    run_id = started.run.id.to_text()
     _assert_chain_spans_name_their_nodes(spans, workflow_id=run_id, root_id=run_id)
 
 
@@ -451,7 +451,7 @@ async def test_each_node_of_a_graph_that_a_durable_body_ran_as_a_child_names_the
     finally:
         server.shutdown()
     assert isinstance(out, horsies.Completed), out
-    root_id = str(started.run.id._uuid)
+    root_id = started.run.id.to_text()
     workflow_ids = {found[0].attributes['horsies.workflow.id'] for found in spans.values()}
     assert len(workflow_ids) == 1, workflow_ids
     (graph_id,) = workflow_ids

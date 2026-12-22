@@ -16,7 +16,7 @@ import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
-from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until, when_range_open
+from tests.e2e.scenarios.harness import open_app, serving_worker_id, wait_for_workers, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import check_fresh_app_reads, wait_for_end
 from tests.e2e.scenarios.helpers_obs import (
     CollectedSpan,
@@ -28,10 +28,13 @@ from tests.e2e.scenarios.mix import STEP_BOUND
 from tests.e2e.scenarios.programs import observed_fulfilment
 from tests.e2e.scenarios.programs.fulfilment import (
     PACK_GATE,
+    UNIT_PRICE_CENTS,
     Approved,
     Batch,
     BatchReport,
     Order,
+    OrderIn,
+    Prices,
     Program,
 )
 
@@ -127,10 +130,78 @@ async def signal_order(app: horsies.AsyncHorsies, run: horsies.AnyDurableRunRef,
 
 
 @dataclass(frozen=True)
+class StepOfRun:
+    """One step: the id text of its workflow run and its 1-based number."""
+
+    run: str
+    seq: int
+
+
+@dataclass(frozen=True)
+class StepsOfRuns:
+    """Which step made each task run and each child run, by the id text of the run that the step made."""
+
+    of_task_run: dict[str, StepOfRun]
+    of_child_run: dict[str, StepOfRun]
+
+
+async def steps_of_runs(app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunRef, refs: dict[str, horsies.AnyWorkflowRunRef]) -> StepsOfRuns:
+    """Read every step of the root run and of each run below it (`refs`: the ref of each workflow run by its id text)."""
+    of_task_run: dict[str, StepOfRun] = {}
+    of_child_run: dict[str, StepOfRun] = {}
+    unread: list[horsies.AnyWorkflowRunRef] = [root]
+    # Ends: each run is made by one step, so it is read once.
+    while unread:
+        run = unread.pop()
+        steps: list[horsies.StepFacts] = await inv.steps(app, run)
+        for step in steps:
+            made: horsies.TaskRunId | horsies.WorkflowRunId
+            match step:
+                case horsies.StepOpen() | horsies.StepEnded():
+                    match step.run:
+                        case horsies.StepHasRun(run=made_run):
+                            made = made_run
+                        case horsies.StepHasNoRun() | horsies.StepRunNotMadeYet():
+                            continue
+                case horsies.StepReleased(child=child):
+                    made = child
+                case horsies.StepSkipped():
+                    continue
+            at = StepOfRun(run=run.id.to_text(), seq=step.number)
+            match made:
+                case horsies.TaskRunId():
+                    of_task_run[made.to_text()] = at
+                case horsies.WorkflowRunId():
+                    of_child_run[made.to_text()] = at
+                    unread.append(refs[made.to_text()])
+    return StepsOfRuns(of_task_run=of_task_run, of_child_run=of_child_run)
+
+
+async def suspended_generation(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, what: str) -> int:
+    """The generation of the last wake-up of `run`, once it ended SUSPENDED."""
+
+    async def read() -> int | None:
+        wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
+        if not wake_ups:
+            return None
+        last = max(wake_ups, key=lambda event: event.generation)
+        return last.generation if last.ended_how is horsies.WakeUpEndCode.SUSPENDED else None
+
+    return await wait_until(read, bound=STEP_BOUND, what=what)
+
+
+@dataclass(frozen=True)
 class RunResult:
     spans: tuple[CollectedSpan, ...]
     root_trace: str
     root_span_id: str
+    root_run: str
+    """The id text of the root run."""
+    worker: str
+    """The id text of the one worker."""
+    steps: StepsOfRuns
+    wait_opened_in: dict[str, int]
+    """Per order run that waited for a signal: the generation of the wake-up that suspended it at that wait."""
 
 
 async def run_scenario(scenario: Scenario) -> RunResult:
@@ -143,6 +214,7 @@ async def run_scenario(scenario: Scenario) -> RunResult:
         )
         async with open_app(prog.definitions, scenario.url) as app:
             await wait_for_workers(app, 1)
+            worker_id = await serving_worker_id(app, worker.pid)
             ledger.open_gate(scenario.url, PACK_GATE)
             tracer = TracerProvider().get_tracer('obs03-test')
             with tracer.start_as_current_span('obs03-start') as sending:
@@ -160,8 +232,11 @@ async def run_scenario(scenario: Scenario) -> RunResult:
             # guarantee: E14p
             assert uuid.UUID(state.value.trace_id).int == int(root_trace, 16), (state.value.trace_id, root_trace)
             orders = await order_runs(app, prog, root)
+            wait_opened_in: dict[str, int] = {}
             for order_id in APPROVED_ORDERS:
                 await wait_order_open(app, orders[order_id], order_id)
+                generation = await suspended_generation(app, orders[order_id], f'{order_id} suspended at its wait')
+                wait_opened_in[orders[order_id].id.to_text()] = generation
                 await signal_order(app, orders[order_id], order_id)
             end = await wait_for_end(app, root, bound=STEP_BOUND)
             assert end == horsies.Completed(expected_report(BATCH)), end
@@ -169,12 +244,18 @@ async def run_scenario(scenario: Scenario) -> RunResult:
             await check_fresh_app_reads(prog.definitions, scenario.url, [(root, end)])
             inv.check_effects_once(scenario.url, expected_effects(BATCH))
             await inv.check_no_stuck_run(app)
+            refs: dict[str, horsies.AnyWorkflowRunRef] = {ref.id.to_text(): ref for ref in orders.values()}
+            for order in BATCH.orders:
+                pack = await inv.step_run_id(app, orders[order.order_id], 2, prog.pack_order)
+                assert isinstance(pack, horsies.WorkflowRunId), (order.order_id, pack)
+                refs[pack.to_text()] = prog.pack_order.ref(pack)
+            made_by = await steps_of_runs(app, root, refs)
             async def all_spans_seen() -> bool | None:
                 collected = collector.spans()
                 attempts = [span for span in collected if 'horsies.task.name' in span.attributes]
                 root_seen = any(
                     span.name.startswith('horsies.workflow.')
-                    and span.attributes.get('horsies.workflow.id') == str(root.id._uuid)
+                    and span.attributes.get('horsies.workflow.id') == root.id.to_text()
                     for span in collected
                 )
                 return True if len(attempts) >= EXPECTED_SPAN_COUNT and root_seen else None
@@ -184,7 +265,15 @@ async def run_scenario(scenario: Scenario) -> RunResult:
             exit_code = worker.terminate()
             assert exit_code == 0, (exit_code, worker.log_tail())
             assert worker.leaked_children() == [], f'w1 left child processes: {worker.leaked_children()}'
-        return RunResult(spans=tuple(spans), root_trace=root_trace, root_span_id=root_span_id)
+        return RunResult(
+            spans=tuple(spans),
+            root_trace=root_trace,
+            root_span_id=root_span_id,
+            root_run=root.id.to_text(),
+            worker=worker_id.to_text(),
+            steps=made_by,
+            wait_opened_in=wait_opened_in,
+        )
     finally:
         close_collector(server)
 
@@ -266,6 +355,43 @@ def check_trace_tree(result: RunResult) -> None:
             span.parent_span_id,
         )
         assert parent.attributes['horsies.workflow.id'] == span.attributes['horsies.workflow.id']
+    # Every id on a span is in the API text form, as `to_text()` of the id gives it.
+    for span in result.spans:
+        if 'horsies.workflow.root_id' in span.attributes:
+            # guarantee: E09p
+            assert span.attributes['horsies.workflow.root_id'] == result.root_run, (span.name, span.attributes)
+        if 'horsies.worker.id' in span.attributes:
+            # guarantee: E09p
+            assert span.attributes['horsies.worker.id'] == result.worker, (span.name, span.attributes)
+    # An attempt is under the span of its own step, and a child run under the step span that started it.
+    for span in attempts:
+        step_span = by_id[span.parent_span_id]
+        made_by = result.steps.of_task_run[str(span.attributes['horsies.task.id'])]
+        # guarantee: E09p
+        assert (step_span.attributes['horsies.workflow.id'], step_span.attributes['horsies.step.seq']) == (made_by.run, made_by.seq), (
+            span.name, step_span.attributes, made_by
+        )
+        # guarantee: E09p
+        assert step_span.attributes.get('horsies.workflow.node_index') == span.attributes.get('horsies.workflow.node_index'), (
+            span.name, step_span.attributes, span.attributes
+        )
+    for span in run_spans:
+        if span is root:
+            continue
+        step_span = by_id[span.parent_span_id]
+        made_by = result.steps.of_child_run[str(span.attributes['horsies.workflow.id'])]
+        # guarantee: E09p
+        assert (step_span.attributes['horsies.workflow.id'], step_span.attributes['horsies.step.seq']) == (made_by.run, made_by.seq), (
+            span.name, step_span.attributes, made_by
+        )
+    # A wait span stays under the wake-up span that opened it, also after a later wake-up consumed the signal.
+    for span in wait_spans:
+        if not any(event.name == 'horsies.signal.consumed' for event in span.events):
+            continue
+        opener = by_id[span.parent_span_id]
+        opened_in = result.wait_opened_in[str(opener.attributes['horsies.workflow.id'])]
+        # guarantee: E09p
+        assert opener.attributes['horsies.wake_up.generation'] == opened_in, (span.name, opener.attributes, opened_in)
     # Both price attempts share the one price step span.
     price_attempts = [span for span in attempts if span.attributes['horsies.task.name'] == 'cmp01_price_batch']
     assert len(price_attempts) == 2
@@ -319,3 +445,62 @@ async def test_obs_03_exports_attempt_spans_without_payloads(scenario: Scenario)
 async def test_obs_03_collector_has_one_trace_tree_of_run_wake_up_and_step_spans(scenario: Scenario) -> None:
     result = await run_scenario(scenario)
     check_trace_tree(result)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_obs_03_a_wake_up_on_a_second_worker_is_under_the_span_of_the_same_run(scenario: Scenario) -> None:
+    prog = observed_fulfilment.program()
+    order = Order(order_id='obs03moved', items=('obs03itemz',), damaged_item=None)
+    order_in = OrderIn(order=order, prices=Prices(batch_id='obs03moved', unit_cents=UNIT_PRICE_CENTS))
+    server, collector = start_collector()
+    try:
+        locator = 'tests.e2e.scenarios.programs.observed_fulfilment:app_shared_async'
+        env = {observed_fulfilment.OTLP_ENDPOINT_VARIABLE: collector.endpoint}
+        first = scenario.workers.start(locator, name='w1', env=env)
+        async with open_app(prog.definitions, scenario.url) as app:
+            await serving_worker_id(app, first.pid)
+            ledger.open_gate(scenario.url, PACK_GATE)
+            tracer = TracerProvider().get_tracer('obs03-test')
+            with tracer.start_as_current_span('obs03-move') as sending:
+                started = await when_range_open(lambda: app.start(prog.fulfil_order, order_in))
+                assert isinstance(started, horsies.Started), started
+                run = started.run
+                root_trace = f'{sending.get_span_context().trace_id:032x}'
+                root_span_id = f'{sending.get_span_context().span_id:016x}'
+            # The first worker suspends the run at its wait and stops; only then does the signal arrive, so the second
+            # worker runs the wake-up that consumes it, and it has the run span only from what the run stores.
+            await wait_order_open(app, run, order.order_id)
+            _ = await suspended_generation(app, run, 'the order suspended at its approval wait')
+            second = scenario.workers.start(locator, name='w2', env=env)
+            second_id = await serving_worker_id(app, second.pid)
+            exit_code = first.terminate()
+            assert exit_code == 0, (exit_code, first.log_tail())
+            await signal_order(app, run, order.order_id)
+            end = await wait_for_end(app, run, bound=STEP_BOUND)
+            assert isinstance(end, horsies.Completed), end
+
+            run_text = run.id.to_text()
+
+            def of_the_run(prefix: str) -> list[CollectedSpan]:
+                return [
+                    span
+                    for span in collector.spans()
+                    if span.name.startswith(prefix) and span.attributes.get('horsies.workflow.id') == run_text
+                ]
+
+            async def both_seen() -> bool | None:
+                moved = [s for s in of_the_run('horsies.wake_up.') if s.attributes.get('horsies.worker.id') == second_id.to_text()]
+                return True if moved and of_the_run('horsies.workflow.') else None
+
+            await wait_until(both_seen, bound=STEP_BOUND, what='the run span and a wake-up span of the second worker')
+            (run_span,) = of_the_run('horsies.workflow.')
+            moved = [s for s in of_the_run('horsies.wake_up.') if s.attributes.get('horsies.worker.id') == second_id.to_text()]
+            # guarantee: E09p
+            assert (run_span.trace_id, run_span.parent_span_id) == (root_trace, root_span_id), run_span
+            for span in moved:
+                # guarantee: E09p
+                assert (span.trace_id, span.parent_span_id) == (root_trace, run_span.span_id), (span, run_span)
+            assert second.terminate() == 0, second.log_tail()
+    finally:
+        close_collector(server)

@@ -43,6 +43,7 @@ use opentelemetry_sdk::Resource;
 
 use crate::client::config::OtlpEndpointText;
 use crate::core::task::ExecutionMode;
+use crate::telemetry::logs::{FieldForm, IdField};
 use crate::worker::executor::child_host::{
     BodyCarrier, BodyOutcome, BodyRun, BodyRunKey, BodySpans, EndedAttempt, EndedSpanMaker,
     RunWorkflow,
@@ -189,6 +190,15 @@ fn attempt_attributes(attempt: &EndedAttempt<'_>) -> Vec<KeyValue> {
     attrs
 }
 
+/// The attribute of an id on a span: `key` with the text form of the API of
+/// the id (`wr_...`, `tr_...`, `wk_...`), made as the field of a log line is
+/// made, so a span and a log line never differ. A value that is no id of
+/// `field` keeps its own text, as it does on a line.
+pub(crate) fn id_attribute(key: &'static str, field: IdField, id: &FieldForm) -> KeyValue {
+    let text = field.api_text(id).unwrap_or_else(|| id.text());
+    KeyValue::new(key, text)
+}
+
 /// The facts of an attempt that its span names, whoever ends it.
 struct AttemptFacts<'a> {
     task_id: uuid::Uuid,
@@ -203,11 +213,19 @@ struct AttemptFacts<'a> {
 /// The attributes that every attempt span has. Pure.
 fn common_attributes(facts: &AttemptFacts<'_>) -> Vec<KeyValue> {
     let mut attrs = vec![
-        KeyValue::new("horsies.task.id", facts.task_id.to_string()),
+        id_attribute(
+            "horsies.task.id",
+            IdField::TaskRun,
+            &FieldForm::Text(facts.task_id.to_string()),
+        ),
         KeyValue::new("horsies.task.name", facts.task_name.to_owned()),
         KeyValue::new("horsies.queue.name", facts.queue_name.to_owned()),
         KeyValue::new("horsies.attempt", i64::from(facts.attempt)),
-        KeyValue::new("horsies.worker.id", facts.worker_id.to_owned()),
+        id_attribute(
+            "horsies.worker.id",
+            IdField::Worker,
+            &FieldForm::Text(facts.worker_id.to_owned()),
+        ),
         KeyValue::new("horsies.execution", facts.execution.as_str()),
     ];
     match facts.workflow {
@@ -216,17 +234,19 @@ fn common_attributes(facts: &AttemptFacts<'_>) -> Vec<KeyValue> {
             node_index,
             root_workflow_id,
         } => {
-            attrs.push(KeyValue::new(
+            attrs.push(id_attribute(
                 "horsies.workflow.id",
-                workflow_id.to_string(),
+                IdField::WorkflowRun,
+                &FieldForm::Text(workflow_id.to_string()),
             ));
             attrs.push(KeyValue::new(
                 "horsies.workflow.node_index",
                 i64::from(node_index.as_i32()),
             ));
-            attrs.push(KeyValue::new(
+            attrs.push(id_attribute(
                 "horsies.workflow.root_id",
-                root_workflow_id.to_string(),
+                IdField::WorkflowRun,
+                &FieldForm::Text(root_workflow_id.to_string()),
             ));
         }
         RunWorkflow::NotInWorkflow => {}
@@ -451,6 +471,13 @@ mod tests {
     use crate::telemetry::logs::{LogFormat, LogSubscriber};
     use crate::worker::executor::child_host::WorkflowNodeIndex;
 
+    /// The API text of a workflow run id, as a span attribute and a log line show it.
+    fn run_text(run_id: uuid::Uuid) -> String {
+        crate::text_forms::WorkflowRunIdText(run_id)
+            .to_text()
+            .expect("a 16-byte workflow run id has a text form")
+    }
+
     #[derive(Debug, Clone, Default)]
     struct CapturingExporter {
         spans: Arc<Mutex<Vec<SpanData>>>,
@@ -553,12 +580,12 @@ mod tests {
         assert_eq!(attr("error.type").as_deref(), Some("TASK_TIMEOUT"));
         assert_eq!(
             attr("horsies.workflow.id").as_deref(),
-            Some(workflow_id.to_string().as_str())
+            Some(run_text(workflow_id).as_str())
         );
         assert_eq!(attr("horsies.workflow.node_index").as_deref(), Some("3"));
         assert_eq!(
             attr("horsies.workflow.root_id").as_deref(),
-            Some(root_id.to_string().as_str())
+            Some(run_text(root_id).as_str())
         );
 
         let log_line = String::from_utf8(buf.lock().expect("buf").clone()).expect("utf8");
@@ -719,7 +746,7 @@ mod tests {
         );
         assert_eq!(
             attribute_of(span, "horsies.workflow.id").as_deref(),
-            Some(workflow_id.to_string().as_str())
+            Some(run_text(workflow_id).as_str())
         );
         assert_eq!(
             attribute_of(span, "horsies.workflow.node_index").as_deref(),
@@ -727,7 +754,7 @@ mod tests {
         );
         assert_eq!(
             attribute_of(span, "horsies.workflow.root_id").as_deref(),
-            Some(root_id.to_string().as_str())
+            Some(run_text(root_id).as_str())
         );
         assert!(span.end_time >= span.start_time);
     }

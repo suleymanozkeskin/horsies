@@ -12,7 +12,6 @@ import { pathToFileURL } from "node:url";
 
 import { Duration, Horsies } from "horsies";
 
-import { workflowRunIdToUuid } from "../../horsies/src/engine/ids.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 import { startSpanCollector, spansOfEach } from "../support/otlp_spans.ts";
@@ -283,7 +282,7 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
 
       assert.deepEqual(out, { n: 1 });
 
-      const runId = workflowRunIdToUuid(started.run.id);
+      const runId = started.run.id.toText();
       const spans = await chainSpans(collector);
 
       assertChainSpansNameTheirNodes(spans, { workflowId: runId, rootId: runId });
@@ -297,7 +296,7 @@ describe("attempt spans of a live worker with an OTLP trace endpoint", () => {
 
       assert.deepEqual(out, { n: 1 });
 
-      const rootId = workflowRunIdToUuid(started.run.id);
+      const rootId = started.run.id.toText();
       const spans = await chainSpans(collector);
       const graphId = assertChainSpansNameTheirNodes(spans, { rootId });
 

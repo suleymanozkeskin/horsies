@@ -18,6 +18,8 @@ use uuid::Uuid;
 use super::{SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM};
 use crate::broker::error::BrokerError;
 use crate::db::{ParameterType, Row, SqlScript, Transaction, WorkDeadline};
+use crate::telemetry::logs::{FieldForm, IdField};
+use crate::telemetry::otlp::id_attribute;
 
 const READ_ENDED_RUN: &str = "SELECT r.id, r.root_workflow_run_id, r.trace_carrier, \
      r.run_trace_id, r.run_span_id, r.started_at, r.ended_at, r.state, r.form, r.depth, \
@@ -235,6 +237,15 @@ where
     })
 }
 
+/// The attribute `key` of the workflow run `run_id`.
+fn run_attribute(key: &'static str, run_id: Uuid) -> KeyValue {
+    id_attribute(
+        key,
+        IdField::WorkflowRun,
+        &FieldForm::Text(run_id.to_string()),
+    )
+}
+
 fn run_text(state: i16) -> &'static str {
     match state {
         7 => "completed",
@@ -399,14 +410,14 @@ fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, Brok
     let run_parent = super::parent_span_of_carrier(trace_carrier.as_deref(), trace_id);
     let run_end = run_text(state);
     let mut run_attrs = vec![
-        KeyValue::new("horsies.workflow.id", run_id.to_string()),
+        run_attribute("horsies.workflow.id", run_id),
         KeyValue::new("horsies.workflow.name", workflow_name.clone()),
         KeyValue::new(
             "horsies.workflow.form",
             if form == 1 { "graph" } else { "durable" }.to_owned(),
         ),
         KeyValue::new("horsies.workflow.version", i64::from(version_id)),
-        KeyValue::new("horsies.workflow.root_id", root_id.to_string()),
+        run_attribute("horsies.workflow.root_id", root_id),
         KeyValue::new("horsies.workflow.depth", i64::from(depth)),
         KeyValue::new("horsies.workflow.origin", i64::from(origin)),
         KeyValue::new("horsies.workflow.end", run_end.to_owned()),
@@ -447,10 +458,14 @@ fn build_wake_up_span(row: &Row) -> Result<SpanRecord, BrokerError> {
     let ended_how: i16 = get(row, "ended_how")?;
     let end_text = wake_up_end_text(ended_how);
     let mut attributes = vec![
-        KeyValue::new("horsies.workflow.id", run_id.to_string()),
-        KeyValue::new("horsies.workflow.root_id", root_id.to_string()),
+        run_attribute("horsies.workflow.id", run_id),
+        run_attribute("horsies.workflow.root_id", root_id),
         KeyValue::new("horsies.wake_up.generation", generation),
-        KeyValue::new("horsies.worker.id", i64::from(worker_id)),
+        id_attribute(
+            "horsies.worker.id",
+            IdField::Worker,
+            &FieldForm::Signed(i64::from(worker_id)),
+        ),
         KeyValue::new("horsies.wake_up.end", end_text.to_owned()),
         KeyValue::new("horsies.wake_up.steps_recorded", i64::from(steps_recorded)),
     ];
@@ -496,8 +511,8 @@ fn build_step_span(row: &Row, signal_rows: &[&Row]) -> Result<SpanRecord, Broker
         format!("horsies.step.{kind_text}")
     };
     let mut attrs = vec![
-        KeyValue::new("horsies.workflow.id", run_id.to_string()),
-        KeyValue::new("horsies.workflow.root_id", root_id.to_string()),
+        run_attribute("horsies.workflow.id", run_id),
+        run_attribute("horsies.workflow.root_id", root_id),
         KeyValue::new("horsies.step.seq", i64::from(step_seq)),
     ];
     if form == 1 {
