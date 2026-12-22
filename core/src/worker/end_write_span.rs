@@ -22,6 +22,13 @@
 //!   ([`reconnect_jitter`]), and the waits start again from the first.
 //! - A send that no resend can clear (refused as permanent, a batch that
 //!   does not validate) is not sent again ([`HeldEndWrite::Refused`]).
+//! - An end that cannot be stored as the attempt reported it
+//!   ([`EndBatchWriteError::RowUnstorable`]) does not leave its run begun: a
+//!   failed end that can be stored takes its place ([`storable_end`]), and
+//!   the answer is [`HeldEndWrite::ReplacementWritten`]. It takes the place
+//!   at once, except for a value that the codec of the app refuses: such a
+//!   codec may work again, so the end is sent again as it is, by the waits
+//!   above, for one half of `T_self`.
 //! - An end held for `T_self` with no send applied asks the worker to stop
 //!   by the liveness rule ([`HeldEndWrite::ReachedSelfStop`]): it is never
 //!   dropped silently, and the reaper recovers its row after the stop.
@@ -35,12 +42,14 @@
 //!
 //! A wake-up end is one statement of its own, sent on the main pool with the
 //! pool's statement deadline, not through the end batcher. It is held in the
-//! same store ([`EndSubject::WakeUp`], [`WAKE_UP_END_HELD_BYTES`]) and sent
+//! same store ([`EndSubject::WakeUp`], [`STATEMENT_HELD_BYTES`]) and sent
 //! again by the same waits: a send whose error may clear is sent again; an
 //! error that no resend can clear ends the sends; an end held for `T_self`
 //! asks the worker to stop by the liveness rule. Each wake-up statement is
 //! fenced by the claim generation of its entry, so a send after one that
 //! committed with a lost reply finds the entry moved and writes nothing.
+//! The begin of a fresh-process confirmation of an attempt and the release of
+//! an attempt are statements of the same form ([`write_held_statement`]).
 #![deny(
     clippy::too_many_lines,
     clippy::too_many_arguments,
@@ -61,14 +70,20 @@ use crate::broker::terminalization::{EndTaskRunItem, EndTaskRunItemOutcome};
 use crate::core::config::ByteSize;
 use crate::events::SpanEndState;
 use crate::worker::finalize_batch::{
-    EndBatchWriteError, EndBatchWriter, FinalizeBatcher, RowBatching, RowNotWritten, SubmitOutcome,
+    EndBatchWriteError, EndBatchWriter, FinalizeBatcher, RowBatching, RowFault, RowNotWritten,
+    SubmitOutcome,
 };
 use crate::worker::held_ends::{held_bytes_of, EndSubject, HeldEnd, HeldEnds, HoldTimeLeft};
 use crate::worker::liveness::EndPathStop;
 use crate::worker::reconnect_flush::{reconnect_jitter, LastRegain};
 
+mod storable_end;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod unstorable_end_tests;
+
+use storable_end::storable_end;
 
 /// The first wait between two sends of one held end.
 pub const END_RESEND_FIRST_WAIT: Duration = Duration::from_millis(500);
@@ -78,11 +93,21 @@ pub const END_RESEND_FIRST_WAIT: Duration = Duration::from_millis(500);
 /// confirmation of liveness after a loss, which wakes the wait.
 pub const END_RESEND_LONGEST_WAIT: Duration = Duration::from_secs(5);
 
+/// The part of `T_self` for which an end whose value the codec of the app
+/// refuses is sent again as it is: one half. Engine tuning: a longer part
+/// waits longer for a codec that works again, a shorter part leaves more time
+/// to write the end that takes the place. With each part the run ends once.
+const CODEC_WAIT_PART_OF_SELF_STOP: u32 = 2;
+
 /// What the sends of one held end came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum HeldEndWrite {
     /// A send applied, or the fence refused it; its answer.
     Written(EndTaskRunItemOutcome),
+    /// The end that the attempt reported cannot be stored. A send of the
+    /// failed end that took its place applied, or the fence refused it; its
+    /// answer.
+    ReplacementWritten(EndTaskRunItemOutcome),
     /// A send failed with an error that no resend can clear. `sends` counts
     /// every send of the end; `left` is the state that they left.
     Refused {
@@ -108,11 +133,6 @@ pub enum HeldEndWrite {
 
 /// What one send gave, for the resend rule.
 #[derive(Debug)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "a send answer lives for one match of the send loop; a box would add a heap \
-              allocation to each failed send"
-)]
 enum SendAnswer {
     Written(EndTaskRunItemOutcome),
     /// The send failed in a way that may clear; the batcher gave the item
@@ -122,6 +142,13 @@ enum SendAnswer {
         next_batching: RowBatching,
         this_send: SpanEndState,
         cause: ResendCause,
+    },
+    /// The end cannot be stored as it is; the batcher gave the item back.
+    Unstorable {
+        item: EndTaskRunItem,
+        next_batching: RowBatching,
+        fault: RowFault,
+        detail: String,
     },
     Refused(EndBatchWriteError),
     /// The row reached the self-stop instant of the end before a send.
@@ -174,6 +201,34 @@ struct SendsSoFar {
     left: SpanEndState,
 }
 
+/// Which end a send carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EndForm {
+    /// The end that the attempt reported.
+    AsReported,
+    /// The end that took its place, because it cannot be stored.
+    Replacement,
+}
+
+/// One send of a held end.
+#[derive(Debug)]
+struct NextSend {
+    item: EndTaskRunItem,
+    batching: RowBatching,
+    form: EndForm,
+}
+
+/// What follows the answer to one send.
+#[derive(Debug)]
+enum AfterSend {
+    /// The sends ended with this result.
+    Ended(HeldEndWrite),
+    /// The next send, after its wait.
+    AfterWait(NextSend),
+    /// The next send, with no wait: its end was never refused.
+    AtOnce(NextSend),
+}
+
 /// Hold `item` in `ends` and send it through `batcher` by the resend rule
 /// (module doc) until a send applies, a send is refused for good, the end is
 /// held for `T_self`, or the batcher closes.
@@ -193,61 +248,167 @@ pub async fn write_held_end<W: EndBatchWriter>(
         Ok(held) => held,
         Err(at_bound) => return HeldEndWrite::StoreAtBound(at_bound.stop_of(subject)),
     };
-    send_held(batcher, &held, item).await
+    let codec_wait = ends.self_stop_after() / CODEC_WAIT_PART_OF_SELF_STOP;
+    let mut sends = HeldSends {
+        held: &held,
+        codec_wait_until: held.self_stop_at() - codec_wait,
+        so_far: SendsSoFar {
+            sends: 0,
+            may_clear: 0,
+            left: SpanEndState::RowUnchanged,
+        },
+    };
+    sends.run(batcher, item).await
 }
 
-/// The send loop of one held end (module doc).
-async fn send_held<W: EndBatchWriter>(
-    batcher: &FinalizeBatcher<W>,
-    held: &HeldEnd,
-    first: EndTaskRunItem,
-) -> HeldEndWrite {
-    let mut item = first;
-    let mut batching = RowBatching::Batchable;
-    let mut so_far = SendsSoFar {
-        sends: 0,
-        may_clear: 0,
-        left: SpanEndState::RowUnchanged,
-    };
-    let mut since_regain = FailedSinceRegain::start(held.regains().last());
-    loop {
-        let submitted = batcher.submit(item, held.self_stop_at(), batching).await;
-        let (back, next_batching, cause) = match answer_of(submitted, batching) {
-            SendAnswer::Written(outcome) => return HeldEndWrite::Written(outcome),
-            SendAnswer::Refused(error) => {
-                return HeldEndWrite::Refused {
-                    error,
-                    sends: so_far.sends.saturating_add(1),
-                    left: so_far.left,
+/// The sends of one held end (module doc): the hold, and what the sends gave
+/// so far.
+struct HeldSends<'held> {
+    held: &'held HeldEnd,
+    /// From this instant an end whose value the codec refuses is replaced.
+    codec_wait_until: Instant,
+    so_far: SendsSoFar,
+}
+
+impl HeldSends<'_> {
+    /// The send loop, from the end `first` that the attempt reported.
+    async fn run<W: EndBatchWriter>(
+        &mut self,
+        batcher: &FinalizeBatcher<W>,
+        first: EndTaskRunItem,
+    ) -> HeldEndWrite {
+        let mut next = NextSend {
+            item: first,
+            batching: RowBatching::Batchable,
+            form: EndForm::AsReported,
+        };
+        let mut since_regain = FailedSinceRegain::start(self.held.regains().last());
+        loop {
+            let NextSend {
+                item,
+                batching,
+                form,
+            } = next;
+            let submitted = batcher
+                .submit(item, self.held.self_stop_at(), batching)
+                .await;
+            next = match self.after(answer_of(submitted, batching), form) {
+                AfterSend::Ended(written) => return written,
+                AfterSend::AtOnce(next) => next,
+                AfterSend::AfterWait(next) => {
+                    since_regain = match wait_before_resend(self.held, since_regain).await {
+                        ResendWait::SendNow(since) => since,
+                        ResendWait::ReachedSelfStop => {
+                            return reached_self_stop(self.held, self.so_far)
+                        }
+                    };
+                    next
                 }
+            };
+        }
+    }
+
+    /// What follows the `answer` to a send of the end in `form`.
+    fn after(&mut self, answer: SendAnswer, form: EndForm) -> AfterSend {
+        match answer {
+            SendAnswer::Written(outcome) => AfterSend::Ended(match form {
+                EndForm::AsReported => HeldEndWrite::Written(outcome),
+                EndForm::Replacement => HeldEndWrite::ReplacementWritten(outcome),
+            }),
+            SendAnswer::Refused(error) => self.refused(error),
+            SendAnswer::ReachedSelfStop => {
+                AfterSend::Ended(reached_self_stop(self.held, self.so_far))
             }
-            SendAnswer::ReachedSelfStop => return reached_self_stop(held, so_far),
-            SendAnswer::BatcherClosed => {
-                return HeldEndWrite::BatcherClosed {
-                    sends: so_far.sends,
-                    left: so_far.left,
-                }
-            }
+            SendAnswer::BatcherClosed => AfterSend::Ended(HeldEndWrite::BatcherClosed {
+                sends: self.so_far.sends,
+                left: self.so_far.left,
+            }),
             SendAnswer::MayClear {
                 item,
                 next_batching,
                 this_send,
                 cause,
-            } => {
-                so_far.left = left_after(so_far.left, this_send);
-                so_far.sends = so_far.sends.saturating_add(cause.sends_taken());
-                so_far.may_clear = so_far.may_clear.saturating_add(1);
-                (item, next_batching, cause)
-            }
-        };
-        note_resend(held, so_far, &cause);
-        item = back;
-        batching = next_batching;
-        since_regain = match wait_before_resend(held, since_regain).await {
-            ResendWait::SendNow(since) => since,
-            ResendWait::ReachedSelfStop => return reached_self_stop(held, so_far),
-        };
+            } => self.after_wait(item, next_batching, form, this_send, &cause),
+            SendAnswer::Unstorable {
+                item,
+                next_batching,
+                fault,
+                detail,
+            } => match self.waits_for_codec(fault) {
+                true => {
+                    let error = EndBatchWriteError::RowUnstorable { fault, detail };
+                    let this_send = state_after(&error);
+                    let cause = ResendCause::Failed(error);
+                    self.after_wait(item, next_batching, form, this_send, &cause)
+                }
+                false => self.replaced(item, fault, detail),
+            },
+        }
     }
+
+    /// The same end again after its wait: the send failed in a way that may
+    /// clear.
+    fn after_wait(
+        &mut self,
+        item: EndTaskRunItem,
+        batching: RowBatching,
+        form: EndForm,
+        this_send: SpanEndState,
+        cause: &ResendCause,
+    ) -> AfterSend {
+        self.so_far.left = left_after(self.so_far.left, this_send);
+        self.so_far.sends = self.so_far.sends.saturating_add(cause.sends_taken());
+        self.so_far.may_clear = self.so_far.may_clear.saturating_add(1);
+        note_resend(self.held, self.so_far, cause);
+        AfterSend::AfterWait(NextSend {
+            item,
+            batching,
+            form,
+        })
+    }
+
+    /// Whether an end that cannot be stored for `fault` is sent again as it
+    /// is: its codec may answer in another way, up to `codec_wait_until`.
+    fn waits_for_codec(&self, fault: RowFault) -> bool {
+        fault.may_clear() && Instant::now() < self.codec_wait_until
+    }
+
+    /// The end that takes the place of `item`, which cannot be stored for
+    /// `fault` (`detail`); the end of the sends when no other end can.
+    fn replaced(&mut self, item: EndTaskRunItem, fault: RowFault, detail: String) -> AfterSend {
+        let Some(replacement) = storable_end(item, fault, &detail) else {
+            return self.refused(EndBatchWriteError::RowUnstorable { fault, detail });
+        };
+        self.so_far.sends = self.so_far.sends.saturating_add(1);
+        note_replaced(self.held, &replacement, &detail);
+        AfterSend::AtOnce(NextSend {
+            item: replacement,
+            batching: RowBatching::Batchable,
+            form: EndForm::Replacement,
+        })
+    }
+
+    /// The end of the sends: the last one was refused with `error`, which no
+    /// resend can clear.
+    fn refused(&self, error: EndBatchWriteError) -> AfterSend {
+        AfterSend::Ended(HeldEndWrite::Refused {
+            error,
+            sends: self.so_far.sends.saturating_add(1),
+            left: self.so_far.left,
+        })
+    }
+}
+
+/// Log that `replacement` takes the place of the end that the attempt
+/// reported, which cannot be stored for the cause `detail`.
+fn note_replaced(held: &HeldEnd, replacement: &EndTaskRunItem, detail: &str) {
+    let subject = held.subject();
+    tracing::error!(
+        task_run_id = %replacement.task_run_id,
+        attempt = replacement.fence.map(|fence| fence.attempt),
+        error = detail,
+        "the reported end of {subject} cannot be stored ({detail}); a failed end takes its place",
+    );
 }
 
 /// The end was held for `T_self`: ask the worker to stop by the liveness
@@ -289,50 +450,63 @@ fn note_failed_send(held: &HeldEnd, may_clear: u32, sends: u32, cause: &dyn std:
     }
 }
 
-/// The bytes that a wake-up end charges in the held end store: its write
+/// The bytes that a held statement charges in the held end store: its write
 /// holds ids, counts and exit facts, and no stored value, so one fixed
 /// charge covers it.
-pub const WAKE_UP_END_HELD_BYTES: ByteSize = ByteSize::from_bytes(512);
+pub const STATEMENT_HELD_BYTES: ByteSize = ByteSize::from_bytes(512);
 
-/// What the sends of one held wake-up end came to.
+/// What the sends of one held statement came to.
 #[derive(Debug)]
-pub enum HeldWakeUpEndWrite<T> {
+pub enum HeldStatementWrite<T> {
     /// A send gave its answer (applied, or the fence found the entry moved).
     Written(T),
     /// A send failed with an error that no resend can clear. `sends`
-    /// counts every send of the end.
+    /// counts every send of the statement.
     Refused { error: BrokerError, sends: u32 },
-    /// The end was held for `T_self` and no send applied: the worker stops
+    /// The write was held for `T_self` and no send applied: the worker stops
     /// by the liveness rule for `stop`, and the reaper recovers the entry.
     ReachedSelfStop { stop: EndPathStop, sends: u32 },
-    /// The end did not fit the held end store: nothing was sent, and the
+    /// The write did not fit the held end store: nothing was sent, and the
     /// worker stops by the liveness rule for this cause.
     StoreAtBound(EndPathStop),
 }
 
-/// Hold the end of the wake-up of `workflow_run_id` in `ends` and send it
-/// with `send` (one call of its statement) by the resend rule (module doc)
-/// until a send gives an answer, a send fails with an error that no resend
-/// can clear, or the end is held for `T_self`.
-///
-/// Effects: the end is held in `ends` while the sends run; at
-/// [`HeldWakeUpEndWrite::ReachedSelfStop`] and
-/// [`HeldWakeUpEndWrite::StoreAtBound`] the worker was asked to stop by the
-/// liveness rule. Writes only through `send`; does not log the final
-/// outcome (the caller does, with its subject).
+/// [`write_held_statement`] for an end of the wake-up of `workflow_run_id`.
 pub async fn write_held_wake_up_end<T, F, Fut>(
     ends: &HeldEnds,
     workflow_run_id: Uuid,
-    mut send: F,
-) -> HeldWakeUpEndWrite<T>
+    send: F,
+) -> HeldStatementWrite<T>
 where
     F: FnMut() -> Fut,
     Fut: Future<Output = Result<T, BrokerError>>,
 {
-    let subject = EndSubject::WakeUp(workflow_run_id);
-    let held = match ends.hold(subject, WAKE_UP_END_HELD_BYTES) {
+    write_held_statement(ends, EndSubject::WakeUp(workflow_run_id), send).await
+}
+
+/// Hold a write of `subject` in `ends` and send it with `send` (one call of
+/// its statement) by the resend rule (module doc) until a send gives an
+/// answer, a send fails with an error that no resend can clear, or the write
+/// is held for `T_self`. The statement is fenced, so a send after one that
+/// committed with a lost reply changes nothing.
+///
+/// Effects: the write is held in `ends` while the sends run; at
+/// [`HeldStatementWrite::ReachedSelfStop`] and
+/// [`HeldStatementWrite::StoreAtBound`] the worker was asked to stop by the
+/// liveness rule. Writes only through `send`; does not log the final
+/// outcome (the caller does, with its subject).
+pub async fn write_held_statement<T, F, Fut>(
+    ends: &HeldEnds,
+    subject: EndSubject,
+    mut send: F,
+) -> HeldStatementWrite<T>
+where
+    F: FnMut() -> Fut,
+    Fut: Future<Output = Result<T, BrokerError>>,
+{
+    let held = match ends.hold(subject, STATEMENT_HELD_BYTES) {
         Ok(held) => held,
-        Err(at_bound) => return HeldWakeUpEndWrite::StoreAtBound(at_bound.stop_of(subject)),
+        Err(at_bound) => return HeldStatementWrite::StoreAtBound(at_bound.stop_of(subject)),
     };
     let mut sends: u32 = 0;
     let mut since_regain = FailedSinceRegain::start(held.regains().last());
@@ -340,7 +514,7 @@ where
         match held.time_left(Instant::now()) {
             HoldTimeLeft::Left(_) => {}
             HoldTimeLeft::ReachedSelfStop => {
-                return HeldWakeUpEndWrite::ReachedSelfStop {
+                return HeldStatementWrite::ReachedSelfStop {
                     stop: held.stop_past_self_stop(),
                     sends,
                 }
@@ -348,14 +522,14 @@ where
         }
         sends = sends.saturating_add(1);
         match send().await {
-            Ok(answer) => return HeldWakeUpEndWrite::Written(answer),
+            Ok(answer) => return HeldStatementWrite::Written(answer),
             Err(error) if error.is_retryable() => note_failed_send(&held, sends, sends, &error),
-            Err(error) => return HeldWakeUpEndWrite::Refused { error, sends },
+            Err(error) => return HeldStatementWrite::Refused { error, sends },
         }
         since_regain = match wait_before_resend(&held, since_regain).await {
             ResendWait::SendNow(since) => since,
             ResendWait::ReachedSelfStop => {
-                return HeldWakeUpEndWrite::ReachedSelfStop {
+                return HeldStatementWrite::ReachedSelfStop {
                     stop: held.stop_past_self_stop(),
                     sends,
                 }
@@ -373,14 +547,29 @@ fn answer_of(submitted: SubmitOutcome, batching: RowBatching) -> SendAnswer {
             error,
             next_batching,
             item,
-        } => match (error.is_retryable(), state_after(&error)) {
-            (true, this_send) => SendAnswer::MayClear {
+        } => match error {
+            EndBatchWriteError::RowUnstorable { fault, detail } => SendAnswer::Unstorable {
                 item,
                 next_batching,
-                this_send,
-                cause: ResendCause::Failed(error),
+                fault,
+                detail,
             },
-            (false, _) => SendAnswer::Refused(error),
+            error @ (EndBatchWriteError::NotSent { .. }
+            | EndBatchWriteError::Refused { .. }
+            | EndBatchWriteError::OutcomeUnknown { .. }
+            | EndBatchWriteError::CancelledAtDeadline
+            | EndBatchWriteError::Validation(_)
+            | EndBatchWriteError::ContractBroken { .. }) => {
+                match (error.is_retryable(), state_after(&error)) {
+                    (true, this_send) => SendAnswer::MayClear {
+                        item,
+                        next_batching,
+                        this_send,
+                        cause: ResendCause::Failed(error),
+                    },
+                    (false, _) => SendAnswer::Refused(error),
+                }
+            }
         },
         SubmitOutcome::QueueFull { item } => SendAnswer::MayClear {
             item,
@@ -400,6 +589,7 @@ fn state_after(error: &EndBatchWriteError) -> SpanEndState {
     match error {
         EndBatchWriteError::NotSent { .. }
         | EndBatchWriteError::Refused { .. }
+        | EndBatchWriteError::RowUnstorable { .. }
         | EndBatchWriteError::Validation(_) => SpanEndState::RowUnchanged,
         EndBatchWriteError::OutcomeUnknown { .. }
         | EndBatchWriteError::CancelledAtDeadline

@@ -31,13 +31,15 @@ use super::{
 };
 use crate::broker::outbox::HeldCallOrigin;
 use crate::broker::outbox::OutboxError;
-use crate::core::defaults::BATCH_ITEM_MAXIMUM;
+use crate::core::defaults::{
+    BATCH_ITEM_MAXIMUM, RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
+};
 use crate::core::history::enqueue::resolve::{
     bind_registrations, bind_routes, period_requests, range_not_open, resolve_item_timings,
     stored_limit_of, PeriodRequests, RegisteredTaskMeta, ResolvedItem,
 };
 use crate::core::history::enqueue::{PreparedTaskSend, SendValidationError};
-use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit};
+use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit, RunsToArrive};
 use crate::core::history::rerun::{
     CallerColumn, CallerCommit, CallerStatement, CallerTransaction, CallerType, RowShape,
     StatementValue,
@@ -46,6 +48,7 @@ use crate::db::{ParameterType, TypedStatement};
 use crate::operations::caller::call_error::CallerCallError;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::values::{at_most_batch, column, param, param_opt, read, read_opt};
+use crate::worker::doorbells::route_doorbell_channel;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 
 /// The origin of a task run that a rerun creates.
@@ -223,19 +226,18 @@ static CALLER_INSERT_TASK_RUNS_QUEUE_AND_FEED: TypedStatement = TypedStatement::
     ],
 );
 
-/// Owes one route notice for each route in `$1` and counts them.
-static CALLER_OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
-    "enqueue_caller_owe_route_notices",
-    "SELECT count(horsies.horsies_owe_notice('horsies_route_' || r.route_id, 'send'))::bigint \
-            AS owed, \
+/// Owes the notice with the channel `$1[i]` and the payload `$2[i]` for each
+/// `i`, and counts them.
+static CALLER_OWE_NOTICES: TypedStatement = TypedStatement::new(
+    "enqueue_caller_owe_notices",
+    "SELECT count(horsies.horsies_owe_notice(n.channel, n.payload))::bigint AS owed, \
             pg_current_xact_id()::text::bigint AS caller_transaction \
-     FROM ( \
-         SELECT DISTINCT route_id \
-         FROM unnest($1::integer[]) AS u(route_id) \
-         ORDER BY route_id \
-     ) r",
-    &[ParameterType::Int4Array],
+     FROM unnest($1::text[], $2::text[]) AS n(channel, payload)",
+    &[ParameterType::TextArray, ParameterType::TextArray],
 );
+
+/// The payload of the doorbell that a send owes on each route.
+const SEND_DOORBELL_PAYLOAD: &str = "send";
 
 fn flag(set: bool) -> i16 {
     i16::from(set)
@@ -606,20 +608,34 @@ async fn insert_rows<T: CallerTransaction>(
     Ok(())
 }
 
-/// Owes the notice of each route that a claimable entry was written to, in
-/// the caller's transaction, and gives what that transaction owes at its
-/// commit: nothing for no route, else its notices under its id (the
+/// Owes, in the caller's transaction, the doorbell of each route in `routes`
+/// (a claimable entry was written to it), and the notice that wakes the
+/// arrival of a run that is due at once. Gives what that transaction owes at
+/// its commit: nothing for no notice, else its notices under its id (the
 /// transaction wrote the entries, so it has one).
 async fn owe_notices<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     routes: &[i32],
+    arrivals: RunsToArrive,
 ) -> Result<OwedAtCommit, CallerCallError> {
-    if routes.is_empty() {
+    let mut channels: Vec<String> = routes
+        .iter()
+        .map(|route_id| route_doorbell_channel(*route_id).as_str().to_owned())
+        .collect();
+    let mut payloads = vec![SEND_DOORBELL_PAYLOAD.to_owned(); channels.len()];
+    match arrivals {
+        RunsToArrive::NoneDue => {}
+        RunsToArrive::DueAtOnce => {
+            channels.push(WAITING_RUNS_NOTICE_CHANNEL.to_owned());
+            payloads.push(RUN_TO_ARRIVE_NOTICE_PAYLOAD.to_owned());
+        }
+    }
+    if channels.is_empty() {
         return Ok(OwedAtCommit::Nothing);
     }
     let statement = CallerStatement::with_shape(
-        &CALLER_OWE_ROUTE_NOTICES,
-        vec![param(routes.to_vec())],
+        &CALLER_OWE_NOTICES,
+        vec![param(channels), param(payloads)],
         OWED_COLUMNS,
         RowShape::One,
     )?;
@@ -652,7 +668,7 @@ pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
             &[],
             RowShape::NoRows,
         ),
-        build(&CALLER_OWE_ROUTE_NOTICES, OWED_COLUMNS, RowShape::One),
+        build(&CALLER_OWE_NOTICES, OWED_COLUMNS, RowShape::One),
     ]
 }
 
@@ -710,7 +726,8 @@ fn check_inline_items(items: &[PreparedTaskSend]) -> Result<(), SendTaskError> {
 /// caller rolls it back.
 ///
 /// The written batch comes with what the caller's transaction owes at its
-/// commit: the doorbells of the routes that it wrote claimable entries to.
+/// commit: the doorbells of the routes that it wrote claimable entries to, and
+/// the notice of its limited runs that are due at once.
 ///
 /// Errors: [`OutboxError::Send`] for a domain or boundary refusal of an item,
 /// [`OutboxError::CallerStatement`] for a statement that the caller's driver
@@ -754,7 +771,9 @@ pub(crate) async fn apply_send_in_caller<T: CallerTransaction>(
     )
     .await?;
     let (outcomes, notice_routes) = outcomes_of(items, &resolved);
-    let owed = owe_notices(run, &notice_routes).await?;
+    let limited = resolved.iter().filter(|meta| meta.run_limit_id.is_some());
+    let arrivals = RunsToArrive::by(db_now, limited.map(|meta| meta.due_at));
+    let owed = owe_notices(run, &notice_routes, arrivals).await?;
     Ok(CallerCommit::new(
         AppliedSendBatch {
             answer: SendTaskBatchAnswer { items: outcomes },

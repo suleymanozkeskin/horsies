@@ -23,12 +23,13 @@ pub const MAX_DUE_SCAN_BATCH: usize = 1_000;
 
 static SCAN_DUE_SCHEDULES: TypedStatement = TypedStatement::new(
     "scheduler_scan_due_schedules",
-    "SELECT schedule_name_id, next_fire_at, firing_state \
-     FROM horsies.horsies_schedule_state \
-     WHERE next_fire_at <= horsies.horsies_now() \
-       AND firing_state = 1 \
-       AND ($1::timestamptz IS NULL OR (next_fire_at, schedule_name_id) > ($1, $2)) \
-     ORDER BY next_fire_at ASC, schedule_name_id ASC \
+    "SELECT s.schedule_name_id, n.name, s.next_fire_at, s.firing_state \
+     FROM horsies.horsies_schedule_state s \
+     JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = s.schedule_name_id \
+     WHERE s.next_fire_at <= horsies.horsies_now() \
+       AND s.firing_state = 1 \
+       AND ($1::timestamptz IS NULL OR (s.next_fire_at, s.schedule_name_id) > ($1, $2)) \
+     ORDER BY s.next_fire_at ASC, s.schedule_name_id ASC \
      LIMIT $3",
     &[
         ParameterType::Timestamptz,
@@ -45,15 +46,17 @@ pub struct DueScheduleCursor {
 }
 
 /// One due schedule row returned by [`read_due_schedules`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DueScheduleEntry {
     pub schedule_name_id: i32,
+    /// The name of the schedule, for the log lines of its fire.
+    pub name: String,
     pub next_fire_at: DateTime<Utc>,
     pub firing_state: ScheduleFiringState,
 }
 
 impl DueScheduleEntry {
-    pub const fn cursor(self) -> DueScheduleCursor {
+    pub const fn cursor(&self) -> DueScheduleCursor {
         DueScheduleCursor {
             next_fire_at: self.next_fire_at,
             schedule_name_id: self.schedule_name_id,
@@ -92,6 +95,7 @@ pub(crate) async fn read_due_schedules(
     let mut out = Vec::with_capacity(rows.len());
     for row in &rows {
         let schedule_name_id: i32 = column(row, &SCAN_DUE_SCHEDULES, "schedule_name_id")?;
+        let name: String = column(row, &SCAN_DUE_SCHEDULES, "name")?;
         let next_fire_at: DateTime<Utc> = column(row, &SCAN_DUE_SCHEDULES, "next_fire_at")?;
         let firing_state_code: i16 = column(row, &SCAN_DUE_SCHEDULES, "firing_state")?;
         let firing_state =
@@ -103,6 +107,7 @@ pub(crate) async fn read_due_schedules(
             })?;
         out.push(DueScheduleEntry {
             schedule_name_id,
+            name,
             next_fire_at,
             firing_state,
         });

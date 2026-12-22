@@ -21,9 +21,96 @@
 --   - Every `INSERT` supplies every column explicitly (no column defaults).
 
 ------------------------------------------------------------------------------------------------------------------------
--- Internal helper: return held queue/cluster permit stripes in ascending (pool_id, stripe) order
+-- Internal helpers: return held queue/cluster permits to their stripes
 ------------------------------------------------------------------------------------------------------------------------
 
+-- Returns p_counts[i] permits to stripe p_stripes[i] of pool p_pool_ids[i]. Each (pool, stripe) is named once.
+--
+-- The capacities of a pool sum to its permit limit, or to the permits in use while more entries run than the limit
+-- allows: a registration lowered the limit, or it gave a cap to a queue whose entries run. Such a pool has no free
+-- permit, and it gives up each returned permit above its limit, so no claim takes it. A stripe with no row belonged to
+-- a pool that a registration removed: nothing is returned to it.
+--
+-- Locks: each named stripe in ascending (pool_id, stripe) order, then the row of each pool above its limit in ascending
+-- order. A registration locks every stripe of a pool before it changes the pool, so what a statement here reads after
+-- the stripe locks holds until the commit.
+CREATE FUNCTION horsies_return_permits(
+    p_pool_ids smallint[],
+    p_stripes smallint[],
+    p_counts integer[]
+) RETURNS void
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_rec record;
+    v_pool_id smallint;
+    v_pool_ids smallint[] := '{}';
+    v_stripes smallint[] := '{}';
+    v_counts integer[] := '{}';
+    v_above bigint;
+    v_given_up integer;
+BEGIN
+    FOR v_rec IN
+        SELECT r.pool_id, r.stripe, r.returned
+        FROM unnest(p_pool_ids, p_stripes, p_counts) AS r(pool_id, stripe, returned)
+        ORDER BY r.pool_id, r.stripe
+    LOOP
+        UPDATE horsies_queue_permit_stripes
+        SET free = free + v_rec.returned
+        WHERE pool_id = v_rec.pool_id
+          AND stripe = v_rec.stripe;
+        IF FOUND THEN
+            v_pool_ids := array_append(v_pool_ids, v_rec.pool_id);
+            v_stripes := array_append(v_stripes, v_rec.stripe);
+            v_counts := array_append(v_counts, v_rec.returned);
+        END IF;
+    END LOOP;
+
+    FOR v_pool_id IN
+        SELECT p.pool_id
+        FROM horsies_queue_permit_pools p
+        WHERE p.pool_id = ANY (v_pool_ids)
+          AND p.permit_limit < (
+              SELECT sum(s.capacity)
+              FROM horsies_queue_permit_stripes s
+              WHERE s.pool_id = p.pool_id
+          )
+        ORDER BY p.pool_id
+    LOOP
+        -- One return at a time counts the permits above the limit: two that read the same sum would both give up the
+        -- last one, and the pool would stay below its limit.
+        PERFORM 1
+        FROM horsies_queue_permit_pools
+        WHERE pool_id = v_pool_id
+        FOR UPDATE;
+
+        SELECT sum(s.capacity) - min(p.permit_limit)
+        INTO v_above
+        FROM horsies_queue_permit_pools p
+        JOIN horsies_queue_permit_stripes s ON s.pool_id = p.pool_id
+        WHERE p.pool_id = v_pool_id;
+
+        FOR v_rec IN
+            SELECT r.stripe, r.returned
+            FROM unnest(v_pool_ids, v_stripes, v_counts) AS r(pool_id, stripe, returned)
+            WHERE r.pool_id = v_pool_id
+            ORDER BY r.stripe
+        LOOP
+            EXIT WHEN v_above <= 0;
+            v_given_up := least(v_above, v_rec.returned);
+            UPDATE horsies_queue_permit_stripes
+            SET capacity = capacity - v_given_up,
+                free = free - v_given_up
+            WHERE pool_id = v_pool_id
+              AND stripe = v_rec.stripe;
+            v_above := v_above - v_given_up;
+        END LOOP;
+    END LOOP;
+END;
+$horsies$;
+
+-- Returns the permits that one attempt entry of route p_route_id held.
 CREATE FUNCTION horsies_return_attempt_permits(
     p_route_id integer,
     p_queue_stripe smallint,
@@ -32,35 +119,25 @@ CREATE FUNCTION horsies_return_attempt_permits(
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
 AS $horsies$
-DECLARE
-    v_rec record;
 BEGIN
     IF p_queue_stripe IS NULL AND p_cluster_stripe IS NULL THEN
         RETURN;
     END IF;
 
-    FOR v_rec IN
-        SELECT pool_id, stripe
-        FROM (
-            SELECT p.pool_id, p_queue_stripe AS stripe
-            FROM horsies_claim_routes r
-            JOIN horsies_queue_permit_pools p
-              ON p.kind = 1 AND p.queue_id = r.queue_id
-            WHERE p_queue_stripe IS NOT NULL
-              AND r.route_id = p_route_id
-            UNION ALL
-            SELECT p.pool_id, p_cluster_stripe AS stripe
-            FROM horsies_queue_permit_pools p
-            WHERE p_cluster_stripe IS NOT NULL
-              AND p.kind = 2
-        ) s
-        ORDER BY pool_id, stripe
-    LOOP
-        UPDATE horsies_queue_permit_stripes
-        SET free = free + 1
-        WHERE pool_id = v_rec.pool_id
-          AND stripe = v_rec.stripe;
-    END LOOP;
+    PERFORM horsies_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(1))
+    FROM (
+        SELECT p.pool_id, p_queue_stripe AS stripe
+        FROM horsies_claim_routes r
+        JOIN horsies_queue_permit_pools p
+          ON p.kind = 1 AND p.queue_id = r.queue_id
+        WHERE p_queue_stripe IS NOT NULL
+          AND r.route_id = p_route_id
+        UNION ALL
+        SELECT p.pool_id, p_cluster_stripe AS stripe
+        FROM horsies_queue_permit_pools p
+        WHERE p_cluster_stripe IS NOT NULL
+          AND p.kind = 2
+    ) h;
 END;
 $horsies$;
 
@@ -554,11 +631,13 @@ BEGIN
                   AND state = 6
                 RETURNING route_id INTO v_route_id;
             ELSIF v_waiter.subject_kind = 2 THEN
+                -- the next timer of the waiting run (deadline) can come before the time from which
+                -- it may use the place: the wake-up at the timer ends the run
                 UPDATE horsies_wake_up_queue
                 SET state = 1,
                     parked_at = NULL,
                     limit_wait_seq = NULL,
-                    due_at = v_next,
+                    due_at = least(v_next, deadline),
                     deadline = NULL
                 WHERE workflow_run_id = v_waiter.subject_id
                   AND state = 6
@@ -787,6 +866,8 @@ DECLARE
     v_is_run_locked boolean := false;
     v_direct_admitted boolean[];
     v_max_attempts_arr smallint[];
+    v_run_states smallint[];
+    v_retry_wf_id uuid;
     v_error_code_ids integer[];
     v_leaf text;
     v_ma smallint;
@@ -873,7 +954,6 @@ DECLARE
     v_key_update_ids uuid[] := '{}';
     v_key_update_outcomes smallint[] := '{}';
     v_key_update_ats timestamptz[] := '{}';
-    v_stripe record;
     v_permit_route_id integer;
 
     -- Output arrays indexed 1..v_n matching input ordinal order.
@@ -887,6 +967,7 @@ BEGIN
     END IF;
 
     v_max_attempts_arr := array_fill(NULL::smallint, ARRAY[v_n]);
+    v_run_states := array_fill(NULL::smallint, ARRAY[v_n]);
     v_error_code_ids := array_fill(NULL::integer, ARRAY[v_n]);
     v_direct_admitted := array_fill(false, ARRAY[v_n]);
     v_out_statuses := array_fill(NULL::text, ARRAY[v_n]);
@@ -995,8 +1076,9 @@ BEGIN
         END LOOP;
     END IF;
 
-    -- Validate error codes for any live candidate that requires one, and look up leaf-targeted
-    -- max_attempts only for items requesting retry.
+    -- Validate error codes for any live candidate that requires one (SQLSTATE 22H02: no registered
+    -- definition declares the code; the Rust side reads it), and look up leaf-targeted max_attempts
+    -- and the state of the workflow run only for items requesting retry.
     IF v_has_any_retry OR v_needs_code_check THEN
         FOR v_i IN 1..v_n LOOP
             IF (p_outcomes[v_i] <> 1 OR (p_retries IS NOT NULL AND p_retries[v_i] IS TRUE))
@@ -1007,7 +1089,8 @@ BEGIN
                       AND q.state <> 5
                 ) THEN
                     RAISE EXCEPTION 'horsies_end_task_run: error code % is not registered in horsies_error_codes',
-                        coalesce(CASE WHEN p_error_codes IS NOT NULL THEN p_error_codes[v_i] END, '<NULL>');
+                        coalesce(CASE WHEN p_error_codes IS NOT NULL THEN p_error_codes[v_i] END, '<NULL>')
+                        USING ERRCODE = '22H02';
                 END IF;
             END IF;
 
@@ -1031,6 +1114,31 @@ BEGIN
                     USING p_task_run_ids[v_i], p_retention_class_ids[v_i];
                 END IF;
                 v_max_attempts_arr[v_i] := v_ma;
+
+                -- The workflow run of a step attempt. Its shared lock (a direct step: its exclusive
+                -- lock) is held, so the state stays until the commit.
+                IF v_has_any_direct AND p_direct_invocations[v_i] IS NOT NULL THEN
+                    v_retry_wf_id := p_direct_workflow_run_ids[v_i];
+                ELSE
+                    SELECT q.workflow_run_id INTO v_retry_wf_id
+                    FROM horsies_attempt_queue q
+                    WHERE q.task_run_id = p_task_run_ids[v_i]
+                      AND q.origin = 4;
+                END IF;
+                IF v_retry_wf_id IS NOT NULL THEN
+                    v_wf_leaf := horsies_workflow_fact_leaf_name(
+                        'horsies_workflow_runs', p_retention_class_ids[v_i], v_retry_wf_id
+                    );
+                    IF v_wf_leaf IS NOT NULL AND to_regclass(format('%I', v_wf_leaf)) IS NOT NULL THEN
+                        EXECUTE format(
+                            'SELECT state FROM %I WHERE id = $1 AND retention_class_id = $2',
+                            v_wf_leaf
+                        )
+                        INTO v_wf_state
+                        USING v_retry_wf_id, p_retention_class_ids[v_i];
+                        v_run_states[v_i] := v_wf_state;
+                    END IF;
+                END IF;
             END IF;
         END LOOP;
     END IF;
@@ -1069,6 +1177,9 @@ BEGIN
                 (p_key_digests IS NULL OR p_key_digests[u.ord] IS NULL)
             ) AS lookup_key_digest,
             v_max_attempts_arr[u.ord] AS max_attempts,
+            -- An ending or ended workflow run (states 4, 5 and 7 to 10) starts no attempt: the failure
+            -- of its step attempt ends the task run. An attempt of no workflow run has no state here.
+            coalesce(v_run_states[u.ord] IN (1, 2, 3, 6), true) AS run_goes_on,
             CASE WHEN p_direct_invocations IS NOT NULL THEN p_direct_invocations[u.ord] END AS direct_invocation,
             CASE WHEN p_direct_claimed_ats IS NOT NULL THEN p_direct_claimed_ats[u.ord] END AS direct_claimed_at,
             CASE WHEN p_direct_began_ats IS NOT NULL THEN p_direct_began_ats[u.ord] END AS direct_began_at,
@@ -1167,7 +1278,8 @@ BEGIN
             coalesce(inp.retry_route_id, d.route_id) AS next_route_id,
             coalesce(inp.next_suspect_count, d.suspect_count) AS next_suspect_count,
             inp.key_digest AS req_key_digest,
-            inp.lookup_key_digest,
+            -- the origins that may hold an idempotency key (horsies_task_runs_key_by_origin)
+            (inp.lookup_key_digest AND d.origin IN (1, 3, 7, 8)) AS lookup_key_digest,
             (d.state IN (3, 5)) AS has_attempt,
             CASE WHEN d.state IN (3, 5) THEN greatest(v_now, d.begun_at) ELSE v_now END AS final_ended_at,
             (
@@ -1175,6 +1287,7 @@ BEGIN
                 AND inp.ended_by IN (1, 2)
                 AND d.state = 3
                 AND coalesce(inp.ended_how, 0::smallint) NOT IN (20::smallint, 23::smallint)
+                AND inp.run_goes_on
                 AND d.attempt < least(coalesce(inp.max_attempts, 1::smallint), 32767::smallint)
                 AND (d.deadline IS NULL OR (greatest(v_now, d.begun_at) + inp.retry_delay) < d.deadline)
             ) AS will_retry,
@@ -1225,12 +1338,14 @@ BEGIN
             0::smallint AS next_suspect_count,
             NULL::uuid AS req_key_digest,
             false AS lookup_key_digest,
-            true AS has_attempt,
+            -- a step whose task run ends between two attempts names no attempt
+            (inp.attempt IS NOT NULL) AS has_attempt,
             greatest(v_now, greatest(inp.direct_began_at, inp.direct_claimed_at)) AS final_ended_at,
             (
                 inp.do_retry IS TRUE
                 AND inp.ended_by IN (1, 2)
                 AND coalesce(inp.ended_how, 0::smallint) NOT IN (20::smallint, 23::smallint)
+                AND inp.run_goes_on
                 AND inp.attempt < least(coalesce(inp.max_attempts, 1::smallint), 32767::smallint)
             ) AS will_retry,
             inp.outcome AS final_outcome,
@@ -1400,7 +1515,7 @@ BEGIN
             bool_or(
                 NOT c.will_retry
                 AND NOT c.is_direct
-                AND (c.req_key_digest IS NOT NULL OR (c.lookup_key_digest IS TRUE AND c.origin IN (1, 3, 7, 8)))
+                AND (c.req_key_digest IS NOT NULL OR c.lookup_key_digest)
             ),
             false
         ),
@@ -1458,10 +1573,11 @@ BEGIN
             END IF;
         END LOOP;
 
-        -- Return held queue/cluster permit stripes in aggregated ascending (pool_id, stripe) order.
+        -- Return the held queue/cluster permits, aggregated by (pool_id, stripe).
         IF v_has_permits THEN
-            FOR v_stripe IN
-                SELECT pool_id, stripe, count(*)::integer AS delta
+            PERFORM horsies_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(h.held))
+            FROM (
+                SELECT s.pool_id, s.stripe, count(*)::integer AS held
                 FROM (
                     SELECT p.pool_id, u.qstripe AS stripe
                     FROM unnest(v_del_routes, v_del_qstripes) AS u(route_id, qstripe)
@@ -1475,14 +1591,8 @@ BEGIN
                     JOIN horsies_queue_permit_pools p ON p.kind = 2
                     WHERE u.cstripe IS NOT NULL
                 ) s
-                GROUP BY pool_id, stripe
-                ORDER BY pool_id, stripe
-            LOOP
-                UPDATE horsies_queue_permit_stripes
-                SET free = free + v_stripe.delta
-                WHERE pool_id = v_stripe.pool_id
-                  AND stripe = v_stripe.stripe;
-            END LOOP;
+                GROUP BY s.pool_id, s.stripe
+            ) h;
 
             FOR v_permit_route_id IN
                 SELECT DISTINCT u.route_id
@@ -1501,26 +1611,9 @@ BEGIN
             v_retry_parked := array_fill(false, ARRAY[v_del_count]);
             IF v_has_step_retries THEN
                 FOR v_i IN 1..v_del_count LOOP
-                    IF v_del_will_retry[v_i]
-                       AND NOT v_del_is_direct[v_i]
-                       AND v_del_origins[v_i] = 4
-                       AND v_del_wf_ids[v_i] IS NOT NULL THEN
-                        v_wf_leaf := horsies_workflow_fact_leaf_name(
-                            'horsies_workflow_runs', v_del_classes[v_i], v_del_wf_ids[v_i]
-                        );
-                        IF v_wf_leaf IS NOT NULL AND to_regclass(format('%I', v_wf_leaf)) IS NOT NULL THEN
-                            EXECUTE format(
-                                'SELECT state FROM %I WHERE id = $1 AND retention_class_id = $2',
-                                v_wf_leaf
-                            )
-                            INTO v_wf_state
-                            USING v_del_wf_ids[v_i], v_del_classes[v_i];
-                            GET DIAGNOSTICS v_rowcount = ROW_COUNT;
-                            IF v_rowcount > 0 AND v_wf_state IN (2, 3, 5, 6) THEN
-                                v_retry_parked[v_i] := true;
-                            END IF;
-                        END IF;
-                    END IF;
+                    v_retry_parked[v_i] := v_del_will_retry[v_i]
+                        AND NOT v_del_is_direct[v_i]
+                        AND coalesce(v_run_states[v_del_ords[v_i]] IN (2, 3, 6), false);
                 END LOOP;
             END IF;
 
@@ -1797,9 +1890,7 @@ BEGIN
                     CONTINUE;
                 END IF;
                 v_kd := v_del_key_digests[v_i];
-                IF v_kd IS NULL
-                   AND v_del_lookup_keys[v_i] IS TRUE
-                   AND v_del_origins[v_i] IN (1, 3, 7) THEN
+                IF v_kd IS NULL AND v_del_lookup_keys[v_i] THEN
                     v_leaf := horsies_task_fact_leaf_name(
                         'horsies_task_runs',
                         v_del_classes[v_i],
@@ -1848,25 +1939,29 @@ BEGIN
             END IF;
         END IF;
 
-        -- Update run-limit places/waiters for terminal limited items (state 7 held neither).
+        -- Update run-limit places/waiters for terminal limited items (state 7 held neither). Every
+        -- waiter of the batch leaves its line before the first place moves: a place goes to the
+        -- oldest waiter of its key, and that must be a run that still waits.
         IF v_has_limits THEN
             FOR v_i IN 1..v_del_count LOOP
-                IF v_del_will_retry[v_i] OR v_del_limit_ids[v_i] IS NULL THEN
+                IF v_del_will_retry[v_i] OR v_del_limit_ids[v_i] IS NULL OR v_del_states[v_i] <> 6 THEN
                     CONTINUE;
                 END IF;
-                IF v_del_states[v_i] = 6 THEN
-                    PERFORM horsies_run_limit_remove_waiter_locked(
-                        v_del_limit_ids[v_i],
-                        v_del_limit_keys[v_i],
-                        v_del_ids[v_i]
-                    );
-                ELSIF v_del_states[v_i] <> 7 THEN
-                    PERFORM horsies_run_limit_move_place_locked(
-                        v_del_limit_ids[v_i],
-                        v_del_limit_keys[v_i],
-                        v_del_ids[v_i]
-                    );
+                PERFORM horsies_run_limit_remove_waiter_locked(
+                    v_del_limit_ids[v_i],
+                    v_del_limit_keys[v_i],
+                    v_del_ids[v_i]
+                );
+            END LOOP;
+            FOR v_i IN 1..v_del_count LOOP
+                IF v_del_will_retry[v_i] OR v_del_limit_ids[v_i] IS NULL OR v_del_states[v_i] IN (6, 7) THEN
+                    CONTINUE;
                 END IF;
+                PERFORM horsies_run_limit_move_place_locked(
+                    v_del_limit_ids[v_i],
+                    v_del_limit_keys[v_i],
+                    v_del_ids[v_i]
+                );
             END LOOP;
         END IF;
 
@@ -1884,6 +1979,10 @@ BEGIN
               AND w.target_kind = 1
               AND w.fact_kind = 1
             ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING;
+            IF FOUND THEN
+                -- a worker delivers the ends to the runs that wait for them at once
+                PERFORM horsies_owe_notice('horsies_waiting_runs', 'change');
+            END IF;
 
             PERFORM horsies_owe_notice('task_done', u.id::text)
             FROM unnest(v_ended_ids) AS u(id);
@@ -2349,6 +2448,89 @@ BEGIN
 END;
 $horsies$;
 
+-- Return an attempt that no child process took back to waiting (state 1) under fence: a claimed one (state 2), or one
+-- that the worker began before it looked for a child (state 3). No body of the attempt ran, so nothing of the begin
+-- stays: no end row, no row of horsies_attempt_drain_releases, the same attempt number, and the deadline before the
+-- first attempt (scope 1), which the begin of attempt 1 cleared, applies again. One function takes both states: after a
+-- begin whose reply was lost the worker does not know which one the row has. The run keeps its limit place and takes no
+-- limit key lock, as the release of a claimed attempt. A row in state 5 (stop requested) is not released: the answer
+-- STOP_REQUESTED tells the worker to write the end that the stop owes. Only a claimed, a begun and a stop-requested row
+-- hold a worker (the CHECK worker_by_state), so a row of this fence has one of these three states.
+CREATE FUNCTION horsies_release_unreached_attempt(
+    p_task_run_id uuid,
+    p_worker_id integer,
+    p_generation bigint,
+    p_delay interval DEFAULT NULL
+) RETURNS text
+LANGUAGE plpgsql
+SET search_path = horsies, pg_temp
+AS $horsies$
+DECLARE
+    v_now timestamptz := horsies_now();
+    v_entry horsies_attempt_queue%ROWTYPE;
+    v_leaf text;
+    v_deadline timestamptz;
+BEGIN
+    SELECT * INTO v_entry
+    FROM horsies_attempt_queue
+    WHERE task_run_id = p_task_run_id
+    FOR UPDATE;
+
+    IF NOT FOUND THEN
+        RETURN 'TASK_ABSENT';
+    END IF;
+    IF v_entry.worker_id IS DISTINCT FROM p_worker_id
+       OR v_entry.claim_generation IS DISTINCT FROM p_generation THEN
+        RETURN 'LOST_CLAIM';
+    END IF;
+    IF v_entry.state = 5 THEN
+        RETURN 'STOP_REQUESTED';
+    END IF;
+
+    v_deadline := v_entry.deadline;
+    IF v_entry.state = 3 AND v_entry.attempt = 1 AND v_deadline IS NULL THEN
+        v_leaf := horsies_task_fact_leaf_name(
+            'horsies_task_runs', v_entry.retention_class_id, v_entry.task_run_id
+        );
+        IF v_leaf IS NOT NULL AND to_regclass(format('%I', v_leaf)) IS NOT NULL THEN
+            EXECUTE format(
+                'SELECT deadline FROM %I WHERE id = $1 AND retention_class_id = $2 AND deadline_scope = 1',
+                v_leaf
+            )
+            INTO v_deadline
+            USING v_entry.task_run_id, v_entry.retention_class_id;
+        END IF;
+    END IF;
+
+    UPDATE horsies_attempt_queue
+    SET state = 1,
+        worker_id = NULL,
+        claim_generation = NULL,
+        claimed_at = NULL,
+        begun_at = NULL,
+        lease_until = NULL,
+        queue_stripe = NULL,
+        cluster_stripe = NULL,
+        deadline = v_deadline,
+        due_at = CASE
+            WHEN p_delay IS NOT NULL AND p_delay > interval '0'
+                THEN greatest(due_at, v_now + p_delay)
+            ELSE due_at
+        END
+    WHERE task_run_id = v_entry.task_run_id
+      AND state = v_entry.state;
+
+    PERFORM horsies_return_attempt_permits(
+        v_entry.route_id,
+        v_entry.queue_stripe,
+        v_entry.cluster_stripe
+    );
+
+    PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, v_entry.task_run_id::text);
+    RETURN 'RELEASED';
+END;
+$horsies$;
+
 -- Fenced lease renewal for claimed-not-begun (state 2) attempts owned by p_worker_id.
 CREATE FUNCTION horsies_renew_attempt_leases(
     p_worker_id integer,
@@ -2412,7 +2594,6 @@ DECLARE
     v_now timestamptz := horsies_now();
     v_returned integer := 0;
     v_route_id integer;
-    v_stripe record;
     v_routes integer[] := '{}';
     v_pool_ids smallint[] := '{}';
     v_stripes smallint[] := '{}';
@@ -2476,18 +2657,12 @@ BEGIN
         RETURN 0;
     END IF;
 
-    -- Return aggregated permits in ascending (pool_id, stripe) order.
-    FOR v_stripe IN
-        SELECT u.pool_id, u.stripe, count(*)::integer AS delta
+    PERFORM horsies_return_permits(array_agg(h.pool_id), array_agg(h.stripe), array_agg(h.held))
+    FROM (
+        SELECT u.pool_id, u.stripe, count(*)::integer AS held
         FROM unnest(v_pool_ids, v_stripes) AS u(pool_id, stripe)
         GROUP BY u.pool_id, u.stripe
-        ORDER BY u.pool_id, u.stripe
-    LOOP
-        UPDATE horsies_queue_permit_stripes
-        SET free = free + v_stripe.delta
-        WHERE pool_id = v_stripe.pool_id
-          AND stripe = v_stripe.stripe;
-    END LOOP;
+    ) h;
 
     -- Owe one route notice per distinct affected route.
     FOR v_route_id IN

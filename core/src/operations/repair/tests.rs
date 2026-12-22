@@ -45,6 +45,20 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 /// connection.
 const UNUSED_URL: &str = "postgresql://postgres@127.0.0.1:1/horsies_v10r_unused";
 
+/// The record of a call is gone for a repeat only: the caller of a repeat gets
+/// that answer, also from a call that does not list it; a first copy keeps its
+/// own list.
+#[test]
+fn only_a_repeat_adds_the_answer_that_its_record_is_gone() {
+    let listed: &'static [RefusalCode] = &[RefusalCode::OutcomeUnknown];
+
+    assert_eq!(*refusals_of_copy(CallCopy::First, listed), *listed);
+    assert_eq!(
+        *refusals_of_copy(CallCopy::Repeat, listed),
+        [RefusalCode::OutcomeUnknown, RefusalCode::OutcomeUnknowable]
+    );
+}
+
 fn scripted_connection() -> Connected {
     Connected::new(
         ConnectedScope::WakeUpChild {
@@ -772,5 +786,174 @@ async fn a_signal_with_a_dedup_key_whose_reply_is_lost_after_the_commit_is_calle
     );
     assert_eq!(script.tries(), 2);
     assert_eq!(counts.snapshot().lost_reply_called_again, 1);
+    h.teardown().await;
+}
+
+/// A [`FaultScript`] that ends a workflow run after a try that failed, before
+/// the next try: the run of a lost call can end while the call waits.
+struct EndsARunAfterTheLostTry {
+    script: Arc<FaultScript>,
+    url: String,
+    run: Uuid,
+    retention_class_id: i16,
+}
+
+impl sealed::Sealed for EndsARunAfterTheLostTry {}
+
+impl TestFaultHooks for EndsARunAfterTheLostTry {
+    fn guard_crash<'a>(
+        &'a self,
+        apply: OperationFuture<'a, AnyAnswer>,
+    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        Box::pin(async move {
+            let tried = self.script.guard_crash(apply).await;
+            if tried.is_err() {
+                let client = crate::test_support::connect(&self.url).await;
+                let _ended = client
+                    .query_one(
+                        "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                        &[&self.run, &self.retention_class_id],
+                    )
+                    .await
+                    .expect("end the run");
+            }
+            tried
+        })
+    }
+
+    fn take_lost_reply(&self, call: CallName) -> LostReplyArm {
+        self.script.take_lost_reply(call)
+    }
+
+    fn recover_after_crash(&self, point: CrashPoint) -> RecoveryFuture<'_> {
+        self.script.recover_after_crash(point)
+    }
+}
+
+/// A signal-or-start of `dur.repair` with one key for every call, whose window
+/// ends with the run, and with the dedup key `dedup_key`.
+fn keyed_signal_or_start(
+    retention_class_id: i16,
+    dedup_key: &str,
+) -> crate::operations::sends::signals::SignalOrStartWorkflow {
+    use crate::operations::sends::signals::SignalOrStartWorkflow;
+    use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalOrStartRequest};
+    use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+    let mut item =
+        WorkflowStartItem::new("dur.repair", Some(1), retention_class_id, b"{}".to_vec());
+    item.once = Some(crate::core::SendOnce::new("repair-sos", 0).expect("a key"));
+    let request = SignalOrStartRequest {
+        start: prepare_workflow_start(&item, &Default::default()).expect("a start"),
+        signal_name: "approval".to_owned(),
+        payload: b"\"yes\"".to_vec(),
+        match_key: SignalMatchKey::NoKey,
+        dedup: SignalDedup::ByKey(dedup_key.to_owned()),
+    };
+    SignalOrStartWorkflow::prepare(request, WorkflowForm::DurableFunction).expect("a valid call")
+}
+
+/// The signal of the lost call is in the run that the key named then. The run
+/// ends before the next try, so the key lets a call start a new run.
+#[tokio::test]
+async fn a_signal_or_start_with_a_dedup_key_whose_run_ends_before_it_is_called_again_is_applied_once(
+) {
+    use crate::workflow_engine::port_tests::support::{
+        GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+    };
+    use crate::workflow_engine::signals::{signal_or_start, SignalOrStartAnswer, SignalSendAnswer};
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph("dur.repair")
+    }
+    .with_signal("approval", 2);
+    let cfg = HarnessConfig::default()
+        .with_workflow(durable)
+        .observing_all_definitions();
+    let h = GraphTestHarness::new(cfg).await;
+    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let first = keyed_signal_or_start(h.workflow_class_id, "approval-1");
+    let run = first.new_run_id();
+    let started = signal_or_start(&h.pool, StatementLog::Off, None, None, first.prepared())
+        .await
+        .expect("the key is free");
+    assert!(started.started_run(run), "got {started:?}");
+    let op = keyed_signal_or_start(h.workflow_class_id, "approval-2");
+    let LostReplyRepair::Repeat(lost) = op.lost_reply() else {
+        panic!("a signal-or-start is repaired by its record");
+    };
+    let faults = FaultSeam::TestRuntime(Arc::new(EndsARunAfterTheLostTry {
+        script: FaultScript::new(vec![Step::CommitThenLoseReply], lost),
+        url: h.db.url().to_owned(),
+        run,
+        retention_class_id: h.workflow_class_id,
+    }));
+    let within = bound(10_000);
+    let answer =
+        dispatch_within_bound(&on, op, CallMode::FIRST_FROM_APP, &faults, &within.call()).await;
+    assert!(
+        matches!(
+            answer,
+            Ok(SignalOrStartAnswer::SignaledOpenRun {
+                workflow_run_id,
+                signal: SignalSendAnswer::AlreadyApplied { .. },
+                ..
+            }) if workflow_run_id == run
+        ),
+        "the lost call signaled {run}, and the call again answered {answer:?}"
+    );
+    assert_eq!(within.counts.snapshot().lost_reply_called_again, 1);
+    h.teardown().await;
+}
+
+/// The key of the lost start is kept until its run ends. The run ends before
+/// the next try: the key row still names the run, and its window passed.
+#[tokio::test]
+async fn a_keyed_start_whose_run_ends_before_it_is_called_again_answers_its_own_run() {
+    use crate::operations::sends::workflow_start::StartWorkflow;
+    use crate::workflow_engine::port_tests::support::{
+        GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+    };
+    use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+    use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph("dur.repair")
+    };
+    let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
+    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let mut item =
+        WorkflowStartItem::new("dur.repair", Some(1), h.workflow_class_id, b"{}".to_vec());
+    item.once = Some(crate::core::SendOnce::new("repair-start", 0).expect("a key"));
+    let prepared = prepare_workflow_start(&item, &Default::default()).expect("a start");
+    let run = prepared.workflow_run_id;
+    let op =
+        StartWorkflow::of_prepared(prepared, WorkflowForm::DurableFunction).expect("a start op");
+    let LostReplyRepair::Repeat(lost) = op.lost_reply() else {
+        panic!("a start is repaired by its record");
+    };
+    let faults = FaultSeam::TestRuntime(Arc::new(EndsARunAfterTheLostTry {
+        script: FaultScript::new(vec![Step::CommitThenLoseReply], lost),
+        url: h.db.url().to_owned(),
+        run,
+        retention_class_id: h.workflow_class_id,
+    }));
+    let within = bound(10_000);
+    let bounds = within.call();
+    let called = dispatch_within_bound(&on, op, CallMode::FIRST_FROM_APP, &faults, &bounds);
+    let answer = crate::caught_future::caught(called).await;
+    let own_run = match &answer {
+        Ok(Ok(answered)) => match answered.answer.item {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => Some(workflow_run_id),
+            StartWorkflowItemOutcome::Replayed { .. } => None,
+        },
+        Ok(Err(_)) | Err(_) => None,
+    };
+    assert_eq!(
+        own_run,
+        Some(run),
+        "the lost start made {run}, and the call again gave {answer:?}"
+    );
     h.teardown().await;
 }

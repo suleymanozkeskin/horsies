@@ -48,7 +48,9 @@ use crate::workflow_engine::lifecycle::{
     CommandError, CommandOutcome, CommandRefusal, CommandTarget, InboxCommand, NoWriteAnswer,
     Swapped, TransitionEvent, WorkflowRunCommand, WrittenAnswer,
 };
-use crate::workflow_engine::signals::target_run::{arm_run_wake_in_tx, RunWake, TargetRunFacts};
+use crate::workflow_engine::signals::target_run::{
+    arm_run_wake_in_tx, reroute_waiting_entry_in_tx, RunWake, TargetRunFacts,
+};
 
 pub(super) use replay::{end_wake_up_of_unsettled_move, UnsettledMove};
 pub(crate) use replay::{settle_move_replay, MoveReplay, VersionPair};
@@ -345,7 +347,10 @@ async fn apply_version_move_in(
         ..target.wake.clone()
     };
     match arm_run_wake_in_tx(tx, log, command.target, &facts, deadline).await? {
-        RunWake::Armed | RunWake::NoWakeInState => {}
+        RunWake::Armed | RunWake::WaitsForItsStart => {}
+        RunWake::NoWakeInState => {
+            reroute_waiting_entry_in_tx(tx, log, command.target, &facts, deadline).await?;
+        }
     }
     Ok(match transition {
         MoveTransition::Record { .. } => WrittenAnswer::VersionMoveRecorded {

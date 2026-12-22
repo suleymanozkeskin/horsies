@@ -20,7 +20,9 @@ use crate::events::FeedNotice;
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::refusal::RefusalCode;
 use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::{idle_child_recording_pid, TestDir};
+use crate::worker::executor::slots::scripted::{
+    idle_child_recording_pid, idle_child_until_its_boots_fail, TestDir,
+};
 use crate::worker::executor::supervisor::ChildCommand;
 use crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE;
 use crate::worker_manifest::tests::{manifest, named, parsed};
@@ -320,6 +322,80 @@ async fn serve_answers_the_schema_refusal_when_a_breaking_migration_commits_whil
         "the caller's token was never cancelled"
     );
     database.drop().await;
+}
+
+/// The pid of the one child of the worker, in `pid_file`, once the worker
+/// serves: the snapshot of its serve loop names a child process.
+async fn child_of_the_serving_worker(database: &TestDatabase, pid_file: &str) -> libc::pid_t {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let row = database
+                .client()
+                .query_opt(
+                    "SELECT 1 FROM horsies.horsies_worker_states \
+                     WHERE child_process_count = 1 LIMIT 1",
+                    &[],
+                )
+                .await;
+            if let Ok(Some(_serving)) = row {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the worker serves with its child");
+    std::fs::read_to_string(pid_file)
+        .expect("the child wrote its pid")
+        .trim()
+        .parse()
+        .expect("one child ran so far")
+}
+
+/// A worker whose child dies while it serves, and whose replacement children
+/// end before they are ready, stops by itself, and `serve` answers the
+/// refusal of the cause: the boot attempts that were used, or the start hook
+/// that failed. Its process ends with the exit code of a deployment problem
+/// and its supervisor sees it. The stop token of the caller was never
+/// cancelled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serve_answers_the_refusal_of_its_children_when_none_can_start_again_while_it_runs() {
+    let hook_failed = crate::worker::executor::protocol::CHILD_HOOK_FAILED_EXIT_CODE;
+    for (boot_exit, code) in [
+        (3, RefusalCode::ChildBootAttemptsExhausted),
+        (hook_failed, RefusalCode::ChildStartHookFailed),
+    ] {
+        let database = TestDatabase::create_empty().await;
+        let dir = TestDir::new();
+        let (pid_file, boot_failure) = (dir.file("child.pid"), dir.file("boot.failure"));
+        let command =
+            idle_child_until_its_boots_fail(Path::new(&pid_file), Path::new(&boot_failure));
+        let client = client_with_worker(database.url(), &command);
+        let stop = CancellationToken::new();
+        let serving = tokio::spawn({
+            let stop = stop.clone();
+            async move { client.serve(stop).await }
+        });
+        let child = child_of_the_serving_worker(&database, &pid_file).await;
+
+        std::fs::write(&boot_failure, boot_exit.to_string()).expect("make every boot fail");
+        // SAFETY: SIGKILL to the child of this worker, which the worker has
+        // not reaped: it serves.
+        unsafe { libc::kill(child, libc::SIGKILL) };
+        let refused = tokio::time::timeout(Duration::from_secs(60), serving)
+            .await
+            .expect("the worker stops by itself within its bound")
+            .expect("the serve task ends")
+            .expect_err("serve answers the refusal of its children");
+
+        assert_eq!(refused.code(), code);
+        assert!(matches!(refused.kind, RefusalKind::Deploy(_)));
+        assert!(
+            !stop.is_cancelled(),
+            "the caller's token was never cancelled"
+        );
+        database.drop().await;
+    }
 }
 
 const SERVE_EXIT_PROBE_ENV: &str = "HORSIES_TEST_SERVE_PROCESS_EXIT_PROBE";

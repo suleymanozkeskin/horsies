@@ -45,7 +45,9 @@ use crate::host::attempt_scope::{with_async_attempt, with_blocking_attempt};
 use crate::host::{AppCode, HostedCode, WorkflowCodeKey};
 use crate::operations::{CallOrigin, QueuedAttempt};
 use crate::refusal::RegisteredName;
-use crate::worker::claim_pass::{BeginRoom, PreparedBegunAttempt, PreparedBegunWakeUp};
+use crate::worker::claim_pass::{
+    BeginRoom, ClaimPassEnd, PreparedBegunAttempt, PreparedBegunWakeUp, UnbegunClaim,
+};
 use crate::worker::executor::child_host::{
     with_test_blocking_run_scope, with_test_run_scope, TestRunFacts,
 };
@@ -55,17 +57,28 @@ use crate::worker::executor::slots::{ClaimedTask, Settlement};
 use crate::worker::from_manifest::claimed::claimed_task_of;
 use crate::worker::probation::{ChildExitTrigger, ChildOccupantFacts};
 use crate::worker::scheduler::service::{SchedulerConfig, SchedulerService, SchedulerStop};
-use crate::worker::worker::{ChildExitInput, ExitedOccupant, WorkerCoordinatorError};
+use crate::worker::worker::{
+    ChildExitInput, ConfirmationBeginError, ExitedOccupant, WorkerCoordinatorError,
+};
 use crate::workflow_engine::durable::{
     database_step_app_database, run_hosted_wake_up, DurableRunOptions, DurableTurnOutcome,
 };
 use crate::workflow_engine::graph_runtime::GraphBuilderRegistry;
 use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOptions};
-use crate::workflow_engine::wake_up::{is_transient_wake_up_db_error, BegunWakeUp};
+use crate::workflow_engine::wake_up::{
+    is_transient_wake_up_db_error, BegunWakeUp, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS,
+};
 
 /// The wake-up time limit that the durable engine gets in a runtime.
 const WAKE_UP_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// The time after which a durable wake-up that gave no end is stuck: its time
+/// limit, and the cancel grace that the host of a child process gives to a
+/// stopped wake-up.
+const WAKE_UP_STUCK_AFTER: std::time::Duration = WAKE_UP_TIME_LIMIT.saturating_add(
+    std::time::Duration::from_micros(DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS),
+);
 
 /// The text of the end of an attempt whose child died in its body.
 const CHILD_DIED_TEXT: &str =
@@ -147,12 +160,46 @@ fn coordinator_error(stage: &'static str, error: &WorkerCoordinatorError) -> Ste
     }
 }
 
+fn confirmation_error(error: &ConfirmationBeginError) -> StepError {
+    StepError::Engine {
+        stage: "attempt confirmation",
+        cause: error.to_string(),
+        retryable: match error {
+            ConfirmationBeginError::HeldPastSelfStop { .. } => true,
+            ConfirmationBeginError::Refused { .. }
+            | ConfirmationBeginError::NotHeld { .. }
+            | ConfirmationBeginError::StoppedEndNotMade { .. } => false,
+        },
+    }
+}
+
 fn broker_error(stage: &'static str, error: &crate::broker::error::BrokerError) -> StepError {
     StepError::Engine {
         stage,
         cause: error.to_string(),
         retryable: is_transient_wake_up_db_error(error),
     }
+}
+
+fn overran_time_limit(workflow_run_id: Uuid) -> StepError {
+    StepError::WakeUpOverranTimeLimit {
+        workflow_run_id,
+        limit: WAKE_UP_TIME_LIMIT,
+    }
+}
+
+/// Runs the durable wake-up `run` of `workflow_run_id`, for at most
+/// [`WAKE_UP_STUCK_AFTER`]. A step whose code does not stop gives its wake-up
+/// no end, and this runtime has no child process that ends with the code.
+///
+/// Errors: [`StepError::WakeUpOverranTimeLimit`]; `run` is dropped then.
+async fn run_until_stuck<T>(
+    workflow_run_id: Uuid,
+    run: impl std::future::Future<Output = T>,
+) -> Result<T, StepError> {
+    tokio::time::timeout(WAKE_UP_STUCK_AFTER, run)
+        .await
+        .map_err(|_elapsed| overran_time_limit(workflow_run_id))
 }
 
 /// What a step needs of its runtime.
@@ -359,21 +406,19 @@ impl Stepper<'_> {
             app_facts: self.app_facts.clone(),
             faults: self.attempt_faults(),
         };
-        let report = run_hosted_wake_up(
+        let run = Box::pin(run_hosted_wake_up(
             Arc::clone(&self.worker.pool),
             crate::broker::core_rows::StatementLog::Off,
             begun,
             &options,
             hosted,
             durable.body.as_ref(),
-        )
-        .await
-        .map_err(|error| broker_error("durable wake-up", &error))?;
+        ));
+        let report = run_until_stuck(wake_up.workflow_run_id, run)
+            .await?
+            .map_err(|error| broker_error("durable wake-up", &error))?;
         if let DurableTurnOutcome::WakeUpTimeLimit { .. } = report.outcome {
-            return Err(StepError::WakeUpOverranTimeLimit {
-                workflow_run_id: wake_up.workflow_run_id,
-                limit: WAKE_UP_TIME_LIMIT,
-            });
+            return Err(overran_time_limit(wake_up.workflow_run_id));
         }
         Ok(())
     }
@@ -402,6 +447,16 @@ impl Stepper<'_> {
             .run_claim_turn(&self.worker.stop, NonZeroUsize::MIN, room)
             .await
             .map_err(|error| coordinator_error("attempt claim", &error))?;
+        if let ClaimPassEnd::Failed(failure) = turn.end {
+            return Err(StepError::Engine {
+                stage: "attempt claim",
+                cause: failure.cause,
+                retryable: failure.retryable,
+            });
+        }
+        for unbegun in &turn.unbegun {
+            self.release_unbegun(unbegun).await?;
+        }
         let mut begun: Vec<PreparedBegunAttempt> = turn
             .ready_to_dispatch
             .into_iter()
@@ -412,9 +467,9 @@ impl Stepper<'_> {
             let began = coordinator
                 .begin_attempt_confirmation(confirmation)
                 .await
-                .map_err(|error| coordinator_error("attempt confirmation", &error))?;
+                .map_err(|error| confirmation_error(&error))?;
             if let crate::worker::worker::AttemptConfirmationBegin::Begun(attempt) = began {
-                begun.push(attempt);
+                begun.push(*attempt);
             }
         }
         let did_work = !begun.is_empty()
@@ -428,6 +483,23 @@ impl Stepper<'_> {
             true => StepWork::Ran,
             false => StepWork::NothingDue,
         })
+    }
+
+    /// Releases the claim `unbegun`, which the claim turn did not begin.
+    async fn release_unbegun(&self, unbegun: &UnbegunClaim) -> Result<(), StepError> {
+        let settlement = self
+            .worker
+            .writer
+            .release_unreached(&unbegun.claimed, unbegun.due)
+            .await;
+        unbegun.hold.settled_as(settlement);
+        match unwritten(settlement) {
+            None => Ok(()),
+            Some(settlement) => Err(StepError::EndNotWritten {
+                task_run_id: unbegun.claimed.task_run_id,
+                settlement,
+            }),
+        }
     }
 
     async fn run_attempt(&self, attempt: PreparedBegunAttempt) -> Result<(), StepError> {
@@ -444,6 +516,7 @@ impl Stepper<'_> {
         let read = read_end_of(&task, result);
         crash_site(CrashPoint::BeforeEndCommit);
         let settlement = self.worker.writer.write_end(&task, read).await;
+        attempt.hold.settled_as(settlement);
         if let Some(settlement) = unwritten(settlement) {
             return Err(StepError::EndNotWritten {
                 task_run_id: attempt.task_run_id,
@@ -744,9 +817,30 @@ fn read_end_of(task: &ClaimedTask, result: StandInResult) -> ReadEnd {
             exit_facts: None,
             retry_delay: compute_retry_delay(task, Some(&error_code)),
             error_code,
-            error_message: error_message.unwrap_or_default(),
+            error_message,
             error_data,
             retry_placement: RetryPlacement::SameClass,
         },
+    }
+}
+
+#[cfg(test)]
+mod stuck_wake_up_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn a_wake_up_that_gives_no_end_fails_its_step_as_an_overrun() {
+        let run = Uuid::from_u128(7);
+        let started = tokio::time::Instant::now();
+        let ended = run_until_stuck(run, std::future::pending::<()>()).await;
+        assert!(
+            matches!(
+                ended,
+                Err(StepError::WakeUpOverranTimeLimit { workflow_run_id, .. })
+                    if workflow_run_id == run
+            ),
+            "{ended:?}"
+        );
+        assert!(started.elapsed() >= WAKE_UP_STUCK_AFTER);
     }
 }

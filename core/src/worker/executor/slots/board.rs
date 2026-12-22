@@ -9,26 +9,31 @@
 //! Each slot has the phase of the child that it serves. A shared slot also
 //! has the closed children that drain beside it ([`DrainingChild`]), each in
 //! its own task: each child has its own entry, so an update of one never
-//! changes the others.
+//! changes the others. Any slot also has the killed children that left it
+//! before their exit was seen ([`KilledChild`]).
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::ops::Range;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use chrono::{DateTime, Utc};
 use std::num::NonZeroU32;
-use tokio::sync::Notify;
+use tokio::sync::{watch, Notify};
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use super::budgets::{DrainingSeats, SlotService};
 use super::dispatch::ExecutionMode;
+use super::unseen_exit::{SeatLeaseBound, UnseenExits};
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::executor::protocol::{ProcessId, RssReading};
 use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::AttemptRoute;
-use crate::worker::executor::supervisor::{BootFailure, BootFailureCause, PoolAtFailure};
+use crate::worker::executor::supervisor::{
+    BootFailure, BootFailureCause, ChildLost, ExitState, PoolAtFailure,
+};
+use crate::worker::liveness::WorkerLivenessTiming;
 
 /// A slot that is down after a boot failure that can clear.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,9 +49,11 @@ pub struct DownState {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SlotPhase {
     Booting,
-    /// A child serves: an isolated child idle or busy, a shared child open.
+    /// A child serves with `runs` occupants: an isolated child idle (0) or
+    /// busy (1), a shared child open.
     Serving {
         pid: ProcessId,
+        runs: u32,
     },
     /// A shared child takes no new task; `runs` tasks are still on it.
     Closing {
@@ -174,6 +181,9 @@ struct BoardSlot {
     rss: LastRss,
     /// The closed children that drain beside the child of `phase`.
     draining: Vec<DrainingEntry>,
+    /// The killed children that left the slot before their exit was seen, one
+    /// per process that is still there.
+    killed: Vec<KilledChild>,
 }
 
 /// The last RSS reading of a child, for the worker snapshot.
@@ -281,15 +291,29 @@ impl DrainingChild {
     }
 }
 
-/// The children of one shared slot, read under one lock: the phase of the
-/// child that it serves, and the closed children that drain beside it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SharedSlotChildren {
-    pub phase: SlotPhase,
-    pub draining: Vec<DrainingChild>,
+/// A child that the worker killed and that left its slot before its exit
+/// was seen: it may still run its occupants, so the board keeps it until its
+/// exit is seen.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KilledChild {
+    pub pid: ProcessId,
+    /// The occupants that it held when it left its slot.
+    pub runs: u32,
+    /// The stuck ones of them.
+    pub stuck: u32,
 }
 
-impl SharedSlotChildren {
+/// The children of one slot, read under one lock: the phase of the child
+/// that it serves, the closed children that drain beside it, and the killed
+/// children whose exit is not seen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SlotChildren {
+    pub phase: SlotPhase,
+    pub draining: Vec<DrainingChild>,
+    pub killed: Vec<KilledChild>,
+}
+
+impl SlotChildren {
     /// The seats that all closed children of the slot hold, for the claim
     /// budget: none when no child drains.
     pub fn draining_seats(&self) -> DrainingSeats {
@@ -309,7 +333,7 @@ impl SharedSlotChildren {
 /// `Closing` hold one. Pure.
 fn child_of(phase: &SlotPhase) -> Option<ProcessId> {
     match phase {
-        SlotPhase::Serving { pid } | SlotPhase::Closing { pid, .. } => Some(*pid),
+        SlotPhase::Serving { pid, .. } | SlotPhase::Closing { pid, .. } => Some(*pid),
         SlotPhase::Booting | SlotPhase::Retiring | SlotPhase::Down(_) => None,
     }
 }
@@ -406,6 +430,8 @@ pub struct PoolBoard {
     notices: NoticeRoute,
     /// Where the `attempt_call` frames of the children go.
     attempts: AttemptRoute,
+    /// The occupants of the lost children whose exit is not seen.
+    unseen_exits: UnseenExits,
 }
 
 impl PoolBoard {
@@ -427,6 +453,7 @@ impl PoolBoard {
                 booted: BootedOnce::No,
                 rss: LastRss::NoChild,
                 draining: Vec::new(),
+                killed: Vec::new(),
             })
             .collect();
         Self {
@@ -448,6 +475,16 @@ impl PoolBoard {
             telemetry: WorkerTelemetry::Off,
             notices: NoticeRoute::Dropped,
             attempts: AttemptRoute::NotServed,
+            unseen_exits: UnseenExits::new(SeatLeaseBound::of(&WorkerLivenessTiming::default())),
+        }
+    }
+
+    /// This board, whose lost children with no exit seen hold their
+    /// occupants for at most `bound`.
+    pub fn with_seat_lease_bound(self, bound: SeatLeaseBound) -> Self {
+        Self {
+            unseen_exits: UnseenExits::new(bound),
+            ..self
         }
     }
 
@@ -542,7 +579,10 @@ impl PoolBoard {
             let class = slots.slots[index].class;
             let slot = &mut slots.slots[index];
             slot.booted = BootedOnce::Yes;
-            slot.phase = SlotPhase::Serving { pid: child.pid };
+            slot.phase = SlotPhase::Serving {
+                pid: child.pid,
+                runs: 0,
+            };
             slot.rss = LastRss::Read {
                 pid: child.pid,
                 rss: child.rss,
@@ -598,7 +638,6 @@ impl PoolBoard {
         Ok(baselines)
     }
 
-    #[cfg(test)]
     /// Wait for the baseline of the first ready child of a kind that had no
     /// ready child in the first generation. Each kind comes at most once; a
     /// kind of the first generation never comes.
@@ -711,6 +750,63 @@ impl PoolBoard {
         slot.draining.retain(|entry| entry.pid != pid);
     }
 
+    /// The killed child `child` left slot `index`: while `exit` does not
+    /// show its exit, it is one of the killed children of the slot. A
+    /// draining child becomes a killed one under one lock, so a reader never
+    /// counts it twice. A child whose exit was seen adds nothing.
+    pub(crate) fn keep_killed_until_exit(
+        self: &Arc<Self>,
+        index: usize,
+        child: KilledChild,
+        mut exit: watch::Receiver<ExitState>,
+    ) {
+        if *exit.borrow() != ExitState::Running {
+            return;
+        }
+        {
+            let mut slots = self.lock();
+            let slot = &mut slots.slots[index];
+            slot.draining.retain(|entry| entry.pid != child.pid);
+            slot.killed.push(child);
+        }
+        let board = Arc::downgrade(self);
+        drop(tokio::spawn(async move {
+            // The wait also ends when the spawner ended at the stop of the
+            // worker: no exit can be seen any more.
+            drop(exit.wait_for(|state| *state != ExitState::Running).await);
+            if let Some(board) = board.upgrade() {
+                board.lock().slots[index]
+                    .killed
+                    .retain(|killed| killed.pid != child.pid);
+            }
+        }));
+    }
+
+    /// Calls `settle` with the loss `lost` of a child once none of its code
+    /// can still write: now when its exit was seen, else when `exit` shows
+    /// it, at the latest at the seat lease bound of the board. At the drain
+    /// deadline of the stop, `settle` is dropped and never called.
+    ///
+    /// The caller killed the child, waited one kill wait for its exit, and
+    /// ended the leases of its occupants.
+    pub(super) fn settle_loss<F>(
+        &self,
+        lost: ChildLost,
+        exit: watch::Receiver<ExitState>,
+        settle: F,
+    ) where
+        F: FnOnce(&ChildLost) + Send + 'static,
+    {
+        self.unseen_exits
+            .settle(lost, exit, self.drain_deadline.clone(), settle);
+    }
+
+    /// Waits until no occupant of a lost child waits for an exit that was
+    /// not seen.
+    pub(super) async fn no_unseen_exit_waits(&self) {
+        self.unseen_exits.none_waits().await;
+    }
+
     /// The child `pid` of slot `index` reported `rss` in a result frame: it
     /// is the last reading of the child of the slot's phase, or of the
     /// slot's draining child, whichever `pid` is. A reading of a child that
@@ -773,18 +869,19 @@ impl PoolBoard {
             .collect()
     }
 
-    /// The children of the slots of the shared `class`, in slot order, read
-    /// under one lock: a hand-off moves a child from the phase of its slot
-    /// to its draining child at once, so a reader never counts it twice or
-    /// not at all.
-    pub fn shared_slots_of(&self, class: ExecutionMode) -> Vec<SharedSlotChildren> {
+    /// The children of the slots of `class`, in slot order, read under one
+    /// lock: a hand-off moves a child from the phase of its slot to its
+    /// draining child at once, so a reader never counts it twice or not at
+    /// all. A slot of the isolated class has no draining child.
+    pub fn slot_children_of(&self, class: ExecutionMode) -> Vec<SlotChildren> {
         self.lock()
             .slots
             .iter()
             .filter(|slot| slot.class == class)
-            .map(|slot| SharedSlotChildren {
+            .map(|slot| SlotChildren {
                 phase: slot.phase.clone(),
                 draining: slot.draining.iter().map(DrainingChild::of).collect(),
+                killed: slot.killed.clone(),
             })
             .collect()
     }
@@ -875,7 +972,6 @@ impl PoolBoard {
         self.failed.cancel();
     }
 
-    #[cfg(test)]
     /// Wait until the pools fail, and return the failure that won (Python
     /// `SlotPool.wait_failed`). Waits forever on pools that never fail.
     pub async fn wait_failed(&self) -> PoolFailure {

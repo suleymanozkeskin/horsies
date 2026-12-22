@@ -29,6 +29,7 @@ use crate::client::{
     LogFormat, MetricsPort, OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::rerun::CallerTransaction;
 use crate::core::value_codec::ValueCodec;
@@ -432,6 +433,17 @@ pub(crate) fn run_of(value: &Value) -> Uuid {
 /// Sends a run of `plain_task`, begins its attempt and ends it failed: a
 /// source that a rerun accepts.
 pub(crate) async fn failed_task_run(fixture: &TaskSendFixture) -> Uuid {
+    let item = TaskSendItem::new(
+        "plain_task",
+        fixture.period_14d_class,
+        b"{\"s\":1}".to_vec(),
+    );
+    failed_run_of(fixture, &item).await
+}
+
+/// Sends the run `item`, begins its attempt and ends it failed. The input may
+/// have any size that the registered limit accepts.
+pub(crate) async fn failed_run_of(fixture: &TaskSendFixture, item: &TaskSendItem) -> Uuid {
     sql::query(
         "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
          VALUES (9101, 'CUSTOM_FAIL') ON CONFLICT (code) DO NOTHING",
@@ -439,12 +451,8 @@ pub(crate) async fn failed_task_run(fixture: &TaskSendFixture) -> Uuid {
     .execute(&fixture.pool)
     .await
     .expect("seed an error code");
-    let item = TaskSendItem::new(
-        "plain_task",
-        fixture.period_14d_class,
-        b"{\"s\":1}".to_vec(),
-    );
-    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepares");
+    let config = PrepareSendConfig::default().with_stored_value_limit(STORED_VALUE_MAXIMUM);
+    let prepared = prepare_task_send(item, &config).expect("prepares");
     let sent = send_task(
         &fixture.core,
         StatementLog::Off,
@@ -480,7 +488,7 @@ pub(crate) async fn failed_task_run(fixture: &TaskSendFixture) -> Uuid {
              p_error_message => 'boom')",
     )
     .bind(id)
-    .bind(fixture.period_14d_class)
+    .bind(item.retention_class_id)
     .bind(fixture.ids.worker_id)
     .bind(generation)
     .fetch_one(&fixture.pool)

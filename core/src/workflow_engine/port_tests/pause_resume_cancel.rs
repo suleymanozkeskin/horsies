@@ -1,21 +1,26 @@
 //! Live PostgreSQL tests for graph operator commands: pause/resume parking,
 //! cancel with `WaitingOrClaimedOnly` vs `IncludeRunning`, cancelling an
 //! unbuilt `build_stage = 2` graph without invoking its builder, `fail`
-//! refusing paused and active runs and failing a quarantined run, and the
-//! refusal of a command on an ended run.
+//! refusing paused and active runs and failing a quarantined run, a command
+//! between the last slice of a graph and the write of its end, and the refusal
+//! of a command on an ended run.
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use serde_json::json;
+use uuid::Uuid;
 
+use crate::broker::core_rows::StatementLog;
 use crate::catalog::{EndingTaskPolicy, GraphBuildStage, QuarantineReason, WorkflowRunState};
 use crate::core::history::reads::DecodedValue;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
 use crate::workflow_engine::lifecycle::{CommandError, CommandRefusal, WorkflowRunCommandAction};
+use crate::workflow_engine::port_tests::gated_wake_ups::overtaken_after_commit;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, TaskHandlerOutcome};
+use crate::workflow_engine::steps::execute_graph_wake_up;
 
 #[tokio::test]
 async fn cancel_before_first_wake_up_ends_stage_2_graph_without_running_builder() {
@@ -216,5 +221,93 @@ async fn a_paused_run_resumes_to_completion_and_a_fail_ends_a_quarantined_run_wi
     assert_eq!(failure.code, "FAILED_BY_OPERATOR");
     assert_eq!(failure.message.as_deref(), Some("operator test"));
 
+    h.teardown().await;
+}
+
+const CANCEL: WorkflowRunCommandAction = WorkflowRunCommandAction::Cancel {
+    running_steps: EndingTaskPolicy::IncludeRunning,
+};
+const FAIL: WorkflowRunCommandAction = WorkflowRunCommandAction::Fail {
+    running_steps: EndingTaskPolicy::IncludeRunning,
+};
+
+/// Runs a graph of one task up to its last wake-up; the task ends as
+/// `task_end`. The slice of that wake-up decides the end of the graph, and
+/// `command` commits before the end is written. Gives the run.
+async fn command_before_the_end_is_written(
+    h: &GraphTestHarness,
+    task_end: TaskHandlerOutcome,
+    command: WorkflowRunCommandAction,
+) -> Uuid {
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _built = h.pump_one_wake_up(None).await.expect("the build");
+    let step = h.claim_and_begin_one_task().await.expect("the task step");
+    h.finish_running_attempt(&step, task_end, None).await;
+    let last = h.begin_next_wake_up_of("wf.main").await;
+    let wake_up = Box::pin(execute_graph_wake_up(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        &last,
+        &h.builders,
+        h.wake_up_options.clone(),
+        None,
+    ));
+    let answer = overtaken_after_commit(1, wake_up, h.command_applies(run, command)).await;
+    assert!(
+        answer.is_ok(),
+        "{command:?} before the end is written fails the wake-up: {answer:?}"
+    );
+    while h.pump_one_wake_up(None).await.is_some() {}
+    run
+}
+
+async fn graph_of_one_task() -> GraphTestHarness {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "only",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    h
+}
+
+/// A command that commits before the end of a completed graph is written has
+/// decided the end of the run.
+#[tokio::test]
+async fn a_command_that_commits_before_a_completed_graph_writes_its_end_ends_the_run() {
+    let h = graph_of_one_task().await;
+    for (command, end) in [
+        (CANCEL, WorkflowRunState::Cancelled),
+        (FAIL, WorkflowRunState::Failed),
+    ] {
+        let completed = TaskHandlerOutcome::ok_json(&json!("done"));
+        let run = command_before_the_end_is_written(&h, completed, command).await;
+        assert_eq!(
+            h.read_run(run, None).await.run.state,
+            end,
+            "the end of {command:?} stands"
+        );
+    }
+    h.teardown().await;
+}
+
+/// The same for a graph that failed: the stored error is the error of the end
+/// that was first.
+#[tokio::test]
+async fn a_fail_that_commits_before_a_failed_graph_writes_its_end_keeps_its_error() {
+    let h = graph_of_one_task().await;
+    let failed = TaskHandlerOutcome::fail("USER_ERR", "the step failed");
+    let run = command_before_the_end_is_written(&h, failed, FAIL).await;
+    let ended = h.read_run(run, None).await;
+    assert_eq!(ended.run.state, WorkflowRunState::Failed);
+    let failure = ended.failure.expect("the stored error of the run");
+    assert_eq!(failure.code, "FAILED_BY_OPERATOR");
     h.teardown().await;
 }

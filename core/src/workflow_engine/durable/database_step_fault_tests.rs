@@ -187,7 +187,10 @@ fn plaintext_proxy_url(proxy: &TaskFaultProxy, db_url: &str) -> String {
 
 /// Opens and warms the one plaintext connection of the proxy pool before a
 /// fault is armed.
-async fn warm_plaintext_proxy_pool(proxy: &TaskFaultProxy, db_url: &str) -> Arc<CorePool> {
+pub(super) async fn warm_plaintext_proxy_pool(
+    proxy: &TaskFaultProxy,
+    db_url: &str,
+) -> Arc<CorePool> {
     let pool = Arc::new(
         crate::broker::pools::session_core_pool_for_test_url_with_timeout(
             &plaintext_proxy_url(proxy, db_url),

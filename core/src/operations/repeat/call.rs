@@ -181,10 +181,10 @@ impl Repeatable for SendTask {
     fn repeat<'a>(
         self,
         on: &'a Connected,
-        _origin: CallOrigin,
+        origin: CallOrigin,
     ) -> OperationFuture<'a, (<SendTask as CoreOperation>::Answer, FirstCall)> {
         Box::pin(async move {
-            let (answer, committed) = self.apply_repeat(on).await?;
+            let (answer, committed) = self.apply_repeat(on, origin).await?;
             Ok((answer, FirstCall::of_committed(committed)))
         })
     }
@@ -194,10 +194,10 @@ impl Repeatable for SendTaskBatch {
     fn repeat<'a>(
         self,
         on: &'a Connected,
-        _origin: CallOrigin,
+        origin: CallOrigin,
     ) -> OperationFuture<'a, (<SendTaskBatch as CoreOperation>::Answer, FirstCall)> {
         Box::pin(async move {
-            let (answer, committed) = self.apply_repeat(on).await?;
+            let (answer, committed) = self.apply_repeat(on, origin).await?;
             Ok((answer, FirstCall::of_committed(committed)))
         })
     }

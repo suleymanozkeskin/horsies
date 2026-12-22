@@ -1693,7 +1693,7 @@ pub struct SuspectGroup {
     pub runs: Vec<RunId>,
 }
 
-/// How a workflow wake-up ended (21 codes).
+/// How a workflow wake-up ended (22 codes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WakeUpEndCode {
     Suspended,
@@ -1717,6 +1717,9 @@ pub enum WakeUpEndCode {
     KilledAsNeighbourOfStuckOccupant,
     SeatOccupantLeaseExpired,
     SeatDefect,
+    /// A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody
+    /// is blamed.
+    DatabaseCallFailed,
 }
 
 /// The reason of an end request was erased: the value codec of the app no longer has the key of the run.

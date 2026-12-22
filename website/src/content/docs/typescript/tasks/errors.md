@@ -29,6 +29,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `TASK_TIMEOUT` | The attempt ran longer than the `timeout` of the task. |
 | `TASK_STUCK` | The body on a shared seat did not stop after its `timeout`, and its child process was killed. The task is blamed. See [A Shared Async Body That Does Not Stop](/horsies/typescript/tasks/cancellation/#a-shared-async-body-that-does-not-stop). |
 | `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` | An inline step on the seat of a wake-up was stopped because the time limit of the wake-up passed before the timeout of the step. |
+| `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE` | The end of an inline step was not written, because a database call of its wake-up failed. |
 | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` | The attempt was alone in a fresh child process, and the child died. The attempt is blamed. |
 | `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` | A shared child process died with several runs in it. No run is blamed. A run runs again, alone in an isolated child, only if its retry policy lists this code. Otherwise the run ends failed. |
 | `ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED` | A reused child process died with this one run in it. The run is not blamed. |

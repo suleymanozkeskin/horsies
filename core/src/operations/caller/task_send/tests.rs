@@ -28,8 +28,10 @@ use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_u
 use crate::catalog::{DeployCode, TransientCode};
 use crate::client::{Connected, ConnectedScope, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::defaults::{RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL};
 use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch, TaskSendDue,
+    TaskSendItem,
 };
 use crate::core::history::rerun::caller::OwnTransaction;
 use crate::core::history::rerun::{
@@ -159,6 +161,52 @@ async fn an_inline_send_of_a_limited_task_waits_in_state_7_and_takes_no_limit_lo
             .await
             .expect("read the queue state");
     assert_eq!(state, 7);
+}
+
+/// The notices of a run that is due at its limit, owed in `caller`'s open
+/// transaction.
+async fn owed_arrivals(caller: &TestCallerTransaction) -> i64 {
+    caller
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_notice_outbox \
+             WHERE channel = $1 AND payload = $2",
+            &[&WAITING_RUNS_NOTICE_CHANNEL, &RUN_TO_ARRIVE_NOTICE_PAYLOAD],
+        )
+        .await
+        .expect("read the owed notices")
+        .get(0)
+}
+
+#[tokio::test]
+async fn an_inline_send_owes_the_notice_of_its_arrival_when_its_run_is_limited_and_due_at_once() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let limited = |due: TaskSendDue| {
+        let mut limited = item(&fixture, "wait_whole_task", b"{}");
+        limited.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_whole"));
+        limited.due = due;
+        limited
+    };
+    let later = TaskSendDue::AfterDelay(std::time::Duration::from_secs(3_600));
+    for (sent, arrivals) in [
+        (limited(TaskSendDue::Immediate), 1),
+        (limited(later), 0),
+        (item(&fixture, "plain_task", b"{}"), 0),
+    ] {
+        let send = SendTask::prepare(&sent, &config()).expect("prepares");
+        let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+        dispatch_caller(
+            &on,
+            SendTaskInCaller::new(send, name()),
+            &mut caller,
+            &FaultSeam::Production,
+        )
+        .await
+        .expect("the send is written");
+        assert_eq!(owed_arrivals(&caller).await, arrivals, "{:?}", sent.due);
+        caller.rollback().await;
+    }
 }
 
 /// A prepared batch of 1,000 plain sends whose inputs carry `tag`.

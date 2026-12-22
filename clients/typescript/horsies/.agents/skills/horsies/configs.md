@@ -199,7 +199,7 @@ The CLI has no installation reset.
 | 0 | `STOPPED` | The worker stopped. |
 | 1 | `CONFIG_INVALID` | `serve` refused the settings. |
 | 2 | `WORKER_CONFIG_MISSING` | The module exports no `app`, or the app has no `worker`. |
-| 3 | `DEPLOYMENT_PROBLEM` | A deploy error, also a stored schema that serves only newer builds (at start or while the worker runs). Change the deployment. |
+| 3 | `DEPLOYMENT_PROBLEM` | A deploy error, also child processes that cannot start or a stored schema that serves only newer builds (at start or while the worker runs). Change the deployment. |
 | 4 | `DATABASE_UNREACHABLE` | A transient error. Start it again. |
 | 5 | `SELF_STOPPED_BY_LIVENESS` | The worker stopped itself after it lost its liveness. |
 | 6 | `MODULE_IMPORT_FAILED` | The module raised on import. |

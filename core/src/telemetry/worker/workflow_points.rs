@@ -4,6 +4,7 @@
 //! |---|---|
 //! | [`WorkerTelemetry::wake_up_ended`] | `horsies.workflow.wake_ups{workflow, seat_end}`, `horsies.workflow.wake_ups.unwritten{cause}`, `horsies.workflow.wake_up.duration{workflow, execution}`, `horsies.workflow.steps.recorded` |
 //! | [`WorkerTelemetry::wake_up_exit_settled`] | `horsies.workflow.wake_ups{workflow, seat_end}`, `horsies.workflow.wake_ups.unwritten{cause}` |
+//! | [`WorkerTelemetry::recorded_steps_read`] | `horsies.workflow.steps.recorded` |
 //! | [`WorkerTelemetry::schedule_fire_refused`] | `horsies.schedule.fires.refused{schedule, cause}` |
 //! | [`WorkerTelemetry::relay_pass`] | `horsies.relay.commands{source, result}` |
 
@@ -27,14 +28,18 @@ use crate::telemetry::labels::{RelayResult, RelaySource, WakeUpUnwrittenCause};
 use crate::worker::claim_pass::PreparedBegunWakeUp;
 use crate::worker::executor::slots::{WakeUpEnd, WakeUpSettlement};
 use crate::worker::relay::RelayPassReport;
+use crate::workflow_engine::wake_up::StepsRecorded;
 
 /// What the end of a wake-up counts as. Pure.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WakeUpCount {
-    /// The wake-up ended with the seat end `seat_end` and recorded `steps`
-    /// steps; the child reported the end, or the worker writes the end that
-    /// the child owed.
+    /// The engine ended the wake-up with the seat end `seat_end` and recorded
+    /// `steps` steps; the child reported the end.
     Ended { seat_end: SeatEndCode, steps: u64 },
+    /// The wake-up ended with the seat end `seat_end`, and only its record has
+    /// its steps: the server counted them, or the worker writes the end that
+    /// the child owed. [`WorkerTelemetry::recorded_steps_read`] adds them.
+    EndedWithStepsInRecord { seat_end: SeatEndCode },
     /// The child exited with the wake-up. The settlement of the exit writes
     /// its end, and [`WorkerTelemetry::wake_up_exit_settled`] counts that
     /// end under its settled seat end; only the time is observed here.
@@ -69,7 +74,12 @@ pub(crate) enum RefusedSchedule {
 pub(crate) fn count_of(end: &WakeUpEnd) -> WakeUpCount {
     match end {
         WakeUpEnd::Ended(frame) => ended_count(frame.ended_how, frame.steps_recorded),
-        WakeUpEnd::EndNotWritten(frame) => ended_count(frame.ended_how, frame.steps_recorded),
+        WakeUpEnd::EndNotWritten(frame) => match SeatEndCode::from_db_code(frame.ended_how) {
+            Some(seat_end) => WakeUpCount::EndedWithStepsInRecord { seat_end },
+            None => WakeUpCount::UnknownSeatEnd {
+                ended_how: frame.ended_how,
+            },
+        },
         WakeUpEnd::LostWithChild(_) => WakeUpCount::LostWithChild,
         WakeUpEnd::EndUnknown { .. } => WakeUpCount::Unwritten(WakeUpUnwrittenCause::EndUnknown),
         WakeUpEnd::NotDispatched(_) => WakeUpCount::Unwritten(WakeUpUnwrittenCause::NotDispatched),
@@ -78,13 +88,15 @@ pub(crate) fn count_of(end: &WakeUpEnd) -> WakeUpCount {
 }
 
 fn ended_count(ended_how: i16, steps_recorded: i32) -> WakeUpCount {
-    match (
-        SeatEndCode::from_db_code(ended_how),
-        u64::try_from(steps_recorded),
-    ) {
-        (Some(seat_end), Ok(steps)) => WakeUpCount::Ended { seat_end, steps },
-        (Some(_), Err(_negative)) => WakeUpCount::NegativeStepCount { steps_recorded },
-        (None, _) => WakeUpCount::UnknownSeatEnd { ended_how },
+    let Some(seat_end) = SeatEndCode::from_db_code(ended_how) else {
+        return WakeUpCount::UnknownSeatEnd { ended_how };
+    };
+    match StepsRecorded::at_end(seat_end, steps_recorded) {
+        StepsRecorded::CountFromJournal => WakeUpCount::EndedWithStepsInRecord { seat_end },
+        StepsRecorded::Known(reported) => match u64::try_from(reported) {
+            Ok(steps) => WakeUpCount::Ended { seat_end, steps },
+            Err(_negative) => WakeUpCount::NegativeStepCount { steps_recorded },
+        },
     }
 }
 
@@ -114,6 +126,18 @@ impl WorkerTelemetry {
         match self {
             Self::Off => {}
             Self::On(on) => on.wake_up_exit_settled(wake_up, seat_end, settlement),
+        }
+    }
+
+    /// The worker read `steps` in the record of a wake-up of this worker whose
+    /// frame held no count for the metric
+    /// ([`WakeUpCount::EndedWithStepsInRecord`], [`WakeUpCount::LostWithChild`]).
+    pub(crate) fn recorded_steps_read(&self, steps: u64) {
+        match self {
+            Self::Off => {}
+            Self::On(on) => {
+                let _steps = on.metrics.steps_recorded.add((), steps);
+            }
         }
     }
 
@@ -163,21 +187,23 @@ impl TelemetryOn {
             .workflows
             .value_of(&wake_up.workflow_name);
         let execution = wake_up.execution_mode;
+        let ran_for = || {
+            let _timed = self
+                .metrics
+                .wake_up_duration
+                .observe((workflow, execution), dispatched_at.elapsed());
+        };
         match count {
             WakeUpCount::Ended { seat_end, steps } => {
                 let _counted = self.metrics.wake_ups.add((workflow, seat_end), 1);
                 let _steps = self.metrics.steps_recorded.add((), steps);
-                let _timed = self
-                    .metrics
-                    .wake_up_duration
-                    .observe((workflow, execution), dispatched_at.elapsed());
+                ran_for();
             }
-            WakeUpCount::LostWithChild => {
-                let _timed = self
-                    .metrics
-                    .wake_up_duration
-                    .observe((workflow, execution), dispatched_at.elapsed());
+            WakeUpCount::EndedWithStepsInRecord { seat_end } => {
+                let _counted = self.metrics.wake_ups.add((workflow, seat_end), 1);
+                ran_for();
             }
+            WakeUpCount::LostWithChild => ran_for(),
             WakeUpCount::Unwritten(cause) => {
                 let _counted = self.metrics.wake_ups_unwritten.add((cause,), 1);
             }
@@ -228,7 +254,10 @@ impl TelemetryOn {
                 RelayResult::AlreadyAppliedCleaned,
                 report.already_applied_cleaned,
             ),
-            (RelayResult::Deferred, report.transient_deferred),
+            (
+                RelayResult::Deferred,
+                report.transient_deferred + report.waiting_for_start.len(),
+            ),
             (RelayResult::Failed, report.failed.len()),
         ];
         for (result, commands) in results {

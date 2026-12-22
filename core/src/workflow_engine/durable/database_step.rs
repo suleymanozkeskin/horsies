@@ -14,8 +14,12 @@
 //!    key locks; a retry that is not due yet ends the attempt unbegun.
 //! 3. **Body**: `SET LOCAL statement_timeout` and `lock_timeout` to the
 //!    budget, `SAVEPOINT horsies_db_step_body`, and a watchdog that sends
-//!    `pg_cancel_backend` at the budget or at the wake-up's cancel.
-//! 4. **End** (by how the body ended):
+//!    `pg_cancel_backend` at the budget or at the wake-up's cancel. After
+//!    that fire no statement of the body's own SQL starts. Each statement
+//!    of the body is a unit of database work of its own: between two of them
+//!    the body runs for any time.
+//! 4. **End** (by how the body ended), a unit of database work with its own
+//!    deadline, as the open:
 //!    - it returned: the output, the attempt's end, the step's end, its
 //!      outcome and its hook runs commit with the user's writes;
 //!    - it raised its own error (a declared error, an unhandled error, a
@@ -81,8 +85,8 @@ use crate::core::value_codec::{
 };
 use crate::db::{classify_transient_or_deploy, SqlStateClassification};
 use crate::db::{
-    CorePool, DiscardReason, IsolationLevel, ParameterType, RollbackOutcome, SqlScript,
-    StatementFailure, Transaction, TypedStatement, WorkDeadline,
+    CheckoutFailure, CorePool, DiscardReason, IsolationLevel, NotSentCause, ParameterType,
+    RollbackOutcome, SqlScript, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::operations::caller::call_error::CallerCallError;
 use crate::operations::caller::failure::lift_refusal;
@@ -282,7 +286,9 @@ pub(crate) struct DatabaseStepCall<'a> {
 pub struct DatabaseStepTx<'a, 'tx> {
     tx: &'a mut Transaction<'tx>,
     log: StatementLog,
-    deadline: WorkDeadline,
+    /// The fire of the attempt's watchdog: after it no statement of the
+    /// body's own SQL starts.
+    fired: FireRecord,
     backend_pid: i32,
     remaining_ms: u64,
     /// The app database entry on the horsies database whose calls the
@@ -322,6 +328,36 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         self.ids
     }
 
+    /// The deadline of one unit of the body that starts now: one statement,
+    /// or one call of the core in the step's transaction.
+    fn unit_deadline(&self) -> WorkDeadline {
+        WorkDeadline::database_step_body(Duration::from_millis(self.remaining_ms))
+    }
+
+    /// The deadline of the statement `statement` of the body's own SQL, which
+    /// starts now.
+    ///
+    /// Errors: the watchdog fired (the attempt passed its budget, or its
+    /// wake-up was stopped). The statement is not sent, and the transaction
+    /// stays as it was, so it can still write the end of the attempt.
+    fn statement_deadline(
+        &self,
+        statement: &'static str,
+    ) -> Result<WorkDeadline, StatementFailure> {
+        match self.fired.read() {
+            WatchdogFire::NotFired => Ok(self.unit_deadline()),
+            WatchdogFire::StepTimeout | WatchdogFire::WakeUpLimit => {
+                Err(StatementFailure::NotSent {
+                    statement,
+                    cause: NotSentCause::Checkout(CheckoutFailure::TimedOut {
+                        role: self.pool.role(),
+                        waited: Duration::ZERO,
+                    }),
+                })
+            }
+        }
+    }
+
     /// The held-call origin of the calls that this database step makes: the
     /// parent run and this step's sequence. Pure.
     pub(crate) const fn held_origin(&self) -> crate::broker::outbox::HeldCallOrigin {
@@ -345,10 +381,11 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         usize,
         Uuid,
     ) {
+        let deadline = self.unit_deadline();
         (
             self.tx,
             self.log,
-            self.deadline,
+            deadline,
             self.codec,
             self.stored_value_limit,
             self.creating_run,
@@ -453,16 +490,8 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         param_types: &[ParameterType],
         params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
     ) -> Result<(), StatementFailure> {
-        execute_unnamed_in(
-            self.tx,
-            self.log,
-            name,
-            sql,
-            param_types,
-            params,
-            self.deadline,
-        )
-        .await
+        let deadline = self.statement_deadline(name)?;
+        execute_unnamed_in(self.tx, self.log, name, sql, param_types, params, deadline).await
     }
 
     /// Executes an arbitrary SQL statement inside the database step
@@ -474,6 +503,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         param_types: &[ParameterType],
         params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
     ) -> Result<u64, StatementFailure> {
+        let deadline = self.statement_deadline(name)?;
         match self.log {
             StatementLog::Off => {}
             StatementLog::Info => {
@@ -481,7 +511,7 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
             }
         }
         self.tx
-            .execute_unnamed(name, sql, param_types, params, self.deadline)
+            .execute_unnamed(name, sql, param_types, params, deadline)
             .await
     }
 
@@ -493,8 +523,9 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         param_types: &[ParameterType],
         params: &[&(dyn tokio_postgres::types::ToSql + Sync)],
     ) -> Result<Vec<tokio_postgres::Row>, StatementFailure> {
+        let deadline = self.statement_deadline(name)?;
         self.tx
-            .query_unnamed(name, sql, param_types, params, self.deadline)
+            .query_unnamed(name, sql, param_types, params, deadline)
             .await
     }
 
@@ -506,7 +537,8 @@ impl<'a, 'tx> DatabaseStepTx<'a, 'tx> {
         mode: crate::broker::enqueue_task::SendMode,
     ) -> Result<CallerSendOutcome, DatabaseStepBodyError> {
         let origin = self.held_origin();
-        let mut own = OwnTransaction::new(self.tx, self.deadline);
+        let deadline = self.unit_deadline();
+        let mut own = OwnTransaction::new(self.tx, deadline);
         let mut run = CallerRun::new(&mut own);
         match send_in_caller_with_origin(&mut run, self.app_database.clone(), item, mode, origin)
             .await
@@ -623,6 +655,25 @@ impl WatchdogFire {
     }
 }
 
+/// The fire of one attempt's watchdog, which the watchdog writes once and the
+/// body's transaction handle and the end of the attempt read.
+#[derive(Debug, Clone)]
+struct FireRecord(Arc<AtomicU8>);
+
+impl FireRecord {
+    fn not_fired() -> Self {
+        Self(Arc::new(AtomicU8::new(WatchdogFire::NotFired.code())))
+    }
+
+    fn write(&self, fire: WatchdogFire) {
+        self.0.store(fire.code(), Ordering::SeqCst);
+    }
+
+    fn read(&self) -> WatchdogFire {
+        WatchdogFire::of_code(self.0.load(Ordering::SeqCst))
+    }
+}
+
 /// Which bound an attempt's budget comes from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum StepBound {
@@ -717,15 +768,36 @@ enum AttemptOpening {
 // Backend cancellation helper (`SELECT pg_cancel_backend($1)`)
 // ---------------------------------------------------------------------------
 
+/// What the cancel of the backend of a database step came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BackendCancel {
+    /// `pg_cancel_backend` ran and answered whether it signalled the backend.
+    Answered { signalled: bool },
+    /// The body ended before a control connection was free: its backend runs
+    /// no statement that a cancel could end.
+    BodyEndedFirst,
+}
+
 /// Issues `SELECT pg_cancel_backend($pid)` on a control connection from
 /// `control_pool` to promptly interrupt a blocked or slow database-step query.
-pub(crate) async fn cancel_pg_backend(
+///
+/// `body_ended` ends the wait for the control connection: the step itself can
+/// hold the only connection of the pool. A cancel that was sent is awaited, so
+/// it never meets a later statement of the backend.
+async fn cancel_pg_backend(
     control_pool: &CorePool,
     backend_pid: i32,
     log: StatementLog,
-) -> Result<bool, BrokerError> {
+    body_ended: &CancellationToken,
+) -> Result<BackendCancel, BrokerError> {
     let deadline = control_pool.caller_work_deadline();
-    let mut conn = checkout_batch(control_pool, &CANCEL_PG_BACKEND_STMT, deadline).await?;
+    let mut conn = tokio::select! {
+        biased;
+        () = body_ended.cancelled() => return Ok(BackendCancel::BodyEndedFirst),
+        checked_out = checkout_batch(control_pool, &CANCEL_PG_BACKEND_STMT, deadline) => {
+            checked_out?
+        }
+    };
     let rows = query_on(
         &mut conn,
         log,
@@ -736,8 +808,8 @@ pub(crate) async fn cancel_pg_backend(
     // The statement is a scalar select: it answers one row, and a missing row
     // is a broken statement, not a backend that was not cancelled.
     let row = one_row(rows, &CANCEL_PG_BACKEND_STMT)?;
-    let cancelled: bool = column(&row, &CANCEL_PG_BACKEND_STMT, "cancelled")?;
-    Ok(cancelled)
+    let signalled: bool = column(&row, &CANCEL_PG_BACKEND_STMT, "cancelled")?;
+    Ok(BackendCancel::Answered { signalled })
 }
 
 // ---------------------------------------------------------------------------
@@ -829,6 +901,7 @@ async fn prepare_step(
     let ListedTask {
         task_name_id,
         options_id,
+        stored_options: _,
     } = listed_task_on(
         &mut conn,
         call.log,
@@ -852,7 +925,8 @@ async fn prepare_step(
 /// Runs one attempt in its own transaction: open it under the fence, run
 /// the body inside its savepoint and bounds, and end it by how the body
 /// ended. Every path ends the transaction: a commit, or a rollback after
-/// which nothing of the attempt stays.
+/// which nothing of the attempt stays. The open and the end have a deadline
+/// each: the body between them runs for any time up to its budget.
 async fn run_attempt<F>(
     call: &DatabaseStepCall<'_>,
     step: &PreparedStep,
@@ -896,8 +970,9 @@ where
         roll_back_attempt(tx, deadline).await;
         return Err(error.into());
     }
-    let end = run_body_in(&mut tx, call, &open, budget, body, deadline).await;
-    end_attempt(tx, call, step, &open, end, deadline).await
+    let end = run_body_in(&mut tx, call, &open, budget, body).await;
+    let end_deadline = pool.worker_parent_work_deadline();
+    end_attempt(tx, call, step, &open, end, end_deadline).await
 }
 
 /// Opens one attempt: the backend pid, the run row and its fence, the
@@ -1136,7 +1211,6 @@ async fn run_body_in<F>(
     open: &OpenAttempt,
     budget: StepBudget,
     body: &mut F,
-    deadline: WorkDeadline,
 ) -> BodyEnd
 where
     F: for<'a, 'tx> FnMut(
@@ -1158,7 +1232,7 @@ where
         let step_tx = DatabaseStepTx {
             tx,
             log: call.log,
-            deadline,
+            fired: watchdog.fired.clone(),
             backend_pid: open.backend_pid,
             remaining_ms: budget.millis,
             app_database: call.target.app_database.clone(),
@@ -1188,7 +1262,7 @@ where
 /// watchdog saw, else the bound of `budget` when the body ran for all of it.
 /// The server counts the same budget from the start of a statement
 /// (`statement_timeout`, `lock_timeout`), so it can refuse the statement, and
-/// the body can end, just before the watchdog wakes. Pure.
+/// the body can end, before the watchdog wakes. Pure.
 fn limit_passed(fired: WatchdogFire, ran: Duration, budget: StepBudget) -> WatchdogFire {
     match fired {
         WatchdogFire::NotFired if ran >= Duration::from_millis(budget.millis) => {
@@ -1207,11 +1281,11 @@ struct BodyRun {
     backend_cancelled: bool,
 }
 
-/// How the body of an attempt ended. The wake-up's bounds come first: its
-/// cancel, or a watchdog fire at the wake-up's limit, stops the attempt
-/// whatever the body returned; a fire at the step's own timeout is
-/// `TASK_TIMEOUT`. Then the body's result: a statement refused at a time
-/// bound (its SQLSTATE) is the timeout of the bound that the budget came
+/// How the body of an attempt ended. The limits come first
+/// ([`limit_passed`]): the wake-up's cancel, or its limit, stops the attempt
+/// whatever the body gave, and the step's own timeout is `TASK_TIMEOUT`
+/// whatever the body gave. Then the body's result: a statement refused at a
+/// time bound (its SQLSTATE) is the timeout of the bound that the budget came
 /// from; a transient statement failure loses the transaction; any other
 /// error is the body's own. Pure.
 fn classify_body_end(run: BodyRun, bound: StepBound, wake_up_cancelled: bool) -> BodyEnd {
@@ -1431,7 +1505,7 @@ struct WatchdogArm {
 /// the wake-up's cancel, from a control connection.
 struct BackendWatchdog {
     disarm: CancellationToken,
-    fired: Arc<AtomicU8>,
+    fired: FireRecord,
     backend_cancelled: Arc<AtomicBool>,
     handle: tokio::task::JoinHandle<()>,
 }
@@ -1439,12 +1513,12 @@ struct BackendWatchdog {
 impl BackendWatchdog {
     fn arm(arm: WatchdogArm) -> Self {
         let disarm = CancellationToken::new();
-        let fired = Arc::new(AtomicU8::new(WatchdogFire::NotFired.code()));
+        let fired = FireRecord::not_fired();
         let backend_cancelled = Arc::new(AtomicBool::new(false));
         let handle = tokio::spawn(watch_backend(
             arm,
             disarm.clone(),
-            Arc::clone(&fired),
+            fired.clone(),
             Arc::clone(&backend_cancelled),
         ));
         Self {
@@ -1455,7 +1529,8 @@ impl BackendWatchdog {
         }
     }
 
-    /// Stops the watchdog and reads what it saw.
+    /// Stops the watchdog and reads what it saw. It waits for the answer of a
+    /// cancel that was sent, and for no connection.
     ///
     /// # Panics
     ///
@@ -1469,7 +1544,7 @@ impl BackendWatchdog {
             Err(_cancelled) => {}
         }
         Watched {
-            fired: WatchdogFire::of_code(self.fired.load(Ordering::SeqCst)),
+            fired: self.fired.read(),
             backend_cancelled: self.backend_cancelled.load(Ordering::SeqCst),
         }
     }
@@ -1480,7 +1555,7 @@ impl BackendWatchdog {
 async fn watch_backend(
     arm: WatchdogArm,
     disarm: CancellationToken,
-    fired: Arc<AtomicU8>,
+    fired: FireRecord,
     backend_cancelled: Arc<AtomicBool>,
 ) {
     let fire = tokio::select! {
@@ -1489,9 +1564,12 @@ async fn watch_backend(
         () = arm.wake_up_cancel.cancelled() => WatchdogFire::WakeUpLimit,
         () = tokio::time::sleep(Duration::from_millis(arm.budget.millis)) => arm.budget.bound.fire(),
     };
-    fired.store(fire.code(), Ordering::SeqCst);
-    match cancel_pg_backend(&arm.control_pool, arm.backend_pid, arm.log).await {
-        Ok(cancelled) => backend_cancelled.store(cancelled, Ordering::SeqCst),
+    fired.write(fire);
+    match cancel_pg_backend(&arm.control_pool, arm.backend_pid, arm.log, &disarm).await {
+        Ok(BackendCancel::Answered { signalled }) => {
+            backend_cancelled.store(signalled, Ordering::SeqCst);
+        }
+        Ok(BackendCancel::BodyEndedFirst) => {}
         // The statement timeout of the attempt still ends the statement.
         Err(error) => tracing::warn!(
             backend_pid = arm.backend_pid,
@@ -1858,7 +1936,7 @@ async fn end_attempt_row_in(
     }
     let written = end_direct_step_task_in_tx(tx, call.log, &end, deadline)
         .await
-        .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?;
+        .map_err(BrokerError::from)?;
     match written {
         EndTaskRunItemOutcome::Applied {
             ended_at,
@@ -2484,6 +2562,24 @@ mod pure_tests {
                 WatchdogFire::WakeUpLimit,
                 "what the watchdog saw stays"
             );
+        }
+    }
+
+    #[test]
+    fn a_result_returned_after_the_whole_budget_ends_as_one_that_the_watchdog_saw() {
+        for bound in [StepBound::StepTimeout, StepBound::WakeUpLimit] {
+            let budget = StepBudget {
+                millis: 1_000,
+                bound,
+            };
+            let end_when_the_watchdog_saw = |fired| {
+                let passed = limit_passed(fired, Duration::from_millis(1_000), budget);
+                classify_body_end(run(Ok(b"1".to_vec()), passed), bound, false)
+            };
+            let unseen = end_when_the_watchdog_saw(WatchdogFire::NotFired);
+            let seen = end_when_the_watchdog_saw(bound.fire());
+            assert!(!matches!(unseen, BodyEnd::Returned(_)), "{unseen:?}");
+            assert_eq!(format!("{unseen:?}"), format!("{seen:?}"));
         }
     }
 

@@ -491,8 +491,8 @@ mod tests {
     };
     use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
     use crate::workflow_engine::wake_up::{
-        record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
-        WakeUpReleaseOutcome,
+        record_wake_up_crash_or_quarantine, StepsRecorded, WakeUpCrashRecordRequest,
+        WakeUpFailureKind, WakeUpReleaseOutcome,
     };
 
     fn attribute_of(span: &SpanRecord, key: &str) -> Option<String> {
@@ -1030,7 +1030,7 @@ mod tests {
                 failure: WakeUpFailureKind::UnblamedSeatEnd {
                     ended_how: SeatEndCode::WorkerLost,
                     exit: None,
-                    steps_recorded: 0,
+                    steps_recorded: StepsRecorded::Known(0),
                     next_due_at: None,
                     next_route_id: None,
                 },

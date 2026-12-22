@@ -50,9 +50,10 @@ static STEP_LISTED: TypedStatement = TypedStatement::new(
 /// wake-up.
 pub(super) static STEP_TASK: TypedStatement = TypedStatement::new(
     "durable_step_task",
-    "SELECT task_name_id, options_id \
-     FROM horsies.horsies_task_names \
-     WHERE name = $1",
+    "SELECT t.task_name_id, t.options_id, o.options \
+     FROM horsies.horsies_task_names t \
+     JOIN horsies.horsies_task_options o ON o.options_id = t.options_id \
+     WHERE t.name = $1",
     &[ParameterType::Text],
 );
 
@@ -110,11 +111,13 @@ pub(crate) async fn require_step_listed_in(
 }
 
 /// The task of an inline or a database step, as the definitions name it: what
-/// its task run stores.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// its task run stores, and the options that bound its attempt.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ListedTask {
     pub(crate) task_name_id: i32,
     pub(crate) options_id: i32,
+    /// The options of the task in their stored form.
+    pub(crate) stored_options: Vec<u8>,
 }
 
 /// The registered task `task_name` of the step `step_seq`, checked against the
@@ -145,6 +148,7 @@ pub(crate) async fn listed_task_on(
     let task = ListedTask {
         task_name_id: column(row, &STEP_TASK, "task_name_id")?,
         options_id: column(row, &STEP_TASK, "options_id")?,
+        stored_options: column(row, &STEP_TASK, "options")?,
     };
     let definition = StepDefinition::Task {
         task_name_id: task.task_name_id,

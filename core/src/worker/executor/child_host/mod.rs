@@ -154,4 +154,4 @@ pub use run_work::{
     RunSignalRefused, RunSpawnRefused, RunStopRequest, TestRunCancel, TestRunFacts, WorkStopCause,
     MAX_RUN_WORK,
 };
-pub(crate) use run_work::{with_blocking_inline_step_scope, with_inline_step_scope};
+pub(crate) use run_work::{with_blocking_inline_step_scope, Fire, InlineAttemptScope};

@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (64 variants) + PROCESS_LOSS_CODES (8 variants)
+// 1. BuiltInCode (62 variants) + PROCESS_LOSS_CODES (8 variants)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -61,6 +61,9 @@ pub enum BuiltInCode {
     TaskTimeout,
     TaskStuck,
     InlineStepStoppedByWakeUpTimeLimit,
+    /// The end of an inline step was not written, because a database call of
+    /// its wake-up failed.
+    InlineStepStoppedByDatabaseFailure,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
@@ -138,7 +141,7 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 ];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 61] = [
+    pub const ALL: [Self; 62] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -147,6 +150,7 @@ impl BuiltInCode {
         Self::TaskTimeout,
         Self::TaskStuck,
         Self::InlineStepStoppedByWakeUpTimeLimit,
+        Self::InlineStepStoppedByDatabaseFailure,
         Self::AttemptCrashedItsChildProcess,
         Self::AttemptLostWithSharedChildProcess,
         Self::AttemptLostWhenReusedChildProcessDied,
@@ -212,6 +216,7 @@ impl BuiltInCode {
             Self::TaskTimeout => "TASK_TIMEOUT",
             Self::TaskStuck => "TASK_STUCK",
             Self::InlineStepStoppedByWakeUpTimeLimit => "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
+            Self::InlineStepStoppedByDatabaseFailure => "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
             Self::AttemptCrashedItsChildProcess => "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
             Self::AttemptLostWithSharedChildProcess => "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
             Self::AttemptLostWhenReusedChildProcessDied => {
@@ -281,6 +286,9 @@ impl BuiltInCode {
             "TASK_STUCK" => Some(Self::TaskStuck),
             "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" => {
                 Some(Self::InlineStepStoppedByWakeUpTimeLimit)
+            }
+            "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" => {
+                Some(Self::InlineStepStoppedByDatabaseFailure)
             }
             "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" => Some(Self::AttemptCrashedItsChildProcess),
             "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" => {
@@ -1848,7 +1856,7 @@ impl EndedBy {
 impl_str_code_boilerplate!(EndedBy, "EndedBy");
 
 // ---------------------------------------------------------------------------
-// 14. SeatEndCode (25 variants, DB smallint 1..=25)
+// 14. SeatEndCode (27 variants, DB smallint 1..=27)
 // ---------------------------------------------------------------------------
 
 /// How a seat occupant (attempt or wake-up) ended on its seat (`ended_how`).
@@ -1880,10 +1888,16 @@ pub enum SeatEndCode {
     StoredInputUnreadable,
     SeatOccupantLeaseExpired,
     SeatDefect,
+    /// A database call of the wake-up failed for a cause that can clear. The
+    /// wake-up is due again at once, and nobody is blamed.
+    DatabaseCallFailed,
+    /// The end of an inline step was not written, because a database call of
+    /// its wake-up failed.
+    InlineStepStoppedByDatabaseFailure,
 }
 
 impl SeatEndCode {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 27] = [
         Self::Suspended,
         Self::ReArmed,
         Self::Yielded,
@@ -1909,6 +1923,8 @@ impl SeatEndCode {
         Self::StoredInputUnreadable,
         Self::SeatOccupantLeaseExpired,
         Self::SeatDefect,
+        Self::DatabaseCallFailed,
+        Self::InlineStepStoppedByDatabaseFailure,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1938,6 +1954,8 @@ impl SeatEndCode {
             Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
             Self::SeatOccupantLeaseExpired => "SEAT_OCCUPANT_LEASE_EXPIRED",
             Self::SeatDefect => "SEAT_DEFECT",
+            Self::DatabaseCallFailed => "DATABASE_CALL_FAILED",
+            Self::InlineStepStoppedByDatabaseFailure => "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
         }
     }
 
@@ -1970,6 +1988,10 @@ impl SeatEndCode {
             "STORED_INPUT_UNREADABLE" => Some(Self::StoredInputUnreadable),
             "SEAT_OCCUPANT_LEASE_EXPIRED" => Some(Self::SeatOccupantLeaseExpired),
             "SEAT_DEFECT" => Some(Self::SeatDefect),
+            "DATABASE_CALL_FAILED" => Some(Self::DatabaseCallFailed),
+            "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" => {
+                Some(Self::InlineStepStoppedByDatabaseFailure)
+            }
             _ => None,
         }
     }
@@ -2001,6 +2023,8 @@ impl SeatEndCode {
             Self::StoredInputUnreadable => 23,
             Self::SeatOccupantLeaseExpired => 24,
             Self::SeatDefect => 25,
+            Self::DatabaseCallFailed => 26,
+            Self::InlineStepStoppedByDatabaseFailure => 27,
         }
     }
 
@@ -2031,11 +2055,13 @@ impl SeatEndCode {
             23 => Some(Self::StoredInputUnreadable),
             24 => Some(Self::SeatOccupantLeaseExpired),
             25 => Some(Self::SeatDefect),
+            26 => Some(Self::DatabaseCallFailed),
+            27 => Some(Self::InlineStepStoppedByDatabaseFailure),
             _ => None,
         }
     }
 
-    /// Valid for `horsies_task_run_ends.ended_how` (codes 7..=14, 16, 19..=25).
+    /// Valid for `horsies_task_run_ends.ended_how` (codes 7..=14, 16, 19..=25, 27).
     pub const fn is_attempt_code(self) -> bool {
         matches!(
             self,
@@ -2055,6 +2081,7 @@ impl SeatEndCode {
                 | Self::StoredInputUnreadable
                 | Self::SeatOccupantLeaseExpired
                 | Self::SeatDefect
+                | Self::InlineStepStoppedByDatabaseFailure
         )
     }
 
@@ -2068,7 +2095,7 @@ impl SeatEndCode {
             )
     }
 
-    /// Valid for `horsies_workflow_run_wake_ups.ended_how` (codes 1..=18, 21, 24, 25).
+    /// Valid for `horsies_workflow_run_wake_ups.ended_how` (codes 1..=18, 21, 24..=26).
     pub const fn is_wake_up_code(self) -> bool {
         matches!(
             self,
@@ -2093,6 +2120,7 @@ impl SeatEndCode {
                 | Self::KilledAsNeighbourOfStuckOccupant
                 | Self::SeatOccupantLeaseExpired
                 | Self::SeatDefect
+                | Self::DatabaseCallFailed
         )
     }
 
@@ -2173,6 +2201,9 @@ impl SeatEndCode {
             Self::InlineStepStoppedByWakeUpTimeLimit => {
                 Some(BuiltInCode::InlineStepStoppedByWakeUpTimeLimit)
             }
+            Self::InlineStepStoppedByDatabaseFailure => {
+                Some(BuiltInCode::InlineStepStoppedByDatabaseFailure)
+            }
             Self::StoredInputUnreadable => Some(BuiltInCode::StoredInputUnreadable),
             Self::SeatOccupantLeaseExpired => Some(BuiltInCode::AttemptLostSeatLeaseExpired),
             Self::SeatDefect => Some(BuiltInCode::AttemptLostSeatDefect),
@@ -2185,6 +2216,7 @@ impl SeatEndCode {
             | Self::EndNotRecorded
             | Self::TimeLimitOnSharedSeat
             | Self::TimeLimitInDatabaseCall
+            | Self::DatabaseCallFailed
             | Self::BodyEnded
             | Self::StoppedAtStopRequest => None,
         }
@@ -2193,11 +2225,11 @@ impl SeatEndCode {
 
 impl_str_code_boilerplate!(SeatEndCode, "SeatEndCode");
 
-/// How a workflow wake-up ended: the 21 seat end codes that a wake-up can
+/// How a workflow wake-up ended: the 22 seat end codes that a wake-up can
 /// hold (`horsies_workflow_run_wake_ups.ended_how`). It is a [`SeatEndCode`]
 /// that no attempt ends with: the codes of a body that ended, a stop request,
-/// an unreadable input and an inline step stopped by the time limit belong to
-/// attempts only.
+/// an unreadable input and an inline step stopped by the time limit or by a
+/// database failure belong to attempts only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WakeUpEndCode {
@@ -2222,10 +2254,13 @@ pub enum WakeUpEndCode {
     KilledAsNeighbourOfStuckOccupant,
     SeatOccupantLeaseExpired,
     SeatDefect,
+    /// A database call of the wake-up failed for a cause that can clear. The
+    /// wake-up is due again at once, and nobody is blamed.
+    DatabaseCallFailed,
 }
 
 impl WakeUpEndCode {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Suspended,
         Self::ReArmed,
         Self::Yielded,
@@ -2247,6 +2282,7 @@ impl WakeUpEndCode {
         Self::KilledAsNeighbourOfStuckOccupant,
         Self::SeatOccupantLeaseExpired,
         Self::SeatDefect,
+        Self::DatabaseCallFailed,
     ];
 
     /// The seat end code of this wake-up end code.
@@ -2273,6 +2309,7 @@ impl WakeUpEndCode {
             Self::KilledAsNeighbourOfStuckOccupant => SeatEndCode::KilledAsNeighbourOfStuckOccupant,
             Self::SeatOccupantLeaseExpired => SeatEndCode::SeatOccupantLeaseExpired,
             Self::SeatDefect => SeatEndCode::SeatDefect,
+            Self::DatabaseCallFailed => SeatEndCode::DatabaseCallFailed,
         }
     }
 
@@ -2306,9 +2343,11 @@ impl WakeUpEndCode {
             }
             SeatEndCode::SeatOccupantLeaseExpired => Some(Self::SeatOccupantLeaseExpired),
             SeatEndCode::SeatDefect => Some(Self::SeatDefect),
+            SeatEndCode::DatabaseCallFailed => Some(Self::DatabaseCallFailed),
             SeatEndCode::BodyEnded
             | SeatEndCode::StoppedAtStopRequest
             | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+            | SeatEndCode::InlineStepStoppedByDatabaseFailure
             | SeatEndCode::StoredInputUnreadable => None,
         }
     }
@@ -3437,7 +3476,7 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 61);
+        assert_eq!(BuiltInCode::ALL.len(), 62);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
@@ -3451,7 +3490,7 @@ mod tests {
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
         assert_eq!(LimitPlace::ALL.len(), 5);
         assert_eq!(AttemptEndedBy::ALL.len(), 8);
-        assert_eq!(SeatEndCode::ALL.len(), 25);
+        assert_eq!(SeatEndCode::ALL.len(), 27);
         assert_eq!(ChildProcessExitKind::ALL.len(), 5);
         assert_eq!(WorkflowCommand::ALL.len(), 7);
         assert_eq!(WorkflowRunStateCode::ALL.len(), 7);
@@ -3642,12 +3681,12 @@ mod tests {
         assert_eq!(AttemptEndedBy::from_db_code(0), None);
         assert_eq!(AttemptEndedBy::from_db_code(9), None);
 
-        // SeatEndCode: 1..=25
+        // SeatEndCode: 1..=27
         let mut attempt_codes = Vec::new();
         let mut wake_up_codes = Vec::new();
         let mut blamed_codes = Vec::new();
-        for code in 1..=25_i16 {
-            let seat = SeatEndCode::from_db_code(code).expect("valid 1..=25");
+        for code in 1..=27_i16 {
+            let seat = SeatEndCode::from_db_code(code).expect("valid 1..=27");
             assert_eq!(seat.to_db_code(), code);
             if seat.is_attempt_code() {
                 attempt_codes.push(code);
@@ -3660,14 +3699,14 @@ mod tests {
             }
         }
         assert_eq!(SeatEndCode::from_db_code(0), None);
-        assert_eq!(SeatEndCode::from_db_code(26), None);
+        assert_eq!(SeatEndCode::from_db_code(28), None);
         assert_eq!(
             attempt_codes,
-            vec![7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25]
+            vec![7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27]
         );
         assert_eq!(
             wake_up_codes,
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 24, 25]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 24, 25, 26]
         );
         assert_eq!(blamed_codes, vec![8, 9, 13, 14]);
 

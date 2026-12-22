@@ -153,6 +153,11 @@ impl RunningWorker {
             .expect("the worker started")
     }
 
+    /// Asks the worker to stop, and does not wait for its end.
+    pub(super) fn request_stop(&self) {
+        self.stop.cancel();
+    }
+
     /// Stops the worker and returns what its stop did.
     pub(super) async fn stop(self) -> WorkerStopped {
         self.stop.cancel();
@@ -175,6 +180,9 @@ impl RunningWorker {
             }
             WorkerRunEnd::SchemaStopped { stop, .. } => {
                 panic!("the schema stopped the worker: {stop}")
+            }
+            WorkerRunEnd::ChildrenFailed { failure, .. } => {
+                panic!("the children of the worker failed: {failure}")
             }
         }
     }

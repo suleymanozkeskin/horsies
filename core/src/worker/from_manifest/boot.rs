@@ -83,7 +83,7 @@ use crate::worker::executor::protocol::{
     PythonProgram, StartHookLimit, StartHookMicros, StoredValueLimitBytes,
 };
 use crate::worker::executor::slots::route::ClaimPlan;
-use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter};
+use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter, SeatLeaseBound};
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{AttemptRoute, WorkerAttemptCalls};
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
@@ -544,6 +544,7 @@ impl StartedBeats {
         };
         let liveness = LivenessState::new(CancellationToken::new());
         let held = HeldOccupants::default();
+        held.give_lease(Some(plan.timing.self_stop_after));
         let beat_bell = BeatBell::new();
         let regains = LockRegains::new();
         let config = WorkerBeatRuntimeConfig {
@@ -696,7 +697,6 @@ fn coordinator_of(
             isolated_routes: setup.isolated_routes.clone(),
             registered_bodies: setup.bodies.clone(),
             wake_up_routes: setup.wake_up.routes.clone(),
-            wake_up_isolated_routes: setup.wake_up.isolated_routes.clone(),
             registered_workflow_versions: setup.wake_up.versions.clone(),
             segment_limits: setup.wake_up.segment_limits.clone(),
             wake_up_policy: plan.wake_up_policy,
@@ -818,7 +818,7 @@ pub(super) async fn boot_worker(
                 beats,
                 serving,
             };
-            let stopped = super::serve::stop_worker(booted).await;
+            let stopped = Box::pin(super::serve::stop_worker(booted)).await;
             Ok(Booted::StoppedDuringBoot(Box::new(
                 StoppedDuringBoot::Children(stopped),
             )))
@@ -1254,6 +1254,7 @@ async fn start_children(
         stored_value_limit: plan.stored_value_limit,
         sends_and_starts: sends_and_starts_of(&context.start.app),
         notices,
+        seat_lease_bound: SeatLeaseBound::of(&plan.timing),
     };
     let children = WorkerChildren::start(
         profile,

@@ -113,7 +113,7 @@ The command calls `app.serve()` on the exported `app`. The worker runs until it 
 | 0 | The worker stopped after a stop signal or a drain request (`STOPPED`). |
 | 1 | The worker was refused for its configuration (`CONFIG_INVALID`), or the command threw. |
 | 2 | The module has no `app`, or the app has no `worker` (`WORKER_CONFIG_MISSING`). |
-| 3 | The worker was refused for its deployment (a `DeployError`), for example a missing database, or a stored schema that serves only newer builds, at start or while the worker runs (`DEPLOYMENT_PROBLEM`). |
+| 3 | The worker was refused for its deployment (a `DeployError`), for example a missing database, child processes that cannot start, or a stored schema that serves only newer builds, at start or while the worker runs (`DEPLOYMENT_PROBLEM`). |
 | 4 | The database could not be reached (a transient refusal, `DATABASE_UNREACHABLE`). |
 | 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). |
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |

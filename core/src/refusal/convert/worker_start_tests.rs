@@ -16,7 +16,9 @@ use crate::worker::backoff::DatabaseStartFailed;
 use crate::worker::config::ServedQueuesRefused as Served;
 use crate::worker::executor::placement::{PlacementRefused, WorkerNotPlaced};
 use crate::worker::executor::slots::board::PoolFailure;
-use crate::worker::executor::slots::start::ChildrenStartFailed;
+use crate::worker::executor::slots::start::{
+    BaselineOverLimit, ChildrenServeFailed, ChildrenStartFailed,
+};
 use crate::worker::from_manifest::{RegistrationRefused, WorkerStartRefused};
 use crate::worker::scheduler::service::SchedulerConfigError;
 
@@ -429,6 +431,45 @@ fn a_child_baseline_over_its_memory_limit_has_its_own_deploy_code() {
         deploy_code_of(WorkerStartRefused::ChildrenStart(over)),
         DeployCode::ChildBaselineOverLimit
     );
+}
+
+/// The children of a serving worker that cannot serve on answer the code
+/// that the same cause has at a start.
+#[test]
+fn a_failure_of_the_children_while_the_worker_serves_has_the_deploy_code_of_its_cause() {
+    use crate::worker::executor::supervisor::{BootFailure, BootFailureCause};
+    let last = BootFailure::new(BootFailureCause::AppLoadFailed, "no module `app`");
+    let cases = [
+        (
+            ChildrenServeFailed::Pool(PoolFailure::ChildHookFailed),
+            DeployCode::ChildStartHookFailed,
+        ),
+        (
+            ChildrenServeFailed::Pool(PoolFailure::SlotDefectsRepeated {
+                slot: 0,
+                detail: last.detail.clone(),
+            }),
+            DeployCode::ChildSlotDefectsRepeated,
+        ),
+        (
+            ChildrenServeFailed::Pool(PoolFailure::BootAttemptsExhausted { attempts: 3, last }),
+            DeployCode::ChildBootAttemptsExhausted,
+        ),
+        (
+            ChildrenServeFailed::BaselineOverLimit(BaselineOverLimit {
+                class: crate::worker::executor::slots::dispatch::ExecutionMode::SharedAsync,
+                baseline_bytes: 900 * 1_048_576,
+                limit_bytes: NonZeroU64::new(512 * 1_048_576).expect("a limit"),
+            }),
+            DeployCode::ChildBaselineOverLimit,
+        ),
+    ];
+    for (cause, expected) in cases {
+        match cause.failure(&serve_site()) {
+            Failure::Refused { kind, .. } => assert_eq!(kind, RefusalKind::Deploy(expected)),
+            Failure::Defect(defect) => panic!("a refusal was expected, not {defect:?}"),
+        }
+    }
 }
 
 #[test]

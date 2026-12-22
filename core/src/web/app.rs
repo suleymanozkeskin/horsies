@@ -26,7 +26,7 @@ use crate::broker::ops::health_facts::FeedSequencerWatch;
 use crate::broker::pools::OpenPools;
 use crate::client::{CallForm, ClientCore, ConnectWait, Connected};
 use crate::operations::commands::refusal_sets::SERVICE_CODES;
-use crate::operations::{CallName, CoreOperation};
+use crate::operations::{CallCopy, CallName, CoreOperation};
 use crate::refusal::{Refusal, SubjectTarget};
 
 use super::auth::{
@@ -159,8 +159,19 @@ impl WebState {
         O: CoreOperation + Send + 'static,
         O::Answer: Send + 'static,
     {
+        self.run_copy(op, CallCopy::First).await
+    }
+
+    /// [`WebState::run`] for the copy `copy` of a call: a command whose
+    /// request gave its id runs as a repeat ([`ClientCore::run_copy`]).
+    pub(crate) async fn run_copy<O>(&self, op: O, copy: CallCopy) -> Result<O::Answer, ApiError>
+    where
+        O: CoreOperation + Send + 'static,
+        O::Answer: Send + 'static,
+    {
         let client = Arc::clone(&self.client);
-        let joined = tokio::spawn(async move { client.run(op, CallForm::Async).await }).await;
+        let joined =
+            tokio::spawn(async move { client.run_copy(op, CallForm::Async, copy).await }).await;
         match joined {
             Ok(Ok(answer)) => Ok(answer),
             Ok(Err(refusal)) => Err(api_error_of_refusal(&refusal)),

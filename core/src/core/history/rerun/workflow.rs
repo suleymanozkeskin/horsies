@@ -38,13 +38,15 @@ use crate::broker::outbox::{OutboxError, RunDefinition};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::{RunLimitScope, WorkflowForm};
-use crate::broker::repeat::{probe_operator_command_repeat, OperatorCommandRepeatProbe};
+use crate::broker::repeat::{
+    end_of_start, probe_operator_command_repeat, EndOfRepeat, OperatorCommandRepeatProbe,
+};
 use crate::broker::run_limits::RunLimitError;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
 };
 use crate::catalog::{WorkflowOrigin, WorkflowRunState};
-use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
+use crate::core::defaults::{OPERATOR_REASON_MAXIMUM, STORED_VALUE_MAXIMUM};
 use crate::core::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
 use crate::core::history::identity::fingerprint::workflow_rerun_request_digest;
 use crate::core::history::identity::keys::no_creating_run_limit_key_digest;
@@ -315,6 +317,10 @@ enum SourceRunLimit {
 /// Reruns an ended workflow run that did not complete: one synchronous
 /// transaction.
 ///
+/// A marked repeat first looks for the recorded command of its first copy. A
+/// first copy that still commits then is met by the start: a refused repeat
+/// looks for the command once more, and the command answers the call.
+///
 /// Errors: a refusal (nothing written); an invalid command; a source input
 /// that cannot be decoded now; a failed start check; a lost commit reply
 /// ([`WorkflowRerunError::OutcomeUnknown`]: repeat with the same command id
@@ -359,6 +365,15 @@ pub async fn rerun_workflow_run(
                     request.command_id, request.command_id
                 )
                 })
+        }
+        RerunCommit::NotStarted(failure) => {
+            let first_copy = match (mode, end_of_start(&failure)) {
+                (StartMode::Repeat, EndOfRepeat::Refused | EndOfRepeat::RangeNotOpen) => {
+                    probe_rerun_command(pool, log, request).await?
+                }
+                (StartMode::Repeat, EndOfRepeat::SaysNothing) | (StartMode::Fresh, _) => None,
+            };
+            first_copy.map_or_else(|| Err(start_failure(failure)), Ok)
         }
     }
 }
@@ -699,9 +714,12 @@ fn prepare_rerun_start(
             plain_input.to_vec(),
         )
     };
-    let config = match codec {
-        Some(codec) => PrepareWorkflowStartConfig::default().with_codec(codec),
-        None => PrepareWorkflowStartConfig::default(),
+    // The transaction of the rerun checks the size of the input against the
+    // registered `stored_value_limit`.
+    let config = PrepareWorkflowStartConfig {
+        codec,
+        stored_value_limit: STORED_VALUE_MAXIMUM,
+        ..PrepareWorkflowStartConfig::default()
     };
     let mut prepared =
         prepare_workflow_start(&item, &config).map_err(WorkflowRerunError::Prepare)?;
@@ -716,11 +734,13 @@ fn prepare_rerun_start(
 }
 
 /// What the rerun's transaction did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 enum RerunCommit {
     Committed(WorkflowRerunAnswer),
     /// The new run's id exists: a copy of this command committed before.
     CopyCommitted,
+    /// The start of the new run ended with this error: nothing committed.
+    NotStarted(StartWorkflowError),
 }
 
 /// The rerun's transaction: the root start with the rerun lineage, then the
@@ -751,7 +771,7 @@ async fn commit_rerun(
             }
             Err(failure) => {
                 roll_back(tx, deadline).await?;
-                return Err(start_failure(failure));
+                return Ok(RerunCommit::NotStarted(failure));
             }
         };
     let outcome = applied.answer.items.into_iter().next().unwrap_or_else(|| {

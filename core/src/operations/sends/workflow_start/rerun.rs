@@ -24,6 +24,7 @@ use crate::core::history::rerun::{
 };
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
+use crate::operations::sends::made_ids::MadeIds;
 use crate::operations::sends::workflow_start::answered::Answered;
 use crate::operations::{
     sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
@@ -35,7 +36,7 @@ use crate::refusal::{
 };
 use crate::refusal_set;
 use crate::text_forms::workflow_rerun::LostWorkflowRerun;
-use crate::workflow_engine::start_statement::StartMode;
+use crate::workflow_engine::start_statement::{StartMode, StartWorkflowError};
 
 /// A rerun of an ended workflow run that did not complete (v9: `app.rerun`
 /// and `app.rerun_keyed` of a workflow run).
@@ -43,6 +44,7 @@ use crate::workflow_engine::start_statement::StartMode;
 pub struct RerunWorkflowRun {
     request: WorkflowRerunRequest,
     record: LostCallRecord,
+    ids: MadeIds,
 }
 
 impl RerunWorkflowRun {
@@ -66,7 +68,18 @@ impl RerunWorkflowRun {
         };
         validate_rerun(&request).map_err(|error| refuse(error.failure(&validation_site())))?;
         let record = lost_record(&request, definition).map_err(refuse)?;
-        Ok(Self { request, record })
+        Ok(Self {
+            request,
+            record,
+            ids: MadeIds::now(),
+        })
+    }
+
+    /// The rerun of a call that has retried for `age`.
+    #[cfg(test)]
+    pub(crate) fn retried_for(mut self, age: std::time::Duration) -> Self {
+        self.ids = MadeIds::ago(age);
+        self
     }
 
     /// The request.
@@ -170,21 +183,32 @@ impl CoreOperation for RerunWorkflowRun {
                 lost_reply: LostReplyRepair::Repeat(self.record.clone()),
             };
             let pools = on.open_pools().map_err(|error| error.failure(&site))?;
-            let (start_mode, copy) = match mode.copy {
-                CallCopy::First => (StartMode::Fresh, CallCopy::First),
-                CallCopy::Repeat => (StartMode::Repeat, CallCopy::Repeat),
+            let rerun = |mode: StartMode| {
+                rerun_workflow_run(
+                    pools.main(),
+                    on.statement_log(),
+                    Some(&pools),
+                    Some(on.codec().as_ref()),
+                    &self.request,
+                    mode,
+                )
             };
-            let answer = rerun_workflow_run(
-                pools.main(),
-                on.statement_log(),
-                Some(&pools),
-                Some(on.codec().as_ref()),
-                &self.request,
-                start_mode,
-            )
-            .await
+            let start_mode = match mode.copy {
+                CallCopy::First => StartMode::Fresh,
+                CallCopy::Repeat => StartMode::Repeat,
+            };
+            let answer = match rerun(start_mode).await {
+                // The id of the new run is only old, because the call retried
+                // for long: the rerun goes on with no test of the clock.
+                Err(WorkflowRerunError::Start(StartWorkflowError::ClientClockSkewTooLarge {
+                    id_time,
+                    db_now,
+                    ..
+                })) if self.ids.are_only_old(id_time, db_now) => rerun(StartMode::Repeat).await,
+                answered => answered,
+            }
             .map_err(|error| error.failure(&site))?;
-            Ok(match copy {
+            Ok(match mode.copy {
                 CallCopy::First => Answered::first_copy(answer),
                 CallCopy::Repeat => {
                     let committed = answer_was_committed_before(&answer);

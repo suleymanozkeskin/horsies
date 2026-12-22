@@ -38,7 +38,9 @@ use crate::operations::caller::rollback_only::end_failed_call;
 use crate::operations::dispatch::refusal_of_failure;
 use crate::operations::repair::{connect_within_bound, dispatch_within_bound, CallBound};
 use crate::operations::wire::operation::{BuildCaller, BuildContext, BuildFacts};
-use crate::operations::{dispatch_caller, CallMode, CallName, CallerOperation, CoreOperation};
+use crate::operations::{
+    dispatch_caller, CallCopy, CallMode, CallName, CallOrigin, CallerOperation, CoreOperation,
+};
 use crate::refusal::convert::connect::schema_stop_failure;
 use crate::refusal::{
     BoundedText, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect,
@@ -224,6 +226,28 @@ impl ClientCore {
             .await
     }
 
+    /// [`ClientCore::run`] for the copy `copy` of a call. A caller that gives
+    /// the id of its call may send the call again after a lost answer: such a
+    /// call runs as [`CallCopy::Repeat`], so an id whose record retention
+    /// deleted answers `OutcomeUnknowable`, not that the clock of the client
+    /// is behind.
+    #[cfg(feature = "web")]
+    pub(crate) async fn run_copy<O: CoreOperation>(
+        &self,
+        op: O,
+        form: CallForm,
+        copy: CallCopy,
+    ) -> Result<O::Answer, Refusal> {
+        self.run_copy_waiting(
+            op,
+            form,
+            ConnectWait::ForConnectBound,
+            CallGiveUp::AppDefault,
+            copy,
+        )
+        .await
+    }
+
     /// The bound of a call: the bound that the call names, or the
     /// `give_up_after` of the app; a call that waits for its connect as
     /// `wait` says keeps its own length when that is shorter.
@@ -244,6 +268,19 @@ impl ClientCore {
         form: CallForm,
         wait: ConnectWait,
         give_up: CallGiveUp,
+    ) -> Result<O::Answer, Refusal> {
+        self.run_copy_waiting(op, form, wait, give_up, CallCopy::First)
+            .await
+    }
+
+    /// [`ClientCore::run_waiting`] for the copy `copy` of a call.
+    async fn run_copy_waiting<O: CoreOperation>(
+        &self,
+        op: O,
+        form: CallForm,
+        wait: ConnectWait,
+        give_up: CallGiveUp,
+        copy: CallCopy,
     ) -> Result<O::Answer, Refusal> {
         let subject = match self.guarded_subject(O::CALL, op.target(), form) {
             Ok(subject) => subject,
@@ -272,7 +309,10 @@ impl ClientCore {
                 dispatch_within_bound(
                     &connected,
                     op,
-                    CallMode::FIRST_FROM_APP,
+                    CallMode {
+                        origin: CallOrigin::App,
+                        copy,
+                    },
                     &self.faults,
                     &within,
                 )

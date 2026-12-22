@@ -17,12 +17,12 @@ use serde_json::{json, Value};
 
 use super::tests::{
     app_call, app_call_within, definitions, end_outcome, failing_stand_in, idle, runtime_on,
-    runtime_with, send_echo, start_flow, ECHO, GRAPH_FLOW, PARENT_FLOW, PUBLISHED_VALUE,
-    SHORT_GIVE_UP_MICROS, SLEEP_LENGTH,
+    runtime_with, send_echo, start_flow, workflow_state, ECHO, GRAPH_FLOW, PARENT_FLOW,
+    PUBLISHED_VALUE, SHORT_GIVE_UP_MICROS, SLEEP_LENGTH,
 };
 use super::*;
 use crate::broker::output_chunks::{read_output_chunks, OutputChunkData, ReadOutputOutcome};
-use crate::catalog::CodeEnum;
+use crate::catalog::{CodeEnum, WorkflowRunState};
 use crate::check::{DeclaredErrorCode, DefinitionSite};
 use crate::client::AttemptHandle;
 use crate::core::value_codec::{CodecRoot, ValueCodec};
@@ -34,6 +34,12 @@ use crate::test_support::TestDatabase;
 use crate::testing::refusal::CreateRefusal;
 use crate::testing::wire::{TestOperation, TEST_WIRE_META_MAXIMUM};
 use crate::worker::from_manifest::AppCodec;
+use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
+    GraphTaskNodeSpec,
+};
+use crate::workflow_engine::port_tests::support::SealingCodec;
 use uuid::Uuid;
 
 /// A runtime of `family` on a fresh database, and the family that the database
@@ -683,6 +689,102 @@ async fn a_stand_in_attempt_in_a_child_workflow_tree_writes_its_values_under_the
     runtime.close().await.expect("close");
 }
 
+/// The graph [`BOUND_FLOW`]: node 2 takes the value of node 1 as its field
+/// `earlier`; both run the echo task.
+const BOUND_FLOW: &str = "wf.bound_value";
+
+fn bound_value_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> {
+    let mut first = GraphTaskNodeSpec::new(ECHO);
+    first.static_input = Some(encode_plain_json_bytes(r#"{"n":1}"#));
+    let mut second = GraphTaskNodeSpec::new(ECHO);
+    second.input_bindings.push(NodeInputBinding::NodeValue {
+        field: "earlier".to_owned(),
+        source_step_seq: 1,
+    });
+    Ok(GraphBlueprint {
+        nodes: vec![
+            GraphNodeSpec::task(1, "first", first, vec![]),
+            GraphNodeSpec::task(2, "second", second, vec![GraphEdge::succeeded(1)]),
+        ],
+        end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+    })
+}
+
+/// The definitions of the test app with the graph [`BOUND_FLOW`], declared as
+/// [`GRAPH_FLOW`] is, and with the codec `codec`.
+fn definitions_with_a_bound_value(codec: Arc<dyn ValueCodec>) -> TestRuntimeInputs {
+    let mut inputs = definitions();
+    let mut declared = inputs
+        .definitions
+        .workflow(GRAPH_FLOW)
+        .expect("the graph of the test app")
+        .clone();
+    declared.name = BOUND_FLOW.to_owned();
+    inputs.definitions.workflows.push(declared);
+    let mut version = inputs
+        .definitions
+        .workflow_versions
+        .iter()
+        .find(|version| version.workflow_name == GRAPH_FLOW)
+        .expect("the version of the graph")
+        .clone();
+    version.workflow_name = BOUND_FLOW.to_owned();
+    inputs.definitions.workflow_versions.push(version);
+    let key = WorkflowCodeKey {
+        name: RegisteredName::new(BOUND_FLOW.to_owned()).expect("a name"),
+        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("a version"),
+    };
+    inputs
+        .code
+        .workflows
+        .register_graph(&key, Arc::new(bound_value_graph))
+        .expect("the graph registers");
+    inputs.code.codec = AppCodec::Codec(codec);
+    inputs
+}
+
+/// A stand-in that notes the input of each attempt and returns it.
+fn input_noting_stand_in(inputs: &Arc<Mutex<Vec<String>>>) -> AsyncStandIn {
+    let inputs = Arc::clone(inputs);
+    Arc::new(move |_handle: AttemptHandle, view: AttemptView| {
+        let inputs = Arc::clone(&inputs);
+        Box::pin(async move {
+            inputs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(String::from_utf8_lossy(&view.input).into_owned());
+            StandInResult::Completed(view.input)
+        })
+    })
+}
+
+/// A graph whose node takes the value of an earlier node runs to its end in an
+/// app with a value codec: the worker claims the attempt of the node, decodes
+/// its input and gives the body the plain fields.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_that_takes_the_value_of_an_earlier_node_runs_in_an_app_with_a_value_codec() {
+    let database = TestDatabase::create_empty().await;
+    let inputs = definitions_with_a_bound_value(Arc::new(SealingCodec));
+    let runtime = runtime_with(inputs, &database).await;
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    runtime
+        .with_body(ECHO, input_noting_stand_in(&bodies))
+        .expect("declared");
+    let run = start_flow(&runtime, BOUND_FLOW).await;
+    idle(&runtime).await;
+
+    let bodies = bodies
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(bodies, [r#"{"n":1}"#, r#"{"earlier":{"n":1}}"#]);
+    assert_eq!(
+        workflow_state(&database, run).await,
+        WorkflowRunState::Completed
+    );
+    runtime.close().await.expect("close");
+}
+
 /// A stand-in attempt in a tree whose root is not its own run writes its values
 /// under the root of the tree. A rerun is in the tree of its chain: the root is
 /// the first run of the chain. The values read back through the app, which
@@ -871,25 +973,33 @@ async fn a_rerun_of_a_rerun_runs_and_its_attempt_sees_the_run_it_reruns_as_its_o
         })
         .collect();
     let task = |id: Uuid| RunId::Task(TaskRunId::new(id));
-    let root = RootOrigin::Known(AttemptOrigin::SentByCaller);
+    let rerun_of_first = AttemptOrigin::RerunOf {
+        source: task(first),
+    };
+    let rerun_of_second = AttemptOrigin::RerunOf {
+        source: task(second),
+    };
+    // A rerun starts a new tree, so each rerun is the root of its own tree.
+    let its_own_root = |origin: &AttemptOrigin| RootOrigin::Known(origin.clone());
     assert_eq!(
         origins,
         vec![
-            (first, AttemptOrigin::SentByCaller, root.clone(), first),
+            (
+                first,
+                AttemptOrigin::SentByCaller,
+                its_own_root(&AttemptOrigin::SentByCaller),
+                first
+            ),
             (
                 second,
-                AttemptOrigin::RerunOf {
-                    source: task(first)
-                },
-                root.clone(),
+                rerun_of_first.clone(),
+                its_own_root(&rerun_of_first),
                 first
             ),
             (
                 third,
-                AttemptOrigin::RerunOf {
-                    source: task(second)
-                },
-                root,
+                rerun_of_second.clone(),
+                its_own_root(&rerun_of_second),
                 first
             ),
         ]

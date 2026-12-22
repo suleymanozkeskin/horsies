@@ -42,6 +42,7 @@ use crate::operations::CallOrigin;
 use crate::operations::InlineStepFence;
 use crate::refusal::ids::{TaskRunId, WorkflowRunId};
 use crate::refusal::RegisteredName;
+use crate::worker::executor::child_host::{current_run, HostWork, RunHandleRefused};
 use crate::workflow_engine::durable::database_step::{
     DatabaseStepConfig, DatabaseStepTarget, DatabaseStepTx,
 };
@@ -281,7 +282,10 @@ async fn run_task_body(
         RegisteredTask::Blocking { task, .. } => {
             let scope_attempt = crate::worker::executor::child_host::run_task_attempt().ok();
             let scope_cancel = crate::worker::executor::child_host::run_cancel_signal().ok();
+            let held = hold_blocking_body()?;
             let joined = tokio::task::spawn_blocking(move || {
+                // Ends with the body, also when the body panics.
+                let _held = held;
                 let run = move || with_blocking_attempt(attempt, || task.execute(&input));
                 match (scope_attempt, scope_cancel) {
                     (Some(run_attempt), Some(cancel)) => {
@@ -302,6 +306,25 @@ async fn run_task_body(
         }
     };
     inline_end_of(&task_name, raw)
+}
+
+/// The name of a blocking step body in the reports of the work of an attempt.
+const BLOCKING_STEP_BODY: &str = "blocking step body";
+
+/// Makes the blocking body that starts now work of its attempt. A stop drops
+/// the future of the body and not its thread: the attempt is alive until the
+/// body returned and the value was dropped. `None` when the caller runs in no
+/// attempt.
+///
+/// Errors: the attempt takes no work, and the body must not start.
+fn hold_blocking_body() -> Result<Option<HostWork>, InlineStepBodyError> {
+    match current_run() {
+        Ok(attempt) => attempt
+            .register_host_work(BLOCKING_STEP_BODY)
+            .map(Some)
+            .map_err(|refused| unhandled(format!("the blocking body did not start: {refused}"))),
+        Err(RunHandleRefused::NotInAnAsyncRun) => Ok(None),
+    }
 }
 
 fn unhandled(message: String) -> InlineStepBodyError {

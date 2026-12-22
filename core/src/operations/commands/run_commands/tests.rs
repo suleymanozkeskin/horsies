@@ -306,6 +306,50 @@ async fn the_refusals_of_a_run_command_hold_command_on_own_run_only_in_the_attem
     assert!(!PauseWorkflowRun::REFUSALS.contains(&RefusalCode::CancelRefusedTaskRunning));
 }
 
+// ---- a command id that another command used ----
+
+#[tokio::test]
+async fn a_cancel_with_the_command_id_of_another_cancel_is_refused_and_cancels_nothing() {
+    let fx = TaskSendFixture::new().await;
+    let on = app_on(fx.pool.url()).await;
+    let first = cancel_task(send_plain(&fx, "first").await, CancelScope::StopIfRunning);
+    let used = first.command_id;
+    run_first(&on, first)
+        .await
+        .expect("the first cancel applies");
+    let run = send_plain(&fx, "second").await;
+    let mut second = cancel_task(run, CancelScope::StopIfRunning);
+    second.command_id = used;
+
+    let refused = refusal_of(run_first(&on, second).await);
+
+    assert_eq!(refused.kind, RefusalKind::CommandIdReused);
+    let with_its_own_id = run_first(&on, cancel_task(run, CancelScope::StopIfRunning))
+        .await
+        .expect("the second run was not cancelled before");
+    assert_eq!(with_its_own_id.effect(), CommandEffect::Applied);
+}
+
+#[tokio::test]
+async fn a_resume_with_the_command_id_of_a_pause_is_refused_and_the_run_stays_paused() {
+    let h = workflow_harness().await;
+    let on = app_on(h.db.url()).await;
+    let run = h.start_graph("wf.main", 1, b"{}").await;
+    let pause = PauseWorkflowRun { facts: facts(run) };
+    let used = pause.facts.command_id;
+    run_first(&on, pause).await.expect("the pause applies");
+    let mut resume = ResumeWorkflowRun { facts: facts(run) };
+    resume.facts.command_id = used;
+
+    let refused = refusal_of(run_first(&on, resume).await);
+
+    assert_eq!(refused.kind, RefusalKind::CommandIdReused);
+    let paused = run_first(&on, PauseWorkflowRun { facts: facts(run) })
+        .await
+        .expect("the run is paused already");
+    assert_eq!(paused.effect(), CommandEffect::AlreadyInTargetState);
+}
+
 // ---- commands on a workflow run ----
 
 #[tokio::test]

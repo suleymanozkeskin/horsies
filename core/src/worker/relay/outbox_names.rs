@@ -38,9 +38,9 @@ use crate::core::history::enqueue::{
 use crate::core::history::identity::fingerprint::task_request_digest;
 use crate::core::history::reads::{TaskAbsenceReason, TaskReadOutcome};
 use crate::core::history::rerun::{
-    prepare_task_rerun_from_source, prepare_workflow_rerun_for_relay, to_rerun_command_payload,
-    PrepareTaskRerunOutcome, RerunSourceSnapshot, TaskRerunError, TaskRerunRefusal,
-    TaskRerunRequest, WorkflowRerunRefusal,
+    prepare_task_rerun_from_source, prepare_workflow_rerun_for_relay, retention_class_of_rerun,
+    to_rerun_command_payload, PrepareTaskRerunOutcome, RerunSourceSnapshot, TaskRerunError,
+    TaskRerunRefusal, TaskRerunRequest, WorkflowRerunRefusal,
 };
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{
@@ -600,8 +600,10 @@ async fn resolve_task_rerun(
         crate::core::history::rerun::read_rerun_source_on_pool(pool, log, &request, &config)
             .await
             .map_err(map_task_rerun_error)?;
-    if let RerunSourceSnapshot::Ended { run, .. } = &snapshot {
-        request.retention_class_id = run.retention_class_id;
+    if let RerunSourceSnapshot::Ended { run, end, .. } = &snapshot {
+        request.retention_class_id = retention_class_of_rerun(pool, log, run, Some(end.outcome))
+            .await
+            .map_err(map_task_rerun_error)?;
     }
     let outcome = prepare_task_rerun_from_source(&request, snapshot, &config)
         .map_err(map_task_rerun_error)?;

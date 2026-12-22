@@ -25,7 +25,9 @@ use crate::broker::registries::{SegmentStepLimit, SegmentStepLimitOutOfRange};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{EndingTaskPolicy, QuarantineReason, WorkflowRunState};
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::{DEFAULT_MAX_STEPS_PER_SEGMENT, MAX_STEPS_PER_SEGMENT_MAXIMUM};
+use crate::core::defaults::{
+    DEFAULT_MAX_STEPS_PER_SEGMENT, ERROR_MESSAGE_MAXIMUM, MAX_STEPS_PER_SEGMENT_MAXIMUM,
+};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandIssuer, QuarantineId, WorkflowRunCommand,
@@ -920,6 +922,116 @@ async fn a_result_and_a_published_value_over_the_limit_are_refused() {
         (state, quarantine),
         (WorkflowRunState::Failed.to_db_code(), None)
     );
+}
+
+/// Error data over the default stored value limit.
+const DATA_OVER_THE_LIMIT_BYTES: usize = 9_000_000;
+
+/// Checks the two outcomes of a failed step that the body saw, in its first run
+/// and in a replay: they are one, with the message cut to its bound and with no
+/// data, because the record holds none over the limit.
+fn assert_first_run_equals_replay(seen: &Mutex<Vec<DurableStepOutcome>>) {
+    let seen = seen.lock().expect("seen");
+    assert_eq!(seen.len(), 2, "one outcome for each wake-up");
+    let sizes: Vec<(Option<usize>, Option<usize>)> = seen
+        .iter()
+        .map(|outcome| match outcome {
+            DurableStepOutcome::Failed {
+                error_message,
+                error_data,
+                ..
+            } => (
+                error_message.as_ref().map(String::len),
+                error_data.as_ref().map(Vec::len),
+            ),
+            other @ (DurableStepOutcome::Succeeded(_)
+            | DurableStepOutcome::Cancelled { .. }
+            | DurableStepOutcome::Released { .. }) => panic!("expected a failure, got {other:?}"),
+        })
+        .collect();
+    let of_the_record = (Some(ERROR_MESSAGE_MAXIMUM), None);
+    assert_eq!(sizes, vec![of_the_record, of_the_record]);
+    assert!(seen[0] == seen[1], "the replay gives another failure");
+}
+
+/// The body of an inline step fails with a long message and with too much
+/// error data: the first run of the durable body gets what a replay gets.
+#[tokio::test]
+async fn the_first_run_after_a_failed_inline_step_gets_the_failure_that_a_replay_gets() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let seen: Arc<Mutex<Vec<DurableStepOutcome>>> = Arc::default();
+    for _wake_up in 0..2 {
+        let seen = Arc::clone(&seen);
+        let _report = wake_up!(
+            &fx,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            move |ctx| {
+                Box::pin(async move {
+                    let fails = |_input: Vec<u8>| async {
+                        Err(InlineStepBodyError::Declared {
+                            error_code: "CARD_DECLINED".to_owned(),
+                            error_message: Some("m".repeat(ERROR_MESSAGE_MAXIMUM + 1)),
+                            error_data: Some(vec![b'1'; DATA_OVER_THE_LIMIT_BYTES]),
+                            retryable: false,
+                        })
+                    };
+                    let config = InlineStepConfig::default();
+                    let failed = ctx
+                        .inline_step("work.inline", b"{}".to_vec(), config, &[], fails)
+                        .await?;
+                    seen.lock().expect("seen").push(failed);
+                    ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
+                        .await?;
+                    Ok(DurableBodyResult::Completed(b"1".to_vec()))
+                })
+            }
+        );
+        advance_clock(&fx, 61).await;
+    }
+    assert_first_run_equals_replay(&seen);
+}
+
+/// The same rule for a database step.
+#[tokio::test]
+async fn the_first_run_after_a_failed_database_step_gets_the_failure_that_a_replay_gets() {
+    let fx = DurableFixture::new().await;
+    let target = DatabaseStepTarget {
+        pool: Arc::clone(&fx.pool),
+        app_database: AppDatabaseName::parse("main_db").unwrap(),
+        ids: crate::client::IdClock::Wall,
+    };
+    let _run = fx.start_parent(b"{}").await;
+    let seen: Arc<Mutex<Vec<DurableStepOutcome>>> = Arc::default();
+    for _wake_up in 0..2 {
+        let (seen, target) = (Arc::clone(&seen), target.clone());
+        let _report = wake_up!(
+            &fx,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            move |ctx| {
+                Box::pin(async move {
+                    let config = DatabaseStepConfig::default();
+                    let failed = ctx
+                        .database_step(&target, "work.db", b"{}".to_vec(), config, &[], |_db_tx| {
+                            Box::pin(async {
+                                Err(DatabaseStepBodyError::Declared {
+                                    error_code: "CARD_DECLINED".to_owned(),
+                                    error_message: Some("m".repeat(ERROR_MESSAGE_MAXIMUM + 1)),
+                                    error_data: Some(vec![b'1'; DATA_OVER_THE_LIMIT_BYTES]),
+                                })
+                            })
+                        })
+                        .await?;
+                    seen.lock().expect("seen").push(failed);
+                    ctx.sleep(DurableSleepRequest::after(Duration::from_secs(60)))
+                        .await?;
+                    Ok(DurableBodyResult::Completed(b"1".to_vec()))
+                })
+            }
+        );
+        advance_clock(&fx, 61).await;
+    }
+    assert_first_run_equals_replay(&seen);
 }
 
 /// A database step past its declared timeout ends its attempt `TASK_TIMEOUT`

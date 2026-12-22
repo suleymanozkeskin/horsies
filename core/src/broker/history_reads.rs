@@ -1196,20 +1196,20 @@ pub(crate) enum TaskLocateOutcome {
 }
 
 /// Finds the retention class of a task run by its id inside the open
-/// transaction `tx`. Exact twin of `locate_workflow_run_in`. Reads only;
-/// writes nothing and does not end `tx`.
+/// transaction `tx`. Exact twin of `locate_workflow_run_in`. The id names the
+/// family of the class: a step run and a hook run are in the class of their
+/// workflow run. Reads only; writes nothing and does not end `tx`.
 pub(crate) async fn locate_task_run_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     task_run_id: Uuid,
     deadline: WorkDeadline,
 ) -> Result<TaskLocateOutcome, BrokerError> {
-    if !(is_client_uuid7(task_run_id) || is_engine_uuid8(task_run_id)) {
+    let Some(family) = retention_family_of_task_run_id(task_run_id) else {
         return Ok(TaskLocateOutcome::Absent(TaskAbsenceReason::RunNotFound));
-    }
+    };
     let (located, missing_leaf_classes) =
-        locate_task_run_class_in(tx, log, RetentionFamily::Task, task_run_id, None, deadline)
-            .await?;
+        locate_task_run_class_in(tx, log, family, task_run_id, None, deadline).await?;
     if let Some(found) = located {
         return Ok(TaskLocateOutcome::Found(
             crate::workflow_engine::change_waiters::TaskRunLocation {
@@ -1218,7 +1218,7 @@ pub(crate) async fn locate_task_run_in(
             },
         ));
     }
-    let family_code = RetentionFamily::Task.as_i16();
+    let family_code = family.as_i16();
     let none_class: Option<i16> = None;
     let rows = query_in(
         tx,

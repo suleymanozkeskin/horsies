@@ -41,7 +41,7 @@ async fn stored_cluster_settings(client: &tokio_postgres::Client) -> StoredClust
     }
 }
 
-fn cap_of(limit: i32, stripes: Option<i16>) -> ClusterCapDeclaration {
+pub(super) fn cap_of(limit: i32, stripes: Option<i16>) -> ClusterCapDeclaration {
     ClusterCapDeclaration { limit, stripes }
 }
 
@@ -57,7 +57,7 @@ fn default_cluster_settings() -> ClusterSettingsDeclaration {
     }
 }
 
-fn empty_request(worker_name: &str) -> RegistrationRequest {
+pub(super) fn empty_request(worker_name: &str) -> RegistrationRequest {
     RegistrationRequest {
         worker: default_worker(worker_name),
         prefetch_buffer: 0,
@@ -105,7 +105,7 @@ fn queued_task(name: &str, queue: &str, mode: ExecutionMode) -> TaskDeclaration 
     }
 }
 
-fn simple_workflow(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
+pub(super) fn simple_workflow(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
     WorkflowDeclaration {
         name: name.to_owned(),
         form,
@@ -117,7 +117,7 @@ fn simple_workflow(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
 /// The graph workflows that `simple_version` declares versions of.
 const GRAPH_WORKFLOWS_WITH_VERSIONS: [&str; 2] = ["wf.long_hook", "wf.timed"];
 
-fn simple_version(
+pub(super) fn simple_version(
     workflow_name: &str,
     version: i16,
     wake_up_queue: &str,

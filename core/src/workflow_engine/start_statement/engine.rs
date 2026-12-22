@@ -5,6 +5,11 @@
 //! Each stage is one function. The rules that need no statement are in
 //! [`resolve`](super::resolve); the statements that write the runs are built
 //! in [`insert`](super::insert) and run here on the engine's own transaction.
+//!
+//! A start has two parts: [`lock_start_items_on_tx`] takes every lock that
+//! comes before the key rows, and [`apply_locked_start_items_on_tx`] claims
+//! the keys and writes the runs. A caller that locks a key row of its own
+//! does it between the two.
 
 #![deny(
     clippy::too_many_lines,
@@ -39,13 +44,16 @@ use crate::broker::claims::load_classes_in;
 use crate::broker::core_rows::{
     column, count_column, execute_in, one_row, query_in, RowDecodeError, StatementLog,
 };
-use crate::broker::enqueue_task::ReplayedRunEnd;
+use crate::broker::enqueue_task::{each_met_key_locked, ReplayedRunEnd};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{WorkflowForm, WorkflowRunDeadline};
-use crate::broker::run_limits::{arrive_due_state7_for_key, arrive_due_state7_wake_ups_for_key};
+use crate::broker::run_limits::{
+    arrive_due_entries_of_key, move_promoted_entries_in, ArrivedWaiting,
+};
 use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_ROOT_START_ID};
 use crate::core::history::rerun::{CallerTransaction, OwnTransactionError};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::workflow_engine::durable::step_deadline::first_wake_up_due;
 use crate::workflow_engine::limit_keying::RegisteredLimitColumns;
 use crate::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartValidationError};
 
@@ -72,6 +80,31 @@ pub(super) async fn apply_in_engine_transaction(
     mode: StartMode,
     deadline: WorkDeadline,
 ) -> Result<AppliedStartBatch, StartWorkflowError> {
+    let locked = lock_start_items_on_tx(tx, log, items, mode, deadline).await?;
+    apply_locked_start_items_on_tx(tx, log, locked, lineage, deadline).await
+}
+
+/// Root starts whose locks the transaction holds, with what their lock part
+/// read: the database clock, and each item resolved against its version.
+pub(crate) struct LockedStarts<'items> {
+    items: &'items [PreparedWorkflowStart],
+    db_now: DateTime<Utc>,
+    resolved: Vec<ResolvedWorkflowItem>,
+}
+
+/// The lock part of root starts: reads their registered facts, then takes the
+/// root start id locks, the id range locks and the limit key locks, and
+/// writes the route priority rows. It locks no key row and writes no run.
+///
+/// Errors: the refusal that the clock, the sizes, the id ranges or the
+/// registered versions give, or a failed statement. The caller rolls back.
+pub(crate) async fn lock_start_items_on_tx<'items>(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    items: &'items [PreparedWorkflowStart],
+    mode: StartMode,
+    deadline: WorkDeadline,
+) -> Result<LockedStarts<'items>, StartWorkflowError> {
     let run = EngineRun { log, deadline };
     check_keys_not_repeated(items)?;
     let (db_now, registered_limit) = run.read_clock(tx).await?;
@@ -84,6 +117,32 @@ pub(super) async fn apply_in_engine_transaction(
     run.admit_ranges(tx, items, &ranges).await?;
     run.lock_limit_keys(tx, &resolved).await?;
     run.upsert_route_priorities(tx, &resolved).await?;
+    Ok(LockedStarts {
+        items,
+        db_now,
+        resolved,
+    })
+}
+
+/// The write part of root starts whose locks are held: claims their key rows
+/// and writes the runs with their wake-up entries; `lineage` names who
+/// started them. The caller owns the commit.
+///
+/// Errors: the refusal of a key or of a full run limit, or a failed
+/// statement. Rows of the starts can be written then: the caller rolls back.
+pub(crate) async fn apply_locked_start_items_on_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    locked: LockedStarts<'_>,
+    lineage: StartLineage,
+    deadline: WorkDeadline,
+) -> Result<AppliedStartBatch, StartWorkflowError> {
+    let run = EngineRun { log, deadline };
+    let LockedStarts {
+        items,
+        db_now,
+        resolved,
+    } = locked;
     let mut replayed = run.claim_keys(tx, items).await?;
     if replayed.len() == items.len() {
         return run.replay_only(tx, items.len(), replayed).await;
@@ -500,6 +559,7 @@ impl EngineRun {
         )
         .await
         .map_err(broker)?;
+        each_met_key_locked(statement.name(), conflicting.len(), rows.len()).map_err(broker)?;
         let mut replays = HashMap::new();
         let mut moves = KeyMoves::default();
         for row in &rows {
@@ -643,7 +703,9 @@ enum KeyVerdict {
 /// Rule: the pre-assigned run id is the identity of a call. Two calls with
 /// the same pre-assigned run id are the same call by definition; when the
 /// key names that run and the request digest matches, the item answers the
-/// stored first answer `Started` (never `Replayed`).
+/// stored first answer `Started` (never `Replayed`). This holds in every state
+/// of the key: a call whose reply was lost comes again, and its run can have
+/// ended and its key expired in between.
 fn judge_key(
     index: usize,
     item: &PreparedWorkflowStart,
@@ -659,7 +721,9 @@ fn judge_key(
         2 => (key.end_kind, key.expires_at),
         _ => (None, None),
     };
-    match (key.still_active, key.request == item.request_digest) {
+    let same_request = key.request == item.request_digest;
+    let same_call = same_request && key.subject == item.workflow_run_id;
+    match (key.still_active || same_call, same_request) {
         (true, true) => Ok(KeyVerdict::Replay(StartWorkflowItemOutcome::Replayed {
             workflow_run_id: key.subject,
             end_kind: ReplayedRunEnd::decode_row(LOCK_CONFLICTING_KEYS.name(), end_kind)
@@ -721,10 +785,7 @@ impl EngineRun {
         let mut drained = 0;
         for (limit_id, key) in keys {
             drained +=
-                arrive_due_state7_for_key(tx, self.log, limit_id, key, self.deadline).await?;
-            drained +=
-                arrive_due_state7_wake_ups_for_key(tx, self.log, limit_id, key, self.deadline)
-                    .await?;
+                arrive_due_entries_of_key(tx, self.log, limit_id, key, self.deadline).await?;
         }
         Ok(drained)
     }
@@ -837,7 +898,8 @@ impl EngineRun {
 }
 
 /// The entry of an item that holds a place of its run limit: claimable from
-/// the later of its due time and the arrival time.
+/// the later of its due time and the arrival time, or at its run deadline
+/// when that comes first ([`first_wake_up_due`]).
 fn held_row(
     meta: &ResolvedWorkflowItem,
     limit_id: i32,
@@ -846,7 +908,7 @@ fn held_row(
     let may_run_from = arrived_due.map_or(meta.due_at, |due| due.max(meta.due_at));
     PreparedInsertRow {
         item_index: meta.index,
-        entry_due_at: may_run_from,
+        entry_due_at: first_wake_up_due(may_run_from, meta.deadline),
         arrives_at: None,
         parked_at: None,
         limit_wait_seq: None,
@@ -910,6 +972,19 @@ impl EngineRun {
             let owe =
                 owe_notices_statement(&routes).unwrap_or_else(|refused| built_wrongly(&refused));
             own.run(&owe).await.map_err(own_failure)?;
+        }
+        // A single item has no later arrival that can give it a place.
+        if plan.rows.len() > 1 {
+            let waiting = plan
+                .rows
+                .iter()
+                .filter(|row| row.state == 6)
+                .map(|row| items[row.item_index].workflow_run_id)
+                .collect();
+            let arrived = ArrivedWaiting::WorkflowRuns(waiting);
+            let _promoted = move_promoted_entries_in(tx, self.log, &arrived, self.deadline)
+                .await
+                .map_err(broker)?;
         }
         Ok(routes)
     }

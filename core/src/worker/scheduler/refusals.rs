@@ -3,8 +3,9 @@
 //! A refused fire is committed (a refusal row and a feed event) by the fire
 //! transaction. This module only counts it in the telemetry, under the name
 //! of its schedule and its cause. The fire transaction names the schedule by
-//! its id, so the name is read once per refused fire; a refusal is an
-//! exception, not a path of every tick.
+//! its id, so the name is read once per schedule of the tick, however many of
+//! its fires the tick refused: a catch-up after a long stop can refuse each
+//! fire time of each schedule.
 
 #![deny(
     clippy::too_many_lines,
@@ -14,6 +15,8 @@
     clippy::allow_attributes_without_reason,
     clippy::unused_result_ok
 )]
+
+use std::collections::hash_map::{Entry, HashMap};
 
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
@@ -91,30 +94,45 @@ async fn read_schedule(
     Ok(Some(schedule))
 }
 
+/// The schedule `schedule_name_id` as the label of its refused fires. A
+/// schedule that cannot be read is [`RefusedSchedule::NotRead`], and the
+/// failure is logged: the count is never lost for a failed read.
+async fn labelled_schedule(
+    pool: &CorePool,
+    log: StatementLog,
+    schedule_name_id: i32,
+) -> RefusedSchedule {
+    match read_schedule(pool, log, schedule_name_id).await {
+        Ok(Some(schedule)) => schedule,
+        Ok(None) => RefusedSchedule::NotRead,
+        Err(error) => {
+            tracing::warn!(
+                schedule_name_id,
+                %error,
+                "the schedule of a refused fire was not read ({error}); its refusals count \
+                 under the fallback schedule value"
+            );
+            RefusedSchedule::NotRead
+        }
+    }
+}
+
 /// Counts each fire of `refused` in `telemetry`, under its schedule and its
-/// cause. A schedule that cannot be read counts under the fallback value of
-/// the label, and the failure is logged: the count is never lost for a
-/// failed read.
+/// cause. Reads each schedule once.
 pub(crate) async fn count_refused_fires(
     pool: &CorePool,
     log: StatementLog,
     telemetry: &WorkerTelemetry,
     refused: &[RefusedFire],
 ) {
+    let mut schedules: HashMap<i32, RefusedSchedule> = HashMap::new();
     for fire in refused {
-        let schedule = match read_schedule(pool, log, fire.schedule_name_id).await {
-            Ok(Some(schedule)) => schedule,
-            Ok(None) => RefusedSchedule::NotRead,
-            Err(error) => {
-                tracing::warn!(
-                    schedule_name_id = fire.schedule_name_id,
-                    %error,
-                    "the schedule of a refused fire was not read ({error}); the refusal counts \
-                     under the fallback schedule value"
-                );
-                RefusedSchedule::NotRead
+        let schedule = match schedules.entry(fire.schedule_name_id) {
+            Entry::Occupied(read) => read.into_mut(),
+            Entry::Vacant(unread) => {
+                unread.insert(labelled_schedule(pool, log, fire.schedule_name_id).await)
             }
         };
-        telemetry.schedule_fire_refused(&schedule, fire.cause);
+        telemetry.schedule_fire_refused(schedule, fire.cause);
     }
 }

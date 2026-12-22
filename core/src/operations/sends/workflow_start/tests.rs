@@ -622,6 +622,23 @@ fn the_lost_reply_of_a_keyed_start_repeats_the_same_call_and_of_an_unkeyed_start
 }
 
 #[test]
+fn the_lost_reply_of_a_keyed_workflow_rerun_repeats_the_same_call_and_of_an_unkeyed_one_only_as_a_repeat(
+) {
+    let retry_of = |key: RerunKey| {
+        let command = crate::core::history::identity::uuid7::mint_workflow_id().expect("an id");
+        let mut request = rerun_request_for_unit(command);
+        request.key = key;
+        let rerun = RerunWorkflowRun::new(request, rerun_definition()).expect("a rerun");
+        let LostReplyRepair::Repeat(record) = rerun.lost_reply() else {
+            panic!("a rerun is repaired by a repeat");
+        };
+        RefusalKind::OutcomeUnknown { lost_call: record }.retry()
+    };
+    assert_eq!(retry_of(rerun_key()), RetryCondition::SameCallAgain);
+    assert_eq!(retry_of(RerunKey::Unkeyed), RetryCondition::OnlyAsRepeat);
+}
+
+#[test]
 fn the_text_of_a_lost_start_and_a_lost_start_batch_round_trips() {
     let item = WorkflowStartItem::new(GRAPH, Some(1), 1, b"{}".to_vec());
     let config = PrepareWorkflowStartConfig::default();

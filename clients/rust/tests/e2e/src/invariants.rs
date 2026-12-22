@@ -1555,7 +1555,8 @@ pub fn is_wake_up_loss(code: WakeUpEndCode) -> bool {
         | WakeUpEndCode::TimeLimitInDatabaseCall
         | WakeUpEndCode::KilledAsNeighbourOfStuckOccupant
         | WakeUpEndCode::SeatOccupantLeaseExpired
-        | WakeUpEndCode::SeatDefect => true,
+        | WakeUpEndCode::SeatDefect
+        | WakeUpEndCode::DatabaseCallFailed => true,
     }
 }
 
@@ -1588,7 +1589,8 @@ pub fn attempt_code_for_wake_up(code: WakeUpEndCode) -> Option<BuiltInCode> {
         | WakeUpEndCode::TimeLimitInDatabaseCall
         | WakeUpEndCode::KilledAsNeighbourOfStuckOccupant
         | WakeUpEndCode::SeatOccupantLeaseExpired
-        | WakeUpEndCode::SeatDefect => None,
+        | WakeUpEndCode::SeatDefect
+        | WakeUpEndCode::DatabaseCallFailed => None,
     }
 }
 

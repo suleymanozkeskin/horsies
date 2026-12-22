@@ -59,8 +59,8 @@ fn the_restart_rules_see_every_kind_of_slot() {
     assert!(!at_start.first_generation_in);
     assert!(!at_start.another_child_serves);
 
-    board.set(0, SlotPhase::Serving { pid });
-    board.set(1, SlotPhase::Serving { pid });
+    board.set(0, SlotPhase::Serving { pid, runs: 0 });
+    board.set(1, SlotPhase::Serving { pid, runs: 0 });
     board.set(1, SlotPhase::Closing { pid, runs: 2 });
     let isolated_fails = board.pool_at_failure(0);
     assert!(isolated_fails.first_generation_in);
@@ -91,12 +91,12 @@ fn the_restart_rules_see_every_kind_of_slot() {
 fn the_restart_rules_see_the_class_of_the_serving_child() {
     let board = PoolBoard::new(layout(2, 1, 0));
     let pid = ProcessId::new(10).unwrap();
-    board.set(2, SlotPhase::Serving { pid });
+    board.set(2, SlotPhase::Serving { pid, runs: 0 });
     let only_shared_serves = board.pool_at_failure(0);
     assert!(only_shared_serves.another_child_serves);
     assert!(!only_shared_serves.another_child_of_its_class_serves);
 
-    board.set(1, SlotPhase::Serving { pid });
+    board.set(1, SlotPhase::Serving { pid, runs: 0 });
     let an_isolated_child_serves = board.pool_at_failure(0);
     assert!(an_isolated_child_serves.another_child_serves);
     assert!(an_isolated_child_serves.another_child_of_its_class_serves);

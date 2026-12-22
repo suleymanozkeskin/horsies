@@ -61,6 +61,14 @@ pub(crate) enum DeadlineClass {
     /// so the unit rolls back on its own session; the client deadline only
     /// ends a unit whose server does not answer.
     CallerWorkAfterLockWait,
+    /// One unit of the body of a database step: one statement of its own SQL,
+    /// or one call of the core in the transaction of the step. The server
+    /// ends a statement at its `statement_timeout`, the time budget of the
+    /// attempt, and the client deadline comes [`WORST_END_AFTER_DEADLINE`]
+    /// later: the transaction stays usable for the end of the attempt, and
+    /// the client deadline only ends a statement whose server does not
+    /// answer.
+    DatabaseStepBody,
     /// A partition DDL unit ([`PartitionDdlBound`]).
     PartitionDdl,
 }
@@ -239,6 +247,16 @@ impl WorkDeadline {
         )
     }
 
+    /// A unit of the body of a database step that starts now, whose statements
+    /// run under the server `statement_timeout` `statement_timeout`
+    /// ([`DeadlineClass::DatabaseStepBody`]). Reads the monotonic clock.
+    pub(crate) fn database_step_body(statement_timeout: Duration) -> WorkDeadline {
+        WorkDeadline::after(
+            DeadlineClass::DatabaseStepBody,
+            statement_timeout.saturating_add(WORST_END_AFTER_DEADLINE),
+        )
+    }
+
     /// A partition DDL unit that starts now ([`PartitionDdlBound`]).
     pub(crate) fn partition_ddl(bound: PartitionDdlBound) -> WorkDeadline {
         WorkDeadline::after(DeadlineClass::PartitionDdl, bound.unit())
@@ -250,9 +268,7 @@ impl WorkDeadline {
         self.class
     }
 
-    /// The time the unit had when the deadline was built. The room of a
-    /// unit of owed child starts compares the time left with it
-    /// (`workflow_engine::child_start::unit_room`).
+    /// The time the unit had when the deadline was built.
     pub(crate) fn bound(self) -> Duration {
         self.bound
     }
@@ -263,6 +279,17 @@ impl WorkDeadline {
         self.at
             .checked_duration_since(Instant::now())
             .filter(|left| !left.is_zero())
+    }
+
+    /// Whether at least half of the time of the unit is left. A unit that
+    /// repeats a step can start one more while it is: that step ends before the
+    /// deadline when it takes no longer than all the steps before it. Reads the
+    /// monotonic clock.
+    pub(crate) fn half_is_left(self) -> bool {
+        match self.left() {
+            Some(left) => left >= self.bound / 2,
+            None => false,
+        }
     }
 
     /// The longest wait of a checkout that starts now: the time left, or the
@@ -330,6 +357,11 @@ mod tests {
                 WorkDeadline::caller_work_after_lock_wait(Duration::from_secs(20), INTERVAL),
                 DeadlineClass::CallerWorkAfterLockWait,
                 Duration::from_secs(50),
+            ),
+            (
+                WorkDeadline::database_step_body(Duration::from_secs(300)),
+                DeadlineClass::DatabaseStepBody,
+                Duration::from_secs(300) + WORST_END_AFTER_DEADLINE,
             ),
             (
                 WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(

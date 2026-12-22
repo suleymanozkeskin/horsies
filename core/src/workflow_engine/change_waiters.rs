@@ -6,10 +6,12 @@
 //!   answers at once, else one waiter row ([`register_change_waiter_in_tx`]).
 //! - The writers of each fact write one notice in a statement after their
 //!   write (the end of a run, a state change, a publish).
-//! - The change-waiter pass ([`run_change_waiter_pass`]): the oldest notices,
-//!   each with a bounded batch of its waiter rows; for each deleted waiter row
-//!   one inbox item of kind 5 and the waiter's wake. A notice is deleted only by
-//!   a statement that states that no waiter row of its fact is left.
+//! - The change-waiter pass ([`run_change_waiter_pass`]): the oldest notices
+//!   and a bounded batch of their waiter rows; for each deleted waiter row one
+//!   inbox item of kind 5, and each waiter's wake. A notice is deleted when no
+//!   waiter row of its fact is left. A writer that finds the live notice adds
+//!   none, so the pass looks at the waiter rows again after it deleted the
+//!   notice, and inserts it again for a waiter that registered in between.
 
 #![deny(
     clippy::too_many_lines,
@@ -20,15 +22,14 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::BTreeMap;
-
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::RetentionClassMeta;
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
-    checkout_reserved, column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
+    checkout_reserved, column, first_row, one_row, query_in, query_unnamed_in, RowDecodeError,
+    StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::read_stored_task_run_state_in_tx;
@@ -40,8 +41,10 @@ use crate::catalog::{
     AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind, WorkflowFailureCause, WorkflowRunState,
 };
 use crate::core::defaults::{CHANGE_NOTICE_BATCH, CHANGE_WAITER_BATCH};
+use crate::core::lifecycle::MAX_TASK_ATTEMPTS;
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterBinder, ParameterType, Row, Transaction, TypedStatement,
+    WorkDeadline,
 };
 use crate::operations::reads::public_state::{PublicTaskRunLifecycle, PublicWorkflowRunState};
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
@@ -781,11 +784,66 @@ static LEAF_PRESENT: TypedStatement = TypedStatement::new(
     &[ParameterType::Text],
 );
 
-static LOCK_TASK_ENTRY_FOR_SHARE: TypedStatement = TypedStatement::new(
-    "change_waiters_lock_task_entry",
-    "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE",
+/// Holds the attempt entry of a task run `FOR SHARE` (`held`). `seen` tells
+/// whether an entry existed at the start of the statement: with no `held`, the
+/// end of that attempt deleted it while the statement waited for its lock.
+static HOLD_TASK_ENTRY_FOR_SHARE: TypedStatement = TypedStatement::new(
+    "change_waiters_hold_task_entry",
+    "WITH entry AS ( \
+         SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE \
+     ) \
+     SELECT EXISTS (SELECT 1 FROM entry) AS held, \
+            EXISTS (SELECT 1 FROM horsies.horsies_attempt_queue WHERE task_run_id = $1) AS seen",
     &[ParameterType::Uuid],
 );
+
+/// The attempt entry of a task run under the lock of a change wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TaskEntryHold {
+    /// The entry is held `FOR SHARE`: up to the end of the transaction the
+    /// task run does not end, and publishes no value.
+    Held,
+    /// The task run has no entry: it ended.
+    NoEntry,
+}
+
+/// Holds the attempt entry of `task_run_id` `FOR SHARE`.
+///
+/// The end of an attempt deletes its entry, and a retry inserts the entry of
+/// the next attempt in the same transaction. A statement that waited for that
+/// transaction holds nothing and does not see the new entry; the next round
+/// does. Such a round saw one attempt end, so a task run has at most
+/// [`MAX_TASK_ATTEMPTS`] of them.
+///
+/// Errors: a failed statement; more rounds than a task run has attempts.
+async fn hold_task_entry_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    task_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<TaskEntryHold, BrokerError> {
+    for _round in 0..MAX_TASK_ATTEMPTS {
+        let hold = HOLD_TASK_ENTRY_FOR_SHARE
+            .bind()
+            .value(&task_run_id)
+            .finish();
+        let row = one_row(
+            query_in(tx, log, &hold, deadline).await?,
+            &HOLD_TASK_ENTRY_FOR_SHARE,
+        )?;
+        let held: bool = column(&row, &HOLD_TASK_ENTRY_FOR_SHARE, "held")?;
+        let seen: bool = column(&row, &HOLD_TASK_ENTRY_FOR_SHARE, "seen")?;
+        match (held, seen) {
+            (true, _) => return Ok(TaskEntryHold::Held),
+            (false, false) => return Ok(TaskEntryHold::NoEntry),
+            (false, true) => {}
+        }
+    }
+    Err(BrokerError::HistoryReadContract(format!(
+        "the entry of task run {task_run_id} was replaced {MAX_TASK_ATTEMPTS} times before a \
+         change wait held it"
+    )))
+}
 
 /// The leaf tables of one task run's facts.
 struct TaskRunLeaves {
@@ -868,24 +926,18 @@ async fn read_task_fact(
         }
         other => return Err(shape(TASK_FACT, format!("unknown task invocation {other}")).into()),
     }
-    let entry = query_in(
-        tx,
-        log,
-        &LOCK_TASK_ENTRY_FOR_SHARE
-            .bind()
-            .value(&location.task_run_id)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    match fact {
-        TaskRunFact::End if entry.is_empty() => {
+    let entry = hold_task_entry_in(tx, log, location.task_run_id, deadline).await?;
+    match (fact, entry) {
+        (TaskRunFact::End, TaskEntryHold::Held) => {
+            Ok(MemberFactRead::Unchanged(SeenToken::NotSeenYet))
+        }
+        (TaskRunFact::End, TaskEntryHold::NoEntry) => {
             read_task_end(tx, log, &leaves, location, deadline).await
         }
-        TaskRunFact::End => Ok(MemberFactRead::Unchanged(SeenToken::NotSeenYet)),
-        TaskRunFact::PublishedValue { value_name_id } => {
-            read_task_published(tx, log, &leaves, location, value_name_id, token, deadline).await
-        }
+        (
+            TaskRunFact::PublishedValue { value_name_id },
+            TaskEntryHold::Held | TaskEntryHold::NoEntry,
+        ) => read_task_published(tx, log, &leaves, location, value_name_id, token, deadline).await,
     }
 }
 
@@ -934,7 +986,7 @@ async fn read_task_end(
     deadline: WorkDeadline,
 ) -> Result<MemberFactRead, BrokerError> {
     let sql = format!(
-        "SELECT e.outcome, e.ended_at, e.ended_by, c.code AS error_code, e.result \
+        "SELECT e.origin, e.outcome, e.ended_at, e.ended_by, c.code AS error_code, e.result \
          FROM horsies.{} e LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
          WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
         leaves.ends
@@ -968,14 +1020,43 @@ async fn read_task_end(
         }
         TaskEndOutcome::Completed | TaskEndOutcome::Cancelled | TaskEndOutcome::Expired => None,
     };
+    let origin: i16 = value(&row, TASK_END, "origin")?;
+    let stored_result = match (outcome, origin) {
+        (TaskEndOutcome::Completed, STEP_ORIGIN) => {
+            read_step_result_in(tx, log, leaves, location, deadline).await?
+        }
+        (_, _) => value(&row, TASK_END, "result")?,
+    };
     Ok(MemberFactRead::Changed(StoredObservedFact::TaskEnded {
         outcome,
         ended_at,
         cancel_cause,
         deadline_cause,
         failure,
-        stored_result: value(&row, TASK_END, "result")?,
+        stored_result,
     }))
+}
+
+/// The origin of a step task run.
+const STEP_ORIGIN: i16 = crate::core::task::TaskRunOrigin::WorkflowStep.to_db_code();
+
+/// The stored result of a step task run that completed, from its full stored
+/// state: a workflow step keeps its result on its outcome row.
+async fn read_step_result_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &TaskRunLeaves,
+    location: TaskRunLocation,
+    deadline: WorkDeadline,
+) -> Result<Option<Vec<u8>>, BrokerError> {
+    match read_stored_task_run_state_in_tx(tx, log, location, leaves.meta, deadline).await? {
+        Some(stored) => Ok(stored.stored_result),
+        None => Err(shape(
+            TASK_END,
+            "a completed step task run has no stored state".to_owned(),
+        )
+        .into()),
+    }
 }
 
 /// The failure of a task run that ended FAILED: its code, its message and its
@@ -1220,205 +1301,284 @@ pub(crate) async fn delete_waiter_rows_of_step_in_tx(
 // The change-waiter pass
 // ---------------------------------------------------------------------------
 
-static OLDEST_NOTICES: TypedStatement = TypedStatement::new(
-    "change_waiters_oldest_notices",
+/// Takes the oldest change notices for one pass. A notice that another pass
+/// holds is passed over: that pass delivers it.
+static TAKE_OLDEST_NOTICES: TypedStatement = TypedStatement::new(
+    "change_waiters_take_oldest_notices",
     "SELECT target_id, fact_kind, value_name_id FROM horsies.horsies_run_change_notices \
-     ORDER BY noticed_at, target_id LIMIT $1",
+     ORDER BY noticed_at, target_id LIMIT $1 FOR UPDATE SKIP LOCKED",
     &[ParameterType::Int8],
 );
 
-static WAITERS_OF_NOTICE: TypedStatement = TypedStatement::new(
-    "change_waiters_of_notice",
-    "SELECT waiter_run_id, waiter_retention_class_id FROM horsies.horsies_run_change_waiters \
-     WHERE target_id = $1 AND fact_kind = $2 AND value_name_id = $3 \
-     ORDER BY waiter_run_id LIMIT $4",
+/// The waiter rows of the notices `$1`, `$2`, `$3`, in the order of the
+/// notices, at most `$4` in all. It reads at most `$4` rows of each notice.
+static WAITERS_OF_NOTICES: TypedStatement = TypedStatement::new(
+    "change_waiters_of_notices",
+    "SELECT n.target_id, n.fact_kind, n.value_name_id, w.waiter_run_id \
+     FROM unnest($1::uuid[], $2::smallint[], $3::integer[]) WITH ORDINALITY \
+          AS n(target_id, fact_kind, value_name_id, notice_order) \
+     CROSS JOIN LATERAL ( \
+         SELECT c.waiter_run_id FROM horsies.horsies_run_change_waiters c \
+         WHERE c.target_id = n.target_id AND c.fact_kind = n.fact_kind \
+           AND c.value_name_id = n.value_name_id \
+         ORDER BY c.waiter_run_id LIMIT $4 \
+     ) AS w \
+     ORDER BY n.notice_order, w.waiter_run_id LIMIT $4",
     &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int4,
+        ParameterType::UuidArray,
+        ParameterType::Int2Array,
+        ParameterType::Int4Array,
         ParameterType::Int8,
     ],
 );
 
-static DELETE_WAITERS_OF_NOTICE: TypedStatement = TypedStatement::new(
-    "change_waiters_delete_of_notice",
-    "DELETE FROM horsies.horsies_run_change_waiters \
-     WHERE target_id = $1 AND fact_kind = $2 AND value_name_id = $3 \
-       AND waiter_run_id = ANY($4::uuid[]) \
-     RETURNING waiter_run_id, waiter_retention_class_id",
+/// Deletes the waiter rows `$1` to `$4` that are still there and writes one
+/// inbox item of kind 5 for each. One row for each waiter run, in ascending
+/// run id, with the count of its items.
+static DELIVER_CHANGES: TypedStatement = TypedStatement::new(
+    "change_waiters_deliver",
+    "WITH delivered AS ( \
+         DELETE FROM horsies.horsies_run_change_waiters w \
+         USING unnest($1::uuid[], $2::smallint[], $3::integer[], $4::uuid[]) \
+               AS t(target_id, fact_kind, value_name_id, waiter_run_id) \
+         WHERE w.target_id = t.target_id AND w.fact_kind = t.fact_kind \
+           AND w.value_name_id = t.value_name_id AND w.waiter_run_id = t.waiter_run_id \
+         RETURNING w.target_id, w.fact_kind, w.waiter_run_id, w.waiter_retention_class_id \
+     ), \
+     items AS ( \
+         INSERT INTO horsies.horsies_workflow_run_inbox ( \
+             workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
+             kind, outcome_kind, command, fact_kind, ending_task_policy \
+         ) \
+         SELECT d.waiter_run_id, nextval('horsies.horsies_workflow_run_inbox_seq'), d.target_id, \
+                NULL, NULL, 5::smallint, NULL, NULL, d.fact_kind, NULL \
+         FROM delivered d \
+     ) \
+     SELECT waiter_run_id, waiter_retention_class_id, count(*) AS items \
+     FROM delivered \
+     GROUP BY waiter_run_id, waiter_retention_class_id \
+     ORDER BY waiter_run_id",
     &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int4,
+        ParameterType::UuidArray,
+        ParameterType::Int2Array,
+        ParameterType::Int4Array,
         ParameterType::UuidArray,
     ],
 );
 
-static INSERT_CHANGE_ITEM: TypedStatement = TypedStatement::new(
-    "change_waiters_insert_inbox_item",
-    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
-         workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
-         kind, outcome_kind, command, fact_kind, ending_task_policy \
-     ) VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), $2, NULL, NULL, \
-               5::smallint, NULL, NULL, $3, NULL)",
+/// Deletes the notices `$1`, `$2`, `$3` whose fact has no waiter row in the
+/// snapshot of the statement.
+static DELETE_SPENT_NOTICES: TypedStatement = TypedStatement::new(
+    "change_waiters_delete_spent_notices",
+    "DELETE FROM horsies.horsies_run_change_notices n \
+     USING unnest($1::uuid[], $2::smallint[], $3::integer[]) \
+           AS t(target_id, fact_kind, value_name_id) \
+     WHERE n.target_id = t.target_id AND n.fact_kind = t.fact_kind \
+       AND n.value_name_id = t.value_name_id \
+       AND NOT EXISTS (SELECT 1 FROM horsies.horsies_run_change_waiters w \
+                       WHERE w.target_id = n.target_id AND w.fact_kind = n.fact_kind \
+                         AND w.value_name_id = n.value_name_id) \
+     RETURNING n.target_id, n.fact_kind, n.value_name_id",
     &[
-        ParameterType::Uuid,
-        ParameterType::Uuid,
-        ParameterType::Int2,
+        ParameterType::UuidArray,
+        ParameterType::Int2Array,
+        ParameterType::Int4Array,
     ],
 );
 
-static DELETE_SPENT_NOTICE: TypedStatement = TypedStatement::new(
-    "change_waiters_delete_spent_notice",
-    "DELETE FROM horsies.horsies_run_change_notices n \
-     WHERE n.target_id = $1 AND n.fact_kind = $2 AND n.value_name_id = $3 \
-       AND NOT EXISTS (SELECT 1 FROM horsies.horsies_run_change_waiters w \
-                       WHERE w.target_id = n.target_id AND w.fact_kind = n.fact_kind \
-                         AND w.value_name_id = n.value_name_id)",
+/// Inserts each notice of `$1`, `$2`, `$3` whose fact has a waiter row: the
+/// notices that this transaction deleted, for a waiter that registered since
+/// the snapshot of [`DELETE_SPENT_NOTICES`]. A change after that registration
+/// can have found the notice still live, and then its writer added none. A
+/// writer that comes after the delete waits for this transaction and inserts
+/// its own notice.
+static KEEP_NOTICES_OF_NEW_WAITERS: TypedStatement = TypedStatement::new(
+    "change_waiters_keep_notices_of_new_waiters",
+    "INSERT INTO horsies.horsies_run_change_notices ( \
+         target_id, noticed_at, value_name_id, target_kind, fact_kind \
+     ) \
+     SELECT DISTINCT w.target_id, horsies.horsies_now(), w.value_name_id, w.target_kind, w.fact_kind \
+     FROM unnest($1::uuid[], $2::smallint[], $3::integer[]) \
+          AS t(target_id, fact_kind, value_name_id) \
+     JOIN horsies.horsies_run_change_waiters w \
+       ON w.target_id = t.target_id AND w.fact_kind = t.fact_kind \
+      AND w.value_name_id = t.value_name_id \
+     ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING",
     &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int4,
+        ParameterType::UuidArray,
+        ParameterType::Int2Array,
+        ParameterType::Int4Array,
     ],
 );
 
 /// What one pass did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChangeWaiterPassReport {
+    /// The notices that the pass took.
     pub notices_read: usize,
+    /// The waiter rows that the pass deleted, each with one inbox item.
     pub waiters_woken: usize,
+    /// The taken notices with no waiter left, which the pass deleted.
     pub notices_deleted: usize,
 }
 
-/// One notice of the pass with the waiter runs it owes an item.
-struct NoticeBatch {
-    target_id: Uuid,
-    fact_kind: i16,
-    value_name_id: i32,
-    waiters: Vec<WorkflowRunLocation>,
+impl ChangeWaiterPassReport {
+    /// Whether a pass that follows at once can find work: this pass changed a
+    /// row, and it ended at a bound or left a notice for its waiters. A pass
+    /// that changed nothing never asks, so a loop over passes ends. Pure.
+    pub(crate) const fn asks_for_another_pass(&self) -> bool {
+        let changed = self.waiters_woken > 0 || self.notices_deleted > 0;
+        let notice_bound_reached = self.notices_read >= CHANGE_NOTICE_BATCH;
+        let notice_left = self.notices_deleted < self.notices_read;
+        changed && (notice_bound_reached || notice_left)
+    }
+}
+
+/// Facts of target runs, one array for each key column of the waiter rows and
+/// the notices.
+#[derive(Default)]
+struct FactKeys {
+    target_ids: Vec<Uuid>,
+    fact_kinds: Vec<i16>,
+    value_name_ids: Vec<i32>,
+}
+
+impl FactKeys {
+    /// The facts of `rows`, rows of `statement` with the columns `target_id`,
+    /// `fact_kind` and `value_name_id`. Pure.
+    ///
+    /// Errors: a column that does not decode.
+    fn of_rows(rows: &[Row], statement: &TypedStatement) -> Result<Self, RowDecodeError> {
+        let mut keys = Self::default();
+        for row in rows {
+            keys.target_ids.push(column(row, statement, "target_id")?);
+            keys.fact_kinds.push(column(row, statement, "fact_kind")?);
+            keys.value_name_ids
+                .push(column(row, statement, "value_name_id")?);
+        }
+        Ok(keys)
+    }
+
+    fn len(&self) -> usize {
+        self.target_ids.len()
+    }
+
+    /// `statement` with the facts as its first three parameters.
+    fn bind_to<'a>(&'a self, statement: &'a TypedStatement) -> ParameterBinder<'a> {
+        statement
+            .bind()
+            .value(&self.target_ids)
+            .value(&self.fact_kinds)
+            .value(&self.value_name_ids)
+    }
 }
 
 /// Runs one bounded change-waiter pass in one transaction: at most
-/// `CHANGE_NOTICE_BATCH` notices, each with at most `CHANGE_WAITER_BATCH`
-/// waiter rows. Locks: S(W) of every waiter in ascending key, before any row.
-/// A crash before the commit leaves the notices and the rows: the next pass
-/// repeats, and an item is never written twice (the row delete and the item
-/// commit together).
+/// `CHANGE_NOTICE_BATCH` notices and at most `CHANGE_WAITER_BATCH` waiter rows
+/// of them. Several passes run at the same time: each takes notices that no
+/// other pass holds.
+///
+/// Locks, in this order: the taken notices; S(W) of every waiter in ascending
+/// key; the waiter rows; the wake-up entries in ascending run id; the deleted
+/// notices last, because a writer of the same notice waits for that delete
+/// while it holds the lock of the target. A crash before the commit leaves the
+/// notices and the waiter rows: the next pass repeats, and an item is never
+/// written twice (the row delete and the item commit together).
+///
+/// Errors: a failed statement, or a waiter whose wake-up has no route; the
+/// pass wrote nothing.
 pub async fn run_change_waiter_pass(
     pool: &CorePool,
     log: StatementLog,
 ) -> Result<ChangeWaiterPassReport, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_reserved(pool, &OLDEST_NOTICES, deadline).await?;
+    let mut conn = checkout_reserved(pool, &TAKE_OLDEST_NOTICES, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-    let batches = read_notice_batches(&mut tx, log, deadline).await?;
-    let mut report = ChangeWaiterPassReport {
-        notices_read: batches.len(),
-        ..ChangeWaiterPassReport::default()
-    };
-    let locks: Vec<(Uuid, RunLockMode)> = batches
-        .iter()
-        .flat_map(|batch| batch.waiters.iter())
-        .map(|waiter| (waiter.workflow_run_id, RunLockMode::Shared))
-        .collect();
-    lock_runs_in_key_order_in(&mut tx, log, &locks, deadline).await?;
-    for batch in &batches {
-        report.waiters_woken += deliver_notice_batch(&mut tx, log, batch, deadline).await?;
-        let spent = DELETE_SPENT_NOTICE
-            .bind()
-            .value(&batch.target_id)
-            .value(&batch.fact_kind)
-            .value(&batch.value_name_id)
-            .finish();
-        let deleted = crate::broker::core_rows::execute_in(&mut tx, log, &spent, deadline).await?;
-        report.notices_deleted += usize::try_from(deleted).unwrap_or(usize::MAX);
-    }
-    tx.commit(deadline).await?;
-    Ok(report)
-}
-
-async fn read_notice_batches(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    deadline: WorkDeadline,
-) -> Result<Vec<NoticeBatch>, BrokerError> {
     let notice_limit = i64::try_from(CHANGE_NOTICE_BATCH).unwrap_or(i64::MAX);
-    let waiter_limit = i64::try_from(CHANGE_WAITER_BATCH).unwrap_or(i64::MAX);
-    let notices = query_in(
-        tx,
-        log,
-        &OLDEST_NOTICES.bind().value(&notice_limit).finish(),
-        deadline,
-    )
-    .await?;
-    let mut batches = Vec::with_capacity(notices.len());
-    for notice in &notices {
-        let mut batch = NoticeBatch {
-            target_id: column(notice, &OLDEST_NOTICES, "target_id")?,
-            fact_kind: column(notice, &OLDEST_NOTICES, "fact_kind")?,
-            value_name_id: column(notice, &OLDEST_NOTICES, "value_name_id")?,
-            waiters: Vec::new(),
-        };
-        let statement = WAITERS_OF_NOTICE
-            .bind()
-            .value(&batch.target_id)
-            .value(&batch.fact_kind)
-            .value(&batch.value_name_id)
-            .value(&waiter_limit)
-            .finish();
-        for row in &query_in(tx, log, &statement, deadline).await? {
-            batch.waiters.push(WorkflowRunLocation {
-                workflow_run_id: column(row, &WAITERS_OF_NOTICE, "waiter_run_id")?,
-                retention_class_id: column(row, &WAITERS_OF_NOTICE, "waiter_retention_class_id")?,
-            });
-        }
-        batches.push(batch);
+    let take = TAKE_OLDEST_NOTICES.bind().value(&notice_limit).finish();
+    let taken = query_in(&mut tx, log, &take, deadline).await?;
+    if taken.is_empty() {
+        crate::broker::core_rows::roll_back(tx, deadline).await?;
+        return Ok(ChangeWaiterPassReport::default());
     }
-    Ok(batches)
+    let notices = FactKeys::of_rows(&taken, &TAKE_OLDEST_NOTICES)?;
+    let waiters_woken = deliver_notices(&mut tx, log, &notices, deadline).await?;
+    let notices_deleted = delete_spent_notices(&mut tx, log, &notices, deadline).await?;
+    tx.commit(deadline).await?;
+    Ok(ChangeWaiterPassReport {
+        notices_read: notices.len(),
+        waiters_woken,
+        notices_deleted,
+    })
 }
 
-/// Deletes the batch's waiter rows by key; for each deleted row, the inbox item
-/// of kind 5 and the wake of the waiter. Returns the count of woken waiters.
-async fn deliver_notice_batch(
+/// Deletes at most `CHANGE_WAITER_BATCH` waiter rows of `notices` under the
+/// lock S of each waiter, writes the inbox item of each, and wakes each waiter
+/// once, in ascending run id. Returns the count of deleted rows.
+///
+/// Errors: as [`run_change_waiter_pass`].
+async fn deliver_notices(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    batch: &NoticeBatch,
+    notices: &FactKeys,
     deadline: WorkDeadline,
 ) -> Result<usize, BrokerError> {
-    if batch.waiters.is_empty() {
+    let waiter_limit = i64::try_from(CHANGE_WAITER_BATCH).unwrap_or(i64::MAX);
+    let read = notices
+        .bind_to(&WAITERS_OF_NOTICES)
+        .value(&waiter_limit)
+        .finish();
+    let rows = query_in(tx, log, &read, deadline).await?;
+    if rows.is_empty() {
         return Ok(0);
     }
-    let ids: Vec<Uuid> = batch.waiters.iter().map(|w| w.workflow_run_id).collect();
-    let statement = DELETE_WAITERS_OF_NOTICE
-        .bind()
-        .value(&batch.target_id)
-        .value(&batch.fact_kind)
-        .value(&batch.value_name_id)
-        .value(&ids)
-        .finish();
-    let deleted = query_in(tx, log, &statement, deadline).await?;
-    let mut woken: BTreeMap<Uuid, i16> = BTreeMap::new();
-    for row in &deleted {
-        woken.insert(
-            column(row, &DELETE_WAITERS_OF_NOTICE, "waiter_run_id")?,
-            column(row, &DELETE_WAITERS_OF_NOTICE, "waiter_retention_class_id")?,
-        );
+    let facts = FactKeys::of_rows(&rows, &WAITERS_OF_NOTICES)?;
+    let mut waiter_ids: Vec<Uuid> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        waiter_ids.push(column(row, &WAITERS_OF_NOTICES, "waiter_run_id")?);
     }
-    for (&workflow_run_id, &retention_class_id) in &woken {
+    let locks: Vec<(Uuid, RunLockMode)> = waiter_ids
+        .iter()
+        .map(|waiter| (*waiter, RunLockMode::Shared))
+        .collect();
+    lock_runs_in_key_order_in(tx, log, &locks, deadline).await?;
+
+    let deliver = facts.bind_to(&DELIVER_CHANGES).value(&waiter_ids).finish();
+    let mut woken = 0_usize;
+    for row in &query_in(tx, log, &deliver, deadline).await? {
         let waiter = WorkflowRunLocation {
-            workflow_run_id,
-            retention_class_id,
+            workflow_run_id: column(row, &DELIVER_CHANGES, "waiter_run_id")?,
+            retention_class_id: column(row, &DELIVER_CHANGES, "waiter_retention_class_id")?,
         };
-        let item = INSERT_CHANGE_ITEM
-            .bind()
-            .value(&workflow_run_id)
-            .value(&batch.target_id)
-            .value(&batch.fact_kind)
-            .finish();
-        let _inserted = query_in(tx, log, &item, deadline).await?;
         wake_waiter(tx, log, waiter, deadline).await?;
+        let items: i64 = column(row, &DELIVER_CHANGES, "items")?;
+        woken = woken.saturating_add(usize::try_from(items).unwrap_or(usize::MAX));
     }
-    Ok(woken.len())
+    Ok(woken)
+}
+
+/// Deletes the notices of `notices` whose fact has no waiter row left, and
+/// inserts again the notice of a waiter that registered meanwhile
+/// ([`KEEP_NOTICES_OF_NEW_WAITERS`]). Returns the count of notices that are
+/// gone.
+///
+/// Errors: a failed statement.
+async fn delete_spent_notices(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    notices: &FactKeys,
+    deadline: WorkDeadline,
+) -> Result<usize, BrokerError> {
+    let spent = notices.bind_to(&DELETE_SPENT_NOTICES).finish();
+    let rows = query_in(tx, log, &spent, deadline).await?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let deleted = FactKeys::of_rows(&rows, &DELETE_SPENT_NOTICES)?;
+    let keep = deleted.bind_to(&KEEP_NOTICES_OF_NEW_WAITERS).finish();
+    let kept = crate::broker::core_rows::execute_in(tx, log, &keep, deadline).await?;
+    let kept = usize::try_from(kept).unwrap_or(usize::MAX);
+    Ok(deleted.len().saturating_sub(kept))
 }
 
 async fn wake_waiter(

@@ -218,8 +218,9 @@ wire_request!(StartWorkflowBatchRequest {
 });
 
 /// The request of `rerun_task_run` (v9 `rerun` and `rerun_keyed` of a task
-/// run): the source, the reason and the key. The new run keeps the retention
-/// class and the run limit of the source, which the build reads from it.
+/// run): the source, the reason and the key. The new run keeps the run limit
+/// and the retention class of the source, or takes the class of the task when
+/// the source is a step run or a hook run. The build reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RerunTaskRunRequest {
     pub source: TaskRunId,

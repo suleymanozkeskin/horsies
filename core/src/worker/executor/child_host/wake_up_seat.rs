@@ -27,8 +27,8 @@
 //!   a transient database failure). One commit per wake-up
 //!   ([`LastTransaction`]).
 //! - The report: `wake_up_ended` after a committed end, `wake_up_stuck`
-//!   when the body did not stop within its cancel grace, and
-//!   `wake_up_end_not_written` when the host's commit failed: the worker
+//!   when the body did not stop within its cancel grace after the time limit,
+//!   and `wake_up_end_not_written` when the host's commit failed: the worker
 //!   then writes the end it names. A panic of the engine outside the body
 //!   (a defect of the core; the body's own panic is caught in the engine)
 //!   sends no report: the child ends itself, and the worker settles the
@@ -89,7 +89,7 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::steps::{
-    execute_graph_wake_up, GraphWakeUpOptions, GraphWakeUpOutcome,
+    run_graph_wake_up, GraphWakeUpOptions, GraphWakeUpOutcome, GraphWakeUpReport,
 };
 use crate::workflow_engine::wake_up::{
     is_transient_wake_up_db_error, BegunWakeUp, LostReplyResolution, WakeUpPolicy,
@@ -820,11 +820,11 @@ async fn graph_turn(
         hook_targets: Arc::clone(&turn.core.hook_targets),
         ..GraphWakeUpOptions::default()
     };
-    let outcome = {
+    let report = {
         let _database = context.phase.enter(WakeUpPhase::HorsiesDbCall);
         // Boxed: the future of a wake-up is large, and a debug build keeps a stack slot
         // for it in this frame.
-        Box::pin(execute_graph_wake_up(
+        Box::pin(run_graph_wake_up(
             &turn.core.pool,
             turn.core.log,
             Some(turn.codec.as_ref()),
@@ -835,8 +835,8 @@ async fn graph_turn(
         ))
         .await
     };
-    match outcome {
-        Ok(outcome) => graph_decision(&outcome, &turn, &context),
+    match report {
+        Ok(report) => graph_decision(&report, &turn, &context),
         Err(error) => match is_transient_wake_up_db_error(&error) {
             true => WakeUpBodyDecision::TransientDbFailure {
                 steps_recorded: context.steps_recorded_before,
@@ -883,23 +883,25 @@ impl GraphBuilder for UserCodePhase {
     }
 }
 
-/// The host's decision for the graph engine's `outcome`. Every end but a
+/// The host's decision for the graph engine's `report`. Every end but a
 /// lost claim, an absent entry or run, or a run that the engine found ended
 /// (at its read or at its release) was committed by the engine; those end as
 /// a yield that the host commits, which writes nothing for a claim, an entry
 /// or a run that is gone and puts the entry of an ended run back for its end
 /// hooks.
 fn graph_decision(
-    outcome: &GraphWakeUpOutcome,
+    report: &GraphWakeUpReport,
     turn: &WakeUpTurn,
     context: &WakeUpTurnContext,
 ) -> WakeUpBodyDecision {
-    let steps_recorded = context.steps_recorded_before;
+    let steps_recorded = context
+        .steps_recorded_before
+        .saturating_add(report.steps_recorded);
     let committed = |decision: WakeUpBodyDecision| {
         turn.last.committed_by_engine();
         decision
     };
-    match outcome {
+    match &report.outcome {
         GraphWakeUpOutcome::Completed { .. }
         | GraphWakeUpOutcome::Failed { .. }
         | GraphWakeUpOutcome::Cancelled { .. }
@@ -1119,7 +1121,7 @@ mod tests {
             retention_class_id: 2,
             worker_id: 5,
             claim_generation: 3,
-            ended_how: SeatEndCode::TimeLimitInDatabaseCall,
+            ended_how: SeatEndCode::DatabaseCallFailed,
             steps_recorded: 2,
             next_due_at: None,
             next_route_id: None,
@@ -1129,7 +1131,7 @@ mod tests {
         assert_eq!(
             last.state(),
             LastTransactionState::OwedByHost {
-                ended_how: SeatEndCode::TimeLimitInDatabaseCall,
+                ended_how: SeatEndCode::DatabaseCallFailed,
                 steps_recorded: 2,
             }
         );

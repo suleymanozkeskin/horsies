@@ -25,8 +25,8 @@ use crate::workflow_engine::signals::request_end;
 use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOutcome};
 use crate::workflow_engine::wake_up::{
     keep_wake_up_for_fresh_confirmation, record_wake_up_crash_or_quarantine,
-    FreshConfirmationOutcome, FreshConfirmationRequest, WakeUpCrashRecordRequest, WakeUpExitFacts,
-    WakeUpFailureKind,
+    FreshConfirmationOutcome, FreshConfirmationRequest, StepsRecorded, WakeUpCrashRecordRequest,
+    WakeUpExitFacts, WakeUpFailureKind,
 };
 
 fn completes(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
@@ -282,7 +282,7 @@ async fn crash_under_the_lock(
         failure: WakeUpFailureKind::BlamedCrash {
             ended_how: SeatEndCode::CrashedAloneInFreshChildProcess,
             exit: Some(process_killed()),
-            steps_recorded: 0,
+            steps_recorded: StepsRecorded::Known(0),
             next_due_at: None,
             next_route_id: None,
         },
@@ -319,7 +319,7 @@ async fn a_wake_up_kept_for_a_fresh_confirmation_has_its_record_read_under_the_l
         worker_id: h.ids.worker_id,
         claim_generation: begun.claim_generation,
         exit: process_killed(),
-        steps_recorded: 0,
+        steps_recorded: StepsRecorded::Known(0),
     };
     let keep = keep_wake_up_for_fresh_confirmation(&h.pool, StatementLog::Off, &request);
     let (outcome, writes) = step_through_the_run_lock(&h, run, keep).await;

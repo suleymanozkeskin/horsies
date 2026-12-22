@@ -33,7 +33,7 @@ The five fields are minute, hour, day of month, month and weekday.
 | Month | 1 to 12 | The names `jan` to `dec`. |
 | Weekday | 0 to 6, 0 is Sunday | `7` for Sunday. The names `sun` to `sat`. |
 
-Each field takes `*`, a number, a range (`9-17`), a list (`1,15`) and a step (`*/10`, `9-17/2`).
+Each field takes `*`, a number, a range (`9-17`), a list (`1,15`) and a step (`*/10`, `9-17/2`). A step counts from the first value of its range or of the field: `*/2` in the weekday field is Sunday, Tuesday, Thursday and Saturday.
 
 - When both the day of month and the weekday are restricted, a time fires when it matches either of them. This is the rule of classic cron. `0 0 13 * 5` fires on every 13th and on every Friday.
 - An expression that can never fire, such as `0 0 31 2 *`, is refused with `TEXT_FORM_MALFORMED`.
