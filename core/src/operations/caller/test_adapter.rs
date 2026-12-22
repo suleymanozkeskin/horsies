@@ -283,8 +283,7 @@ const EXPECTED_CALLER_STATEMENTS: &[&str] = &[
     "wf_start_insert_workflow_runs_and_feed",
     "wf_start_load_retention_classes",
     "wf_start_load_workflow_version",
-    "wf_start_owe_arrival_notice",
-    "wf_start_owe_route_notices",
+    "wf_start_owe_notices",
     "wf_start_read_clock_and_settings",
     "wf_start_resolve_period_ranges",
 ];

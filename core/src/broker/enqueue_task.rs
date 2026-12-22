@@ -52,7 +52,8 @@ use crate::broker::run_limits::{
 };
 use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, TransientCode};
 use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM,
+    BATCH_ITEM_MAXIMUM, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
+    RUN_TO_ARRIVE_NOTICE_PAYLOAD, STORED_VALUE_MAXIMUM, WAITING_RUNS_NOTICE_CHANNEL,
 };
 use crate::core::history::enqueue::resolve::{
     bind_registrations, bind_routes, forever_classes, period_requests, range_not_open,
@@ -67,10 +68,12 @@ use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::history::partitions::forever::{
     sql_missing_class_partitions, unopened_forever_classes_in,
 };
+use crate::core::history::rerun::caller::RunsToArrive;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection,
     RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::worker::doorbells::route_doorbell_channel;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 
 pub(crate) static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
@@ -464,16 +467,48 @@ static INSERT_ATTEMPT_QUEUE_BATCH: TypedStatement = TypedStatement::new(
     ],
 );
 
-static OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
-    "enqueue_owe_route_notices",
-    "SELECT horsies.horsies_owe_notice('horsies_route_' || r.route_id, 'send') \
+/// Owes the notice with the channel `$1[i]` and the payload `$2[i]` for each
+/// `i`, in this order.
+static OWE_SEND_NOTICES: TypedStatement = TypedStatement::new(
+    "enqueue_owe_send_notices",
+    "SELECT horsies.horsies_owe_notice(n.channel, n.payload) \
      FROM ( \
-         SELECT DISTINCT route_id \
-         FROM unnest($1::integer[]) AS u(route_id) \
-         ORDER BY route_id \
-     ) r",
-    &[ParameterType::Int4Array],
+         SELECT u.channel, u.payload \
+         FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS u(channel, payload, place) \
+         ORDER BY u.place \
+     ) n",
+    &[ParameterType::TextArray, ParameterType::TextArray],
 );
+
+/// The payload of the doorbell that a send owes on each route.
+const SEND_DOORBELL_PAYLOAD: &str = "send";
+
+/// The notices that a send owes in its transaction.
+struct SendNotices {
+    channels: Vec<String>,
+    /// The payload of each channel, in the order of `channels`.
+    payloads: Vec<String>,
+}
+
+impl SendNotices {
+    /// The doorbell of each route in `routes` (a claimable entry was written to
+    /// it), in the order of `routes`, then the notice of the arrivals. Pure.
+    fn of(routes: &[i32], to_arrive: RunsToArrive) -> Self {
+        let mut channels: Vec<String> = routes
+            .iter()
+            .map(|route_id| route_doorbell_channel(*route_id).as_str().to_owned())
+            .collect();
+        let mut payloads = vec![SEND_DOORBELL_PAYLOAD.to_owned(); channels.len()];
+        match to_arrive {
+            RunsToArrive::NoneWaits => {}
+            RunsToArrive::SomeWait => {
+                channels.push(WAITING_RUNS_NOTICE_CHANNEL.to_owned());
+                payloads.push(RUN_TO_ARRIVE_NOTICE_PAYLOAD.to_owned());
+            }
+        }
+        Self { channels, payloads }
+    }
+}
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "enqueue_commit_waits_for_replication",
@@ -545,6 +580,17 @@ pub(crate) struct AppliedSendBatch {
     pub(crate) all_replayed: bool,
     pub(crate) notice_routes: Vec<i32>,
     pub(crate) state7_drained: usize,
+    pub(crate) to_arrive: RunsToArrive,
+}
+
+impl AppliedSendBatch {
+    /// Whether the transaction owes notices, which a drain sends after its
+    /// commit. Pure.
+    pub(crate) fn owes_notices(&self) -> bool {
+        !self.notice_routes.is_empty()
+            || self.state7_drained > 0
+            || self.to_arrive == RunsToArrive::SomeWait
+    }
 }
 
 /// Run-limit admission outcome for a newly inserted task run.
@@ -1252,7 +1298,7 @@ async fn send_items_in_tx_with_lineage(
 
     commit_send_tx(tx, deadline).await?;
 
-    if !applied.notice_routes.is_empty() || applied.state7_drained > 0 {
+    if applied.owes_notices() {
         drain.after_commit();
     }
 
@@ -1892,6 +1938,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             all_replayed: true,
             notice_routes: Vec::new(),
             state7_drained: 0,
+            to_arrive: RunsToArrive::NoneWaits,
         });
     }
 
@@ -2355,15 +2402,17 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     }
 
     let notice_routes: Vec<i32> = routes_with_state1.into_iter().collect();
-    if !notice_routes.is_empty() {
-        let _ = query_in(
-            tx,
-            log,
-            &OWE_ROUTE_NOTICES.bind().value(&notice_routes).finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
+    let to_arrive = RunsToArrive::among(to_insert.iter().filter(|row| row.state == 7));
+    let notices = SendNotices::of(&notice_routes, to_arrive);
+    if !notices.channels.is_empty() {
+        let owe = OWE_SEND_NOTICES
+            .bind()
+            .value(&notices.channels)
+            .value(&notices.payloads)
+            .finish();
+        let _owed = query_in(tx, log, &owe, deadline)
+            .await
+            .map_err(BrokerError::from)?;
     }
 
     let mut ordered = Vec::with_capacity(items.len());
@@ -2385,6 +2434,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         all_replayed: false,
         notice_routes,
         state7_drained,
+        to_arrive,
     })
 }
 

@@ -14,7 +14,8 @@ use uuid::Uuid;
 
 use crate::broker::claims::{
     has_due_unclaimed_attempt, renew_attempt_leases, ClaimAttemptsRequest, ClaimLimit,
-    ClaimRouteInput, ClaimWakeUpsRequest, ClaimedWakeUp, WakeUpClaimRouteInput,
+    ClaimRouteInput, ClaimWakeUpsRequest, ClaimedWakeUp, LeftInRoutes, NextDue,
+    WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -139,8 +140,15 @@ pub struct WorkerWakeUpClaimTurn {
     pub unbegun: Vec<ClaimedWakeUp>,
     pub released_unserved_version_ids: Vec<i32>,
     pub reconciled_without_dispatch: usize,
+    /// The claims that the turn settled with nothing to run and nothing that is
+    /// due again at once ([`WakeUpClaimPassOutcome::settled_without_dispatch`]).
+    ///
+    /// [`WakeUpClaimPassOutcome::settled_without_dispatch`]: crate::worker::claim_pass::WakeUpClaimPassOutcome::settled_without_dispatch
+    pub settled_without_dispatch: usize,
     pub worker_live: bool,
     pub cut_at_stop: bool,
+    /// What the claim of the turn left in its routes.
+    pub left: LeftInRoutes,
 }
 
 /// Dispatchable attempt returned by [`WorkerCoordinator::run_claim_turn`].
@@ -217,8 +225,13 @@ pub struct WorkerClaimTurn {
     pub missing_body_task_name_ids: Vec<i32>,
     pub codec_refused_task_run_ids: Vec<Uuid>,
     pub missing_leaf_task_run_ids: Vec<(Uuid, String)>,
+    /// The claims that the turn settled with nothing to run and nothing that is
+    /// due again at once ([`ClaimPassOutcome::settled_without_dispatch`]).
+    pub settled_without_dispatch: usize,
     pub worker_live: bool,
     pub end: ClaimPassEnd,
+    /// What the claim of the turn left in its routes.
+    pub left: LeftInRoutes,
 }
 
 /// One occupant of an exited child: the facts of the exit about it, its
@@ -778,7 +791,10 @@ impl WorkerCoordinator {
             .copied()
             .collect();
         if routes.is_empty() {
-            return Ok(WorkerClaimTurn::default());
+            return Ok(WorkerClaimTurn {
+                left: LeftInRoutes::NoneDue(NextDue::NoneWaits),
+                ..WorkerClaimTurn::default()
+            });
         }
         let now_tokio = TokioInstant::now();
         let skipped = {
@@ -940,8 +956,10 @@ impl WorkerCoordinator {
             missing_body_task_name_ids: pass.missing_body_task_name_ids,
             codec_refused_task_run_ids: pass.codec_refused_task_run_ids,
             missing_leaf_task_run_ids: pass.missing_leaf_task_run_ids,
+            settled_without_dispatch: pass.settled_without_dispatch,
             worker_live: pass.worker_live,
             end: pass.end,
+            left: pass.left,
         }
     }
 
@@ -1140,6 +1158,7 @@ impl WorkerCoordinator {
             return Ok(WorkerWakeUpClaimTurn {
                 worker_live: true,
                 cut_at_stop: stop.is_cancelled(),
+                left: LeftInRoutes::NoneDue(NextDue::NoneWaits),
                 ..Default::default()
             });
         }
@@ -1169,8 +1188,10 @@ impl WorkerCoordinator {
             unbegun: pass.unbegun,
             released_unserved_version_ids: pass.released_unserved_version_ids,
             reconciled_without_dispatch: pass.reconciled_without_dispatch,
+            settled_without_dispatch: pass.settled_without_dispatch,
             worker_live: pass.worker_live,
             cut_at_stop: pass.cut_at_stop,
+            left: pass.left,
         })
     }
 
@@ -1423,6 +1444,7 @@ impl WorkerCoordinator {
         let inputs = RelayLoopInputs {
             horsies_pool: Arc::clone(&self.main_pool),
             log: self.log,
+            notice_pump: Arc::clone(&self.notice_pump),
             codec: self.codec.clone(),
             safety_pass_every: RELAY_LISTEN_SAFETY_PASS_EVERY,
             telemetry: self.held_ends.telemetry().clone(),

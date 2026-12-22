@@ -68,6 +68,8 @@ pub(super) const WRITE_FLOW: &str = "wf.write";
 pub(super) const FOREIGN_WRITE_FLOW: &str = "wf.foreign_write";
 pub(super) const STOP_FLOW: &str = "wf.stop";
 pub(super) const PANIC_FLOW: &str = "wf.panic";
+/// Starts a task step and breaks before it waits for it.
+const PANIC_BESIDE_A_STEP_FLOW: &str = "wf.panic_beside_a_step";
 pub(super) const GRAPH_FLOW: &str = "wf.graph";
 pub(super) const NESTED_GRAPH_FLOW: &str = "wf.nested_graph";
 pub(super) const HOOK_TASK: &str = "t.hook";
@@ -132,7 +134,7 @@ fn version(name: &str, form_steps: Vec<WaitTarget>) -> WorkflowVersionDeclaratio
     }
 }
 
-const DURABLE_FLOWS: [&str; 12] = [
+const DURABLE_FLOWS: [&str; 13] = [
     PARENT_FLOW,
     FAIL_FLOW,
     SEGMENT_FLOW,
@@ -142,6 +144,7 @@ const DURABLE_FLOWS: [&str; 12] = [
     FOREIGN_WRITE_FLOW,
     STOP_FLOW,
     PANIC_FLOW,
+    PANIC_BESIDE_A_STEP_FLOW,
     REPLAY_FLOW,
     REPLAY_FLOW_TWO,
     HOOK_FLOW,
@@ -465,6 +468,16 @@ fn panic_flow() -> Arc<dyn DurableBody> {
     durable(|_ctx| Box::pin(async move { panic!("the body of the flow breaks") }))
 }
 
+fn panic_beside_a_step_flow() -> Arc<dyn DurableBody> {
+    durable(|ctx| {
+        Box::pin(async move {
+            let request = DurableTaskRequest::new(ECHO, ctx.input().to_vec());
+            let _open_step = ctx.start_task(request).await?;
+            panic!("the body of the flow breaks beside its open step")
+        })
+    })
+}
+
 /// How a replay flow orders its calls: the recorded code, or a deploy that
 /// changes it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -559,6 +572,11 @@ pub(super) fn code_with_hooks(
     register(&mut code, FOREIGN_WRITE_FLOW, foreign_write_flow());
     register(&mut code, STOP_FLOW, stop_flow());
     register(&mut code, PANIC_FLOW, panic_flow());
+    register(
+        &mut code,
+        PANIC_BESIDE_A_STEP_FLOW,
+        panic_beside_a_step_flow(),
+    );
     register(&mut code, FAIL_FLOW, fail_flow());
     register(&mut code, REPLAY_FLOW, replay_flow(first));
     register(&mut code, REPLAY_FLOW_TWO, replay_flow(second));
@@ -1342,6 +1360,27 @@ async fn a_graph_and_a_durable_function_with_a_task_step_complete() {
             WorkflowRunState::Completed
         );
     }
+    runtime.close().await.expect("close");
+}
+
+/// A quarantine leaves the open steps of its run in the queue, due at once.
+/// The claim of such a step parks it and runs nothing: the runtime goes on to
+/// the work that is due after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_runtime_is_not_idle_after_it_parked_the_open_step_of_a_quarantined_run() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let quarantined = start_flow(&runtime, PANIC_BESIDE_A_STEP_FLOW).await;
+    let healthy = start_flow(&runtime, TASK_FLOW).await;
+    idle(&runtime).await;
+    assert_eq!(
+        workflow_state(&database, quarantined).await,
+        WorkflowRunState::Quarantined
+    );
+    assert_eq!(
+        workflow_state(&database, healthy).await,
+        WorkflowRunState::Completed
+    );
     runtime.close().await.expect("close");
 }
 

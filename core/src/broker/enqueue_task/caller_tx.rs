@@ -24,7 +24,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::{
-    AppliedSendBatch, RerunLineage, SendItemOutcome, SendLimitDisposition, SendMode,
+    AppliedSendBatch, RerunLineage, SendItemOutcome, SendLimitDisposition, SendMode, SendNotices,
     SendTaskBatchAnswer, SendTaskError, ADMIT_ID_RANGES, LOAD_ATTEMPT_ROUTES, LOAD_QUEUES_BY_NAME,
     LOAD_RETENTION_CLASSES, LOAD_TASK_REGISTRATIONS, READ_CLOCK_AND_SETTINGS,
     RESOLVE_PERIOD_RANGES,
@@ -32,9 +32,7 @@ use super::{
 use crate::broker::outbox::HeldCallOrigin;
 use crate::broker::outbox::OutboxError;
 use crate::broker::registries::RetentionFamily;
-use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
-};
+use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::core::history::enqueue::resolve::{
     bind_registrations, bind_routes, period_requests, range_not_open, refuse_unopened_classes,
     resolve_item_timings, stored_limit_of, PeriodRequests, RegisteredTaskMeta, ResolvedItem,
@@ -51,7 +49,6 @@ use crate::db::{ParameterType, TypedStatement};
 use crate::operations::caller::call_error::CallerCallError;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::values::{at_most_batch, column, param, param_opt, read, read_opt};
-use crate::worker::doorbells::route_doorbell_channel;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 
 /// The origin of a task run that a rerun creates.
@@ -252,9 +249,6 @@ static CALLER_OWE_NOTICES: TypedStatement = TypedStatement::new(
      FROM unnest($1::text[], $2::text[]) AS n(channel, payload)",
     &[ParameterType::TextArray, ParameterType::TextArray],
 );
-
-/// The payload of the doorbell that a send owes on each route.
-const SEND_DOORBELL_PAYLOAD: &str = "send";
 
 fn flag(set: bool) -> i16 {
     i16::from(set)
@@ -669,28 +663,14 @@ async fn insert_rows<T: CallerTransaction>(
     Ok(())
 }
 
-/// Owes, in the caller's transaction, the doorbell of each route in `routes`
-/// (a claimable entry was written to it), and the notice that wakes the
-/// arrival of a run that is due at once. Gives what that transaction owes at
-/// its commit: nothing for no notice, else its notices under its id (the
-/// transaction wrote the entries, so it has one).
+/// Owes `notices` in the caller's transaction. Gives what that transaction
+/// owes at its commit: nothing for no notice, else its notices under its id
+/// (the transaction wrote the entries, so it has one).
 async fn owe_notices<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
-    routes: &[i32],
-    arrivals: RunsToArrive,
+    notices: SendNotices,
 ) -> Result<OwedAtCommit, CallerCallError> {
-    let mut channels: Vec<String> = routes
-        .iter()
-        .map(|route_id| route_doorbell_channel(*route_id).as_str().to_owned())
-        .collect();
-    let mut payloads = vec![SEND_DOORBELL_PAYLOAD.to_owned(); channels.len()];
-    match arrivals {
-        RunsToArrive::NoneDue => {}
-        RunsToArrive::DueAtOnce => {
-            channels.push(WAITING_RUNS_NOTICE_CHANNEL.to_owned());
-            payloads.push(RUN_TO_ARRIVE_NOTICE_PAYLOAD.to_owned());
-        }
-    }
+    let SendNotices { channels, payloads } = notices;
     if channels.is_empty() {
         return Ok(OwedAtCommit::Nothing);
     }
@@ -832,14 +812,15 @@ pub(crate) async fn apply_send_in_caller<T: CallerTransaction>(
     .await?;
     let (outcomes, notice_routes) = outcomes_of(items, &resolved);
     let limited = resolved.iter().filter(|meta| meta.run_limit_id.is_some());
-    let arrivals = RunsToArrive::by(db_now.transaction_start, limited.map(|meta| meta.due_at));
-    let owed = owe_notices(run, &notice_routes, arrivals).await?;
+    let to_arrive = RunsToArrive::among(limited);
+    let owed = owe_notices(run, SendNotices::of(&notice_routes, to_arrive)).await?;
     Ok(CallerCommit::new(
         AppliedSendBatch {
             answer: SendTaskBatchAnswer { items: outcomes },
             all_replayed: false,
             notice_routes,
             state7_drained: 0,
+            to_arrive,
         },
         owed,
     ))

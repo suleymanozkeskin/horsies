@@ -34,11 +34,11 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tokio::sync::Notify;
 use uuid::Uuid;
 
 use super::child_exits::{settle_wake_up_exit_share, Dispatched};
 use super::confirmations::{dispatch_confirmation, Confirmation};
+use super::freed_seats::{FreedSeats, LeftOfRun};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::SeatEndCode;
 use crate::telemetry::worker::WorkerTelemetry;
@@ -78,7 +78,7 @@ pub(super) struct WakeUpDispatch {
     pub(super) dispatched: Arc<Dispatched>,
     /// Notified when the end of a wake-up came back from its pool: a seat
     /// may be free.
-    pub(super) freed: Arc<Notify>,
+    pub(super) freed: Arc<FreedSeats>,
     pub(super) unhosted: Arc<Mutex<UnhostedWakeUps>>,
     /// The tasks that settle the ends, waited for at the stop.
     pub(super) tasks: super::supervision::SettleTasks,
@@ -125,7 +125,7 @@ impl WakeUpService {
 pub(super) struct WakeUpServiceParts {
     pub(super) coordinator: Arc<WorkerCoordinator>,
     pub(super) dispatched: Arc<Dispatched>,
-    pub(super) freed: Arc<Notify>,
+    pub(super) freed: Arc<FreedSeats>,
     pub(super) tasks: super::supervision::SettleTasks,
     pub(super) telemetry: WorkerTelemetry,
 }
@@ -152,15 +152,18 @@ pub(super) fn dispatch_wake_up(
 pub(super) struct SettledEnd {
     pub(super) after: AfterWakeUp,
     pub(super) steps: StepsOfEnd,
+    /// What the end left of the run in the queue of the wake-ups.
+    pub(super) left: LeftOfRun,
 }
 
 impl SettledEnd {
-    /// The settlement of a wake-up that is over, with its steps in `steps`.
-    /// Pure.
+    /// The settlement of a wake-up that is over, with its steps in `steps`. The
+    /// next wake-up of its run can be due. Pure.
     const fn over(steps: StepsOfEnd) -> Self {
         Self {
             after: AfterWakeUp::Settled,
             steps,
+            left: LeftOfRun::MaybeADueEntry,
         }
     }
 }
@@ -219,7 +222,7 @@ async fn settle_wake_up(
         &dispatch.dispatched,
     )
     .await;
-    after_settled(&dispatch, wake_up, settled.after);
+    after_settled(&dispatch, wake_up, &settled);
     count_steps_of_end(&dispatch, record, settled.steps).await;
 }
 
@@ -248,15 +251,15 @@ pub(super) async fn count_steps_of_end(
     }
 }
 
-/// Acts on `after`, what the settle of the end of `wake_up` left: forgets a
-/// settled wake-up; dispatches the confirmation of a kept one.
+/// Acts on `settled`, the settle of the end of `wake_up`: forgets a settled
+/// wake-up; dispatches the confirmation of a kept one.
 pub(super) fn after_settled(
     dispatch: &WakeUpDispatch,
     wake_up: PreparedBegunWakeUp,
-    after: AfterWakeUp,
+    settled: &SettledEnd,
 ) {
-    match after {
-        AfterWakeUp::Settled => forget_settled(dispatch, wake_up.workflow_run_id),
+    match settled.after {
+        AfterWakeUp::Settled => forget_settled(dispatch, wake_up.workflow_run_id, settled.left),
         AfterWakeUp::KeptForConfirmation { generation } => dispatch_confirmation(
             dispatch,
             Confirmation::Kept {
@@ -268,15 +271,15 @@ pub(super) fn after_settled(
 }
 
 /// Forgets `run`, whose wake-up's end was settled or whose claim was
-/// released, and wakes the claim loop: the claim skipped the run while this
-/// worker held it ([`ClaimWakeUpsRequest::runs_held_by_worker`]), and its
-/// entry may be due now.
+/// released, and gives its seat back to the claim loop with what the end left
+/// of the run: the claim skipped the run while this worker held it
+/// ([`ClaimWakeUpsRequest::runs_held_by_worker`]), and its entry may be due now.
 ///
 /// [`ClaimWakeUpsRequest::runs_held_by_worker`]: crate::broker::claims::ClaimWakeUpsRequest::runs_held_by_worker
-pub(super) fn forget_settled(dispatch: &WakeUpDispatch, run: Uuid) {
+pub(super) fn forget_settled(dispatch: &WakeUpDispatch, run: Uuid, left: LeftOfRun) {
     dispatch.dispatched.wake_ups.forget(run);
     dispatch.coordinator.note_wake_up_run_forgotten(run);
-    dispatch.freed.notify_one();
+    dispatch.freed.give_back(left);
 }
 
 /// Settles `end`, the end of the begun `wake_up`.
@@ -292,7 +295,11 @@ pub(super) async fn settle_end(
 ) -> SettledEnd {
     match end {
         WakeUpEnd::Ended(committed_by_the_child) => {
-            SettledEnd::over(steps_of_committed_end(&committed_by_the_child))
+            let steps = steps_of_committed_end(&committed_by_the_child);
+            SettledEnd {
+                left: LeftOfRun::of_wake_up(&committed_by_the_child),
+                ..SettledEnd::over(steps)
+            }
         }
         WakeUpEnd::EndNotWritten(not_written) => {
             SettledEnd::over(write_not_written(&dispatch.coordinator, wake_up, &not_written).await)
@@ -373,7 +380,7 @@ async fn settle_exit(dispatch: &WakeUpDispatch, share: &WakeUpExitShare) -> Sett
             after: AfterWakeUp::KeptForConfirmation {
                 generation: new_claim_generation,
             },
-            steps: StepsOfEnd::InTheRecord,
+            ..SettledEnd::over(StepsOfEnd::InTheRecord)
         },
         // An answer that this write changed nothing leaves the record to an
         // earlier write, whose reply was lost.

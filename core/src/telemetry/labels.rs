@@ -908,7 +908,7 @@ impl LabelValue for ScheduleRefusalCause {
 pub enum ClaimPassResult {
     /// The pass claimed one or more rows.
     Claimed,
-    /// The pass claimed no row.
+    /// The pass claimed no row, or gave back each row that it claimed.
     Empty,
     /// The claim statement or a step after it failed.
     Failed,

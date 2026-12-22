@@ -53,10 +53,11 @@ use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_replaced_wake_ups,
     read_task_run_inputs, release_attempt, release_attempt_to_isolated_route, BeginAttemptItem,
     BeginAttemptOutcome, BeginBatchResult, ClaimAttemptsRequest, ClaimWakeUpsRequest,
-    ClaimedAttempt, ClaimedWakeUp, ReleaseAttemptOutcome, ReleaseDue, ReplacedAttempt,
-    ReplacedWakeUpKey, ReplacedWakeUpRead, StopRequestFacts, TaskRunInputKey,
+    ClaimedAttempt, ClaimedWakeUp, LeftInRoutes, ReleaseAttemptOutcome, ReleaseDue,
+    ReplacedAttempt, ReplacedWakeUpKey, ReplacedWakeUpRead, StopRequestFacts, TaskRunInputKey,
     TaskRunInputReadOutcome, TaskRunInputRow, UnbegunClassification, UnbegunClassificationFailure,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
@@ -75,7 +76,8 @@ use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
 use crate::worker::held_claims::{HeldClaim, HeldClaims};
 use crate::worker::probation::needs_fresh_isolated_process;
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
-use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
+use crate::workflow_engine::hooks::model::HookRun;
+use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, StoredHookInput};
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
 use crate::workflow_engine::wake_up::{
     begin_wake_up, release_wake_up_unhosted, BeginWakeUpOutcome, BeginWakeUpRequest,
@@ -519,6 +521,10 @@ pub struct ClaimPassOutcome {
     pub missing_leaf_task_run_ids: Vec<(Uuid, String)>,
     /// Entries reconciled cleanly without dispatch (lost claim, expired, paused, etc.).
     pub reconciled_without_dispatch: usize,
+    /// The claims whose begin left nothing to run and nothing that is due again
+    /// at once: the entry was parked, its run or its task run ended, or the
+    /// claim was lost. Each is also counted in `reconciled_without_dispatch`.
+    pub settled_without_dispatch: usize,
     /// The claims that the worker dropped at their begin because the end
     /// statement answered a state conflict or an absent task run. Each is
     /// also counted in `reconciled_without_dispatch`.
@@ -526,6 +532,8 @@ pub struct ClaimPassOutcome {
     pub worker_live: bool,
     pub cluster_permits_exhausted: bool,
     pub exhausted_queue_ids: Vec<i16>,
+    /// What the claim of the pass left in its routes.
+    pub left: LeftInRoutes,
     pub claimed_count: usize,
     pub end: ClaimPassEnd,
 }
@@ -592,6 +600,7 @@ pub(crate) async fn run_claim_and_begin_pass(
         worker_live: claim.worker_live,
         cluster_permits_exhausted: claim.cluster_permits_exhausted,
         exhausted_queue_ids: claim.exhausted_queue_ids,
+        left: claim.left,
         claimed_count: claims.len(),
         ..Default::default()
     };
@@ -1148,6 +1157,7 @@ impl ClaimPassOutcome {
             cause,
         });
         self.reconciled_without_dispatch += 1;
+        self.settled_without_dispatch += 1;
     }
 }
 
@@ -1452,6 +1462,7 @@ fn route_begin_outcome(
         | BeginAttemptOutcome::RunEnding { .. } => {
             item.read.hold.settled();
             outcome.reconciled_without_dispatch += 1;
+            outcome.settled_without_dispatch += 1;
         }
     }
 }
@@ -1514,8 +1525,8 @@ enum ClaimedInput {
 /// synthetic root. Any other task run's input is its stored value decoded
 /// under its tree's root. Reads only.
 ///
-/// Panics on an origin outside its CHECK, and on a scheduled task run with
-/// no schedule name (its CHECK pairs origin 2 with its schedule).
+/// Errors: a failed statement; a row of the task run or of a hook's subject
+/// that breaks its contract ([`BrokerError::ReadContract`]).
 async fn claimed_input(
     pool: &CorePool,
     log: StatementLog,
@@ -1525,10 +1536,8 @@ async fn claimed_input(
 ) -> Result<ClaimedInput, BrokerError> {
     let stored = input_row.input.as_slice();
     let Some(origin) = TaskRunOrigin::from_db_code(entry.origin) else {
-        panic!(
-            "claimed task run {} has origin {}, outside its CHECK",
-            entry.task_run_id, entry.origin
-        );
+        let subject = format!("task run {}", entry.task_run_id);
+        return Err(ContractBreach::outside_its_set(subject, "origin", entry.origin).into());
     };
     let owner = StoredTaskInputOwner {
         task_run_id: entry.task_run_id,
@@ -1536,9 +1545,13 @@ async fn claimed_input(
         tree_root: input_row.tree_root,
         schedule_name: input_row.schedule_name.as_deref(),
     };
-    match owner.input_form() {
+    match owner.input_form()? {
         StoredInputForm::SubjectReference => {
-            let text = resolve_end_hook_input_text(pool, log, stored, codec).await?;
+            let input = StoredHookInput {
+                hook_run: HookRun::Task(entry.task_run_id),
+                reference: stored,
+            };
+            let text = resolve_end_hook_input_text(pool, log, input, codec).await?;
             Ok(match text {
                 Ok(text) => ClaimedInput::Decoded(text),
                 Err(EndHookInputTextError::ValueErased { .. }) => ClaimedInput::Erased,
@@ -1821,9 +1834,15 @@ pub struct WakeUpClaimPassOutcome {
     pub unbegun: Vec<ClaimedWakeUp>,
     pub released_unserved_version_ids: Vec<i32>,
     pub reconciled_without_dispatch: usize,
+    /// The claims whose begin left nothing to run and nothing that is due again
+    /// at once: the run ended, was stopped or was quarantined, or the claim was
+    /// lost. Each is also counted in `reconciled_without_dispatch`.
+    pub settled_without_dispatch: usize,
     pub worker_live: bool,
     pub cluster_permits_exhausted: bool,
     pub exhausted_queue_ids: Vec<i16>,
+    /// What the claim of the pass left in its routes.
+    pub left: LeftInRoutes,
     pub claimed_count: usize,
     pub cut_at_stop: bool,
 }
@@ -1839,8 +1858,10 @@ pub struct WakeUpClaimPassOutcome {
 /// fresh-process confirmation (seat end 16 behind the worker losses, or the
 /// bound of the walk reached) is not begun here: it goes to
 /// `confirmations`, and begins only once its fresh isolated child is
-/// ready. Once the stop is requested, the pass begins no entry any more, and
-/// the entries claimed and not begun are in `unbegun`.
+/// ready. An entry whose stored wake-up records break their contract is
+/// released with the release delay, and the entries claimed with it go on. Once
+/// the stop is requested, the pass begins no entry any more, and the entries
+/// claimed and not begun are in `unbegun`.
 ///
 /// Errors: the claim, the probe, a release or a begin failed
 /// ([`BrokerError`]); the entries claimed and not yet begun stay claimed by
@@ -1870,6 +1891,7 @@ pub async fn run_wake_up_claim_and_begin_pass(
         worker_live: claim.worker_live,
         cluster_permits_exhausted: claim.cluster_permits_exhausted,
         exhausted_queue_ids: claim.exhausted_queue_ids,
+        left: claim.left,
         claimed_count: claim.claimed.len(),
         ..Default::default()
     };
@@ -1928,9 +1950,10 @@ struct WakeUpBegins<'a> {
 impl WakeUpBegins<'_> {
     /// Begins the claimed `entry` into `outcome`: a fresh-process
     /// confirmation of a served version is kept not begun; an entry of a
-    /// version that this worker does not serve is released unhosted; a
-    /// begun one is ready to dispatch; every other answer of the begin is
-    /// counted as reconciled without dispatch.
+    /// version that this worker does not serve is released unhosted, and one
+    /// with broken wake-up records too ([`Self::release_broken`]); a begun one
+    /// is ready to dispatch; every other answer of the begin is counted as
+    /// reconciled without dispatch.
     ///
     /// Errors: a release or the begin failed ([`BrokerError`]).
     async fn begin_claimed(
@@ -1939,6 +1962,9 @@ impl WakeUpBegins<'_> {
         unserved_seen: &mut HashSet<i32>,
         outcome: &mut WakeUpClaimPassOutcome,
     ) -> Result<(), BrokerError> {
+        if let Some(breach) = self.replaced.broken.get(&entry.workflow_run_id) {
+            return self.release_broken(&entry, breach, outcome).await;
+        }
         let versions = self.registered_versions;
         let confirmation = self
             .replaced
@@ -1991,6 +2017,39 @@ impl WakeUpBegins<'_> {
         Ok(())
     }
 
+    /// Releases `entry`, whose stored wake-up records break their contract with
+    /// `breach`, so whether its code must run in a fresh process is not known.
+    /// It is due again after the release delay: a worker of a build that reads
+    /// the record can take it, and each claim logs the breach.
+    ///
+    /// Errors: the release failed ([`BrokerError`]).
+    async fn release_broken(
+        &self,
+        entry: &ClaimedWakeUp,
+        breach: &ContractBreach,
+        outcome: &mut WakeUpClaimPassOutcome,
+    ) -> Result<(), BrokerError> {
+        tracing::error!(
+            workflow_run_id = %entry.workflow_run_id,
+            claim_generation = entry.claim_generation,
+            cause = %breach,
+            "a claimed wake-up is not begun ({breach}); the worker releases its claim",
+        );
+        let _released = release_wake_up_unhosted(
+            self.pool,
+            self.log,
+            entry.workflow_run_id,
+            entry.retention_class_id,
+            self.worker_id,
+            entry.claim_generation,
+            Some(entry.claimed_at + UNHOSTED_OR_CODEC_RELEASE_DELAY),
+            None,
+        )
+        .await?;
+        outcome.reconciled_without_dispatch += 1;
+        Ok(())
+    }
+
     /// Notes the answer `begin_res` of the begin of `entry` in `outcome`.
     fn note_begin(
         &self,
@@ -2019,10 +2078,12 @@ impl WakeUpBegins<'_> {
             | BeginWakeUpOutcome::StoppedNoWakeUp { .. }
             | BeginWakeUpOutcome::QuarantinedAtCrashLimit { .. }
             | BeginWakeUpOutcome::LostClaim
-            | BeginWakeUpOutcome::RunAbsent
-            | BeginWakeUpOutcome::Defect => {
+            | BeginWakeUpOutcome::RunAbsent => {
                 outcome.reconciled_without_dispatch += 1;
+                outcome.settled_without_dispatch += 1;
             }
+            // The begin gave the entry back, due at once.
+            BeginWakeUpOutcome::Defect => outcome.reconciled_without_dispatch += 1,
         }
     }
 }

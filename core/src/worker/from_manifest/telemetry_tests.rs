@@ -13,15 +13,17 @@
 )]
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::json;
 
 use super::metrics_scrape::{free_port, get};
-use super::serve_tests::{RunningWorker, ANSWER};
+use super::serve_tests::{send_owed_notices, RunningWorker, ANSWER};
 use super::tests::{
-    definitions, parsed, registered_class, send_when_open, until, worker_document_on, BOOT_WAIT,
-    END_WAIT, TASK_NAME,
+    definitions, ended_run, parsed, registered_class, send_when_open, until, worker_document_on,
+    BOOT_WAIT, END_WAIT, TASK_NAME,
 };
+use super::wake_up_seat_tests::counter_total;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::test_support::TestDatabase;
@@ -105,6 +107,59 @@ async fn a_served_worker_writes_its_snapshot_serves_its_metrics_and_counts_its_a
     assert!(text.contains("horsies_retention_pinned_ranges 0"), "{text}");
     pool.close();
 
+    let _stopped = worker.stop().await;
+    database.drop().await;
+}
+
+/// The claim passes of the worker at `port` that gave the result `result`.
+async fn claim_passes(port: u16, result: &str) -> i64 {
+    let name = format!("horsies_worker_claim_passes_total{{result=\"{result}\"}}");
+    counter_total(port, &name).await
+}
+
+/// The first claim takes the one due attempt and has a seat to spare, so it saw
+/// the end of the due entries: no second claim follows. The end of the attempt
+/// leaves no entry, so its freed seat starts no claim either. At most one empty
+/// pass belongs to the safety poll.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_with_seats_to_spare_claims_once_for_one_send() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
+    let port = free_port();
+    let mut document = worker_document_on(database.url(), &command);
+    document["metrics_endpoint"] =
+        json!({"kind": "LISTEN_ADDRESS", "host": "127.0.0.1", "port": port});
+    document["profiles"]["one_isolated"]["isolated"]["count"] = json!(2);
+    let worker = RunningWorker::start(parsed(&document), definitions());
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let warm = send_when_open(&pool, class, br#"{"n":0}"#).await;
+    send_owed_notices(&database).await;
+    let _warm = ended_run(&pool, warm).await;
+    until("the endpoint serves", BOOT_WAIT, || async {
+        claim_passes(port, "claimed").await > 0
+    })
+    .await;
+    // The claims for the first send and its end are over.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (claimed, empty) = (
+        claim_passes(port, "claimed").await,
+        claim_passes(port, "empty").await,
+    );
+
+    let second = send_when_open(&pool, class, br#"{"n":1}"#).await;
+    send_owed_notices(&database).await;
+    let _second = ended_run(&pool, second).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(claim_passes(port, "claimed").await - claimed, 1);
+    let more_empty = claim_passes(port, "empty").await - empty;
+    assert!(
+        more_empty <= 1,
+        "{more_empty} empty claim passes for one send"
+    );
+    pool.close();
     let _stopped = worker.stop().await;
     database.drop().await;
 }

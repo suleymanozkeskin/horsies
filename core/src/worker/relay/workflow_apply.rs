@@ -103,7 +103,7 @@ pub(super) async fn apply_held_workflow_items(
             Ok(InnerTxApplyResult::Applied {
                 answer_code,
                 answer_detail,
-                poke_notices: !applied.notice_routes.is_empty() || applied.state7_drained > 0,
+                poke_notices: applied.owes_notices(),
             })
         }
         Err(error) => match classify_start_failure(error) {
@@ -190,7 +190,7 @@ pub(super) async fn apply_workflow_rerun_command(
             Ok(InnerTxApplyResult::Applied {
                 answer_code,
                 answer_detail,
-                poke_notices: !applied.notice_routes.is_empty() || applied.state7_drained > 0,
+                poke_notices: applied.owes_notices(),
             })
         }
         Err(error) => match classify_start_failure(error) {

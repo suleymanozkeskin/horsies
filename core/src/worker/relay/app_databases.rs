@@ -39,7 +39,7 @@ use super::{
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::AppOutbox;
-use crate::broker::pools::{app_outbox_relay_pool, PoolSettingsError};
+use crate::broker::pools::{app_outbox_relay_pool, OpenPools, PoolSettingsError};
 use crate::core::config::app_databases::{AppDatabaseName, AppDatabases, SeparateAppDatabase};
 use crate::core::defaults::RELAY_BATCH;
 use crate::core::history::periods::uuid_utc_datetime;
@@ -98,6 +98,9 @@ pub struct AppOutboxListenStopped {
 pub(crate) struct RelayLoopInputs {
     pub(crate) horsies_pool: Arc<CorePool>,
     pub(crate) log: StatementLog,
+    /// Sends the notices that an applied call owes, the doorbell of the run that
+    /// it made among them.
+    pub(crate) notice_pump: Arc<OpenPools>,
     /// The app's value codec, for the values of held signals.
     pub(crate) codec: Option<Arc<dyn ValueCodec>>,
     /// The wait of a listening relay with no notice
@@ -222,7 +225,7 @@ impl AppOutboxRelays {
     ) -> Vec<AppDatabaseRelayReport> {
         let mut reports = Vec::with_capacity(self.relays.len());
         for relay in &self.relays {
-            reports.push(relay_pass(relay, horsies_pool, StatementLog::Off, codec).await);
+            reports.push(relay_pass(relay, horsies_pool, StatementLog::Off, None, codec).await);
         }
         reports
     }
@@ -330,6 +333,7 @@ async fn relay_until_stopped(
             &relay,
             &inputs.horsies_pool,
             inputs.log,
+            Some(&inputs.notice_pump),
             inputs.codec.as_deref(),
         )
         .await;
@@ -391,12 +395,14 @@ pub enum AppDatabaseRelayOutcome {
 }
 
 /// One bounded pass (`RELAY_BATCH` answered rows) over the outbox of
-/// `relay`. Logs each failure. `codec`: the app's value codec, for the
-/// values of held signals.
+/// `relay`. Logs each failure. `notice_pump` sends the notices that the applied
+/// calls owe; with none another drain sends them. `codec`: the app's value
+/// codec, for the values of held signals.
 async fn relay_pass(
     relay: &AppOutboxRelay,
     horsies_pool: &CorePool,
     log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
     codec: Option<&dyn ValueCodec>,
 ) -> AppDatabaseRelayReport {
     let relayed = relay_app_outbox(
@@ -404,7 +410,7 @@ async fn relay_pass(
         &relay.pool,
         &relay.outbox,
         log,
-        None,
+        notice_pump,
         codec,
         RELAY_BATCH,
     )

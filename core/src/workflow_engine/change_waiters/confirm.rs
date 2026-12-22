@@ -4,12 +4,16 @@
 //! A wait on many other runs commits the waiter rows of its members first and
 //! reads their facts after that. A confirmed target needs no read under its
 //! lock, for these reasons:
-//! - The statement locks the row that a writer of the fact changes or deletes,
-//!   `FOR SHARE`: the run row of a workflow run, the attempt entry of a task
-//!   run. A writer keeps its lock of that row up to its commit. The statement
-//!   passes over a row that a writer holds, so no change of a confirmed target
-//!   was open at that time, and each committed change is in the row that the
-//!   statement gave.
+//! - The statement locks the row that a writer of the fact changes or deletes:
+//!   the run row of a workflow run `FOR SHARE`, the attempt entry of a task run
+//!   `FOR KEY SHARE`. A writer keeps its lock of that row up to its commit. The
+//!   statement passes over a row that a writer holds, so no change of a
+//!   confirmed target was open at that time, and each committed change is in
+//!   the row that the statement gave.
+//! - An end deletes the attempt entry, which `FOR KEY SHARE` keeps away. A
+//!   claim, a begin and a stop request change it, and the lock is no obstacle
+//!   for them: a claim would pass over a locked entry, and the task run would
+//!   wait for a later claim.
 //! - A writer looks for waiter rows in a statement after its change. The
 //!   waiter rows of a confirmed target were committed, and the statement saw
 //!   them. So a later change finds them and writes its notice.
@@ -120,7 +124,7 @@ static CONFIRM_TASK_RUNS: TypedStatement = TypedStatement::new(
                       AND c.value_name_id = 0 AND c.waiter_run_id = $2) AS has_waiter_row \
      FROM horsies.horsies_attempt_queue q \
      WHERE q.task_run_id = ANY($1::uuid[]) \
-     FOR SHARE OF q SKIP LOCKED",
+     FOR KEY SHARE OF q SKIP LOCKED",
     &[ParameterType::UuidArray, ParameterType::Uuid],
 );
 
@@ -271,8 +275,67 @@ fn confirmed_target_of(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::claims::{
+        claim_attempts, ClaimAttemptsRequest, ClaimLimit, ClaimRouteInput, SkippedTaskNameIds,
+    };
+    use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
+    use crate::broker::registries::ExecutionMode;
     use crate::broker::workflow_reads::WorkflowRunLocation;
+    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+    use crate::test_support::task_send_fixture::TaskSendFixture;
     use crate::workflow_engine::change_waiters::TaskRunLocation;
+
+    /// A claim passes over an entry that is locked against it, and no notice
+    /// follows: the task run would wait for the next claim of a worker. The
+    /// confirmation is held open here, as it is while its statement runs.
+    #[tokio::test]
+    async fn a_due_attempt_is_claimed_while_a_wait_confirms_it() {
+        let fx = TaskSendFixture::new().await;
+        let item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{}".to_vec());
+        let send = prepare_task_send(&item, &PrepareSendConfig::default()).expect("a send");
+        let _sent = send_task(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &send,
+            SendMode::Fresh,
+        )
+        .await
+        .expect("the send");
+        let mut waiter = crate::test_support::connect(fx.pool.url()).await;
+        let confirmation = waiter.transaction().await.expect("begin");
+        let confirmed = confirmation
+            .query(
+                CONFIRM_TASK_RUNS.sql(),
+                &[&vec![send.task_run_id], &Uuid::nil()],
+            )
+            .await
+            .expect("the confirmation");
+        assert_eq!(confirmed.len(), 1, "the confirmation holds the entry");
+
+        let queue_id = fx.ids.queues["default"];
+        let request = ClaimAttemptsRequest {
+            worker_id: fx.ids.worker_id,
+            routes: vec![ClaimRouteInput {
+                route_id: fx.ids.attempt_routes[&(queue_id, ExecutionMode::Isolated)],
+                queue_id,
+                queue_priority: 50,
+                execution_mode: ExecutionMode::Isolated,
+            }],
+            limit: ClaimLimit::from_constant(1),
+            lease: std::time::Duration::from_secs(60),
+            skipped_task_name_ids: SkippedTaskNameIds::none(),
+            runs_held_by_worker: Vec::new(),
+        };
+        let claim = claim_attempts(&fx.core, StatementLog::Off, &request)
+            .await
+            .expect("the claim");
+        assert_eq!(claim.claimed.len(), 1, "the due attempt is claimed");
+        confirmation
+            .rollback()
+            .await
+            .expect("the confirmation ends");
+    }
 
     fn of_workflow_run(id: u128, fact: WorkflowRunFact, token: SeenToken) -> WaitedFact {
         WaitedFact {

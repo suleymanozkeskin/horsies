@@ -24,6 +24,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::broker::claims::NextDue;
     use crate::broker::core_rows::StatementLog;
     use crate::broker::enqueue_task::{NoticeDrain, ReplayedRunEnd};
     use crate::broker::partition_maintenance::ensure_partition_coverage;
@@ -39,12 +40,14 @@ mod tests {
         repeat_workflow_start, repeat_workflow_start_batch, OutcomeUnknownWorkflowStart,
         OutcomeUnknownWorkflowStartBatch, RemovedRecord, RepeatOutcome,
     };
-    use crate::broker::run_limits::run_workflow_arrival_pass;
+    use crate::broker::run_limits::{read_next_arrival, run_workflow_arrival_pass};
     use crate::broker::workflow_reads::{
         read_workflow_run, read_workflow_run_events, read_workflow_run_input, WorkflowReadOutcome,
     };
     use crate::catalog::{GraphBuildStage, RunEndKind, WorkflowEventKind, WorkflowRunState};
-    use crate::core::defaults::DEFAULT_MAX_STEPS_PER_SEGMENT;
+    use crate::core::defaults::{
+        DEFAULT_MAX_STEPS_PER_SEGMENT, RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
+    };
     use crate::core::history::commands::CoverageOptions;
     use crate::core::history::enqueue::DeclaredRunLimitBinding;
     use crate::core::history::reads::DecodedValue;
@@ -1162,6 +1165,31 @@ mod tests {
             }
             other => panic!("expected ArrivesWhenDue, got {other:?}"),
         };
+
+        // A worker hears of the run and reads when it is due.
+        let arrival_notices: i64 = fx
+            .db
+            .client()
+            .query_one(
+                "SELECT count(*) FROM horsies.horsies_notice_outbox \
+                 WHERE channel = $1 AND payload = $2",
+                &[&WAITING_RUNS_NOTICE_CHANNEL, &RUN_TO_ARRIVE_NOTICE_PAYLOAD],
+            )
+            .await
+            .unwrap()
+            .get(0);
+        assert_eq!(arrival_notices, 1);
+        let next = read_next_arrival(&fx.pool, StatementLog::Off)
+            .await
+            .expect("the next arrival");
+        let NextDue::At(arrives_at) = next else {
+            panic!("the delayed run waits for its arrival, not {next:?}");
+        };
+        let away = arrives_at.saturating_duration_since(tokio::time::Instant::now());
+        assert!(
+            (Duration::from_secs(240)..=Duration::from_secs(300)).contains(&away),
+            "due in {away:?}, written with a delay of 300 s"
+        );
 
         // Make delayed entry due now so run_workflow_arrival_pass processes it.
         fx.db

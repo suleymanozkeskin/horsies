@@ -836,7 +836,7 @@ async fn apply_task_command_decoded(
                     encode_applied_answer(kind, &applied.answer)?
                 }
             };
-            let poke_notices = !applied.notice_routes.is_empty() || applied.state7_drained > 0;
+            let poke_notices = applied.owes_notices();
             Ok(InnerTxApplyResult::Applied {
                 answer_code,
                 answer_detail,

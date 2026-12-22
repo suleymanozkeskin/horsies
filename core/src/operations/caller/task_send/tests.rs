@@ -207,8 +207,8 @@ async fn an_inline_send_of_a_limited_task_waits_in_state_7_and_takes_no_limit_lo
     assert_eq!(state, 7);
 }
 
-/// The notices of a run that is due at its limit, owed in `caller`'s open
-/// transaction.
+/// The notices of a run that a worker arrives at its limit, owed in `caller`'s
+/// open transaction.
 async fn owed_arrivals(caller: &TestCallerTransaction) -> i64 {
     caller
         .client()
@@ -223,7 +223,7 @@ async fn owed_arrivals(caller: &TestCallerTransaction) -> i64 {
 }
 
 #[tokio::test]
-async fn an_inline_send_owes_the_notice_of_its_arrival_when_its_run_is_limited_and_due_at_once() {
+async fn an_inline_send_owes_the_notice_of_its_arrival_when_its_run_is_limited() {
     let fixture = TaskSendFixture::new().await;
     let on = connected(&fixture).await;
     let limited = |due: TaskSendDue| {
@@ -235,7 +235,7 @@ async fn an_inline_send_owes_the_notice_of_its_arrival_when_its_run_is_limited_a
     let later = TaskSendDue::AfterDelay(std::time::Duration::from_secs(3_600));
     for (sent, arrivals) in [
         (limited(TaskSendDue::Immediate), 1),
-        (limited(later), 0),
+        (limited(later), 1),
         (item(&fixture, "plain_task", b"{}"), 0),
     ] {
         let send = SendTask::prepare(&sent, &config()).expect("prepares");

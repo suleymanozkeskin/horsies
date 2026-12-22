@@ -34,8 +34,9 @@
 //! poll), the recovery turn (the reaper, the expiry, deadline, arrival,
 //! grow and idle key passes, the partition maintenance, the relay of the
 //! held commands of the horsies database, the change-waiter pass), the
-//! registry refresh (the takeover of the registry rows of dead
-//! registrants), the relay of the held commands at each relay notice, the
+//! registry refresh (the newest live worker writes its declaration again when
+//! the last writer of the registry is gone), the relay of the held commands
+//! at each relay notice, the
 //! relays of the separate app databases and, when the manifest asks for
 //! it, the scheduler. After a reconnect of the listener the claim loop
 //! releases the wake-ups that the worker claimed and holds nowhere. The graceful stop releases the begun wake-ups that no seat
@@ -81,18 +82,23 @@ mod death_span_tests;
 #[cfg(test)]
 mod drain_tests;
 #[cfg(test)]
+mod engine_failure_tests;
+#[cfg(test)]
 mod exit_tests;
 mod feed_sequencer;
 #[cfg(test)]
 mod feed_sequencer_tests;
 #[cfg(test)]
 mod forget_hold;
+mod freed_seats;
 #[cfg(test)]
 mod fresh_child_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
 mod killed_span_tests;
+#[cfg(test)]
+mod left_call_tests;
 #[cfg(test)]
 pub(crate) mod loop_tasks;
 #[cfg(test)]
@@ -130,10 +136,12 @@ mod settle_call_site_tests;
 mod snapshots;
 #[cfg(test)]
 mod step_pool_tests;
+mod step_rest;
 #[cfg(test)]
 mod step_stop_tests;
 #[cfg(all(test, feature = "metrics-endpoint"))]
 mod steps_metric_tests;
+mod stop_grace;
 mod supervision;
 #[cfg(test)]
 mod supervision_tests;
@@ -448,6 +456,8 @@ pub(crate) struct WorkerBootReport {
 /// The step during which a stop ended the boot.
 #[derive(Debug)]
 pub enum StoppedDuringBoot {
+    /// The stop came during a connect: its connections are closed.
+    DatabaseConnect,
     /// The stop came during a wait between two connects: no connection was
     /// open. `last` is the cause of the last connect.
     DatabaseStart { last: ProcessConnectError },

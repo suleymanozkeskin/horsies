@@ -696,7 +696,7 @@ async fn write_fire_run_in_tx(
             match apply_schedule_fire_item_on_tx(tx, log, &send, slot.lineage, deadline).await {
                 Ok(applied) => Ok(WrittenRun {
                     route_id: sent_route(slot.fire_id, applied.answer.items.first()),
-                    poke_notices: !applied.notice_routes.is_empty() || applied.state7_drained > 0,
+                    poke_notices: applied.owes_notices(),
                 }),
                 Err(error) => Err(task_fire_failure(
                     &UnwrittenFire::of(def, scope, slot),
@@ -720,7 +720,7 @@ async fn write_fire_run_in_tx(
             {
                 Ok(applied) => Ok(WrittenRun {
                     route_id: started_route(slot.fire_id, applied.answer.items.first()),
-                    poke_notices: !applied.notice_routes.is_empty() || applied.state7_drained > 0,
+                    poke_notices: applied.owes_notices(),
                 }),
                 Err(error) => Err(workflow_fire_failure(
                     &UnwrittenFire::of(def, scope, slot),

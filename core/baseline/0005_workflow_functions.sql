@@ -463,11 +463,17 @@ BEGIN
                     PERFORM horsies_owe_notice('horsies_route_' || v_route_id, p_workflow_run_id::text);
                     RETURN 'UPDATED';
                 END IF;
+                -- a claim passes over an entry that another transaction holds locked: the entry rings
+                -- again, so a claim that met this lock is followed by one after the commit
+                PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, p_workflow_run_id::text);
                 RETURN 'ALREADY_ARMED';
             ELSIF v_entry.state = 2 THEN
                 -- a claimed entry owes its worker a notice on the entry's route: the worker
-                -- routes it to the seat that holds the wake-up, which may linger for this work
-                PERFORM horsies_owe_notice('horsies_route_' || v_entry.route_id, p_workflow_run_id::text);
+                -- routes it to the seat that holds the wake-up, which may linger for this work. No
+                -- claim can take the entry, so the claim loops pass over a payload of this form
+                PERFORM horsies_owe_notice(
+                    'horsies_route_' || v_entry.route_id, 'held:' || p_workflow_run_id::text
+                );
                 RETURN 'ALREADY_CLAIMED';
             ELSE
                 -- an entry that waits for its limit place, or for its arrival at the limit, takes

@@ -374,7 +374,7 @@ async fn write_rerun_in_tx(
     )
     .await
     .map_err(EndedRerun::Send)?;
-    let owes_notices = !applied.notice_routes.is_empty() || applied.state7_drained > 0;
+    let owes_notices = applied.owes_notices();
     let Some(outcome) = applied.answer.items.into_iter().next() else {
         return Err(EndedRerun::failed(TaskRerunError::CorruptCommandRecord {
             reason: "rerun apply returned zero outcomes".to_owned(),

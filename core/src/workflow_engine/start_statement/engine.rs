@@ -25,7 +25,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use super::insert::{insert_statements, owe_notices_statement};
+use super::insert::{insert_statements, owe_notices_statement, StartNotices};
 use super::resolve::{
     closed_range_refusal, forever_classes, period_entries, range_assignments,
     refuse_unopened_classes, registered_limit_of, resolve_items, resolve_timings, stored_limit_of,
@@ -54,6 +54,7 @@ use crate::broker::run_limits::{
 use crate::core::defaults::{LOCK_NS_LIMIT_KEY, LOCK_NS_ROOT_START_ID};
 use crate::core::history::identity::call_clock::CallClock;
 use crate::core::history::partitions::forever::unopened_forever_classes_in;
+use crate::core::history::rerun::caller::RunsToArrive;
 use crate::core::history::rerun::{CallerTransaction, OwnTransactionError};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::durable::step_deadline::first_wake_up_due;
@@ -155,6 +156,7 @@ pub(crate) async fn apply_locked_start_items_on_tx(
         .plan_rows(tx, items, &resolved, &replayed, db_now)
         .await?;
     let notice_routes = run.write_rows(tx, items, &resolved, &plan, lineage).await?;
+    let to_arrive = plan.runs_to_arrive();
     let mut started = plan.started;
     let ordered = (0..items.len())
         .filter_map(|index| replayed.remove(&index).or_else(|| started.remove(&index)))
@@ -163,6 +165,7 @@ pub(crate) async fn apply_locked_start_items_on_tx(
         answer: StartWorkflowBatchAnswer { items: ordered },
         notice_routes,
         state7_drained,
+        to_arrive,
     })
 }
 
@@ -196,6 +199,14 @@ struct RowPlan {
     rows: Vec<PreparedInsertRow>,
     routes_with_state1: BTreeSet<i32>,
     started: HashMap<usize, StartWorkflowItemOutcome>,
+}
+
+impl RowPlan {
+    /// Whether a row of the plan is a run that a worker arrives at its run
+    /// limit when it is due. Pure.
+    fn runs_to_arrive(&self) -> RunsToArrive {
+        RunsToArrive::among(self.rows.iter().filter(|row| row.state == 7))
+    }
 }
 
 /// The wrapper of a failed statement as the error of the start.
@@ -779,6 +790,7 @@ impl EngineRun {
             answer: StartWorkflowBatchAnswer { items: ordered },
             notice_routes: Vec::new(),
             state7_drained: 0,
+            to_arrive: RunsToArrive::NoneWaits,
         })
     }
 
@@ -964,7 +976,8 @@ fn waiting_row(
 
 impl EngineRun {
     /// Writes the runs with their feed event and their wake-up entries, then
-    /// owes the notices of the routes that have a state-1 entry. Gives those
+    /// owes the notices of the routes that have a state-1 entry and the notice
+    /// of the runs that arrive at their limit when they are due. Gives those
     /// routes.
     async fn write_rows(
         &self,
@@ -982,9 +995,10 @@ impl EngineRun {
         }
         own.run(&statements.wake_ups).await.map_err(own_failure)?;
         let routes: Vec<i32> = plan.routes_with_state1.iter().copied().collect();
-        if !routes.is_empty() {
+        let notices = StartNotices::of(&routes, plan.runs_to_arrive());
+        if !notices.is_empty() {
             let owe =
-                owe_notices_statement(&routes).unwrap_or_else(|refused| built_wrongly(&refused));
+                owe_notices_statement(notices).unwrap_or_else(|refused| built_wrongly(&refused));
             own.run(&owe).await.map_err(own_failure)?;
         }
         // A single item has no later arrival that can give it a place.

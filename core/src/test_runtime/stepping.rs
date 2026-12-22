@@ -66,9 +66,7 @@ use crate::workflow_engine::durable::{
 use crate::workflow_engine::graph_runtime::GraphBuilderRegistry;
 use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::steps::{execute_graph_wake_up, GraphWakeUpOptions};
-use crate::workflow_engine::wake_up::{
-    is_transient_wake_up_db_error, BegunWakeUp, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS,
-};
+use crate::workflow_engine::wake_up::{BegunWakeUp, DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS};
 
 /// The wake-up time limit that the durable engine gets in a runtime.
 const WAKE_UP_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -177,7 +175,7 @@ fn broker_error(stage: &'static str, error: &crate::broker::error::BrokerError) 
     StepError::Engine {
         stage,
         cause: error.to_string(),
-        retryable: is_transient_wake_up_db_error(error),
+        retryable: error.is_retryable(),
     }
 }
 
@@ -480,7 +478,8 @@ impl Stepper<'_> {
         let did_work = !begun.is_empty()
             || !turn.ends_before_launch.is_empty()
             || turn.moved_to_isolated_route > 0
-            || !turn.codec_refused_task_run_ids.is_empty();
+            || !turn.codec_refused_task_run_ids.is_empty()
+            || turn.settled_without_dispatch > 0;
         for attempt in begun {
             self.run_attempt(attempt).await?;
         }

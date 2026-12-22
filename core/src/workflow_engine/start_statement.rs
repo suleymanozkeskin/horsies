@@ -41,6 +41,7 @@ use crate::broker::registries::WorkflowForm;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, MAX_CLIENT_CLOCK_SKEW_SECS};
 use crate::core::history::partitions::forever::sql_missing_class_partitions;
+use crate::core::history::rerun::caller::RunsToArrive;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection,
     RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
@@ -718,6 +719,17 @@ pub(crate) struct AppliedStartBatch {
     pub(crate) answer: StartWorkflowBatchAnswer,
     pub(crate) notice_routes: Vec<i32>,
     pub(crate) state7_drained: usize,
+    pub(crate) to_arrive: RunsToArrive,
+}
+
+impl AppliedStartBatch {
+    /// Whether the transaction owes notices, which a drain sends after its
+    /// commit. Pure.
+    pub(crate) fn owes_notices(&self) -> bool {
+        !self.notice_routes.is_empty()
+            || self.state7_drained > 0
+            || self.to_arrive == RunsToArrive::SomeWait
+    }
 }
 
 async fn wait_for_replication_autocommit(
@@ -835,7 +847,7 @@ async fn start_items_in_tx_with_lineage(
 
     commit_start_tx(tx, deadline).await?;
 
-    if !applied.notice_routes.is_empty() || applied.state7_drained > 0 {
+    if applied.owes_notices() {
         drain.after_commit();
     }
 

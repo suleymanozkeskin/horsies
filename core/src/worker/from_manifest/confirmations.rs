@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use uuid::Uuid;
 
 use super::child_exits::Dispatched;
+use super::freed_seats::LeftOfRun;
 use super::wake_ups::{
     after_settled, count_release, count_steps_of_end, forget_settled, log_left_to_the_reaper,
     record_of, settle_end, WakeUpDispatch,
@@ -191,10 +192,12 @@ async fn settle_confirmation(
     let run = confirmation.workflow_run_id();
     let begun = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
     match (end, begun) {
-        (WakeUpEnd::NotBegun, _) => forget_settled(&dispatch, run),
+        (WakeUpEnd::NotBegun, _) => {
+            forget_settled(&dispatch, run, LeftOfRun::MaybeADueEntry);
+        }
         (WakeUpEnd::NotDispatched(cause), _begun_or_not) => {
             release_unreached(&dispatch, &confirmation, cause).await;
-            forget_settled(&dispatch, run);
+            forget_settled(&dispatch, run, LeftOfRun::MaybeADueEntry);
         }
         (end, Some(begun)) => {
             dispatch
@@ -210,7 +213,7 @@ async fn settle_confirmation(
                 &dispatch.dispatched,
             )
             .await;
-            after_settled(&dispatch, begun, settled.after);
+            after_settled(&dispatch, begun, &settled);
             count_steps_of_end(&dispatch, record, settled.steps).await;
         }
         (

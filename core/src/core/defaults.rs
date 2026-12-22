@@ -214,7 +214,8 @@ pub const RELAY_NOTICE_CHANNEL: &str = "horsies_relay";
 pub const RELAY_NOTICE_PAYLOAD: &str = "command";
 
 /// Owed-notice channel that wakes the workers for the runs that wait for a
-/// pass: the waiters of a changed run, and a due run of a run limit.
+/// pass: the waiters of a changed run, and a run that arrives at its run
+/// limit when it is due.
 pub const WAITING_RUNS_NOTICE_CHANNEL: &str = "horsies_waiting_runs";
 
 /// Owed-notice payload written on [`WAITING_RUNS_NOTICE_CHANNEL`] with the
@@ -222,7 +223,8 @@ pub const WAITING_RUNS_NOTICE_CHANNEL: &str = "horsies_waiting_runs";
 pub const RUN_CHANGED_NOTICE_PAYLOAD: &str = "change";
 
 /// Owed-notice payload written on [`WAITING_RUNS_NOTICE_CHANNEL`] with a
-/// limited run of a caller's transaction that is due at once.
+/// limited run that a worker arrives at its limit: a run of a caller's
+/// transaction, or a delayed run.
 pub const RUN_TO_ARRIVE_NOTICE_PAYLOAD: &str = "arrival";
 
 // ---------------------------------------------------------------------------

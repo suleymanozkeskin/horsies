@@ -40,6 +40,7 @@ Source: `core/src/broker/round_trip_ceilings.rs`.
 
 - A write owes one doorbell notice for each route that it makes ready. The channel is `horsies_route_<route id>`.
 - A worker takes up to 100 pending doorbells past the one that woke it, then runs one claim pass.
+- A claim pass also reads the next due time of its routes, with one index probe for each route and priority. With no other work, the worker claims again at that time. No notice comes at a due time: the doorbell of a delayed send, a retry or a sleep goes out when its entry is written.
 - A worker runs a claim pass at least every 5 s with no doorbell. This bounds the delay of a due entry whose notice was lost.
 - A claim does not change `due_at`. The claim moves the entry from the claim index to the lease index. This update is not a HOT update.
 - The begin of an attempt changes only `state` and `begun_at`. No index names these columns, so the begin is a HOT update when the page has room.

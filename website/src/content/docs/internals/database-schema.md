@@ -1678,13 +1678,14 @@ A write calls no `pg_notify`. It calls `horsies_owe_notice(channel, payload)`, w
 
 | Channel | Payload | Sent when |
 |---------|---------|-----------|
-| `horsies_route_<route id>` | The run id, the route id or the word `send` | An entry on the route becomes claimable |
+| `horsies_route_<route id>` | The run id, the route id, or the word `send`, `start` or `queue_resumed` | An entry on the route becomes claimable |
+| `horsies_route_<route id>` | `held:` and the workflow run id | A wake-up that a worker holds got new work. No claim can take it |
 | `task_done` | The task run id | A task run ends |
 | `run_done` | The workflow run id | A workflow run ends |
 | `run_change` | The workflow run id | A fact that a durable function waits for changed |
 | `horsies_relay` | `command` | A caller command is queued for the relay |
 | `horsies_waiting_runs` | `change` | A run that a durable function waits for changed |
-| `horsies_waiting_runs` | `arrival` | A caller transaction wrote a run with a run limit that is due at once |
+| `horsies_waiting_runs` | `arrival` | A run with a run limit was written in a caller transaction, or with a delay: a worker arrives it at its limit when it is due |
 | `horsies_feed_sequenced` | The last position of the transaction | The feed sequencer moved groups |
 
 A notice is a wake-up signal. It is not a public schema. A listener reads the state again after it.

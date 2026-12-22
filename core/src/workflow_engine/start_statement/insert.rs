@@ -28,10 +28,12 @@ use uuid::Uuid;
 use super::resolve::{PreparedInsertRow, ResolvedWorkflowItem};
 use super::{StartLineage, StartWorkflowItemOutcome};
 use crate::core::defaults::{RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL};
+use crate::core::history::rerun::caller::RunsToArrive;
 use crate::core::history::rerun::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerType, RowShape, StatementValue,
 };
 use crate::db::{ParameterType, TypedStatement};
+use crate::worker::doorbells::route_doorbell_channel;
 use crate::workflow_engine::start::PreparedWorkflowStart;
 
 static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
@@ -242,31 +244,30 @@ static INSERT_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
     ],
 );
 
-static OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
-    "wf_start_owe_route_notices",
+/// Owes the notice with the channel `$1[i]` and the payload `$2[i]` for each
+/// `i`, in this order, and counts them.
+static OWE_START_NOTICES: TypedStatement = TypedStatement::new(
+    "wf_start_owe_notices",
     "WITH owed AS MATERIALIZED ( \
-         SELECT horsies.horsies_owe_notice('horsies_route_' || r.route_id::text, 'start') \
-         FROM unnest($1::integer[]) AS r(route_id) \
+         SELECT horsies.horsies_owe_notice(n.channel, n.payload) \
+         FROM ( \
+             SELECT u.channel, u.payload \
+             FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS u(channel, payload, place) \
+             ORDER BY u.place \
+         ) n \
      ) \
      SELECT count(*)::bigint AS owed, \
             pg_current_xact_id()::text::bigint AS caller_transaction \
      FROM owed",
-    &[ParameterType::Int4Array],
+    &[ParameterType::TextArray, ParameterType::TextArray],
 );
 
-/// Owes the notice with the channel `$1` and the payload `$2`: a limited run
-/// of a caller's transaction that is due at once, which a worker arrives at
-/// its limit after the commit.
-static OWE_ARRIVAL_NOTICE: TypedStatement = TypedStatement::new(
-    "wf_start_owe_arrival_notice",
-    "SELECT count(horsies.horsies_owe_notice($1, $2))::bigint AS owed, \
-            pg_current_xact_id()::text::bigint AS caller_transaction",
-    &[ParameterType::Text, ParameterType::Text],
-);
+/// The payload of the doorbell that a start owes on each route.
+const START_DOORBELL_PAYLOAD: &str = "start";
 
-/// The result columns of [`OWE_ROUTE_NOTICES`] and [`OWE_ARRIVAL_NOTICE`]: the
-/// notices that the statement owed, and the id of the caller's transaction
-/// that owes them (it wrote the runs, so it has one).
+/// The result columns of [`OWE_START_NOTICES`]: the notices that the statement
+/// owed, and the id of the caller's transaction that owes them (it wrote the
+/// runs, so it has one).
 static OWED_COLUMNS: [CallerColumn; 2] = [
     CallerColumn {
         name: "owed",
@@ -650,35 +651,53 @@ pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
     vec![
         build(&INSERT_WORKFLOW_RUNS_AND_FEED, NO_COLUMNS, RowShape::NoRows),
         build(&INSERT_WAKE_UP_QUEUE, NO_COLUMNS, RowShape::NoRows),
-        build(&OWE_ROUTE_NOTICES, &OWED_COLUMNS, RowShape::One),
-        build(&OWE_ARRIVAL_NOTICE, &OWED_COLUMNS, RowShape::One),
+        build(&OWE_START_NOTICES, &OWED_COLUMNS, RowShape::One),
     ]
 }
 
-/// The statement that owes the wake-up notice of each route in `routes`: one
-/// row with the count of notices owed.
+/// The notices that a start owes in its transaction.
+pub(super) struct StartNotices {
+    channels: Vec<String>,
+    /// The payload of each channel, in the order of `channels`.
+    payloads: Vec<String>,
+}
+
+impl StartNotices {
+    /// The doorbell of each route in `routes` (a claimable entry was written to
+    /// it), in the order of `routes`, then the notice of the arrivals. Pure.
+    pub(super) fn of(routes: &[i32], to_arrive: RunsToArrive) -> Self {
+        let mut channels: Vec<String> = routes
+            .iter()
+            .map(|route_id| route_doorbell_channel(*route_id).as_str().to_owned())
+            .collect();
+        let mut payloads = vec![START_DOORBELL_PAYLOAD.to_owned(); channels.len()];
+        match to_arrive {
+            RunsToArrive::NoneWaits => {}
+            RunsToArrive::SomeWait => {
+                channels.push(WAITING_RUNS_NOTICE_CHANNEL.to_owned());
+                payloads.push(RUN_TO_ARRIVE_NOTICE_PAYLOAD.to_owned());
+            }
+        }
+        Self { channels, payloads }
+    }
+
+    /// Whether the start owes no notice. Pure.
+    pub(super) fn is_empty(&self) -> bool {
+        self.channels.is_empty()
+    }
+}
+
+/// The statement that owes `notices`: one row with the count of notices owed.
 ///
 /// Errors: [`CallerStatementRefused`] as [`insert_statements`].
 pub(super) fn owe_notices_statement(
-    routes: &[i32],
+    notices: StartNotices,
 ) -> Result<CallerStatement, CallerStatementRefused> {
     CallerStatement::new(
-        &OWE_ROUTE_NOTICES,
-        vec![StatementValue::Int4Array(routes.to_vec())],
-        &OWED_COLUMNS,
-    )
-}
-
-/// The statement that owes the notice of a limited run that is due at once:
-/// one row with the count of notices owed.
-///
-/// Errors: [`CallerStatementRefused`] as [`insert_statements`].
-pub(super) fn owe_arrival_statement() -> Result<CallerStatement, CallerStatementRefused> {
-    CallerStatement::new(
-        &OWE_ARRIVAL_NOTICE,
+        &OWE_START_NOTICES,
         vec![
-            StatementValue::Text(WAITING_RUNS_NOTICE_CHANNEL.to_owned()),
-            StatementValue::Text(RUN_TO_ARRIVE_NOTICE_PAYLOAD.to_owned()),
+            StatementValue::TextArray(notices.channels),
+            StatementValue::TextArray(notices.payloads),
         ],
         &OWED_COLUMNS,
     )

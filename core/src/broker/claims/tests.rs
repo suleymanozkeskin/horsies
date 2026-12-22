@@ -33,6 +33,8 @@ use crate::core::value_codec::digest_plain_bytes;
 use crate::test_support::sql::TestPool;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
+mod left_in_routes;
+
 fn mint_id_at(ts: DateTime<Utc>, tag: &[u8]) -> Uuid {
     mint_engine_v8_id(ts.timestamp_millis(), b"horsies.claims_test", &[tag])
 }

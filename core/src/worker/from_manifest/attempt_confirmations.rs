@@ -26,10 +26,9 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use tokio::sync::Notify;
-
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{claimed_task_of, options_of, QueueNames};
+use super::freed_seats::{FreedSeats, LeftOfRun};
 use super::serve::{log_settlement, offer_lost_span};
 use super::supervision::SettleTasks;
 use crate::broker::claims::ReleaseDue;
@@ -57,7 +56,7 @@ pub(super) struct ConfirmationServing<'a> {
     pub(super) queue_names: &'a QueueNames,
     pub(super) settle_tasks: &'a SettleTasks,
     pub(super) dispatched: &'a Arc<Dispatched>,
-    pub(super) freed: &'a Arc<Notify>,
+    pub(super) freed: &'a Arc<FreedSeats>,
     /// Where the facts of the span of an attempt that the worker ended go.
     pub(super) ended_spans: &'a WorkerEndedSpans,
 }
@@ -69,7 +68,7 @@ struct ConfirmationPaths {
     writer: OutcomeWriter,
     queue_names: QueueNames,
     dispatched: Arc<Dispatched>,
-    freed: Arc<Notify>,
+    freed: Arc<FreedSeats>,
     ended_spans: WorkerEndedSpans,
 }
 
@@ -275,7 +274,7 @@ async fn settle_confirmation(
     drop(confirmation);
     super::serve::forget_attempt_then_notify(
         || paths.dispatched.attempts.forget(id, settlement),
-        || paths.freed.notify_one(),
+        || paths.freed.give_back(LeftOfRun::of_attempt(settlement)),
     );
 }
 

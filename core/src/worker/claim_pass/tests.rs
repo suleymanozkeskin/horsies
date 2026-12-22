@@ -699,6 +699,7 @@ fn a_state_conflict_and_an_absent_task_drop_the_claim_and_name_their_cause() {
         }]
     );
     assert_eq!(out.reconciled_without_dispatch, 1);
+    assert_eq!(out.settled_without_dispatch, 1);
     assert!(out.ready_to_dispatch.is_empty());
 
     let (id, out) = route(BeginAttemptOutcome::TaskAbsent);
@@ -715,6 +716,37 @@ fn a_state_conflict_and_an_absent_task_drop_the_claim_and_name_their_cause() {
     let (_, out) = route(BeginAttemptOutcome::LostClaim);
     assert!(out.dropped_claims.is_empty());
     assert_eq!(out.reconciled_without_dispatch, 1);
+}
+
+/// A begin that parked or ended its entry took it from the due ones, so the
+/// claim loop looks for the next ones at once. An attempt that is not due any
+/// more goes back to the queue and does not count.
+#[test]
+fn a_begin_that_parks_or_ends_its_entry_settles_the_claim_and_one_that_is_not_due_does_not() {
+    let settled_by = |answer: BeginAttemptOutcome| {
+        let mut out = ClaimPassOutcome::default();
+        let item = ReadyForBegin {
+            read: read_of_a_claimed_attempt(Uuid::new_v4()),
+            decoded_input: Some(b"input".to_vec()),
+        };
+        route_begin_outcome(1, item, &answer, &mut out);
+        (
+            out.reconciled_without_dispatch,
+            out.settled_without_dispatch,
+        )
+    };
+    let ended_at = Utc::now();
+    for answer in [
+        BeginAttemptOutcome::RunPaused,
+        BeginAttemptOutcome::RunQuarantined,
+        BeginAttemptOutcome::RunEnding { ended_at },
+        BeginAttemptOutcome::DeadlinePassed { ended_at },
+        BeginAttemptOutcome::LeaseExpired,
+    ] {
+        assert_eq!(settled_by(answer.clone()), (1, 1), "{answer:?}");
+    }
+    let not_due = BeginAttemptOutcome::NotDue { due_at: ended_at };
+    assert_eq!(settled_by(not_due), (1, 0));
 }
 
 /// The runs that `out` keeps for the same begin again.

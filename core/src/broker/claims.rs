@@ -63,6 +63,7 @@ use crate::db::{
 };
 
 mod fresh_rule_walk;
+mod left;
 mod lineage;
 mod replaced_wake_ups;
 mod take;
@@ -72,6 +73,7 @@ mod tests;
 
 pub use fresh_rule_walk::FRESH_RULE_PROBE_DEPTH;
 use fresh_rule_walk::{walk_back, FreshRuleWalk, OlderRows};
+pub use left::{LeftInRoutes, NextDue};
 pub use replaced_wake_ups::{read_replaced_wake_ups, ReplacedWakeUpKey, ReplacedWakeUpRead};
 pub(crate) use take::claim_attempts;
 pub use take::claim_wake_ups;
@@ -458,6 +460,7 @@ pub struct ClaimAttemptsOutcome {
     pub worker_live: bool,
     pub cluster_permits_exhausted: bool,
     pub exhausted_queue_ids: Vec<i16>,
+    pub left: LeftInRoutes,
 }
 
 /// One registered wake-up claim route eligible for a wake-up claim pass.
@@ -514,6 +517,7 @@ pub struct ClaimWakeUpsOutcome {
     pub worker_live: bool,
     pub cluster_permits_exhausted: bool,
     pub exhausted_queue_ids: Vec<i16>,
+    pub left: LeftInRoutes,
 }
 
 /// Retention class partition geometry loaded from `horsies_retention_classes`.

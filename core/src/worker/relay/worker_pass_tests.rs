@@ -783,6 +783,38 @@ async fn commands_that_fail_for_good_at_the_head_of_a_queue_never_keep_the_comma
     world.teardown().await;
 }
 
+/// The run of a relayed call rings its route at the apply. No claim loop runs
+/// here, which would send the owed notices at each of its turns: the relay sends
+/// them itself, so an idle worker claims the run at once.
+#[tokio::test]
+async fn the_relay_of_an_app_database_sends_the_doorbell_of_the_run_that_it_made() {
+    let world = relay_world().await;
+    let send = task_send(&world.h, None);
+    with_running_relays(&world, async {
+        let call = commit_outbox_call(&world, OutboxCall::Send(&send)).await;
+        let _waited = wait_until_applied(&world, &call, RELAY_WAIT_BOUND).await;
+        let applied = Instant::now();
+        while owed_notices(&world.h).await > 0 {
+            assert!(
+                applied.elapsed() < Duration::from_secs(2),
+                "the notices of the applied call are still owed"
+            );
+            tokio::time::sleep(ANSWER_POLL_PAUSE).await;
+        }
+    })
+    .await;
+    world.teardown().await;
+}
+
+/// The notices that no drain has sent.
+async fn owed_notices(h: &GraphTestHarness) -> i64 {
+    h.db.client()
+        .query_one("SELECT count(*) FROM horsies.horsies_notice_outbox", &[])
+        .await
+        .expect("read the owed notices")
+        .get(0)
+}
+
 #[tokio::test]
 async fn shutting_down_the_worker_closes_the_relay_pools_of_its_app_databases() {
     let world = relay_world().await;
