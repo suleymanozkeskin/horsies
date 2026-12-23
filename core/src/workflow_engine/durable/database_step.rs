@@ -2870,6 +2870,7 @@ mod pure_tests {
             BodyEnd::Failed(failure) => Some((failure.error_code.as_str(), failure.seat_end)),
             BodyEnd::Returned(_)
             | BodyEnd::StoppedByWakeUp
+            | BodyEnd::StoppedByRunStop
             | BodyEnd::TransactionLost(_)
             | BodyEnd::DeclaredCodeRefused(_) => None,
         }
@@ -2893,6 +2894,14 @@ mod pure_tests {
                 false
             ),
             BodyEnd::StoppedByWakeUp
+        ));
+        assert!(matches!(
+            classify_body_end(
+                run(returned(), WatchdogFire::RunStop),
+                StepBound::StepTimeout,
+                false
+            ),
+            BodyEnd::StoppedByRunStop
         ));
         let timed = classify_body_end(
             run(returned(), WatchdogFire::StepTimeout),
