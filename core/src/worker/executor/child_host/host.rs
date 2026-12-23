@@ -663,7 +663,7 @@ pub(super) fn kept_open_of(pool: ChildPool) -> KeptOpen {
 /// them: what the calls that the steps of a wake-up make read of the app. The
 /// run ids of a worker's client come from the wall clock. Pure.
 fn app_facts_of(init: &InitFrame) -> AttemptAppFacts {
-    AttemptAppFacts::of_worker_parent(BuildFacts {
+    AttemptAppFacts::of_worker(BuildFacts {
         stored_value_limit: init.stored_value_limit,
         sends_and_starts: init.sends_and_starts,
         ids: IdClock::Wall,
