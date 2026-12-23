@@ -44,6 +44,15 @@ async function waitingWriters(observer: Client, lockerPid: number): Promise<read
   return waiting.rows.map((row) => row.pid);
 }
 
+/** The other sessions of the database that run a statement or wait: what each waits for, and its statement. */
+async function activeSessions(observer: Client): Promise<string> {
+  const active = await observer.query(
+    "SELECT pid, state, wait_event_type, wait_event, pg_blocking_pids(pid) AS blocked_by, left(query, 200) AS query FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state <> 'idle'",
+  );
+
+  return JSON.stringify(active.rows);
+}
+
 /** Holds every write of the output table, runs `during`, ends the sessions that then wait in such a write, and lets the
  * later writes go on. Gives what `during` gives. */
 async function endSessionsInAnOutputWrite<T>(databaseUrl: string, during: () => Promise<T>): Promise<T> {
@@ -64,7 +73,10 @@ async function endSessionsInAnOutputWrite<T>(databaseUrl: string, during: () => 
     let writers = await waitingWriters(observer, lockerPid);
 
     while (writers.length === 0) {
-      assert.ok(Date.now() < deadline, "no session came to a write of the output table");
+      if (Date.now() >= deadline) {
+        assert.fail(`no session came to a write of the output table; the sessions: ${await activeSessions(observer)}`);
+      }
+
       await new Promise((resolve) => setTimeout(resolve, 50));
       writers = await waitingWriters(observer, lockerPid);
     }
@@ -83,9 +95,7 @@ async function endSessionsInAnOutputWrite<T>(databaseUrl: string, during: () => 
 }
 
 describe("attempt.output.write", () => {
-  // It fails: the core answers success for the lost write, so the writer counts a chunk that is not kept. The number of
-  // the next write then leaves a gap, and a gap is a defect that ends the body.
-  test.failing("goes on after a write that a database fault made fail", async () => {
+  test("goes on after a write that a database fault made fail", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-output-fault-"));
 
     try {
