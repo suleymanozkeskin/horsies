@@ -1293,6 +1293,11 @@ pub async fn run_graph_wake_up(
             }
         };
         let encoded_shape = encode_graph_shape(&pinned_blueprint, &node_hooks)?;
+        let signal_items: Vec<i64> = pre_inbox
+            .iter()
+            .filter(|item| item.kind == 2)
+            .map(|item| item.seq)
+            .collect();
 
         // Commit Stage 2 -> 1 build + root dispatch in one fenced transaction.
         let (post_action, child_cascades, emitted_notices) = {
@@ -1312,6 +1317,7 @@ pub async fn run_graph_wake_up(
                 &version_meta,
                 &pinned_blueprint,
                 &encoded_shape,
+                &signal_items,
                 options,
                 codec,
                 deadline,
@@ -1569,6 +1575,7 @@ async fn commit_stage2_build_and_dispatch_in(
     version_meta: &WorkflowVersionMeta,
     blueprint: &GraphBlueprint,
     encoded_shape: &crate::workflow_engine::graph_runtime::EncodedGraphShape,
+    signal_items: &[i64],
     options: GraphWakeUpOptions,
     codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
@@ -1591,6 +1598,7 @@ async fn commit_stage2_build_and_dispatch_in(
     let graph = BuiltGraph {
         blueprint,
         shape: encoded_shape,
+        signal_items,
     };
     Box::pin(build_in(tx, &input, graph)).await
 }
