@@ -121,11 +121,16 @@ pub const KEPT_OPEN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// - `plan_cache_mode = force_generic_plan`: every core statement is shaped for
 ///   a stable generic plan (verified by the generic-plan SQL suite), avoiding
 ///   five-execution custom-plan churn and parameter-skew plan flips.
-/// - `enable_seqscan = off`: the one plan of a statement can be made while its
-///   table holds a few rows, and it stays until the next `ANALYZE` of the table.
-///   Such a plan reads the whole table, also when the table has grown: 107 to
-///   111 ms for one claim over 40 routes with 20,000 due attempts, and 1.2 ms
-///   with this setting. A statement with no index to use still reads its table.
+/// - `enable_seqscan = off`: no statement of the core reads a growing table
+///   whole; each has an index for its rows. The one plan of a statement can be
+///   made while its table holds a few rows, and it stays until the next `ANALYZE`
+///   of the table. Without this setting, such a plan can be a whole-table read
+///   that goes on after the table has grown. A table without a useful index is
+///   still read whole, so such a table must stay small.
+///   Measured: one claim over 40 routes, plan made on a queue of one row, then
+///   20,000 due attempts and no `ANALYZE`, PostgreSQL 18.7, median of 9 claims:
+///   107 to 111 ms without the setting, 1.1 to 1.3 ms with it. After an `ANALYZE`:
+///   1.4 to 1.5 ms without it, 1.0 to 1.7 ms with it.
 ///
 /// A PgBouncer transaction-mode connection does not run it: its server
 /// sessions are shared, so a session `SET` would reach other clients.
