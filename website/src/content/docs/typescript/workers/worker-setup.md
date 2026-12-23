@@ -147,7 +147,7 @@ FROM A WORKFLOW
 
 | Field | Meaning |
 |-------|---------|
-| `name` | The name of the worker. Required. It is a free text of 1 to 255 bytes. `Horsies.create` refuses another name with `NAME_INVALID`. |
+| `name` | The name of the worker. Required. It is a free text of 1 to 255 bytes with no control character, such as a line feed. `Horsies.create` refuses another length with `NAME_INVALID` and a control character with `NAME_TEXT_INVALID`. |
 | `sharedAsync` | A group of shared child processes with async seats. |
 | `sharedThread` | A group of shared child processes with thread seats. It serves `execution: "SHARED_THREAD"` tasks. See [Execution Modes](/horsies/typescript/workers/thread-seats/). |
 | `isolated` | A group of isolated child processes. |
@@ -174,7 +174,7 @@ A worker needs at least one group. `Horsies.create` refuses a worker with none: 
 
 - `count`, `seatsPerProcess` and `maxDrainTime` are required for a shared group. The capacity of a worker is always explicit.
 - `maxDrainTime` bounds a child with a stuck run (a body that did not stop after its timeout). The child takes no new run, and the worker kills it this time later at the latest. The stuck run ends `TASK_STUCK`, and the other runs of the child end `NEIGHBOUR_STUCK`. At a stop of the worker, `shutdownWaitLimit` counts, not this time.
-- The retry of a stuck attempt, and of an attempt that was lost with its shared child process, runs in an isolated child process. It waits until a worker with an `isolated` group serves its queue.
+- The retry of a stuck attempt, and of an attempt that was lost with its shared child process, runs in an isolated child process. It waits until a worker with an `isolated` group serves its queue. A worker with no `isolated` group logs one warning at its start when a task that it serves has such a retry policy.
 - `databaseStepConnections` gives each child that many pooled connections for database steps. Not set: as many as the pool for wake-ups of the child has, when a workflow of the kind of the group runs a database step. 0 disables database steps, and `Horsies.create` refuses a workflow that runs one on the group with `WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`.
 - `recycleAfterCount` and `recycleAboveMemoryBytes` retire a child after that many attempts, or above that resident memory. Absent: no recycle for that reason.
 
@@ -248,6 +248,7 @@ horsies worker app.ts
 | 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). |
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |
 | 64 | The command line is wrong (`USAGE_INVALID`). |
+| 70 | A defect ended the worker (`WORKER_DEFECT`), for example a service loop of the worker that died. The settings were accepted: start the worker again. |
 
 After the exit code 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment. Child processes that cannot start any more can have a cause that passes, such as a short outage of a service that the start of a child needs: a restart then helps. Use a supervisor that starts the worker again with a growing pause.
 
@@ -259,6 +260,7 @@ After the exit code 3, look at the code in the output. A schema, a registration 
 | 3 | The live check did not run for a transient cause. |
 | 5 | Importing the module raised, or the module has no app and no `definitions`. |
 | 64 | The command line is wrong. |
+| 70 | An error stopped the check. The stack and `CHECK_CRASHED: <error>` are on stderr. |
 
 `app.serve()` returns `OK` with a `WorkerStopped` (`cause` is `"STOP_SIGNAL"` or `"DRAIN_REQUEST"`, and `stoppedAt`), or `ERR` with the refusal. A process with no `worker` gets `WORKER_CONFIG_MISSING`.
 
@@ -270,4 +272,5 @@ The worker sends a heartbeat every `beatInterval`. A heartbeat that the database
 
 - Do not start a worker with `bun -e` or from a compiled executable. The children cannot run the command again.
 - Do not set `selfStopAfter` close to `beatInterval`. One late heartbeat then stops the worker.
+- Do not serve a second app in one program. Each child runs the program from its start and compares its definitions with the ones of its worker. A child that reaches the `serve` of another app takes no run, and the worker stops with `CHILD_BOOT_ATTEMPTS_EXHAUSTED`.
 - Do not build an app that serves in a task body. A task body uses `attempt.app`.

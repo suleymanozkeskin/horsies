@@ -291,7 +291,7 @@ impl RerunSource {
     fn stored_hook_input(&self) -> StoredHookInput<'_> {
         StoredHookInput {
             hook_run: HookRun::Workflow(self.location.workflow_run_id),
-            reference: &self.stored_input,
+            stored: &self.stored_input,
         }
     }
 
@@ -645,7 +645,7 @@ async fn source_plain_input(
     source: &RerunSource,
 ) -> Result<Vec<u8>, WorkflowRerunError> {
     match source.input_form()? {
-        StoredInputForm::SubjectReference => {
+        StoredInputForm::HookSubject => {
             let stored = source.stored_hook_input();
             let text = resolve_end_hook_input_text(pool, log, stored, codec).await?;
             plain_input_of_reference(source, text)

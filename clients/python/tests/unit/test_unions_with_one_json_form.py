@@ -91,7 +91,9 @@ _WORKFLOW_RUN: Final[WorkflowRunId] = _id(WorkflowRunId.parse('wr_AQIBkvawAABwAI
 _TASK_REF: Final[TaskRunRef[int, int, int]] = TaskRunRef(_TASK_RUN, 'red', None)
 _TASK_REF_WITH_NO_NAME: Final[TaskRunRef[int, int, int]] = TaskRunRef(_TASK_RUN, None, None)
 _DURABLE_REF: Final[DurableRunRef[int, int, int]] = DurableRunRef(_WORKFLOW_RUN, 'red', 5, None)
-_GRAPH_REF: Final[GraphRunRef[int, int]] = GraphRunRef(_WORKFLOW_RUN, None, None, None)
+_DURABLE_REF_WITH_NO_NAME: Final[DurableRunRef[int, int, int]] = DurableRunRef(_WORKFLOW_RUN, None, None, None)
+_GRAPH_REF: Final[GraphRunRef[int, int]] = GraphRunRef(_WORKFLOW_RUN, 'red', 5, None)
+_GRAPH_REF_WITH_NO_NAME: Final[GraphRunRef[int, int]] = GraphRunRef(_WORKFLOW_RUN, None, None, None)
 
 # SAFETY: the keys are Python type expressions, which the standard library has no type for, and the values are values of these types.
 _VALUES: Final[Mapping[object, Sequence[object]]] = types.MappingProxyType[object, Sequence[object]]({
@@ -110,8 +112,8 @@ _VALUES: Final[Mapping[object, Sequence[object]]] = types.MappingProxyType[objec
     TaskRunId: [_TASK_RUN],
     WorkflowRunId: [_WORKFLOW_RUN],
     TaskRunRef[int, int, int]: [_TASK_REF, _TASK_REF_WITH_NO_NAME],
-    DurableRunRef[int, int, int]: [_DURABLE_REF],
-    GraphRunRef[int, int]: [_GRAPH_REF],
+    DurableRunRef[int, int, int]: [_DURABLE_REF, _DURABLE_REF_WITH_NO_NAME],
+    GraphRunRef[int, int]: [_GRAPH_REF, _GRAPH_REF_WITH_NO_NAME],
     EncodedValue: [EncodedValue('{"a":[1]}', 9)],
     _Color: [_Color.RED],
     _Shade: [_Shade.RED],

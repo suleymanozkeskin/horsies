@@ -282,6 +282,9 @@ pub enum BuiltInCode {
     InlineStepStoppedByWakeUpTimeLimit,
     /// The end of an inline step was not written, because a database call of its wake-up failed.
     InlineStepStoppedByDatabaseFailure,
+    /// The body of a database step went on after a refused call or a failed statement of its transaction, so its writes
+    /// could only roll back.
+    StepTransactionAborted,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
@@ -361,6 +364,7 @@ impl BuiltInCode {
         BuiltInCode::TaskStuck,
         BuiltInCode::InlineStepStoppedByWakeUpTimeLimit,
         BuiltInCode::InlineStepStoppedByDatabaseFailure,
+        BuiltInCode::StepTransactionAborted,
         BuiltInCode::AttemptCrashedItsChildProcess,
         BuiltInCode::AttemptLostWithSharedChildProcess,
         BuiltInCode::AttemptLostWhenReusedChildProcessDied,
@@ -1005,6 +1009,10 @@ pub struct BodyFacts {
     /// The names of `task_targets` that the body runs as inline steps.
     inline_targets: &'static [&'static str],
     child_targets: &'static [&'static str],
+    /// The names of the tasks that the body sends.
+    sent_tasks: &'static [&'static str],
+    /// The names of the workflows that the body starts with no wait for them.
+    started_workflows: &'static [&'static str],
     unresolved_task_sites: usize,
     unresolved_child_sites: usize,
     context_passed_on: usize,
@@ -1020,6 +1028,8 @@ impl BodyFacts {
             task_targets: &[],
             inline_targets: &[],
             child_targets: &[],
+            sent_tasks: &[],
+            started_workflows: &[],
             unresolved_task_sites: 0,
             unresolved_child_sites: 0,
             context_passed_on: 0,
@@ -1046,6 +1056,8 @@ impl BodyFacts {
             task_targets,
             inline_targets,
             child_targets,
+            sent_tasks: &[],
+            started_workflows: &[],
             unresolved_task_sites,
             unresolved_child_sites,
             context_passed_on,
@@ -1069,10 +1081,40 @@ impl BodyFacts {
             task_targets,
             inline_targets,
             child_targets,
+            sent_tasks: &[],
+            started_workflows: &[],
             unresolved_task_sites: 0,
             unresolved_child_sites: 0,
             context_passed_on: 0,
         }
+    }
+
+    /// These facts with the runs that the body starts outside itself: the `NAME` of each task that `send` or
+    /// `send_keyed` of the context names as `X::call(..)`, and the `NAME` of each workflow that `start`, `start_keyed` or
+    /// `signal_or_start` names so.
+    #[doc(hidden)]
+    pub const fn with_sent_targets(
+        self,
+        sent_tasks: &'static [&'static str],
+        started_workflows: &'static [&'static str],
+    ) -> BodyFacts {
+        BodyFacts {
+            sent_tasks,
+            started_workflows,
+            ..self
+        }
+    }
+
+    /// The tasks and workflows of the runs that the body starts outside itself, for the check
+    /// `SENT_RUN_NOT_IN_DEFINITIONS`.
+    pub(crate) fn sent_targets(&self) -> Vec<WaitTargetData> {
+        let tasks = self.sent_tasks.iter().copied().map(WaitTargetData::Task);
+        let workflows = self
+            .started_workflows
+            .iter()
+            .copied()
+            .map(WaitTargetData::Workflow);
+        tasks.chain(workflows).collect()
     }
 
     /// How far the scan read the body.
@@ -1358,7 +1400,8 @@ impl<D: Task> TaskSpec<D> {
         self.draft.cancel_grace = Some(grace);
         self
     }
-    /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`.
+    /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`. Isolated execution only:
+    /// `check` refuses it on a shared task (`OnStopRequestOnSharedTask`).
     pub fn on_stop_request(mut self, on_stop_request: OnStopRequest) -> TaskSpec<D> {
         self.draft.on_stop_request = on_stop_request;
         self.draft.on_stop_request_set = true;
@@ -1410,6 +1453,7 @@ impl<D: BlockingTask> BlockingTaskSpec<D> {
         self.draft.cancel_grace = Some(grace);
         self
     }
+    /// Isolated execution only: `check` refuses it on a shared task (`OnStopRequestOnSharedTask`).
     pub fn on_stop_request(mut self, on_stop_request: OnStopRequest) -> BlockingTaskSpec<D> {
         self.draft.on_stop_request = on_stop_request;
         self.draft.on_stop_request_set = true;
@@ -1960,7 +2004,7 @@ impl<D: Graph> GraphSpec<D> {
         self.draft.shared.retention = Some(retention);
         self
     }
-    /// One more input that `horsies::check` builds the graph from.
+    /// One more input that `horsies::check` builds the graph from: 1 to 100 in all.
     pub fn check_input(mut self, input: D::Input) -> GraphSpec<D> {
         self.draft.check_inputs.push(encode_input(&input));
         self
@@ -2612,6 +2656,7 @@ impl DurableDraft {
                 body_patches: Vec::new(),
                 body_targets: Vec::new(),
                 body_inline_tasks: Vec::new(),
+                body_sent_targets: Vec::new(),
                 body_unnamed_tasks: UnnamedTargets::None,
                 body_unnamed_children: UnnamedTargets::None,
                 body_read: BodyRead::Finished,
@@ -2955,13 +3000,7 @@ impl<In: Value, T: Value, E: HorsiesError> DefinitionRef<DurableRunRef<In, T, E>
             name: &'static str,
             version: Option<u16>,
         ) -> DurableRunRef<In, T, E> {
-            let Some(version) = version else {
-                crate::link::defect(
-                    "definition ref".to_owned(),
-                    format!("workflow definition {name:?} has no version"),
-                )
-            };
-            DurableRunRef::of_parts(
+            DurableRunRef::of_name(
                 WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
                 name.to_owned(),
                 version,
@@ -2983,13 +3022,7 @@ impl<In: Value, T: Value> DefinitionRef<GraphRunRef<In, T>> {
             name: &'static str,
             version: Option<u16>,
         ) -> GraphRunRef<In, T> {
-            let Some(version) = version else {
-                crate::link::defect(
-                    "definition ref".to_owned(),
-                    format!("workflow definition {name:?} has no version"),
-                )
-            };
-            GraphRunRef::of_parts(
+            GraphRunRef::of_name(
                 WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(id)),
                 name.to_owned(),
                 version,
@@ -3016,6 +3049,10 @@ impl<R> DefinitionRef<R> {
     /// A ref of this definition for the run `id`.
     pub(crate) fn make_ref(&self, id: uuid::Uuid) -> R {
         (self.make_ref)(id, self.name, self.version)
+    }
+    /// A ref of this workflow for the run `id`, which is on `version`; `None`: the version of the run is not known.
+    pub(crate) fn make_ref_of_version(&self, id: uuid::Uuid, version: Option<u16>) -> R {
+        (self.make_ref)(id, self.name, version)
     }
 }
 
@@ -3189,59 +3226,60 @@ mod tests {
             BuiltInCode::TaskStuck => 6,
             BuiltInCode::InlineStepStoppedByWakeUpTimeLimit => 7,
             BuiltInCode::InlineStepStoppedByDatabaseFailure => 8,
-            BuiltInCode::AttemptCrashedItsChildProcess => 9,
-            BuiltInCode::AttemptLostWithSharedChildProcess => 10,
-            BuiltInCode::AttemptLostWhenReusedChildProcessDied => 11,
-            BuiltInCode::AttemptLostWithWorker => 12,
-            BuiltInCode::AttemptLostAtWorkerShutdown => 13,
-            BuiltInCode::AttemptLostSeatLeaseExpired => 14,
-            BuiltInCode::AttemptLostSeatDefect => 15,
-            BuiltInCode::NeighbourBlockedLoop => 16,
-            BuiltInCode::NeighbourStuck => 17,
-            BuiltInCode::TaskBlockedEventLoop => 18,
-            BuiltInCode::StepInputRefused => 19,
-            BuiltInCode::RunLimitFull => 20,
-            BuiltInCode::ChildDepthLimitReached => 21,
-            BuiltInCode::SignalWaitTimedOut => 22,
-            BuiltInCode::UnhandledFailedOutcome => 23,
-            BuiltInCode::FailedOutcomeReturned => 24,
-            BuiltInCode::UnhandledMaybeOutcome => 25,
-            BuiltInCode::TaskException => 26,
-            BuiltInCode::WorkerCrashed => 27,
-            BuiltInCode::DatabaseError => 28,
-            BuiltInCode::WorkerResolutionError => 29,
-            BuiltInCode::WorkerSerializationError => 30,
-            BuiltInCode::ResultDeserializationError => 31,
-            BuiltInCode::RunEnqueueFailed => 32,
-            BuiltInCode::ChildGraphLoadFailed => 33,
-            BuiltInCode::RunRecoveryLimitReached => 34,
-            BuiltInCode::ChildGraphDepthLimitReached => 35,
-            BuiltInCode::TaskBlockedLoop => 36,
-            BuiltInCode::RunStartIncomplete => 37,
-            BuiltInCode::StartRefused => 38,
-            BuiltInCode::GraphContextMissingId => 39,
-            BuiltInCode::NodeNotInContext => 40,
-            BuiltInCode::NoTypeAvailable => 41,
-            BuiltInCode::WaitTimeout => 42,
-            BuiltInCode::TaskNotFound => 43,
-            BuiltInCode::RunNotFound => 44,
-            BuiltInCode::NodeNotFound => 45,
-            BuiltInCode::ResultNotAvailable => 46,
-            BuiltInCode::ResultNotReady => 47,
-            BuiltInCode::AsyncContext => 48,
-            BuiltInCode::InvalidInput => 49,
-            BuiltInCode::WaitInsideTask => 50,
-            BuiltInCode::UnknownCustomCode => 51,
-            BuiltInCode::TaskCancelled => 52,
-            BuiltInCode::TaskExpired => 53,
-            BuiltInCode::RunExpired => 54,
-            BuiltInCode::RunFailed => 55,
-            BuiltInCode::RunCancelled => 56,
-            BuiltInCode::ChildRunFailed => 57,
-            BuiltInCode::RunSuccessCaseNotMet => 58,
-            BuiltInCode::RunOutputSkipped => 59,
-            BuiltInCode::ValueTooLargeToRecord => 60,
-            BuiltInCode::ValueTooLargeToPublish => 61,
+            BuiltInCode::StepTransactionAborted => 9,
+            BuiltInCode::AttemptCrashedItsChildProcess => 10,
+            BuiltInCode::AttemptLostWithSharedChildProcess => 11,
+            BuiltInCode::AttemptLostWhenReusedChildProcessDied => 12,
+            BuiltInCode::AttemptLostWithWorker => 13,
+            BuiltInCode::AttemptLostAtWorkerShutdown => 14,
+            BuiltInCode::AttemptLostSeatLeaseExpired => 15,
+            BuiltInCode::AttemptLostSeatDefect => 16,
+            BuiltInCode::NeighbourBlockedLoop => 17,
+            BuiltInCode::NeighbourStuck => 18,
+            BuiltInCode::TaskBlockedEventLoop => 19,
+            BuiltInCode::StepInputRefused => 20,
+            BuiltInCode::RunLimitFull => 21,
+            BuiltInCode::ChildDepthLimitReached => 22,
+            BuiltInCode::SignalWaitTimedOut => 23,
+            BuiltInCode::UnhandledFailedOutcome => 24,
+            BuiltInCode::FailedOutcomeReturned => 25,
+            BuiltInCode::UnhandledMaybeOutcome => 26,
+            BuiltInCode::TaskException => 27,
+            BuiltInCode::WorkerCrashed => 28,
+            BuiltInCode::DatabaseError => 29,
+            BuiltInCode::WorkerResolutionError => 30,
+            BuiltInCode::WorkerSerializationError => 31,
+            BuiltInCode::ResultDeserializationError => 32,
+            BuiltInCode::RunEnqueueFailed => 33,
+            BuiltInCode::ChildGraphLoadFailed => 34,
+            BuiltInCode::RunRecoveryLimitReached => 35,
+            BuiltInCode::ChildGraphDepthLimitReached => 36,
+            BuiltInCode::TaskBlockedLoop => 37,
+            BuiltInCode::RunStartIncomplete => 38,
+            BuiltInCode::StartRefused => 39,
+            BuiltInCode::GraphContextMissingId => 40,
+            BuiltInCode::NodeNotInContext => 41,
+            BuiltInCode::NoTypeAvailable => 42,
+            BuiltInCode::WaitTimeout => 43,
+            BuiltInCode::TaskNotFound => 44,
+            BuiltInCode::RunNotFound => 45,
+            BuiltInCode::NodeNotFound => 46,
+            BuiltInCode::ResultNotAvailable => 47,
+            BuiltInCode::ResultNotReady => 48,
+            BuiltInCode::AsyncContext => 49,
+            BuiltInCode::InvalidInput => 50,
+            BuiltInCode::WaitInsideTask => 51,
+            BuiltInCode::UnknownCustomCode => 52,
+            BuiltInCode::TaskCancelled => 53,
+            BuiltInCode::TaskExpired => 54,
+            BuiltInCode::RunExpired => 55,
+            BuiltInCode::RunFailed => 56,
+            BuiltInCode::RunCancelled => 57,
+            BuiltInCode::ChildRunFailed => 58,
+            BuiltInCode::RunSuccessCaseNotMet => 59,
+            BuiltInCode::RunOutputSkipped => 60,
+            BuiltInCode::ValueTooLargeToRecord => 61,
+            BuiltInCode::ValueTooLargeToPublish => 62,
         }
     }
 
@@ -3260,7 +3298,7 @@ mod tests {
         for (index, code) in BuiltInCode::ALL.iter().enumerate() {
             assert_eq!(position_in_all(*code), index);
         }
-        assert_eq!(BuiltInCode::ALL.len(), 62);
+        assert_eq!(BuiltInCode::ALL.len(), 63);
     }
 
     #[test]

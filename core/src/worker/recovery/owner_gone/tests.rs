@@ -1281,6 +1281,22 @@ async fn the_reap_owes_one_notice_for_each_route_whose_entries_wait_again() {
     );
 }
 
+/// Runs the death declaration and the reap of a reaper pass, and no later step
+/// of it.
+async fn run_worker_steps_alone(
+    context: ReaperPassContext<'_>,
+    memory: &mut ReaperPassMemory,
+    now: Instant,
+    options: &ReaperPassOptions,
+) -> crate::worker::recovery::ReaperPassReport {
+    let mut run = crate::worker::recovery::PassRun {
+        stop: context.stop,
+        report: crate::worker::recovery::ReaperPassReport::default(),
+    };
+    crate::worker::recovery::run_worker_steps(&context, memory, now, options, &mut run).await;
+    run.report
+}
+
 #[tokio::test]
 async fn a_release_that_fails_is_the_failed_reap_step_of_its_pass() {
     let db = TestDatabase::create().await;
@@ -1298,7 +1314,7 @@ async fn a_release_that_fails_is_the_failed_reap_step_of_its_pass() {
     declare_dead_by_hand(&client, ids.worker_id).await;
     let mut memory = ReaperPassMemory::new();
 
-    let report = crate::worker::recovery::run_death_watch_pass(
+    let report = run_worker_steps_alone(
         ReaperPassContext {
             main_pool: &pool,
             session_pool: &pool,
@@ -1358,7 +1374,7 @@ async fn the_worker_stop_cuts_a_reap_that_waits_for_a_held_entry() {
     let stop = CancellationToken::new();
     let mut memory = ReaperPassMemory::new();
     let options = ReaperPassOptions::default();
-    let pass = crate::worker::recovery::run_death_watch_pass(
+    let pass = run_worker_steps_alone(
         ReaperPassContext {
             main_pool: &pool,
             session_pool: &pool,

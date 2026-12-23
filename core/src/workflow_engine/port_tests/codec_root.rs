@@ -399,7 +399,7 @@ async fn the_steps_of_a_durable_run_read_each_value_under_the_role_of_its_writer
         |ctx| {
             Box::pin(async move {
                 let _recorded = ctx.record(|| b"\"recorded\"".to_vec()).await?;
-                let _published = ctx.publish("status", b"\"published\"").await?;
+                ctx.publish("status", b"\"published\"").await?;
                 Ok(DurableBodyResult::Completed(b"1".to_vec()))
             })
         },

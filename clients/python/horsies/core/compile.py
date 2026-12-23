@@ -36,6 +36,7 @@ from horsies.core.client_checks.durable_scan import DurableBodyScan
 from horsies.core.client_checks.graph_check import GraphBlueprint, first_misfit_of_a_node_input
 from horsies.core.codec_failures import DecodeFailure
 from horsies.core.events_conv import decode_origin_dict
+from horsies.core.body_log import AppCode, log_raised, task_body
 from horsies.core.exception_text import exception_end_text
 from horsies.core.codec import (
     ValueCodecBridgeAdapter,
@@ -263,7 +264,6 @@ def compile_app_definitions(
     retention_classes: list[BridgeDict] = []
     error_codes: list[str] = []
     error_code_sites: list[BridgeDict | None] = []
-    error_class_of_code: dict[str, type] = {}
     run_limits: list[BridgeDict] = []
     tasks_list: list[BridgeDict] = []
     workflows_by_name: dict[str, _WorkflowDeclaration] = {}
@@ -281,16 +281,17 @@ def compile_app_definitions(
 
     # SAFETY: `err_type` is a Python type expression (class, alias, generic, `Annotated`, union): the standard library has no type for it, and the function reads it only through `declared_error_classes`.
     def _add_error_codes(err_type: object) -> None:
+        """Lists the code of each error class of one definition, one time for the app. Two classes of one definition
+        with one code are two entries: a reader of the definition cannot tell them apart, so the core refuses the code
+        (`ERROR_CODE_REPEATED`). Two definitions can each have a class with the code."""
+        class_of_code: dict[str, type] = {}
         for cls in declared_error_classes(err_type):
             code = error_code_of(cls)
-            if code is None:
+            if code is None or class_of_code.get(code) is cls:
                 continue
-            known = error_class_of_code.get(code)
-            if known is None:
-                error_class_of_code[code] = cls
-                error_codes.append(code)
-                error_code_sites.append(_class_site_of(cls))
-            elif known is not cls:
+            repeated_in_definition = code in class_of_code
+            class_of_code.setdefault(code, cls)
+            if repeated_in_definition or code not in error_codes:
                 error_codes.append(code)
                 error_code_sites.append(_class_site_of(cls))
 
@@ -410,10 +411,12 @@ def compile_app_definitions(
             'signals': sig_names,
             'site': _site_of(wf_impl),
         }
-        if isinstance(wf, DurableFunction):
-            ver_entry['max_steps_per_segment'] = wf._max_steps_per_segment
+        if isinstance(wf_impl, DurableFunction):
+            ver_entry['max_steps_per_segment'] = wf_impl._max_steps_per_segment
             ver_entry['observed_definitions'] = [_wait_target_dict(w) for w in wf_impl._waits_on]
             ver_entry['sent_definitions'] = []
+        else:
+            ver_entry['check_input_count'] = len(wf_impl._check_inputs)
         workflow_versions.append(ver_entry)
 
     for sched in definitions._schedules:
@@ -576,6 +579,7 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
                 res = await fn(AsyncAttempt(core_attempt), decoded_in.value)
                 return _end_of_returned_body(core_attempt, res, ledger, ok_tp)
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
+                log_raised(task_body(core_attempt), exc)
                 return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
             finally:
                 end_ledger(token)
@@ -591,6 +595,7 @@ def wrap_task_body(task: Task[Any, Any, Any], *, stand_in: Callable[..., Any] | 
             res = fn(Attempt(core_attempt), decoded_in.value)
             return _end_of_returned_body(core_attempt, res, ledger, ok_tp)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            log_raised(task_body(core_attempt), exc)
             return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
         finally:
             end_ledger(token)
@@ -627,6 +632,7 @@ def wrap_database_step_body(
                     await work.end()
                 return _encode_task_end(res, ledger, ok_tp)
             except (Exception, KeyboardInterrupt, SystemExit) as exc:
+                log_raised(AppCode(f'the body of the database step task {task.name!r}'), exc)
                 return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
             finally:
                 end_ledger(token)
@@ -643,6 +649,7 @@ def wrap_database_step_body(
             res = fn(tx, decoded_in.value)
             return _encode_task_end(res, ledger, ok_tp)
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            log_raised(AppCode(f'the body of the database step task {task.name!r}'), exc)
             return {'kind': 'UNHANDLED', 'message': exception_end_text(exc)}
         finally:
             end_ledger(token)
@@ -759,7 +766,11 @@ def _wrap_graph_builder(wf: Graph[Any, Any]) -> Callable[[str, int, bytes, Bridg
                 'cause': decoded_in.error.message,
             }
         state = GraphBuildState(origin=decode_origin_dict(origin), root_origin=decode_origin_dict(root_origin))
-        end_obj = wf._builder(GraphBuilder(state), decoded_in.value)
+        try:
+            end_obj = wf._builder(GraphBuilder(state), decoded_in.value)
+        except (Exception, KeyboardInterrupt, SystemExit) as exc:
+            log_raised(AppCode(f'the builder of the graph {wf.name!r}'), exc)
+            raise
         misfit = first_misfit_of_a_node_input(state.node_targets)
         if misfit is not None:
             raise HorsiesDefect('GraphBuilder', misfit)
@@ -951,13 +962,12 @@ def _default_child_launch() -> BridgeDict:
     if app_locator:
         options = list(interpreter_options(list(sys.orig_argv)))
         locator_args = [*options, '-m', 'horsies.core.worker.child_main', '--app', app_locator]
-        return {'command': {'program': sys.executable, 'args': locator_args}, 'preload': None, 'log_level': 'INFO'}
+        return {'command': {'program': sys.executable, 'args': locator_args}, 'log_level': 'INFO'}
     entry = read_worker_entry(list(sys.orig_argv), interactive=bool(sys.flags.interactive))
     rerun_args = child_launch_arguments(entry)
     child_args = rerun_args if rerun_args is not None else ['-m', 'horsies.core.worker.child_main']
     return {
         'command': {'program': sys.executable, 'args': child_args},
-        'preload': None,
         'log_level': 'INFO',
     }
 

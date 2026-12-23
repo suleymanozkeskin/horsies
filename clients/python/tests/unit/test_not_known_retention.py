@@ -70,7 +70,12 @@ def test_of_id_refs_round_trip_through_codec_without_empty_string_or_zero() -> N
     durable_ref = DurableRunRef.of_id(_WID)
     native_wf = to_json_native(durable_ref)
     assert isinstance(native_wf, Ok)
-    assert native_wf.value == {'id': _WID.to_text(), 'workflow_name': None, 'workflow_version': None}
+    assert native_wf.value == {
+        'id': _WID.to_text(),
+        'form': 'DURABLE_FUNCTION',
+        'workflow_name': None,
+        'workflow_version': None,
+    }
     # SAFETY: the decoder gives a durable run ref of the decoded workflow id
     decoded_wf = cast('Ok[DurableRunRef[object, object, object]]', decode_parsed(native_wf.value, DurableRunRef[object, object, object]))
     assert isinstance(decoded_wf.value, DurableRunRef)

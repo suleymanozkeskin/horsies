@@ -41,6 +41,7 @@ mod end_statement_tests;
 mod engine_failure_tests;
 #[cfg(test)]
 mod exactly_once_tests;
+pub mod expected_run;
 pub mod frontier;
 #[cfg(test)]
 mod host_contract_tests;
@@ -81,6 +82,9 @@ mod replay_words;
 mod return_settle_tests;
 #[cfg(test)]
 mod run_end_tests;
+#[cfg(test)]
+mod run_stop_tests;
+mod run_stop_watch;
 pub mod segments;
 #[cfg(test)]
 mod semantics_tests;
@@ -137,7 +141,6 @@ use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
-use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
 use crate::workflow_engine::quarantine::{
     render_quarantine_detail, QuarantineDetail, UnreadableRecord,
@@ -619,6 +622,30 @@ pub struct DurableHandle {
     pub child_workflow_run_id: Option<Uuid>,
 }
 
+/// A child whose start a body asked for: its handle, and whether a run began.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedChild {
+    pub handle: DurableHandle,
+    pub start: ChildStart,
+}
+
+/// Whether the start of a child began a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ChildStart {
+    Began,
+    /// The child was refused at its start (its full run limit, the nesting
+    /// depth): its step ended failed with this failure and has no run.
+    Refused(ChildRefusal),
+}
+
+/// The failure of a child that was refused at its start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChildRefusal {
+    pub error_code: String,
+    pub error_message: Option<String>,
+    pub ended_at: Option<DateTime<Utc>>,
+}
+
 /// Decoded outcome of a completed, failed, cancelled, or released durable step.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DurableStepOutcome {
@@ -863,19 +890,6 @@ pub enum DurableTurnOutcome {
 // Durable published value persistence (kind = 8)
 // ---------------------------------------------------------------------------
 
-/// Result of recording a durable `publish(name, value)` step (`kind = 8`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum DurablePublishOutcome {
-    Published {
-        step_seq: i32,
-    },
-    ValueTooLarge {
-        step_seq: i32,
-        stored_bytes: usize,
-        limit_bytes: usize,
-    },
-}
-
 static LOOKUP_WORKFLOW_VALUE_NAME: TypedStatement = TypedStatement::new(
     "durable_lookup_workflow_value_name",
     "SELECT value_name_id \
@@ -1045,14 +1059,15 @@ impl DurablePublishWrite<'_> {
     }
 }
 
-/// The third value of a recorded publish when the commit owes the notice `run_change`: a caller
-/// wait on the run listens for it, so every recorded publish owes it.
-const NOTICE_OWED: bool = true;
-
 /// Atomically records a durable `publish(name, value)` step (`kind = 8`), its
 /// outcome row, its `horsies_workflow_run_published_values` upsert (the publish count of the
 /// value rises by 1), the change notice for durable waiters (`fact_kind = 3`) when a waiter row
-/// exists, and the notice `run_change` (always).
+/// exists, and the notice `run_change`: a caller wait on the run listens for it, so the commit of
+/// every publish owes it. The answer is the stored value.
+///
+/// Errors: [`InvalidDurableCall::PublishedValueTooLarge`] for a value above the stored value limit.
+/// The caller rolls back then, so no step records the publish: a replay after a deploy that raises
+/// the limit publishes the value.
 ///
 /// Returns `Ok(None)` if `name` is not registered for this workflow in
 /// `horsies_value_names` (caller should quarantine / reject).
@@ -1061,7 +1076,7 @@ pub(crate) async fn persist_durable_publish_in_tx(
     log: StatementLog,
     write: &DurablePublishWrite<'_>,
     deadline: WorkDeadline,
-) -> Result<Option<(DurablePublishOutcome, Vec<u8>, bool)>, DurableBodyError> {
+) -> Result<Option<Vec<u8>>, DurableBodyError> {
     let val_rows = query_in(
         tx,
         log,
@@ -1228,120 +1243,12 @@ pub(crate) async fn persist_durable_publish_in_tx(
             )
             .await?;
 
-            Ok(Some((
-                DurablePublishOutcome::Published {
-                    step_seq: write.step_seq,
-                },
-                stored_bytes,
-                NOTICE_OWED,
-            )))
+            Ok(Some(stored_bytes))
         }
-        Err(ValueCodecError::StoredSizeExceeded {
-            actual: stored_bytes,
-            limit: limit_bytes,
-            ..
-        }) => {
-            let code_str = ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH;
-            let err_id = lookup_engine_error_code_id_in(tx, log, code_str, deadline).await?;
-            let msg = format!(
-                "published value {:?} size {} exceeds limit {}",
-                write.name, stored_bytes, limit_bytes
-            );
-            let env = encode_step_error_envelope(code_str, Some(&msg), None);
-
-            let insert_step_sql = format!(
-                "INSERT INTO horsies.{} ( \
-                     workflow_run_id, step_seq, retention_class_id, \
-                     span_id, kind, state, segment, input_digest, \
-                     started_at, ended_at, recorded_at, ended_rank, static_input, wake_up_span_id \
-                 ) VALUES ( \
-                     $1, $2, $3, \
-                     horsies.horsies_step_span_id($1, $2), 8::smallint, 5::smallint, $4, $5, \
-                     $6, $6, $6, $7, $8, horsies.horsies_active_wake_up_span_id($1, $3) \
-                 )",
-                write.steps_leaf
-            );
-            execute_unnamed_in(
-                tx,
-                log,
-                "durable_insert_publish_failed_step",
-                &insert_step_sql,
-                &[
-                    ParameterType::Uuid,
-                    ParameterType::Int4,
-                    ParameterType::Int2,
-                    ParameterType::Int4,
-                    ParameterType::Uuid,
-                    ParameterType::Timestamptz,
-                    ParameterType::Int4,
-                    ParameterType::Bytea,
-                ],
-                &[
-                    &write.workflow_run_id,
-                    &write.step_seq,
-                    &write.retention_class_id,
-                    &write.segment,
-                    &write.input_digest,
-                    &write.now,
-                    &write.ended_rank,
-                    &meta_bytes,
-                ],
-                deadline,
-            )
-            .await?;
-            record_durable_step_change_in(
-                tx,
-                log,
-                write.step_event_scope(),
-                DurableStepKind::PublishedValue,
-                write.step_seq,
-                DurableStepState::Failed,
-                write.now,
-                deadline,
-            )
-            .await?;
-
-            let insert_outcome_sql = format!(
-                "INSERT INTO horsies.{} ( \
-                     workflow_run_id, recorded_at, signal_seq, step_seq, \
-                     error_code_id, outcome_kind, retention_class_id, envelope \
-                 ) VALUES ($1, $2, NULL, $3, $4, 2::smallint, $5, $6)",
-                write.outcomes_leaf
-            );
-            execute_unnamed_in(
-                tx,
-                log,
-                "durable_insert_publish_failed_outcome",
-                &insert_outcome_sql,
-                &[
-                    ParameterType::Uuid,
-                    ParameterType::Timestamptz,
-                    ParameterType::Int4,
-                    ParameterType::Int4,
-                    ParameterType::Int2,
-                    ParameterType::Bytea,
-                ],
-                &[
-                    &write.workflow_run_id,
-                    &write.now,
-                    &write.step_seq,
-                    &err_id,
-                    &write.retention_class_id,
-                    &env,
-                ],
-                deadline,
-            )
-            .await?;
-
-            Ok(Some((
-                DurablePublishOutcome::ValueTooLarge {
-                    step_seq: write.step_seq,
-                    stored_bytes,
-                    limit_bytes,
-                },
-                env,
-                false,
-            )))
+        Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
+            Err(DurableBodyError::InvalidCall(
+                InvalidDurableCall::PublishedValueTooLarge { actual, limit },
+            ))
         }
         Err(other) => Err(DurableBodyError::Quarantine(
             QuarantineDetail::record_unreadable(

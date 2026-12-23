@@ -88,6 +88,13 @@ _COMMAND_STATES: Final[Mapping[str, frozenset[str]]] = {
 """The states that a refusal of a command can name."""
 
 
+_OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = {
+    'start_step': {'kind': ('QUEUED_TASK',)},
+    'start_child': {'kind': ('CHILD_WORKFLOW',)},
+}
+"""The members of an answer that hold fewer options for one operation than their shape has."""
+
+
 def _sample_values(operation: str) -> SampleValues:
     framed = operation in ('wait_first', 'wait_all', 'read_other_run')
     return SampleValues(
@@ -108,7 +115,7 @@ def _sample_values(operation: str) -> SampleValues:
             'carry': (b'1',),
         },
         documents={},
-        options={},
+        options=_OPTIONS.get(operation, {}),
         same_fact={},
         # The answer of a call on a run names the run that the call named.
         ids_of_the_call={'workflow_run_id': WORKFLOW_UUID} if framed or operation == 'signal' else {},
@@ -205,13 +212,12 @@ def _step_outcomes_in(operation: str, answer: JsonObject) -> Iterator[JsonObject
 
 
 def _started_step_fits(operation: str, answer: JsonObject) -> bool:
-    """A started step has the kind of its call and the run of that kind. A member with no value is left out."""
+    """A started step has the run of its kind. A member with no value is left out."""
     if operation not in ('start_step', 'start_child'):
         return True
     of_child = operation == 'start_child'
     return (
-        answer['kind'] == ('CHILD_WORKFLOW' if of_child else 'QUEUED_TASK')
-        and (answer.get('child_workflow_run_id') is not None) == of_child
+        (answer.get('child_workflow_run_id') is not None) == of_child
         and (answer.get('task_run_id') is None) == of_child
     )
 
@@ -229,7 +235,6 @@ _ONLY_CALL_OF_REFUSAL: Final[Mapping[str, str]] = {
     'version_not_registered': 'ctx.move_to_version',
     'version_move_changes_run_limit': 'ctx.move_to_version',
     'version_move_drops_buffered_signal': 'ctx.move_to_version',
-    'run_of_another_definition': 'ctx.move_to_version',
 }
 """The refusals of a command that only one command meets (`core/src/workflow_engine/lifecycle/decide.rs`, `version_move.rs`)."""
 
@@ -254,10 +259,13 @@ _MEMBERS_OF_ANSWER: Final[Mapping[str, frozenset[MemberKind]]] = {
     'replied': frozenset({'REPLY'}),
     'reply_not_coming': frozenset({'REPLY'}),
     'reply_signal_not_found': frozenset({'REPLY'}),
-    'RUN_NOT_FOUND': _CHANGES,
-    'RUN_NOT_FOUND_MAY_STILL_COMMIT': _CHANGES,
-    'RUN_DROPPED_BY_RETENTION': frozenset({*_CHANGES, 'REPLY'}),
-    'WAIT_TARGET_RUNS_INSIDE_WAKE_UP': frozenset({'TASK_END', 'TASK_PUBLISHED'}),
+    'run_not_found': _CHANGES,
+    'run_not_found_may_still_commit': _CHANGES,
+    'run_dropped_by_retention': frozenset({*_CHANGES, 'REPLY'}),
+    'wait_target_runs_inside_wake_up': frozenset({'TASK_END', 'TASK_PUBLISHED'}),
+    'run_of_another_definition': _CHANGES,
+    'published_value_not_declared': frozenset({'TASK_PUBLISHED', 'WORKFLOW_PUBLISHED'}),
+    'token_of_another_run': frozenset({'WORKFLOW_STATE', 'TASK_PUBLISHED', 'WORKFLOW_PUBLISHED'}),
 }
 """The kinds of the wait member that each form of an answer of a wait is for."""
 
@@ -270,7 +278,7 @@ def _members_of(answer: JsonObject) -> frozenset[MemberKind]:
         case 'observed':
             return _members_of(object_of(answer['fact']))
         case 'refused':
-            return _MEMBERS_OF_ANSWER[text_of(answer['refusal'])]
+            return _members_of(object_of(answer['refusal']))
         case kind:
             return _MEMBERS_OF_ANSWER[kind]
 
@@ -488,12 +496,6 @@ _NOT_GIVEN: Final[Mapping[str, str]] = {
     ),
     r'workflow_context\.new_segment ERR NEW_SEGMENT_WITH_OPEN_STEPS': IN_ANOTHER_REPLY,
     r'workflow_context\.cancel\.task NOT_APPLIED COMMAND_ON_OWN_RUN': 'the own run of a body is a workflow run',
-    r'workflow_context\.cancel\.task NOT_APPLIED (RUN_DROPPED_BY_RETENTION|RUN_NOT_FOUND_MAY_STILL_COMMIT)': (
-        'the core records an absent task run with no reason, and the call gives `RUN_NOT_FOUND`'
-    ),
-    r'workflow_context\.(cancel\S*|pause|resume|unblock|fail) \w+ RUN_OF_ANOTHER_DEFINITION': (
-        'the request of the call names no definition, so the core compares none'
-    ),
 }
 """The outcomes of the spec that no answer gives, with the cause. Each pattern names whole outcomes."""
 

@@ -155,15 +155,15 @@ async function runFleet(
     const root = await helpersH.startWorkflow(app, prog.supervisor, { label: LABEL });
 
     // The supervisor stands in its inline step, after its pause and its signal; the listener holds its step.
-    const sweeper = await helpersH.childRun(app, root, MEMBER_STEP_NUMBERS.sweeper, prog.sweeper, {
+    const sweeper = await helpersH.sentRun(app, root, MEMBER_STEP_NUMBERS.sweeper, prog.sweeper, {
       what: "the run of the sweeper",
     });
 
-    const listener = await helpersH.childRun(app, root, MEMBER_STEP_NUMBERS.listener, prog.listener, {
+    const listener = await helpersH.sentRun(app, root, MEMBER_STEP_NUMBERS.listener, prog.listener, {
       what: "the run of the listener",
     });
 
-    const idler = await helpersH.childRun(app, root, MEMBER_STEP_NUMBERS.idler, prog.idler, {
+    const idler = await helpersH.sentRun(app, root, MEMBER_STEP_NUMBERS.idler, prog.idler, {
       what: "the run of the idler",
     });
 
@@ -466,11 +466,11 @@ describe("CTL-06 a fleet supervisor commands other runs through recorded calls",
         await harness.waitForWorkers(app, 1);
         const root = await helpersH.startWorkflow(app, prog.supervisor, { label: LABEL });
 
-        const listener = await helpersH.childRun(app, root, MEMBER_STEP_NUMBERS.listener, prog.listener, {
+        const listener = await helpersH.sentRun(app, root, MEMBER_STEP_NUMBERS.listener, prog.listener, {
           what: "the run of the listener",
         });
 
-        const idler = await helpersH.childRun(app, root, MEMBER_STEP_NUMBERS.idler, prog.idler, {
+        const idler = await helpersH.sentRun(app, root, MEMBER_STEP_NUMBERS.idler, prog.idler, {
           what: "the run of the idler",
         });
 
@@ -516,11 +516,11 @@ describe("CTL-06 a fleet supervisor commands other runs through recorded calls",
         await harness.waitForWorkers(app, 1);
         const root = await helpersH.startWorkflow(app, prog.supervisor, { label: LABEL });
 
-        const listener = await helpersH.childRun(app, root, MEMBER_STEP_NUMBERS.listener, prog.listener, {
+        const listener = await helpersH.sentRun(app, root, MEMBER_STEP_NUMBERS.listener, prog.listener, {
           what: "the run of the listener",
         });
 
-        const idler = await helpersH.childRun(app, root, MEMBER_STEP_NUMBERS.idler, prog.idler, {
+        const idler = await helpersH.sentRun(app, root, MEMBER_STEP_NUMBERS.idler, prog.idler, {
           what: "the run of the idler",
         });
 

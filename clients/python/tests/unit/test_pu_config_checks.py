@@ -541,6 +541,32 @@ def test_a_queue_name_outside_1_to_255_bytes_is_refused_naming_the_byte_count(na
     assert f'a name is 1 to 255 bytes; the name `{name}` has {size} bytes' in problems[0][2]
 
 
+def _worker_named(name: str) -> horsies.Worker:
+    return horsies.Worker(name, shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=SECONDS))
+
+
+@pytest.mark.parametrize(
+    ('name', 'code'),
+    [
+        pytest.param('', horsies.CheckProblemCode.NAME_INVALID, id='empty'),
+        pytest.param('w' * 256, horsies.CheckProblemCode.NAME_INVALID, id='256-bytes'),
+        pytest.param('my\nworker', horsies.CheckProblemCode.NAME_TEXT_INVALID, id='a-line-feed'),
+        pytest.param('orders\x85', horsies.CheckProblemCode.NAME_TEXT_INVALID, id='a-control-character-above-ascii'),
+    ],
+)
+def test_a_refused_worker_name_has_the_code_of_its_length_or_of_its_characters(
+    name: str, code: horsies.CheckProblemCode
+) -> None:
+    found, subject, detail = _only_problem(_create(worker=_worker_named(name)))
+    assert (found, subject) == (code, 'worker')
+    assert 'a worker name is 1 to 255 bytes with no control character' in detail
+
+
+@pytest.mark.parametrize('name', ['my worker', '-orders', 'wörker', 'w' * 255], ids=['a-space', 'a-first-hyphen', 'an-umlaut', '255-bytes'])
+def test_a_worker_name_is_a_free_text(name: str) -> None:
+    assert isinstance(_create(worker=_worker_named(name)), horsies.Ok)
+
+
 def test_a_queue_name_with_a_lone_surrogate_is_refused_as_text_not_utf8() -> None:
     created = _create_with_queue('\ud800')
     code, subject, detail = _only_problem(created)

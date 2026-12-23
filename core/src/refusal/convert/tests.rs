@@ -27,7 +27,7 @@ use crate::broker::error::InstallLockFailure;
 use crate::broker::installation::InstallationQueryFailure;
 use crate::broker::migrations::{SchemaContent, SchemaInstallError};
 use crate::broker::pools::PoolSettingsError;
-use crate::broker::process_listener::SessionCheckFailure;
+use crate::broker::process_listener::{ListenError, ListenerPlanError, SessionCheckFailure};
 use crate::broker::{BrokerError, EnqueueRefusal};
 use crate::catalog::{DeployCode, TransientCode};
 use crate::core::config::PostgresConfigError;
@@ -598,7 +598,7 @@ fn each_install_lock_failure_has_its_own_transient_code() {
 }
 
 #[test]
-fn a_pool_setting_that_a_file_or_the_environment_hides_is_unreadable_and_the_rest_is_a_defect() {
+fn a_pool_setting_is_unreadable_or_a_refused_variable_and_the_rest_is_a_defect() {
     let unreadable = RefusalKind::Deploy(DeployCode::DatabaseConnectionSettingsUnreadable);
     let environment =
         PoolSettingsError::Environment(EnvironmentError::NotUnicode { name: "PGPASSWORD" });
@@ -619,10 +619,14 @@ fn a_pool_setting_that_a_file_or_the_environment_hides_is_unreadable_and_the_res
         variable.to_string().contains("unset PGSSLMODE"),
         "{variable}"
     );
-    for error in [environment, plan, variable] {
+    for error in [environment, plan] {
         let answer = error.failure(&write_site());
         assert_eq!(kind_of(&answer), &unreadable);
     }
+    assert_eq!(
+        kind_of(&variable.failure(&write_site())),
+        &RefusalKind::Deploy(DeployCode::DatabaseConnectionVariableRefused)
+    );
     let url = PoolSettingsError::of_url(PoolRole::Main, UrlError::NotAUrl);
     let sizing = PoolSettingsError::Sizing {
         role: PoolRole::Main,
@@ -635,6 +639,23 @@ fn a_pool_setting_that_a_file_or_the_environment_hides_is_unreadable_and_the_res
             contract(ContractDefect::SettingsRefusedAfterCheck)
         );
     }
+}
+
+#[test]
+fn a_listener_plan_is_refused_for_unreadable_settings_or_for_a_set_variable() {
+    let plan = |error| ListenError::PlanRefused(error).failure(&write_site());
+    let hidden =
+        ListenerPlanError::Environment(EnvironmentError::NotUnicode { name: "PGPASSWORD" });
+    assert_eq!(
+        kind_of(&plan(hidden)),
+        &RefusalKind::Deploy(DeployCode::DatabaseConnectionSettingsUnreadable)
+    );
+    let variable =
+        ListenerPlanError::LibpqVariable(UrlError::EnvironmentNotSupported { name: "PGSERVICE" });
+    assert_eq!(
+        kind_of(&plan(variable)),
+        &RefusalKind::Deploy(DeployCode::DatabaseConnectionVariableRefused)
+    );
 }
 
 #[test]
@@ -831,6 +852,13 @@ fn connect_cases_of_the_settings_and_the_steps() -> Vec<ConnectCase> {
                 }),
             },
             deploy(DeployCode::DatabaseConnectionSettingsUnreadable),
+        ),
+        (
+            ProcessConnectError::ConnectionVariableRefused {
+                role: PoolRole::Main,
+                cause: UrlError::EnvironmentNotSupported { name: "PGSERVICE" },
+            },
+            deploy(DeployCode::DatabaseConnectionVariableRefused),
         ),
         (
             ProcessConnectError::SchemaInstall(SchemaInstallError::OtherFamily {
@@ -1038,7 +1066,7 @@ fn every_process_connect_error_variant_has_its_failure() {
     .into_iter()
     .flatten()
     .collect();
-    assert_eq!(cases.len(), 16);
+    assert_eq!(cases.len(), 17);
     for (error, expected) in cases {
         let text = error.to_string();
         let answer = error.failure(&write_site());

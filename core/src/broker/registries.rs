@@ -1811,13 +1811,15 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
     let mut schedule_names = HashSet::new();
     for sched in &req.code_schedules {
         validate_non_empty_text("schedule name", &sched.name, REGISTRY_NAME_MAX_BYTES)?;
-        let pattern_text = canonical_pattern_text(&sched.pattern).map_err(|err| {
-            RegistrationError::InvalidDeclaration(format!(
-                "schedule `{}` invalid pattern: {err}",
-                sched.name
-            ))
-        })?;
-        validate_non_empty_text("schedule pattern", &pattern_text, REGISTRY_NAME_MAX_BYTES)?;
+        // The stored form has 1 to `STORED_PATTERN_MAX_BYTES` bytes.
+        canonical_pattern_text(&sched.pattern)
+            .map(drop)
+            .map_err(|err| {
+                RegistrationError::InvalidDeclaration(format!(
+                    "schedule `{}` invalid pattern: {err}",
+                    sched.name
+                ))
+            })?;
         validate_non_empty_text(
             "schedule time_zone",
             &sched.time_zone,

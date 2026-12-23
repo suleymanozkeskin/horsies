@@ -54,7 +54,7 @@ fn worker_score_below_the_raise() -> i16 {
     worker
 }
 
-/// A task child (`spawn`) and the handler child (`spawn_exec`) hold the
+/// Two children of one spawner, as a task child and the handler child, hold the
 /// raised OOM score, the spawner logs no failure, and this process, the
 /// worker of the test, keeps its own value.
 #[tokio::test]
@@ -65,7 +65,7 @@ async fn a_spawned_child_holds_the_raised_oom_score_and_the_worker_keeps_its_own
     let spawner = Spawner::start().unwrap();
     let handle = spawner.handle();
     let task_child = handle.spawn(waiting_child()).await.unwrap();
-    let handler_child = handle.spawn_exec(waiting_child()).await.unwrap();
+    let handler_child = handle.spawn(waiting_child()).await.unwrap();
 
     let held = [
         held_oom_score_adj(ScoreHolder::Child(task_child.pid)),

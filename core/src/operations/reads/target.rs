@@ -19,7 +19,7 @@ use crate::broker::history_reads::{read_task_run_definition, read_task_run_detai
 use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::{
     locate_workflow_run, read_workflow_run, read_workflow_run_definition, WorkflowReadOutcome,
-    WorkflowRunDetail, WorkflowRunLocation,
+    WorkflowRunDefinition, WorkflowRunDetail, WorkflowRunLocation,
 };
 use crate::client::Connected;
 use crate::core::history::reads::{TaskReadOutcome, TaskRunDetail};
@@ -84,7 +84,7 @@ fn run_of_another_definition(kind: NameKind, found: &str, detail: &str) -> Failu
 
 /// The form that the ref of a call names for its workflow run. A client has
 /// one ref type for each form, so a ref made from an id alone names it too.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 pub enum ExpectedForm {
     /// The call takes a run of either form.
     Any,
@@ -104,7 +104,7 @@ impl ExpectedForm {
     }
 
     /// Whether the call takes a run of the form `found`. Pure.
-    const fn takes(self, found: WorkflowForm) -> bool {
+    pub(crate) const fn takes(self, found: WorkflowForm) -> bool {
         match (self, found) {
             (Self::Any, WorkflowForm::Graph | WorkflowForm::DurableFunction)
             | (Self::Graph, WorkflowForm::Graph)
@@ -235,6 +235,26 @@ pub(super) async fn check_task_definition(
     }
 }
 
+/// Reads the definition that a workflow run is a run of, and no value of the
+/// run.
+///
+/// Errors: the absence of the run, or the failure of the read.
+pub(super) async fn workflow_definition(
+    ctx: &ReadContext,
+    call: CallName,
+    run: WorkflowRunId,
+) -> Result<WorkflowRunDefinition, Failure> {
+    match read_workflow_run_definition(ctx.pool(), ctx.log(), run.uuid(), None)
+        .await
+        .map_err(|error| read_failure(call, error))?
+    {
+        WorkflowReadOutcome::Found(found) => Ok(found),
+        WorkflowReadOutcome::Absent(reason) => {
+            Err(workflow_absent_failure(reason, &run.uuid().to_string()))
+        }
+    }
+}
+
 /// Checks the definition of a workflow run before a read that gives no name.
 /// Reads nothing when the call names neither a definition nor a form;
 /// otherwise reads the name and the form of the workflow of the run, and no
@@ -251,21 +271,12 @@ pub(super) async fn check_workflow_definition(
     if let (ExpectedDefinition::Any, ExpectedForm::Any) = (expected.definition, expected.form) {
         return Ok(None);
     }
-    match read_workflow_run_definition(ctx.pool(), ctx.log(), run.uuid(), None)
-        .await
-        .map_err(|error| read_failure(call, error))?
-    {
-        WorkflowReadOutcome::Found(found) => {
-            expected.check(&found.workflow_name, found.form)?;
-            Ok(Some(WorkflowRunLocation {
-                workflow_run_id: run.uuid(),
-                retention_class_id: found.retention_class_id,
-            }))
-        }
-        WorkflowReadOutcome::Absent(reason) => {
-            Err(workflow_absent_failure(reason, &run.uuid().to_string()))
-        }
-    }
+    let found = workflow_definition(ctx, call, run).await?;
+    expected.check(&found.workflow_name, found.form)?;
+    Ok(Some(WorkflowRunLocation {
+        workflow_run_id: run.uuid(),
+        retention_class_id: found.retention_class_id,
+    }))
 }
 
 /// The location of a workflow run of the definition `expected`, for a read that

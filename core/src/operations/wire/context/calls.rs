@@ -20,10 +20,10 @@ use uuid::Uuid;
 
 use crate::host::{ContextCall, ContextCallName, DurableContextHandle};
 use crate::operations::wire::context::answers::{
-    RecordBegunWire, RecordedReplyWire, RecordedSendWire, RecordedSignalOrStartWire,
-    RecordedSignalWire, RecordedStartWire, StatementOutcomeWire,
+    RecordBegunWire, RecordedSendWire, RecordedSignalOrStartWire, RecordedSignalWire,
+    RecordedStartWire, StatementOutcomeWire,
 };
-use crate::operations::wire::context::members::{HandleWire, StepOutcomeWire};
+use crate::operations::wire::context::members::{HandleWire, StartedChildWire, StepOutcomeWire};
 use crate::operations::wire::context::requests::{
     AwaitStepCall, CancelTaskCall, ChildCall, CommandCall, DatabaseStepCallWire, EmptyCall,
     InlineStepCallWire, PatchAppliesCall, PublishCall, ReadOtherRunCall, RecordFinishCall,
@@ -207,7 +207,7 @@ context_calls! {
         };
     "run_child" RunChild => ChildCall, answer StepOutcomeWire,
         |call, _| Ok(WireContextCall::Direct(ContextCall::RunChild(call.into())));
-    "start_child" StartChild => ChildCall, answer HandleWire,
+    "start_child" StartChild => ChildCall, answer StartedChildWire,
         |call, _| Ok(WireContextCall::Direct(ContextCall::StartChild(call.into())));
     "sleep" Sleep => SleepCall, answer NoMembers,
         |call, _| Ok(WireContextCall::Direct(ContextCall::Sleep(call.into())));
@@ -236,7 +236,7 @@ context_calls! {
         |call, _| Ok(WireContextCall::Signal(call));
     "signal_or_start" SignalOrStart => SignalOrStartCall, answer RecordedSignalOrStartWire,
         |call, _| Ok(WireContextCall::SignalOrStart(call));
-    "reply" Reply => ReplyCall, answer RecordedReplyWire,
+    "reply" Reply => ReplyCall, answer NoMembers,
         |call, _| Ok(WireContextCall::Direct(ContextCall::Reply {
             received: call.received.into(),
             plain_value: call.plain_value.0,

@@ -155,6 +155,8 @@ To start a run once and give it a signal in the same transaction, use `signalOrS
 
 A held outcome has a `call` and, for a call that makes a run, the pre-assigned `run`. The run that the apply makes is that run. A signal in the same transaction as the start of its run arrives, because the apply finds the run after the commit.
 
+A rerun reads its source at the call, with a key too. A source that completed, that is open, that does not exist or that is a run of another definition gives `NOT_RERUN` with this reason before the commit.
+
 A call that fails inside `tx` gives a `NOT_...` outcome and leaves the transaction able only to roll back. A call in `tx` has no `MAYBE_...` outcome: the commit decides.
 
 The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit. A statement or a call that the body did not await ends before the step does. One that starts after the body returned is refused.

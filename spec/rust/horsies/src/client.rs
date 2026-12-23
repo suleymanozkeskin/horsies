@@ -31,16 +31,18 @@ use crate::runs::{
     AttemptFacts, ChangeToken, DurableRunRef, FeedEvent, FeedPosition, FeedStart, Fire,
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
     QuarantineReason, QueueState, RegisteredWorkflow, RunEndKind, RunLimitState, RunPage, RunRef,
-    RunningSteps, ScheduleState, StepFacts, StepState, TaskRunId, TaskRunRef, TaskRunStateCode,
-    Timestamp, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState, WorkflowRunStateCode,
+    RunningSteps, ScheduleState, StepFacts, StepReadDefinition, StepState, TaskRunId, TaskRunRef,
+    TaskRunStateCode, Timestamp, WorkerId, WorkflowRef, WorkflowRunId, WorkflowRunState,
+    WorkflowRunStateCode,
 };
 
 // ---------------------------------------------------------------------------------------------------------------------
 // Configuration. `Client::create` checks every value; a bad value is a config problem, not a panic.
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// The horsies database; horsies never logs `url`. Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after` 30
-/// minutes; `tcp_user_timeout` 30 s; no transaction pooler; no statement log.
+/// The horsies database; horsies never logs `url`. Defaults: `pool_size` 15 (the most connections of the pool of the
+/// process); `acquire_timeout` 30 s; `recycle_after` 30 minutes; `tcp_user_timeout` 30 s; no transaction pooler; no
+/// statement log.
 #[derive(Debug, Clone)]
 pub struct Database {
     url: String,
@@ -475,10 +477,8 @@ impl Config {
 // `InlineStepHasDeadline`, `InlineStepHasPriority`, `NodeInputTypeMismatch` or `BuilderBranchNotRunByCheckInputs`
 // (typed code cannot write them); it adds `BodyScanBoundReached` (a finding of `horsies check`, never a refusal at
 // `create`) and `GraphCheckInputDoesNotEncode`. A client-only code of the model is in the list of its clients only:
-// Rust has `BlockingDurableBodyNeedsPanicUnwind` and `ScheduleOptionNotForTarget`, and not the Python-only
-// `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`, `UnionMembersShareJsonForm`, nor `BodySourceNotAvailable` (Python and
-// TypeScript only:
-// a Rust body always carries its tokens at compile time).
+// Rust has `BlockingDurableBodyNeedsPanicUnwind` and `ScheduleOptionNotForTarget`, and no code of a mistake that does not
+// compile in Rust (`catalog_client_only` of the model, with the reason of each).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckProblemCode {
     NodeIdRepeated,
@@ -492,10 +492,8 @@ pub enum CheckProblemCode {
     QuorumAboveDependencyCount,
     QuorumNotAboveZero,
     GraphTooManyNodes,
-    GraphTooLarge,
     GraphJoinTreeTooDeep,
     GraphJoinTreeTooLarge,
-    GraphBuilderReadsClock,
     GraphBuilderRaisedOnCheckInput,
     SinkNodeNotInEndJoin,
     OutputNodeNotRequiredByEndJoin,
@@ -505,9 +503,7 @@ pub enum CheckProblemCode {
     SignalNameReserved,
     GraphSignalWaitOfEndRequest,
     ErrorCodeTextInvalid,
-    ErrorCodeRepeated,
     ErrorCodeReserved,
-    TypeCannotCrossWire,
     RetryCodeNotDeclaredByTask,
     RetryCodeNamedTwice,
     RetryOnUnhandledMaybeOutcome,
@@ -516,7 +512,6 @@ pub enum CheckProblemCode {
     NameInvalid,
     DefinitionReferencedNotListed,
     EndHookTargetNotQueuedTask,
-    ScheduleTargetNotQueuedTask,
     DefinitionListAboveMaximum,
     DatabaseUrlMalformed,
     PoolerSessionUrlEqualsDatabaseUrl,
@@ -534,31 +529,20 @@ pub enum CheckProblemCode {
     PublishedValueNameRepeated,
     RunLimitNameRepeated,
     ScheduleNameRepeated,
-    WorkflowNameRepeated,
     WorkflowFormMismatch,
     ScheduleInputDoesNotFit,
-    DurableBodyReadsClock,
-    DurableBodyReadsRandomness,
-    DurableBodyCallsNetwork,
-    DurableBodyCallsDatabase,
-    EndHookInputTypeMismatch,
     EndHookCountAboveMaximum,
     SignalNotDeclared,
     PublishedValueNotDeclared,
     SleepLongerThanDeadline,
-    ExecutionModeNotSupportedByClient,
     NodeDefinitionNotInDefinitions,
     GraphNestsItselfWithoutWaitsFor,
     ChildNestingCannotEnd,
-    RunLimitScopeInvalid,
     RunLimitKeyIsNodeReference,
     NodeInputTooLarge,
     DurationNotAboveZero,
-    ExecutionModeBodyKindMismatch,
     CertainCrashRetryWithoutLossCodes,
     RetryPolicyHasNoCodes,
-    DefinitionNotListed,
-    ImplementationNotListed,
     /// (Rust only) The build uses `panic = "abort"`. A blocking durable body suspends by unwinding, and a builder or a
     /// task panic must not end the process.
     // The panic-strategy check covers every Rust app; the model keeps the name.
@@ -567,24 +551,14 @@ pub enum CheckProblemCode {
     PanicStrategyIsAbort,
     InlineStepTimeoutNotBelowWakeUpTimeLimit,
     InlineStepOfLimitedTask,
-    DurableBodyReadsEnvironment,
-    DurableBodyReadsFile,
-    DurableBodyUnorderedIteration,
-    DurableBodyConcurrencyPrimitive,
-    DurableBodySwallowsSuspend,
     StepCallNotInDefinitions,
     InlineStepIsolationRefused,
-    ObservedRunNotInDefinitions,
     SentRunNotInDefinitions,
     EndHookCycle,
     EndHookTargetMaximumReached,
     RunLimitKeyOnEndHookTarget,
-    RecordFunctionCallsHorsies,
-    RecordFunctionDoesIo,
     PatchNotDeclared,
-    NewSegmentOfAnotherWorkflow,
     InlineStepTaskPublishesValue,
-    AppImportRaised,
     ScheduleInputTooLarge,
     VersionDefinitionConflict,
     WorkflowFormConflict,
@@ -633,8 +607,6 @@ pub enum CheckProblemCode {
     /// serves it. A core check of the worker config: `create` gives it in every client.
     WorkerHasNoSeatForTaskMode,
     WorkerHasNoDatabaseStepConnections,
-    /// The time zone of a schedule is not an IANA time zone name in its exact form.
-    TimeZoneUnknown,
     /// The cron expression of a schedule is malformed (a wrong number of fields, an empty term, or a term that is no
     /// number, range or step).
     CronExpressionMalformed,
@@ -649,15 +621,11 @@ pub enum CheckProblemCode {
     OutputNodeHasNoValue,
     /// A node input reads the value of a node that gives no value (a sleep or a join).
     NodeValueOfNodeWithoutValue,
-    /// A fixed retry policy lists no wait, or a number of waits that is neither 1 nor its number of retries.
-    RetryWaitCountMismatch,
     /// A window of the cluster settings is not a whole number of days.
     DurationNotWholeDays,
     /// A schedule names an option that its target does not take: an option of the target call (a schedule takes
     /// none), or `priority` or `deadline_after` on a workflow target.
     ScheduleOptionNotForTarget,
-    /// A text of a check is not valid UTF-8 (a name, a node id, a worker command); the subject names which text.
-    TextNotUtf8,
     /// The configuration lists one app database name twice.
     AppDatabaseNameRepeated,
     /// A union of records has two members that a decoder cannot tell apart: one input fits both, and the decoder takes
@@ -672,6 +640,10 @@ pub enum CheckProblemCode {
     /// A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without
     /// declaring its possible targets in `waits_on`.
     WaitTargetsNotDeclared,
+    /// A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database).
+    NameTextInvalid,
+    /// A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice.
+    OnStopRequestOnSharedTask,
 }
 
 impl CheckProblemCode {
@@ -1454,9 +1426,9 @@ impl Client {
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         unimplemented!("API design crate")
     }
-    /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
-    /// cannot wait for I/O). A worker of the client that still drains has connections of its own: the calls of its running
-    /// attempts go on.
+    /// Closes the connections of the client. A call after it, or in flight, is a defect. There is no close on drop (a
+    /// drop cannot wait for I/O).
+    /// A worker of the client that still drains has connections of its own: the calls of its running attempts go on.
     pub async fn close(self) {
         unimplemented!("API design crate")
     }
@@ -1699,13 +1671,14 @@ impl Client {
     ) -> Result<Page<StepFacts>, W::StepsReadReason> {
         unimplemented!("API design crate")
     }
-    /// One step read with the definition that it ran.
-    pub async fn step<W: WorkflowRef, R: RunRef>(
+    /// One step read with the definition that it runs, or one signal wait node of a graph read with the signal that it
+    /// waits for. A step of another definition: `InvalidCall` (`StepOfAnotherDefinition`).
+    pub async fn step<W: WorkflowRef, D: StepReadDefinition<W>>(
         &self,
         run: &W,
         step: impl Into<W::Step>,
-        definition: DefinitionRef<R>,
-    ) -> Result<StepState<R::StepOutcome>, W::StepReadReason> {
+        definition: D,
+    ) -> Result<StepState<D::Outcome>, W::StepReadReason> {
         unimplemented!("API design crate")
     }
     /// The runs that the run end hooks started.

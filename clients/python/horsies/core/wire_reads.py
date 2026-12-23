@@ -10,6 +10,7 @@ from enum import Enum
 from typing import TYPE_CHECKING, Any, Final, Literal, Never, assert_never, cast
 from zoneinfo import ZoneInfo
 
+from horsies._class_markers import signal_name_of
 from horsies._catalog import wire_context as wc
 from horsies._catalog import wire_ops as wo
 from horsies._catalog.catalog import (
@@ -239,14 +240,16 @@ from horsies.core.events_conv import decode_feed_event_raw, decode_workflow_run_
 from horsies.core.end_kind import run_end_kind_of
 from horsies.core.outcome_map import WriteVerb, failed_write, not_read, reason_of, value_unreadable
 from horsies.core.refusals import CallAgainWire, LostWriteWire, ScheduleNameTakenWire, decode_refusal
+from horsies.core.text_refusal import text_refusal
 from horsies.core.wire_kinds import wire_run_form, wire_run_id
-from horsies.core.wire_sends import _encoded
+from horsies.core.wire_sends import _encoded, zone_missing_refusal
 
 from horsies._outcome_support import is_instance_of_class_without_marking
 
 if TYPE_CHECKING:
     from horsies._app import RunFilter
     from horsies._definitions import (
+        AnySignal,
         DatabaseStepTask,
         PublishedValue,
         Retention,
@@ -856,23 +859,44 @@ def decode_steps_reply(answered: bool, meta: bytes, values: bytes) -> StepsReadO
     return Found(Page(items, nxt))
 
 
-def build_step_call(
-    run: AnyWorkflowRunRef,
-    step: str | int,
-    definition: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any] | WorkflowDefinition,
-) -> tuple[bytes, bytes]:
+type StepReadDefinition = Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any] | WorkflowDefinition | type[AnySignal]
+"""What `app.step` names: the definition that the step runs, or the signal that a signal wait node of a graph waits for."""
+
+
+def _named_definition(definition: StepReadDefinition) -> wo.ReadStepReqDefinition:
+    """The definition as the core compares it with the step.
+
+    Raises HorsiesDefect for a class that `@horsies.signal` does not decorate: the read cannot name its signal."""
     from horsies._definitions import AnyWorkflow
 
+    if isinstance(definition, type):
+        signal_name = signal_name_of(definition)
+        if signal_name is None:
+            raise HorsiesDefect('app.step', f'signal class {definition.__name__} is not decorated with @horsies.signal')
+        return wo.ReadStepReqDefinition(kind='signal', name=signal_name)
+    if isinstance(definition, AnyWorkflow):
+        return wo.ReadStepReqDefinition(kind='workflow', name=definition.name)
+    return wo.ReadStepReqDefinition(kind='task', name=definition.name)
+
+
+def _output_and_errors(definition: StepReadDefinition) -> tuple[object, Mapping[str, type]]:
+    """The type of the value and the declared errors of a step of `definition`. The value of a signal wait node is the
+    payload of its signal, and it declares no error."""
+    if isinstance(definition, type):
+        return definition, {}
+    return definition._ok_type, definition._error_map
+
+
+def build_step_call(run: AnyWorkflowRunRef, step: str | int, definition: StepReadDefinition) -> tuple[bytes, bytes]:
     step_arg: wo.ReadStepReqStep = (
         wo.ReadStepReqStepNode(node=step) if isinstance(step, str) else wo.ReadStepReqStepNumber(number=step)
     )
-    kind: Literal['task', 'workflow'] = 'workflow' if isinstance(definition, AnyWorkflow) else 'task'
     req = wo.ReadStepReq(
         run=run.id._uuid,
         expected=_expected_name(run._workflow_name),
         form=form_of_ref(run),
         step=step_arg,
-        definition=wo.ReadStepReqDefinition(kind=kind, name=definition.name),
+        definition=_named_definition(definition),
     )
     return wo.encode_read_step(req)
 
@@ -881,16 +905,15 @@ def decode_step_reply(
     answered: bool,
     meta: bytes,
     values: bytes,
-    definition: Task[Any, Any, Any] | DatabaseStepTask[Any, Any, Any] | WorkflowDefinition,
+    definition: StepReadDefinition,
 ) -> StepReadOutcome[StepState[object, object]]:
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('StepReadOutcome[StepState[object, object]]', not_read(decode_refusal(meta), CallName.STEP, lambda r: r))
     ans = wo.decode_read_step_answer(meta, values)
     facts = _step_facts_from_wire(ans)
-    outcome: Any = _decode_step_outcome_wire(
-        ans.outcome, ans.ended_at, ans.step_seq, definition._ok_type, definition._error_map
-    )
+    ok_type, error_map = _output_and_errors(definition)
+    outcome: Any = _decode_step_outcome_wire(ans.outcome, ans.ended_at, ans.step_seq, ok_type, error_map)
     if is_instance_of_class_without_marking(outcome, NotRead):
         return outcome
     return Found(StepState(facts, outcome))
@@ -1798,7 +1821,67 @@ def decode_feed_position_reply(answered: bool, meta: bytes, values: bytes) -> Fe
     return Found(_parse_feed_pos_trusted(wo.decode_read_feed_position_answer(meta, values)))
 
 
-def build_list_runs_call(run_filter: RunFilter, *, page_size: int, after: PageCursor | None) -> tuple[bytes, bytes]:
+type _FilterTarget = (
+    wo.ListRunsReqFilterTaskRunsTarget
+    | wo.ListRunsReqFilterWorkflowRunsTarget
+    | wo.ListRunsReqFilterQuarantinedTarget
+    | wo.ListRunsReqFilterNotCompletedWorkflowRunsTarget
+    | wo.ListRunsReqFilterLiveTaskRunsTarget
+)
+
+
+def _name_of_target(target: _FilterTarget) -> str | None:
+    """The name of the task or the workflow that a filter names; `None` for a filter of every one. Pure."""
+    match target:
+        case (
+            wo.ListRunsReqFilterTaskRunsTargetTask(name=name)
+            | wo.ListRunsReqFilterLiveTaskRunsTargetTask(name=name)
+            | wo.ListRunsReqFilterWorkflowRunsTargetAllVersions(name=name)
+            | wo.ListRunsReqFilterWorkflowRunsTargetOneVersion(name=name)
+            | wo.ListRunsReqFilterQuarantinedTargetAllVersions(name=name)
+            | wo.ListRunsReqFilterQuarantinedTargetOneVersion(name=name)
+            | wo.ListRunsReqFilterNotCompletedWorkflowRunsTargetAllVersions(name=name)
+            | wo.ListRunsReqFilterNotCompletedWorkflowRunsTargetOneVersion(name=name)
+        ):
+            return name
+        case (
+            wo.ListRunsReqFilterTaskRunsTargetEveryTask()
+            | wo.ListRunsReqFilterLiveTaskRunsTargetEveryTask()
+            | wo.ListRunsReqFilterWorkflowRunsTargetEveryWorkflow()
+            | wo.ListRunsReqFilterQuarantinedTargetEveryWorkflow()
+            | wo.ListRunsReqFilterNotCompletedWorkflowRunsTargetEveryWorkflow()
+        ):
+            return None
+        case _:
+            assert_never(target)
+
+
+def _refused_filter(wire_filter: wo.ListRunsReqFilter) -> InvalidCall | None:
+    """The refusal of a filter whose name UTF-8 cannot encode, or whose `before` has no time zone; `None` for a filter that
+    the wire encoder takes. Pure."""
+    match wire_filter:
+        case (
+            wo.ListRunsReqFilterTaskRuns()
+            | wo.ListRunsReqFilterWorkflowRuns()
+            | wo.ListRunsReqFilterQuarantined()
+            | wo.ListRunsReqFilterNotCompletedWorkflowRuns()
+            | wo.ListRunsReqFilterLiveTaskRuns()
+        ):
+            return text_refusal(
+                CallName.LIST_RUNS, 'filter', _name_of_target(wire_filter.target)
+            ) or zone_missing_refusal(CallName.LIST_RUNS, 'filter', wire_filter.before)
+        case wo.ListRunsReqFilterChildrenOf() | wo.ListRunsReqFilterStepsOf() | wo.ListRunsReqFilterRerunsOf():
+            return None
+        case _:
+            assert_never(wire_filter)
+
+
+def build_list_runs_call(
+    run_filter: RunFilter, *, page_size: int, after: PageCursor | None
+) -> tuple[bytes, bytes] | InvalidCall:
+    refused = _refused_filter(run_filter._wire_filter)
+    if refused is not None:
+        return refused
     req = wo.ListRunsReq(
         filter=run_filter._wire_filter,
         page_size=page_size,
@@ -2084,8 +2167,8 @@ def decode_replay_test_reply(answered: bool, meta: bytes, values: bytes) -> Repl
 
 
 def build_workflow_run_of_id_call(run: WorkflowRunId) -> tuple[bytes, bytes]:
-    """`app.workflow_run(id)`: reads the state of the run with no expected name, to find its form."""
-    return wo.encode_read_workflow_state(wo.ReadWorkflowStateReq(run=run._uuid, expected=None, form='ANY'))
+    """`app.workflow_run(id)`: reads the workflow, the version and the form of the run, and no value of it."""
+    return wo.encode_read_workflow_definition(wo.ReadWorkflowDefinitionReq(run=run._uuid))
 
 
 def decode_workflow_run_of_id_reply(answered: bool, meta: bytes, values: bytes, run: WorkflowRunId) -> WorkflowRunOfIdOutcome:
@@ -2093,11 +2176,11 @@ def decode_workflow_run_of_id_reply(answered: bool, meta: bytes, values: bytes, 
     if not answered:
         # SAFETY: the call's own decoder gives the narrow reason union of this call.
         return cast('WorkflowRunOfIdOutcome', not_read(decode_refusal(meta), CallName.STATE, lambda r: r))
-    state = decode_wf_state_record(wo.decode_read_workflow_state_answer(meta, values), CallName.STATE)
-    match state.form:
-        case RunForm.GRAPH:
-            return Found(GraphRunRef[Any, Any](run, state.workflow_name, state.workflow_version, None))
-        case RunForm.DURABLE_FUNCTION:
-            return Found(DurableRunRef[Any, Any, Any](run, state.workflow_name, state.workflow_version, None))
+    found = wo.decode_read_workflow_definition_answer(meta, values)
+    match found.form:
+        case 'GRAPH':
+            return Found(GraphRunRef[Any, Any](run, found.workflow_name, found.version, None))
+        case 'DURABLE_FUNCTION':
+            return Found(DurableRunRef[Any, Any, Any](run, found.workflow_name, found.version, None))
         case _:
-            assert_never(state.form)
+            assert_never(found.form)

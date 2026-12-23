@@ -25,15 +25,14 @@ use crate::core::config::app_databases::AppDatabaseName;
 use crate::operations::reads::public_state::{PublicTaskRunLifecycle, PublicTaskRunState};
 use crate::operations::wire::families::sends::test_support::{call, client_on};
 use crate::operations::wire::{WireCall, WireReply};
-use crate::workflow_engine::change_waiters::{
-    ObservedFact, SeenToken, TaskEndOutcome, TaskRunFact,
-};
+use crate::workflow_engine::change_waiters::{ObservedFact, SeenToken, TaskEndOutcome};
+use crate::workflow_engine::durable::expected_run::RefDefinition;
 use crate::workflow_engine::durable::recorded_calls::{
     RecordedRead, RecordedReadTargetRequest, RecordedReadWhat, RecordedTaskRunCancel, TaskRunTarget,
 };
 use crate::workflow_engine::durable::waits::{
-    ChangeAnswer, ChangeOfMemberRequest, WaitFirstAnswer, WaitMemberRequest, WaitUntil,
-    WatchedFactRequest,
+    AfterOfMember, ChangeAnswer, ChangeOfMemberRequest, TaskFactOfMember, WaitFirstAnswer,
+    WaitMemberRequest, WaitUntil, WatchedFactRequest,
 };
 use crate::workflow_engine::durable::{
     DatabaseStepConfig, DatabaseStepTarget, DurableBodyResult, DurableContext, DurableTurnOutcome,
@@ -116,7 +115,7 @@ async fn a_durable_function_reads_the_state_of_a_step_run_and_of_a_hook_run_by_t
             for (run, task_name) in [(step, "t.a"), (hook, "t.hook")] {
                 let target = RecordedReadTargetRequest::TaskRun {
                     run: TaskRunTarget::NotKnown(run),
-                    task_name: task_name.to_owned(),
+                    expected: RefDefinition::Named(task_name.to_owned()),
                 };
                 let read = ctx
                     .read_other_run_at_target(target, RecordedReadWhat::State)
@@ -154,9 +153,10 @@ async fn a_durable_wait_for_the_end_of_a_step_run_by_its_id_answers_the_result_o
             let end_of_step = WaitMemberRequest::Change(ChangeOfMemberRequest::Observe {
                 watched: WatchedFactRequest::TaskRun {
                     run: TaskRunTarget::NotKnown(step),
-                    fact: TaskRunFact::End,
+                    expected: RefDefinition::NotKnown,
+                    fact: TaskFactOfMember::End,
                 },
-                after: SeenToken::NotSeenYet,
+                after: AfterOfMember::Seen(SeenToken::NotSeenYet),
             });
             let hour = GraphTimerTarget::after_duration(Duration::from_secs(3_600));
             let first = ctx
@@ -197,7 +197,7 @@ async fn cancelled_by_id(h: &GraphTestHarness, run: Uuid) -> Option<RecordedTask
         Box::pin(async move {
             let target = TaskRunTarget::NotKnown(run);
             let recorded = ctx
-                .cancel_task_run_at_target(target, CancelScope::StopIfRunning, "not needed")
+                .cancel_task_run_at_target(target.into(), CancelScope::StopIfRunning, "not needed")
                 .await?;
             *answer.lock().expect("the answer") = Some(recorded);
             Ok(DurableBodyResult::Completed(b"null".to_vec()))

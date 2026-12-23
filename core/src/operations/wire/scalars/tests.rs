@@ -7,7 +7,10 @@ use std::time::Duration;
 use serde_json::{json, Value};
 
 use super::*;
+use crate::core::defaults::ERROR_MESSAGE_MAXIMUM;
+use crate::operations::wire::context::scalars::MessageText;
 use crate::operations::wire::families::reads::{MaxWait, OutputStartWire, PageSize, StepAddress};
+use crate::operations::wire::families::sends::requests::QueueOption;
 use crate::operations::wire::read::{ValueArea, ValueRefused};
 
 /// The value refusal of the reader of `T` for `value`.
@@ -47,10 +50,10 @@ fn a_hand_built_text_above_its_bound_is_refused_at_its_constructor_as_the_reader
     let refused = Text::<4>::new("hello".to_owned()).expect_err("5 bytes are above 4");
     assert_eq!(
         refused,
-        TextAboveBound {
+        TextRefused::AboveBound(TextAboveBound {
             bytes: 5,
             maximum: 4
-        }
+        })
     );
     let read = read_refusal::<Text<4>>(&json!("hello"));
     assert_eq!(read.code, InvalidCallCode::TextSizeOutOfRange);
@@ -60,6 +63,34 @@ fn a_hand_built_text_above_its_bound_is_refused_at_its_constructor_as_the_reader
         Text::<4>::new("four".to_owned()).map(|text| text.0),
         Ok("four".to_owned())
     );
+}
+
+/// Each text argument of a call refuses a NUL character with one code: a text
+/// with a bound, a registered name, a key and a queue name.
+#[test]
+fn a_text_with_a_nul_character_is_refused_by_the_reader_of_each_text() {
+    let refused = Text::<4>::new("a\0b".to_owned()).expect_err("a NUL character");
+    assert_eq!(refused, TextRefused::HasNul(TextHasNul { offset: 1 }));
+    let given = json!("a\0b");
+    for read in [
+        read_refusal::<Text<4>>(&given),
+        read_refusal::<RegisteredName>(&given),
+        read_refusal::<crate::refusal::KeyText>(&given),
+        read_refusal::<QueueOption>(&given),
+    ] {
+        assert_eq!(read.code, InvalidCallCode::TextHasNul);
+        assert!(read.detail.contains("at byte 1"), "{}", read.detail);
+    }
+}
+
+/// The message of an error is no argument of a call: a body can raise a text
+/// with a NUL character, and the end of the run stores a replacement.
+#[test]
+fn the_message_of_an_error_can_hold_a_nul_character() {
+    assert!(read_ok::<MessageText>(&json!("out\0put")));
+    let long = "m".repeat(ERROR_MESSAGE_MAXIMUM + 1);
+    let read = read_refusal::<MessageText>(&json!(long));
+    assert_eq!(read.code, InvalidCallCode::TextSizeOutOfRange);
 }
 
 #[test]
@@ -148,4 +179,36 @@ fn a_user_value_above_the_stored_bound_is_refused_with_value_too_large() {
         maximum: STORED_VALUE_MAXIMUM,
     });
     assert_eq!(refused.invalid_call(), InvalidCallCode::ValueTooLarge);
+}
+
+#[test]
+fn a_payload_above_the_stored_bound_has_the_code_of_an_input_above_it() {
+    use crate::operations::wire::families::sends::values::PayloadRefused;
+    let above = UserJsonRefused::AboveBound(BytesAboveBound {
+        bytes: STORED_VALUE_MAXIMUM + 1,
+        maximum: STORED_VALUE_MAXIMUM,
+    });
+    assert_eq!(
+        PayloadRefused(above).invalid_call(),
+        InvalidCallCode::ValueTooLarge
+    );
+}
+
+#[test]
+fn a_slot_of_a_user_value_above_its_bound_is_a_value_that_is_too_large() {
+    let slot = json!({"offset": 0, "length": 5});
+    let reader = Reader::root(&slot, ValueArea::new(b"12345"));
+    let code_above = |read: Result<&[u8], ReadFailure>| match read {
+        Err(ReadFailure::Value(refused)) => refused.code,
+        other => panic!("five bytes are above a bound of four: {other:?}"),
+    };
+    assert_eq!(
+        code_above(reader.value_slot(4)),
+        InvalidCallCode::ValueTooLarge
+    );
+    assert_eq!(
+        code_above(reader.slot(4)),
+        InvalidCallCode::ByteSizeOutOfRange
+    );
+    assert_eq!(reader.value_slot(5).expect("five bytes fit"), b"12345");
 }

@@ -25,7 +25,11 @@ pub const MAX_VALUE_JSON_DEPTH: usize = 200;
 /// fewer than 16 (`core/codec/json_value.py:55-64`).
 pub const MAX_ENGINE_LEVELS: usize = 16;
 
-const _: () = assert!(MAX_VALUE_JSON_DEPTH + MAX_ENGINE_LEVELS <= MAX_JSON_DEPTH);
+/// The deepest nesting of one value of a stored task input: a user value, or an object of the engine around one,
+/// such as the outcome of a graph node.
+pub const MAX_STORED_INPUT_VALUE_DEPTH: usize = MAX_VALUE_JSON_DEPTH + MAX_ENGINE_LEVELS;
+
+const _: () = assert!(MAX_STORED_INPUT_VALUE_DEPTH <= MAX_JSON_DEPTH);
 
 /// The cause that Python stores in `data_refused` for a value that its strict JSON writer refuses: the name of
 /// its error class `StrictJsonError`. The class covers a value that is not JSON-native (a non-finite float, a map
@@ -206,9 +210,10 @@ pub fn check_task_input(
 /// [`check_task_input`] on the members of an object input, from their texts: each member name, and each member
 /// value whose name is not in `engine_kwargs`, in text order. The members are parts of a text that passed the
 /// strict read rule. No member is read into a `serde_json::Value`, so an integer of any width is checked as it is
-/// stored. Pure.
+/// stored. Each value has at most `depth_limit` levels. Pure.
 pub(crate) fn check_input_members(
     members: &[(String, &str)],
+    depth_limit: usize,
     engine_kwargs: &std::collections::HashSet<String>,
 ) -> Result<(), InputRefused> {
     for (name, value) in members {
@@ -218,7 +223,7 @@ pub(crate) fn check_input_members(
         if engine_kwargs.contains(name) {
             continue;
         }
-        check_checked_text(value, MAX_VALUE_JSON_DEPTH).map_err(|refusal| InputRefused::Kwarg {
+        check_checked_text(value, depth_limit).map_err(|refusal| InputRefused::Kwarg {
             name: name.clone(),
             refusal,
         })?;
@@ -256,15 +261,17 @@ pub(crate) fn input_text_kind(text: &str) -> InputText<'_> {
 }
 
 /// [`check_task_input`] on a whole input text that passed the strict read rule: `null` passes, an object is
-/// checked by [`check_input_members`], and any other value is one positional value. Pure.
+/// checked by [`check_input_members`], and any other value is one positional value. Each value has at most `depth_limit`
+/// levels. Pure.
 pub(crate) fn check_input_text(
     text: &str,
+    depth_limit: usize,
     engine_kwargs: &std::collections::HashSet<String>,
 ) -> Result<(), InputRefused> {
     match input_text_kind(text) {
         InputText::Null => Ok(()),
-        InputText::Object(members) => check_input_members(&members, engine_kwargs),
-        InputText::OneValue => check_checked_text(text, MAX_VALUE_JSON_DEPTH)
+        InputText::Object(members) => check_input_members(&members, depth_limit, engine_kwargs),
+        InputText::OneValue => check_checked_text(text, depth_limit)
             .map_err(|refusal| InputRefused::Arg { index: 0, refusal }),
     }
 }
@@ -468,11 +475,20 @@ mod tests {
     fn the_input_text_check_gives_the_refusals_of_the_value_check() {
         let no_engine = std::collections::HashSet::new();
         let wide = r#"{"a": 340282366920938463463374607431768211455, "b": [-9223372036854775809]}"#;
-        assert_eq!(check_input_text(wide, &no_engine), Ok(()));
-        assert_eq!(check_input_text("null", &no_engine), Ok(()));
-        assert_eq!(check_input_text(" [1, 2]", &no_engine), Ok(()));
         assert_eq!(
-            check_input_text(r#"[{"__h_x": 1}]"#, &no_engine),
+            check_input_text(wide, MAX_VALUE_JSON_DEPTH, &no_engine),
+            Ok(())
+        );
+        assert_eq!(
+            check_input_text("null", MAX_VALUE_JSON_DEPTH, &no_engine),
+            Ok(())
+        );
+        assert_eq!(
+            check_input_text(" [1, 2]", MAX_VALUE_JSON_DEPTH, &no_engine),
+            Ok(())
+        );
+        assert_eq!(
+            check_input_text(r#"[{"__h_x": 1}]"#, MAX_VALUE_JSON_DEPTH, &no_engine),
             Err(InputRefused::Arg {
                 index: 0,
                 refusal: UserValueRefused::EngineKey {
@@ -481,14 +497,18 @@ mod tests {
             })
         );
         assert_eq!(
-            check_input_text(r#"{"a": 1, "__h_graph_context__": {}}"#, &no_engine),
+            check_input_text(
+                r#"{"a": 1, "__h_graph_context__": {}}"#,
+                MAX_VALUE_JSON_DEPTH,
+                &no_engine
+            ),
             Err(InputRefused::KwargName {
                 name: "__h_graph_context__".to_owned()
             })
         );
         let deep = format!(r#"{{"a": {}{}}}"#, "[".repeat(201), "]".repeat(201));
         assert_eq!(
-            check_input_text(&deep, &no_engine),
+            check_input_text(&deep, MAX_VALUE_JSON_DEPTH, &no_engine),
             Err(InputRefused::Kwarg {
                 name: "a".to_owned(),
                 refusal: UserValueRefused::DeeperThanValueBound {
@@ -498,8 +518,8 @@ mod tests {
         );
         let dep = r#"{"dep": {"__h_task_result__": true, "ok": 1, "err": null}}"#;
         let engine: std::collections::HashSet<String> = ["dep".to_owned()].into_iter().collect();
-        assert_eq!(check_input_text(dep, &engine), Ok(()));
-        assert!(check_input_text(dep, &no_engine).is_err());
+        assert_eq!(check_input_text(dep, MAX_VALUE_JSON_DEPTH, &engine), Ok(()));
+        assert!(check_input_text(dep, MAX_VALUE_JSON_DEPTH, &no_engine).is_err());
     }
 
     #[test]

@@ -25,7 +25,7 @@ use super::role::as_blocking_body;
 use super::run_lease::HeldRuns;
 use super::run_work::{in_blocking_run, RunCancelSignal, SignalState};
 use crate::client::AttemptHandle;
-use crate::core::codec::user_value::check_input_text;
+use crate::core::codec::user_value::{check_input_text, MAX_STORED_INPUT_VALUE_DEPTH};
 use crate::core::codec::{check_json_text, JsonText};
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::execution::{MAX_CANCEL_GRACE_MICROS, MIN_CANCEL_GRACE_MICROS};
@@ -210,8 +210,11 @@ pub(super) enum Prepared {
     Ended(RunEnd),
 }
 
-/// Validate strict JSON and user-value rules on the stored task input text
-/// before handing its UTF-8 bytes to the task body.
+/// Validate strict JSON and the rules of a stored input on the task input text
+/// before handing its UTF-8 bytes to the task body. A value of the input may be
+/// an object that the engine put around a user value (the outcome of a graph
+/// node), so it has [`MAX_STORED_INPUT_VALUE_DEPTH`] levels. The bound of a
+/// user value is checked where the value enters.
 pub(super) fn build_task_input(input: &str) -> Result<Vec<u8>, TaskError> {
     check_json_text(input).map_err(|error| {
         TaskError::built_in(
@@ -220,12 +223,14 @@ pub(super) fn build_task_input(input: &str) -> Result<Vec<u8>, TaskError> {
         )
     })?;
     let no_engine_members = HashSet::new();
-    check_input_text(input, &no_engine_members).map_err(|refusal| {
-        TaskError::built_in(
-            OperationalCode::WorkerSerializationError,
-            format!("stored input refused: {refusal}"),
-        )
-    })?;
+    check_input_text(input, MAX_STORED_INPUT_VALUE_DEPTH, &no_engine_members).map_err(
+        |refusal| {
+            TaskError::built_in(
+                OperationalCode::WorkerSerializationError,
+                format!("stored input refused: {refusal}"),
+            )
+        },
+    )?;
     Ok(input.as_bytes().to_vec())
 }
 

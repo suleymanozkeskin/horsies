@@ -218,10 +218,10 @@ first run: COMPLETED
 
 | Filter | Lists |
 |--------|-------|
-| `RunFilter.taskRuns({ task, state, end, before })` | Open task runs, or the ones that ended not completed. |
+| `RunFilter.taskRuns({ task, state, before })` or `({ task, end, before })` | Open task runs, or the ones that ended not completed. `state` and `end` exclude each other. |
 | `RunFilter.notCompletedTaskRuns({ task, before })` | Task runs that ended `FAILED`, `CANCELLED` or `DEADLINE_PASSED`. |
 | `RunFilter.liveTaskRuns({ task })` | Task runs that a worker holds: `CLAIMED`, `RUNNING` and `CANCELLING`. From a bounded scan. |
-| `RunFilter.workflowRuns({ workflow, state, end, before })` | Workflow runs of a graph or a durable function. |
+| `RunFilter.workflowRuns({ workflow, state, before })` or `({ workflow, end, before })` | Workflow runs of a graph or a durable function. `state` and `end` exclude each other. |
 | `RunFilter.notCompletedWorkflowRuns({ workflow, before })` | Workflow runs that ended not completed. |
 | `RunFilter.quarantined({ workflow, reasons, before })` | Quarantined workflow runs. |
 | `RunFilter.childrenOf(run)`, `stepsOf(run)`, `rerunsOf(run)` | The children, the steps and the reruns of a run. |

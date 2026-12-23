@@ -408,7 +408,7 @@ describe("a body that catches the signal of an unreadable record", () => {
     test(`ends the wake-up with that record, and the core gets no later call: it ${way}`, async () => {
       const { ctx, calls } = scriptedContext("settle", (slot) => ({ kind: "task_published", publish_count: 1, stored_value: slot(TEXT), codec_root: TASK_ROOT }));
 
-      const answer = await durableBodyAnswer(ctx.ledger, async () => {
+      const answer = await durableBodyAnswer(ctx.ledger, () => "the body of a test", async () => {
         const read = await ctx.published(taskRun, STAGE).then(
           (outcome) => outcome.kind,
           () => "caught",
@@ -429,11 +429,11 @@ describe("the answer of a wake-up whose body read every record", () => {
   const COMPLETED: NativeDurableAnswer = { kind: "COMPLETED", output: new Uint8Array([49]) };
 
   test("is the answer of the body", async () => {
-    assert.equal(await durableBodyAnswer(new DurableLedger(), async () => COMPLETED), COMPLETED);
+    assert.equal(await durableBodyAnswer(new DurableLedger(), () => "the body of a test", async () => COMPLETED), COMPLETED);
   });
 
   test("is SUSPENDED for the suspend of the core", async () => {
-    const suspended = await durableBodyAnswer(new DurableLedger(), async () => {
+    const suspended = await durableBodyAnswer(new DurableLedger(), () => "the body of a test", async () => {
       throw new HorsiesSuspendSignal();
     });
 
@@ -441,7 +441,7 @@ describe("the answer of a wake-up whose body read every record", () => {
   });
 
   test("is RAISED with the facts of what the body threw", async () => {
-    const raised = await durableBodyAnswer(new DurableLedger(), async () => {
+    const raised = await durableBodyAnswer(new DurableLedger(), () => "the body of a test", async () => {
       throw new TypeError("no price");
     });
 

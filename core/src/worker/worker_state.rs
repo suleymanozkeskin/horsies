@@ -315,7 +315,7 @@ impl WorkerStateSnapshot {
             if !is_valid_profile_name(profile) {
                 return Err(WorkerStateError::Validation(format!(
                     "profile_name {profile:?} is not 1 to {PROFILE_NAME_MAX_BYTES} bytes with no \
-                     U+0000"
+                     control character"
                 )));
             }
         }

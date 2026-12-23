@@ -1,9 +1,19 @@
-"""The end kind of a run, read from the text that the core gave."""
+"""The end kind of a run or a step: read from the text that the core gave, or from the end itself."""
 
 from __future__ import annotations
 
-from horsies._reasons import HorsiesDefect
-from horsies._runs import RunEndKind
+from horsies._errors import Error
+from horsies._outcomes import Completed, NotCompleted
+from horsies._reasons import (
+    Cancelled,
+    ChildStepReleased,
+    DeadlinePassed,
+    EndJoinNotMet,
+    FailedOutcomeReturned,
+    HorsiesDefect,
+    SystemFailure,
+)
+from horsies._runs import RunEndKind, StepEndKind
 
 
 def run_end_kind_of(text: str, subject: str) -> RunEndKind:
@@ -13,3 +23,22 @@ def run_end_kind_of(text: str, subject: str) -> RunEndKind:
         return RunEndKind(text)
     except ValueError:
         raise HorsiesDefect(subject, f'the core gave the end kind {text!r}, which this client does not know') from None
+
+
+# SAFETY: `end` is the end of a run or a step: a `Completed`, a `NotCompleted`, or a declared error of any class.
+def step_end_kind_of(end: object, subject: str) -> StepEndKind:
+    """The end kind of the end `end`, as the core names it for an end hook. An end that no ended step has (a skipped node,
+    a value of another class) is a defect."""
+    match end:
+        case Completed():
+            return StepEndKind.COMPLETED
+        case Error() | NotCompleted(reason=SystemFailure() | FailedOutcomeReturned() | EndJoinNotMet()):
+            return StepEndKind.FAILED
+        case NotCompleted(reason=Cancelled()):
+            return StepEndKind.CANCELLED
+        case NotCompleted(reason=DeadlinePassed()):
+            return StepEndKind.DEADLINE_PASSED
+        case NotCompleted(reason=ChildStepReleased()):
+            return StepEndKind.CHILD_RELEASED
+        case _:
+            raise HorsiesDefect(subject, f'{end!r} is the end of no step')

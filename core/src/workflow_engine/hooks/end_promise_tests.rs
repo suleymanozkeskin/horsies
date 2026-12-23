@@ -59,7 +59,9 @@ async fn step_hook_end_state(h: &GraphTestHarness, owner: Uuid) -> ResolvedStepS
         .expect("resolve")
     {
         ResolvedEndHookInput::Step(end) => end.step_state,
-        ResolvedEndHookInput::Run(end) => panic!("a step hook names a step end, got {end:?}"),
+        other @ (ResolvedEndHookInput::Run(_) | ResolvedEndHookInput::RefusedStep(_)) => {
+            panic!("a step hook names the end of a step that ran, got {other:?}")
+        }
     }
 }
 

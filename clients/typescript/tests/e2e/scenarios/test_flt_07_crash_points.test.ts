@@ -56,7 +56,11 @@ interface Effect {
   readonly extraDatabaseSteps: number;
 }
 
-const EFFECT_OF_POINT: Readonly<Record<H.CrashPoint, Effect>> = {
+/** The program never does the work of the point. A test that arms it gets the defect of an armed fault that never
+ * happened, so the sweep leaves it out. */
+const NOT_REACHED = "NOT_REACHED";
+
+const EFFECT_OF_POINT: Readonly<Record<H.CrashPoint, Effect | typeof NOT_REACHED>> = {
   // The start of the batch commits; the engine dies before the caller reads the reply.
   AFTER_SEND_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0, startReplyLost: true, extraDatabaseSteps: 0 },
   // A claim is released and made again; nothing ran.
@@ -82,8 +86,10 @@ const EFFECT_OF_POINT: Readonly<Record<H.CrashPoint, Effect>> = {
   AFTER_FRONTIER_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 1, extraDatabaseSteps: 0 },
   // The database step dies before its commit: its wake-up is lost, the body runs again, and its row is committed once.
   BEFORE_DATABASE_STEP_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 1, extraDatabaseSteps: 1 },
-  // The program never quarantines a run: the point is never reached and the armed crash stays armed.
-  AFTER_QUARANTINE_COMMIT: { workerReplaced: false, lostAttempts: 0, lostWakeUps: 0, extraDatabaseSteps: 0 },
+  // No run of the program is quarantined, calls another run, or starts a new segment.
+  AFTER_QUARANTINE_COMMIT: NOT_REACHED,
+  AFTER_RECORDED_CALL_COMMIT: NOT_REACHED,
+  AFTER_SEGMENT_COMMIT: NOT_REACHED,
   // The end of a run is written; the engine dies before it tells anyone: the end stands.
   AFTER_RUN_END_BEFORE_NOTICE: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0, extraDatabaseSteps: 0 },
 };
@@ -433,9 +439,8 @@ async function workflowRunsOf(
   return runs;
 }
 
-async function runPoint(point: H.CrashPoint): Promise<void> {
+async function runPoint(point: H.CrashPoint, effect: Effect): Promise<void> {
   const prog = program();
-  const effect = EFFECT_OF_POINT[point];
 
   await harness.withScenario(`flt07_${point.toLowerCase()}`, async ({ url }) => {
     const previous = process.env["DATABASE_URL"];
@@ -673,14 +678,25 @@ async function runPoint(point: H.CrashPoint): Promise<void> {
         }
       }
 
-      // The wake-ups that WORKER_LOST ended.
+      // The wake-ups that WORKER_LOST ended, and the ones whose child process died on a worker that lives on.
       let lostWakeUps = 0;
+      let crashedWakeUps = 0;
 
       for (const run of await workflowRunsOf(rt.app, prog, root)) {
         const wakeUps = invariants.eventsOf(await invariants.history(rt.app, run), "WAKE_UP_ENDED_EVENT");
 
         for (const event of wakeUps) {
           if (!invariants.WAKE_UP_LOSS_CODES.has(event.endedHow)) {
+            continue;
+          }
+
+          if (point === "CHILD_PROCESS_DIES_IN_WAKE_UP") {
+            assert.equal(event.endedHow, "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS", `${point}: ${JSON.stringify(event)}`);
+            assert.ok(
+              workersAfter.some((worker) => invariants.isSameId(event.worker, worker)),
+              `${point}: the worker ${event.worker.toText()} of the dead child lives on, after ${JSON.stringify(workersAfter)}`,
+            );
+            crashedWakeUps += 1;
             continue;
           }
 
@@ -699,6 +715,7 @@ async function runPoint(point: H.CrashPoint): Promise<void> {
       }
 
       assert.equal(lostWakeUps, effect.lostWakeUps, `${point}: ${String(lostWakeUps)} lost wake-ups, expected ${String(effect.lostWakeUps)}`);
+      assert.equal(crashedWakeUps, point === "CHILD_PROCESS_DIES_IN_WAKE_UP" ? 1 : 0, `${point}: ${String(crashedWakeUps)} crashed wake-ups`);
 
       // The database step committed once for every order.
       assert.deepEqual(await dbRows(url), { o1: 1, o2: 1, o3: 1 }, JSON.stringify(await dbRows(url)));
@@ -741,10 +758,16 @@ describe("FLT-07 crash-point sweep on the test runtime", () => {
   const points = Object.values(CrashPointValues);
 
   for (const point of points) {
+    const effect = EFFECT_OF_POINT[point];
+
+    if (effect === NOT_REACHED) {
+      continue;
+    }
+
     const name = `flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_the_same [${point}]`;
 
     const body = async (): Promise<void> => {
-      await runPoint(point);
+      await runPoint(point, effect);
     };
 
     test(name, body, 180_000);

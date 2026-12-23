@@ -36,7 +36,6 @@ const PROGRAMS_ROOT = path.resolve(import.meta.dirname, "../../../../spec/progra
 assert.ok(existsSync(PROGRAMS_ROOT), `could not locate spec/programs/typescript at ${PROGRAMS_ROOT}`);
 
 const PRELOAD_URL = pathToFileURL(path.resolve(import.meta.dirname, "../support/spec_programs_preload.ts")).href;
-const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/engine/child_host.ts")).href;
 
 /** Loads a module of a frozen program; `T` is the shape of the exports that the test reads. */
 async function loadModule<T>(file: string): Promise<T> {
@@ -62,18 +61,7 @@ function spawnProgramWorker(mainPath: string, dbUrl: string, scratch: string): L
   writeFileSync(
     script,
     `import ${JSON.stringify(PRELOAD_URL)};
-const { serveChildProcess } = await import(${JSON.stringify(CHILD_HOST_URL)});
 const program = await import(${JSON.stringify(pathToFileURL(mainPath).href)});
-const childFlagAt = process.argv.indexOf("--horsies-child");
-const rawArgs = childFlagAt === -1 ? [] : process.argv.slice(childFlagAt + 1);
-if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(rawArgs[1] ?? "")) {
-  const code = await serveChildProcess({
-    socketFd: Number.parseInt(rawArgs[0], 10),
-    workerPid: Number.parseInt(rawArgs[1], 10),
-    definitions: program.DEFINITIONS,
-  });
-  process.exit(code);
-}
 let app;
 if (typeof program.buildApp === "function") {
   app = program.buildApp();

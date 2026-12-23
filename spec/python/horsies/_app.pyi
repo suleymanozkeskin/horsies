@@ -52,7 +52,7 @@ from ._reasons import (
 from ._runs import (
     AnyDurableRunRef, AnyRunRef, AnyTaskRunRef, AnyWorkflowRunRef, CancelScope, ChangeToken, CreatedByNoRun,
     DurableFunctionStepReadEnd, DurableRunRef, FeedEvent, FeedPosition, FeedStart, GraphRunRef, GraphStepReadEnd,
-    LimitPlace, OutputPosition, PageCursor, QuarantineId, QuarantineReason, RunEndKind, RunningSteps, SignalAwaitingReply, SignalSent, StepState, TaskRunId,
+    LimitPlace, OutputPosition, PageCursor, QuarantineId, QuarantineReason, RunEndKind, RunningSteps, SignalAwaitingReply, SignalSent, SignalWaitStepReadEnd, StepState, TaskRunId,
     TaskRunRef, TaskRunState, TaskRunStateCode, WorkerId, WorkflowRunId, WorkflowRunState, WorkflowRunStateCode,
 )
 
@@ -60,12 +60,12 @@ from ._runs import (
 
 @final
 class Database:
-    """The horsies PostgreSQL database (never logged). Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after`
+    """The horsies PostgreSQL database (never logged). Defaults: `pool_size` 15 (the most connections of the pool of the process); `acquire_timeout` 30 s; `recycle_after`
     30 min; `tcp_user_timeout` 30 s; `log_statements` false. `pooler_session_url`: direct session URL when behind a
     transaction pooler. `log_statements`: log each SQL statement of the client as one INFO record on the `horsies.sql`
     logger."""
     def __init__(
-        self, *, url: str, pool_size: int = 5, acquire_timeout: timedelta = ..., recycle_after: timedelta = ...,
+        self, *, url: str, pool_size: int = 15, acquire_timeout: timedelta = ..., recycle_after: timedelta = ...,
         tcp_user_timeout: timedelta = ..., pooler_session_url: str | None = None, log_statements: bool = False,
     ) -> None: ...
 
@@ -284,7 +284,6 @@ class CheckProblemCode(StrEnum):
     RETRY_CODE_NAMED_TWICE = "RETRY_CODE_NAMED_TWICE"
     RETRY_ON_UNHANDLED_MAYBE_OUTCOME = "RETRY_ON_UNHANDLED_MAYBE_OUTCOME"
     VALUE_OUT_OF_BOUND = "VALUE_OUT_OF_BOUND"
-    DURATION_NOT_WHOLE_MICROSECONDS = "DURATION_NOT_WHOLE_MICROSECONDS"
     NAME_INVALID = "NAME_INVALID"
     DEFINITION_REFERENCED_NOT_LISTED = "DEFINITION_REFERENCED_NOT_LISTED"
     END_HOOK_TARGET_NOT_QUEUED_TASK = "END_HOOK_TARGET_NOT_QUEUED_TASK"
@@ -306,7 +305,6 @@ class CheckProblemCode(StrEnum):
     PUBLISHED_VALUE_NAME_REPEATED = "PUBLISHED_VALUE_NAME_REPEATED"
     RUN_LIMIT_NAME_REPEATED = "RUN_LIMIT_NAME_REPEATED"
     SCHEDULE_NAME_REPEATED = "SCHEDULE_NAME_REPEATED"
-    WORKFLOW_NAME_REPEATED = "WORKFLOW_NAME_REPEATED"
     WORKFLOW_FORM_MISMATCH = "WORKFLOW_FORM_MISMATCH"
     SCHEDULE_INPUT_DOES_NOT_FIT = "SCHEDULE_INPUT_DOES_NOT_FIT"
     DURABLE_BODY_READS_CLOCK = "DURABLE_BODY_READS_CLOCK"
@@ -318,19 +316,14 @@ class CheckProblemCode(StrEnum):
     SIGNAL_NOT_DECLARED = "SIGNAL_NOT_DECLARED"
     PUBLISHED_VALUE_NOT_DECLARED = "PUBLISHED_VALUE_NOT_DECLARED"
     SLEEP_LONGER_THAN_DEADLINE = "SLEEP_LONGER_THAN_DEADLINE"
-    EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT = "EXECUTION_MODE_NOT_SUPPORTED_BY_CLIENT"
     NODE_DEFINITION_NOT_IN_DEFINITIONS = "NODE_DEFINITION_NOT_IN_DEFINITIONS"
     GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR = "GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR"
     CHILD_NESTING_CANNOT_END = "CHILD_NESTING_CANNOT_END"
-    RUN_LIMIT_SCOPE_INVALID = "RUN_LIMIT_SCOPE_INVALID"
     RUN_LIMIT_KEY_IS_NODE_REFERENCE = "RUN_LIMIT_KEY_IS_NODE_REFERENCE"
     NODE_INPUT_TOO_LARGE = "NODE_INPUT_TOO_LARGE"
     DURATION_NOT_ABOVE_ZERO = "DURATION_NOT_ABOVE_ZERO"
-    EXECUTION_MODE_BODY_KIND_MISMATCH = "EXECUTION_MODE_BODY_KIND_MISMATCH"
     CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES = "CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES"
     RETRY_POLICY_HAS_NO_CODES = "RETRY_POLICY_HAS_NO_CODES"
-    DEFINITION_NOT_LISTED = "DEFINITION_NOT_LISTED"
-    IMPLEMENTATION_NOT_LISTED = "IMPLEMENTATION_NOT_LISTED"
     INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT = "INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT"
     INLINE_STEP_OF_LIMITED_TASK = "INLINE_STEP_OF_LIMITED_TASK"
     DURABLE_BODY_READS_ENVIRONMENT = "DURABLE_BODY_READS_ENVIRONMENT"
@@ -340,7 +333,6 @@ class CheckProblemCode(StrEnum):
     DURABLE_BODY_SWALLOWS_SUSPEND = "DURABLE_BODY_SWALLOWS_SUSPEND"
     STEP_CALL_NOT_IN_DEFINITIONS = "STEP_CALL_NOT_IN_DEFINITIONS"
     INLINE_STEP_ISOLATION_REFUSED = "INLINE_STEP_ISOLATION_REFUSED"
-    OBSERVED_RUN_NOT_IN_DEFINITIONS = "OBSERVED_RUN_NOT_IN_DEFINITIONS"
     SENT_RUN_NOT_IN_DEFINITIONS = "SENT_RUN_NOT_IN_DEFINITIONS"
     END_HOOK_CYCLE = "END_HOOK_CYCLE"
     END_HOOK_TARGET_MAXIMUM_REACHED = "END_HOOK_TARGET_MAXIMUM_REACHED"
@@ -399,7 +391,6 @@ class CheckProblemCode(StrEnum):
     GRAPH_JOIN_MEMBER_REPEATED = "GRAPH_JOIN_MEMBER_REPEATED"
     OUTPUT_NODE_HAS_NO_VALUE = "OUTPUT_NODE_HAS_NO_VALUE"
     NODE_VALUE_OF_NODE_WITHOUT_VALUE = "NODE_VALUE_OF_NODE_WITHOUT_VALUE"
-    RETRY_WAIT_COUNT_MISMATCH = "RETRY_WAIT_COUNT_MISMATCH"
     DURATION_NOT_WHOLE_DAYS = "DURATION_NOT_WHOLE_DAYS"
     TEXT_NOT_UTF8 = "TEXT_NOT_UTF8"
     APP_DATABASE_NAME_REPEATED = "APP_DATABASE_NAME_REPEATED"
@@ -407,6 +398,10 @@ class CheckProblemCode(StrEnum):
     UNION_MEMBERS_SHARE_JSON_FORM = "UNION_MEMBERS_SHARE_JSON_FORM"
     SCHEDULE_LIMIT_KEY_INVALID = "SCHEDULE_LIMIT_KEY_INVALID"
     WAIT_TARGETS_NOT_DECLARED = "WAIT_TARGETS_NOT_DECLARED"
+    NAME_TEXT_INVALID = "NAME_TEXT_INVALID"
+    """A name has a character, or a first character, that its form does not allow (a worker name, the name of an app database)."""
+    ON_STOP_REQUEST_ON_SHARED_TASK = "ON_STOP_REQUEST_ON_SHARED_TASK"
+    """A shared task names what it does at a stop request (`on_stop_request`): only an isolated task has the choice."""
 
 @final
 @dataclass(frozen=True)
@@ -783,11 +778,19 @@ class RunFilter:
     ) -> RunFilter:
         """With no `state`: the open task runs, then the ended task runs that did not complete (failed, cancelled, deadline
         passed). With `state`: the open task runs in that state. Completed task runs are read from the feed."""
+    @overload
     @staticmethod
     def workflow_runs(
         *, workflow: AnyWorkflow | str | None = None, state: WorkflowRunStateCode | None = None,
-        end: RunEndKind | None = None, before: datetime | None = None,
-    ) -> RunFilter: ...
+        before: datetime | None = None,
+    ) -> RunFilter:
+        """The workflow runs in `state`, or every one. A run is in a state or it ended: `state` and `end` exclude each other."""
+    @overload
+    @staticmethod
+    def workflow_runs(
+        *, workflow: AnyWorkflow | str | None = None, end: RunEndKind | None = None, before: datetime | None = None,
+    ) -> RunFilter:
+        """The workflow runs that ended with `end`, or every one."""
     @staticmethod
     def quarantined(
         *, workflow: AnyWorkflow | str | None = None, reasons: frozenset[QuarantineReason] = ...,
@@ -1196,8 +1199,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         scheduler: Scheduler | None = None, app_databases: tuple[AppDatabase, ...] = (), telemetry: Telemetry = ...,
         value_codec: ValueCodec | None = None, refuse_sends_and_starts: bool = False, give_up_after: timedelta = ...,
     ) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
-        """Checks the configuration and the definitions. It opens no connection, and it reads no file but the source of
-        the bodies (the settings are parsed).
+        """Checks the configuration and the definitions. It reads the source files that declare the
+        definitions, and no database (the settings are parsed).
         `give_up_after`: 5 s by default; zero is one try, with no repeat. `refuse_sends_and_starts=True` refuses every
         call that makes a run
         (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy."""
@@ -1404,6 +1407,11 @@ class AsyncHorsies(AsyncNoWaitApp):
         self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]
     ) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
     @overload
+    async def step[S: Signal[Never]](
+        self, run: GraphRunRef[object, object], step: str, definition: type[S]
+    ) -> NodeReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
+        """One signal wait node of a graph run, by the signal that it waits for: `Completed` holds the payload."""
+    @overload
     async def end_hooks(self, run: AnyWorkflowRunRef, *, step: None = None) -> EndHooksReadOutcome:
         """The runs that the end hooks of `run` started."""
     @overload
@@ -1455,5 +1463,5 @@ class AsyncHorsies(AsyncNoWaitApp):
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
         `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`. A worker whose own command line no child can run again (an
         interactive interpreter, `-c`, a script from standard input, a missing script path): `InvalidCall`
-        `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts. A cancel of this
-        call is a stop request: the worker drains, and the cancel goes on after it."""
+        `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts. A cancelled `serve` stops the
+        worker as a stop signal does, waits for its end, and then raises the cancel."""

@@ -405,10 +405,6 @@ pub fn persist_ref(id: TaskRunId) -> PersistRef {
     isolated::PersistTask::ref_of(id)
 }
 
-pub fn quote_feed_definition() -> DefinitionRef<QuoteFeedRef> {
-    isolated::QuoteFeed::definition()
-}
-
 pub fn persist_definition() -> DefinitionRef<PersistRef> {
     isolated::PersistTask::definition()
 }

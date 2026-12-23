@@ -2,8 +2,7 @@
 //! read their frames, and name how each one ended.
 //!
 //! - [`spawner`]: the spawner thread, the one owner of every spawn, kill
-//!   and reap. It publishes each child's [`exit::ExitState`]. On Linux it
-//!   also runs the preload process and forks children from it.
+//!   and reap. It publishes each child's [`exit::ExitState`].
 //! - [`socket`]: the socket pair of a child, with explicit buffer sizes.
 //! - [`channel`]: the parent side of one child: the reader task, the frame
 //!   writer, and the verdict rules after an exit, an EOF or a bad frame.
@@ -65,10 +64,12 @@ pub use relay::{
 };
 #[cfg(test)]
 pub use socket::SOCKET_BUFFER_BYTES;
-pub use source::{ChildSource, SpawnFuture};
+pub use source::ChildSource;
+#[cfg(test)]
+pub use source::SpawnFuture;
 #[cfg(test)]
 pub use spawner::KillOutcome;
 pub use spawner::{
-    wait_for_exit, ChildCommand, ChildId, PreloadMode, PreloadPlan, SpawnError, SpawnedChild,
-    Spawner, SpawnerHandle, SpawnerStartError, SpawnerStopReport,
+    wait_for_exit, ChildCommand, ChildId, SpawnError, SpawnedChild, Spawner, SpawnerHandle,
+    SpawnerStartError, SpawnerStopReport,
 };

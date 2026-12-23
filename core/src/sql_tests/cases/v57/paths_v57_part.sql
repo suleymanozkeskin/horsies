@@ -502,8 +502,8 @@ END $f$;
 -- the reply to a received signal; the caller's wait read
 ------------------------------------------------------------------------------------------------------------------------
 
--- The reply frontier: the reply row (ON CONFLICT DO NOTHING RETURNING) and the reply step (kind 23,
--- completed, or failed with SIGNAL_ALREADY_REPLIED); for a signal that a durable function sent, S(requester) in
+-- The reply frontier: the reply row (ON CONFLICT DO NOTHING RETURNING) and the completed reply step (kind 10); a second
+-- reply finds the row and writes nothing (SIGNAL_ALREADY_REPLIED); for a signal that a durable function sent, S(requester) in
 -- ascending order and the requester's inbox item of kind 6 (nothing for a requester that ended). Returns the answer.
 CREATE FUNCTION a55_reply(p_run uuid, p_dedup uuid, p_step int) RETURNS text LANGUAGE plpgsql AS $f$
 DECLARE s record; v_n int;
@@ -517,9 +517,9 @@ BEGIN
         retention_class_id) VALUES (p_run, p_dedup, s.signal_seq, horsies_now(), p_step, 3)
     ON CONFLICT DO NOTHING;
     GET DIAGNOSTICS v_n = ROW_COUNT;
+    IF v_n = 0 THEN RETURN 'refused, nothing written: SIGNAL_ALREADY_REPLIED'; END IF;
     INSERT INTO horsies_workflow_run_steps (workflow_run_id, task_run_id, child_workflow_run_id, input_digest, target_workflow_run_id, due_at, started_at, ended_at, inline_attempt_claimed_at, inline_attempt_began_at, inline_attempt_claim_generation, step_seq, ended_rank, input_rank_bound, segment, remaining_members, remaining_dependencies, succeeded_dependencies, failed_dependencies, kind, state, retention_class_id, static_input, signal_name_ids, wait_member_step_seqs, hook_target_ids, change_target_ids, change_fact_kinds, change_value_name_ids, signal_match_key_digests, span_id, wake_up_span_id)
-    VALUES (p_run, NULL, NULL, md5('reply' || p_step)::uuid, NULL, NULL, horsies_now(), horsies_now(), NULL, NULL, NULL, p_step, p_step, NULL, 1, NULL, NULL, NULL, NULL, 10, CASE WHEN v_n = 1 THEN 4 ELSE 5 END, 3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, horsies_mint_span_id(), horsies_mint_span_id());  -- the reply step is kind 10
-    IF v_n = 0 THEN RETURN 'refused (recorded): SIGNAL_ALREADY_REPLIED'; END IF;
+    VALUES (p_run, NULL, NULL, md5('reply' || p_step)::uuid, NULL, NULL, horsies_now(), horsies_now(), NULL, NULL, NULL, p_step, p_step, NULL, 1, NULL, NULL, NULL, NULL, 10, 4, 3, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, horsies_mint_span_id(), horsies_mint_span_id());  -- the reply step is kind 10
     IF s.sent_by_workflow_run_id IS NOT NULL AND EXISTS (SELECT 1 FROM horsies_workflow_runs
             WHERE id = s.sent_by_workflow_run_id AND retention_class_id = 3 AND ended_at IS NULL) THEN
         INSERT INTO horsies_workflow_run_inbox (workflow_run_id, seq, other_run_id, signal_seq, step_seq, kind, outcome_kind, command, ending_task_policy, fact_kind)

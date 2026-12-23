@@ -257,6 +257,17 @@ async fn a_rerun_in_a_caller_transaction_by_a_ref_of_another_definition_names_th
         let mut caller = rt.app().transaction(&mut transaction);
         names_the_definition("a task", caller.rerun(&task, "again").await, TASK);
         names_the_definition("a workflow", caller.rerun(&flow, "again").await, FLOW);
+        let key = Once::keep("again", DAY);
+        names_the_definition(
+            "a task with a key",
+            caller.rerun_keyed(&task, key.clone(), "again").await,
+            TASK,
+        );
+        names_the_definition(
+            "a workflow with a key",
+            caller.rerun_keyed(&flow, key, "again").await,
+            FLOW,
+        );
     })
     .await;
 }

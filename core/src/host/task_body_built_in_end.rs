@@ -38,6 +38,7 @@ pub fn task_body_built_in_end(code: BuiltInCode, message: String) -> RawTaskResu
         | BuiltInCode::TaskStuck
         | BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
         | BuiltInCode::InlineStepStoppedByDatabaseFailure
+        | BuiltInCode::StepTransactionAborted
         | BuiltInCode::AttemptCrashedItsChildProcess
         | BuiltInCode::AttemptLostWithSharedChildProcess
         | BuiltInCode::AttemptLostWhenReusedChildProcessDied

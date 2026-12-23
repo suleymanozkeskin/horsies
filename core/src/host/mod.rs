@@ -102,9 +102,9 @@ pub use crate::worker::executor::child_host::{
     ChildHostExit, ChildHostFacts, ChildLogSetup, ChildMode, ChildStartFacts, ChildStartFuture,
     ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope, EventHandlerRefused,
     EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource,
-    HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostStopState, HostWork,
-    HostWorkRefused, NamedChildStartHook, RunCancelSignal, RunCancelState, RunHandle,
-    RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest, RunWorkflow,
+    HostCoreRead, HostCoreState, HostCoreStop, HostCoreWatch, HostLoop, HostLoopProgram,
+    HostStopState, HostWork, HostWorkRefused, NamedChildStartHook, RunCancelSignal, RunCancelState,
+    RunHandle, RunHandleRefused, RunSignalRefused, RunSpawnRefused, RunStopRequest, RunWorkflow,
     WorkStopCause, CHILD_MODE_ARGUMENT, CHILD_START_HOOK_BOUND, MAX_RUN_WORK,
 };
 // The end path of a body that returned: the client asks the latch before it
@@ -114,6 +114,7 @@ pub use crate::worker::executor::child_host::{
     EndPathStep, LoopSpanDefect,
 };
 pub use crate::worker::executor::supervisor::ChildCommand;
+pub use crate::worker::served_app::{ServedApp, ServedDefinitions};
 // The fencing token of an attempt (`run_fencing_token`) and the failure of a
 // child workflow that a task error carries.
 pub use crate::core::task::{
@@ -129,10 +130,9 @@ pub use crate::core::workflow::{WorkflowDefinitionError, WorkflowVersionNumber};
 pub use crate::workflow_engine::durable::database_step::DatabaseStepTx;
 pub use crate::workflow_engine::durable::recorded_calls::{
     DurableSignalOrStartRequest, KeptUntil, RecordedEndRequest, RecordedLimit, RecordedRead,
-    RecordedReadRefusal, RecordedReadTarget, RecordedReadWhat, RecordedReply, RecordedRunRefusal,
-    RecordedSend, RecordedSignal, RecordedSignalOrStart, RecordedSignalOrStartRefusal,
-    RecordedSignalRefusal, RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand,
-    ReplayedRunState,
+    RecordedReadRefusal, RecordedReadTarget, RecordedReadWhat, RecordedRunRefusal, RecordedSend,
+    RecordedSignal, RecordedSignalOrStart, RecordedSignalOrStartRefusal, RecordedSignalRefusal,
+    RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand, ReplayedRunState,
 };
 pub use crate::workflow_engine::durable::waits::{
     ChangeAnswer, ChangeOfMember, ReceivedSignal, SignalArrival, WaitAllAnswer,
@@ -168,11 +168,10 @@ pub use crate::core::workflow::summary::{SubWorkflowSummary, SummaryRefused};
 pub use crate::workflow_engine::args_merge::NodeInputBinding;
 pub use crate::workflow_engine::change_waiters::{
     ChangeMemberRefusal, EndFailure, FailureMessage, ObservedFact, SeenToken, TaskEndFailure,
-    TaskEndOutcome, TaskRunFact, TaskRunLocation, WatchedFact, WorkflowRunFact,
+    TaskEndOutcome, TaskRunFact, TaskRunLocation, TokenMismatch, WatchedFact, WorkflowRunFact,
 };
 pub use crate::workflow_engine::durable::{
-    DatabaseStepConfig, DeferredCallCause, DurablePublishOutcome, DurableStepKind, HookSubject,
-    InlineStepConfig,
+    DatabaseStepConfig, DeferredCallCause, DurableStepKind, HookSubject, InlineStepConfig,
 };
 pub use crate::workflow_engine::graph_blueprint_data::{
     parse_graph_blueprint_data, GraphBlueprintDataRefused, GraphTextBuilder, GraphTextFailure,

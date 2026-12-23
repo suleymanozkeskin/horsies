@@ -56,6 +56,8 @@ EXIT_USAGE_INVALID: Final[int] = _core.check_exit_code_named('USAGE_INVALID')
 """The command line was called wrong (`EX_USAGE` of sysexits.h): no other cause shares this code. The statuses above
 and this one are the closed `CheckExitCode` set of the core; `worker` has its own set, `WorkerExitCode`."""
 EXIT_IMPORT_ERROR: Final[int] = _core.check_exit_code_named('APP_IMPORT_RAISED')
+EXIT_CHECK_CRASHED: Final[int] = _core.check_exit_code_named('CHECK_CRASHED')
+"""The check did not come to an end: an exception went through it. No CI job that accepts findings accepts this status."""
 EXIT_TOOL_FAILED: Final[int] = 1
 """`skills install` and `get-docs` give this for every failure: a refused install, no matching tag, a failed download or write."""
 WORKER_EXIT_MODULE_IMPORT_FAILED: Final[int] = WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.MODULE_IMPORT_FAILED]
@@ -178,6 +180,12 @@ def _write_import_error(error: BaseException) -> None:
     sys.stderr.write(f'APP_IMPORT_RAISED: {error}\n')
 
 
+def _write_crash(name: str, error: Exception) -> None:
+    """Writes the traceback of `error`, then `<name>: <type>: <text>`. Effects: stderr only."""
+    traceback.print_exception(error)
+    sys.stderr.write(f'{name}: {type(error).__name__}: {error}\n')
+
+
 def _cmd_check(locator: str, *, live: bool) -> int:
     try:
         obj = load_app_object(locator)
@@ -185,6 +193,15 @@ def _cmd_check(locator: str, *, live: bool) -> int:
         _write_import_error(exc)
         return EXIT_IMPORT_ERROR
 
+    try:
+        return _check_of_app(obj, live=live)
+    except Exception as crash:
+        _write_crash('CHECK_CRASHED', crash)
+        return EXIT_CHECK_CRASHED
+
+
+# SAFETY: `obj` is what the locator of the user names, of any type: the function checks its class and refuses another one.
+def _check_of_app(obj: object, *, live: bool) -> int:
     if isinstance(obj, Definitions):
         if live:
             sys.stderr.write('live check requires an AsyncHorsies or Horsies app, not Definitions\n')
@@ -240,6 +257,15 @@ def _import_and_serve(locator: str) -> int:
         _write_import_error(exc)
         return WORKER_EXIT_MODULE_IMPORT_FAILED
 
+    try:
+        return _serve_app(obj)
+    except Exception as crash:
+        _write_crash('WORKER_DEFECT', crash)
+        return WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.WORKER_DEFECT]
+
+
+# SAFETY: `obj` is what the locator of the user names, of any type: the function checks its class and refuses another one.
+def _serve_app(obj: object) -> int:
     if isinstance(obj, Horsies):
         with obj:
             res = obj.serve()

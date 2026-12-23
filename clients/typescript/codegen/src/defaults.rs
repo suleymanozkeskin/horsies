@@ -283,7 +283,7 @@ mod tests {
         let rendered = render_defaults_module();
         for expected in [
             "export const CLIENT_DEFAULTS = {",
-            "export const DATABASE_POOL_SIZE = 5;",
+            "export const DATABASE_POOL_SIZE = 15;",
             "export const WORKFLOW_MAX_STEPS_PER_SEGMENT = 1000;",
             "export const CLUSTER_STORED_VALUE_LIMIT_BYTES = 8_388_608;",
             "export const GRAPH_JOIN_TREE_MAX_DEPTH = 16;",

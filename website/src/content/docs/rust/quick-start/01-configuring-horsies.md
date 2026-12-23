@@ -45,7 +45,7 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 }
 ```
 
-- `Definitions::new().task::<T>()` adds a queued task. `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.durable_function::<T>()`, `.graph::<T>()` and `.schedule(schedule)` add the other kinds. A definition that another definition uses must be listed (`DEFINITION_REFERENCED_NOT_LISTED`).
+- `Definitions::new().task::<T>()` adds a queued task. `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.durable_function::<T>()`, `.graph::<T>()` and `.schedule(schedule)` add the other kinds. A definition that another definition uses must be listed: `check` and `create` refuse it otherwise.
 - `Definitions::default_retention(Retention::days(7))` sets the retention of every definition that chose none. The default is 7 days.
 - `Client::create` checks the config and the definitions and gives `Ok(client)` or `Err(InvalidConfig)` with every problem in `invalid.problems`, each with its place in the code. A client with no `worker` only sends, reads and commands; a client with a `worker` can also `serve()`.
 - `Database::new(url)` accepts builder calls including `.pool_size(n)`, `.acquire_timeout(duration)`, `.recycle_after(duration)`, `.tcp_user_timeout(duration)`, `.log_statements(bool)` and `.pooler_session_url(url)` for a direct listener session URL behind a transaction pooler.

@@ -31,6 +31,7 @@ use crate::call::thrown::{Envelope, NativeThrown};
 use crate::child::boot_failure::note_host_started;
 use crate::child::exit::{child_process_exit, hold_socket, spawn_host_thread, FlushBound};
 use crate::child::loop_watch::make_host_loop;
+use crate::client::CoreClient;
 use crate::logging::bridge::{child_log_setup, started_log};
 use crate::process_core::panic_rule::{fix_panic_rule, install_panic_hook};
 use crate::process_core::runtime::task_child_core_state;
@@ -87,15 +88,18 @@ fn build_child_args(socket_fd: i32, worker_pid: u32) -> Result<ChildArgs, String
 
 /// Serve as a worker child host on its dedicated thread (`horsies-child-host`),
 /// resolving the returned Promise with the child exit code once the host ends.
+/// `client` is the client of the app: a child whose app is not the app of its
+/// worker takes no work.
 #[napi(ts_return_type = "Promise<NativeEnvelope<number>>")]
 #[allow(
     clippy::too_many_arguments,
-    reason = "N-API child host entry takes child args, manifest, callbacks, notice handlers, and flush bound"
+    reason = "N-API child host entry takes child args, client, manifest, callbacks, notice handlers, and flush bound"
 )]
 pub fn serve_child<'env>(
     env: &'env Env,
     socket_fd: i32,
     worker_pid: u32,
+    client: &CoreClient,
     code_manifest_json: String,
     callbacks: Option<NativeHostCallbacks<'env>>,
     notice_handler_names: Vec<String>,
@@ -104,6 +108,7 @@ pub fn serve_child<'env>(
     hostname: Option<String>,
 ) -> napi::Result<Object<'env>> {
     let (deferred, promise) = env.create_deferred()?;
+    let served_app = client.served_app();
     let setup = (|| -> Result<_, String> {
         let child_args = build_child_args(socket_fd, worker_pid)?;
         let flush_bound = FlushBound::of_millis(flush_bound_ms)
@@ -184,6 +189,7 @@ pub fn serve_child<'env>(
             event_loop: EventLoopWatch::Host(Arc::clone(&host_loop)),
             exit: child_process_exit(),
             host_core: HostCoreWatch::Host(Arc::new(read_host_core_state)),
+            served_app,
         };
         let app = ChildApp {
             code: app_code,

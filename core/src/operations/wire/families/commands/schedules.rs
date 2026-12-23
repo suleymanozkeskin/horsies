@@ -46,9 +46,6 @@ use crate::operations::commands::{
     ResumeSchedule, ScheduleCreated, ScheduleDefinition, ScheduleFired, ScheduleStateRead,
 };
 use crate::operations::wire::families::sends::answers::u32_of;
-use crate::operations::wire::families::sends::resolve::{
-    task_not_registered, workflow_version_not_registered,
-};
 use crate::operations::wire::operation::{
     built, BuildContext, BuildFailure, BuildFuture, ReachedFrom, WireCallKind, WireOperation,
 };
@@ -62,8 +59,8 @@ use crate::refusal::{
     CallField, Failure, NameKind, RefusalKind, RefusalOf, RegisteredName, RunId, SubjectTarget,
 };
 use crate::worker::scheduler::calculator::{
-    canonical_pattern_text, parse_schedule_pattern, parse_timezone, SCHEDULE_PATTERN_MAX_BYTES,
-    SCHEDULE_TIMEZONE_MAX_BYTES,
+    canonical_pattern_text, parse_schedule_pattern, parse_timezone, SCHEDULE_TIMEZONE_MAX_BYTES,
+    STORED_PATTERN_MAX_BYTES,
 };
 use crate::{wire_answer, wire_answer_rw, wire_choice, wire_request, wire_union_rw};
 
@@ -256,15 +253,15 @@ impl WriteWire for RetentionArgs {
 
 /// The pattern of a schedule: its JSON document (`{"kind": "interval",
 /// "every": "PT30S"}`), or a JSON text of the five-field crontab form
-/// (`"0 * * * *"`, v9 `SchedulePattern.cron`). Both are checked and bounded as
-/// the stored text is.
+/// (`"0 * * * *"`, v9 `SchedulePattern.cron`). An expression has its own bound,
+/// and the stored form of both is checked and bounded.
 #[derive(Clone)]
 pub struct PatternDocument(pub SchedulePattern);
 
 impl WireShape for PatternDocument {
     const SHAPE: WireType = WireType::Document {
         name: "SchedulePattern",
-        max_bytes: SCHEDULE_PATTERN_MAX_BYTES,
+        max_bytes: STORED_PATTERN_MAX_BYTES,
     };
 }
 
@@ -509,6 +506,17 @@ static WORKFLOW_TARGET_RETENTION: TypedStatement = TypedStatement::new(
     &[ParameterType::Text, ParameterType::Int2],
 );
 
+/// The refusal of a schedule whose target cannot run: no worker registered it
+/// as a queued task, or as a workflow with this version. The store of a
+/// schedule gives the same code for the target of a call that names a
+/// retention. Pure.
+fn target_not_registered(detail: &str) -> Failure {
+    Failure::refused(
+        RefusalKind::Deploy(DeployCode::ScheduleTargetNotRegistered),
+        detail,
+    )
+}
+
 async fn task_target_retention_class_id<O: CoreOperation>(
     connected: &Connected,
     task_name: &str,
@@ -528,15 +536,16 @@ async fn task_target_retention_class_id<O: CoreOperation>(
     .await
     .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
-        return Err(task_not_registered(task_name));
+        return Err(target_not_registered(&format!(
+            "no worker registered the task {task_name}; a worker registers its definitions when it starts"
+        )));
     };
     let kind: i16 = column(&row, &TASK_TARGET_RETENTION, "kind")
         .map_err(|error| BrokerError::from(error).failure(&site))?;
     if kind != 1 {
-        return Err(Failure::refused(
-            RefusalKind::Deploy(DeployCode::TaskNotQueued),
-            &format!("task {task_name} is not a queued task"),
-        ));
+        return Err(target_not_registered(&format!(
+            "task {task_name} is not a queued task"
+        )));
     }
     let class_id: Option<i16> = column(&row, &TASK_TARGET_RETENTION, "retention_class_id")
         .map_err(|error| BrokerError::from(error).failure(&site))?;
@@ -570,7 +579,9 @@ async fn workflow_target_retention_class_id<O: CoreOperation>(
     .await
     .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
-        return Err(workflow_version_not_registered(workflow_name, version));
+        return Err(target_not_registered(&format!(
+            "no worker registered version {version} of the workflow {workflow_name}; a worker registers its definitions when it starts"
+        )));
     };
     column(&row, &WORKFLOW_TARGET_RETENTION, "retention_class_id")
         .map_err(|error| BrokerError::from(error).failure(&site))

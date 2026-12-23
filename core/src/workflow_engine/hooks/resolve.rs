@@ -10,6 +10,9 @@
 //! rows exist while the hook run lives: a hook run keeps its tree's range
 //! open. Reads only.
 //!
+//! A step whose start was refused has no task run and no child run. Its hook runs
+//! store its whole end ([`super::refused_step`]), and nothing is read for it.
+//!
 //! A run end whose run is itself a hook workflow run stores no input value:
 //! its input is the end that its own reference names, resolved the same way
 //! in the same snapshot, down to a subject whose input is a value. Each such
@@ -40,6 +43,7 @@ use crate::workflow_engine::hooks::end_cause::{
 use crate::workflow_engine::hooks::input_text::{end_hook_input_text, EndHookInputTextError};
 use crate::workflow_engine::hooks::model::{HookRun, HookSubject};
 use crate::workflow_engine::hooks::reference::EndHookReference;
+use crate::workflow_engine::hooks::refused_step::{RefusedStepEnd, REFUSED_STEP_END_FORMAT};
 use crate::workflow_engine::signals::{workflow_run_leaves_in, WorkflowRunLeaves};
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 
@@ -81,8 +85,8 @@ enum StoredRunInput {
         stored: Vec<u8>,
         context: CodecContext,
     },
-    /// A hook run's reference to its own subject.
-    Reference(EndHookReference),
+    /// The run is a hook run: the end of its own subject.
+    HookSubject(StoredHookSubject),
 }
 
 /// The end of a run, as a run hook receives it. `Input` is
@@ -217,11 +221,14 @@ pub struct ResolvedStepEnd {
     pub ended_at: DateTime<Utc>,
 }
 
-/// The input of a hook run, resolved from its reference.
+/// The input of a hook run: its subject's end, from the rows that its reference
+/// names, or as the hook run stores it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedEndHookInput {
     Run(ResolvedRunEnd),
     Step(ResolvedStepEnd),
+    /// The end of a step whose start was refused.
+    RefusedStep(RefusedStepEnd),
 }
 
 /// A reference that does not resolve.
@@ -282,12 +289,16 @@ pub(crate) async fn resolve_end_hook_input_in(
                 let input = ResolvedRunInput::Value { stored, context };
                 break ResolvedEndHookInput::Run(end.with_input(input));
             }
-            StoredRunInput::Reference(inner) => {
+            StoredRunInput::HookSubject(StoredHookSubject::Reference(inner)) => {
                 if hook_subjects.len() >= HOOK_SUBJECT_CHAIN_MAXIMUM {
                     return Err(BrokerError::from(chain_too_long(reference, inner)).into());
                 }
                 next = inner;
                 hook_subjects.push(end);
+            }
+            StoredRunInput::HookSubject(StoredHookSubject::RefusedStep(refused)) => {
+                hook_subjects.push(end);
+                break ResolvedEndHookInput::RefusedStep(refused);
             }
         }
     };
@@ -355,12 +366,21 @@ async fn resolve_one_end_in(
     }
 }
 
-/// The stored input of a hook run (origin 5 or 6): the reference to the end of
-/// its subject.
+/// The subject of a hook run, from its stored input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum StoredHookSubject {
+    /// The reference to the rows of its end.
+    Reference(EndHookReference),
+    /// The end of a step whose start was refused, which has no rows to read.
+    RefusedStep(RefusedStepEnd),
+}
+
+/// The stored input of a hook run (origin 5 or 6): the end of its subject, in one
+/// of the forms of [`StoredHookSubject`].
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct StoredHookInput<'a> {
     pub hook_run: HookRun,
-    pub reference: &'a [u8],
+    pub stored: &'a [u8],
 }
 
 impl StoredHookInput<'_> {
@@ -372,14 +392,19 @@ impl StoredHookInput<'_> {
         }
     }
 
-    /// The reference. The engine writes it. Pure.
+    /// The subject. The engine writes it. Pure.
     ///
-    /// Errors: bytes that are no end hook reference.
-    fn decode(&self) -> Result<EndHookReference, ContractBreach> {
-        EndHookReference::decode(self.reference).map_err(|cause| {
-            let subject = format!("the stored input of {}", self.hook_run_text());
-            ContractBreach::does_not_decode(subject, cause)
-        })
+    /// Errors: bytes that hold no subject.
+    fn decode(&self) -> Result<StoredHookSubject, ContractBreach> {
+        let subject = || format!("the stored input of {}", self.hook_run_text());
+        match self.stored.first() {
+            Some(&REFUSED_STEP_END_FORMAT) => RefusedStepEnd::decode(self.stored)
+                .map(StoredHookSubject::RefusedStep)
+                .map_err(|cause| ContractBreach::does_not_decode(subject(), cause)),
+            Some(_) | None => EndHookReference::decode(self.stored)
+                .map(StoredHookSubject::Reference)
+                .map_err(|cause| ContractBreach::does_not_decode(subject(), cause)),
+        }
     }
 }
 
@@ -404,7 +429,8 @@ pub(crate) async fn resolve_end_hook_input_text(
 
 /// The input text of the hook run of `stored`, read in `tx`. Reads only.
 ///
-/// The engine writes the reference, and a live hook run keeps its tree's
+/// A refused step has its end in the stored input itself, and nothing is read. For
+/// every other subject the engine writes a reference, and a live hook run keeps its tree's
 /// range open, so the subject's rows are there. A rerun source reads its own
 /// row in the same range, so the same holds for it.
 ///
@@ -418,7 +444,14 @@ pub(crate) async fn resolve_end_hook_input_text_in(
     codec: Option<&dyn ValueCodec>,
     deadline: WorkDeadline,
 ) -> Result<Result<Vec<u8>, EndHookInputTextError>, BrokerError> {
-    match resolve_end_hook_input_in(tx, log, stored.decode()?, deadline).await {
+    let reference = match stored.decode()? {
+        StoredHookSubject::Reference(reference) => reference,
+        StoredHookSubject::RefusedStep(refused) => {
+            let resolved = ResolvedEndHookInput::RefusedStep(refused);
+            return Ok(end_hook_input_text(&resolved, codec)?);
+        }
+    };
+    match resolve_end_hook_input_in(tx, log, reference, deadline).await {
         Ok(resolved) => Ok(end_hook_input_text(&resolved, codec)?),
         Err(ResolveEndHookInputError::Database(cause)) => Err(cause),
         Err(ResolveEndHookInputError::SubjectNotResolvable { reference, cause }) => {
@@ -557,11 +590,11 @@ async fn read_run_end_in(
 }
 
 /// The stored input of the ended run of `row`: a value with its codec
-/// context, or the reference of a hook run to its own subject. Pure.
+/// context, or the subject of a hook run. Pure.
 ///
 /// Errors: a column that does not decode; an origin outside the run table's
-/// CHECK, a scheduled run with no schedule name, a hook run whose input is no
-/// end hook reference.
+/// CHECK, a scheduled run with no schedule name, a hook run whose input
+/// holds no subject.
 fn stored_run_input(
     run: Uuid,
     root_workflow_run_id: Uuid,
@@ -581,12 +614,12 @@ fn stored_run_input(
     let stored: Vec<u8> = run_end_column(row, "input")?;
     match owner.input_form()? {
         StoredInputForm::Value(context) => Ok(StoredRunInput::Value { stored, context }),
-        StoredInputForm::SubjectReference => {
+        StoredInputForm::HookSubject => {
             let input = StoredHookInput {
                 hook_run: HookRun::Workflow(run),
-                reference: &stored,
+                stored: &stored,
             };
-            Ok(StoredRunInput::Reference(input.decode()?))
+            Ok(StoredRunInput::HookSubject(input.decode()?))
         }
     }
 }

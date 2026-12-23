@@ -1672,7 +1672,8 @@ async fn on_loop_blocked(generation: &mut Generation, blocked: BlockedLoop) {
                 holder = ?blocked.holder,
                 location = %blocked.location,
                 tasks = generation.runs.count(),
-                "the event loop of a shared child did not turn; killing the child",
+                "the event loop of a shared child did not turn at {}; killing the child",
+                blocked.location,
             );
             send_kill(generation, KillReason::BlockedLoop(blocked)).await;
         }
@@ -1686,8 +1687,9 @@ async fn on_loop_blocked(generation: &mut Generation, blocked: BlockedLoop) {
                 holder = ?blocked.holder,
                 location = %blocked.location,
                 tasks = generation.runs.count(),
-                "the event loop of a shared child did not turn; the child was killed as frozen \
+                "the event loop of a shared child did not turn at {}; the child was killed as frozen \
                  before its report was read",
+                blocked.location,
             );
             *reason = KillReason::BlockedLoop(blocked);
         }

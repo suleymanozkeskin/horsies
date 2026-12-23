@@ -19,6 +19,8 @@ A task run ends in one of six ways. Each way has its own type, so a `match` over
 | Cancelled | `NotCompleted(Cancelled(code=...))` | An operator, another run, or the workflow run that owns the step. A delayed run that arrives at a full run limit also ends cancelled. |
 | Deadline passed | `NotCompleted(DeadlinePassed(code=...))` | The deadline passed before an attempt could begin. |
 
+The traceback of an unhandled exception is in the log of the worker. See [A Body That Raises](/horsies/observability/logs/#a-body-that-raises).
+
 A declared error is part of the contract of the task. Every other end is a fact about the run, not a value that the body chose.
 
 ## A Complete Example
@@ -241,7 +243,7 @@ until_stopped: cancelled with TASK_RUN_CANCELLED_BY_OPERATOR
 
 ## Declared Errors
 
-A declared error is a class that extends `horsies.Error` and names its code: `class OutOfStock(horsies.Error, code="OUT_OF_STOCK"): sku: str`. Its fields are a frozen dataclass.
+A declared error is a class that extends `horsies.Error` and names its code: `class OutOfStock(horsies.Error, code="OUT_OF_STOCK"): sku: str`. Its fields are a frozen dataclass. Two errors of one definition have two codes (`ERROR_CODE_REPEATED`); two definitions can each have an error with the same code.
 
 - The task lists the class in its result type: `TaskResult[Reservation, OutOfStock]`. Several errors are a union: `TaskResult[T, A | B]`.
 - The body returns `Err(OutOfStock(sku=...))`. The run ends, and `app.wait` gives the instance itself.
@@ -271,12 +273,13 @@ A failed run carries `SystemFailure(code=...)`, or `FailedOutcomeReturned(cause=
 A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call gives an outcome value, as in a producer. The body must look at it:
 
 - A failed outcome that the body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A `Maybe...` outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.
+- A look is a class pattern or an `isinstance` that matches the outcome, a read of one of its fields (`outcome.reason`, `maybe.run`, the data of a declared error), a return of it, or `ignore(outcome)`. So a body can ask for the good case first and use `end.reason` of the rest. `case _:` is no look, and neither is a log line, a text or a comparison of the outcome.
 - A body may return a failed outcome that the next attempt can repeat safely: a `Not...` outcome, or the `Maybe...` of a keyed call. The attempt ends with `FAILED_OUTCOME_RETURNED` (the reason `FailedOutcomeReturned`), and the retry policy decides. The `Maybe...` of a call with no key is not in the return type: a repeat could write twice. Handle an unkeyed send, start, signal or rerun with `attempt.app.repeat(maybe)`, or use a key. For a command or a schedule call, make the same call again (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)).
 - `ignore(outcome)` is the one deliberate discard. `_ = await attempt.app.send(...)` is not a discard: `horsies check` reports it with `OUTCOME_DISCARDED_WITHOUT_IGNORE`.
 
 ## Stop Requests
 
-`attempt.stop_request()` gives `StopRequested`, with its `cause` and `requested_at`, or `NoStopRequest`. A body that sees a request cleans up and returns the `StopRequested` value. The first request of an attempt stays, with one exception: a cancel, a timeout or a lost claim that comes after `WORKER_DRAINING` replaces it, and the next read gives the new cause. The attempt of an inline step gets a request at its own timeout and at the drain of its worker only. The cause decides the end:
+`attempt.stop_request()` gives `StopRequested`, with its `cause` and `requested_at`, or `NoStopRequest`. A body that sees a request cleans up and returns the `StopRequested` value. The first request of an attempt stays, with one exception: a cancel, a timeout or a lost claim that comes after `WORKER_DRAINING` replaces it, and the next read gives the new cause. An inline step gets these requests too, on the seat of its wake-up. The cause decides the end:
 
 | `StopCause` | Who asks | End |
 |-------------|----------|-----|
@@ -286,7 +289,7 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 | `STOPPED_BY_WORKFLOW_CODE` | The durable body stopped the step with `ctx.stop_steps`. | Cancelled, `STOPPED_BY_WORKFLOW_CODE` |
 | `TIMEOUT_PASSED` | The attempt passed its `timeout`. | Failed, `TASK_TIMEOUT` |
 | `WAKE_UP_TIME_LIMIT` | The wake-up that runs the inline step passed its time limit. | Failed, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` |
-| `WORKER_DRAINING` | The worker drains. | No end: the attempt is released. The step of a durable function runs again in the next wake-up of its run |
+| `WORKER_DRAINING` | The worker drains. | No end: the attempt is released. An inline step runs again in the next wake-up of its run |
 | `CLAIM_LOST` | The attempt lost its claim. | No end by this attempt: its writes are refused |
 
 - After a cancel, a timeout or a lost claim, horsies drops every value that the body returns.

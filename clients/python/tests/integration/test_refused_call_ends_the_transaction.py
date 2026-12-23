@@ -226,7 +226,7 @@ async def test_a_step_that_returns_a_value_after_a_refused_call_ends_as_a_failur
         assert isinstance(idle, horsies.Ok), idle
         ended = await rt.app.wait(started.run, max_wait=timedelta(seconds=5))
         assert isinstance(ended, horsies.Completed), ended
-        assert ended.value == ['NOT_COMPLETED', 'UNHANDLED_EXCEPTION'], ended
+        assert ended.value == ['NOT_COMPLETED', 'STEP_TRANSACTION_ABORTED'], ended
         assert await _stored(db_url) == (0, 0)
 
 

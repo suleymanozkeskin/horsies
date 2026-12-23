@@ -27,6 +27,15 @@ use crate::check::DefinitionSite;
 /// body are derived.
 pub const CHECK_INPUT_LIST_MAXIMUM: usize = 1_000;
 
+/// The most check inputs of one graph version. The check runs the builder of
+/// the graph one time for each, so the bound limits the time of one check.
+/// Declared bound of the API model (`check_inputs`, 1 to 100).
+pub const GRAPH_CHECK_INPUT_MAXIMUM: usize = 100;
+
+/// The most entries of each list of `Definitions`: its tasks, its workflow
+/// versions and its schedules. Declared bound of the API model (0 to 10,000).
+pub const DEFINITION_LIST_MAXIMUM: usize = 10_000;
+
 /// The deepest nesting that a client follows when it walks the builders of
 /// graphs that start child graphs (`CHILD_NESTING_CANNOT_END`). It equals the
 /// nesting depth that a run can reach (`CHILD_DEPTH_LIMIT_REACHED`).

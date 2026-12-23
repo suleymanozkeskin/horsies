@@ -7,9 +7,11 @@ from __future__ import annotations
 import asyncio
 import pathlib
 import signal
+import subprocess
 import time
 from typing import Never
 
+import psycopg
 import pytest
 
 import horsies
@@ -32,12 +34,22 @@ async def test_a_worker_that_stops_itself_by_liveness_writes_the_reason_to_stder
     async with running_worker(locator('live_slow_beat_app'), db_url, own_process_group=True) as worker:
         async with producer(apps.LIVE_DEFS, db_url) as app:
             await wait_for_live_worker(app)
-        worker.send_signal(signal.SIGSTOP)
-        try:
-            await asyncio.sleep(FROZEN_SECONDS)
-        finally:
-            worker.send_signal(signal.SIGCONT)
-        code = await asyncio.to_thread(worker.wait, 30)
+        # A beat that commits directly after the wake keeps the worker alive, which is right. The lock on the row of the
+        # worker lets no beat commit, so the worker has to stop itself.
+        async with await psycopg.AsyncConnection.connect(db_url) as holder:
+            await holder.execute('SET LOCAL idle_in_transaction_session_timeout = 0')
+            await holder.execute('SELECT worker_id FROM horsies.horsies_workers FOR UPDATE')
+            worker.send_signal(signal.SIGSTOP)
+            try:
+                await asyncio.sleep(FROZEN_SECONDS)
+            finally:
+                worker.send_signal(signal.SIGCONT)
+            try:
+                code = await asyncio.to_thread(worker.wait, 30)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+                _, stderr = await asyncio.to_thread(worker.communicate, timeout=10)
+                pytest.fail(f'the worker did not end; its stderr: {stderr}')
         _, stderr = await asyncio.to_thread(worker.communicate, timeout=10)
     assert code == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.SELF_STOPPED_BY_LIVENESS], (code, stderr)
     assert 'self-stopping' in stderr, stderr

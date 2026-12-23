@@ -249,7 +249,6 @@ export function program(mode: Mode, build: number): Program {
     deadline: WORKFLOW_DEADLINE,
     retention: RETENTION,
     signals: [Decision],
-    ...(build === EARLY_RETURN_BUILD ? { waitsOn: [intake, assess, review, pay] } : {}),
   });
 
   const claimBody = implement(claimFlow, async (ctx, value) => {

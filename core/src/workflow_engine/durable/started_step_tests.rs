@@ -51,6 +51,15 @@ async fn start_a_child_and_wait(fx: &DurableFixture) -> DurableWakeUpReport {
 
 /// The operator cancels `run`, running steps included.
 pub(super) async fn cancel(fx: &DurableFixture, run: uuid::Uuid) {
+    cancel_with(fx, run, EndingTaskPolicy::IncludeRunning).await;
+}
+
+/// The operator cancels `run`; `running_steps` says what its running steps do.
+pub(super) async fn cancel_with(
+    fx: &DurableFixture,
+    run: uuid::Uuid,
+    running_steps: EndingTaskPolicy,
+) {
     let command = WorkflowRunCommand {
         target: crate::broker::workflow_reads::WorkflowRunLocation {
             workflow_run_id: run,
@@ -59,9 +68,7 @@ pub(super) async fn cancel(fx: &DurableFixture, run: uuid::Uuid) {
         command_id: mint_workflow_id().expect("command id"),
         operator_reason: "cancel the parent".to_owned(),
         issuer: CommandIssuer::Operator,
-        action: WorkflowRunCommandAction::Cancel {
-            running_steps: EndingTaskPolicy::IncludeRunning,
-        },
+        action: WorkflowRunCommandAction::Cancel { running_steps },
     };
     let answer = Box::pin(run_workflow_run_command(
         &fx.pool,

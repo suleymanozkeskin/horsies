@@ -4,7 +4,9 @@
 //! no copy of the subject's end. Their `input` names the subject: its kind,
 //! the owner run, the owner's retention class, and the step number of a step
 //! hook. The begin of each attempt (or each wake-up of a hook workflow run)
-//! reads the referenced rows by primary key. Each outcome stays stored once.
+//! reads the referenced rows by primary key. Each outcome stays stored once. A step
+//! whose start was refused has no rows with its end: its hook runs store the end
+//! itself ([`super::refused_step`]).
 //!
 //! The bytes: the format byte, the subject kind byte (1 run end, 2 step end),
 //! the 16 owner run id bytes, the class as a big-endian `i16`, and for a step

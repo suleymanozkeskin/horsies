@@ -128,7 +128,7 @@ export async function runCase(case_: Case, driveCase: typeof drive = drive): Pro
 
       return { kind: "observed", seed: case_.seed, observation, driven };
     } finally {
-      await runtime.close();
+      await closeOfCase(runtime);
     }
   } finally {
     if (previousUrl === undefined) {
@@ -138,6 +138,18 @@ export async function runCase(case_: Case, driveCase: typeof drive = drive): Pro
     }
 
     await dropTempDatabase(opened.admin, opened.name);
+  }
+}
+
+/** Closes the runtime of a case. A case can arm a crash point that its work never reaches, or replace one: the driver
+ * reports each point as armed and as fired, so the defect of the close about it is no failure of the case. */
+async function closeOfCase(runtime: H.TestRuntime): Promise<void> {
+  try {
+    await runtime.close();
+  } catch (error) {
+    if (!(error instanceof H.HorsiesDefect) || !error.cause.includes("armed a fault that never happened")) {
+      throw error;
+    }
   }
 }
 

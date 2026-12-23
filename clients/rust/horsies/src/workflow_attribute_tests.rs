@@ -60,6 +60,8 @@ impl DurableFunction for Billing {
         }
         let _ = ctx.run_inline_step(Quote::inline_call(input)).await;
         let _ = ctx.patch_applies(Patch::new("inline")).await;
+        let _ = ctx.send(Charge::call(input)).await;
+        let _ = ctx.start(Billing::call(input)).await;
         Ok(input)
     }
 }
@@ -77,6 +79,13 @@ fn the_attribute_writes_the_patches_and_the_step_targets_of_the_body() {
         ]
     );
     assert_eq!(facts.inline_targets(), ["quote"]);
+    assert_eq!(
+        facts.sent_targets(),
+        [
+            crate::registry::WaitTargetData::Task("charge"),
+            crate::registry::WaitTargetData::Workflow("billing"),
+        ]
+    );
 }
 
 #[test]

@@ -2,7 +2,7 @@
 // loader uses it too.
 
 import { ClientDefect } from "../../thrown-errors.ts";
-import { thrownFacts } from "./thrown-facts.ts";
+import { thrownFacts } from "../../thrown-facts.ts";
 
 /** The `ClientDefect` of a value outside its declared type at the end of an exhaustive `switch`. */
 export function impossibleValueDefect(value: never): ClientDefect {

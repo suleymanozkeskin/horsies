@@ -8,7 +8,7 @@ import asyncio
 import time
 import uuid
 from datetime import datetime, timedelta
-from typing import Any, Final
+from typing import Any, Final, Never
 
 import psycopg
 import pytest
@@ -68,6 +68,19 @@ def signal_wait_due(url: str, runs: list[horsies.AnyWorkflowRunRef]) -> dict[str
             (ids,),
         ).fetchall()
     return {str(row[0]): row[1] for row in rows}
+
+
+async def check_wait_timed_out[S: horsies.Signal[Never]](
+    app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, node: str, signal: type[S]
+) -> None:
+    """The signal wait `node` failed because no signal came in its time."""
+    assert isinstance(run, horsies.GraphRunRef), run
+    read = await app.step(run, node, signal)
+    assert isinstance(read, horsies.Found), (node, read)
+    outcome = read.value.outcome
+    assert isinstance(outcome, horsies.NotCompleted), (node, outcome)
+    assert isinstance(outcome.reason, horsies.SystemFailure), (node, outcome)
+    assert outcome.reason.code is horsies.BuiltInCode.SIGNAL_WAIT_TIMED_OUT, (node, outcome)
 
 
 def sleep_due(url: str, run: horsies.AnyWorkflowRunRef) -> datetime | None:
@@ -141,12 +154,10 @@ async def test_sig_03_signal_wait_nodes_take_buffered_signals_by_match_key_and_t
         # the manager end, audit ran after both ends and read its outcome.
         finance_facts = await node_facts(app, run, 'finance')
         assert isinstance(finance_facts, horsies.StepEnded) and finance_facts.end is horsies.RunEndKind.FAILED, finance_facts
-        finance_step = await app.step(run, 'finance', prog.expense_approval)
-        assert isinstance(finance_step, horsies.Found), finance_step
-        finance_outcome = finance_step.value.outcome
-        assert isinstance(finance_outcome, horsies.NotCompleted), finance_outcome
-        assert isinstance(finance_outcome.reason, horsies.SystemFailure), finance_outcome
-        assert finance_outcome.reason.code is horsies.BuiltInCode.SIGNAL_WAIT_TIMED_OUT, 'code of the timed out signal wait: ' + str(finance_outcome)
+        await check_wait_timed_out(app, run, 'finance', FinanceApproval)
+        assert isinstance(run, horsies.GraphRunRef), run
+        manager = await app.step(run, 'manager', ManagerApproval)
+        assert isinstance(manager, horsies.Found) and manager.value.outcome == horsies.Completed(approval), manager
         book = await node_facts(app, run, 'book')
         assert isinstance(book, horsies.StepSkipped), book
         events = await inv.history(app, run)
@@ -297,13 +308,8 @@ async def test_sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_ou
                 assert facts.end is horsies.RunEndKind.FAILED, (label, facts)
                 # guarantee: G04p
                 assert consumed == [], (label, events)
-                read = await app.step(run, 'wait', prog.signal_race)
-                assert isinstance(read, horsies.Found), (label, read)
-                outcome = read.value.outcome
-                assert isinstance(outcome, horsies.NotCompleted), (label, outcome)
-                assert isinstance(outcome.reason, horsies.SystemFailure), (label, outcome)
                 # guarantee: G04p
-                assert outcome.reason.code is horsies.BuiltInCode.SIGNAL_WAIT_TIMED_OUT, (label, outcome)
+                await check_wait_timed_out(app, run, 'wait', RaceSignal)
                 if isinstance(answer, horsies.Signaled):
                     assert len(accepted) == 1, (label, accepted)
                     assert accepted[0].delivery is horsies.SignalDelivery.BUFFERED, (label, accepted)
@@ -341,12 +347,7 @@ async def test_sig_03_a_signal_racing_a_signal_wait_timeout_gives_exactly_one_ou
         assert end == horsies.Completed(RaceDone(label=EQUAL_LABEL)), end
         facts = await node_facts(app, equal, 'wait')
         assert isinstance(facts, horsies.StepEnded) and facts.end is horsies.RunEndKind.FAILED, facts
-        read = await app.step(equal, 'wait', prog.signal_race)
-        assert isinstance(read, horsies.Found), read
-        outcome = read.value.outcome
-        assert isinstance(outcome, horsies.NotCompleted), outcome
-        assert isinstance(outcome.reason, horsies.SystemFailure), outcome
-        assert outcome.reason.code is horsies.BuiltInCode.SIGNAL_WAIT_TIMED_OUT, outcome
+        await check_wait_timed_out(app, equal, 'wait', RaceSignal)
         await inv.check_signals_once(app, equal, [(horsies.SignalDelivery.BUFFERED, inv.SignalResolution.NOT_CONSUMED_AT_END)])
         inv.check_effects_once(url, {'race_observe': {label for label in [*labels, EQUAL_LABEL]}})
         await inv.check_no_stuck_run(app)

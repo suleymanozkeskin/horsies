@@ -394,8 +394,8 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
     'read_workflow_state': {
         'app.state.workflow': lambda s: s.app.state(FLOW_RUN),
         'app.state.workflow (graph)': lambda s: s.app.state(GRAPH_RUN),
-        'app.workflow_run': lambda s: s.app.workflow_run(_WORKFLOW_ID),
     },
+    'read_workflow_definition': {'app.workflow_run': lambda s: s.app.workflow_run(_WORKFLOW_ID)},
     'read_task_input': {'app.input': lambda s: s.app.input(TASK_RUN)},
     'read_workflow_input': {'app.input': lambda s: s.app.input(FLOW_RUN)},
     'read_task_published': {'app.published': lambda s: s.app.published(TASK_RUN, PRICE)},

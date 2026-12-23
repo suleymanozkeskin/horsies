@@ -245,7 +245,7 @@ The app's `give_up_after` setting (5 seconds by default) is the bound: a call re
 
 ## Keys
 
-`Once(key, keep=)` names one request of one task or workflow. The same key text of two definitions names two requests. A key has 1 to 255 bytes.
+`Once(key, keep=)` names one request of one task or workflow. The same key text of two definitions names two requests. A key has 1 to 255 bytes and no NUL character (`TEXT_HAS_NUL`).
 
 A request is the input and the options of the call: the delay, the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `Sent(run, already_sent=True)`. Another input or another option under the key gives `KeyConflict(run)`, and the run of the first request is untouched. Give the delay and the deadline as a `timedelta`: a `datetime` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Sent(run, already_sent=False)`. `keep=timedelta(0)` frees the key when the run ends. `Once.forever(key)` never frees it.
 

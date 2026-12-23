@@ -52,7 +52,7 @@ use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
-use crate::workflow_engine::start::WorkflowStartDeadline;
+use crate::workflow_engine::start::ChildRunDeadline;
 
 /// One context call, which gives the text of its refusal.
 type RefusedCall = fn(DurableContextHandle) -> Pin<Box<dyn Future<Output = String> + Send>>;
@@ -155,7 +155,7 @@ fn starts_with_a_deadline_of_zero_length() -> Vec<Refused> {
         }),
         Refused::new(ContextCallName::StartChild, too_early, |ctx| {
             let mut request = DurableChildRequest::new("dur.child", b"{}".to_vec());
-            request.deadline = WorkflowStartDeadline::AfterDue(Duration::ZERO);
+            request.deadline = ChildRunDeadline::AfterDue(Duration::ZERO);
             Box::pin(async move { heard(ctx.start_child(request).await) })
         }),
     ]
@@ -185,6 +185,15 @@ fn calls_on_what_is_not_there() -> Vec<Refused> {
                 Box::pin(async move {
                     heard(ctx.publish("not_declared".to_owned(), b"1".to_vec()).await)
                 })
+            },
+        ),
+        Refused::new(
+            ContextCallName::Publish,
+            InvalidCallCode::ValueTooLarge,
+            |ctx| {
+                Box::pin(
+                    async move { heard(ctx.publish("status".to_owned(), over_the_limit()).await) },
+                )
             },
         ),
         Refused::new(
@@ -552,7 +561,7 @@ fn replies_to_an_approval(replies: Replies) -> impl DurableBody {
             let WaitFirstAnswer::SignalReceived { signal, .. } = answer else {
                 panic!("the approval answers the wait: {answer:?}")
             };
-            let _replied = ctx.reply(signal.clone(), b"\"first\"".to_vec()).await?;
+            ctx.reply(signal.clone(), b"\"first\"".to_vec()).await?;
             match replies {
                 Replies::Once => {}
                 Replies::Twice => {

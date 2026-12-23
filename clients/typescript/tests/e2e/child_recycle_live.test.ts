@@ -5,15 +5,13 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
 import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 const TEST_TIMEOUT_MS = 180_000;
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 const PROFILE_VAR = "HORSIES_RECYCLE_PROFILE";
 const POLL_MS = 150;
 
@@ -44,7 +42,6 @@ const SENDER_DEFINITIONS = Definitions({
 function workerSource(): string {
   return [
     `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-    `import { checkChildMode, serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};`,
     `const pidTask = defineTask({ name: "ts_recycle_pid", input: h.int(), output: h.int(), execution: "ISOLATED", timeout: Duration.seconds(30), retry: Retry.none(), retention: Retention.days(1) });`,
     `const memoryTask = defineTask({ name: "ts_recycle_memory", input: h.int(), output: h.int(), execution: "ISOLATED", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });`,
     `const definitions = Definitions({`,
@@ -58,11 +55,6 @@ function workerSource(): string {
     `    }),`,
     `  ],`,
     `});`,
-    `const childMode = checkChildMode();`,
-    `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
-    `  const code = await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions });`,
-    `  process.exit(code);`,
-    `}`,
     `const profile = process.env[${JSON.stringify(PROFILE_VAR)}] ?? "count";`,
     `const isolated = profile === "memory"`,
     `  ? { count: 1, recycleAboveMemoryBytes: 150 * 1024 * 1024 }`,

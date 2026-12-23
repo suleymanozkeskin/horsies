@@ -50,6 +50,10 @@ pub enum MismatchSeen {
 pub enum BootFailureCause {
     /// Repeats: the app or a task module could not be imported.
     AppLoadFailed,
+    /// Repeats: the program of the child serves another app than the worker.
+    /// A program that serves two apps, and files that changed under a running
+    /// worker, give this; the detail names the definitions that differ.
+    AnotherAppServed,
     /// Repeats: the child could not set up its connection pool. Can clear
     /// after the first start while another child of its execution class
     /// serves (`kind_at_failure`).
@@ -91,6 +95,7 @@ impl BootFailureCause {
     pub fn kind(self) -> CauseKind {
         match self {
             Self::AppLoadFailed
+            | Self::AnotherAppServed
             | Self::ChildPoolSetupFailed
             | Self::TaskLoopCreateFailed
             | Self::SpawnFailed
@@ -107,6 +112,9 @@ impl fmt::Display for BootFailureCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::AppLoadFailed => f.write_str("the app or a task module could not be imported"),
+            Self::AnotherAppServed => {
+                f.write_str("the program of the child serves another app than the worker")
+            }
             Self::ChildPoolSetupFailed => {
                 f.write_str("the child could not set up its database connection pool")
             }
@@ -188,8 +196,7 @@ pub enum BootEnd {
 /// Name the cause of a boot that ended with `reply` in place of a ready
 /// frame (Python `boot_failure_of`). A child that reports a failed start
 /// hook fails the pool. A child with no frame is read by its exit code: the
-/// hook code fails the pool, the reparent code is a spawn failure, the
-/// mismatch code is a protocol mismatch, and any other end is
+/// hook code fails the pool, the mismatch code is a protocol mismatch, and any other end is
 /// `LostBeforeReady`.
 pub fn boot_end_of(reply: BootReply) -> BootEnd {
     match reply {
@@ -212,6 +219,7 @@ fn boot_end_of_report(frame: &BootFailedFrame) -> BootEnd {
             }
         }
         ReportedBootCause::AppLoadFailed => BootFailureCause::AppLoadFailed,
+        ReportedBootCause::AnotherAppServed => BootFailureCause::AnotherAppServed,
         ReportedBootCause::ChildPoolSetupFailed => BootFailureCause::ChildPoolSetupFailed,
         ReportedBootCause::ResourceShortage(errno) => BootFailureCause::ResourceShortage(errno),
         ReportedBootCause::TaskLoopCreateFailed => BootFailureCause::TaskLoopCreateFailed,
@@ -223,9 +231,7 @@ fn boot_end_of_report(frame: &BootFailedFrame) -> BootEnd {
     ))
 }
 
-/// The detail of the failure is the text of `lost`. A forked child that did
-/// not reach the worker puts `the forked child did not reach the worker: `
-/// before that text.
+/// The detail of the failure is the text of `lost`.
 fn boot_end_of_loss(lost: &ChildLost) -> BootEnd {
     let exit_code = match lost.exit {
         ChildExit::Reaped(ReapedExit::ExitedWith(code)) => ChildExitCode::from_code(code),
@@ -244,10 +250,6 @@ fn boot_end_of_loss(lost: &ChildLost) -> BootEnd {
                 detail: BoundedText::cut(&loss),
             }
         }
-        (_, Some(ChildExitCode::ReparentFailed)) => BootFailure::new(
-            BootFailureCause::SpawnFailed,
-            &format!("the forked child did not reach the worker: {loss}"),
-        ),
         (_, Some(ChildExitCode::ProtocolMismatch)) => BootFailure::new(
             BootFailureCause::ProtocolMismatch(MismatchSeen::ChildRefusedInit),
             &loss,
@@ -436,6 +438,7 @@ fn kind_at_failure(cause: BootFailureCause, pool: PoolAtFailure) -> CauseKind {
             }
         }
         BootFailureCause::AppLoadFailed
+        | BootFailureCause::AnotherAppServed
         | BootFailureCause::TaskLoopCreateFailed
         | BootFailureCause::SpawnFailed
         | BootFailureCause::LostBeforeReady { .. }
@@ -480,6 +483,7 @@ fn outside_kill_spares(cause: BootFailureCause, pool: PoolAtFailure) -> bool {
             exit: ChildExit::ReapedElsewhere | ChildExit::ExitUnknown,
         }
         | BootFailureCause::AppLoadFailed
+        | BootFailureCause::AnotherAppServed
         | BootFailureCause::ChildPoolSetupFailed
         | BootFailureCause::TaskLoopCreateFailed
         | BootFailureCause::SpawnFailed

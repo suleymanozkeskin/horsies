@@ -17,15 +17,15 @@ from horsies.core.settings import APP_LOCATOR_VARIABLE, app_locator_of_this_proc
 
 _PROGRAM = """
 import os, sys
-from horsies.core.worker import {module} as entry
+from horsies.core.worker import child_main
 
 def show(*given):
     sys.stdout.write(repr((given, os.environ.get('{variable}'))))
     sys.stdout.flush()
     os._exit(0)
 
-entry.{first_step} = show
-entry.main(['3', '1'])
+child_main.load_app_object = show
+child_main.main(['3', '1'])
 """
 
 
@@ -56,15 +56,8 @@ def test_a_program_that_the_app_module_starts_at_its_import_by_horsies_worker_se
     assert app_locator_of_this_process() is None
 
 
-@pytest.mark.parametrize(
-    ('module', 'first_step', 'given'),
-    [('child_main', 'load_app_object', ('package.module:app',)), ('preload_main', 'run_preload_loop', (3, 1, 'package.module:app'))],
-    ids=['child', 'preload-parent'],
-)
-def test_a_child_process_reads_the_locator_and_removes_it_from_its_environment(
-    module: str, first_step: str, given: tuple[object, ...]
-) -> None:
-    program = _PROGRAM.format(module=module, first_step=first_step, variable=APP_LOCATOR_VARIABLE)
+def test_a_child_process_reads_the_locator_and_removes_it_from_its_environment() -> None:
+    program = _PROGRAM.format(variable=APP_LOCATOR_VARIABLE)
     ran = subprocess.run(
         [sys.executable, '-c', program],
         env={**os.environ, APP_LOCATOR_VARIABLE: 'package.module:app'},
@@ -72,4 +65,4 @@ def test_a_child_process_reads_the_locator_and_removes_it_from_its_environment(
         text=True,
         timeout=60,
     )
-    assert ran.stdout == repr((given, None)), ran.stderr
+    assert ran.stdout == repr((('package.module:app',), None)), ran.stderr

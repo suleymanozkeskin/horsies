@@ -35,7 +35,7 @@ from horsies._outcome_support import track_if_failed
 from horsies._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall
 from horsies._outcomes import NoStopRequest, StopRequested
-from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId
+from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId, workflow_form_of
 from horsies.core.declared_members import encode_as_declared
 from horsies.core.durable import (
     LENGTH_MICROSECONDS_MAXIMUM,
@@ -49,6 +49,8 @@ from horsies.core.durable import (
     encode_wait_all_member,
     encode_wait_first_member,
     encoded_or_defect,
+    forget_refused_start,
+    list_refused_start,
 )
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.exception_text import exception_message
@@ -168,7 +170,11 @@ def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
                         task_run_id=run.id._uuid,
                         retention=wc.CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown(),
                     ),
-                    task_name=run._task_name or '',
+                    expected=(
+                        wc.CtxReadOtherRunReqTargetTaskRunExpectedNotKnown()
+                        if run._task_name is None
+                        else wc.CtxReadOtherRunReqTargetTaskRunExpectedNamed(name=run._task_name)
+                    ),
                 ),
                 what=what,
             )
@@ -180,7 +186,14 @@ def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
                     workflow_run_id=run.id._uuid,
                     retention=wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown(),
                 ),
-                workflow_name=run._workflow_name or '',
+                expected=wc.CtxReadOtherRunReqTargetWorkflowRunExpected(
+                    definition=(
+                        wc.CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown()
+                        if run._workflow_name is None
+                        else wc.CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed(name=run._workflow_name)
+                    ),
+                    form=workflow_form_of(run),
+                ),
             ),
             what=what,
         )
@@ -196,7 +209,36 @@ def _encode_cmd_wf(
                 workflow_run_id=run.id._uuid,
                 retention=wc.CtxCommandWorkflowRunReqTargetRetentionNotKnown(),
             ),
+            expected=wc.CtxCommandWorkflowRunReqExpected(
+                definition=(
+                    wc.CtxCommandWorkflowRunReqExpectedDefinitionNotKnown()
+                    if run._workflow_name is None
+                    else wc.CtxCommandWorkflowRunReqExpectedDefinitionNamed(name=run._workflow_name)
+                ),
+                form=workflow_form_of(run),
+            ),
             action=action,
+            reason=reason,
+        )
+    )
+
+
+def _encode_request_end(run: AnyDurableRunRef, window: timedelta, reason: str) -> tuple[bytes, bytes]:
+    return wc.encode_ctx_request_end(
+        wc.CtxRequestEndReq(
+            target=wc.CtxRequestEndReqTarget(
+                workflow_run_id=run.id._uuid,
+                retention=wc.CtxRequestEndReqTargetRetentionNotKnown(),
+            ),
+            expected=wc.CtxRequestEndReqExpected(
+                definition=(
+                    wc.CtxRequestEndReqExpectedDefinitionNotKnown()
+                    if run._workflow_name is None
+                    else wc.CtxRequestEndReqExpectedDefinitionNamed(name=run._workflow_name)
+                ),
+                form='DURABLE_FUNCTION',
+            ),
+            window=window,
             reason=reason,
         )
     )
@@ -428,6 +470,7 @@ async def start_child(
             child_workflow_run_id=child_id,
             ok_type=workflow._ok_type,
             error_map=workflow._error_map,
+            refused_start=list_refused_start(ans.refused, workflow._error_map),
         )
 
     return await self._eng._call_async(meta, values, decode, call=CallName.START)
@@ -623,6 +666,8 @@ handles = [
 ]
 meta, values = wc.encode_ctx_stop_steps(wc.CtxStopStepsReq(handles=handles))
 await self._eng._call_async(meta, values, wc.decode_ctx_stop_steps_answer, call=CallName.CANCEL_RUN)
+for stopped in pending:
+    forget_refused_start(stopped)
 '''
 BODIES[(_CTX, 'sleep')] = '''\
 meta, values = wc.encode_ctx_sleep(wc.CtxSleepReq(target=_encode_sleep_target(until)))
@@ -727,6 +772,11 @@ async def cancel(
                     task_run_id=run.id._uuid,
                     retention=wc.CtxCancelTaskRunReqTargetRetentionNotKnown(),
                 ),
+                expected=(
+                    wc.CtxCancelTaskRunReqExpectedNotKnown()
+                    if run._task_name is None
+                    else wc.CtxCancelTaskRunReqExpectedNamed(name=run._task_name)
+                ),
                 scope=wire_scope,
                 reason=reason,
             )
@@ -798,16 +848,7 @@ BODIES[(_CTX, 'move_to_version')] = _command(
     argument='version',
 )
 BODIES[(_CTX, 'request_end')] = _refused_reason('REQUEST_WORKFLOW_END') + '''\
-meta, values = wc.encode_ctx_request_end(
-    wc.CtxRequestEndReq(
-        target=wc.CtxRequestEndReqTarget(
-            workflow_run_id=run.id._uuid,
-            retention=wc.CtxRequestEndReqTargetRetentionNotKnown(),
-        ),
-        window=window,
-        reason=reason,
-    )
-)
+meta, values = _encode_request_end(run, window, reason)
 return await self._eng._call_async(
     meta,
     values,

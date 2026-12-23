@@ -207,7 +207,7 @@ bun producer.ts
 
 A failed or skipped dependency skips the nodes that wait for it. Only a node that waits for `node.ended()` tolerates a failed dependency. A node that reads `node.outcome()` must wait for `node.ended()`.
 
-The other nodes run while `completesWhen` can still hold. When a failure makes it impossible, the run ends: horsies asks the running attempts to stop and skips the nodes that did not start. In this example every node must complete, so one failed node ends the run. See [What a Failing Node Does](/horsies/typescript/concepts/workflows/workflow-api/#what-a-failing-node-does).
+The other nodes run while `completesWhen` can still hold. When a failure makes it impossible, horsies skips the nodes that did not start, and the run ends when its running attempts finish. In this example every node must complete, so one failed node ends the run. See [What a Failing Node Does](/horsies/typescript/concepts/workflows/workflow-api/#what-a-failing-node-does).
 
 `node.outcome()` gives a later node the outcome of a node: a completed value, a declared error, a system failure, a returned failed outcome (`FAILED_OUTCOME_RETURNED`), a cancel, a deadline, `NODE_SKIPPED`, or `NODE_NOT_ENDED` (the node had not ended when the task read it). `outcomesOf(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 
