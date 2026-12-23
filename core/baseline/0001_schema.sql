@@ -1706,6 +1706,10 @@ CREATE TABLE horsies_workflow_runs (
                                           -- in states 1, 2, 3 and 6; kept after the end. durable function runs only;
                                           -- the request itself is the signal row of the reserved name (who, when, why
                                           -- in its payload) and its operator command row (kind 11, with the reason)
+    limit_place_taken_at timestamptz NULL, -- an ended run that held a place of its run limit: the time from which it held
+                                          -- it (horsies_run_limit_places.taken_from). While the run is open, the place
+                                          -- has the time. NULL for an ended run that got no place, or whose place was
+                                          -- not usable yet at its end
     pause_event_seq bigint NULL,          -- states 2 and 6: the seq of the event that paused the run (an operator
                                           -- pause or the parent's pause), so the read of the pause facts is one
                                           -- primary-key probe
@@ -1950,6 +1954,9 @@ CREATE TABLE horsies_workflow_runs (
     ),
     -- the limit facts of a member: both or neither
     CONSTRAINT horsies_workflow_runs_limit_pair CHECK ((run_limit_id IS NULL) = (limit_key_digest IS NULL)),
+    CONSTRAINT horsies_workflow_runs_limit_place_taken CHECK (
+        limit_place_taken_at IS NULL OR (run_limit_id IS NOT NULL AND ended_at IS NOT NULL AND limit_place_taken_at <= ended_at)
+    ),
     -- the first answer's limit disposition, when the run was made by a root start
     CONSTRAINT horsies_workflow_runs_answer_limit_shape CHECK (
         answer_limit_kind IS NULL
