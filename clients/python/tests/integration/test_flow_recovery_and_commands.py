@@ -294,16 +294,16 @@ async def test_a_node_that_runs_when_its_graph_is_cancelled_and_loses_its_worker
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_node_that_runs_when_its_graph_is_cancelled_and_loses_its_worker_is_not_run_again_when_the_loss_is_retried(
+async def test_a_node_that_loses_its_worker_while_its_graph_is_cancelled_fails_and_is_not_run_again_by_its_retry_policy(
     db_url: str,
 ) -> None:
     state, only, _ = await _cancel_from_the_body_then_lose_the_worker(
         db_url, _draining_node_with_retry, _retry_on_loss
     )
     assert state == horsies.RunEnded(horsies.RunEndKind.CANCELLED)
-    assert isinstance(only.facts, horsies.StepEnded), only.facts
-    assert only.facts.end is horsies.RunEndKind.CANCELLED, only.facts
-    assert isinstance(only.outcome, horsies.NotCompleted) and isinstance(only.outcome.reason, horsies.Cancelled)
+    assert is_failed_step(only.facts), only.facts
+    assert isinstance(only.outcome, horsies.NotCompleted) and isinstance(only.outcome.reason, horsies.SystemFailure)
+    assert only.outcome.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER
 
 
 # --- a crash with a child -----------------------------------------------------------------------------------------

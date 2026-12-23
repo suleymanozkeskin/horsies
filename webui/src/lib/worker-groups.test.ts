@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { sinceStart } from '@/lib/load-chart';
-import { endedWorkers, modeSeats, profilesOf, seatUse } from '@/lib/worker-groups';
+import { endedWorkers, freeSeats, modeSeats, profilesOf, seatUse, servedBy } from '@/lib/worker-groups';
 import { fleetNow, workerFacts, workerLoad } from '@/test/server-views';
 import type { Worker, WorkerLiveness, WorkerSnapshot } from '@/types/api';
 
@@ -59,6 +59,30 @@ describe('the workers of the fleet', () => {
   it('have no seats before the first snapshot', () => {
     expect(modeSeats(WORKERS[4]!, fleetNow)).toEqual([]);
     expect(seatUse([])).toEqual({ busy: 0, seats: 0 });
+  });
+});
+
+describe('the workers of a queue', () => {
+  const [child] = snapshot.children;
+  const children = [
+    { ...child!, mode: 'SHARED_ASYNC' as const, pid: 1, state: 'SERVING' as const, occupants: 2, stuck: 0 },
+    { ...child!, mode: 'SHARED_ASYNC' as const, pid: 2, state: 'DRAINING' as const, occupants: 3, stuck: 1 },
+  ];
+  const seats = { isolated: 0, shared_async: 40, shared_thread: 4, down: 17 };
+  const own = (worker_id: number, liveness: WorkerLiveness): Worker => ({ ...first, worker_id, liveness, snapshot: { ...snapshot, seats, children, queues: ['mail'] } });
+  const both = [own(7, { kind: 'live' }), own(8, { kind: 'draining', requested_at: '2026-12-23T10:00:00Z' })];
+
+  it('are the live ones that serve it, with their seats of its modes', () => {
+    expect(servedBy(both, 'mail', new Set(['SHARED_ASYNC']))).toEqual({ workers: 1, seats: 40 });
+    expect(servedBy(both, 'mail', new Set(['SHARED_ASYNC', 'SHARED_THREAD']))).toEqual({ workers: 1, seats: 44 });
+    expect(servedBy(both, 'other', new Set(['SHARED_ASYNC']))).toEqual({ workers: 0, seats: 0 });
+  });
+
+  it('have no free seat in a draining worker or in a child process that is replaced', () => {
+    // 40 seats, 2 busy in the reading, and 17 free ones in the child process that drains.
+    expect(freeSeats(both, fleetNow, 'SHARED_ASYNC')).toEqual({ free: 21, seats: 40 });
+    expect(freeSeats(both, undefined, 'SHARED_ASYNC')).toEqual({ free: null, seats: 40 });
+    expect(freeSeats(both, fleetNow, 'ISOLATED')).toEqual({ free: 0, seats: 0 });
   });
 });
 

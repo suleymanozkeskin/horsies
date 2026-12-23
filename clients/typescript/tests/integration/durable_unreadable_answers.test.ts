@@ -230,16 +230,16 @@ describe("a read of the app by a definition that does not declare the error of t
 });
 
 describe("a declared error whose data was over the stored value limit", () => {
-  test("is no error with its optional members left out: app.wait answers NOT_READ and names the error", { timeout: TEST_TIMEOUT_MS }, async () => {
+  test("ends the run with RESULT_TOO_LARGE, which names the error and the limit", { timeout: TEST_TIMEOUT_MS }, async () => {
     await onRuntime(async (rt) => {
       const { run } = assertOk(await rt.app.send(declinesWithLongNote, null));
 
       assertDone(await rt.runUntilIdle({ maxSteps: 50 }));
 
-      const { reason } = assertKind(await rt.app.wait(run, { maxWait: Duration.seconds(5) }), "NOT_READ");
+      const { reason } = assertKind(await rt.app.wait(run, { maxWait: Duration.seconds(5) }), "NOT_COMPLETED");
 
-      assert.equal(reason.code, "RUN_VALUE_UNREADABLE", JSON.stringify(reason));
-      assert.match(reason.detail, /the data of the error 'UNREADABLE_TOO_LONG' is not stored/u);
+      assert.equal(reason.code, "RESULT_TOO_LARGE", JSON.stringify(reason));
+      assert.match(reason.detail ?? "", /the data of the error UNREADABLE_TOO_LONG .* exceeded the stored value limit of/u);
     });
   });
 });
