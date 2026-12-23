@@ -273,10 +273,22 @@ async fn create_pool(
 
 /// The statement that gives each claimed entry of `table` under `owner` a
 /// stripe from 1 to `$1`, in turn, and counts them by stripe. Pure.
+///
+/// The condition of a claimed entry is the predicate of the index that holds the
+/// claimed entries of the table. For a wake-up, a worker is there exactly when a
+/// claim time is there (CHECKs of the table).
 fn count_running_sql(table: QueueTable, owner: PoolOwner) -> String {
-    let (table, id) = match table {
-        QueueTable::Attempts => ("horsies_attempt_queue", "task_run_id"),
-        QueueTable::WakeUps => ("horsies_wake_up_queue", "workflow_run_id"),
+    let (table, id, is_claimed) = match table {
+        QueueTable::Attempts => (
+            "horsies_attempt_queue",
+            "task_run_id",
+            "q.claimed_at IS NOT NULL",
+        ),
+        QueueTable::WakeUps => (
+            "horsies_wake_up_queue",
+            "workflow_run_id",
+            "q.worker_id IS NOT NULL",
+        ),
     };
     let (stripe_column, of_owner) = match owner {
         PoolOwner::Queue { queue_id } => (
@@ -294,7 +306,7 @@ fn count_running_sql(table: QueueTable, owner: PoolOwner) -> String {
         "WITH running AS MATERIALIZED ( \
              SELECT q.{id} \
              FROM horsies.{table} q \
-             WHERE q.claimed_at IS NOT NULL {of_owner}\
+             WHERE {is_claimed} {of_owner}\
              ORDER BY q.{id} \
              FOR UPDATE OF q \
          ), \
