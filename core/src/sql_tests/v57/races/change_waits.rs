@@ -51,9 +51,9 @@ use crate::workflow_engine::port_tests::support::{RunningTestAttempt, TaskHandle
 use crate::workflow_engine::signals::{lock_runs_in_key_order_in, RunLockMode};
 
 /// The body of a wait's registration in the waiter's frontier: lock S of a
-/// watched workflow run (the fact read locks a watched task run's entry
-/// `FOR SHARE`), the fact read against the token, and the waiter row when
-/// nothing changed past the token.
+/// watched workflow run (the fact read holds the entry of a watched task run),
+/// the fact read against the token, and the waiter row when nothing changed past
+/// the token.
 pub(super) async fn register_in(
     tx: &mut Transaction<'_>,
     watched: WatchedFact,
