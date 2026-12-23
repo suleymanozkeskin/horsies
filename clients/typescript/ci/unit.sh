@@ -13,7 +13,6 @@ set -euo pipefail
 workspace_folder="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 floor_compiler_folder="$workspace_folder/ci/typescript-floor"
 floor_typescript_folder="$floor_compiler_folder/node_modules/typescript"
-spec_folder="$workspace_folder/../../spec/typescript"
 
 # The V8 heap bound, in MiB, of each tsc process of the step "Type check with
 # tsc of TypeScript 6.0" (`node --max-old-space-size`). The value is the
@@ -110,13 +109,10 @@ printf 'bun %s\nnode %s\n' "$(bun --revision)" "$(node --version)"
 # that runs a tool: the workspace (bun.lock; it holds the tests package and
 # its TypeScript 7 compiler) and the TypeScript 6.0 compiler of the floor lane
 # (ci/typescript-floor/bun.lock). `bun test` runs both compilers: the docs
-# check test compiles its fixture page with each of them. The compiler of the
-# specification (spec/typescript/bun.lock) reads the doc texts of its
-# declarations, which tests/unit/doc_texts.test.ts compares with the client's.
-print_step_title "Install the workspace, the floor compiler and the compiler of the specification from their lockfiles"
+# check test compiles its fixture page with each of them.
+print_step_title "Install the workspace and the floor compiler from their lockfiles"
 bun install --frozen-lockfile
 (cd "$floor_compiler_folder" && bun install --frozen-lockfile)
-(cd "$spec_folder" && bun install --frozen-lockfile)
 
 print_step_title "Type check with bun check"
 bun check

@@ -98,7 +98,7 @@ export const KEY_TEXT_PLAIN_MAXIMUM = 255;
 
 export const MATCH_KEY_PLAIN_MAXIMUM = 255;
 
-export const BATCH_ITEM_MAXIMUM = 1_000;
+export const BATCH_ITEM_MAXIMUM = 1000;
 
 export const GRAPH_BLUEPRINT_DATA_VERSION = 4;
 
