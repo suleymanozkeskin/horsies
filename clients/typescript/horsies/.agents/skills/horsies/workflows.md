@@ -192,13 +192,13 @@ Rules of a durable function:
 | `await ctx.runDatabaseStep(dbTask, input)` | Run a `defineDatabaseStepTask` inside the step transaction. Its writes commit once, together with the record of the step. A group with `databaseStepConnections: 0` runs none; with no setting the group has the connections that it needs. |
 | `await ctx.runChild(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `await ctx.startChild(workflow, input, { whenParentEnds: "CANCEL" })` | Start a child with no wait. Gives a `ChildPending` (a `Pending` with `run`, the child's typed run ref). `"KEEP_RUNNING"` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(pending.run, payload)`. |
-| `await ctx.waitFirst([m1, m2, ...], { until })` | The first of 1 to 8 members, or `until`. The answer is `FIRST`, `SECOND`, ... (the member answer is in `value`), or `TIME_REACHED`. |
+| `await ctx.waitFirst([m1, m2, ...], { until })` | The first of 1 to 8 members, or `until`. The answer is `FIRST`, `SECOND`, ... (the member answer is in `value`), or `TIME_REACHED`. The other members go on; with `others: "STOP"` the open steps and children among them are stopped, and the answer comes when they have ended. |
 | `await ctx.waitAll([p1, p2, ...])` | Every `Pending` member, 1 to 8. `await ctx.waitAll([...], { until, onSignal })` takes `Pending` and `ChangeOf` members (`ChangeOf.end(...)` needs the options) and can end early. |
 | `await ctx.waitAllList(pendings)` | A list of 1 to 10,000 members. |
 | `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `Duration` or a `Date`. |
 | `await ctx.stopSteps(pendings)` | Ask open steps and children to stop. |
 | `await ctx.now()`, `await ctx.newId()`, `await ctx.record(schema, compute)` | Recorded time, id and value. `compute` does no I/O and calls no horsies. |
-| `await ctx.patchApplies(patch)` | True in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
+| `await ctx.patchApplies(patch)` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `ctx.newSegment(workflow, input)` | Continue in a fresh record with the same run id (long-lived loops). Return its `NEW_SEGMENT` value. `ctx.segmentStepsLeft()` gives the places left in the segment. |
 
 Wait members: `Signal.arrival({ matchKey })`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
@@ -274,17 +274,18 @@ const recordSaleBody = implement(recordSale, async (tx, input): Promise<Database
 - List its body in `Definitions({ tasks: [...] })`. A durable body runs it with `await ctx.runDatabaseStep(recordSale, item)`. The tables are in the horsies database.
 - `tx.connection.query(text, params)` takes `$1` placeholders and gives `{ rows, rowCount }` with the type `unknown`. A row is an array of its values. A parameter is `null`, a boolean, a `bigint`, a number, a string, a `Uint8Array`, a `Date`, or an object (`jsonb`). Cast a value or a column of another type in the SQL (`$1::uuid`, `amount::text`).
 - A returned error, a thrown error or the timeout rolls the writes back. After a failed statement, let the error leave the body or return an error, never a value: nothing of the transaction can commit. A deadlock ends the step `UNHANDLED_EXCEPTION` too: list that code in `retry` when the body can meet one.
-- The body can run again after a lost connection, so it does nothing but SQL and calls of `tx` (`tx.send`, `tx.start`, `tx.signal`).
+- The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now` and `tx.afterCommit`.
 
 ### Signals
 
-- Declare a signal: `defineSignal({ name, payload, reply?, bufferLimit })` (`bufferLimit` 1 to 10,000). The payload is a plain object that matches its schema.
+- Declare a signal: `defineSignal({ name, payload, reply?, bufferLimit, matchKey? })` (`bufferLimit` 1 to 10,000). The payload is a plain object that matches its schema.
   List it in `signals: [...]` of each workflow that waits for it.
-- Send: `await app.signal(run, Approval, { by: "ann" }, { matchKey, dedupKey })`. The signal and its payload are two arguments. A buffered signal waits until a wait takes it.
+- Send: `await app.signal(run, Approval, { by: "ann" }, { dedupKey })`. The signal and its payload are two arguments. A buffered signal waits until a wait takes it.
   `dedupKey` makes a repeat of the same signal write nothing (`delivery: "DUPLICATE"`). The same key with another payload gives `NOT_SIGNALED` with `SIGNAL_DEDUP_KEY_CONFLICT`. A signal to an ended run gives `NOT_SIGNALED` with `RUN_ALREADY_ENDED`. A payload that does not fit its schema gives an `INVALID_CALL` with `PAYLOAD_REFUSED`.
-- `app.signalOrStart(workflow, input, signal, payload, { key: Once(...) })` signals the open run of the key, or starts it with the signal.
+- `app.signalOrStart(workflow, input, signal, payload, { key: Once(...), dedupKey })` signals the open run of the key, or starts it with the signal.
+  `dedupKey` is required: after a lost reply (`MAYBE_SIGNALED_OR_STARTED`) make the same call again. In a caller transaction and in a durable body it is optional.
 - A reply: the body calls `ctx.reply(received, value)` once. The sender calls `app.waitReply(signaled.sent, { maxWait })`. A signal with a reply goes only to a durable function: the type refuses a graph run.
-- `matchKey` routes: `Approval.arrival({ matchKey: "order-1" })` takes only a signal sent with that key. `Approval.arrival()` with no `matchKey` takes only a signal sent with no key.
+- A match key routes a signal to the wait with the same key. Declare it: `defineSignal({ ..., matchKey: "REQUIRED" })`. Each send and each wait then gives the key: `app.signal(run, Paid, payload, { matchKey: "order-1" })`, `Paid.arrival({ matchKey: "order-1" })`. A signal with `matchKey: "NOT_TAKEN"` (the default) takes none. The type refuses a call of the other form; in plain JavaScript a send gives `INVALID_CALL` (`SIGNAL_MATCH_KEY_MISSING`, `SIGNAL_MATCH_KEY_NOT_TAKEN`).
 
 ### Published values
 
@@ -295,7 +296,7 @@ A reader calls `app.published(run, STAGE)` (latest value) or `app.waitPublished(
 
 A start runs the version that it names, and the run keeps it. A rerun runs the version of its source. Deploy a new version beside the old one: list both in `Definitions({ workflows: [...] })`.
 Do not remove a version that has open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`).
-Declare a `Patch("name")` in `patches: [...]` for a small change of an existing body, and branch on `await ctx.patchApplies(patch)`. Call it at one place and keep the answer in a variable: each call answers for its own place in the record, so one run can get false and later true.
+Declare a `Patch("name")` in `patches: [...]` for a small change of an existing body, and branch on `await ctx.patchApplies(patch)`. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch.
 A replay that finds a different step than the record quarantines the run (see `monitoring.md`). A run input or a recorded value that does not decode into the schema of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops.replayTest({ maxRuns })` finds such runs before a deploy, and `horsies check --live` reports a changed output schema of a task, a step or a workflow version (`STORED_OUTCOME_TYPE_CHANGED`).
 `app.moveToVersion(run, { version: 2, reason })` moves an open durable-function run to another version. The next wake-up replays on that version. A quarantined run has no wake-up until you unblock it, so move it first and then unblock it.

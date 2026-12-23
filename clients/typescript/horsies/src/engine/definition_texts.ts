@@ -22,6 +22,7 @@ import type {
   TaskImplementationInternal,
   WorkflowImplementationInternal,
 } from "./definitions.ts";
+import { codeSchedulesOf } from "./definitions.ts";
 import { schedulePatternText } from "./schedule_checks.ts";
 import { retryCodeStrings } from "./serialize.ts";
 import { hasLoneSurrogate } from "./text_utf8.ts";
@@ -170,7 +171,11 @@ export function definitionTextProblems(definitions: Definitions): readonly Confi
     workflowTexts(impl, add);
   }
 
-  for (const schedule of defs._schedules) {
+  if (defs._scheduleSet !== undefined) {
+    add(`schedule set ${defs._scheduleSet.name}`, "schedule set name", defs._scheduleSet.name);
+  }
+
+  for (const schedule of codeSchedulesOf(defs)) {
     scheduleTexts(schedule, add);
   }
 

@@ -102,6 +102,12 @@ pub enum InvalidDurableCall {
     /// A wait with no member or more than its maximum.
     #[error("a wait takes 1..={WAIT_MEMBER_MAXIMUM} members, got {given}")]
     WaitMemberCountOutOfRange { given: usize },
+    /// A wait that stops its other members, with more steps than one
+    /// `stop_steps` call takes.
+    #[error(
+        "a wait that stops its other members takes at most {STOP_STEPS_MAXIMUM} steps, got {given}"
+    )]
+    WaitStopsTooManySteps { given: usize },
     /// A wait for all with no step or other-run member.
     #[error("a wait for all needs at least one step or other-run member")]
     WaitAllWithoutMainMember,
@@ -197,7 +203,9 @@ impl InvalidDurableCall {
             Self::EndRequestRefused(refusal) => end_request_code(refusal),
             Self::CommandRefused(refusal) => command_code(refusal),
             Self::CancelRefused(refusal) => cancel_code(refusal),
-            Self::WaitMemberCountOutOfRange { .. } | Self::WaitAllWithoutMainMember => {
+            Self::WaitMemberCountOutOfRange { .. }
+            | Self::WaitStopsTooManySteps { .. }
+            | Self::WaitAllWithoutMainMember => {
                 coded(InvalidCallCode::CountOutOfRange, CallField::Members)
             }
             Self::WaitUntilNotAboveZero => {
@@ -427,6 +435,10 @@ mod tests {
             ),
             (
                 InvalidDurableCall::WaitMemberCountOutOfRange { given: 0 },
+                coded(InvalidCallCode::CountOutOfRange, CallField::Members),
+            ),
+            (
+                InvalidDurableCall::WaitStopsTooManySteps { given: 1_001 },
                 coded(InvalidCallCode::CountOutOfRange, CallField::Members),
             ),
             (

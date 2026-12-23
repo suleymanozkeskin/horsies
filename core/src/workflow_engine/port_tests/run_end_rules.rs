@@ -604,6 +604,7 @@ async fn a_signal_before_the_build_of_a_run_makes_no_wake_up_due_after_the_build
 fn approval_wait(seconds: u64) -> GraphSignalWaitNodeSpec {
     GraphSignalWaitNodeSpec {
         signal_name: "approval".to_owned(),
+        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
         match_key_digest: None,
         until: GraphTimerTarget::after_duration(Duration::from_secs(seconds)),
         publish_as: None,
@@ -906,7 +907,7 @@ async fn a_child_node_at_a_full_wait_limit_waits_in_line_and_starts_when_a_place
         .with_run_limit(RunLimitDeclaration {
             name: "lim.child_wait".to_owned(),
             initial_max_open: 1,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Wait,
             key_field: None,
             scope: RunLimitScope::WholeLimit,

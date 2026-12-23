@@ -59,8 +59,7 @@ class TestClock:
 
 @final
 class TestRuntime:
-    """The test runtime in the process, on a real PostgreSQL test database. `async with runtime:` drops its schema.
-    It starts no child process: a real crash, a kill at a timeout and a thread seat need a running worker."""
+    """The test runtime in the process, on a real PostgreSQL test database. `async with runtime:` drops its schema."""
     @staticmethod
     async def create(
         definitions: Definitions, *, url: str, wake_up_crash_limit: int = 3, give_up_after: timedelta = ...

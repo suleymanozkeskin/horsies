@@ -301,7 +301,19 @@ The attempt gives the facts of this try:
 
 ## Definitions
 
-`Definitions(tasks=(...), workflows=(...), schedules=(...), default_retention=...)` is the registry of the program. It is a pure value: `horsies check` reads it with no database. Each list holds up to 10,000 entries. A queue, a run limit, a signal or a published value comes from the definitions that name it, so it needs no list of its own.
+`Definitions(tasks=(...), workflows=(...), schedules=ScheduleSet(name, (...)), default_retention=..., cluster=Cluster(...))` is the registry of the program. It is a pure value: `horsies check` reads it with no database. Each list holds up to 10,000 entries. A queue, a run limit, a signal or a published value comes from the definitions that name it, so it needs no list of its own. `cluster` holds the settings of the whole database.
+
+### One Registry for One Database
+
+The workers of one database share one registry, which is in the database. Each worker writes its definitions there when it starts. The newest registration wins.
+
+| Definition | What the newest registration sets |
+|------------|-----------------------------------|
+| A task | Its queue, its options and its retention, for the next send. |
+| The `Cluster` settings | The whole value. |
+| The code schedules | The schedules of its own `ScheduleSet`. It never changes another set. See [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service). |
+
+Two services on one database can each list their own tasks. When both list one task, give it the same options in both, and give both the same `Cluster` settings. During a rolling deploy, the worker that started last decides. `horsies check --live` reports a live worker that registered another task mode, other task options or other cluster settings than this build: `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS` and `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS`. It does not compare code schedules.
 
 ## Queues
 

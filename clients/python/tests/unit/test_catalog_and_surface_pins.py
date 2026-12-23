@@ -208,7 +208,7 @@ def test_config_defaults_pinned_to_catalog(
             assert compiled['recycle_after_us'] == cat_defaults.DATABASE_RECYCLE_AFTER // micros
             assert compiled['tcp_user_timeout_us'] == cat_defaults.DATABASE_TCP_USER_TIMEOUT // micros
         case horsies.Cluster():
-            app_defs = compile_mod.compile_app_definitions(horsies.Definitions(), cluster=obj)
+            app_defs = compile_mod.compile_app_definitions(horsies.Definitions(cluster=obj))
             # SAFETY: `compile_app_definitions` gives the cluster settings as a bridge mapping that the core reads by key.
             settings = cast('dict[str, object]', app_defs['cluster_settings'])
             assert settings['stored_value_limit'] == cat_defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES
@@ -267,7 +267,7 @@ def test_config_defaults_pinned_to_catalog(
 def test_core_public_constants_and_process_loss_codes() -> None:
     """Core catalog constants, `PROCESS_LOSS_CODES`, `CallName`, and `SUPPORTED_EXECUTION_KINDS` match."""
     assert cat_defaults.WORKFLOW_MAX_STEPS_PER_SEGMENT == 1000
-    assert cat_defaults.GRAPH_BLUEPRINT_DATA_VERSION == 4
+    assert cat_defaults.GRAPH_BLUEPRINT_DATA_VERSION == 5
     assert isinstance(horsies.PROCESS_LOSS_CODES, tuple)
     assert len(horsies.PROCESS_LOSS_CODES) == 8
     assert all(isinstance(code, horsies.BuiltInCode) for code in horsies.PROCESS_LOSS_CODES)

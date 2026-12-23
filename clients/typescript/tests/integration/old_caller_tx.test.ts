@@ -73,7 +73,7 @@ describe("a caller transaction that is not open", () => {
       assert.equal(outcome.kind, "COMMITTED");
       assert.ok(leaked !== undefined);
 
-      const late = await leaked.send(WORK, { label: "late" });
+      const late = await leaked.now.send(WORK, { label: "late" });
 
       assert.equal(late.kind, "NOT_SENT");
       assert.equal(late.kind === "NOT_SENT" ? late.reason.code : undefined, "CALLER_TRANSACTION_NOT_OPEN");
@@ -95,7 +95,7 @@ describe("a caller transaction that is not open", () => {
 
       assert.ok(leaked !== undefined);
 
-      const late = await leaked.send(WORK, { label: "late" });
+      const late = await leaked.now.send(WORK, { label: "late" });
 
       assert.equal(late.kind, "NOT_SENT");
       assert.equal(late.kind === "NOT_SENT" ? late.reason.code : undefined, "CALLER_TRANSACTION_NOT_OPEN");
@@ -118,7 +118,7 @@ describe("a statement of the driver that fails inside the transaction", () => {
       };
 
       const outcome = await rt.app.inTransaction(failing, async (tx) => {
-        const sent = await tx.send(WORK, { label: "never written" });
+        const sent = await tx.now.send(WORK, { label: "never written" });
 
         return sent.kind;
       });

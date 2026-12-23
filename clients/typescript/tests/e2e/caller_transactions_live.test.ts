@@ -510,7 +510,7 @@ describe("caller transactions on a live worker", () => {
                 form,
                 commit,
                 (tx): Promise<unknown> =>
-                  keyed ? tx.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) }) : tx.send(TX_EFFECT, effect(label)),
+                  keyed ? tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) }) : tx.now.send(TX_EFFECT, effect(label)),
               ),
             );
 
@@ -570,7 +570,7 @@ describe("caller transactions on a live worker", () => {
 
     try {
       const call = (tx: CallerTransaction<Client>): Promise<unknown> =>
-        tx.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) });
+        tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) });
 
       const first = asOutcome(await inTransaction(app, "horsies", true, call));
       const firstAnswer = asOutcome(await answerOf(() => app.callAnswer(first["call"]), "first call"));
@@ -597,7 +597,7 @@ describe("caller transactions on a live worker", () => {
 
     try {
       const first = asOutcome(
-        await inTransaction(app, "horsies", true, (tx) => tx.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) })),
+        await inTransaction(app, "horsies", true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(label), { key: onceOf(label) })),
       );
 
       const firstAnswer = asOutcome(await answerOf(() => app.callAnswer(first["call"]), "first call"));
@@ -607,7 +607,7 @@ describe("caller transactions on a live worker", () => {
       const other = `${label}-other`;
 
       const second = asOutcome(
-        await inTransaction(app, "horsies", true, (tx) => tx.sendKeyed(TX_EFFECT, effect(other), { key: onceOf(label) })),
+        await inTransaction(app, "horsies", true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(other), { key: onceOf(label) })),
       );
 
       const answer = asOutcome(await answerOf(() => app.callAnswer(second["call"]), "second call"));
@@ -637,11 +637,11 @@ describe("caller transactions on a live worker", () => {
                 commit,
                 (tx): Promise<unknown> =>
                   keyed
-                    ? tx.sendBatchKeyed(
+                    ? tx.afterCommit.sendBatchKeyed(
                         TX_EFFECT,
                         labels.map((label) => ({ input: effect(label), key: onceOf(label) })),
                       )
-                    : tx.sendBatch(
+                    : tx.now.sendBatch(
                         TX_EFFECT,
                         labels.map((label) => ({ input: effect(label) })),
                       ),
@@ -706,13 +706,13 @@ describe("caller transactions on a live worker", () => {
                 await inTransaction(app, form, commit, (tx): Promise<unknown> => {
                   if (graph) {
                     return keyed
-                      ? tx.startKeyed(TX_GRAPH, effect(label), { key: onceOf(label) })
-                      : tx.start(TX_GRAPH, effect(label));
+                      ? tx.afterCommit.startKeyed(TX_GRAPH, effect(label), { key: onceOf(label) })
+                      : tx.afterCommit.start(TX_GRAPH, effect(label));
                   }
 
                   return keyed
-                    ? tx.startKeyed(TX_FLOW, effect(label), { key: onceOf(label) })
-                    : tx.start(TX_FLOW, effect(label));
+                    ? tx.afterCommit.startKeyed(TX_FLOW, effect(label), { key: onceOf(label) })
+                    : tx.afterCommit.start(TX_FLOW, effect(label));
                 }),
               );
 
@@ -764,11 +764,11 @@ describe("caller transactions on a live worker", () => {
                 commit,
                 (tx): Promise<unknown> =>
                   keyed
-                    ? tx.startBatchKeyed(
+                    ? tx.afterCommit.startBatchKeyed(
                         TX_FLOW,
                         labels.map((label) => ({ input: effect(label), key: onceOf(label) })),
                       )
-                    : tx.startBatch(
+                    : tx.afterCommit.startBatch(
                         TX_FLOW,
                         labels.map((label) => ({ input: effect(label) })),
                       ),
@@ -816,7 +816,7 @@ describe("caller transactions on a live worker", () => {
           const note = `note-${label}`;
 
           const held = asOutcome(
-            await inTransaction(app, form, commit, (tx) => tx.signal(started["run"], GO, { note }, { matchKey: label })),
+            await inTransaction(app, form, commit, (tx) => tx.afterCommit.signal(started["run"], GO, { note }, { matchKey: label })),
           );
 
           assert.equal(held.kind, "SIGNAL_HELD");
@@ -861,7 +861,7 @@ describe("caller transactions on a live worker", () => {
 
         const held = asOutcome(
           await inTransaction(app, form, false, (tx) =>
-            tx.signalOrStart(TX_WAIT, effect(rolled), GO, { note: "never" }, { key: onceOf(rolled), matchKey: rolled }),
+            tx.afterCommit.signalOrStart(TX_WAIT, effect(rolled), GO, { note: "never" }, { key: onceOf(rolled), matchKey: rolled }),
           ),
         );
 
@@ -874,7 +874,7 @@ describe("caller transactions on a live worker", () => {
 
         const first = asOutcome(
           await inTransaction(app, form, true, (tx) =>
-            tx.signalOrStart(TX_WAIT, effect(label), GO, { note }, { key: onceOf(label), matchKey: label }),
+            tx.afterCommit.signalOrStart(TX_WAIT, effect(label), GO, { note }, { key: onceOf(label), matchKey: label }),
           ),
         );
 
@@ -919,8 +919,8 @@ describe("caller transactions on a live worker", () => {
                   const options = { reason: "again" };
 
                   return keyed
-                    ? tx.rerunKeyed(source["run"], { ...options, key: onceOf(label) })
-                    : tx.rerun(source["run"], options);
+                    ? tx.afterCommit.rerunKeyed(source["run"], { ...options, key: onceOf(label) })
+                    : tx.now.rerun(source["run"], options);
                 }),
               );
 
@@ -981,10 +981,10 @@ describe("caller transactions on a live worker", () => {
         const outcome = asOutcome(
           await inTransaction(app, "outbox", true, (tx): Promise<unknown> => {
             if (workflow) {
-              return tx.rerun(DurableRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
+              return tx.now.rerun(DurableRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
             }
 
-            return tx.rerun(TaskRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
+            return tx.now.rerun(TaskRunRef.ofId(source["run"].id), { reason: "id-only-outbox" });
           }),
         );
 
@@ -1022,14 +1022,14 @@ describe("caller transactions on a live worker", () => {
         const graphLabel = `text-${form}-graph`;
 
         const sent = asOutcome(
-          await inTransaction(app, form, true, (tx) => tx.sendKeyed(TX_EFFECT, effect(taskLabel), { key: onceOf(taskLabel) })),
+          await inTransaction(app, form, true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(taskLabel), { key: onceOf(taskLabel) })),
         );
 
         const flow = asOutcome(
-          await inTransaction(app, form, true, (tx) => tx.startKeyed(TX_FLOW, effect(flowLabel), { key: onceOf(flowLabel) })),
+          await inTransaction(app, form, true, (tx) => tx.afterCommit.startKeyed(TX_FLOW, effect(flowLabel), { key: onceOf(flowLabel) })),
         );
 
-        const graph = asOutcome(await inTransaction(app, form, true, (tx) => tx.start(TX_GRAPH, effect(graphLabel))));
+        const graph = asOutcome(await inTransaction(app, form, true, (tx) => tx.afterCommit.start(TX_GRAPH, effect(graphLabel))));
 
         const parsedSend = parseHeldCall(sent["call"].toText());
         const parsedFlow = parseHeldCall(flow["call"].toText());
@@ -1086,7 +1086,7 @@ describe("caller transactions on a live worker", () => {
 
         const held = asOutcome(
           await inTransaction(app, "horsies", true, (tx) =>
-            tx.signalOrStart(TX_WAIT, effect(label), GO, { note }, { key: onceOf(label), matchKey: label }),
+            tx.afterCommit.signalOrStart(TX_WAIT, effect(label), GO, { note }, { key: onceOf(label), matchKey: label }),
           ),
         );
 
@@ -1187,7 +1187,7 @@ describe("a held call committed while no worker runs", () => {
         const label = "start-held-while-no-worker-runs";
 
         const held = asOutcome(
-          await inTransaction(app, "horsies", true, (tx) => tx.start(TX_FLOW, { label, markerDir }), live),
+          await inTransaction(app, "horsies", true, (tx) => tx.afterCommit.start(TX_FLOW, { label, markerDir }), live),
         );
 
         assert.equal(held.kind, "START_HELD");

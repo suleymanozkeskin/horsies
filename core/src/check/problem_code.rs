@@ -126,6 +126,16 @@ pub enum CheckProblemCode {
         remedy = "Wait for a declared signal in the graph; accept end requests in a durable function instead."
     )]
     GraphSignalWaitOfEndRequest,
+    /// The check problem `SIGNAL_MATCH_KEY_MISSING`.
+    #[code_catalog(
+        remedy = "Give the signal wait a match key: the declaration of the signal requires one."
+    )]
+    SignalMatchKeyMissing,
+    /// The check problem `SIGNAL_MATCH_KEY_NOT_TAKEN`.
+    #[code_catalog(
+        remedy = "Remove the match key of the signal wait, or declare that the signal requires a match key."
+    )]
+    SignalMatchKeyNotTaken,
     /// The check problem `ERROR_CODE_TEXT_INVALID`.
     #[code_catalog(
         remedy = "Change the error code to the allowed form; the detail states the rule it breaks."
@@ -553,6 +563,11 @@ pub enum CheckProblemCode {
         remedy = "Rename the code schedule: an operator made a data schedule with this name."
     )]
     ScheduleNameOwnedByData,
+    /// The check problem `SCHEDULE_NAME_OWNED_BY_OTHER_SET`.
+    #[code_catalog(
+        remedy = "Rename the schedule, or deploy its old schedule set without it first: another schedule set owns this name."
+    )]
+    ScheduleNameOwnedByOtherSet,
     /// The check problem `CHILD_PROCESS_EXIT_NOT_SEEN`.
     #[code_catalog(
         remedy = "Check the worker host: a child process was killed and its exit was not seen; restart the worker when it repeats."

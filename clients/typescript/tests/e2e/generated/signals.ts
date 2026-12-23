@@ -27,6 +27,30 @@ export const GenAsk = defineSignal({
   bufferLimit: SIGNAL_BUFFER_LIMITS.GenAsk,
 });
 
+/** The signals of the palette, as another program declares them: with a match key. A generated case sends and waits with
+ * a key and with none, and the engine keeps the two forms of one name apart. */
+export const KeyedGenNote = defineSignal({
+  name: GenNote.name,
+  payload: GenNotePayloadSchema,
+  bufferLimit: SIGNAL_BUFFER_LIMITS.GenNote,
+  matchKey: "REQUIRED",
+});
+
+export const KeyedGenTight = defineSignal({
+  name: GenTight.name,
+  payload: GenTightPayloadSchema,
+  bufferLimit: SIGNAL_BUFFER_LIMITS.GenTight,
+  matchKey: "REQUIRED",
+});
+
+export const KeyedGenAsk = defineSignal({
+  name: GenAsk.name,
+  payload: GenAskPayloadSchema,
+  reply: h.string(),
+  bufferLimit: SIGNAL_BUFFER_LIMITS.GenAsk,
+  matchKey: "REQUIRED",
+});
+
 export const GEN_PUBLISHED = definePublishedValue({
   name: "gen_published",
   value: h.object({ text: h.string() }),

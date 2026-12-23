@@ -95,6 +95,7 @@ const DEPLOY_CODES: [RefusalCode; 72] = [
     RefusalCode::WorkflowFormConflict,
     RefusalCode::VersionDefinitionConflict,
     RefusalCode::ScheduleNameOwnedByData,
+    RefusalCode::ScheduleNameOwnedByOtherSet,
     RefusalCode::WorkerHostNameInvalid,
     RefusalCode::RegistryIdRangeExhausted,
     RefusalCode::WorkerPlacementNotOnLinux,
@@ -130,7 +131,7 @@ const DEPLOY_CODES: [RefusalCode; 72] = [
 ];
 
 /// The codes of an `InvalidCall`: an argument failed its boundary check.
-const INVALID_CALL_CODES: [RefusalCode; 50] = [
+const INVALID_CALL_CODES: [RefusalCode; 52] = [
     RefusalCode::InputRefused,
     RefusalCode::PayloadRefused,
     RefusalCode::ValueTooLarge,
@@ -181,6 +182,8 @@ const INVALID_CALL_CODES: [RefusalCode; 50] = [
     RefusalCode::InputNotJson,
     RefusalCode::IdGenerationFailed,
     RefusalCode::TextHasNul,
+    RefusalCode::SignalMatchKeyMissing,
+    RefusalCode::SignalMatchKeyNotTaken,
 ];
 
 /// Joins two code lists into one array of length `N`. Evaluated at compile
@@ -209,7 +212,7 @@ pub(crate) const fn join<const N: usize>(
 
 const SERVICE_JOINED: [RefusalCode; 102] = join(&TRANSIENT_CODES, &DEPLOY_CODES);
 
-const INFRASTRUCTURE_JOINED: [RefusalCode; 152] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
+const INFRASTRUCTURE_JOINED: [RefusalCode; 154] = join(&SERVICE_JOINED, &INVALID_CALL_CODES);
 
 /// `DeployError | TransientError`: the refusals of a call with no validated
 /// input.

@@ -9,7 +9,8 @@ use chrono::TimeZone;
 use serde_json::{json, Value};
 
 use super::*;
-use crate::workflow_engine::graph_runtime::validate_graph_blueprint;
+use crate::workflow_engine::graph_runtime::{validate_graph_blueprint, GraphValidationProblem};
+use crate::workflow_engine::signals::MatchKeyRefused;
 
 fn node(step_seq: i32, node_id: &str, waits_for: Value, body: Value) -> Value {
     json!({
@@ -72,7 +73,7 @@ fn child_body() -> Value {
 fn signal_wait_body() -> Value {
     json!({"SIGNAL_WAIT": {
         "signal_name": "approved",
-        "match_key": "order-7",
+        "match_key": {"declared": "REQUIRED", "key": "order-7"},
         "until": {"UNTIL": {"instant": "2030-01-02T03:04:05Z"}},
         "publish_as": "approval",
     }})
@@ -292,8 +293,8 @@ fn an_unknown_field_is_refused_with_its_path() {
 }
 
 /// A signal wait names its match key by its text: the core digests it, so no
-/// host computes a digest. A wait with no key (`null`) takes a signal of any
-/// key, and the digest member of the earlier form is not part of the form.
+/// host computes a digest. A wait of a signal that takes no key has the key
+/// `null`, and the digest member of the earlier form is not part of the form.
 #[test]
 fn a_signal_wait_names_its_match_key_by_text_and_the_core_digests_it() {
     let signal_wait_of = |body: Value| {
@@ -313,11 +314,12 @@ fn a_signal_wait_names_its_match_key_by_text_and_the_core_digests_it() {
     );
 
     let mut body = signal_wait_body();
-    body["SIGNAL_WAIT"]["match_key"] = json!(null);
-    let unkeyed = signal_wait_of(body).expect("a wait of any key parses");
+    body["SIGNAL_WAIT"]["match_key"] = json!({"declared": "NOT_TAKEN", "key": null});
+    let unkeyed = signal_wait_of(body).expect("a wait with no key parses");
     let GraphNodeKind::SignalWait(wait) = &unkeyed.nodes[2].kind else {
         panic!("node 2 is a signal wait");
     };
+    assert_eq!(wait.match_key_rule, MatchKeyRule::NotTaken);
     assert_eq!(wait.match_key_digest, None);
 
     let mut body = signal_wait_body();
@@ -328,6 +330,35 @@ fn a_signal_wait_names_its_match_key_by_text_and_the_core_digests_it() {
         refused_at(&text).0,
         "nodes[2].body.SIGNAL_WAIT.match_key_digest"
     );
+}
+
+/// A signal wait whose match key does not have the form of its declaration is a
+/// problem of the graph, with the code of its cause.
+#[test]
+fn a_signal_wait_of_the_wrong_match_key_form_is_a_problem_of_the_graph() {
+    for (match_key, refused, code) in [
+        (
+            json!({"declared": "REQUIRED", "key": null}),
+            MatchKeyRefused::Missing,
+            "SIGNAL_MATCH_KEY_MISSING",
+        ),
+        (
+            json!({"declared": "NOT_TAKEN", "key": "order-7"}),
+            MatchKeyRefused::NotTaken,
+            "SIGNAL_MATCH_KEY_NOT_TAKEN",
+        ),
+    ] {
+        let mut text = every_kind();
+        text["nodes"][2]["body"]["SIGNAL_WAIT"]["match_key"] = match_key;
+        let graph = parse(&text).expect("the form is right");
+        let problems = validate_graph_blueprint(&graph).expect_err("a refused graph");
+        let expected = GraphValidationProblem::SignalWaitMatchKeyRefused {
+            step_seq: 3,
+            refused,
+        };
+        assert_eq!(expected.code(), code);
+        assert_eq!(problems, vec![expected]);
+    }
 }
 
 /// A missing field is refused with its path, and a field that the form

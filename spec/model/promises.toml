@@ -456,7 +456,7 @@ id = "D14p"
 area = "Durable functions"
 status = "retired"
 promise = "`open_members` is required on the first-success, k-successes and first-end waits. The values are `CANCEL` and `LET_FINISH`. There is no default."
-reason = "The open_members parameter on group waits was removed; explicit ctx.stop_steps(*steps) is the single mechanism."
+reason = "The open_members parameter on group waits was removed; ctx.stop_steps(*steps) stops named steps, and wait_first has the option others (LET_RUN, the default, or STOP)."
 
 [[promises]]
 id = "D15p"
@@ -631,7 +631,7 @@ promise = "A start runs the version it names, a rerun runs its source's version,
 id = "D43p"
 area = "Durable functions"
 status = "planned"
-promise = "patch_applies is true for new runs and false on old history."
+promise = "patch_applies is true for new runs and false on old history. The first call for a patch decides the answer of every later call in the segment."
 
 [[promises]]
 id = "D44p"
@@ -2013,7 +2013,7 @@ promise = "A retry policy that breaks a field rule is refused when the task is d
 id = "R07p"
 area = "The shared run"
 status = "planned"
-promise = "tx.start writes a held call; rollback writes nothing; call_answer reads it."
+promise = "tx.after_commit.start writes a held call; rollback writes nothing; call_answer reads it."
 
 [[promises]]
 id = "R7"

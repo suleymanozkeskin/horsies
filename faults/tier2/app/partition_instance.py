@@ -111,7 +111,7 @@ def partition_held_graph(g: horsies.GraphBuilder, value: PartitionHeldInput) -> 
     return g.end(output=node, completes_when=horsies.AllOf(node))
 
 
-def build_partition_definitions() -> horsies.Definitions:
+def build_partition_definitions(*, with_schedules: bool = True) -> horsies.Definitions:
     """Tier 1 fault definitions plus the partition row's tasks, graph and two schedules."""
     base = tier1_instance.definitions
     pattern = horsies.SchedulePattern.interval(timedelta(seconds=PARTITION_INTERVAL_S))
@@ -146,7 +146,7 @@ def build_partition_definitions() -> horsies.Definitions:
             *base._workflows,  # pyright: ignore[reportPrivateUsage] -- extend the shared tier 1 workflow list with this row's graph
             partition_held_graph,
         ),
-        schedules=schedules,
+        schedules=horsies.ScheduleSet('fault-partitions', schedules) if with_schedules else None,
     )
 
 
@@ -162,7 +162,7 @@ def _create(
         else None
     )
     created = horsies.AsyncHorsies.create(
-        build_partition_definitions(),
+        build_partition_definitions(with_schedules=worker is None or with_scheduler),
         database=cfg.database,
         worker=worker,
         telemetry=cfg.telemetry,

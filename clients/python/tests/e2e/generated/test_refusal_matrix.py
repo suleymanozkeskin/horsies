@@ -166,12 +166,16 @@ def _check_codes(definitions: horsies.Definitions) -> tuple[str, set[str]]:
 
 
 def _created_codes(definitions: horsies.Definitions, url: str, *, stored_limit: int | None = None) -> tuple[str, set[str]]:
-    cluster = None if stored_limit is None else horsies.Cluster(stored_value_limit_bytes=stored_limit)
     worker = None
-    if cluster is not None:
+    if stored_limit is not None:
+        definitions = horsies.Definitions(
+            tasks=definitions._tasks,
+            workflows=definitions._workflows,
+            schedules=definitions._schedules,
+            cluster=horsies.Cluster(stored_value_limit_bytes=stored_limit),
+        )
         worker = horsies.Worker(
             'rm-worker',
-            cluster=cluster,
             shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * SECONDS),
             workflows=horsies.WorkflowPolicy(wake_up_crash_limit=3),
         )
@@ -341,7 +345,7 @@ async def test_a_misfit_signal_payload_is_refused_and_writes_nothing(database_ur
         assert isinstance(outcome.reason, horsies.InvalidCall), outcome.reason
         assert outcome.reason.code is horsies.InvalidCallCode.PAYLOAD_REFUSED, outcome.reason
         sos = await runtime.app.signal_or_start(
-            _signal_flow, 1, bad, key=horsies.Once('rm-bad-signal-or-start', keep=timedelta(days=1))
+            _signal_flow, 1, bad, key=horsies.Once('rm-bad-signal-or-start', keep=timedelta(days=1)), dedup_key='rm-bad'
         )
         assert isinstance(sos, horsies.NotSignaledOrStarted), sos
         assert isinstance(sos.reason, horsies.InvalidCall), sos.reason
@@ -365,21 +369,21 @@ async def test_a_misfit_caller_transaction_call_is_refused_and_writes_nothing(da
         async with await psycopg.AsyncConnection.connect(database_url) as conn:
             async with conn.transaction():
                 tx = runtime.app.transaction(conn)
-                sent = await tx.send(task, bad)
+                sent = await tx.now.send(task, bad)
                 assert isinstance(sent, horsies.NotSent), sent
                 assert isinstance(sent.reason, horsies.InvalidCall), sent.reason
                 assert sent.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, sent.reason
-                started_bad = await tx.start(flow, bad)
+                started_bad = await tx.after_commit.start(flow, bad)
                 assert isinstance(started_bad, horsies.NotStarted), started_bad
                 assert isinstance(started_bad.reason, horsies.InvalidCall), started_bad.reason
                 assert started_bad.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, started_bad.reason
-                sent_batch = await tx.send_batch(task, (horsies.SendItem(bad),))
+                sent_batch = await tx.now.send_batch(task, (horsies.SendItem(bad),))
                 assert isinstance(sent_batch, horsies.NotSent), sent_batch
                 _assert_first_item_refused(sent_batch.reason)
-                started_batch = await tx.start_batch(flow, (horsies.StartItem(bad),))
+                started_batch = await tx.after_commit.start_batch(flow, (horsies.StartItem(bad),))
                 assert isinstance(started_batch, horsies.NotStarted), started_batch
                 _assert_first_item_refused(started_batch.reason)
-                signaled = await tx.signal(started.run, _bad_signal())
+                signaled = await tx.after_commit.signal(started.run, _bad_signal())
                 assert isinstance(signaled, horsies.NotSignaled), signaled
                 assert isinstance(signaled.reason, horsies.InvalidCall), signaled.reason
                 assert signaled.reason.code is horsies.InvalidCallCode.PAYLOAD_REFUSED, signaled.reason
@@ -402,15 +406,15 @@ async def test_a_misfit_outbox_call_is_refused_and_writes_nothing(database_url: 
         async with await psycopg.AsyncConnection.connect(database_url) as conn:
             async with conn.transaction():
                 tx = runtime.app.transaction(conn, database='app')
-                sent = await tx.send(task, bad)
+                sent = await tx.after_commit.send(task, bad)
                 assert isinstance(sent, horsies.NotSent), sent
                 assert isinstance(sent.reason, horsies.InvalidCall), sent.reason
                 assert sent.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, sent.reason
-                started_bad = await tx.start(flow, bad)
+                started_bad = await tx.after_commit.start(flow, bad)
                 assert isinstance(started_bad, horsies.NotStarted), started_bad
                 assert isinstance(started_bad.reason, horsies.InvalidCall), started_bad.reason
                 assert started_bad.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, started_bad.reason
-                signaled = await tx.signal(started.run, _bad_signal())
+                signaled = await tx.after_commit.signal(started.run, _bad_signal())
                 assert isinstance(signaled, horsies.NotSignaled), signaled
                 assert isinstance(signaled.reason, horsies.InvalidCall), signaled.reason
                 assert signaled.reason.code is horsies.InvalidCallCode.PAYLOAD_REFUSED, signaled.reason
@@ -559,12 +563,12 @@ def test_a_schedule_input_that_does_not_fit_is_refused_at_definition(
     misfits = kind.misfits
     sample = misfits[sample_index % len(misfits)]
     valid = _schedule(f'rm_sched_{kind.name}_ok', task, kind.valid[0])
-    valid_status, valid_codes = _check_codes(horsies.Definitions(tasks=(task,), schedules=(valid,)))
+    valid_status, valid_codes = _check_codes(horsies.Definitions(tasks=(task,), schedules=horsies.ScheduleSet('test', (valid,))))
     assert (valid_status, valid_codes) == ('ok', set()), kind.name
     bad = _schedule(f'rm_sched_{kind.name}_bad', task, sample.value)
-    status, codes = _check_codes(horsies.Definitions(tasks=(task,), schedules=(bad,)))
+    status, codes = _check_codes(horsies.Definitions(tasks=(task,), schedules=horsies.ScheduleSet('test', (bad,))))
     assert (status, codes) == ('err', {rm.SCHEDULE_INPUT_DOES_NOT_FIT}), (kind.name, sample.label)
-    created, created_codes = _created_codes(horsies.Definitions(tasks=(task,), schedules=(bad,)), database_url)
+    created, created_codes = _created_codes(horsies.Definitions(tasks=(task,), schedules=horsies.ScheduleSet('test', (bad,))), database_url)
     assert (created, created_codes) == ('err', {rm.SCHEDULE_INPUT_DOES_NOT_FIT}), (kind.name, sample.label)
 
 
@@ -574,9 +578,9 @@ async def test_a_schedule_input_with_an_unencodable_value_is_refused_at_definiti
         for sample in kind.unencodable:
             task = _echo_task(kind)
             bad = _schedule(f'rm_sched_u_{kind.name}', task, sample.value)
-            status, codes = _check_codes(horsies.Definitions(tasks=(task,), schedules=(bad,)))
+            status, codes = _check_codes(horsies.Definitions(tasks=(task,), schedules=horsies.ScheduleSet('test', (bad,))))
             assert (status, codes) == ('err', {rm.SCHEDULE_INPUT_DOES_NOT_FIT}), (kind.name, sample.label)
-            created, created_codes = _created_codes(horsies.Definitions(tasks=(task,), schedules=(bad,)), database_url)
+            created, created_codes = _created_codes(horsies.Definitions(tasks=(task,), schedules=horsies.ScheduleSet('test', (bad,))), database_url)
             assert (created, created_codes) == ('err', {rm.SCHEDULE_INPUT_DOES_NOT_FIT}), (kind.name, sample.label)
 
 
@@ -605,7 +609,7 @@ def test_a_schedule_input_above_the_registered_stored_limit_is_refused_at_defini
     task = _echo_task(kind)
     schedule = _schedule('rm_sched_too_large', task, 'a' * 2_000)
     created, codes = _created_codes(
-        horsies.Definitions(tasks=(task,), schedules=(schedule,)), database_url, stored_limit=1024
+        horsies.Definitions(tasks=(task,), schedules=horsies.ScheduleSet('test', (schedule,))), database_url, stored_limit=1024
     )
     assert (created, codes) == ('err', {rm.SCHEDULE_INPUT_TOO_LARGE})
 
@@ -702,13 +706,13 @@ async def test_a_stored_data_schedule_input_of_a_changed_target_type_is_refused_
 
     task_a = _task('rm_sched_deploy_target', int, int, body)
     schedule = _schedule('rm_sched_deploy_value', task_a, 7)
-    runtime = await _open(horsies.Definitions(tasks=(task_a,), schedules=(schedule,)), database_url)
+    runtime = await _open(horsies.Definitions(tasks=(task_a,), schedules=horsies.ScheduleSet('test', (schedule,))), database_url)
     async with runtime:
         async with await psycopg.AsyncConnection.connect(database_url, autocommit=True) as conn:
             await conn.execute('SET session_replication_role = replica')
             await conn.execute(
                 'UPDATE horsies.horsies_schedule_definitions d '
-                'SET owner = 2, command_id = gen_random_uuid() '
+                'SET owner = 2, schedule_set = NULL, command_id = gen_random_uuid() '
                 'FROM horsies.horsies_schedule_names n '
                 "WHERE n.schedule_name_id = d.schedule_name_id AND n.name = 'rm_sched_deploy_value'"
             )

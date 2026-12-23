@@ -112,6 +112,7 @@ fn task(step: i32, dependencies: Vec<GraphEdge>) -> GraphNodeSpec {
 fn blueprint(past: DateTime<Utc>) -> GraphBlueprint {
     let wait = GraphSignalWaitNodeSpec {
         signal_name: SIGNAL.to_owned(),
+        match_key_rule: crate::workflow_engine::signals::MatchKeyRule::Required,
         match_key_digest: Some(MATCH_KEY),
         until: GraphTimerTarget::after_duration(WAIT),
         publish_as: None,

@@ -152,7 +152,7 @@ class CheckFailed(horsies.Error, code="CHECK_FAILED"):
     name: str
 
 
-@horsies.signal("go", buffer_limit=2)
+@horsies.signal("go", buffer_limit=2, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Go(Signal):
     by: str

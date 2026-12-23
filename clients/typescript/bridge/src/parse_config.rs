@@ -168,7 +168,7 @@ fn convert_client_config(
         Some(s) => SchedulerSettings::RunScheduler {
             check_interval: Duration::from_micros(s.check_interval_us),
         },
-        None => SchedulerSettings::NoScheduler,
+        None => SchedulerSettings::NotDeclared,
     };
     let telemetry = convert_telemetry_settings(dto.telemetry)?;
     let sends_and_starts = match dto.sends_and_starts_allowed {
@@ -402,7 +402,7 @@ mod tests {
         let parsed =
             parse_client_config_json(json, AppCodec::PlainValues).expect("minimal config parses");
         assert!(matches!(parsed.worker, WorkerChoice::NoWorker));
-        assert!(matches!(parsed.scheduler, SchedulerSettings::NoScheduler));
+        assert!(matches!(parsed.scheduler, SchedulerSettings::NotDeclared));
         assert!(matches!(parsed.sends_and_starts, SendsAndStarts::Allowed));
         assert_eq!(
             parsed.give_up_after,

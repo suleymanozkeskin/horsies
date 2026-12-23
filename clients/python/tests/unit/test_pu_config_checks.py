@@ -31,10 +31,15 @@ def _shared_worker(**kwargs: Any) -> horsies.Worker:
 
 
 def _create(
-    *, database: horsies.Database | None = None, worker: horsies.Worker | None = None, **kwargs: Any
+    *,
+    database: horsies.Database | None = None,
+    worker: horsies.Worker | None = None,
+    cluster: horsies.Cluster | None = None,
+    **kwargs: Any,
 ) -> horsies.Ok[Any] | horsies.Err[horsies.InvalidConfig]:
+    definitions = DEFINITIONS if cluster is None else horsies.Definitions(tasks=DEFINITIONS._tasks, cluster=cluster)
     return horsies.AsyncHorsies.create(
-        DEFINITIONS, database=database or horsies.Database(url=URL), worker=worker, **kwargs
+        definitions, database=database or horsies.Database(url=URL), worker=worker, **kwargs
     )
 
 
@@ -176,20 +181,20 @@ def test_a_prefetch_buffer_of_zero_four_and_the_largest_value_is_accepted_and_on
 
 def test_a_cluster_cap_with_a_prefetch_buffer_is_refused_and_each_alone_is_accepted() -> None:
     cluster = horsies.Cluster(cluster_cap=horsies.Cap.at_most(5))
-    code, subject, detail = _only_problem(_create(worker=_shared_worker(prefetch_buffer=4, cluster=cluster)))
+    code, subject, detail = _only_problem(_create(worker=_shared_worker(prefetch_buffer=4), cluster=cluster))
     assert code is horsies.CheckProblemCode.CLUSTER_CAP_WITH_PREFETCH and subject == 'worker'
     assert 'prefetch buffer' in detail and 'cluster cap' in detail
-    assert isinstance(_create(worker=_shared_worker(cluster=cluster)), horsies.Ok)
+    assert isinstance(_create(worker=_shared_worker(), cluster=cluster), horsies.Ok)
     assert isinstance(_create(worker=_shared_worker(prefetch_buffer=4)), horsies.Ok)
 
 
 def test_a_cluster_cap_of_one_is_accepted_and_a_cap_of_zero_is_one_problem_of_the_cluster_settings() -> None:
     assert isinstance(
-        _create(worker=_shared_worker(cluster=horsies.Cluster(cluster_cap=horsies.Cap.at_most(1)))), horsies.Ok
+        _create(worker=_shared_worker(), cluster=horsies.Cluster(cluster_cap=horsies.Cap.at_most(1))), horsies.Ok
     )
     # The cluster settings are part of the definitions: the check of the core refuses the cap once, and the worker
     # (which reads the checked cluster settings) is not built from a refused one.
-    problems = _problems(_create(worker=_shared_worker(cluster=horsies.Cluster(cluster_cap=horsies.Cap.at_most(0)))))
+    problems = _problems(_create(worker=_shared_worker(), cluster=horsies.Cluster(cluster_cap=horsies.Cap.at_most(0))))
     assert problems == [
         (horsies.CheckProblemCode.VALUE_OUT_OF_BOUND, 'cluster settings', '`cluster_cap` is 0; the bound is 1..=2147483647')
     ]
@@ -209,9 +214,9 @@ def test_a_number_of_the_cluster_settings_at_its_bounds_is_accepted_and_outside_
         return horsies.Cluster(**{setting: value})  # pyright: ignore[reportArgumentType]  # SAFETY: `setting` names the cluster setting of the case; the checker cannot match a dict of keyword arguments to the parameters of `Cluster`
 
     for value in accepted:
-        assert isinstance(_create(worker=_shared_worker(cluster=cluster_with(value))), horsies.Ok)
+        assert isinstance(_create(worker=_shared_worker(), cluster=cluster_with(value)), horsies.Ok)
     for value in refused:
-        problems = _problems(_create(worker=_shared_worker(cluster=cluster_with(value))))
+        problems = _problems(_create(worker=_shared_worker(), cluster=cluster_with(value)))
         assert any(bound in detail and subject == 'cluster settings' for _, subject, detail in problems), problems
 
 
@@ -219,7 +224,7 @@ def test_the_record_days_of_the_cluster_are_whole_days_from_one_to_1825() -> Non
     """Spec: `repeat_records` is whole days, 1 to 1,825; each cause has its code (`catalog.toml`)."""
     for days in (1, 1825):
         cluster = horsies.Cluster(repeat_records=timedelta(days=days))
-        assert isinstance(_create(worker=_shared_worker(cluster=cluster)), horsies.Ok), days
+        assert isinstance(_create(worker=_shared_worker(), cluster=cluster), horsies.Ok), days
     refused = [
         (timedelta(0), horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO, '`request_record_days` is 0; a duration is above zero'),
         (
@@ -234,7 +239,7 @@ def test_the_record_days_of_the_cluster_are_whole_days_from_one_to_1825() -> Non
         ),
     ]
     for window, code, detail in refused:
-        created = _create(worker=_shared_worker(cluster=horsies.Cluster(repeat_records=window)))
+        created = _create(worker=_shared_worker(), cluster=horsies.Cluster(repeat_records=window))
         assert isinstance(created, horsies.Err) and isinstance(created.error, horsies.InvalidConfig), created
         problems = [(problem.code, problem.subject.text, problem.detail) for problem in created.error.problems]
         assert problems == [(code, 'cluster settings', detail)], problems
@@ -381,7 +386,7 @@ def test_a_wait_of_zero_for_a_connection_is_refused_with_duration_not_above_zero
         ),
         pytest.param(lambda: {'worker': _shared_worker(prefetch_buffer=-1)}, id='prefetch_buffer-1'),
         pytest.param(
-            lambda: {'worker': _shared_worker(cluster=horsies.Cluster(lock_entries_for_other_apps=-1))}, id='lock_entries-1'
+            lambda: {'worker': _shared_worker(), 'cluster': horsies.Cluster(lock_entries_for_other_apps=-1)}, id='lock_entries-1'
         ),
     ],
 )

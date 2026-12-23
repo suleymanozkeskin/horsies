@@ -721,7 +721,7 @@ fn registration_request(
         tasks,
         workflows: wf_decls,
         workflow_versions: ver_decls,
-        code_schedules: Vec::new(),
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: None,

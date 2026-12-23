@@ -64,16 +64,22 @@ COMMENT ON CONSTRAINT horsies_workflow_versions_mode_known ON horsies_workflow_v
 COMMENT ON CONSTRAINT horsies_workflow_versions_run_limit_shape ON horsies_workflow_versions IS 'readable form: (run_limit_id IS NULL) = (run_limit_scope IS NULL) AND (run_limit_scope IS NULL OR run_limit_scope IN (1, 2, 3))';
 COMMENT ON CONSTRAINT horsies_workflow_versions_run_deadline_shape ON horsies_workflow_versions IS 'readable form: run_deadline_kind IN (1, 2) AND (run_deadline_kind = 1) = (run_deadline_length IS NOT NULL) AND (run_deadline_length IS NULL OR run_deadline_length > interval ''0'')';
 
--- horsies_run_limits: 2 of 7 CHECKs in form A
+-- horsies_run_limits: 3 of 8 CHECKs in form A
 ALTER TABLE horsies_run_limits
     DROP CONSTRAINT horsies_run_limits_when_full_known,
     DROP CONSTRAINT horsies_run_limits_scope_matches_key_field,
+    DROP CONSTRAINT horsies_run_limits_reuse_from_matches_reuse,
     -- readable: when_full IN (1, 2)
     ADD CONSTRAINT horsies_run_limits_when_full_known CHECK (when_full = ANY ('{1,2}'::smallint[])),
     -- readable: scope IN (1, 2, 3) AND ((scope = 2) = (key_field IS NOT NULL))
-    ADD CONSTRAINT horsies_run_limits_scope_matches_key_field CHECK (scope = ANY ('{1,2,3}'::smallint[]) AND ((scope = 2) = (key_field IS NOT NULL)));
+    ADD CONSTRAINT horsies_run_limits_scope_matches_key_field CHECK (scope = ANY ('{1,2,3}'::smallint[]) AND ((scope = 2) = (key_field IS NOT NULL))),
+    -- readable: (place_reuse_after IS NULL) = (place_reuse_from IS NULL)
+    -- readable: AND (place_reuse_from IS NULL OR place_reuse_from IN (1, 2))
+    ADD CONSTRAINT horsies_run_limits_reuse_from_matches_reuse CHECK ((place_reuse_after IS NULL) = (place_reuse_from IS NULL)
+        AND (place_reuse_from IS NULL OR place_reuse_from = ANY ('{1,2}'::smallint[])));
 COMMENT ON CONSTRAINT horsies_run_limits_when_full_known ON horsies_run_limits IS 'readable form: when_full IN (1, 2)';
 COMMENT ON CONSTRAINT horsies_run_limits_scope_matches_key_field ON horsies_run_limits IS 'readable form: scope IN (1, 2, 3) AND ((scope = 2) = (key_field IS NOT NULL))';
+COMMENT ON CONSTRAINT horsies_run_limits_reuse_from_matches_reuse ON horsies_run_limits IS 'readable form: (place_reuse_after IS NULL) = (place_reuse_from IS NULL) AND (place_reuse_from IS NULL OR place_reuse_from IN (1, 2))';
 
 -- horsies_hook_targets: 1 of 1 CHECKs in form A
 ALTER TABLE horsies_hook_targets
@@ -133,6 +139,8 @@ ALTER TABLE horsies_schedule_definitions
     DROP CONSTRAINT horsies_schedule_definitions_shape,
     -- readable: owner IN (1, 2) AND target_kind IN (1, 2)
     -- readable: AND (owner = 2) = (command_id IS NOT NULL)
+    -- readable: AND (owner = 1) = (schedule_set IS NOT NULL)
+    -- readable: AND (schedule_set IS NULL OR octet_length(schedule_set) BETWEEN 1 AND 255)
     -- readable: AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL)
     -- readable: AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1)
     -- readable: AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100))
@@ -142,6 +150,8 @@ ALTER TABLE horsies_schedule_definitions
     -- readable: AND octet_length(input) <= 268435456
     ADD CONSTRAINT horsies_schedule_definitions_shape CHECK (owner = ANY ('{1,2}'::smallint[]) AND target_kind = ANY ('{1,2}'::smallint[])
         AND (owner = 2) = (command_id IS NOT NULL)
+        AND (owner = 1) = (schedule_set IS NOT NULL)
+        AND (schedule_set IS NULL OR octet_length(schedule_set) BETWEEN 1 AND 255)
         AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL)
         AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1)
         AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100))
@@ -149,7 +159,7 @@ ALTER TABLE horsies_schedule_definitions
         AND catch_up >= 1
         AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64
         AND octet_length(input) <= 268435456);
-COMMENT ON CONSTRAINT horsies_schedule_definitions_shape ON horsies_schedule_definitions IS 'readable form: owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval ''0'')) AND catch_up >= 1 AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64 AND octet_length(input) <= 268435456';
+COMMENT ON CONSTRAINT horsies_schedule_definitions_shape ON horsies_schedule_definitions IS 'readable form: owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (owner = 1) = (schedule_set IS NOT NULL) AND (schedule_set IS NULL OR octet_length(schedule_set) BETWEEN 1 AND 255) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval ''0'')) AND catch_up >= 1 AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64 AND octet_length(input) <= 268435456';
 
 -- horsies_queue_permit_pools: 1 of 4 CHECKs in form A
 ALTER TABLE horsies_queue_permit_pools

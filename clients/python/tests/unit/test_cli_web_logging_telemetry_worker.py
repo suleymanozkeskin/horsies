@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import logging
 import signal
 import sys
@@ -470,10 +469,7 @@ def test_telemetry_producer_metrics_records_counters_and_histograms(monkeypatch:
     fake_otel_metrics = types.ModuleType('opentelemetry.metrics')
     # SAFETY: `fake_otel_metrics` is a `types.ModuleType` stand-in; the test gives it the `get_meter` member of the OTel metrics module
     fake_otel_metrics.get_meter = lambda _name: _FakeMeter()  # type: ignore[attr-defined]
-    installed = tel_mod._load_opentelemetry()  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test gives the recorder a stand-in of one module
-    assert isinstance(installed, tel_mod._OpenTelemetryModules)  # pyright: ignore[reportPrivateUsage]  # SAFETY: the test gives the recorder a stand-in of one module
-    with_fake_metrics = dataclasses.replace(installed, metrics=fake_otel_metrics)
-    monkeypatch.setattr(tel_mod, '_load_opentelemetry', lambda: with_fake_metrics)
+    monkeypatch.setitem(sys.modules, 'opentelemetry.metrics', fake_otel_metrics)
 
     pm = tel_mod.ProducerMetrics()
     # SAFETY: the test pins the private `_enabled`; no public name reaches it flag of the producer metrics

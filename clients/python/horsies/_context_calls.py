@@ -21,6 +21,7 @@ import horsies._core as _core
 from horsies._catalog import wire_context as wc
 from horsies._outcome_support import track_if_failed
 from horsies._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
+from horsies._other_members import OtherMembers
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall
 from horsies._outcomes import NoStopRequest, StopRequested
 from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId, workflow_form_of
@@ -38,6 +39,7 @@ from horsies.core.durable import (
     encode_wait_first_member,
     encoded_or_defect,
     forget_refused_start,
+    forget_refused_starts,
     list_refused_start,
 )
 from horsies.core.events_conv import decode_origin_dict
@@ -123,6 +125,16 @@ def _encode_until_first(until: timedelta | datetime) -> wc.CtxWaitFirstReqUntil:
             target=wc.CtxWaitFirstReqUntilBoundTargetAfterDuration(duration_micros=_td_us_ctx(until))
         )
     return wc.CtxWaitFirstReqUntilBound(target=wc.CtxWaitFirstReqUntilBoundTargetUntil(instant=_instant_ctx(until)))
+
+
+def _encode_others(others: OtherMembers) -> Literal['LET_RUN', 'STOP']:
+    match others:
+        case OtherMembers.LET_RUN:
+            return 'LET_RUN'
+        case OtherMembers.STOP:
+            return 'STOP'
+        case _:
+            assert_never(others)
 
 
 def _encode_until_all(until: timedelta | datetime | None) -> wc.CtxWaitAllReqUntil:
@@ -551,7 +563,7 @@ class AsyncWorkflowContext:
         )
 
     async def run_database_step[In, T, E](self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook]=()) -> StepOutcome[T, E]:
-        """Runs a database step task inside the step transaction of the wake-up: once, with the record of the step."""
+        """Runs a database step task inside the step transaction of the wake-up (exactly once)."""
         meta, values = self._eng.encode_run_database_step(task, input, end_hooks)
         return await self._eng._call_async(
             meta,
@@ -746,7 +758,10 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
+        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal.
+        """
 
     @overload
     async def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
@@ -764,6 +779,9 @@ class AsyncWorkflowContext:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
+        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal.
+        """
         encoded = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
         if isinstance(encoded, InvalidCall):
             return track_if_failed(NotSignaledOrStarted(encoded), CallName.SIGNAL_OR_START.value)
@@ -829,44 +847,56 @@ class AsyncWorkflowContext:
         await self._eng._call_async(meta, values, decode_reply_answer, call=CallName.REPLY)
 
     @overload
-    async def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime) -> First[A] | TimeReached:
+    async def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | TimeReached:
         """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...); it stops no other member.
+        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
+        they are stopped before the answer.
         """
 
     @overload
-    async def wait_first[A, B](self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime) -> First[A] | Second[B] | TimeReached: ...
+    async def wait_first[A, B](self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | TimeReached: ...
 
     @overload
-    async def wait_first[A, B, C](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | TimeReached: ...
+    async def wait_first[A, B, C](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | TimeReached: ...
 
     @overload
-    async def wait_first[A, B, C, D](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
+    async def wait_first[A, B, C, D](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
 
     @overload
-    async def wait_first[A, B, C, D, E](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
+    async def wait_first[A, B, C, D, E](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
 
     @overload
-    async def wait_first[A, B, C, D, E, F](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
+    async def wait_first[A, B, C, D, E, F](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
 
     @overload
-    async def wait_first[A, B, C, D, E, F, G](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
+    async def wait_first[A, B, C, D, E, F, G](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
 
     @overload
-    async def wait_first[A, B, C, D, E, F, G, H](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
+    async def wait_first[A, B, C, D, E, F, G, H](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
 
-    async def wait_first(self, *members: WaitMember[Any], until: timedelta | datetime) -> Any:
+    async def wait_first(
+        self,
+        *members: WaitMember[Any],
+        until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
+    ) -> Any:
         """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...); it stops no other member.
+        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
+        they are stopped before the answer.
         """
         wire_members = [encode_wait_first_member(m) for m in members]
-        meta, values = wc.encode_ctx_wait_first(wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until)))
-        return await self._eng._call_async(
+        meta, values = wc.encode_ctx_wait_first(
+            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_others(others))
+        )
+        answer = await self._eng._call_async(
             meta,
             values,
             lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), members),
             call=CallName.WAIT,
         )
+        if others is OtherMembers.STOP:
+            forget_refused_starts(members)
+        return answer
 
     @overload
     async def wait_all[A](self, a: Pending[A], /) -> tuple[A]:
@@ -1043,8 +1073,8 @@ class AsyncWorkflowContext:
         return await self._eng._call_async(meta, values, wc.decode_ctx_new_id_answer, call=CallName.START)
 
     async def patch_applies(self, patch: Patch) -> bool:
-        """Recorded: true in a run that reaches this call after the deploy that adds `patch`, false in a run that passed
-                this point before it. A replay gives the recorded answer."""
+        """Recorded: true in a run that first asks for `patch` after the deploy that adds it, false in a run that passed that
+                first call before the deploy. The first call decides: each later call gives the same answer, until a new segment."""
         meta, values = wc.encode_ctx_patch_applies(wc.CtxPatchAppliesReq(patch_id=patch._name))
         return await self._eng._call_async(meta, values, wc.decode_ctx_patch_applies_answer, call=CallName.START)
 
@@ -1436,7 +1466,7 @@ class WorkflowContext:
         )
 
     def run_database_step[In, T, E](self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook]=()) -> StepOutcome[T, E]:
-        """Runs a database step task inside the step transaction of the wake-up: once, with the record of the step."""
+        """Runs a database step task inside the step transaction of the wake-up (exactly once)."""
         meta, values = self._eng.encode_run_database_step(task, input, end_hooks)
         return self._eng._call_blocking(
             meta,
@@ -1631,7 +1661,10 @@ class WorkflowContext:
         )
 
     @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
+        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal.
+        """
 
     @overload
     def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
@@ -1649,6 +1682,9 @@ class WorkflowContext:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
+        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal.
+        """
         encoded = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
         if isinstance(encoded, InvalidCall):
             return track_if_failed(NotSignaledOrStarted(encoded), CallName.SIGNAL_OR_START.value)
@@ -1714,44 +1750,56 @@ class WorkflowContext:
         self._eng._call_blocking(meta, values, decode_reply_answer, call=CallName.REPLY)
 
     @overload
-    def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime) -> First[A] | TimeReached:
+    def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | TimeReached:
         """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...); it stops no other member.
+        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
+        they are stopped before the answer.
         """
 
     @overload
-    def wait_first[A, B](self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime) -> First[A] | Second[B] | TimeReached: ...
+    def wait_first[A, B](self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | TimeReached: ...
 
     @overload
-    def wait_first[A, B, C](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | TimeReached: ...
+    def wait_first[A, B, C](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | TimeReached: ...
 
     @overload
-    def wait_first[A, B, C, D](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
+    def wait_first[A, B, C, D](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
 
     @overload
-    def wait_first[A, B, C, D, E](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
+    def wait_first[A, B, C, D, E](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
 
     @overload
-    def wait_first[A, B, C, D, E, F](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
+    def wait_first[A, B, C, D, E, F](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
 
     @overload
-    def wait_first[A, B, C, D, E, F, G](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
+    def wait_first[A, B, C, D, E, F, G](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
 
     @overload
-    def wait_first[A, B, C, D, E, F, G, H](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
+    def wait_first[A, B, C, D, E, F, G, H](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
 
-    def wait_first(self, *members: WaitMember[Any], until: timedelta | datetime) -> Any:
+    def wait_first(
+        self,
+        *members: WaitMember[Any],
+        until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
+    ) -> Any:
         """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...); it stops no other member.
+        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
+        they are stopped before the answer.
         """
         wire_members = [encode_wait_first_member(m) for m in members]
-        meta, values = wc.encode_ctx_wait_first(wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until)))
-        return self._eng._call_blocking(
+        meta, values = wc.encode_ctx_wait_first(
+            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_others(others))
+        )
+        answer = self._eng._call_blocking(
             meta,
             values,
             lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), members),
             call=CallName.WAIT,
         )
+        if others is OtherMembers.STOP:
+            forget_refused_starts(members)
+        return answer
 
     @overload
     def wait_all[A](self, a: Pending[A], /) -> tuple[A]:
@@ -1928,8 +1976,8 @@ class WorkflowContext:
         return self._eng._call_blocking(meta, values, wc.decode_ctx_new_id_answer, call=CallName.START)
 
     def patch_applies(self, patch: Patch) -> bool:
-        """Recorded: true in a run that reaches this call after the deploy that adds `patch`, false in a run that passed
-                this point before it. A replay gives the recorded answer."""
+        """Recorded: true in a run that first asks for `patch` after the deploy that adds it, false in a run that passed that
+                first call before the deploy. The first call decides: each later call gives the same answer, until a new segment."""
         meta, values = wc.encode_ctx_patch_applies(wc.CtxPatchAppliesReq(patch_id=patch._name))
         return self._eng._call_blocking(meta, values, wc.decode_ctx_patch_applies_answer, call=CallName.START)
 

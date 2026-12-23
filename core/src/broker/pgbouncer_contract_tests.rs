@@ -257,7 +257,7 @@ fn probe_registration() -> RegistrationRequest {
         }],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: vec![],
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,

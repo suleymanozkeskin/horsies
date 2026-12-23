@@ -26,8 +26,9 @@ from typing import (
 from zoneinfo import ZoneInfo
 
 import horsies._core as _core
+from horsies._catalog import defaults as _defaults
 from horsies._catalog.defaults import QUEUE_DEFAULT_PRIORITY
-from horsies._class_markers import mark_signal
+from horsies._class_markers import MatchKeyRule, mark_signal
 from horsies._catalog.catalog import (
     ExecutionKind as ExecutionKind,
     Weekday as Weekday,
@@ -251,9 +252,7 @@ Queue.DEFAULT._site = None
 
 @final
 class Retention:
-    """How long the record of an ended run is kept: whole days, or forever. A call can name only a
-    retention that a registered definition uses (`RETENTION_CLASS_NOT_REGISTERED`): horsies keeps storage for
-    those only."""
+    """How long the record of an ended run is kept: whole days, or forever."""
 
     __slots__ = ('_days', '_site')
     _days: int | None
@@ -552,8 +551,7 @@ class Deadline:
 
 @final
 class Once:
-    """The key of one keyed call (1 to 255 bytes). A key belongs to one definition name: the same text on two tasks or
-    workflows is two keys. While the run is open and for `keep` after its end (`keep` >= 0;
+    """The key of one keyed call (1 to 255 bytes). While the run is open and for `keep` after its end (`keep` >= 0;
     0 frees the key at the end), the same request gives the existing run (`already_sent`, `already_started`) and
     another request gives `KeyConflict`.
     """
@@ -632,9 +630,36 @@ class KeyedRunLimit:
 
 
 @final
+class PlaceReuseDelay:
+    """When a place of a run limit may be taken again, beyond the end of its holder. `from_take(delay)`: the least time from
+    one take of the place to the next, a rate; a run longer than the delay is followed at once. `from_end(delay)`: the
+    least time from the end of a run to the next take, a gap, also after a crash or a timeout. `delay` is above 0.
+    """
+
+    __slots__ = ('_delay', '_counts_from')
+    _delay: timedelta
+    _counts_from: Literal['TAKE', 'HOLDER_END']
+
+    @staticmethod
+    def from_take(delay: timedelta) -> PlaceReuseDelay:
+        return PlaceReuseDelay._of(delay, 'TAKE')
+
+    @staticmethod
+    def from_end(delay: timedelta) -> PlaceReuseDelay:
+        return PlaceReuseDelay._of(delay, 'HOLDER_END')
+
+    @staticmethod
+    def _of(delay: timedelta, counts_from: Literal['TAKE', 'HOLDER_END']) -> PlaceReuseDelay:
+        reuse = object.__new__(PlaceReuseDelay)
+        reuse._delay = delay
+        reuse._counts_from = counts_from
+        return reuse
+
+
+@final
 class RunLimit:
     """A bound on the open runs that name this limit (`initial_max_open` 1 to 10,000 seeds the live value). A place is
-    taken until `max(end, taken + place_reuse_delay)`. A delayed or caller-transaction run at a full `REFUSE` limit
+    taken until its run ends, and until its `place_reuse_delay` passed. A delayed or caller-transaction run at a full `REFUSE` limit
     ends `Cancelled(REFUSED_BY_RUN_LIMIT)` when it arrives.
     """
 
@@ -642,7 +667,7 @@ class RunLimit:
     _name: str
     _initial_max_open: int
     _when_full: WhenFull
-    _place_reuse_delay: timedelta | None
+    _place_reuse_delay: PlaceReuseDelay | None
     _site: SourceSite | None
 
     def __init__(
@@ -651,7 +676,7 @@ class RunLimit:
         *,
         initial_max_open: int,
         when_full: WhenFull,
-        place_reuse_delay: timedelta | None = None,
+        place_reuse_delay: PlaceReuseDelay | None = None,
     ) -> None:
         self._name = name
         self._initial_max_open = initial_max_open
@@ -671,6 +696,27 @@ class RunLimit:
 # --- Signals and the end request
 
 
+class MatchKey(Enum):
+    """Whether the sends and the waits of a signal give a match key. A send or a wait of the other form is
+    `InvalidCall`, so a forgotten key does not leave the signal in the buffer for a wait that has another key."""
+
+    NOT_TAKEN = 'NOT_TAKEN'
+    """No send and no wait gives a match key (`SIGNAL_MATCH_KEY_NOT_TAKEN`)."""
+    REQUIRED = 'REQUIRED'
+    """Each send and each wait gives a match key (`SIGNAL_MATCH_KEY_MISSING`); a wait takes only the signals of its
+    key."""
+
+
+def _match_key_rule(match_key: MatchKey) -> MatchKeyRule:
+    match match_key:
+        case MatchKey.NOT_TAKEN:
+            return 'NOT_TAKEN'
+        case MatchKey.REQUIRED:
+            return 'REQUIRED'
+        case _:
+            assert_never(match_key)
+
+
 class AnySignal:
     """Base of every signal class (for `signals=` lists)."""
 
@@ -680,7 +726,8 @@ class Signal[R = Never](AnySignal):
 
     @classmethod
     def arrival(cls, *, match_key: str | None = None) -> SignalArrival[SignalReceived[Self]]:
-        """The wait member for the next signal of this class (`match_key=None` matches only signals sent with none)."""
+        """The wait member for the next signal of this class. `match_key`: given exactly when the class declares
+        `MatchKey.REQUIRED`; the wait then takes only a signal with this key."""
         from horsies._context import SignalArrival
 
         return SignalArrival(signal_cls=cls, match_key=match_key, is_end_request=False)
@@ -689,13 +736,15 @@ class Signal[R = Never](AnySignal):
         return reply
 
 
-def signal[S: AnySignal](name: str, *, buffer_limit: int) -> Callable[[type[S]], type[S]]:
-    """Declares a signal name and its buffer limit (1 to 10,000; one limit per workflow and signal name,
-    `SIGNAL_BUFFER_LIMIT_CONFLICT`).
-    """
+def signal[S: AnySignal](
+    name: str, *, buffer_limit: int, match_key: MatchKey = MatchKey.NOT_TAKEN
+) -> Callable[[type[S]], type[S]]:
+    """Declares a signal name, its buffer limit (1 to 10,000; one limit per workflow and signal name,
+    `SIGNAL_BUFFER_LIMIT_CONFLICT`) and whether each send and each wait of the signal gives a match key."""
+    rule = _match_key_rule(match_key)
 
     def _decorate(cls: type[S]) -> type[S]:
-        mark_signal(cls, name, buffer_limit, class_site(cls))
+        mark_signal(cls, name, buffer_limit, rule, class_site(cls))
         return cls
 
     return _decorate
@@ -1399,7 +1448,7 @@ class DurableFunctionDecorator:
 @final
 class DatabaseStepTask[In, T, E](AnyTask):
     """A task whose body runs inside the step transaction of a durable function (`ctx.run_database_step`); its body
-    takes that transaction: `tx.connection` for SQL, and the calls of a caller transaction.
+    takes that transaction: `tx.connection` for SQL, and the calls of `tx.now` and `tx.after_commit`.
     """
 
     __slots__ = (
@@ -1790,7 +1839,7 @@ class SchedulePattern:
 
 @final
 class Schedule:
-    """A schedule owned by code, registered from `Definitions.schedules`. `catch_up` 1 to 2,147,483,647; `retention`
+    """A schedule owned by code, registered from the `ScheduleSet` of `Definitions.schedules`. `catch_up` 1 to 2,147,483,647; `retention`
     none: the target's; `priority` and `deadline_after` are for a task target only.
     """
 
@@ -1888,16 +1937,95 @@ class Schedule:
         self._site = caller_site()
 
 
-class Definitions:
-    """The registry of every task, workflow and code schedule (each list up to 10,000). Pure: `horsies check` reads it
-    with no database. Queues, run limits, signals and published values come from the definitions that name them.
-    `default_retention` (7 days by default) is the retention of a definition that names none."""
+@final
+class ScheduleSet:
+    """The code schedules that one service owns, under a name of its own (`name`: 1 to 255 bytes; at most 10,000
+    schedules). A worker that starts writes the schedules of its set, and deletes the schedules of the same set that the
+    set lists no more. It never touches a schedule of another set. `ScheduleSet(name, ())` removes every schedule of the
+    set. A schedule name belongs to one set: a worker whose set lists a name of another set does not start
+    (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`)."""
 
-    __slots__ = ('_tasks', '_workflows', '_schedules', '_default_retention', '_site')
+    __slots__ = ('_name', '_schedules', '_site')
+    _name: str
+    _schedules: tuple[Schedule, ...]
+    _site: SourceSite | None
+
+    def __init__(self, name: str, schedules: tuple[Schedule, ...]) -> None:
+        self._name = name
+        self._schedules = tuple(schedules)
+        self._site = caller_site()
+
+
+@final
+class Cluster:
+    """Settings of the whole database, given once in `Definitions` (all optional with defaults).
+    Defaults: `stored_value_limit_bytes` 8,388,608 (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
+    `incident_records` 30 days; `batches_at_once` 4 (sizes live lock-table check); `lock_entries_for_other_apps` 1,000;
+    `cluster_cap` `Cap.UNLIMITED`. Bounds: `stored_value_limit_bytes` 1 KiB to 256 MiB; `repeat_records`, `worker_snapshots`
+    and `incident_records` are whole days, 1 to 1,825 (`horsies check` refuses a part of a day); `batches_at_once` 0 to 10,000.
+    """
+
+    __slots__ = (
+        '_stored_value_limit_bytes',
+        '_repeat_records',
+        '_worker_snapshots',
+        '_incident_records',
+        '_batches_at_once',
+        '_lock_entries_for_other_apps',
+        '_cluster_cap',
+        '_site',
+    )
+    _stored_value_limit_bytes: int
+    _repeat_records: timedelta
+    _worker_snapshots: timedelta
+    _incident_records: timedelta
+    _batches_at_once: int
+    _lock_entries_for_other_apps: int
+    _cluster_cap: Cap
+    _site: SourceSite | None
+
+    def __init__(
+        self,
+        *,
+        stored_value_limit_bytes: int = _defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES,
+        repeat_records: timedelta = _defaults.CLUSTER_REPEAT_RECORDS,
+        worker_snapshots: timedelta = _defaults.CLUSTER_WORKER_SNAPSHOTS,
+        incident_records: timedelta = _defaults.CLUSTER_INCIDENT_RECORDS,
+        batches_at_once: int = _defaults.CLUSTER_BATCHES_AT_ONCE,
+        lock_entries_for_other_apps: int = _defaults.CLUSTER_LOCK_ENTRIES_FOR_OTHER_APPS,
+        cluster_cap: Cap = Cap.UNLIMITED,
+    ) -> None:
+        self._stored_value_limit_bytes = stored_value_limit_bytes
+        self._repeat_records = repeat_records
+        self._worker_snapshots = worker_snapshots
+        self._incident_records = incident_records
+        self._batches_at_once = batches_at_once
+        self._lock_entries_for_other_apps = lock_entries_for_other_apps
+        self._cluster_cap = cluster_cap
+        self._site = caller_site()
+
+
+_DEFAULT_CLUSTER: Final[Cluster] = Cluster()
+_DEFAULT_CLUSTER._site = None
+
+
+class Definitions:
+    """The registry of every task, workflow and code schedule (`tasks` and `workflows` up to 10,000 each). Pure:
+    `horsies check` reads it with no database. Queues, run limits, signals and published values come from the definitions
+    that name them. `schedules`: the code schedules of this app (`None`: it owns none, and a worker deletes none).
+    `default_retention` (7 days by default) is the retention of a definition that names none. `cluster`: the settings of
+    the whole database.
+
+    The workers of one database share one registry in the database. Each worker writes its definitions there at its
+    start, and the newest registration wins: the queue, the options and the retention of a task, and the cluster
+    settings, are those of the newest worker."""
+
+    __slots__ = ('_tasks', '_workflows', '_schedules', '_default_retention', '_cluster', '_site')
     _tasks: tuple[AnyTask, ...]
     _workflows: tuple[AnyWorkflow, ...]
-    _schedules: tuple[Schedule, ...]
+    _schedules: ScheduleSet | None
     _default_retention: Retention | _BuiltInDefaultRetention
+    _cluster: Cluster
     _site: SourceSite | None
 
     def __init__(
@@ -1905,16 +2033,24 @@ class Definitions:
         *,
         tasks: tuple[AnyTask, ...] = (),
         workflows: tuple[AnyWorkflow, ...] = (),
-        schedules: tuple[Schedule, ...] = (),
+        schedules: ScheduleSet | None = None,
         default_retention: Retention | _NotSetType = _NOT_SET,
+        cluster: Cluster = _DEFAULT_CLUSTER,
     ) -> None:
         self._tasks = tuple(tasks)
         self._workflows = tuple(workflows)
-        self._schedules = tuple(schedules)
+        self._schedules = schedules
+        self._cluster = cluster
         self._site = caller_site()
         self._default_retention = (
             _BuiltInDefaultRetention() if isinstance(default_retention, _NotSetType) else default_retention
         )
+
+
+def code_schedules_of(definitions: Definitions) -> tuple[Schedule, ...]:
+    """The schedules of the schedule set of `definitions`; none for definitions with no set. Pure."""
+    schedule_set = definitions._schedules
+    return () if schedule_set is None else schedule_set._schedules
 
 
 def default_retention_of(definitions: Definitions) -> Retention:
@@ -1929,6 +2065,7 @@ __all__ = [
     'AnyTask',
     'AnyWorkflow',
     'Cap',
+    'Cluster',
     'DatabaseStepTask',
     'DatabaseStepTaskDecorator',
     'Deadline',
@@ -1942,6 +2079,7 @@ __all__ = [
     'Graph',
     'GraphDecorator',
     'KeyedRunLimit',
+    'MatchKey',
     'OnStopRequest',
     'Once',
     'Patch',
@@ -1953,6 +2091,7 @@ __all__ = [
     'SUPPORTED_EXECUTION_KINDS',
     'Schedule',
     'SchedulePattern',
+    'ScheduleSet',
     'Signal',
     'Task',
     'TaskDecorator',

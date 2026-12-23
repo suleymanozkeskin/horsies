@@ -120,8 +120,11 @@ enum Lost {
     Read,
     /// `OutcomeUnknownCallAgain`.
     CallAgain,
-    /// `OutcomeUnknown`, which `app.repeat` repairs.
+    /// `OutcomeUnknown` of a send, a start, a signal or a rerun.
     Repeat,
+    /// `OutcomeUnknown` of a command, a schedule create or a schedule fire: the
+    /// client gives the same call again as its repair.
+    ReadsTheState,
 }
 
 /// The lost reply form of each operation of the client wire.
@@ -140,7 +143,8 @@ fn form_of(op: &str) -> Lost {
         | "rerun_workflow_run"
         | "signal_workflow"
         | "signal_or_start_workflow"
-        | "cancel_task_run"
+        | "repeat" => Lost::Repeat,
+        "cancel_task_run"
         | "cancel_workflow_run"
         | "pause_workflow_run"
         | "resume_workflow_run"
@@ -157,8 +161,7 @@ fn form_of(op: &str) -> Lost {
         | "pause_queue"
         | "resume_queue"
         | "set_max_open"
-        | "drain_worker"
-        | "repeat" => Lost::Repeat,
+        | "drain_worker" => Lost::ReadsTheState,
         _ => Lost::Read,
     }
 }
@@ -386,7 +389,7 @@ fn workflow_ref(name: &str) -> Value {
 }
 
 fn signal_of(payload: &Value) -> Value {
-    json!({"name": super::tests::APPROVAL, "payload": payload, "match_key": null, "dedup_key": null})
+    json!({"name": super::tests::APPROVAL, "payload": payload, "match_key": { "declared": "NOT_TAKEN", "key": null }, "dedup_key": null})
 }
 
 fn read_args(run: Uuid) -> Value {
@@ -451,9 +454,10 @@ async fn args_of(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
         "signal_or_start_workflow" => {
             let mut item = workflow_item(slot(0, 2));
             item["key"] = key("sos-1");
+            let mut signal = signal_of(&slot(2, 2));
+            signal["dedup_key"] = json!("sos-1-signal");
             sent(
-                json!({"workflow": workflow_ref(SLEEP_FLOW), "item": item,
-                       "signal": signal_of(&slot(2, 2))}),
+                json!({"workflow": workflow_ref(SLEEP_FLOW), "item": item, "signal": signal}),
                 b"{}{}",
             )
         }
@@ -679,7 +683,20 @@ fn assert_lost_form(record: &Value, form: Lost, op: &str) {
         Lost::CallAgain => {
             assert_eq!(record["class"], "OutcomeUnknownCallAgain", "{op}: {record}");
         }
-        Lost::Repeat => assert_eq!(record["class"], "OutcomeUnknown", "{op}: {record}"),
+        Lost::Repeat => {
+            assert_eq!(record["class"], "OutcomeUnknown", "{op}: {record}");
+            assert_ne!(
+                record["retry"], "SAME_CALL_READS_THE_STATE",
+                "{op}: {record}"
+            );
+        }
+        Lost::ReadsTheState => {
+            assert_eq!(record["class"], "OutcomeUnknown", "{op}: {record}");
+            assert_eq!(
+                record["retry"], "SAME_CALL_READS_THE_STATE",
+                "{op}: {record}"
+            );
+        }
     }
 }
 
@@ -701,7 +718,7 @@ async fn lose_and_check(fx: &Fx, op: &str, call: CallName, args: Value, values: 
         call.wire_value(),
         "{op}: {record}"
     );
-    if form == Lost::Repeat {
+    if matches!(form, Lost::Repeat | Lost::ReadsTheState) {
         let text = record["lost_call"]["text"]
             .as_str()
             .expect("the lost call text");

@@ -27,7 +27,7 @@ class _PermErr(horsies.Error, code='PERM_ERR'):
     code: int
 
 
-@horsies.signal('test.approve', buffer_limit=4)
+@horsies.signal('test.approve', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class _ApproveSignal(horsies.Signal[str]):
     reviewer: str
@@ -274,8 +274,8 @@ async def _db_step_caller_ops(
     # SAFETY: the executed SELECT on a plain connection returns its rows as a list with one row
     rows_list = cast('list[tuple[object, ...]]', rows)
     assert len(rows_list) == 1
-    sent = await tx.send(_double_task, 17)
-    assert isinstance(sent, horsies.SentOnCommit), f'tx.send failed: {sent}'
+    sent = await tx.now.send(_double_task, 17)
+    assert isinstance(sent, horsies.SentOnCommit), f'tx.now.send failed: {sent}'
     sent_id = sent.run.id.to_text()
 
     if not data.commit:
@@ -750,7 +750,7 @@ async def test_caller_transaction_send_start_and_rerun(db_url: str) -> None:
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             async with conn.transaction():
                 tx = rt.app.transaction(conn)
-                res = await tx.send(_double_task, 21)
+                res = await tx.now.send(_double_task, 21)
                 assert isinstance(res, horsies.SentOnCommit)
                 committed_ref = res.run
         await _idle(rt)
@@ -763,7 +763,7 @@ async def test_caller_transaction_send_start_and_rerun(db_url: str) -> None:
             with pytest.raises(RuntimeError, match='force rollback'):
                 async with conn.transaction():
                     tx = rt.app.transaction(conn)
-                    res2 = await tx.send(_double_task, 99)
+                    res2 = await tx.now.send(_double_task, 99)
                     assert isinstance(res2, horsies.SentOnCommit)
                     rolled_back_ref = res2.run
                     raise RuntimeError('force rollback')
@@ -785,7 +785,7 @@ async def test_start_in_a_caller_transaction_is_held_then_applied_after_commit_a
     async with await _open_rt(db_url) as rt:
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             async with conn.transaction():
-                held = await rt.app.transaction(conn).start(_child_flow, 6)
+                held = await rt.app.transaction(conn).after_commit.start(_child_flow, 6)
                 assert isinstance(held, horsies.StartHeld)
                 committed = held
         await _idle(rt)
@@ -798,7 +798,7 @@ async def test_start_in_a_caller_transaction_is_held_then_applied_after_commit_a
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             with pytest.raises(RuntimeError, match='force rollback'):
                 async with conn.transaction():
-                    held2 = await rt.app.transaction(conn).start(_child_flow, 7)
+                    held2 = await rt.app.transaction(conn).after_commit.start(_child_flow, 7)
                     assert isinstance(held2, horsies.StartHeld)
                     rolled_back = held2
                     raise RuntimeError('force rollback')
@@ -812,7 +812,7 @@ async def test_start_in_a_caller_transaction_is_held_then_applied_after_commit_a
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_database_step_caller_tx_and_context_named_wire(db_url: str) -> None:
-    """`DatabaseStepTask` `tx.send` commits or rolls back atomically, and context wire resolves named retention/published values."""
+    """`DatabaseStepTask` `tx.now.send` commits or rolls back atomically, and context wire resolves named retention/published values."""
     _ROLLED_BACK_DB_STEP_IDS.clear()
     async with await _open_rt(db_url) as rt:
         # 1. Start parent_flow waiting for signal k-42.
@@ -821,7 +821,7 @@ async def test_database_step_caller_tx_and_context_named_wire(db_url: str) -> No
         parent_ref = parent_started.run
         await _idle(rt)
 
-        # 2. Run database step that commits SQL + tx.send + tx.start + tx.signal.
+        # 2. Run database step that commits SQL + tx.now.send + tx.after_commit.start + tx.after_commit.signal.
         flow_ok = await rt.app.start(
             _db_step_tx_flow,
             _DbTxCallIn(commit=True),
@@ -834,14 +834,14 @@ async def test_database_step_caller_tx_and_context_named_wire(db_url: str) -> No
         assert out.value is not None
         step_out = out.value
 
-        # Verify tx.send committed and completed (17 * 2 = 34).
+        # Verify tx.now.send committed and completed (17 * 2 = 34).
         sent_id = horsies.TaskRunId.parse(step_out.sent_task_id)
         assert isinstance(sent_id, horsies.Ok)
         sent_end = await rt.app.wait(_double_task.ref(sent_id.value), max_wait=timedelta(seconds=5))
         assert isinstance(sent_end, horsies.Completed) and sent_end.value == 34
 
 
-        # 3. Run database step that returns Err -> savepoint rolls back tx.send and tx.start.
+        # 3. Run database step that returns Err -> savepoint rolls back tx.now.send and tx.after_commit.start.
         flow_err = await rt.app.start(
             _db_step_tx_flow,
             _DbTxCallIn(commit=False),
@@ -894,8 +894,8 @@ async def _db_step_signal_ops(
 ) -> horsies.TaskResult[str, _PermErr]:
     parent = horsies.WorkflowRunId.parse(data.parent)
     assert isinstance(parent, horsies.Ok), parent
-    held = await tx.signal(_parent_flow.ref(parent.value), _ApproveSignal(reviewer='dbstep-signal'), match_key=data.key)
-    assert isinstance(held, horsies.SignalHeld), f'tx.signal failed: {held}'
+    held = await tx.after_commit.signal(_parent_flow.ref(parent.value), _ApproveSignal(reviewer='dbstep-signal'), match_key=data.key)
+    assert isinstance(held, horsies.SignalHeld), f'tx.after_commit.signal failed: {held}'
     if not data.commit:
         return horsies.Err(_PermErr(code=409))
     return horsies.Ok('signaled')
@@ -931,7 +931,7 @@ _SIGNAL_DEFS = horsies.Definitions(
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_database_step_tx_signal_is_delivered_after_the_commit_and_never_after_a_rollback(db_url: str) -> None:
-    """`tx.signal` in a database step is held in the step transaction: the waiting run gets it when the step commits and
+    """`tx.after_commit.signal` in a database step is held in the step transaction: the waiting run gets it when the step commits and
     never gets it when the step rolls back."""
     async with await _open_rt(db_url, _SIGNAL_DEFS) as rt:
         delivered = await rt.app.start(_parent_flow, 7)
@@ -969,8 +969,8 @@ async def test_a_stored_held_call_text_parses_back_to_the_call_of_its_verb_and_g
         async with await psycopg.AsyncConnection.connect(db_url) as conn:
             async with conn.transaction():
                 tx = rt.app.transaction(conn)
-                started = await tx.start(_child_flow, 4)
-                sent = await tx.send_keyed(_double_task, 5, key=horsies.Once('parse-key', keep=timedelta(days=1)))
+                started = await tx.after_commit.start(_child_flow, 4)
+                sent = await tx.after_commit.send_keyed(_double_task, 5, key=horsies.Once('parse-key', keep=timedelta(days=1)))
                 assert isinstance(started, horsies.StartHeld) and isinstance(sent, horsies.SendHeld)
         parsed_start = horsies.DeferredCall.parse(started.call.to_text())
         parsed_send = horsies.DeferredCall.parse(sent.call.to_text())

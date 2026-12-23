@@ -119,7 +119,7 @@ pub(crate) fn outbox_definitions() -> crate::worker::from_manifest::AppDefinitio
         }],
         workflows: vec![workflow],
         workflow_versions: vec![version],
-        code_schedules: Vec::new(),
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -216,7 +216,7 @@ fn client_parts(
         ),
         app_databases: app_databases.clone().into(),
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerSettings::NoScheduler,
+        scheduler: SchedulerSettings::NotDeclared,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,

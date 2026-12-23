@@ -55,7 +55,7 @@ The names in this table are the names of the Python client. The names of the oth
 | `pause_workflow`, `resume_workflow`, `handle.cancel()` | `app.pause`, `app.resume`, `app.cancel` |
 | `cancel_task(app, task_id, policy=CancelPolicy.INCLUDE_RUNNING)`: a running task was `CANCELLED` at once | `app.cancel(run, scope=CancelScope.STOP_IF_RUNNING, reason=)`. The run is `CANCELLING` until its attempt stops, and then it ends cancelled. A wait gets the end at that time. |
 | `TaskStatus`: `PENDING`, `CLAIMED`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED`, `EXPIRED` | The states `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`. The state `ENDED` holds the end: completed, failed, cancelled or deadline passed. See [Task Lifecycle](/horsies/concepts/task-lifecycle/). |
-| `rerun_task_in_async`, `app.rerun_task_in` | `app.rerun(run, reason=)`, and `tx.rerun(...)` in a caller transaction |
+| `rerun_task_in_async`, `app.rerun_task_in` | `app.rerun(run, reason=)`, and `tx.now.rerun(...)` in a caller transaction |
 | `HORSIES_SUPPRESS_SENDS=1` in the environment, `TaskSendSuppressed` | The variable is gone. **A process that relied on it now sends.** Build the app of such a process with `refuse_sends_and_starts=True`: each send and each start answers `SENDS_AND_STARTS_TURNED_OFF`. In a test, use `TestRuntime`. |
 | `PostgresConfig` | `Database(url=, pool_size=, ...)`. `pool_size` is the most connections of the pool: put `pool_size` + `max_overflow` of the old config into it (15 with the old defaults, which is the new default). `pool_timeout_seconds` is `acquire_timeout=`, a `timedelta` above zero: `0`, a checkout that does not wait, has no 0.9.0 form. See [Database Config](/horsies/configuration/broker-config/). |
 | `pgbouncer_transaction_mode=True` with `session_database` | `Database(url=, pooler_session_url=)`: `url` is the pooled URL, and `pooler_session_url` is the direct one. See [PgBouncer](/horsies/troubleshooting/pgbouncer/). |
@@ -66,15 +66,15 @@ The names in this table are the names of the Python client. The names of the oth
 | `queue_retention`, `AppConfig.retention` | `retention=Retention.days(n)` on a definition or a call, and `Definitions(default_retention=)`. The default is 7 days; 0.8.2 kept records 30 days (`standard_30d`). To keep 30 days, set `Definitions(default_retention=Retention.days(30))`. See [Retention Config](/horsies/configuration/retention-config/). |
 | `retention=None`, `queue_retention={"audit": None}`: keep the record forever | `retention=Retention.forever()`. **`None` now means that the call sets no retention**, so the run takes the retention of its definition, 7 days by default. |
 | `claim_lease_ms`, `max_claim_renew_age_ms`, `WorkerResilienceConfig` | `Worker(claim_lease=)`, 60 s by default. The other two have no 0.9.0 form: the worker sets these times. |
-| `PayloadPolicy`, with no size limit by default | `Cluster(stored_value_limit_bytes=)` in `Worker`: 8 MiB by default, for inputs and results. A call above it is refused with `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`. |
-| `ScheduleConfig(schedules=[TaskSchedule(...)])` | `Definitions(schedules=(Schedule(...),))`, a tuple. The worker of an app with `scheduler=Scheduler()` runs them. `timezone=` and `catch_up=` are required; `catch_up` is the number of missed fires that run. See [Schedule Config](/horsies/scheduling/schedule-config/). |
+| `PayloadPolicy`, with no size limit by default | `Cluster(stored_value_limit_bytes=)` in `Definitions`: 8 MiB by default, for inputs and results. A call above it is refused with `VALUE_OVER_REGISTERED_LIMIT`, and a larger result ends the run with `RESULT_TOO_LARGE`. |
+| `ScheduleConfig(schedules=[TaskSchedule(...)])` | `Definitions(schedules=ScheduleSet("billing", (Schedule(...),)))`: a set name and a tuple. The worker of an app with schedules runs them. `timezone=` and `catch_up=` are required; `catch_up` is the number of missed fires that run. See [Schedule Config](/horsies/scheduling/schedule-config/). |
 | `catch_up_missed=False`; `catch_up_missed=True, max_catch_up_runs=100` | `catch_up=1`; `catch_up=100` |
 | `enabled=False` | `app.schedules.pause(name, reason=)` |
 | `IntervalSchedule`, `HourlySchedule`, `DailySchedule`, `WeeklySchedule`, `MonthlySchedule`, `CronSchedule` | `SchedulePattern.interval(...)`, `.hourly(...)`, `.daily(...)`, `.weekly(...)`, `.monthly(...)`, and `.cron("...")` with a five-field text. See [Schedule Patterns](/horsies/scheduling/schedule-patterns/). |
-| Two schedulers with different schedules on one database | A worker that starts deletes each code schedule that its own `Definitions` does not list. List the same schedules in every worker, or use data schedules. See [List the Same Code Schedules in Every Worker](/horsies/scheduling/scheduler-overview/#list-the-same-code-schedules-in-every-worker). |
+| Two schedulers with different schedules on one database | Give each service a `ScheduleSet` name of its own. A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service). |
 | `QueueMode.CUSTOM`, `CustomQueueConfig(name=, priority=, max_concurrency=)` | `Queue(name, priority=, cap=Cap.at_most(n))`, named by the definition. `priority=` is required. A queue with no `cap=` has no limit; `max_concurrency` was 5 by default. The default queue has the priority 50; it was 100. See [Queues](/horsies/concepts/queue-modes/). |
 | `max_concurrency=0` | `app.queues.pause(name, reason=)` |
-| `cluster_wide_cap` | `Cluster(cluster_cap=Cap.at_most(n))` in `Worker` |
+| `cluster_wide_cap` | `Cluster(cluster_cap=Cap.at_most(n))` in `Definitions` |
 | `prefetch_buffer` in `AppConfig` | `Worker(prefetch_buffer=n)` |
 | `@app.on_child_start`, `@app.on_shared_async_child_start`, `@app.on_handler_child_start` | `Worker(child_process_start=ChildProcessStart(function, max_duration=))`. See [Child-Process Hooks](/horsies/workers/child-process-hooks/). |
 | `@app.on_event(EventType)` | `app.ops.on_notice(handler)` with a `def` function (an `async def` function is refused), and `app.feed` for events that must not be lost. See [Event Handlers](/horsies/workers/event-handlers/). |
@@ -92,23 +92,6 @@ The names in this table are the names of the Python client. The names of the oth
 | `retry_for=[...]`, a list of codes | `on=(...)`, a tuple of declared error classes and `BuiltInCode` members. See [Codes of a Retry Policy](#codes-of-a-retry-policy). |
 | `exception_mapper`, `default_unhandled_error_code` | No 0.9.0 form. An exception that leaves the body ends the attempt with `UNHANDLED_EXCEPTION`. Catch the exception in the body and return a declared error. |
 | Config and definition errors with the numbers `HRS-nnn` | `Err(InvalidConfig)` with one `ConfigProblem` for each problem. Its `code` is a name, for example `WORKER_HAS_NO_SEAT_FOR_TASK_MODE`. |
-
-### Codes of `horsies check`
-
-The new names of ten codes of 0.8.2. The other codes have a new name too, or no 0.9.0 form: `horsies check` prints each code with its place and its fix.
-
-| 0.8.2 | 0.9.0 |
-|-------|-------|
-| `HRS-004` | `NODE_ID_REPEATED` |
-| `HRS-024` | `NODE_INPUT_TYPE_MISMATCH` |
-| `HRS-029` | `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT` |
-| `HRS-038` | `GRAPH_TOO_MANY_NODES` |
-| `HRS-112` | `ERROR_CODE_TEXT_INVALID` |
-| `HRS-113` | `ERROR_CODE_REPEATED` |
-| `HRS-203` | `DATABASE_URL_MALFORMED`. A database that does not answer is `DATABASE_UNREACHABLE`. |
-| `HRS-212` | `ERROR_CODE_RESERVED` |
-| `HRS-219` | `CONNECTIONS_ABOVE_SERVER_LIMIT`, from `horsies check --live`. When the limit cannot be read: `SERVER_CONNECTION_LIMIT_UNREADABLE`. |
-| `HRS-302` | `NODE_DEFINITION_NOT_IN_DEFINITIONS` |
 
 ### Codes of a Retry Policy
 
@@ -130,7 +113,7 @@ The [Errors Reference](/horsies/tasks/errors/#failure-codes-builtincode) lists e
 |-------|-------|
 | `create_monitoring_app(app, authorization_policy=)` | `app.ops.web_ui(allow_commands=False)`, an ASGI app. It has no authorization policy: put the authentication of your server in front of the mount. The paths and the JSON of the API are new. See [Web UI Mount](/horsies/monitoring/web-ui-mount/). |
 | The reads of the app and of the broker (`list_worker_states_async`, `ping_workers_async`, `ping_database_async`, `get_stale_tasks_async`, `get_task_info`) and of `horsies.monitoring` | `app.ops.health()`, `app.ops.list_runs(...)`, `app.state(run)`, `app.attempts(run)`, `app.queues.state(name)`. See [Health Reads](/horsies/monitoring/health-reads/). |
-| `task_status_counts`, `task_facets`, `task_breakdown`, `list_workflow_names` and the timing reads of `horsies.monitoring` | No 0.9.0 call. The metrics `horsies_queue_tasks` and `horsies_workflows` count the open runs by state, and `horsies_runs_ended_total` counts the ends. See [Metric Reference](/horsies/observability/metric-reference/). |
+| `task_status_counts`, `task_facets`, `task_breakdown` and `list_workflow_names` of `horsies.monitoring` | No 0.9.0 call. The metrics `horsies_queue_tasks` and `horsies_workflows` count the open runs by state, and `horsies_runs_ended_total` counts the ends. See [Metric Reference](/horsies/observability/metric-reference/). |
 | SQL on the tables `horsies_tasks` and `horsies_task_history` | The tables of the schema `horsies` are new. See [Database Schema](/horsies/internals/database-schema/). |
 | `@app.on_event(EventType)` | `app.ops.on_notice(handler)`, and `app.feed` for events that must not be lost. The event types are new. See [Event Handlers](/horsies/workers/event-handlers/). |
 | The events of claims, child processes and slots (`TaskClaimed`, `AttemptPlaced`, `ChildStarted`, `ChildReplaced`, `SlotDown`, ...) | No 0.9.0 event. Read the metrics `horsies.worker.children.started`, `horsies.worker.children.replaced`, `horsies.worker.slots.down` and `horsies.task.claims.released`. See [Metric Reference](/horsies/observability/metric-reference/). |
@@ -156,7 +139,7 @@ The metrics that keep their name have other label values: a state is `WAITING` i
 | 0.8.2 | 0.9.0 |
 |-------|-------|
 | `horsies worker <app> --profile <name>` | `horsies worker <app>`. The worker comes from `Worker` of the app. `--profile` and `--log-level` are gone. Set the log format with `Telemetry(logs=LogFormat.JSON)`. Set the log level with the Python `logging` module; see [Logs](/horsies/observability/logs/). |
-| `horsies scheduler <app>` | The scheduler runs inside the worker: `AsyncHorsies.create(..., scheduler=Scheduler())`. |
+| `horsies scheduler <app>` | The scheduler runs inside the worker of an app with schedules. `scheduler=Scheduler(check_interval=)` sets its interval. |
 | `horsies web <app>` | `app.ops.web_ui(allow_commands=False)` gives an ASGI app that you mount. |
 | `horsies metrics` | The web UI serves the fleet metrics at `GET <mount>/metrics`. See [Fleet Collector](/horsies/observability/fleet-collector/). |
 | `horsies check <app>` | `horsies check <app>` and `horsies check <app> --live`. Exit codes: 0, 1 findings, 2 problems, 3 transient, 5 import raised, 64 bad arguments. |
@@ -209,11 +192,10 @@ The model changes above apply to TypeScript too. The names of the TypeScript cli
 | `app.send(contract, input, { delaySeconds, goodUntil, idempotencyKey })`, `sent.ok`, `handle.get({ waitMs })` | `app.send(task, input, { delay, deadline })`, `app.sendKeyed(task, input, { key: Once(...) })`, `app.wait(run, { maxWait })`. Switch on `kind`: `"SENT"`, `"NOT_SENT"`, `"MAYBE_SENT"`. |
 | `defineWorkflow({ definitionKey, parameters, checkCases }, build)`, `w.task(...)` | `defineGraph({ name, version, input, output, execution, deadline })` and `implement(graph, { checkInputs, build })`, `g.task(id, task, input, { waitsFor })` |
 | `workerProfiles: { default: { isolated: { kind: "isolatedChildren", count } } }` | `worker: { name, isolated: { count }, sharedAsync, sharedThread, workflows }` |
-| `process.exitCode = await cli.run(app)`, then `node main.ts worker --profile default` | `horsies worker ./app.ts` and `horsies check ./app.ts [--live]`; the module exports `app`, and the command takes the definitions from it. A program can call `app.serve()`. See [CLI Reference](/horsies/typescript/cli/). |
+| `process.exitCode = await cli.run(app)`, then `node main.ts worker --profile default` | `horsies worker ./app.ts` and `horsies check ./app.ts [--live]`; the module exports `app` and `definitions`. A program can call `app.serve()`. See [CLI Reference](/horsies/typescript/cli/). |
 | `app.provide(factory)`, `runtime.state(key)`, `app.onChildStart(hook)` | `worker: { childProcessStart: { run, maxDuration } }`, and state of the module |
-| `taskSchedule({ task, pattern: { kind: "daily", time } })`, `catchUpMissed` | `Schedule({ name, target, input, pattern: SchedulePattern.daily({ hour, minute }), timezone, catchUp })` in `Definitions`, and `scheduler: {}` in `create` |
-| `app.rerunTask(command, policy)`, `horsies/rerun/pg`, `horsies/rerun/postgres` | `app.rerun(run, { reason })`, and `tx.rerun(...)` in `app.inTransaction(connection, body)`. A rerun takes the stored input, as in 0.8.2: for another input, send a new run. |
-| `retainRerunInput`, `RerunInputChoice` | No 0.9.0 form. The record of a run keeps its input until retention removes the record. |
+| `taskSchedule({ task, pattern: { kind: "daily", time } })`, `catchUpMissed` | `Schedule({ name, target, input, pattern: SchedulePattern.daily({ hour, minute }), timezone, catchUp })` in `Definitions({ schedules: ScheduleSet({ name, schedules }) })` |
+| `app.rerunTask(command, policy)`, `horsies/rerun/pg`, `horsies/rerun/postgres` | `app.rerun(run, { reason })`, and `tx.now.rerun(...)` in `app.inTransaction(connection, body)` |
 | `createMonitoringHandler(app, { authorizationPolicy, basePath })` | `app.ops.webUi({ allowCommands })` and `webUi.handle({ method, path, headers, body })` behind your own authentication |
 | `app.monitoring.*`, `app.pingDatabase()`, `app.pingWorkers()` | `app.ops.health()`, `app.ops.listRuns(...)`, `app.state(run)` |
 | `app.onEvent("AttemptEnded", ...)` | `app.ops.onNotice(handler)`, and `app.feed` |
@@ -243,8 +225,8 @@ The model changes above apply to Rust too. The names of the Rust client:
 | `horsies::child_mode()`, `serve_child`, `run_worker`, `run_scheduler` | `client.serve()`, or `horsies::cli::run(client)` from `fn main`. Both serve the child processes too. |
 | `worker --profile <name>`, `scheduler`, `metrics` of `horsies::cli::run(app)` | `worker` and `check [--live]` of `horsies::cli::run(client)` |
 | The binary `horsies` of the crate (`web`, `get-docs`, `skills install`) | The crate has no binary. The docs are on the site, and the skill files are in the crate and in the repository. |
-| `ScheduleConfig`, `TaskSchedule::new(...)` | `Schedule::new(name, BuildReport::call(input), SchedulePattern::daily(3, 0), zone, catch_up)` in `Definitions::schedule` |
-| `app.rerun_task(...)`, `horsies::rerun::rerun_task_in`, `SqlxCaller` | `app.rerun(&run, reason)`, and `app.transaction(&mut connection).rerun(...)` |
+| `ScheduleConfig`, `TaskSchedule::new(...)` | `Schedule::new(name, BuildReport::call(input), SchedulePattern::daily(3, 0), zone, catch_up)` in `Definitions::schedules(ScheduleSet::new(name).schedule(..))` |
+| `app.rerun_task(...)`, `horsies::rerun::rerun_task_in`, `SqlxCaller` | `app.rerun(&run, reason)`, and `app.transaction(&mut connection).now().rerun(...)` |
 | `horsies::web::router(app, config, policy)` (axum) | `app.ops().web_ui(false)` and `ui.handle(method, path)` behind your own route. The handler serves the reads only: call the client command in your own route for each action. See [Web UI Mount](/horsies/rust/monitoring/web-ui-mount/). |
 | `app.on_event::<AttemptEnded>(name, handler)`, `app.on_child_start(hook)` | `app.ops().on_notice(handler)`, `app.feed()`, `Worker::child_process_start(..)` |
 | Cargo features `cli` (default), `web`, `otel` | Gone. The features are `tokio-postgres` and `sqlx`, and none is on by default. |

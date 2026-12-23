@@ -267,7 +267,7 @@ pub(crate) fn client_config_data(
         Some(worker) => WorkerChoice::Worker(Box::new(worker_settings(worker, child))),
     };
     let scheduler = match &config.scheduler {
-        None => SchedulerSettings::NoScheduler,
+        None => SchedulerSettings::NotDeclared,
         Some(scheduler) => SchedulerSettings::RunScheduler {
             check_interval: scheduler.check_interval,
         },
@@ -345,7 +345,7 @@ mod tests {
     fn a_config_with_only_a_database_has_no_worker_no_scheduler_and_allows_sends() {
         let data = accepted(&base());
         assert!(matches!(data.worker, WorkerChoice::NoWorker));
-        assert!(matches!(data.scheduler, SchedulerSettings::NoScheduler));
+        assert!(matches!(data.scheduler, SchedulerSettings::NotDeclared));
         assert!(matches!(data.sends_and_starts, SendsAndStarts::Allowed));
         assert!(matches!(data.process_exit, ProcessExit::Standard));
         assert!(matches!(data.codec, AppCodec::PlainValues));

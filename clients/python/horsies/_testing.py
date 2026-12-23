@@ -134,8 +134,7 @@ class TestClock:
 
 @final
 class TestRuntime:
-    """The test runtime in the process, on a real PostgreSQL test database. `async with runtime:` drops its schema.
-    It starts no child process: a real crash, a kill at a timeout and a thread seat need a running worker."""
+    """The test runtime in the process, on a real PostgreSQL test database. `async with runtime:` drops its schema."""
 
     __slots__ = ('_core', '_app', '_clock')
     _core: _core.CoreTestRuntime

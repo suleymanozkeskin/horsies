@@ -110,7 +110,7 @@ fn client_from_with_exit(
         // The check builds the worker of the settings; this test gives the
         // manifest of the checked worker itself.
         worker: WorkerChoice::NoWorker,
-        scheduler: crate::client::SchedulerSettings::NoScheduler,
+        scheduler: crate::client::SchedulerSettings::NotDeclared,
         telemetry: crate::client::TelemetrySettings {
             logs: crate::client::LogFormat::Text,
             metrics: crate::client::MetricsPort::Off,

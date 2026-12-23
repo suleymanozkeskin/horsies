@@ -10,7 +10,7 @@ family = "work_or_fail"
 blocking = true
 inputs = [
   { name = "definitions", type = "Definitions" }, { name = "database", type = "Database" },
-  { name = "worker", type = "Worker", default = "none (sender only)" }, { name = "scheduler", type = "Scheduler", default = "none" },
+  { name = "worker", type = "Worker", default = "none (sender only)" }, { name = "scheduler", type = "Scheduler", default = "Scheduler() when the definitions have a code schedule, none otherwise" },
   { name = "app_databases", type = "list of AppDatabase", default = "none", bound = "0..64" },
   { name = "telemetry", type = "Telemetry", default = "text logs, no metrics, no traces" },
   { name = "value_codec", type = "ValueCodec", default = "none" },

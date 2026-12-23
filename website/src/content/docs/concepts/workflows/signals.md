@@ -47,7 +47,7 @@ class ItemAck:
     position: int
 
 
-@horsies.signal("add_item", buffer_limit=3)
+@horsies.signal("add_item", buffer_limit=3, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class AddItem(Signal[ItemAck]):
     item: str
@@ -155,7 +155,7 @@ async def main() -> None:
         # signal_or_start: the key names the basket. The first call starts the run with the signal.
         key = Once("basket-b1", keep=timedelta(hours=1))
         input = BasketInput(basket_id="b1", size=3)
-        match await app.signal_or_start(basket, input, AddItem("apple"), key=key, match_key="b1"):
+        match await app.signal_or_start(basket, input, AddItem("apple"), key=key, match_key="b1", dedup_key="apple-1"):
             case StartedWithSignal(run, sent):
                 print("started with the first item")
             case other:
@@ -167,7 +167,7 @@ async def main() -> None:
                 raise SystemExit(f"reply: {other}")
 
         # The same key again signals the open run.
-        match await app.signal_or_start(basket, input, AddItem("pear"), key=key, match_key="b1"):
+        match await app.signal_or_start(basket, input, AddItem("pear"), key=key, match_key="b1", dedup_key="pear-1"):
             case SignaledOpenRun(_, sent):
                 print("signalled the open run")
             case other:
@@ -241,10 +241,11 @@ second basket: END_REQUEST_ACCEPTED_BY_CODE
 
 ## Declaring a Signal
 
-`@horsies.signal(name, buffer_limit=)` goes on a dataclass that extends `Signal`.
+`@horsies.signal(name, buffer_limit=, match_key=)` goes on a dataclass that extends `Signal`.
 
 - `name` is the stored name of the signal.
 - `buffer_limit` is the number of signals of this name that the buffer of one run holds before it refuses new ones (1 to 10,000). A workflow holds one limit per signal name: two limits for one name in one workflow are refused with `SIGNAL_BUFFER_LIMIT_CONFLICT`.
+- `match_key` says whether each send and each wait of the signal gives a match key: `MatchKey.NOT_TAKEN` (the default) or `MatchKey.REQUIRED`. See [Match Keys](#match-keys).
 - `Signal[R]` names the reply type `R`. `Signal` alone takes no reply.
 - A definition lists the signals that it receives: `signals=(AddItem,)`. A signal that the version of the run does not declare is refused with `SIGNAL_NOT_DECLARED`, also when another version of the workflow declares it. While a move to another version waits, a signal of either version is accepted.
 
@@ -264,7 +265,18 @@ A signal with a reply type goes only to a durable function. `Signaled(sent)` the
 
 ## Match Keys
 
-`match_key` selects the wait that takes a signal. A wait `AddItem.arrival(match_key="b1")` takes only a signal that was sent with `match_key="b1"`. A wait with no key takes only a signal that was sent with no key. One run can wait on many keys at once, so one run can serve many conversations.
+`match_key` selects the wait that takes a signal. A wait `AddItem.arrival(match_key="b1")` takes only a signal that was sent with `match_key="b1"`. One run can wait on many keys at once, so one run can serve many conversations.
+
+The declaration of the signal says whether it takes a match key:
+
+| `match_key` of `@horsies.signal` | Send and wait |
+|----------------------------------|---------------|
+| `MatchKey.NOT_TAKEN` (the default) | They give no match key. |
+| `MatchKey.REQUIRED` | Each of them gives one. |
+
+A send of the other form gives `NotSignaled(InvalidCall)`, and nothing is written: `SIGNAL_MATCH_KEY_MISSING` for a forgotten key, `SIGNAL_MATCH_KEY_NOT_TAKEN` for a key that the signal does not take. A wait of a durable function with the wrong form quarantines the run, and `horsies check` reports the same two codes for a graph.
+
+A key with a wrong text is not refused: the signal stays in the buffer. When the run ends, the event `SignalNotConsumedAtEndEvent` names the signal.
 
 ## Dedup Keys
 
@@ -287,7 +299,7 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 
 ## Start or Signal
 
-`app.signal_or_start(workflow, input, payload, key=Once(...), match_key=, dedup_key=)` signals the open run that holds the key, or starts a new run with the key and the signal in one step.
+`app.signal_or_start(workflow, input, payload, key=Once(...), match_key=, dedup_key=)` signals the open run that holds the key, or starts a new run with the key and the signal in one step. `dedup_key` is required: the reply of the call can be lost, and the dedup key makes the same call again safe. In a caller transaction and in a durable body `dedup_key` is optional: there the commit, or the record of the run, decides whether the call exists.
 
 | Outcome | Meaning |
 |---------|---------|
@@ -295,7 +307,7 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 | `SignaledOpenRun(run, sent)` | The key named an open run. The signal went to it. |
 | `KeyConflict(run)` | The key names a run that was made from another request. |
 | `NotSignaledOrStarted(reason)` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), or the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`). It also gives `RunLimitFull`, `SignalBufferFull` and `SignalDedupKeyConflict`, and the reasons of every call. |
-| `MaybeSignaledOrStarted(reason)` | The reply was lost. With a `dedup_key`, `retry` is `SAME_CALL_AGAIN`: the same call again is safe. Without one, `retry` is `ONLY_AS_REPEAT`, and `app.repeat` does not take this outcome. The same call again can deliver the signal twice. Give a `dedup_key`: the same call again then answers `SignaledOpenRun` with delivery `DUPLICATE`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. |
+| `MaybeSignaledOrStarted(reason)` | The reply was lost, and `retry` is `SAME_CALL_AGAIN`. Make the same call again with the same `dedup_key`: after an applied first call it answers `SignaledOpenRun` with delivery `DUPLICATE`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. |
 
 ## The End Request
 

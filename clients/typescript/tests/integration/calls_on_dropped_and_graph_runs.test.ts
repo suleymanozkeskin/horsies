@@ -142,7 +142,7 @@ const DEFINITIONS = Definitions({
     implement(ECHO, async (_attempt, input) => ok(input)),
     implement(OTHER_TASK, async (_attempt, input) => ok(input)),
     implement(SIGNAL_IN_STEP, async (tx, input) => {
-      const signaled = await tx.signal(RECEIVER.ref(runIdOf(input.receiver)), GO, { tag: "late" });
+      const signaled = await tx.afterCommit.signal(RECEIVER.ref(runIdOf(input.receiver)), GO, { tag: "late" });
 
       return ok({ held: signaled.kind === "SIGNAL_HELD" ? signaled.call.toText() : JSON.stringify(signaled) });
     }),
@@ -283,7 +283,7 @@ describe("calls on a run that retention dropped and on a graph run", () => {
       await pg.connect();
 
       try {
-        const committed = await rt.app.inTransaction(pg, async (tx) => tx.signal(run, GO, { tag: "late" }));
+        const committed = await rt.app.inTransaction(pg, async (tx) => tx.afterCommit.signal(run, GO, { tag: "late" }));
         const held = assertKind(assertKind(committed, "COMMITTED").value, "SIGNAL_HELD");
 
         await idle(rt);
@@ -429,8 +429,8 @@ describe("calls on a run that retention dropped and on a graph run", () => {
 
       try {
         const refusedInTransaction = await rt.app.inTransaction(pg, async (tx) => ({
-          task: [await tx.rerun(task, { reason: "again" }), await tx.rerunKeyed(task, keyed)],
-          workflow: [await tx.rerun(workflow, { reason: "again" }), await tx.rerunKeyed(workflow, keyed)],
+          task: [await tx.now.rerun(task, { reason: "again" }), await tx.afterCommit.rerunKeyed(task, keyed)],
+          workflow: [await tx.now.rerun(workflow, { reason: "again" }), await tx.afterCommit.rerunKeyed(workflow, keyed)],
         }));
 
         // A refused call rolls the transaction back; `value` is what the body returned.

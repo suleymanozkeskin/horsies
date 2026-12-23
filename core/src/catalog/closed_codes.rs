@@ -1004,6 +1004,7 @@ pub enum DeployCode {
     WorkflowFormConflict,
     VersionDefinitionConflict,
     ScheduleNameOwnedByData,
+    ScheduleNameOwnedByOtherSet,
     WorkerHostNameInvalid,
     RegistryIdRangeExhausted,
     WorkerPlacementNotOnLinux,
@@ -1080,6 +1081,7 @@ impl DeployCode {
         Self::WorkflowFormConflict,
         Self::VersionDefinitionConflict,
         Self::ScheduleNameOwnedByData,
+        Self::ScheduleNameOwnedByOtherSet,
         Self::WorkerHostNameInvalid,
         Self::RegistryIdRangeExhausted,
         Self::WorkerPlacementNotOnLinux,
@@ -1160,6 +1162,7 @@ impl DeployCode {
             Self::WorkflowFormConflict => "WORKFLOW_FORM_CONFLICT",
             Self::VersionDefinitionConflict => "VERSION_DEFINITION_CONFLICT",
             Self::ScheduleNameOwnedByData => "SCHEDULE_NAME_OWNED_BY_DATA",
+            Self::ScheduleNameOwnedByOtherSet => "SCHEDULE_NAME_OWNED_BY_OTHER_SET",
             Self::WorkerHostNameInvalid => "WORKER_HOST_NAME_INVALID",
             Self::RegistryIdRangeExhausted => "REGISTRY_ID_RANGE_EXHAUSTED",
             Self::WorkerPlacementNotOnLinux => "WORKER_PLACEMENT_NOT_ON_LINUX",
@@ -1247,6 +1250,7 @@ impl DeployCode {
             "WORKFLOW_FORM_CONFLICT" => Some(Self::WorkflowFormConflict),
             "VERSION_DEFINITION_CONFLICT" => Some(Self::VersionDefinitionConflict),
             "SCHEDULE_NAME_OWNED_BY_DATA" => Some(Self::ScheduleNameOwnedByData),
+            "SCHEDULE_NAME_OWNED_BY_OTHER_SET" => Some(Self::ScheduleNameOwnedByOtherSet),
             "WORKER_HOST_NAME_INVALID" => Some(Self::WorkerHostNameInvalid),
             "REGISTRY_ID_RANGE_EXHAUSTED" => Some(Self::RegistryIdRangeExhausted),
             "WORKER_PLACEMENT_NOT_ON_LINUX" => Some(Self::WorkerPlacementNotOnLinux),
@@ -1293,7 +1297,7 @@ impl DeployCode {
 impl_str_code_boilerplate!(DeployCode, "DeployCode");
 
 // ---------------------------------------------------------------------------
-// 8. InvalidCallCode (50 variants)
+// 8. InvalidCallCode (52 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of an invalid call rejected at the client boundary.
@@ -1350,10 +1354,12 @@ pub enum InvalidCallCode {
     InputNotJson,
     IdGenerationFailed,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 52] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -1404,6 +1410,8 @@ impl InvalidCallCode {
         Self::InputNotJson,
         Self::IdGenerationFailed,
         Self::TextHasNul,
+        Self::SignalMatchKeyMissing,
+        Self::SignalMatchKeyNotTaken,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1458,6 +1466,8 @@ impl InvalidCallCode {
             Self::InputNotJson => "INPUT_NOT_JSON",
             Self::IdGenerationFailed => "ID_GENERATION_FAILED",
             Self::TextHasNul => "TEXT_HAS_NUL",
+            Self::SignalMatchKeyMissing => "SIGNAL_MATCH_KEY_MISSING",
+            Self::SignalMatchKeyNotTaken => "SIGNAL_MATCH_KEY_NOT_TAKEN",
         }
     }
 
@@ -1513,6 +1523,8 @@ impl InvalidCallCode {
             "INPUT_NOT_JSON" => Some(Self::InputNotJson),
             "ID_GENERATION_FAILED" => Some(Self::IdGenerationFailed),
             "TEXT_HAS_NUL" => Some(Self::TextHasNul),
+            "SIGNAL_MATCH_KEY_MISSING" => Some(Self::SignalMatchKeyMissing),
+            "SIGNAL_MATCH_KEY_NOT_TAKEN" => Some(Self::SignalMatchKeyNotTaken),
             _ => None,
         }
     }
@@ -1521,7 +1533,7 @@ impl InvalidCallCode {
 impl_str_code_boilerplate!(InvalidCallCode, "InvalidCallCode");
 
 // ---------------------------------------------------------------------------
-// 9. RetryCondition (9 variants)
+// 9. RetryCondition (10 variants)
 // ---------------------------------------------------------------------------
 
 /// When the same call can succeed after a refusal, and what action to take.
@@ -1535,12 +1547,13 @@ pub enum RetryCondition {
     AfterTargetStateChange,
     OnlyAsRepeat,
     SameCallAgain,
+    SameCallReadsTheState,
     ReconcileByIds,
     AfterCallerTransactionRestart,
 }
 
 impl RetryCondition {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::AfterCallChange,
         Self::Never,
         Self::AfterDeploymentChange,
@@ -1548,6 +1561,7 @@ impl RetryCondition {
         Self::AfterTargetStateChange,
         Self::OnlyAsRepeat,
         Self::SameCallAgain,
+        Self::SameCallReadsTheState,
         Self::ReconcileByIds,
         Self::AfterCallerTransactionRestart,
     ];
@@ -1561,6 +1575,7 @@ impl RetryCondition {
             Self::AfterTargetStateChange => "AFTER_TARGET_STATE_CHANGE",
             Self::OnlyAsRepeat => "ONLY_AS_REPEAT",
             Self::SameCallAgain => "SAME_CALL_AGAIN",
+            Self::SameCallReadsTheState => "SAME_CALL_READS_THE_STATE",
             Self::ReconcileByIds => "RECONCILE_BY_IDS",
             Self::AfterCallerTransactionRestart => "AFTER_CALLER_TRANSACTION_RESTART",
         }
@@ -1575,6 +1590,7 @@ impl RetryCondition {
             "AFTER_TARGET_STATE_CHANGE" => Some(Self::AfterTargetStateChange),
             "ONLY_AS_REPEAT" => Some(Self::OnlyAsRepeat),
             "SAME_CALL_AGAIN" => Some(Self::SameCallAgain),
+            "SAME_CALL_READS_THE_STATE" => Some(Self::SameCallReadsTheState),
             "RECONCILE_BY_IDS" => Some(Self::ReconcileByIds),
             "AFTER_CALLER_TRANSACTION_RESTART" => Some(Self::AfterCallerTransactionRestart),
             _ => None,
@@ -3543,8 +3559,8 @@ mod tests {
         assert_eq!(QuarantineReason::ALL.len(), 18);
         assert_eq!(TransientCode::ALL.len(), 30);
         assert_eq!(DeployCode::ALL.len(), 72);
-        assert_eq!(InvalidCallCode::ALL.len(), 50);
-        assert_eq!(RetryCondition::ALL.len(), 9);
+        assert_eq!(InvalidCallCode::ALL.len(), 52);
+        assert_eq!(RetryCondition::ALL.len(), 10);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
         assert_eq!(LimitPlace::ALL.len(), 5);

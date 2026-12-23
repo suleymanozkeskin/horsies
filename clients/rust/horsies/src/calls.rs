@@ -812,7 +812,7 @@ pub(crate) async fn signal<
     W: WorkflowRef,
     P: Value,
     R: Send + 'static,
-    K: LostReplyRepair,
+    K: SignalRepair,
     N: FromAnyRefusal,
 >(
     runner: &CallRunner,
@@ -833,21 +833,20 @@ pub(crate) async fn signal<
     )
 }
 
-/// `Client::signal_or_start`, `NoWaitApp::signal_or_start` and the recorded call of a workflow context.
+/// `Client::signal_or_start` and `NoWaitApp::signal_or_start`.
 pub(crate) async fn signal_or_start<
     S: StartCall,
     P: Value,
     R: Send + 'static,
-    K: LostReplyRepair,
     N: FromAnyRefusal,
 >(
     runner: &CallRunner,
     specs: &CallSpecs,
     call: S,
     key: Once,
-    signal: SignalCall<P, R, K>,
-) -> SignalOrStartOutcome<S::Run, R, N, LostReply<K>> {
-    let request = match wire::signal_or_start_request(specs, &call, &key, signal) {
+    signal: SignalCall<P, R, RepairBySameCall>,
+) -> SignalOrStartOutcome<S::Run, R, N> {
+    let request = match wire::deduped_signal_or_start_request(specs, &call, &key, signal) {
         Ok(request) => request,
         Err(invalid) => {
             return SignalOrStartOutcome::NotSignaledOrStarted(reason_of_invalid(invalid));
@@ -1075,7 +1074,7 @@ fn batch_start_keyed_outcome<R: RunRef, N>(
 }
 
 /// Signal: the answer of the core, or its refusal, as the outcome of `signal`.
-pub(crate) fn signal_result<W: WorkflowRef, R: Send + 'static, K: LostReplyRepair, N>(
+pub(crate) fn signal_result<W: WorkflowRef, R: Send + 'static, K: SignalRepair, N>(
     run: &W,
     raw: Result<horsies_core::host::SignalSendAnswer, Split<N>>,
 ) -> SignalOutcome<R, N, LostReply<K>> {
@@ -1099,10 +1098,10 @@ pub(crate) fn signal_result<W: WorkflowRef, R: Send + 'static, K: LostReplyRepai
 }
 
 /// Signal or start: the answer of the core, or its refusal, as the outcome of `signal_or_start`.
-pub(crate) fn signal_or_start_result<S: StartCall, R, K: LostReplyRepair, N>(
+pub(crate) fn signal_or_start_result<S: StartCall, R, N>(
     call: &S,
     raw: Result<horsies_core::host::SignalOrStartAnswer, Split<N>>,
-) -> SignalOrStartOutcome<S::Run, R, N, LostReply<K>> {
+) -> SignalOrStartOutcome<S::Run, R, N> {
     match raw {
         Ok(answer) => match signal_or_start_of(call, answer) {
             SignaledOrStarted::SignaledOpenRun(signaled) => {

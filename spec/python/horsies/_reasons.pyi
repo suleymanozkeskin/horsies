@@ -36,14 +36,15 @@ class RetryCondition(StrEnum):
     AFTER_TARGET_STATE_CHANGE = "AFTER_TARGET_STATE_CHANGE"
     """Nothing was written. The state of the target refuses the call now."""
     ONLY_AS_REPEAT = "ONLY_AS_REPEAT"
-    """The write may have happened and the call had no key. For a send, a batch send, a start, a batch start, a signal
-    and a rerun, only `app.repeat(maybe)` is safe: it keeps the run id. `app.repeat` takes no other `Maybe...`. A
-    command, a schedule create and a schedule fire set a state, so the same call again is safe, and its answer shows
-    whether the first call was applied. A `signal_or_start` with no dedup key cannot be repaired: the same call again
-    can deliver the signal twice."""
+    """The write may have happened and the call had no key. Only `app.repeat(maybe)` is safe: it keeps the ids of the
+    first call."""
     SAME_CALL_AGAIN = "SAME_CALL_AGAIN"
     """The write may have happened and the call had a key (a key, a dedup key, a feed reader name). The same call again
     is safe."""
+    SAME_CALL_READS_THE_STATE = "SAME_CALL_READS_THE_STATE"
+    """The write may have happened (a command, a schedule create, a schedule fire). The same call again is safe: it finds
+    the state that the first call set, or sets it now, and its answer says which state it found. `app.repeat` does not
+    take it."""
     RECONCILE_BY_IDS = "RECONCILE_BY_IDS"
     """No call can tell whether the first call committed. Reconcile by the run ids."""
     AFTER_CALLER_TRANSACTION_RESTART = "AFTER_CALLER_TRANSACTION_RESTART"
@@ -124,6 +125,7 @@ class DeployCode(StrEnum):
     WORKFLOW_FORM_CONFLICT = "WORKFLOW_FORM_CONFLICT"
     VERSION_DEFINITION_CONFLICT = "VERSION_DEFINITION_CONFLICT"
     SCHEDULE_NAME_OWNED_BY_DATA = "SCHEDULE_NAME_OWNED_BY_DATA"
+    SCHEDULE_NAME_OWNED_BY_OTHER_SET = "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
     WORKER_HOST_NAME_INVALID = "WORKER_HOST_NAME_INVALID"
     REGISTRY_ID_RANGE_EXHAUSTED = "REGISTRY_ID_RANGE_EXHAUSTED"
     WORKER_PLACEMENT_NOT_ON_LINUX = "WORKER_PLACEMENT_NOT_ON_LINUX"
@@ -217,6 +219,8 @@ class InvalidCallCode(StrEnum):
     INPUT_NOT_JSON = "INPUT_NOT_JSON"
     ID_GENERATION_FAILED = "ID_GENERATION_FAILED"
     TEXT_HAS_NUL = "TEXT_HAS_NUL"
+    SIGNAL_MATCH_KEY_MISSING = "SIGNAL_MATCH_KEY_MISSING"
+    SIGNAL_MATCH_KEY_NOT_TAKEN = "SIGNAL_MATCH_KEY_NOT_TAKEN"
 
 class ReasonCode(StrEnum):
     """The code of each reason that has exactly one code."""
@@ -577,22 +581,24 @@ class InvalidCall[C: InvalidCallCode = InvalidCallCode](_RetryAfterCallChange):
 
 # --- "It may have happened"
 
-type _LostReplyRetry = Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT]
+type _LostReplyRetry = Literal[
+    RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT, RetryCondition.SAME_CALL_READS_THE_STATE
+]
 
 @final
 class LostReply[Y: _LostReplyRetry = _LostReplyRetry](_ReasonWithDetail):
     """The reply of a write was lost after every repeat inside `give_up_after`; the write may have happened.
-    `retry` follows the key of the call: `SAME_CALL_AGAIN` with a key, `ONLY_AS_REPEAT` without one. A command, a
-    schedule create and a schedule fire have no key."""
+    `retry` says the repair: `SAME_CALL_AGAIN` for a call with a key, `ONLY_AS_REPEAT` for a send, a start, a signal or
+    a rerun without one, `SAME_CALL_READS_THE_STATE` for a command, a schedule create and a schedule fire."""
     @property
     def code(self) -> Literal[ReasonCode.LOST_REPLY]: ...
     @property
     def retry(self) -> Y: ...
 
 type LostReplyOnlyAsRepeat = LostReply[Literal[RetryCondition.ONLY_AS_REPEAT]]
-"""The lost reply of a write with no key. `app.repeat(maybe)` repairs the `Maybe...` of a send, a batch send, a start, a batch start, a signal and a rerun, with the same run id. It takes no other `Maybe...`."""
-type LostReplyCallingAgain = LostReply[Literal[RetryCondition.ONLY_AS_REPEAT]]
-"""The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and `app.repeat` does not take the `Maybe...`. Its retry is `ONLY_AS_REPEAT`."""
+"""The lost reply of a send, a batch send, a start, a batch start, a signal or a rerun with no key. Only `app.repeat(maybe)` repairs it, with the ids of the first call."""
+type LostReplyReadsTheState = LostReply[Literal[RetryCondition.SAME_CALL_READS_THE_STATE]]
+"""The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and its answer says which state it found. `app.repeat` does not take the `Maybe...`."""
 type LostReplyCallAgain = LostReply[Literal[RetryCondition.SAME_CALL_AGAIN]]
 """The lost reply of a write with a key: the same call again is safe."""
 

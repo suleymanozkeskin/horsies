@@ -13,7 +13,8 @@
 //! - a definition that a registration of this build would refuse, so that no
 //!   worker of it could start: a changed run limit, a task with another limit,
 //!   a workflow of another form, a workflow version with other settings, run
-//!   hooks or wait edges, a schedule name that data owns;
+//!   hooks or wait edges, a schedule name that data or another schedule set
+//!   owns;
 //! - a run limit whose live `max_open` differs from this build's seed;
 //! - a stored task result that the app's codec cannot decode, and a stored
 //!   outcome that does not fit the type of this build (of the newest values of
@@ -53,6 +54,7 @@ mod workers;
 
 pub use problems::{live_problems_of, live_problems_of_all, LiveSites};
 pub use registry_conflicts::RegistryConflict;
+pub(crate) use settings::idle_timeout_problem;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;

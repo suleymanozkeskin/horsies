@@ -243,7 +243,7 @@ async fn setup_cap_fixture(cluster_cap: Option<i32>) -> CustomCapFixture {
             ],
             workflows: Vec::new(),
             workflow_versions: Vec::new(),
-            code_schedules: Vec::new(),
+            code_schedules: crate::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8 * 1024 * 1024,
                 cluster_cap: cluster_cap.map(|limit| ClusterCapDeclaration {
@@ -526,7 +526,7 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
             ],
             workflows: Vec::new(),
             workflow_versions: Vec::new(),
-            code_schedules: Vec::new(),
+            code_schedules: crate::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8 * 1024 * 1024,
                 cluster_cap: None,
@@ -1324,7 +1324,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                 signals: vec![],
                 retention: Some(RetentionKind::Period { days: 14 }),
             }],
-            code_schedules: Vec::new(),
+            code_schedules: crate::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8 * 1024 * 1024,
                 cluster_cap: None,
@@ -1934,7 +1934,7 @@ fn one_queue_request(queue_name: &str, class: RetentionClassDeclaration) -> Regi
         }],
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: Vec::new(),
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8 * 1024 * 1024,
             cluster_cap: None,

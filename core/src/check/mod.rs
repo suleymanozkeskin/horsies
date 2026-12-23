@@ -34,12 +34,13 @@ pub use client_problem::{
 };
 pub use declared::{
     stored_step_options_text, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
-    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode,
-    DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber,
-    DeclaredOnStopRequest, DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap,
-    DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit,
-    DeclaredScheduleTarget, DeclaredSign, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention,
-    DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions,
+    DeclaredErrorCode, DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros,
+    DeclaredNumber, DeclaredOnStopRequest, DeclaredPlaceReuse, DeclaredPublishedValue,
+    DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
+    DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget,
+    DeclaredSign, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
+    DeclaredTaskPlacement, DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow,
     DeclaredWorkflowVersion,
 };
 pub use defaults::{

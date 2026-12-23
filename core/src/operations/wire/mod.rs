@@ -20,6 +20,7 @@
 )]
 
 pub mod family;
+pub mod match_key;
 pub mod operation;
 pub mod read;
 pub mod record;

@@ -161,6 +161,7 @@ pub enum RefusalCode {
     VersionDefinitionConflict,
     /// A code schedule has the name of a schedule that data owns. Code does not take the name over.
     ScheduleNameOwnedByData,
+    ScheduleNameOwnedByOtherSet,
     /// A graph workflow version declares a segment step limit. Only a durable function has segments.
     /// A durable function version declares no segment step limit.
     /// The host name of the worker process is empty or longer than the registry stores. The worker registers with its host name.
@@ -341,6 +342,10 @@ pub enum RefusalCode {
     IdGenerationFailed,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     TextHasNul,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    SignalMatchKeyMissing,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    SignalMatchKeyNotTaken,
     /// The code of a domain or recovery class of refusal.
     KeyConflict,
     /// The code of a domain or recovery class of refusal.
@@ -562,6 +567,7 @@ macro_rules! deploy_code_arms {
             DeployCode::WorkflowFormConflict => Self::WorkflowFormConflict,
             DeployCode::VersionDefinitionConflict => Self::VersionDefinitionConflict,
             DeployCode::ScheduleNameOwnedByData => Self::ScheduleNameOwnedByData,
+            DeployCode::ScheduleNameOwnedByOtherSet => Self::ScheduleNameOwnedByOtherSet,
             DeployCode::WorkerHostNameInvalid => Self::WorkerHostNameInvalid,
             DeployCode::RegistryIdRangeExhausted => Self::RegistryIdRangeExhausted,
             DeployCode::WorkerPlacementNotOnLinux => Self::WorkerPlacementNotOnLinux,
@@ -667,6 +673,8 @@ impl From<InvalidCallCode> for RefusalCode {
             InvalidCallCode::InputNotJson => Self::InputNotJson,
             InvalidCallCode::IdGenerationFailed => Self::IdGenerationFailed,
             InvalidCallCode::TextHasNul => Self::TextHasNul,
+            InvalidCallCode::SignalMatchKeyMissing => Self::SignalMatchKeyMissing,
+            InvalidCallCode::SignalMatchKeyNotTaken => Self::SignalMatchKeyNotTaken,
         }
     }
 }

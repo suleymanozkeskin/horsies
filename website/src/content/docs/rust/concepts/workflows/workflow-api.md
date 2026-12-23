@@ -204,12 +204,13 @@ impl DurableFunction for SettleOrder {
 | `ctx.wait_first((m1, m2, ...), until).await` | The first of 1 to 8 wait members, or `until`. The answer is `FirstOfN::First(x)`, `Second(x)`, ..., or `TimeReached`. |
 | `ctx.wait_all((p1, p2, ...)).await` | Every pending member (1 to 8). Gives a tuple of their outcomes. |
 | `ctx.wait_all_until((p1, p2), until).await` | The same with a time bound. `wait_all_or_signal` adds an early member such as `EndRequest::arrival()`. |
+| `ctx.wait_first_and_stop_others(members, until).await`, `wait_first_list_and_stop_others(vec, until)` | As `wait_first` and `wait_first_list`, and the open steps and children that did not come first are stopped, as `ctx.stop_steps` does. The answer comes when they have ended. |
 | `ctx.wait_first_list(vec, until).await` | The first member of a runtime-length list of wait members, or `until`. The answer is `FirstOfList::First { member, answer }` (`member` is the 0-based index) or `FirstOfList::TimeReached`. |
 | `ctx.wait_all_list(vec).await` | A vector of 1 to 10,000 `Pending` of one type. `_until` and `_or_signal` forms exist. |
 | `ctx.sleep(until).await` | Suspend with no worker seat. `until` is a `Duration` or an instant. |
 | `ctx.stop_steps((p1, ..)).await`, `stop_steps_list(vec)` | Ask open steps and children to stop. |
 | `ctx.now().await`, `ctx.new_id().await`, `ctx.record(closure).await` | Recorded time, UUID and value. The closure does no I/O and calls no horsies. |
-| `ctx.patch_applies(PATCH).await` | True in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
+| `ctx.patch_applies(PATCH).await` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `ctx.segment_steps_left()` | The number of steps left in the current segment before the run must roll over with `new_segment`. A segment keeps the limit that your code declared when the segment began: a deploy with a lower limit holds from the next segment. |
 | `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). Return `Err(segment.into())`. A segment on another version of the workflow needs the same run limit there, and a wait for each signal in the buffer of the run. Otherwise the run is quarantined with `NEW_SEGMENT_CHANGES_RUN_LIMIT` or `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`. |
 
@@ -225,6 +226,9 @@ nothing of it was recorded. An inline step has no live output: horsies records a
 failure, and the body goes on.
 
 A member that loses a `wait_first` goes on while the body runs. Wait for it later, or stop it with `ctx.stop_steps(..)`.
+`ctx.wait_first_and_stop_others(..)` stops the members that did not come first before it answers, also when `until`
+passes: the body never goes on beside one. A running attempt ends inside its cancel grace, so the answer can come that
+much after `until`. The history of the run shows the stop as a step of its own after the wait.
 When the body returns, horsies stops every step that is still open: a waiting step is cancelled, and a running step
 gets a stop request. A child of `start_child` follows its `ChildAtParentEnd`. For work that must go on after the run,
 use `ctx.send` or `ctx.start`: the run that they make is not a part of this run.
@@ -276,7 +280,7 @@ impl DatabaseStepTask for RecordPayment {
 ```
 
 - `tx.connection()` has two methods. `execute(sql, params)` gives the number of changed rows. `query(sql, params)` gives the rows, each column as `Option<String>`. Every parameter goes as text: cast it in the SQL (`$1::bigint`). Cast a column that is not a boolean, an integer, a text, a `bytea`, a `uuid` or a `timestamptz` to `text`.
-- `tx` is a [caller transaction](/horsies/rust/operations/send-in-your-transaction/). An unkeyed `tx.send` is written with the step. A keyed send, a `tx.start` and a `tx.signal` are held: horsies applies them after the commit.
+- `tx` is a [caller transaction](/horsies/rust/operations/send-in-your-transaction/). A call of `tx.now()` (an unkeyed send, send batch or rerun) is written with the step. A call of `tx.after_commit()` (a keyed send, a start, a signal) is held: horsies applies it after the commit.
 - `Ok(value)` commits your writes and the record of the step. A returned error, a panic, or a `timeout` that passes rolls your writes back, and the step ends with that error. When the policy of `.retry(..)` lists the code, the body runs again in a new transaction.
 - A lost connection, a deadlock, a serialization failure (SQLSTATE class 40), or the time limit of the wake-up records nothing and uses no attempt of the policy. The next wake-up runs the body again. So the body can run more than one time, and its writes commit one time. Do nothing else in the body: a call to another system belongs in a task.
 - When the run is told to stop while the body runs (a cancel or a fail that includes the running steps, or the deadline of the run), horsies cancels the statement that runs and rolls your writes back. This attempt is not recorded, and the run ends. An end hook of the step runs only when an earlier attempt of the step is recorded.
@@ -290,10 +294,11 @@ impl DatabaseStepTask for RecordPayment {
 ### Signals and Published Values
 
 - Declare a signal as a constant: `const APPROVAL: Signal<String, String> = Signal::new("approval", 5)`. The first type is the payload, the second is the reply type (`Infallible`: no reply). The buffer limit is 1 to 10,000. List the signal in `.signal(APPROVAL)` of each workflow that waits for it.
-- Send it with `app.signal(&run, APPROVAL.with(payload)).await`. `.match_key("k")` routes; `.dedup_key("d")` makes a repeat with the same payload write nothing (`SignalDelivery::Duplicate`); the same key with another payload gives `NotSignaled` with `SignalDedupKeyConflict`. A signal to an ended run gives `NotSignaled` with `RunAlreadyEnded`.
+- Send it with `app.signal(&run, APPROVAL.with(payload)).await`. `.dedup_key("d")` makes a repeat with the same payload write nothing (`SignalDelivery::Duplicate`); the same key with another payload gives `NotSignaled` with `SignalDedupKeyConflict`. A signal to an ended run gives `NotSignaled` with `RunAlreadyEnded`.
+- A signal of `Signal::new(..)` takes no match key. `Signal::new("paid", 5).match_key_required()` (type `Signal<P, R, MatchKeyRequired>`) takes one in each send and each wait: `PAID.with_match_key(payload, "order-1")` and `PAID.arrival_matching("order-1")`. A wait takes only the signals of its key. A forgotten key does not compile.
 - A signal with a dedup key is a keyed write: its `MaybeSignaled` is repaired by the same call again. Without a dedup key, call `app.repeat(maybe)`.
-- `app.signal_or_start(call, Once::keep(..), SIGNAL.with(payload))` signals the open run of the key, or starts it with the signal.
-  A lost reply gives `MaybeSignaledOrStarted`, and `app.repeat` does not take it. With a dedup key on the signal, the same call again is safe: after an applied first call it answers `SignaledOpenRun` with delivery `SignalDelivery::Duplicate`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. Without a dedup key the lost reply cannot be repaired: the same call again can deliver the signal twice. Give the signal a dedup key.
+- `app.signal_or_start(call, Once::keep(..), SIGNAL.with(payload).dedup_key(text))` signals the open run of the key, or starts it with the signal. A signal with no dedup key does not compile here: the dedup key makes the same call again safe after a lost reply. In a caller transaction and in a durable body the dedup key is optional.
+  A lost reply gives `MaybeSignaledOrStarted`. Make the same call again: after an applied first call it answers `SignaledOpenRun` with delivery `SignalDelivery::Duplicate`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does.
 - A reply: the body calls `ctx.reply(&received, value).await` once. A second reply is a defect: it writes nothing and quarantines the run. The sender calls `app.wait_reply(&signaled, max_wait)` and gets `ReplyWaitAnswer::Replied(value)`, `ReplyNotComing(..)` or `StillOpen(..)`.
 - `const STAGE: PublishedValue<String> = PublishedValue::new("stage")` declares a published value. A workflow lists it with `.publish(STAGE)`; the body calls `ctx.publish(STAGE, "packing".to_owned()).await`. A reader calls `app.published(&run, STAGE)` or `app.wait_published(&run, STAGE, max_wait)`.
 
@@ -302,8 +307,8 @@ impl DatabaseStepTask for RecordPayment {
 A run keeps its version. Deploy a new version as a second type with the same `NAME` and a higher `VERSION`; list both
 in `Definitions`. Do not remove a version that has open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`). Declare
 `Patch::new("name")` and list it with `.patch(PATCH)` for a small change of an existing body; branch on
-`ctx.patch_applies(PATCH).await`. Call it at one place and keep the answer in a variable: each call answers for its own
-place in the record, so one run can get false at the first place and true at a later place.
+`ctx.patch_applies(PATCH).await`. The first call decides the answer for the run, until a new segment: each later
+call gives the same answer and records nothing. For a second change, declare a second patch.
 A replay that finds a different step than the record quarantines the run with `JOURNAL_MISMATCH`. A run
 input or a recorded value that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops().replay_test(max_runs)` finds such runs before a deploy, and `check --live` reports a changed outcome type of
@@ -364,7 +369,7 @@ pub async fn read_state(app: &Client, run: &DurableRunRef<OrderInput, Receipt, h
 ```
 
 - Reads: `app.state(&run)` gives `Ok(TaskRunState)` for a task or a workflow run state for a workflow; `app.input(&run)` gives the typed input; `app.attempts(&task_run)` gives `AttemptFacts`; `app.steps(&workflow_run, PageRequest::first(n))` gives step facts; `app.step(&workflow_run, step, Definition::definition())` gives one step or node; `app.step(&graph_run, node, SIGNAL)` gives one signal wait node; `app.history(&run, page)` gives the events; `app.published(&run, VALUE)` gives `PublishedAnswer`; `app.end_hooks(&workflow_run)` gives `EndHooksAnswer`; `app.workflow_run(&id)` gives `EncodedWorkflowRunRef`; `app.run_for_key(Definition::definition(), "key")` gives `RunForKeyAnswer`.
-- Waits for other changes: `app.wait_change(&run, max_wait)`, `app.wait_change_after(&run, &token, max_wait)` (gives `StateWaitAnswer::Seen` or `NoChangeYet`), `app.wait_published` and `app.wait_published_after` (gives `PublishedWaitAnswer::Seen` or `NoNewValueYet`), `app.wait_reply`, `app.wait_output(&run, after, max_wait)`.
+- Waits for other changes: `app.wait_change(&run, max_wait)`, `app.wait_change_after(&run, &token, max_wait)` (gives `StateWaitAnswer::Seen` or `NoChangeYet`), `app.wait_published` and `app.wait_published_after` (gives `PublishedWaitAnswer::Seen`, `NoNewValueYet` for an open run or `NoMoreValues` for a run that ended), `app.wait_reply`, `app.wait_output(&run, after, max_wait)`.
 - Commands: `app.pause(&run, reason)`, `app.resume(&run, reason)`, `app.cancel(&run, RunningSteps::StopRunningSteps, reason)`, `app.fail(&run, RunningSteps::LetRunningStepsFinish, reason)`, `app.request_end(&run, window, reason)`, `app.unblock(&run, &quarantine_id, reason)` and `app.move_to_version(&run, version, reason)`. `request_end` and `move_to_version` take only a `DurableRunRef`: a graph run does not compile there. Allowed commands depend on the state: read `app.state(&run).await?.allowed_commands`. A run that is ending takes only a cancel.
 - A command gives `CommandOutcome::Applied { applied_at }`, `AlreadyInTargetState`, `NotApplied(reason)` or `MaybeApplied(maybe)`. A command sets a state: after `MaybeApplied`, the same command again is safe, and its answer shows whether the first call was applied. `app.repeat` does not take `MaybeApplied`. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 - A run that panics in its body, or whose replay differs, is quarantined, not failed. Fix the cause and `unblock` it. See [Monitoring and Operations](/horsies/rust/monitoring/monitoring-queries/).

@@ -10,7 +10,7 @@ use std::time::Duration;
 use horsies_core::testing::{AttemptView, StandInFailure, StandInResult};
 
 use crate::blocking_forms;
-use crate::client::{CallerTransaction, Client, Cluster, SecretUrl};
+use crate::client::{CallerTransaction, Client, SecretUrl};
 use crate::code_sets::*;
 use crate::context::{Attempt, AttemptStop};
 use crate::definitions::{
@@ -144,8 +144,6 @@ pub enum TestStep {
 
 /// A test runtime. It exists only inside [`TestRuntime::run`], which makes a fresh horsies schema, registers the
 /// definitions, runs the test body, and drops the schema after the body ends (also after an early `?`).
-///
-/// It starts no child process: a real crash, a kill at a timeout and a thread seat need a running worker.
 // The scope form; there is no close on drop (a drop cannot wait for I/O).
 pub struct TestRuntime {
     app: Client,
@@ -213,10 +211,8 @@ impl TestRuntime {
         definitions: Definitions,
         settings: TestSettings,
     ) -> Result<TestRuntime, TestRuntimeReason> {
-        let cluster = Cluster::new();
         let compiled = crate::compile::compile(
             definitions.registry(),
-            &cluster,
             None,
             None,
             crate::compile::PanicStrategy::of_this_build(),

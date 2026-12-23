@@ -35,7 +35,7 @@ use crate::worker::executor::supervisor::{
     ChildChannel, ChildCommand, ChildId, ChildSource, ExitState, LeaseRenewal, RunLeaseLine,
     SpawnerHandle, WorkerKillMark, CHILD_KILL_WAIT, FRAME_WRITE_BOUND,
 };
-use crate::worker::held_ends::{EndHandOver, EndSubject, HandOverSlotGuard, HeldEnds};
+use crate::worker::held_ends::{EndHandOver, HandOverSlotGuard, HeldEnds};
 
 /// Monotonic + wall-clock timestamp recorded when a claim result was read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,8 +204,6 @@ struct PlacedHandOver {
 pub struct PlacementWatch {
     to: oneshot::Sender<PlacedHandOver>,
     ends: HeldEnds,
-    /// Whose end the hand-over is.
-    subject: EndSubject,
 }
 
 /// The submitter's end of a watched placement ([`watched_placement`]): the
@@ -263,18 +261,14 @@ impl PlacementReceipt {
 }
 
 /// A watched placement: the watch that a submit takes, and the receipt that
-/// its submitter waits on. The hand-over of the placed attempt `subject` comes
-/// from `ends`.
-pub(crate) fn watched_placement(
-    ends: &HeldEnds,
-    subject: EndSubject,
-) -> (PlacementWatch, PlacementReceipt) {
+/// its submitter waits on. The hand-over of a placed attempt comes from
+/// `ends`.
+pub(crate) fn watched_placement(ends: &HeldEnds) -> (PlacementWatch, PlacementReceipt) {
     let (sender, receiver) = oneshot::channel();
     (
         PlacementWatch {
             to: sender,
             ends: ends.clone(),
-            subject,
         },
         PlacementReceipt(receiver),
     )
@@ -284,10 +278,7 @@ pub(crate) fn watched_placement(
 /// the tests that do not read the hand-over.
 #[cfg(test)]
 pub(crate) fn test_watched_placement() -> (PlacementWatch, PlacementReceipt) {
-    watched_placement(
-        &crate::worker::held_ends::test_held_ends(),
-        EndSubject::TaskRun(Uuid::from_u128(1)),
-    )
+    watched_placement(&crate::worker::held_ends::test_held_ends())
 }
 
 /// Where the placement of one task goes, once its pool knows the execution
@@ -356,7 +347,7 @@ impl Answer {
                 watch,
                 child_execution,
             } => {
-                let (hand_over, slot_guard) = watch.ends.hand_over(watch.subject);
+                let (hand_over, slot_guard) = watch.ends.hand_over();
                 self.placement = PlacementNotice::Placed {
                     _slot_guard: slot_guard,
                 };

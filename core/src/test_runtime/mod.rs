@@ -333,7 +333,7 @@ fn client_config_of(
         ),
         app_databases: BTreeMap::new(),
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerSettings::NoScheduler,
+        scheduler: SchedulerSettings::NotDeclared,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,

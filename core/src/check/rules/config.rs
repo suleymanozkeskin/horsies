@@ -341,7 +341,8 @@ pub(crate) fn worker_problems(
     );
     let definitions = queues.as_deref().zip(cluster.as_ref());
     let steps = super::modes::database_step_modes(defs, config.database.pool_size);
-    let sections = WorkerSections::of(settings, &config.scheduler, definitions, steps);
+    let scheduler = config.scheduler.of_app(defs.code_schedules.listed());
+    let sections = WorkerSections::of(settings, &scheduler, definitions, steps);
     let refusals = sections.refusals();
     add_setting_problems(&refusals, &config.sites, found);
     section_problems(&settings.name, &sections, defs, &config.sites.worker, found);
@@ -358,7 +359,7 @@ pub(crate) fn worker_problems(
         database: &config.database,
         connect: connect.config(),
         app_databases,
-        scheduler: &config.scheduler,
+        scheduler: &scheduler,
         telemetry: &config.telemetry,
         cluster,
     };

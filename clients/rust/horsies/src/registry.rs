@@ -12,8 +12,11 @@ use horsies_core::host::{
     DatabaseStepBody, DurableBody, GraphBuilder, RegisteredTask, StoredValueTypeCheck,
 };
 
+use crate::client::Cluster;
 use crate::definitions::BuiltInCode;
-use crate::definitions::{ExecutionKind, OnStopRequest, Queue, Retention, WhenFull};
+use crate::definitions::{
+    ExecutionKind, OnStopRequest, PlaceReuseDelay, Queue, Retention, WhenFull,
+};
 use crate::graph_build::{BuildStopped, BuiltGraph};
 use crate::input_shape::InputShape;
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode};
@@ -46,7 +49,7 @@ pub struct RunLimitData {
     pub(crate) name: &'static str,
     pub(crate) initial_max_open: u32,
     pub(crate) when_full: WhenFull,
-    pub(crate) place_reuse_delay: Option<Duration>,
+    pub(crate) place_reuse_delay: Option<PlaceReuseDelay>,
     pub(crate) scope: ScopeData,
 }
 
@@ -428,12 +431,36 @@ pub(crate) struct CodeScheduleEntry {
     pub(crate) site: DefinitionSite,
 }
 
+/// The code schedules of the app.
+#[derive(Debug, Clone)]
+pub(crate) enum ScheduleSetEntry {
+    /// The definitions have no schedule set.
+    NoSet,
+    Set {
+        name: String,
+        schedules: Vec<CodeScheduleEntry>,
+        site: DefinitionSite,
+    },
+}
+
+impl ScheduleSetEntry {
+    /// The schedules of the set; none without a set. Pure.
+    pub(crate) fn listed(&self) -> &[CodeScheduleEntry] {
+        match self {
+            Self::NoSet => &[],
+            Self::Set { schedules, .. } => schedules,
+        }
+    }
+}
+
 /// The definitions of the app, by kind.
 pub(crate) struct Registry {
     pub(crate) tasks: Vec<TaskEntry>,
     pub(crate) database_steps: Vec<DatabaseStepEntry>,
     pub(crate) workflows: Vec<WorkflowEntry>,
-    pub(crate) schedules: Vec<CodeScheduleEntry>,
+    pub(crate) schedules: ScheduleSetEntry,
+    /// The settings of the whole database.
+    pub(crate) cluster: Cluster,
     /// The retention of a definition that names none.
     pub(crate) default_retention: DeclaredRetention,
 }
@@ -561,7 +588,8 @@ impl Registry {
             tasks: Vec::new(),
             database_steps: Vec::new(),
             workflows: Vec::new(),
-            schedules: Vec::new(),
+            schedules: ScheduleSetEntry::NoSet,
+            cluster: Cluster::new(),
             default_retention: DeclaredRetention::Default(Retention::days(
                 crate::generated_defaults::DEFAULT_RETENTION_DAYS,
             )),
@@ -580,6 +608,7 @@ impl Registry {
             )
             .chain(
                 self.schedules
+                    .listed()
                     .iter()
                     .filter_map(|entry| entry.retention.and_then(|r| r.period_days())),
             )

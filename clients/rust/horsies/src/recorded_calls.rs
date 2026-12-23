@@ -22,8 +22,7 @@ use horsies_core::host::{
 use horsies_core::operations::reads::DecodedValue;
 use horsies_core::operations::wire::context::calls::WireContextCall;
 use horsies_core::operations::wire::context::members::{
-    CancelScopeWire, EndingTaskPolicyWire, LongText, MatchKeyWire, RunLocationWire,
-    TaskLocationWire,
+    CancelScopeWire, EndingTaskPolicyWire, LongText, RunLocationWire, TaskLocationWire,
 };
 use horsies_core::operations::wire::context::request_members::{
     CommandActionWire, DedupWire, ExpectedWorkflowWire, ReadTargetWire, ReadWhatWire,
@@ -697,7 +696,7 @@ fn signal_refusal_any(
 }
 
 /// `WorkflowContext::signal`.
-pub(crate) async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+pub(crate) async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
     inner: &DurableInner,
     run: &W,
     signal: SignalCall<P, R, K>,
@@ -721,10 +720,7 @@ pub(crate) async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostR
         signal_name: signal.name,
         payload: wire::user_json(call, "payload", signal.payload.as_bytes().to_vec())
             .map_err(invalid)?,
-        match_key: match signal.match_key {
-            Some(key) => MatchKeyWire::Key { key },
-            None => MatchKeyWire::NoKey {},
-        },
+        match_key: signal.match_key,
         dedup: match signal.dedup_key {
             Some(key) => DedupWire::ByKey { key },
             None => DedupWire::ByRequestId {},
@@ -830,12 +826,7 @@ fn signal_or_start_refusal_any(
 }
 
 /// `WorkflowContext::signal_or_start`.
-pub(crate) async fn signal_or_start<
-    S: StartCall,
-    P: Value,
-    R: Send + 'static,
-    K: LostReplyRepair,
->(
+pub(crate) async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
     inner: &DurableInner,
     call: S,
     key: Once,
@@ -850,10 +841,7 @@ pub(crate) async fn signal_or_start<
         signal_name: signal.name,
         payload: wire::user_json(name, "payload", signal.payload.as_bytes().to_vec())
             .map_err(invalid)?,
-        match_key: match signal.match_key {
-            Some(key) => MatchKeyWire::Key { key },
-            None => MatchKeyWire::NoKey {},
-        },
+        match_key: signal.match_key,
         dedup: match signal.dedup_key {
             Some(key) => DedupWire::ByKey { key },
             None => DedupWire::ByRequestId {},

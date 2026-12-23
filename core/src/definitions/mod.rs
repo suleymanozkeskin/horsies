@@ -16,9 +16,10 @@ pub use crate::broker::registries::{
     ClusterCapDeclaration, QueueDeclaration, SegmentStepLimitOutOfRange,
 };
 pub use crate::broker::registries::{
-    ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline, ExecutionMode,
-    HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
-    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SegmentStepLimit,
+    ClusterSettingsDeclaration, CodeScheduleDeclaration, CodeSchedules, EndHookDeadline,
+    ExecutionMode, HookTargetSpec, PlaceReuse, PlaceReuseStart, RetentionClassDeclaration,
+    RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
+    RunLimitWhenFull, ScheduleSetDeclaration, ScheduleTargetSpec, SegmentStepLimit,
     SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget,
     WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
     WorkflowVersionDeclaration,

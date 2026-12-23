@@ -22,7 +22,7 @@ import { logThrown, runOfOccupant } from "./thrown_log.ts";
 import { withLeftWork } from "./left_work.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
 import { configProblemOf, definitionDefaultsOf, problemsOfRefusedCheck } from "./native_problems.ts";
-import { deadlineFact, onceFact, retentionFact } from "./definitions.ts";
+import { deadlineFact, matchKeyOnWire, onceFact, retentionFact } from "./definitions.ts";
 import { CLIENT_DEFAULTS } from "../_catalog/defaults.ts";
 import {
   decodeCallAnswerAnswer,
@@ -306,6 +306,7 @@ import type {
   DatabaseStepTaskDefinition,
   Deadline,
   DeadlineCause,
+  DedupedSignalOrStartOptions,
   Definitions,
   Duration,
   EncodedError,
@@ -377,7 +378,6 @@ import type {
   SendItem,
   SendOptions,
   SendOutcome,
-  SignalOrStartOptions,
   StartItem,
   StartOptions,
 } from "./types.ts";
@@ -474,18 +474,13 @@ const CONFIG_COUNTS: ReadonlySet<string> = new Set([
   "wakeUpCrashLimit",
 ]);
 
-/** The place of the cluster settings in the configuration. They go to the core with the definitions, each number as the app
- * wrote it, so the core judges them. */
-const CLUSTER_SETTINGS_PLACE = "worker.cluster.";
-
 /** The problem of the number `value` at `path` of the configuration, or `undefined`. Every number there is a whole count
  * or a size from 0 on. JSON writes `null` for `NaN` and for an infinite number, and the bridge reads `null` as "not
- * set", so such a value must not reach it. `metricsPortProblems` judges the metrics port, and the core judges the cluster
- * settings. Pure. */
+ * set", so such a value must not reach it. `metricsPortProblems` judges the metrics port. Pure. */
 function configNumberProblem(path: string, value: number): ConfigProblem | undefined {
   const field = path.slice(path.lastIndexOf(".") + 1);
   const largest = CONFIG_COUNTS.has(field) ? LARGEST_BRIDGE_COUNT : Number.MAX_SAFE_INTEGER;
-  const isJudgedElsewhere = field === "metricsPort" || path.startsWith(CLUSTER_SETTINGS_PLACE);
+  const isJudgedElsewhere = field === "metricsPort";
 
   if (isJudgedElsewhere || (Number.isInteger(value) && value >= 0 && value <= largest)) {
     return undefined;
@@ -547,7 +542,7 @@ function configTextProblem(path: string, value: string): ConfigProblem | undefin
 }
 
 /** The problem of a length of `micros` microseconds at `path` of the configuration, or `undefined`: below zero, or with a
- * part below one microsecond. The core judges the part below one day of a window of the cluster settings. Pure. */
+ * part below one microsecond. Pure. */
 function configLengthProblem(path: string, micros: number): ConfigProblem | undefined {
   if (micros < 0) {
     return {
@@ -559,7 +554,7 @@ function configLengthProblem(path: string, micros: number): ConfigProblem | unde
     };
   }
 
-  if (Number.isInteger(micros) || path.startsWith(CLUSTER_SETTINGS_PLACE)) {
+  if (Number.isInteger(micros)) {
     return undefined;
   }
 
@@ -3751,7 +3746,7 @@ export function createHorsiesApp(
       signal: {
         name: signalDef.name,
         payload: payloadBytes,
-        matchKey: sigOptions?.matchKey ?? null,
+        matchKey: matchKeyOnWire(signalDef, sigOptions?.matchKey),
         dedupKey: sigOptions?.dedupKey ?? null,
       },
     });
@@ -3773,7 +3768,7 @@ export function createHorsiesApp(
     input: I,
     signalDef: SignalDefinition<N, P, R>,
     payload: P,
-    sosOptions: SignalOrStartOptions,
+    sosOptions: DedupedSignalOrStartOptions,
   ): Promise<object> => {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const wfDef = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
@@ -3790,7 +3785,7 @@ export function createHorsiesApp(
     const spec = specWithPlan(
       {
         kinds: { not: "NOT_SIGNALED_OR_STARTED", maybe: "MAYBE_SIGNALED_OR_STARTED" },
-        keyed: sosOptions.dedupKey !== undefined,
+        keyed: true,
         subject,
         ledger,
         maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
@@ -3856,8 +3851,8 @@ export function createHorsiesApp(
         signal: {
           name: signalDef.name,
           payload: payloadBytes,
-          matchKey: sosOptions.matchKey ?? null,
-          dedupKey: sosOptions.dedupKey ?? null,
+          matchKey: matchKeyOnWire(signalDef, sosOptions.matchKey),
+          dedupKey: sosOptions.dedupKey,
         },
       }),
     );
@@ -4113,7 +4108,7 @@ export function createHorsiesApp(
       input: unknown,
       signalDef: SignalDefinition<string, unknown, unknown>,
       payload: unknown,
-      sosOptions: SignalOrStartOptions,
+      sosOptions: DedupedSignalOrStartOptions,
     ): Promise<object> => writeSignalOrStart(workflow, input, signalDef, payload, sosOptions)) as unknown as Horsies["signalOrStart"],
 
     async rerun<I, O, E>(
@@ -4387,6 +4382,10 @@ export function createHorsiesApp(
         ) as never;
       };
 
+      // SAFETY: the answer is `NO_MORE_VALUES` of the overload.
+      const noMoreValues = (end: RunEndKind): never =>
+        makeOutcome("NO_MORE_VALUES", { end }, undefined, "app.waitPublished") as never;
+
       // SAFETY: the answer is `NO_NEW_VALUE_YET` of the overload.
       const noNewValue = (state: TaskRunStateCode | WorkflowRunStateCode): never =>
         makeOutcome("NO_NEW_VALUE_YET", { state }, ledger, "app.waitPublished") as never;
@@ -4409,7 +4408,14 @@ export function createHorsiesApp(
             ? decodeWaitTaskPublishedAnswer(reply.meta, reply.values)
             : decodeWaitTaskPublishedAfterAnswer(reply.meta, reply.values);
 
-        return ans.kind === "timed_out" ? noNewValue(ans.lastState) : seen(ans.value, ans.token, ans.skipped);
+        switch (ans.kind) {
+          case "published":
+            return seen(ans.value, ans.token, ans.skipped);
+          case "no_more_values":
+            return noMoreValues(ans.end);
+          case "timed_out":
+            return noNewValue(ans.lastState);
+        }
       }
 
       const meta = getWorkflowRefMeta(run);
@@ -4426,7 +4432,14 @@ export function createHorsiesApp(
           ? decodeWaitWorkflowPublishedAnswer(reply.meta, reply.values)
           : decodeWaitWorkflowPublishedAfterAnswer(reply.meta, reply.values);
 
-      return ans.kind === "timed_out" ? noNewValue(ans.state) : seen(ans.value, ans.token, ans.skipped);
+      switch (ans.kind) {
+        case "published":
+          return seen(ans.value, ans.token, ans.skipped);
+        case "no_more_values":
+          return noMoreValues(ans.end);
+        case "timed_out":
+          return noNewValue(ans.state);
+      }
     },
 
     async waitReply<R>(sent: SignalAwaitingReply<R>, replyOptions: { readonly maxWait: Duration }): Promise<never> {
@@ -5246,7 +5259,6 @@ export const Horsies: HorsiesApi = Object.freeze({
     }
 
     const serialized = serializeDefinitions(definitions, {
-      cluster: config.worker?.cluster,
       valueCodec: config.valueCodec,
       parseProgram: parseWithAcorn,
       readSource: readSourceFile,

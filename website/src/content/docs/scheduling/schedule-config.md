@@ -8,7 +8,7 @@ tags: [scheduling, configuration, Schedule, Scheduler, schedules]
 
 # Schedule Config
 
-A `Schedule` names a target, an input and a pattern. The `Scheduler` of a worker makes a run of the target at each fire time. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/) for the rules of a fire.
+A `Schedule` names a target, an input and a pattern. The scheduler of a worker makes a run of the target at each fire time. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/) for the rules of a fire.
 
 ## A Program with Two Code Schedules
 
@@ -75,7 +75,7 @@ from horsies import (
     Ok,
     Schedule,
     SchedulePattern,
-    Scheduler,
+    ScheduleSet,
     SharedAsyncProcesses,
     Worker,
     WorkflowPolicy,
@@ -88,22 +88,25 @@ UTC = ZoneInfo("UTC")
 DEFINITIONS = Definitions(
     tasks=TASKS,
     workflows=WORKFLOWS,
-    schedules=(
-        Schedule(
-            "digest_every_2s",
-            send_digest,
-            DigestInput(audience="all"),
-            pattern=SchedulePattern.interval(timedelta(seconds=2)),
-            timezone=UTC,
-            catch_up=1,
-        ),
-        Schedule(
-            "rollup_daily",
-            nightly_rollup,
-            RollupInput(day_offset=1),
-            pattern=SchedulePattern.daily(hour=2, minute=30),
-            timezone=ZoneInfo("Europe/Berlin"),
-            catch_up=3,
+    schedules=ScheduleSet(
+        "scheduling-docs",
+        (
+            Schedule(
+                "digest_every_2s",
+                send_digest,
+                DigestInput(audience="all"),
+                pattern=SchedulePattern.interval(timedelta(seconds=2)),
+                timezone=UTC,
+                catch_up=1,
+            ),
+            Schedule(
+                "rollup_daily",
+                nightly_rollup,
+                RollupInput(day_offset=1),
+                pattern=SchedulePattern.daily(hour=2, minute=30),
+                timezone=ZoneInfo("Europe/Berlin"),
+                catch_up=3,
+            ),
         ),
     ),
 )
@@ -120,7 +123,6 @@ def build_app() -> AsyncHorsies:
         DEFINITIONS,
         database=Database(url=os.environ["DATABASE_URL"]),
         worker=WORKER,
-        scheduler=Scheduler(check_interval=timedelta(seconds=1)),
     ):
         case Ok(app):
             return app
@@ -176,9 +178,16 @@ Schedule(name, target, input, *, pattern, timezone, catch_up, retention=None, pr
 
 A schedule has no timeout, retry or execution of its own. The run takes them from its target. A schedule of a workflow starts the version of the target that it names.
 
-`Definitions(schedules=...)` takes up to 10,000 schedules.
+## `ScheduleSet`
 
-Give every worker of one database the same schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list. See [List the Same Code Schedules in Every Worker](/horsies/scheduling/scheduler-overview/#list-the-same-code-schedules-in-every-worker).
+<!-- check: skip elided -- the signature of a declaration, not a program -->
+```python
+ScheduleSet(name, schedules)
+```
+
+`Definitions(schedules=ScheduleSet("billing", (a, b)))` gives the code schedules of an app. `name` is 1 to 255 bytes. It names the service that owns the schedules. `schedules` is a tuple of up to 10,000 schedules.
+
+Two services on one database have two set names. A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
 
 ## `Scheduler`
 
@@ -187,9 +196,9 @@ Give every worker of one database the same schedules. A worker that starts delet
 Scheduler(*, check_interval=timedelta(seconds=1))
 ```
 
-`check_interval` is 1 to 60 seconds. Pass the scheduler to `AsyncHorsies.create(..., scheduler=Scheduler(...))` together with a `Worker`. `app.serve()` and `horsies worker` then run the scheduler loop in that worker. Any number of workers can run a scheduler. Each fire time still makes one run.
+`check_interval` is 1 to 60 seconds. A worker whose `Definitions` has a schedule runs the scheduler with the default interval, so most apps give no `Scheduler`. Give `AsyncHorsies.create(..., scheduler=Scheduler(...))` together with a `Worker` in two cases: to set another interval, or when the app has no code schedule and its worker must fire the data schedules of the database. `app.serve()` and `horsies worker` run the scheduler loop in that worker. Any number of workers can run a scheduler. Each fire time still makes one run.
 
-An app with a `Scheduler` and no `Worker` does not serve. An app with no `Scheduler` fires nothing, but it can still read and change schedules.
+An app with no `Worker` runs no scheduler, but it can still read and change schedules. A worker with no code schedule and no `Scheduler` fires nothing.
 
 ## Read a Schedule
 
@@ -359,7 +368,7 @@ refused: SCHEDULE_OWNED_BY_CODE
 removed
 ```
 
-Each call takes a `reason` of up to 1,024 bytes. A reason with the character U+0000 is refused with `TEXT_FORM_MALFORMED`. A call whose reply was lost gives a `Maybe...` outcome with `retry` set to `ONLY_AS_REPEAT`, and `app.repeat` does not take it. A schedule call sets a state, so the same call again is safe, and its answer shows whether the first call was applied. A second `create` answers `ScheduleNameTaken`, and so does the `create` of another caller with the same name: read the schedule with `schedules.state`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+Each call takes a `reason` of up to 1,024 bytes. A reason with the character U+0000 is refused with `TEXT_FORM_MALFORMED`. A call whose reply was lost gives a `Maybe...` outcome with `retry` set to `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. A second `create` answers `ScheduleNameTaken`, and so does the `create` of another caller with the same name: read the schedule with `schedules.state`. A second `fire` answers `AlreadyFired` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 | Call | Outcomes |
 |------|----------|
@@ -388,6 +397,7 @@ Each call takes a `reason` of up to 1,024 bytes. A reason with the character U+0
 | `horsies check`, `AsyncHorsies.create` | `VALUE_OUT_OF_BOUND` | A value of the pattern is out of its bound, such as a cron number outside its range. |
 | `schedules.create`, `schedules.change` | `TEXT_FORM_MALFORMED` | The pattern text does not parse. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
+| `app.serve()` | `SCHEDULE_NAME_OWNED_BY_OTHER_SET` | Another schedule set has the name. Rename the schedule, or deploy the other set without it first. |
 | `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
 | `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
 | `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fire_time` is not a fire time of the pattern. |

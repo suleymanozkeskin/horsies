@@ -119,6 +119,9 @@ wire_union!(TaskPublishedWaitAnswer, "kind", {
         token: ChangeTokenWire = ChangeTokenWire(seen.token),
         skipped: UnsignedCount = unsigned(seen.skipped),
     },
+    TaskPublishedWaitAnswer::NoMoreValues { end } => "no_more_values" {
+        end: Code<RunEndKind> = Code(*end),
+    },
     TaskPublishedWaitAnswer::TimedOut { last_state } => "timed_out" {
         last_state: Code<TaskRunStateCode> = Code(*last_state),
     },
@@ -129,6 +132,9 @@ wire_union!(WorkflowPublishedWaitAnswer, "kind", {
         value: PlainValue = PlainValue::clone(&seen.value),
         token: ChangeTokenWire = ChangeTokenWire(seen.token),
         skipped: UnsignedCount = unsigned(seen.skipped),
+    },
+    WorkflowPublishedWaitAnswer::NoMoreValues { end } => "no_more_values" {
+        end: Code<RunEndKind> = Code(*end),
     },
     WorkflowPublishedWaitAnswer::TimedOut { state } => "timed_out" {
         state: Code<WorkflowRunStateCode> = Code(*state),

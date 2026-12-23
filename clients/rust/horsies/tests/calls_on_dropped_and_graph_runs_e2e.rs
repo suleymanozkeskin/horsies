@@ -106,7 +106,11 @@ impl DatabaseStepTask for SignalInStep {
         DatabaseStepSpec::new(Duration::from_secs(10)).retry(Retry::none())
     }
     async fn run(tx: &mut CallerTransaction<'_>, receiver: ReceiverRun) -> Result<String, NoError> {
-        match tx.signal(&receiver, GO.with("late".to_owned())).await {
+        match tx
+            .after_commit()
+            .signal(&receiver, GO.with("late".to_owned()))
+            .await
+        {
             Ok(held) => Ok(held.call.to_string()),
             Err(reason) => Ok(format!("the signal was refused: {reason:?}")),
         }
@@ -289,6 +293,7 @@ async fn a_signal_in_a_caller_transaction_to_a_dropped_run_is_held_and_its_answe
             let held = {
                 let mut caller = client.transaction(&mut transaction);
                 caller
+                    .after_commit()
                     .signal(&run, GO.with("late".to_owned()))
                     .await
                     .expect("the signal is held")

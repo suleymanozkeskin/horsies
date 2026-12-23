@@ -391,7 +391,7 @@ pub mod t29 {
     /// `CallerTransactionFailed` with that code as its cause, never `TransientError` (E0599).
     pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
         matches!(
-            tx.send(Charge::call(order)).await,
+            tx.now().send(Charge::call(order)).await,
             Err(TransactionSendReason::TransientError(_))
         )
     }
@@ -1417,7 +1417,7 @@ pub mod transaction_start_is_held {
         order: Order,
     ) -> Option<Started<DurableRunRef<Order, Receipt, OrderError>>> {
         let mut tx = app.transaction(connection);
-        tx.start(Fulfill::call(order)).await.ok()
+        tx.after_commit().start(Fulfill::call(order)).await.ok()
     }
 }
 
@@ -1434,6 +1434,24 @@ pub mod by_id_value_decoded {
         app.wait(&TaskRunRef::of_id(id), Duration::from_secs(1))
             .await
             .ok()
+    }
+}
+
+#[cfg(feature = "schedule_with_no_set")]
+pub mod schedule_with_no_set {
+    use horsies::{Definitions, Schedule};
+    /// A schedule has an owner: definitions take a `ScheduleSet`, not a schedule (E0308).
+    pub fn case(schedule: Schedule) -> Definitions {
+        Definitions::new().schedules(schedule)
+    }
+}
+
+#[cfg(feature = "cluster_settings_on_a_worker")]
+pub mod cluster_settings_on_a_worker {
+    use horsies::{Cluster, Worker};
+    /// The settings of the database are not an option of one worker (E0599).
+    pub fn case() -> Worker {
+        Worker::new("w").cluster(Cluster::new())
     }
 }
 
@@ -1746,6 +1764,20 @@ pub mod signal_or_start_reason_misses_key_kept_forever {
     }
 }
 
+#[cfg(feature = "signal_or_start_with_no_dedup_key")]
+pub mod signal_or_start_with_no_dedup_key {
+    use crate::fixtures::*;
+    use horsies::{Client, DurableFunction, Once};
+    use std::time::Duration;
+    /// The lost reply of `signal_or_start` is repaired by the same call again, so its signal needs a dedup key (E0308).
+    pub async fn case(app: &Client, order: Order, approval: Approval) {
+        let key = Once::keep("approve", Duration::from_secs(60));
+        let _ = app
+            .signal_or_start(Fulfill::call(order), key, APPROVAL.with(approval))
+            .await;
+    }
+}
+
 #[cfg(feature = "key_kept_forever_has_no_window_end")]
 pub mod key_kept_forever_has_no_window_end {
     use horsies::KeyRunEndedKeyKeptForever as K;
@@ -1826,6 +1858,7 @@ pub mod keyed_item_in_unkeyed_transaction_batch {
     /// (E0308).
     pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) {
         let _ = tx
+            .now()
             .send_batch(vec![(Charge::call(order), Once::keep("k", Duration::ZERO))])
             .await;
     }
@@ -1878,5 +1911,81 @@ pub mod task_body_returns_another_output_type {
         async fn run(_attempt: Attempt, _input: Order) -> Result<Receipt, AttemptStop<NoError>> {
             Ok(42_u64)
         }
+    }
+}
+
+#[cfg(feature = "keyed_signal_sent_with_no_match_key")]
+pub mod keyed_signal_sent_with_no_match_key {
+    use crate::fixtures::*;
+    /// A signal that requires a match key has no `with`: a send gives the key by `with_match_key` (E0599).
+    pub fn case(nudge: Nudge) {
+        let _ = NUDGE_OF_BATCH.with(nudge);
+    }
+}
+
+#[cfg(feature = "unkeyed_signal_sent_with_a_match_key")]
+pub mod unkeyed_signal_sent_with_a_match_key {
+    use crate::fixtures::*;
+    /// A signal that takes no match key has no `with_match_key` (E0599).
+    pub fn case(nudge: Nudge) {
+        let _ = NUDGE.with_match_key(nudge, "batch");
+    }
+}
+
+#[cfg(feature = "keyed_signal_waited_for_with_no_match_key")]
+pub mod keyed_signal_waited_for_with_no_match_key {
+    use crate::fixtures::*;
+    /// A signal that requires a match key has no `arrival`: a wait gives the key by `arrival_matching` (E0599).
+    pub fn case() {
+        let _ = NUDGE_OF_BATCH.arrival();
+    }
+}
+
+#[cfg(feature = "unkeyed_signal_waited_for_with_a_match_key")]
+pub mod unkeyed_signal_waited_for_with_a_match_key {
+    use crate::fixtures::*;
+    /// A signal that takes no match key has no `arrival_matching` (E0599).
+    pub fn case() {
+        let _ = NUDGE.arrival_matching("batch");
+    }
+}
+
+#[cfg(feature = "caller_transaction_has_no_verb")]
+pub mod caller_transaction_has_no_verb {
+    use crate::fixtures::*;
+    use horsies::{CallerTransaction, Task};
+    /// The transaction has no verb of its own: `now()` writes a send and `after_commit()` holds a keyed send (E0599).
+    pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
+        tx.send(Charge::call(order)).await.is_ok()
+    }
+}
+
+#[cfg(feature = "start_is_never_written_now")]
+pub mod start_is_never_written_now {
+    use crate::fixtures::*;
+    use horsies::{CallerTransaction, DurableFunction};
+    /// A start is held, so it is a call of `after_commit()` only (E0599).
+    pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
+        tx.now().start(Fulfill::call(order)).await.is_ok()
+    }
+}
+
+#[cfg(feature = "unkeyed_send_is_not_held_on_the_horsies_database")]
+pub mod unkeyed_send_is_not_held_on_the_horsies_database {
+    use crate::fixtures::*;
+    use horsies::{CallerTransaction, Task};
+    /// An unkeyed send is written in the transaction, so it is a call of `now()` only (E0599).
+    pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
+        tx.after_commit().send(Charge::call(order)).await.is_ok()
+    }
+}
+
+#[cfg(feature = "app_database_writes_no_call_now")]
+pub mod app_database_writes_no_call_now {
+    use crate::fixtures::*;
+    use horsies::OutboxTransaction;
+    /// Every call of an app database is held: its transaction has no `now()` (E0599).
+    pub fn case(tx: &mut OutboxTransaction<'_, TestConnection>) {
+        let _ = tx.now();
     }
 }

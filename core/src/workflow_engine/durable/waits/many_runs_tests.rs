@@ -219,7 +219,9 @@ async fn waits_for_first(
     members: Vec<WaitMemberRequest>,
     seen: SeenFirst,
 ) -> Result<DurableBodyResult, DurableBodyError> {
-    let answer = ctx.wait_first_at_target(&members, until_hour()).await?;
+    let answer = ctx
+        .wait_first_at_target(&members, until_hour(), OtherMembers::LetRun)
+        .await?;
     *seen.lock().expect("seen") = Some(answer);
     Ok(DurableBodyResult::Completed(b"null".to_vec()))
 }

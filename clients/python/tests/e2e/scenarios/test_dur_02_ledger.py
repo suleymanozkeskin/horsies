@@ -473,7 +473,7 @@ async def test_dur_02_repro_inline_and_database_step_retries_follow_the_task_pol
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_dur_02_repro_database_step_starts_a_workflow_in_its_transaction(scenario: Scenario) -> None:
-    """Regression test of a start in a database step transaction (`tx.start` once raised HorsiesDefect "the answer of
+    """Regression test of a start in a database step transaction (`tx.after_commit.start` once raised HorsiesDefect "the answer of
     a held call carries no pre-assigned run id"): no kill. post_entry sends a task and starts reconcile in its step
     transaction and must complete; exactly one reconcile run must exist afterwards."""
     prog = lp.program(Mode.SHARED_ASYNC)

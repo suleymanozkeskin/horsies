@@ -242,7 +242,11 @@ def program(mode: Mode) -> Program:
         await ctx.publish(WATCH, 2)
         return horsies.Ok(Watch(sku=value.sku, t0=t0, ref=ref, band=band, quotes=tuple(quotes), peer=peer_out))
 
-    definitions = horsies.Definitions(tasks=(quote_feed, persist), workflows=(price_watch, peer))
+    definitions = horsies.Definitions(
+        tasks=(quote_feed, persist),
+        workflows=(price_watch, peer),
+        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
+    )
     return Program(
         mode=mode, definitions=definitions, price_watch=price_watch, peer=peer, quote_feed=quote_feed, persist=persist
     )
@@ -255,7 +259,6 @@ def _worker(name: str) -> horsies.Worker:
         shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
         shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
         workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
-        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,

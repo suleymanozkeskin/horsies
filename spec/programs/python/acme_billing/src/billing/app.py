@@ -10,7 +10,7 @@ from horsies import (
     InvalidConfig,
     Ok,
     Retention,
-    Scheduler,
+    ScheduleSet,
     SharedAsyncProcesses,
     Worker,
     WorkflowPolicy,
@@ -43,7 +43,8 @@ DEFINITIONS = Definitions(
         finalize_reconciliation,
     ),
     workflows=(invoice_lifecycle, nightly_reconcile),
-    schedules=(DAILY_RECONCILE, HOURLY_DUNNING_SWEEP),
+    # The schedules have a name of their own, so another service on this database keeps its schedules.
+    schedules=ScheduleSet("billing", (DAILY_RECONCILE, HOURLY_DUNNING_SWEEP)),
     # The retention default of the app lives with the definitions, so `horsies check` prints it.
     default_retention=Retention.days(14),
 )
@@ -75,10 +76,9 @@ def create_api_app(database_url: str) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
 
 
 def create_worker_app(database_url: str) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
-    """The worker and scheduler app of the background process."""
+    """The worker app of the background process. It runs the scheduler, because the definitions have schedules."""
     return AsyncHorsies.create(
         DEFINITIONS,
         database=Database(url=database_url),
         worker=WORKER,
-        scheduler=Scheduler(),
     )

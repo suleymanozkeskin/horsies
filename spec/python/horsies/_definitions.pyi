@@ -67,9 +67,7 @@ class Queue:
 
 @final
 class Retention:
-    """How long the record of an ended run is kept: whole days, or forever. A call can name only a
-    retention that a registered definition uses (`RETENTION_CLASS_NOT_REGISTERED`): horsies keeps storage for
-    those only."""
+    """How long the record of an ended run is kept: whole days, or forever."""
     @staticmethod
     def days(count: int) -> Retention:
         """1 to 18,250 days."""
@@ -112,8 +110,7 @@ class Deadline:
 
 @final
 class Once:
-    """The key of one keyed call (1 to 255 bytes). A key belongs to one definition name: the same text on two tasks or
-    workflows is two keys. While the run is open and for `keep` after its end (`keep` >= 0;
+    """The key of one keyed call (1 to 255 bytes). While the run is open and for `keep` after its end (`keep` >= 0;
     0 frees the key at the end), the same request gives the existing run (`already_sent`, `already_started`) and
     another request gives `KeyConflict`."""
     def __init__(self, key: str, *, keep: timedelta) -> None: ...
@@ -144,12 +141,22 @@ class KeyedRunLimit:
     """A run limit applied per key (from the input by `per_key`, or per creating run)."""
 
 @final
+class PlaceReuseDelay:
+    """When a place of a run limit may be taken again, beyond the end of its holder. `from_take(delay)`: the least time from
+    one take of the place to the next, a rate; a run longer than the delay is followed at once. `from_end(delay)`: the
+    least time from the end of a run to the next take, a gap, also after a crash or a timeout. `delay` is above 0."""
+    @staticmethod
+    def from_take(delay: timedelta) -> PlaceReuseDelay: ...
+    @staticmethod
+    def from_end(delay: timedelta) -> PlaceReuseDelay: ...
+
+@final
 class RunLimit:
     """A bound on the open runs that name this limit (`initial_max_open` 1 to 10,000 seeds the live value). A place is
-    taken until `max(end, taken + place_reuse_delay)`. A delayed or caller-transaction run at a full `REFUSE` limit
+    taken until its run ends, and until its `place_reuse_delay` passed. A delayed or caller-transaction run at a full `REFUSE` limit
     ends `Cancelled(REFUSED_BY_RUN_LIMIT)` when it arrives."""
     def __init__(
-        self, name: str, *, initial_max_open: int, when_full: WhenFull, place_reuse_delay: timedelta | None = None
+        self, name: str, *, initial_max_open: int, when_full: WhenFull, place_reuse_delay: PlaceReuseDelay | None = None
     ) -> None: ...
     def per_key[In](self, key: Callable[[In], str | int], *, field: str) -> KeyedRunLimit:
         """Per key from the input; `field` names the top-level input field that `key` reads (1 to 255 bytes)."""
@@ -171,6 +178,15 @@ class Error:
 
 # --- Signals and the end request
 
+class MatchKey(Enum):
+    """Whether the sends and the waits of a signal give a match key. A send or a wait of the other form is
+    `InvalidCall`, so a forgotten key does not leave the signal in the buffer for a wait that has another key."""
+    NOT_TAKEN = "NOT_TAKEN"
+    """No send and no wait gives a match key (`SIGNAL_MATCH_KEY_NOT_TAKEN`)."""
+    REQUIRED = "REQUIRED"
+    """Each send and each wait gives a match key (`SIGNAL_MATCH_KEY_MISSING`); a wait takes only the signals of its
+    key."""
+
 class AnySignal:
     """Base of every signal class (for `signals=` lists)."""
 
@@ -178,12 +194,15 @@ class Signal[R = Never](AnySignal):
     """Base of a signal payload dataclass. `R` is the reply type; `Signal` alone takes no reply."""
     @classmethod
     def arrival(cls, *, match_key: str | None = None) -> SignalArrival[SignalReceived[Self]]:
-        """The wait member for the next signal of this class (`match_key=None` matches only signals sent with none)."""
+        """The wait member for the next signal of this class. `match_key`: given exactly when the class declares
+        `MatchKey.REQUIRED`; the wait then takes only a signal with this key."""
     def _reply(self, reply: R) -> R: ...
 
-def signal[S: AnySignal](name: str, *, buffer_limit: int) -> Callable[[type[S]], type[S]]:
-    """Declares a signal name and its buffer limit (1 to 10,000; one limit per workflow and signal name,
-    `SIGNAL_BUFFER_LIMIT_CONFLICT`)."""
+def signal[S: AnySignal](
+    name: str, *, buffer_limit: int, match_key: MatchKey = MatchKey.NOT_TAKEN
+) -> Callable[[type[S]], type[S]]:
+    """Declares a signal name, its buffer limit (1 to 10,000; one limit per workflow and signal name,
+    `SIGNAL_BUFFER_LIMIT_CONFLICT`) and whether each send and each wait of the signal gives a match key."""
 
 @final
 class EndRequest:
@@ -218,7 +237,7 @@ class Task[In, T, E](AnyTask):
 @final
 class DatabaseStepTask[In, T, E](AnyTask):
     """A task whose body runs inside the step transaction of a durable function (`ctx.run_database_step`); its body
-    takes that transaction: `tx.connection` for SQL, and the calls of a caller transaction."""
+    takes that transaction: `tx.connection` for SQL, and the calls of `tx.now` and `tx.after_commit`."""
     def _types(self, input: In) -> tuple[In, T, E]: ...
 
 class AnyWorkflow:
@@ -382,7 +401,7 @@ class SchedulePattern:
 
 @final
 class Schedule:
-    """A schedule owned by code, registered from `Definitions.schedules`. `catch_up` 1 to 2,147,483,647; `retention`
+    """A schedule owned by code, registered from the `ScheduleSet` of `Definitions.schedules`. `catch_up` 1 to 2,147,483,647; `retention`
     none: the target's; `priority` and `deadline_after` are for a task target only."""
     @overload
     def __init__[In, T, E](
@@ -402,12 +421,40 @@ class Schedule:
     ) -> None: ...
 
 @final
+class ScheduleSet:
+    """The code schedules that one service owns, under a name of its own (`name`: 1 to 255 bytes; at most 10,000
+    schedules). A worker that starts writes the schedules of its set, and deletes the schedules of the same set that the
+    set lists no more. It never touches a schedule of another set. `ScheduleSet(name, ())` removes every schedule of the
+    set. A schedule name belongs to one set: a worker whose set lists a name of another set does not start
+    (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`)."""
+    def __init__(self, name: str, schedules: tuple[Schedule, ...]) -> None: ...
+
+@final
+class Cluster:
+    """Settings of the whole database, given once in `Definitions` (all optional with defaults).
+    Defaults: `stored_value_limit_bytes` 8,388,608 (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
+    `incident_records` 30 days; `batches_at_once` 4 (sizes live lock-table check); `lock_entries_for_other_apps` 1,000;
+    `cluster_cap` `Cap.UNLIMITED`. Bounds: `stored_value_limit_bytes` 1 KiB to 256 MiB; `repeat_records`, `worker_snapshots`
+    and `incident_records` are whole days, 1 to 1,825 (`horsies check` refuses a part of a day); `batches_at_once` 0 to 10,000."""
+    def __init__(
+        self, *, stored_value_limit_bytes: int = 8_388_608, repeat_records: timedelta = ...,
+        worker_snapshots: timedelta = ..., incident_records: timedelta = ..., batches_at_once: int = 4,
+        lock_entries_for_other_apps: int = 1_000, cluster_cap: Cap = ...,
+    ) -> None: ...
+
+@final
 class Definitions:
-    """The registry of every task, workflow and code schedule (each list up to 10,000). Pure: `horsies check` reads it
-    with no database. Queues, run limits, signals and published values come from the definitions that name them.
-    `default_retention` (7 days by default) is the retention of a definition that names none."""
+    """The registry of every task, workflow and code schedule (`tasks` and `workflows` up to 10,000 each). Pure:
+    `horsies check` reads it with no database. Queues, run limits, signals and published values come from the definitions
+    that name them. `schedules`: the code schedules of this app (`None`: it owns none, and a worker deletes none).
+    `default_retention` (7 days by default) is the retention of a definition that names none. `cluster`: the settings of
+    the whole database.
+
+    The workers of one database share one registry in the database. Each worker writes its definitions there at its
+    start, and the newest registration wins: the queue, the options and the retention of a task, and the cluster
+    settings, are those of the newest worker."""
     # The retention default of the app lives on Definitions: 7 days.
     def __init__(
         self, *, tasks: tuple[AnyTask, ...] = (), workflows: tuple[AnyWorkflow, ...] = (),
-        schedules: tuple[Schedule, ...] = (), default_retention: Retention = ...,
+        schedules: ScheduleSet | None = None, default_retention: Retention = ..., cluster: Cluster = ...,
     ) -> None: ...

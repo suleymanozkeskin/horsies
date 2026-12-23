@@ -34,12 +34,14 @@ import {
   Queue,
   Retention,
   Retry,
+  PlaceReuseDelay,
   RunLimit,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
   AllOf,
 } from "../../horsies/src/index.ts";
-import type { Cluster, SchedulePattern as SchedulePatternType } from "../../horsies/src/index.ts";
+import type { SchedulePattern as SchedulePatternType } from "../../horsies/src/index.ts";
 import { HorsiesDefect } from "../../horsies/src/defect.ts";
 import { configProblemOf, nativeProblemOf, problemsOfRefusedCheck } from "../../horsies/src/engine/native_problems.ts";
 import { serializeDefinitions } from "../../horsies/src/engine/serialize.ts";
@@ -92,7 +94,7 @@ function scheduled(options: { readonly pattern?: SchedulePatternType; readonly t
 
   return Definitions({
     tasks: [implement(target, async (_attempt, input) => ok(input))],
-    schedules: [
+    schedules: ScheduleSet({ name: "test", schedules: [
       Schedule({
         name: options.name ?? "occ_schedule",
         target,
@@ -102,7 +104,7 @@ function scheduled(options: { readonly pattern?: SchedulePatternType; readonly t
         catchUp: 1,
         ...(options.deadlineAfter === undefined ? {} : { deadlineAfter: options.deadlineAfter }),
       }),
-    ],
+    ] }),
   });
 }
 
@@ -114,14 +116,13 @@ function checked(definitions: Program): Problems {
 }
 
 /** The code and the subject of each problem of `Horsies.create` with a worker, or `[]` when it creates the app. */
-function created(definitions: Program, cluster?: Cluster): Problems {
+function created(definitions: Program): Problems {
   const outcome = Horsies.create(definitions, {
     database: { url: UNREACHABLE_URL },
     worker: {
       name: "occ",
       sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) },
       workflows: { wakeUpCrashLimit: 3 },
-      ...(cluster === undefined ? {} : { cluster }),
     },
   });
 
@@ -187,6 +188,22 @@ describe("a shared thread task sends the cancel grace that it declares", () => {
 
     assert.deepEqual(grace(tasks(withGrace)), [["CANCEL_GRACE_ON_BLOCKING_SHARED_TASK", "task occ_thread_grace"]]);
     assert.deepEqual(grace(tasks(withoutGrace)), []);
+  });
+});
+
+describe("the reuse delay of a run limit", () => {
+  it("declares a reuse delay with the point from which it counts", () => {
+    const declaredReuse = (delay: PlaceReuseDelay): unknown => {
+      const runLimit = RunLimit("occ_gap_limit", { initialMaxOpen: 1, whenFull: "WAIT", placeReuseDelay: delay });
+      const bundle = JSON.parse(serializeDefinitions(tasks(taskNamed("occ_gap", { runLimit }))).bundleJson) as {
+        readonly definitions: { readonly run_limits: readonly { readonly place_reuse: { readonly counts_from: string } }[] };
+      };
+
+      return bundle.definitions.run_limits[0]?.place_reuse.counts_from;
+    };
+
+    assert.equal(declaredReuse(PlaceReuseDelay.fromTake(Duration.seconds(3))), "TAKE");
+    assert.equal(declaredReuse(PlaceReuseDelay.fromEnd(Duration.seconds(3))), "HOLDER_END");
   });
 });
 
@@ -391,7 +408,7 @@ describe("a declared length reaches the check as given", () => {
   it("a negative run limit reuse delay, run deadline, end hook deadline and schedule deadline are DURATION_NOT_ABOVE_ZERO", () => {
     const hookTarget = taskNamed("occ_hook_target");
 
-    assertBoth(tasks(taskNamed("occ_reuse", { runLimit: RunLimit("occ_reuse_limit", { initialMaxOpen: 1, whenFull: "REFUSE", placeReuseDelay: NEGATIVE }) })), [
+    assertBoth(tasks(taskNamed("occ_reuse", { runLimit: RunLimit("occ_reuse_limit", { initialMaxOpen: 1, whenFull: "REFUSE", placeReuseDelay: PlaceReuseDelay.fromEnd(NEGATIVE) }) })), [
       ["DURATION_NOT_ABOVE_ZERO", "run limit occ_reuse_limit"],
     ]);
     assertBoth(durables(durableNamed("occ_deadline", { deadline: NEGATIVE })), [["DURATION_NOT_ABOVE_ZERO", "workflow occ_deadline version 1"]]);

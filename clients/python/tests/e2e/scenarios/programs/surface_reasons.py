@@ -80,13 +80,13 @@ DRAIN_DEADLINE_SECONDS: Final = 45
 """The `max_drain_time` of the shared thread child of the drain-clock worker: above one snapshot interval."""
 
 
-@horsies.signal('sr_go', buffer_limit=4)
+@horsies.signal('sr_go', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Go(horsies.Signal):
     note: str
 
 
-@horsies.signal('sr_extra', buffer_limit=4)
+@horsies.signal('sr_extra', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Extra(horsies.Signal):
     note: str
@@ -645,7 +645,7 @@ def program() -> Program:
         sr_other_task, sr_pause_kill,
     )
     definitions = horsies.Definitions(
-        tasks=tasks, workflows=(sr_graph, *workflows), schedules=(code_schedule,)
+        tasks=tasks, workflows=(sr_graph, *workflows), schedules=horsies.ScheduleSet('test', (code_schedule,))
     )
     subset_definitions = horsies.Definitions(tasks=(sr_echo,))
     return Program(

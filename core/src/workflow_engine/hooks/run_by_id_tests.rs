@@ -160,7 +160,11 @@ async fn a_durable_wait_for_the_end_of_a_step_run_by_its_id_answers_the_result_o
             });
             let hour = GraphTimerTarget::after_duration(Duration::from_secs(3_600));
             let first = ctx
-                .wait_first_at_target(&[end_of_step], WaitUntil::Bound(hour))
+                .wait_first_at_target(
+                    &[end_of_step],
+                    WaitUntil::Bound(hour),
+                    crate::workflow_engine::durable::waits::OtherMembers::LetRun,
+                )
                 .await?;
             *answer.lock().expect("the answer") = Some(first);
             Ok(DurableBodyResult::Completed(b"null".to_vec()))

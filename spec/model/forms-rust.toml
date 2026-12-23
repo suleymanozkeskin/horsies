@@ -22,7 +22,10 @@
 app = "Client"
 no_wait_app = "NoWaitApp"
 caller_transaction = "CallerTransaction"
+calls_now = "CallsNow"
+calls_after_commit = "CallsAfterCommit"
 outbox_transaction = "OutboxTransaction"
+outbox_calls_after_commit = "OutboxCallsAfterCommit"
 schedules = "Schedules"
 queues = "Queues"
 limits = "Limits"
@@ -270,6 +273,22 @@ call = "workflow_context.start_child"
 kind = "input_method"
 input = "end_hooks"
 names = ["start_child_with_end_hooks"]
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "workflow_context.wait_first"
+kind = "input_method"
+input = "others"
+names = ["wait_first_and_stop_others"]
+text = "OtherMembers.STOP; wait_first is OtherMembers.LET_RUN"
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "workflow_context.wait_first_list"
+kind = "input_method"
+input = "others"
+names = ["wait_first_list_and_stop_others"]
+text = "OtherMembers.STOP; wait_first_list is OtherMembers.LET_RUN"
 source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]

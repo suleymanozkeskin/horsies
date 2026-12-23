@@ -118,6 +118,7 @@ export const Release = defineSignal({
   name: "release",
   payload: h.object({ reason: h.string() }),
   bufferLimit: 2,
+  matchKey: "REQUIRED",
 });
 
 export function outcomeTag(outcome: unknown): string {

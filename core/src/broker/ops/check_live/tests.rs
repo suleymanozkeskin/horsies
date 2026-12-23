@@ -156,7 +156,7 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
                 retention: Some(RetentionKind::Period { days: 14 }),
             })
             .collect(),
-        code_schedules: Vec::new(),
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: declared_cluster_settings(),
     }
 }
@@ -399,6 +399,7 @@ async fn check_live_removed_awaited_signal() {
                 "wait_approval",
                 GraphSignalWaitNodeSpec {
                     signal_name: "approval".to_owned(),
+                    match_key_rule: crate::workflow_engine::signals::MatchKeyRule::NotTaken,
                     match_key_digest: None,
                     until: GraphTimerTarget::after_duration(Duration::from_secs(3600)),
                     publish_as: None,
@@ -467,7 +468,7 @@ async fn check_live_run_limit_seed_differs_from_the_live_max_open() {
     request.run_limits = vec![RunLimitDeclaration {
         name: "wf_limit".to_owned(),
         initial_max_open: 3,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1377,7 +1378,7 @@ fn limit(when_full: RunLimitWhenFull) -> RunLimitDeclaration {
     RunLimitDeclaration {
         name: "lim.live".to_owned(),
         initial_max_open: 3,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1510,6 +1511,7 @@ async fn conflict_fields(
             other @ (RegistryConflict::RunLimitDefinition { .. }
             | RegistryConflict::TaskRunLimit { .. }
             | RegistryConflict::ScheduleNameOwnedByData { .. }
+            | RegistryConflict::ScheduleNameOwnedByOtherSet { .. }
             | RegistryConflict::EndHookTargetMaximum { .. }) => {
                 panic!("another conflict than of a workflow: {other:?}")
             }
@@ -1669,7 +1671,8 @@ async fn a_code_schedule_with_the_name_of_a_data_schedule_is_schedule_name_owned
     let config = config_of(harness.db.url());
     let mut stored = own_registry();
     stored.retention_classes.push(task_retention());
-    stored.code_schedules = vec![code_schedule("sched.live", task_retention())];
+    stored.code_schedules =
+        crate::CodeSchedules::test_set(vec![code_schedule("sched.live", task_retention())]);
     register(&harness, &stored).await;
     let code_owned = run(&harness, &stored, &config, None, &[]).await;
     assert!(conflicts_of(&code_owned).is_empty(), "{code_owned:?}");
@@ -1677,7 +1680,8 @@ async fn a_code_schedule_with_the_name_of_a_data_schedule_is_schedule_name_owned
     client
         .batch_execute(
             "SET session_replication_role = replica; \
-             UPDATE horsies.horsies_schedule_definitions SET owner = 2, command_id = gen_random_uuid();",
+             UPDATE horsies.horsies_schedule_definitions \
+             SET owner = 2, schedule_set = NULL, command_id = gen_random_uuid();",
         )
         .await
         .expect("hand the schedule to data");
@@ -1686,6 +1690,32 @@ async fn a_code_schedule_with_the_name_of_a_data_schedule_is_schedule_name_owned
         conflicts_of(&found)
             .iter()
             .any(|conflict| matches!(conflict, RegistryConflict::ScheduleNameOwnedByData { .. })),
+        "{found:?}"
+    );
+    harness.teardown().await;
+}
+
+#[tokio::test]
+async fn a_code_schedule_of_another_set_is_schedule_name_owned_by_other_set() {
+    let harness = GraphTestHarness::default_harness().await;
+    let config = config_of(harness.db.url());
+    let mut stored = own_registry();
+    stored.retention_classes.push(task_retention());
+    stored.code_schedules =
+        crate::CodeSchedules::test_set(vec![code_schedule("sched.live", task_retention())]);
+    register(&harness, &stored).await;
+    let mut other_set = stored.clone();
+    let crate::CodeSchedules::Set(set) = &mut other_set.code_schedules else {
+        panic!("the request has a set");
+    };
+    set.name = "other".to_owned();
+    let found = run(&harness, &other_set, &config, None, &[]).await;
+    assert!(
+        conflicts_of(&found).iter().any(|conflict| matches!(
+            conflict,
+            RegistryConflict::ScheduleNameOwnedByOtherSet { schedule, declared_set, owner_set }
+                if schedule == "sched.live" && declared_set == "other" && owner_set == "test-set"
+        )),
         "{found:?}"
     );
     harness.teardown().await;
@@ -2380,7 +2410,8 @@ async fn a_stored_data_schedule_input_that_the_target_type_rejects_is_schedule_s
     let harness = GraphTestHarness::default_harness().await;
     let mut stored = own_registry();
     stored.retention_classes.push(task_retention());
-    stored.code_schedules = vec![code_schedule("sched.input", task_retention())];
+    stored.code_schedules =
+        crate::CodeSchedules::test_set(vec![code_schedule("sched.input", task_retention())]);
     register(&harness, &stored).await;
     let accepting = empty_host();
     let rejecting = host_with(StoredValueOwner::TaskInput(name("t.live")), vec![]);
@@ -2392,7 +2423,8 @@ async fn a_stored_data_schedule_input_that_the_target_type_rejects_is_schedule_s
     client
         .batch_execute(
             "SET session_replication_role = replica; \
-             UPDATE horsies.horsies_schedule_definitions SET owner = 2, command_id = gen_random_uuid();",
+             UPDATE horsies.horsies_schedule_definitions \
+             SET owner = 2, schedule_set = NULL, command_id = gen_random_uuid();",
         )
         .await
         .expect("make the schedule a data schedule");

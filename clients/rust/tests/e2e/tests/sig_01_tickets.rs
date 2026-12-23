@@ -19,8 +19,9 @@ use horsies_e2e::liveness::RECOVERY_BOUND;
 use horsies_e2e::mix;
 use horsies_e2e::obs_ver_helpers::unknown_workflow_run_ref;
 use horsies_e2e::programs::tickets::{
-    self as program, CUSTOMER_NOTE, CUSTOMER_REPLY, CustomerNote, CustomerReply, Notes, NotesIn,
-    REPLIES_PER_TICKET, TakeNotes, TicketIn, TicketRunRef, Transcript,
+    self as program, CUSTOMER_NOTE, CUSTOMER_REPLY, CustomerNote, CustomerReply,
+    KEYED_CUSTOMER_NOTE, Notes, NotesIn, REPLIES_PER_TICKET, TakeNotes, TicketIn, TicketRunRef,
+    Transcript,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
@@ -104,19 +105,23 @@ async fn wait_parked(app: &Client, run: &TicketRunRef, consumed: u32, what: &str
 }
 
 fn reply(text: &str, match_key: &str) -> horsies::SignalCall<CustomerReply, Infallible> {
-    CUSTOMER_REPLY
-        .with(CustomerReply {
+    CUSTOMER_REPLY.with_match_key(
+        CustomerReply {
             text: text.to_owned(),
-        })
-        .match_key(match_key)
+        },
+        match_key,
+    )
 }
 
 /// Send a note, a signal that no wait of a ticket asks for, with the match key of T1: it waits in the buffer.
 async fn send_note(app: &Client, run: &TicketRunRef, text: &str) {
-    let note = CUSTOMER_NOTE.with(CustomerNote {
+    let note = CustomerNote {
         text: text.to_owned(),
-    });
-    assert_buffered(&app.signal(run, note.match_key(T1)).await, text);
+    };
+    let sent = app
+        .signal(run, KEYED_CUSTOMER_NOTE.with_match_key(note, T1))
+        .await;
+    assert_buffered(&sent, text);
 }
 
 async fn send_reply(
@@ -129,11 +134,12 @@ async fn send_reply(
     let sent = app
         .signal(
             run,
-            CUSTOMER_REPLY
-                .with(CustomerReply {
+            CUSTOMER_REPLY.with_match_key(
+                CustomerReply {
                     text: text.to_owned(),
-                })
-                .match_key(match_key),
+                },
+                match_key,
+            ),
         )
         .await;
     match sent {
@@ -161,10 +167,12 @@ async fn send_dedup_reply(
         .signal(
             run,
             CUSTOMER_REPLY
-                .with(CustomerReply {
-                    text: text.to_owned(),
-                })
-                .match_key(match_key)
+                .with_match_key(
+                    CustomerReply {
+                        text: text.to_owned(),
+                    },
+                    match_key,
+                )
                 .dedup_key(dedup_key),
         )
         .await;
@@ -658,10 +666,10 @@ scenario_per_mode!(
 const KEY: &str = "k";
 
 /// What is sent while the ticket opens, in order, and what each wait then takes: the oldest note of its own match key.
-/// A reply that carries the key of the first wait is older than every note; no wait asks for a reply.
+/// A reply is older than every note, also with the key of a wait; no wait asks for a reply.
 struct NoteCase {
     label: &'static str,
-    reply_key: Option<&'static str>,
+    reply_key: &'static str,
     notes: [(&'static str, Option<&'static str>); 4],
     waits: [Option<&'static str>; 4],
     taken: [&'static str; 4],
@@ -670,7 +678,7 @@ struct NoteCase {
 const NOTE_CASES: [NoteCase; 2] = [
     NoteCase {
         label: "no-key-wait-first",
-        reply_key: None,
+        reply_key: "other",
         notes: [
             ("keyed-1", Some(KEY)),
             ("plain-1", None),
@@ -682,7 +690,7 @@ const NOTE_CASES: [NoteCase; 2] = [
     },
     NoteCase {
         label: "keyed-wait-first",
-        reply_key: Some(KEY),
+        reply_key: KEY,
         notes: [
             ("plain-1", None),
             ("keyed-1", Some(KEY)),
@@ -738,21 +746,15 @@ async fn sig_01_a_wait_takes_the_oldest_signal_of_its_own_name_and_match_key() {
             &format!("{label}: the ticket standing at its open gate"),
         )
         .await;
-        let reply = CUSTOMER_REPLY.with(CustomerReply {
-            text: "reply".to_owned(),
-        });
-        let reply = match case.reply_key {
-            Some(key) => reply.match_key(key),
-            None => reply,
-        };
+        let reply = reply("reply", case.reply_key);
         assert_buffered(&app.signal(&run, reply).await, "the reply");
         for (text, match_key) in case.notes {
-            let note = CUSTOMER_NOTE.with(CustomerNote {
+            let note = CustomerNote {
                 text: text.to_owned(),
-            });
+            };
             let note = match match_key {
-                Some(key) => note.match_key(key),
-                None => note,
+                Some(key) => KEYED_CUSTOMER_NOTE.with_match_key(note, key),
+                None => CUSTOMER_NOTE.with(note),
             };
             assert_buffered(&app.signal(&run, note).await, text);
         }

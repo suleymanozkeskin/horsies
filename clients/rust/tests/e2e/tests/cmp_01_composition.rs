@@ -110,11 +110,12 @@ async fn signal(app: &Client, run: &FulfilOrderRef, order_id: &str, delivery: Si
     let sent = app
         .signal(
             run,
-            program::APPROVED
-                .with(Approved {
+            program::APPROVED.with_match_key(
+                Approved {
                     approver: APPROVER.to_owned(),
-                })
-                .match_key(order_id),
+                },
+                order_id,
+            ),
         )
         .await;
     match sent {

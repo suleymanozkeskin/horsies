@@ -28,6 +28,7 @@ export const MoveGo = defineSignal({
   name: "obs01_move_go",
   payload: h.object({ label: h.string() }),
   bufferLimit: 2,
+  matchKey: "REQUIRED",
 });
 
 export interface MoveIn {

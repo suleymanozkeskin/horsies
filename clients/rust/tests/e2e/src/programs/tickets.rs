@@ -15,8 +15,9 @@ use horsies::blocking;
 use horsies::{
     Attempt, AttemptStop, BlockingDurableFunction, BlockingDurableFunctionSpec, BlockingTask,
     BlockingTaskSpec, DefinitionRef, Definitions, DurableFunction, DurableFunctionCall,
-    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, HorsiesError, NoError, RunStop,
-    Signal, Task, TaskRunId, TaskRunRef, TaskSpec, Worker, WorkflowContext, WorkflowRunId,
+    DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, HorsiesError, MatchKeyRequired,
+    NoError, RunStop, Signal, Task, TaskRunId, TaskRunRef, TaskSpec, Worker, WorkflowContext,
+    WorkflowRunId,
 };
 use serde::{Deserialize, Serialize};
 
@@ -40,11 +41,15 @@ pub const BUFFERED_NOTE_WINDOW: Duration = Duration::from_secs(5);
 pub const ISOLATED_PROCESSES: u32 = 2;
 
 /// The signal of a customer reply: its payload is the reply text and it has no reply type.
-pub const CUSTOMER_REPLY: Signal<CustomerReply, Infallible> =
-    Signal::new("sig01_customer_reply", 8);
+pub const CUSTOMER_REPLY: Signal<CustomerReply, Infallible, MatchKeyRequired> =
+    Signal::new("sig01_customer_reply", 8).match_key_required();
 
 /// The signal of a note. `ticket` declares it and never waits for it; `take_notes` waits for it.
 pub const CUSTOMER_NOTE: Signal<CustomerNote, Infallible> = Signal::new("sig01_customer_note", 4);
+
+/// The same signal, as another program declares it: with a match key. The engine keeps the two forms apart.
+pub const KEYED_CUSTOMER_NOTE: Signal<CustomerNote, Infallible, MatchKeyRequired> =
+    CUSTOMER_NOTE.match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CustomerNote {
@@ -275,7 +280,7 @@ impl DurableFunction for TakeNotes {
         let mut texts: Vec<String> = Vec::new();
         for match_key in input.match_keys {
             let arrival = match &match_key {
-                Some(key) => CUSTOMER_NOTE.arrival_matching(key),
+                Some(key) => KEYED_CUSTOMER_NOTE.arrival_matching(key),
                 None => CUSTOMER_NOTE.arrival(),
             };
             match ctx.wait_first((arrival,), BUFFERED_NOTE_WINDOW).await {

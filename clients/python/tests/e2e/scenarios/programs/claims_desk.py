@@ -42,7 +42,7 @@ class Settled:
     evidence: str
 
 
-@horsies.signal('evidence', buffer_limit=4)
+@horsies.signal('evidence', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Evidence(horsies.Signal):
     note: str

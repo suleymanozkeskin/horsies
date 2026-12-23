@@ -17,8 +17,9 @@ use std::time::Duration;
 use horsies::{
     AllOf, Attempt, AttemptStop, ChildAtParentEnd, DefinitionRef, Definitions, DurableFunction,
     DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph,
-    GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, NodeValue, RunStop, Signal,
-    StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, values_of,
+    GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, MatchKeyRequired, NoError,
+    NodeValue, RunStop, Signal, StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker,
+    WorkflowContext, values_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,7 +35,8 @@ pub const EXPLODE_SHARDS: u32 = 4;
 /// The wait of `frontier` and its child for their signal: far above the scenario.
 pub const FRONTIER_WINDOW: Duration = Duration::from_secs(10 * 60);
 /// The signal that lets `frontier` go on to its escaping panic.
-pub const FRONTIER: Signal<FrontierSignal, Infallible> = Signal::new("cmp05_frontier_signal", 2);
+pub const FRONTIER: Signal<FrontierSignal, Infallible, MatchKeyRequired> =
+    Signal::new("cmp05_frontier_signal", 2).match_key_required();
 pub const CATALOG_ID: &str = "c1";
 pub const REBUILD_ID: &str = "r1";
 

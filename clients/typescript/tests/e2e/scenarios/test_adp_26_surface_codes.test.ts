@@ -473,7 +473,7 @@ test("surface_codes_pool_acquire_timeout_and_cluster_settings", async () => {
       assert.ok(mismatch.length === 1 && mismatch[0]?.detail.includes("batches_at_once"), `cluster settings disagreement: ${JSON.stringify(mismatch)}`);
     });
 
-    const clusterApp = createdApp(prog.definitions, { database: { url }, worker: sc.clusterWorker("checker") });
+    const clusterApp = createdApp(prog.definitionsWithOtherClusterSettings, { database: { url }, worker: sc.worker("checker") });
 
     try {
       const checked = await clusterApp.ops.checkLive();
@@ -859,7 +859,7 @@ test("surface_codes_app_database_outbox_schema_and_value_refusals", async () => 
         await withDatabase(appUrl, async (connection) => {
           await assert.rejects(
             app.inTransaction(connection, { database: sc.APP_DATABASE_NAME }, async (tx) => {
-              const oversize = await tx.send(prog.echo, { label: "x".repeat(sc.OVERSIZE_BYTES) });
+              const oversize = await tx.afterCommit.send(prog.echo, { label: "x".repeat(sc.OVERSIZE_BYTES) });
 
               deployRefusal(oversize, "VALUE_OVER_REGISTERED_LIMIT", "reason of the oversized outbox send:");
 
@@ -880,7 +880,7 @@ test("surface_codes_app_database_outbox_schema_and_value_refusals", async () => 
           await withDatabase(appUrl, async (connection) => {
             await assert.rejects(
               appCodec.inTransaction(connection, { database: sc.APP_DATABASE_NAME }, async (tx) => {
-                const refused = await tx.send(prog.echo, { label: "REFUSE_ME" });
+                const refused = await tx.afterCommit.send(prog.echo, { label: "REFUSE_ME" });
 
                 deployRefusal(refused, "VALUE_CODEC_REFUSED");
 
@@ -895,7 +895,7 @@ test("surface_codes_app_database_outbox_schema_and_value_refusals", async () => 
 
         const held = await withDatabase(appUrl, async (connection) => {
           const committed = await app.inTransaction(connection, { database: sc.APP_DATABASE_NAME }, async (tx) =>
-            await tx.send(prog.echo, { label: "schema-outbox" })
+            await tx.afterCommit.send(prog.echo, { label: "schema-outbox" })
           );
 
           assert.equal(committed.kind, "COMMITTED", JSON.stringify(committed));

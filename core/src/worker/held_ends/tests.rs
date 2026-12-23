@@ -298,7 +298,7 @@ fn keeps_and_drops_on_many_threads_stay_in_the_bound_and_end_at_zero() {
 fn a_hand_over_counts_in_flight_only_while_the_slot_holds_the_run() {
     let state = liveness();
     let ends = store(&state, 1, 1_000);
-    let (hand_over, slot_guard) = ends.hand_over(EndSubject::TaskRun(Uuid::from_u128(1)));
+    let (hand_over, slot_guard) = ends.hand_over();
     assert_eq!(ends.ends_in_flight(), 1);
     assert_eq!(ends.handed_over(), 1);
     assert_eq!(ends.in_transit(), 0);
@@ -311,55 +311,35 @@ fn a_hand_over_counts_in_flight_only_while_the_slot_holds_the_run() {
     assert_eq!(ends.claim_gate(), ClaimGate::Open);
 }
 
-/// An end in transit counts in the claim gate, and the hold of the same end takes
-/// its place: the end counts once while its write runs, although its hand-over
-/// lives until the write ended. With one seat the gate stays closed until then.
+/// An end in transit counts in the claim gate as a held end: from the drop
+/// of the slot guard to the drop of the hand-over, which comes after the
+/// writer held the end. With one seat the gate stays closed until the end
+/// was written.
 #[test]
-fn an_end_counts_once_in_the_claim_gate_from_its_transit_to_the_end_of_its_write() {
+fn an_end_in_transit_counts_in_the_claim_gate_until_it_is_held() {
     let state = liveness();
-    let one_seat = store(&state, 1, 1_000);
-    let two_seats = store(&state, 2, 1_000);
-    let subject = EndSubject::TaskRun(Uuid::from_u128(1));
-    let closed = ClaimGate::HeldEndsFull {
-        held: NonZeroUsize::MIN,
-    };
-    for (ends, gate) in [(&one_seat, closed), (&two_seats, ClaimGate::Open)] {
-        let (hand_over, slot_guard) = ends.hand_over(subject);
-        drop(slot_guard);
-        assert_eq!((ends.in_transit(), ends.claim_gate()), (1, gate));
-
-        let held_end = ends.hold(subject, bytes(10));
-        assert_eq!((ends.in_transit(), ends.held().0), (0, 1));
-        assert_eq!(ends.claim_gate(), gate, "the end counts once in its write");
-
-        drop(held_end);
-        assert_eq!(ends.claim_gate(), ClaimGate::Open);
-        assert_eq!(ends.ends_in_flight(), 1, "the hand-over still counts");
-        drop(hand_over);
-        assert_eq!((ends.handed_over(), ends.ends_in_flight()), (0, 0));
-    }
-}
-
-/// The writer can hold the end before the slot lets go of the run: the slot then
-/// puts nothing in transit. The hold of another end changes nothing about it.
-#[test]
-fn an_end_that_is_held_before_its_slot_lets_go_is_never_in_transit() {
-    let state = liveness();
-    let ends = store(&state, 8, 1_000);
-    let subject = EndSubject::TaskRun(Uuid::from_u128(1));
-    let (hand_over, slot_guard) = ends.hand_over(subject);
-    let held_end = ends.hold(subject, bytes(10));
+    let ends = store(&state, 1, 1_000);
+    let (hand_over, slot_guard) = ends.hand_over();
     drop(slot_guard);
-    assert_eq!((ends.in_transit(), ends.held().0), (0, 1));
+    assert_eq!(ends.in_transit(), 1);
+    assert_eq!(
+        ends.claim_gate(),
+        ClaimGate::HeldEndsFull {
+            held: NonZeroUsize::MIN,
+        }
+    );
+    let held_end = held(&ends, 10);
     drop(hand_over);
+    assert_eq!(ends.in_transit(), 0);
+    assert_eq!(ends.handed_over(), 0);
+    assert_eq!(
+        ends.claim_gate(),
+        ClaimGate::HeldEndsFull {
+            held: NonZeroUsize::MIN,
+        }
+    );
     drop(held_end);
-
-    let (other, its_guard) = ends.hand_over(subject);
-    drop(its_guard);
-    let _unrelated = held(&ends, 10);
-    assert_eq!((ends.in_transit(), ends.held().0), (1, 1));
-    drop(other);
-    assert_eq!((ends.in_transit(), ends.handed_over()), (0, 0));
+    assert_eq!(ends.claim_gate(), ClaimGate::Open);
 }
 
 /// A hand-over that ends before its slot lets go (the submitter left) puts
@@ -368,7 +348,7 @@ fn an_end_that_is_held_before_its_slot_lets_go_is_never_in_transit() {
 fn a_hand_over_that_ended_before_its_slot_let_go_puts_nothing_in_transit() {
     let state = liveness();
     let ends = store(&state, 1, 1_000);
-    let (hand_over, slot_guard) = ends.hand_over(EndSubject::TaskRun(Uuid::from_u128(1)));
+    let (hand_over, slot_guard) = ends.hand_over();
     drop(hand_over);
     drop(slot_guard);
     assert_eq!(ends.in_transit(), 0);

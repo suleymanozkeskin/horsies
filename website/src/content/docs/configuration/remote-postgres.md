@@ -20,8 +20,8 @@ A worker and a database on different machines add a network round trip to each s
 | Age of a pooled connection | `Database(recycle_after=)` | `database: { recycleAfter }` | `Database::new(url).recycle_after(..)` |
 | Direct URL behind a pooler | `Database(pooler_session_url=)` | `database: { poolerSessionUrl }` | `Database::new(url).pooler_session_url(..)` |
 | Prefetch buffer | `Worker(prefetch_buffer=n)` | `worker: { prefetchBuffer: n }` | `Worker::new(name).prefetch_buffer(n)` |
-| Cluster cap | `Cluster(cluster_cap=)` | `worker: { cluster: { clusterCap } }` | `Cluster::new().cluster_cap(..)` |
-| Batches at once | `Cluster(batches_at_once=)` | `worker: { cluster: { batchesAtOnce } }` | `Cluster::new().batches_at_once(..)` |
+| Cluster cap | `Cluster(cluster_cap=)` | `Definitions({ cluster: { clusterCap } })` | `Cluster::new().cluster_cap(..)` |
+| Batches at once | `Cluster(batches_at_once=)` | `Definitions({ cluster: { batchesAtOnce } })` | `Cluster::new().batches_at_once(..)` |
 
 The text of the page names the Python forms. The commands in the code blocks are the Python commands.
 

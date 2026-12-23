@@ -45,6 +45,7 @@ from horsies._reasons import (
     LostReply,
     LostReplyCallAgain,
     LostReplyOnlyAsRepeat,
+    LostReplyReadsTheState,
     MaybeReason,
     OutcomeUnknowable,
     Reason,
@@ -114,13 +115,15 @@ class WriteVerb(Enum):
     FEED_READ = 'FEED_READ'
 
 
-def lost_reply_of(lost: LostWriteWire) -> LostReplyCallAgain | LostReplyOnlyAsRepeat:
+def lost_reply_of(lost: LostWriteWire) -> LostReplyCallAgain | LostReplyOnlyAsRepeat | LostReplyReadsTheState:
     """The reason of a lost reply. `retry` is the value that the core gives in `lost_call.keying`."""
     match lost.retry:
         case RetryCondition.SAME_CALL_AGAIN:
             return LostReply(retry=RetryCondition.SAME_CALL_AGAIN, subject=lost.subject, detail=lost.detail)
         case RetryCondition.ONLY_AS_REPEAT:
             return LostReply(retry=RetryCondition.ONLY_AS_REPEAT, subject=lost.subject, detail=lost.detail)
+        case RetryCondition.SAME_CALL_READS_THE_STATE:
+            return LostReply(retry=RetryCondition.SAME_CALL_READS_THE_STATE, subject=lost.subject, detail=lost.detail)
         case _:
             assert_never(lost.retry)
 
@@ -164,7 +167,7 @@ def not_written[R: Reason](
 
 
 def _same_call_only(
-    reason: LostReplyCallAgain | LostReplyOnlyAsRepeat | OutcomeUnknowable,
+    reason: LostReplyCallAgain | LostReplyOnlyAsRepeat | LostReplyReadsTheState | OutcomeUnknowable,
     verb: WriteVerb,
 ) -> LostReplyCallAgain:
     if not isinstance(reason, OutcomeUnknowable) and reason.retry is RetryCondition.SAME_CALL_AGAIN:
@@ -175,21 +178,21 @@ def _same_call_only(
     )
 
 
-def _repeat_only(
-    reason: LostReplyCallAgain | LostReplyOnlyAsRepeat | OutcomeUnknowable,
+def _reads_the_state_only(
+    reason: LostReplyCallAgain | LostReplyOnlyAsRepeat | LostReplyReadsTheState | OutcomeUnknowable,
     verb: WriteVerb,
-) -> LostReplyOnlyAsRepeat:
-    if not isinstance(reason, OutcomeUnknowable) and reason.retry is RetryCondition.ONLY_AS_REPEAT:
-        return LostReply(retry=RetryCondition.ONLY_AS_REPEAT, subject=reason.subject, detail=reason.detail)
+) -> LostReplyReadsTheState:
+    if not isinstance(reason, OutcomeUnknowable) and reason.retry is RetryCondition.SAME_CALL_READS_THE_STATE:
+        return LostReply(retry=RetryCondition.SAME_CALL_READS_THE_STATE, subject=reason.subject, detail=reason.detail)
     raise HorsiesDefect(
         f'outcome_map.{verb.value}',
-        f'expected a lost reply with retry ONLY_AS_REPEAT, got {reason.retry.value}',
+        f'expected a lost reply with retry SAME_CALL_READS_THE_STATE, got {reason.retry.value}',
     )
 
 
 def maybe_written[R: Reason](
     verb: WriteVerb,
-    reason: LostReplyCallAgain | LostReplyOnlyAsRepeat | OutcomeUnknowable,
+    reason: LostReplyCallAgain | LostReplyOnlyAsRepeat | LostReplyReadsTheState | OutcomeUnknowable,
     *,
     decoder: ReasonDecoder[R],
     runs: tuple[AnyRunRef, ...],
@@ -220,11 +223,11 @@ def maybe_written[R: Reason](
         case WriteVerb.RERUN:
             return MaybeRerun(reason=narrowed, run=_first(runs, verb), _text=text, _decoder=lost_decoder)
         case WriteVerb.APPLY:
-            return MaybeApplied(_repeat_only(reason, verb))
+            return MaybeApplied(_reads_the_state_only(reason, verb))
         case WriteVerb.CREATE_SCHEDULE:
-            return MaybeCreated(_repeat_only(reason, verb))
+            return MaybeCreated(_reads_the_state_only(reason, verb))
         case WriteVerb.FIRE_SCHEDULE:
-            return MaybeFired(_repeat_only(reason, verb))
+            return MaybeFired(_reads_the_state_only(reason, verb))
         case WriteVerb.REGISTER_READER:
             return MaybeRegistered(_same_call_only(reason, verb))
         case WriteVerb.REMOVE:

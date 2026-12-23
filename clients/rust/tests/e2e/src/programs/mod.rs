@@ -576,7 +576,7 @@ pub fn worker_client(selection: Selection, database_url: &str) -> Result<Client,
             (surface_codes::definitions(), surface_codes::inline_worker())
         }
         Program::SurfaceCodesCluster => (
-            surface_codes::definitions(),
+            surface_codes::definitions_with_other_cluster_settings(),
             surface_codes::cluster_worker("surface-codes-cluster"),
         ),
         Program::SurfaceCodesIsolatedOne => (

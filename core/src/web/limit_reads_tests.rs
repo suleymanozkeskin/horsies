@@ -18,7 +18,7 @@ use crate::broker::ops::limit_load::{
     LoadWindow, SpanRun, SpanStanding,
 };
 use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
+    PlaceReuse, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
 };
 use crate::broker::run_limits::{set_max_open, SetMaxOpenRequest};
 use crate::broker::workflow_start::{
@@ -213,14 +213,24 @@ fn load_of(spans: Vec<LimitedSpan>, lines: Vec<KeyLine>) -> LoadView {
     load_with_cooling(spans, lines, Vec::new())
 }
 
-fn cools_since(key: u128, taken: i64) -> CoolingPlace {
+fn cools_since(key: u128, counts_from: i64) -> CoolingPlace {
     CoolingPlace {
         key_digest: Uuid::from_u128(key),
-        taken_at: at(taken),
+        counts_from: at(counts_from),
     }
 }
 
 fn load_with_cooling(
+    spans: Vec<LimitedSpan>,
+    lines: Vec<KeyLine>,
+    cooling: Vec<CoolingPlace>,
+) -> LoadView {
+    let reuse = PlaceReuse::from_take(Duration::from_secs(50));
+    load_with_reuse(reuse, spans, lines, cooling)
+}
+
+fn load_with_reuse(
+    reuse: PlaceReuse,
     spans: Vec<LimitedSpan>,
     lines: Vec<KeyLine>,
     cooling: Vec<CoolingPlace>,
@@ -232,7 +242,7 @@ fn load_with_cooling(
         limits: vec![LimitSpans {
             limit_name: "per_domain".to_owned(),
             max_open: 2,
-            place_reuse: Duration::from_secs(50),
+            place_reuse: Some(reuse),
             spans,
             lines,
             cooling,
@@ -280,6 +290,23 @@ fn a_run_waits_holds_and_cools_over_the_time_of_the_window() {
             p99_ms: 60_000
         }
     );
+}
+
+/// A delay that counts from the end of the holder keeps the place closed for the
+/// whole delay after the end, also when the run was longer than the delay.
+#[test]
+fn a_place_cools_down_from_the_end_of_its_run_when_the_delay_counts_from_there() {
+    let load = load_with_reuse(
+        PlaceReuse::from_end(Duration::from_secs(20)),
+        vec![span(1, 0, Some(10), ended(60))],
+        Vec::new(),
+        Vec::new(),
+    );
+
+    assert_eq!(counts(&load, 59), (1, 0, 0, 2));
+    assert_eq!(counts(&load, 60), (0, 1, 0, 2));
+    assert_eq!(counts(&load, 79), (0, 1, 0, 2));
+    assert_eq!(counts(&load, 80), (0, 0, 0, 0));
 }
 
 /// A run that waited before the read is in the line of its key now, and in no
@@ -366,7 +393,7 @@ fn the_ceiling_has_the_bound_of_each_time() {
         limits: vec![LimitSpans {
             limit_name: "per_domain".to_owned(),
             max_open: 2,
-            place_reuse: Duration::ZERO,
+            place_reuse: None,
             spans: vec![span(1, 0, Some(0), holds_from(0))],
             lines: Vec::new(),
             cooling: Vec::new(),
@@ -539,7 +566,8 @@ async fn the_load_ends_at_the_cooling_places_of_the_limit() {
     let client = crate::test_support::connect(fx.pool.url()).await;
     client
         .batch_execute(
-            "UPDATE horsies.horsies_run_limits SET place_reuse_after = interval '1 hour' \
+            "UPDATE horsies.horsies_run_limits SET place_reuse_after = interval '1 hour', \
+                    place_reuse_from = 1 \
               WHERE name = 'wait_per_field'; \
              UPDATE horsies.horsies_run_limit_places p \
                 SET taken_from = horsies.horsies_now() + interval '30 minutes' \
@@ -587,7 +615,7 @@ async fn harness_with_a_limited_workflow() -> GraphTestHarness {
         .with_run_limit(RunLimitDeclaration {
             name: "flows".to_owned(),
             initial_max_open: 1,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Wait,
             key_field: None,
             scope: RunLimitScope::WholeLimit,

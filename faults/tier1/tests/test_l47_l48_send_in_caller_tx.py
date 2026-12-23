@@ -1517,7 +1517,7 @@ class PythonPort:
 
                 async def send_task(conn: PythonConnection) -> str | TxPhaseError:
                     try:
-                        held = await self.caller_app.transaction(conn).send_keyed(
+                        held = await self.caller_app.transaction(conn).after_commit.send_keyed(
                             task,
                             {'label': label},
                             key=Once(idem_key, keep=timedelta(days=RERUN_RETENTION_DAYS)),
@@ -1537,7 +1537,7 @@ class PythonPort:
                 source_ref = _task_ref_of(self.tasks[CallerTaskKind.L48_RERUN], source)
 
                 async def send_rerun(conn: PythonConnection) -> str | TxPhaseError:
-                    held = await self.caller_app.transaction(conn).rerun_keyed(
+                    held = await self.caller_app.transaction(conn).after_commit.rerun_keyed(
                         source_ref,
                         reason='l48 fault rerun',
                         key=Once(idem_key, keep=timedelta(days=RERUN_RETENTION_DAYS)),

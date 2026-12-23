@@ -107,7 +107,7 @@ async def record_sale_in_app_transaction(
     tx = app.transaction(conn, database=APP_DB_NAME)
     send_key = Once(f"sale:{sale.sale_id}", keep=SALE_KEY_KEEP)
     # On an app database every call is held: horsies applies it after the commit. `call` reads the answer later.
-    match await tx.send_keyed(fulfill_ticket_sale, sale, key=send_key):
+    match await tx.after_commit.send_keyed(fulfill_ticket_sale, sale, key=send_key):
         case SendHeld(call=call):
             token = call.to_text()
             await conn.commit()

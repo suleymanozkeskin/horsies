@@ -674,7 +674,7 @@ def _compare_outcomes(call: model_module.Call, expected: dict[str, set[str]], us
                 if reason.args:
                     lost_retries |= {m.split(".")[-1] for m in resolver.literal_members(reason.args[0])}
                 else:
-                    lost_retries |= {"SAME_CALL_AGAIN", "ONLY_AS_REPEAT"}
+                    lost_retries |= {"SAME_CALL_AGAIN", "ONLY_AS_REPEAT", "SAME_CALL_READS_THE_STATE"}
     expected_names = set(expected)
     found_names = set(found)
     for name in sorted(expected_names - found_names):

@@ -30,6 +30,7 @@ use crate::workflow_engine::graph_runtime::{
     GraphValidationProblem, JoinPlace,
 };
 use crate::workflow_engine::hooks::target_ids::EndHookDeclarationRefusal;
+use crate::workflow_engine::signals::MatchKeyRefused;
 
 /// What a structural problem of a blueprint means to the check.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,6 +82,10 @@ pub(crate) fn route_of(problem: &GraphValidationProblem) -> BlueprintProblemRout
         P::JoinTreeTooLarge { .. } => Code(C::GraphJoinTreeTooLarge),
         P::TimerDurationNotPositive { .. } => Code(C::DurationNotAboveZero),
         P::SignalWaitEndRequestForbidden { .. } => Code(C::GraphSignalWaitOfEndRequest),
+        P::SignalWaitMatchKeyRefused { refused, .. } => Code(match refused {
+            MatchKeyRefused::Missing => C::SignalMatchKeyMissing,
+            MatchKeyRefused::NotTaken => C::SignalMatchKeyNotTaken,
+        }),
         P::RunLimitFieldIsNodeReference { .. } => Code(C::RunLimitKeyIsNodeReference),
         P::OutputNodeNotRequiredByEndJoin { .. } => Code(C::OutputNodeNotRequiredByEndJoin),
         P::SinkNodeNotInEndJoin { .. } => Code(C::SinkNodeNotInEndJoin),
@@ -251,6 +256,7 @@ fn blueprint_problem_location(
         | P::InvalidDeadline { step_seq, .. }
         | P::SignalWaitEndRequestForbidden { step_seq }
         | P::SignalWaitNameEmpty { step_seq }
+        | P::SignalWaitMatchKeyRefused { step_seq, .. }
         | P::RunLimitFieldIsNodeReference { step_seq, .. }
         | P::NodeDefinitionNotInDefinitions { step_seq, .. }
         | P::DuplicateInputField { step_seq, .. }

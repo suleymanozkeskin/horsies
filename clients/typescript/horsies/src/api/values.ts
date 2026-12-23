@@ -58,8 +58,7 @@ export type Cap = T.Cap;
  * queue claimed or running at once (default `Cap.UNLIMITED`). */
 export type Queue = T.Queue;
 
-/** How long the record of an ended run is kept: whole days (1 to 18,250), or forever. A call can name only a retention
- * that a registered definition uses (`RETENTION_CLASS_NOT_REGISTERED`): horsies keeps storage for those only. */
+/** How long the record of an ended run is kept: whole days (1 to 18,250), or forever. */
 export type Retention = T.Retention;
 
 /** A retry policy. `on` names declared errors of the task (checked by the type) and built-in codes
@@ -71,15 +70,17 @@ export type Retry<X extends T.AnyErrorDefinition> = T.Retry<X>;
  * `Date` is that time. */
 export type Deadline = T.Deadline;
 
-/** The key of a keyed call. A key belongs to one definition name: the same text on two tasks or workflows is two keys.
- * While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
+/** The key of a keyed call. While the run of the key is open, and for `keep` (>= 0) after its end (or forever with
  * `Once.forever`), the same request with the key gives that run (`alreadySent`), and another request gives
  * `KEY_CONFLICT`. Key text: 1 to 255 bytes. */
 export type Once = T.Once;
 
+/** When a place of a run limit may be taken again, beyond the end of its holder. */
+export type PlaceReuseDelay = T.PlaceReuseDelay;
+
 /** A bound on the open runs that name this limit. `initialMaxOpen` (1 to 10,000) is the first value only; the live
- * value is in the database. `placeReuseDelay`: a place taken at t is free again at the end of the run, not before
- * t + delay (absent: at the end of the run). */
+ * value is in the database. `placeReuseDelay`: a place is free again at the end of the run, and not before this
+ * delay passed (absent: at the end of the run). */
 export type RunLimit = T.RunLimit;
 
 /** A named change of the code of a durable function: `ctx.patchApplies(patch)` is true in runs that reach it after the
@@ -94,12 +95,25 @@ export type EndHook<H> = T.EndHook<H>;
 /** When a schedule fires, in its time zone. */
 export type SchedulePattern = T.SchedulePattern;
 
-/** A schedule owned by code (`Definitions.schedules`): each registration writes it. */
+/** A schedule owned by code (in the `ScheduleSet` of `Definitions.schedules`): each registration writes it. */
 export type Schedule = T.Schedule;
 
-/** The registry of an app: every body, every code schedule, and the retention of a definition that names none
- * (default `Retention.days(7)`). At most 10,000 items per list. Queues, run limits, signals and published values come
- * from the definitions that name them. */
+/** The code schedules that one service owns, under a name of its own (`name`: 1 to 255 bytes; at most 10,000
+ * schedules). A worker that starts writes the schedules of its set, and deletes the schedules of the same set that the
+ * set lists no more. It never touches a schedule of another set. A set with an empty list removes every schedule of the
+ * set. A schedule name belongs to one set: a worker whose set lists a name of another set does not start
+ * (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`). */
+export type ScheduleSet = T.ScheduleSet;
+
+/** The registry of an app: every body (at most 10,000 `tasks` and 10,000 `workflows`), the code schedules, the
+ * retention of a definition that names none (default `Retention.days(7)`), and the settings of the whole database.
+ * Queues, run limits, signals and published values come from the definitions that name them.
+ * - `schedules`: the code schedules of this app (absent: it owns none, and a worker deletes none).
+ * - `cluster`: the settings of the whole database (absent: the defaults of `Cluster`).
+ *
+ * The workers of one database share one registry in the database. Each worker writes its definitions there at its
+ * start, and the newest registration wins: the queue, the options and the retention of a task, and the cluster
+ * settings, are those of the newest worker. */
 export type Definitions = T.Definitions;
 
 /** Which runs a list holds. A filter with `before` holds only runs recorded before that time. */
@@ -127,6 +141,7 @@ import { PageCursor as engine_PageCursor } from "../engine/ids.ts";
 import { TaskRunRef as engine_TaskRunRef } from "../engine/ids.ts";
 import { DeferredCall as engine_DeferredCall } from "../engine/ids.ts";
 import { Cap as engine_Cap } from "../engine/definitions.ts";
+import { PlaceReuseDelay as engine_PlaceReuseDelay } from "../engine/definitions.ts";
 import { DEFAULT_QUEUE, Queue as engine_Queue } from "../engine/definitions.ts";
 import { Retention as engine_Retention } from "../engine/definitions.ts";
 import { SUPPORTED_EXECUTION_KINDS as engine_SUPPORTED_EXECUTION_KINDS } from "../engine/definitions.ts";
@@ -147,6 +162,7 @@ import { defineGraph as engine_defineGraph } from "../engine/definitions.ts";
 import { implement as engine_implement } from "../engine/definitions.ts";
 import { SchedulePattern as engine_SchedulePattern } from "../engine/definitions.ts";
 import { Schedule as engine_Schedule } from "../engine/definitions.ts";
+import { ScheduleSet as engine_ScheduleSet } from "../engine/definitions.ts";
 import { Definitions as engine_Definitions } from "../engine/definitions.ts";
 import { ChangeOf as engine_ChangeOf } from "../engine/context.ts";
 import { AllOf as engine_AllOf } from "../engine/graph.ts";
@@ -183,6 +199,7 @@ export const PageCursor: T.PageCursorApi = engine_PageCursor;
 export const TaskRunRef: T.TaskRunRefApi = engine_TaskRunRef;
 export const DeferredCall: T.DeferredCallApi = engine_DeferredCall;
 export const Cap: T.CapApi = engine_Cap;
+export const PlaceReuseDelay: T.PlaceReuseDelayApi = engine_PlaceReuseDelay;
 
 export const Queue: T.QueueWithDefault = Object.assign(engine_Queue, { DEFAULT: DEFAULT_QUEUE });
 export const Retention: T.RetentionApi = engine_Retention;
@@ -235,6 +252,7 @@ export const defineGraph: T.defineGraphApi = engine_defineGraph;
 export const implement: T.implementApi = engine_implement;
 export const SchedulePattern: T.SchedulePatternApi = engine_SchedulePattern;
 export const Schedule: T.ScheduleApi = engine_Schedule;
+export const ScheduleSet: T.ScheduleSetApi = engine_ScheduleSet;
 export const Definitions: T.DefinitionsApi = engine_Definitions;
 
 /** Wait members that watch another run inside `ctx.waitFirst` and `ctx.waitAll`. Each answers as the matching wait of

@@ -609,6 +609,15 @@ describe("ADP-24 the feature surface", () => {
             JSON.stringify(publishedTwo),
           );
           assert.deepEqual(await waitDone(app, watched), { kind: "COMPLETED", value: { label: "watch" } });
+          const watchedEnded = await app.waitPublished(watched, PUB, {
+            after: publishedTwo.kind === "SEEN" ? publishedTwo.token : tokenPub,
+            maxWait: BOUND,
+          });
+
+          assert.ok(
+            watchedEnded.kind === "NO_MORE_VALUES" && watchedEnded.end === "COMPLETED",
+            JSON.stringify(watchedEnded),
+          );
 
           const sent = await harness.whenRangeOpen(() => app.send(prog.surfacePubTask, { label: "pub-task" }));
 
@@ -634,10 +643,11 @@ describe("ADP-24 the feature surface", () => {
           const taskAfter = await app.waitPublished(taskRun, PUB, {
 
             after: taskSeen.kind === "SEEN" ? taskSeen.token : token,
-            maxWait: APPEARS,
+            maxWait: BOUND,
           });
 
-          assert.equal(taskAfter.kind, "NO_NEW_VALUE_YET", JSON.stringify(taskAfter));
+          // The body ends after its publish, and the end answers the wait.
+          assert.ok(taskAfter.kind === "NO_MORE_VALUES" && taskAfter.end === "COMPLETED", JSON.stringify(taskAfter));
 
           const crossPublished = await app.waitPublished(taskRun, PUB, {
 

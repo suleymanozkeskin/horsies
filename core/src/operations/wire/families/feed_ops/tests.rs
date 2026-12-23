@@ -475,7 +475,7 @@ fn client_declaring(url: &str, cluster: ClusterSettingsDeclaration) -> ClientCor
         ),
         app_databases: BTreeMap::new(),
         worker: WorkerChoice::NoWorker,
-        scheduler: SchedulerSettings::NoScheduler,
+        scheduler: SchedulerSettings::NotDeclared,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,

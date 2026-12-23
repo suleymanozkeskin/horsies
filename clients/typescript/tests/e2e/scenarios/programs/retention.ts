@@ -45,6 +45,7 @@ export const Go = defineSignal({
   name: SIGNAL_NAME,
   payload: h.object({ label: h.string() }),
   bufferLimit: 4,
+  matchKey: "REQUIRED",
 });
 
 export interface RetIn {

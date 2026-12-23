@@ -1079,11 +1079,12 @@ async fn frontier(mode: Mode) {
         let sent = app
             .signal(
                 run,
-                FRONTIER
-                    .with(FrontierSignal {
+                FRONTIER.with_match_key(
+                    FrontierSignal {
                         label: (*label).to_owned(),
-                    })
-                    .match_key(*label),
+                    },
+                    *label,
+                ),
             )
             .await;
         assert!(matches!(&sent, SignalOutcome::Signaled(_)), "{sent:?}");

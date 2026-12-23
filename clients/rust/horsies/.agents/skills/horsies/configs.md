@@ -7,6 +7,7 @@ the value codec, app databases and the outbox, how to start a worker, static and
 ## Definitions
 
 `Definitions` is the registry of every task, workflow and code schedule. It is plain data: `horsies::check` reads it with no database.
+The workers of one database share one registry in the database. The newest start wins for the options of a task and for the cluster settings.
 
 ```rust
 use std::time::Duration;
@@ -42,7 +43,7 @@ pub fn definitions() -> Definitions {
 }
 ```
 
-- Add each definition with `.task::<T>()`, `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.blocking_database_step_task::<T>()`, `.durable_function::<T>()`, `.blocking_durable_function::<T>()`, `.graph::<T>()` and `.schedule(schedule)`.
+- Add each definition with `.task::<T>()`, `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.blocking_database_step_task::<T>()`, `.durable_function::<T>()`, `.blocking_durable_function::<T>()`, `.graph::<T>()` and `.schedules(ScheduleSet::new(name).schedule(schedule))`.
   A list holds up to 10,000 definitions. Queues, run limits, signals and published values come from the definitions that name them.
 - A definition that another definition uses must be listed. The refusals by case: `STEP_CALL_NOT_IN_DEFINITIONS` for a step or child call of a durable body, `SENT_RUN_NOT_IN_DEFINITIONS` for a `ctx.send` or a `ctx.start`, `NODE_DEFINITION_NOT_IN_DEFINITIONS` for a graph node, and `DEFINITION_REFERENCED_NOT_LISTED` for an end hook, a schedule target and `waits_on`.
 - Two versions of one workflow are two types with the same `NAME` and different `VERSION`, both listed.
@@ -84,7 +85,7 @@ A `Worker` has up to three groups of child processes. A task needs the group of 
 | `IsolatedProcesses` | `Execution::Isolated` | `IsolatedProcesses::new(count)`, `count` 1 to 1,024 |
 
 ```rust
-use horsies::{ChildProcessStart, Cluster, IsolatedProcesses, ParentCpu, SharedThreadProcesses};
+use horsies::{ChildProcessStart, IsolatedProcesses, ParentCpu, SharedThreadProcesses};
 
 pub fn warm_up() {}
 
@@ -97,7 +98,6 @@ pub fn full_worker() -> Worker {
         .isolated(IsolatedProcesses::new(2).recycle_after_count(1_000))
         .workflows(WorkflowPolicy::new(3).wake_up_time_limit(Duration::from_secs(60)))
         .child_process_start(ChildProcessStart::new(warm_up, Duration::from_secs(10)))
-        .cluster(Cluster::new().stored_value_limit_bytes(8_388_608))
         .parent_cpu(ParentCpu::Shared)
 }
 ```
@@ -110,8 +110,8 @@ pub fn full_worker() -> Worker {
 - `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine; also the wake-ups in a row of a run whose statement the database refuses), `wake_up_time_limit` 60 s,
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
-- `Cluster` holds the settings that all workers must agree on: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days,
-  `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `cluster_cap` (`Cap::Unlimited`). Workers that disagree are a finding of the live check.
+- `Definitions::cluster(Cluster::new()..)` holds the settings of the whole database: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days,
+  `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000, `cluster_cap` (`Cap::Unlimited`). A live worker with other settings is a finding of the live check.
 - `app.serve().await` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped { cause, stopped_at })` or `Err(ServeReason)`.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
 
@@ -183,7 +183,7 @@ async fn main() -> ExitCode {
 ```rust
 use chrono::Datelike;
 use chrono_tz::Tz;
-use horsies::{Schedule, SchedulePattern, Timestamp, Weekday};
+use horsies::{Schedule, SchedulePattern, ScheduleSet, Timestamp, Weekday};
 
 pub fn nightly_ping() -> Schedule {
     let call = Ping::call(PingInput { host: "db-1".to_owned() });
@@ -191,7 +191,9 @@ pub fn nightly_ping() -> Schedule {
 }
 
 pub fn schedule_definitions() -> Definitions {
-    Definitions::new().task::<Ping>().schedule(nightly_ping())
+    Definitions::new()
+        .task::<Ping>()
+        .schedules(ScheduleSet::new("monitoring").schedule(nightly_ping()))
 }
 ```
 
@@ -204,9 +206,9 @@ pub fn schedule_definitions() -> Definitions {
   An option on the target call (a `delay`, a `priority`) is refused (`SCHEDULE_OPTION_NOT_FOR_TARGET`).
   A refused pattern or input gives one of `TEXT_FORM_MALFORMED`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_LIMIT_KEY_INVALID`.
   A data schedule whose target no worker registered gives a `DeployError` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.
-- Run schedules by giving the config a `.scheduler(Scheduler::new())` (or `.check_interval(..)`, 1 to 60 s). Several schedulers never fire one slot twice.
-- Give every worker of one database the same code schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list, with its pause.
-- Code schedules come from `Definitions::schedule`. Data schedules come from `app.schedules().create(schedule, reason)`.
+- A worker whose `Definitions` has a schedule runs the scheduler each second. Give the config a `.scheduler(Scheduler::new().check_interval(..))` (1 to 60 s) for another interval, or a `.scheduler(Scheduler::new())` when the only schedules are data schedules. Several schedulers never fire one slot twice.
+- The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`).
+- Code schedules come from `Definitions::schedules`. Data schedules come from `app.schedules().create(schedule, reason)`.
   `change(schedule, reason)` and `remove(name, reason)` work only on data schedules. `pause`, `resume`, `fire(name, fire_time, reason)`, `state(name)` and `fires(name, from, to, page)` work on both.
 - `SchedulePattern::fire_times(zone, start, end, limit)` lists the fire times in `[start, end)` with no database:
 
@@ -233,7 +235,7 @@ pub async fn enable_schedule(app: &Client, host: &str) -> Result<String, String>
 }
 ```
 
-A schedule call whose reply was lost gives a `Maybe...` outcome with `OnlyAsRepeat`, and `app.repeat` does not take it. A schedule call sets a state, so the same call again is safe. A second `create` answers `ScheduleNameTaken` (so does the `create` of another caller with the same name: read the schedule with `app.schedules().state(name)`). A second `fire` answers `AlreadyFired` with the run of the first fire.
+A schedule call whose reply was lost gives a `Maybe...` outcome with `SameCallReadsTheState`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. A second `create` answers `ScheduleNameTaken` (so does the `create` of another caller with the same name: read the schedule with `app.schedules().state(name)`). A second `fire` answers `AlreadyFired` with the run of the first fire.
 
 ## Other `Config` settings
 

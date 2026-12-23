@@ -603,7 +603,7 @@ async fn surface_codes_pool_acquire_timeout_and_cluster_settings() {
     app.close().await;
 
     let cluster_app = Client::create(
-        program::definitions(),
+        program::definitions_with_other_cluster_settings(),
         Config::new(Database::new(&url)).worker(program::cluster_worker("checker")),
     )
     .expect("the checking app");
@@ -1060,10 +1060,12 @@ async fn surface_codes_cancel_by_run_reports_cancel_by_run_stop_cause() {
     let signaled = app
         .signal(
             &run,
-            GO.with(Go {
-                note: "cancel".to_owned(),
-            })
-            .match_key("by-run"),
+            GO.with_match_key(
+                Go {
+                    note: "cancel".to_owned(),
+                },
+                "by-run",
+            ),
         )
         .await;
     assert!(
@@ -1110,7 +1112,11 @@ async fn assert_outbox_refusal(
     let mut pg_tx = pg_client.transaction().await.expect("begin");
     {
         let mut tx = app.transaction_in(&mut pg_tx, program::APP_DATABASE_NAME);
-        match tx.send(program::Echo::call(label(text))).await {
+        match tx
+            .after_commit()
+            .send(program::Echo::call(label(text)))
+            .await
+        {
             Err(OutboxCallReason::DeployError(reason)) => assert_code(&reason, code, what),
             other => panic!("the outbox send was not refused by the deployment: {other:?}"),
         }
@@ -1131,7 +1137,8 @@ async fn check_relayed_send(app: &Client, app_url: &str) {
     let mut pg_tx = pg_client.transaction().await.expect("begin");
     let held = {
         let mut tx = app.transaction_in(&mut pg_tx, program::APP_DATABASE_NAME);
-        tx.send(program::Echo::call(label("schema-outbox")))
+        tx.after_commit()
+            .send(program::Echo::call(label("schema-outbox")))
             .await
             .expect("the held send")
     };

@@ -7,9 +7,9 @@ use horsies::{
     AllOf, Attempt, AttemptStop, CallerConnection, CallerTransaction, DatabaseStepSpec,
     DatabaseStepTask, Definitions, DurableFunction, DurableFunctionCall, DurableFunctionSpec,
     DurableRunRef, Execution, FirstOf1, Graph, GraphBuilder, GraphCall, GraphChildEndReason,
-    GraphEnd, GraphRunRef, GraphSpec, HorsiesError, NoError, NodeEndReason, NodeOutcome,
-    NodeOutcomeValue, NodeValue, Reason, Retry, RunStop, Signal, StepError, Task, TaskRunRef,
-    TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
+    GraphEnd, GraphRunRef, GraphSpec, HorsiesError, MatchKeyRequired, NoError, NodeEndReason,
+    NodeOutcome, NodeOutcomeValue, NodeValue, Reason, Retry, RunStop, Signal, StepError, Task,
+    TaskRunRef, TaskSpec, Worker, WorkflowContext, outcomes_of, values_of,
 };
 use serde::{Deserialize, Serialize};
 
@@ -27,7 +27,8 @@ pub const PRICE_ATTEMPTS: u32 = 3;
 pub const PACK_GATE: &str = "pack";
 pub const BATCH_ID: &str = "b1";
 
-pub const APPROVED: Signal<Approved, Infallible> = Signal::new("approved", 4);
+pub const APPROVED: Signal<Approved, Infallible, MatchKeyRequired> =
+    Signal::new("approved", 4).match_key_required();
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Approved {

@@ -41,6 +41,13 @@ const work = defineTask({
 
 const ping = defineSignal({ name: "utf8_ping", payload: h.object({ note: h.string() }), bufferLimit: 8 });
 
+const keyedPing = defineSignal({
+  name: "utf8_keyed_ping",
+  payload: h.object({ note: h.string() }),
+  bufferLimit: 8,
+  matchKey: "REQUIRED",
+});
+
 const target = defineDurableFunction({
   name: "utf8_target",
   version: 1,
@@ -49,7 +56,7 @@ const target = defineDurableFunction({
   execution: "SHARED_ASYNC",
   deadline: Duration.minutes(5),
   queue: QUEUE,
-  signals: [ping],
+  signals: [ping, keyedPing],
 });
 
 const sender = defineDurableFunction({
@@ -96,7 +103,7 @@ const DEFINITIONS = Definitions({
       const key = Once(LONE, { keep: WINDOW });
       const sent = await ctx.sendKeyed(work, { tag: input.tag }, { key });
       const started = await ctx.startKeyed(target, { tag: input.tag }, { key });
-      const signaled = await ctx.signal(target.ref(parsedRun(input.tag)), ping, { note: "n" }, { matchKey: LONE });
+      const signaled = await ctx.signal(target.ref(parsedRun(input.tag)), keyedPing, { note: "n" }, { matchKey: LONE });
       const signalOrStart = await ctx.signalOrStart(target, { tag: input.tag }, ping, { note: "n" }, { key, dedupKey: "ok" });
 
       return ok({ answers: [sent, started, signaled, signalOrStart].map(refusalOf) });
@@ -125,7 +132,7 @@ describe("a key or a name text that UTF-8 cannot encode", () => {
       const sentBatch = await rt.app.sendBatchKeyed(work, [{ input: { tag: "a" }, key }]);
       const startedBatch = await rt.app.startBatchKeyed(target, [{ input: { tag: "a" }, key }]);
       const signaled = await rt.app.signal(target.ref(assertStartedRun(await rt.app.start(target, { tag: "s" }))), ping, { note: "n" }, { dedupKey: LONE });
-      const signalOrStart = await rt.app.signalOrStart(target, { tag: "a" }, ping, { note: "n" }, { key });
+      const signalOrStart = await rt.app.signalOrStart(target, { tag: "a" }, ping, { note: "n" }, { key, dedupKey: "ok" });
 
       assert.equal(refusalOf(sent), "NOT_SENT/INVALID_CALL/TEXT_NOT_UTF8/key");
       assert.equal(refusalOf(started), "NOT_STARTED/INVALID_CALL/TEXT_NOT_UTF8/key");
@@ -175,10 +182,10 @@ describe("a key or a name text that UTF-8 cannot encode", () => {
         const key = Once(LONE, { keep: WINDOW });
 
         const committed = await rt.app.inTransaction(pg, async (tx) => {
-          seen.push(refusalOf(await tx.sendKeyed(work, { tag: "a" }, { key })));
-          seen.push(refusalOf(await tx.startKeyed(target, { tag: "a" }, { key })));
-          seen.push(refusalOf(await tx.sendBatchKeyed(work, [{ input: { tag: "a" }, key }])));
-          seen.push(refusalOf(await tx.startBatchKeyed(target, [{ input: { tag: "a" }, key }])));
+          seen.push(refusalOf(await tx.afterCommit.sendKeyed(work, { tag: "a" }, { key })));
+          seen.push(refusalOf(await tx.afterCommit.startKeyed(target, { tag: "a" }, { key })));
+          seen.push(refusalOf(await tx.afterCommit.sendBatchKeyed(work, [{ input: { tag: "a" }, key }])));
+          seen.push(refusalOf(await tx.afterCommit.startBatchKeyed(target, [{ input: { tag: "a" }, key }])));
 
           return seen;
         });

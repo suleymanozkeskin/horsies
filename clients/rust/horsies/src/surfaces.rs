@@ -184,12 +184,13 @@ fn create_result_of(any: AnyRefusal) -> ScheduleCreateOutcome {
         RefusalForm::ScheduleNameTaken => ScheduleCreateOutcome::ScheduleNameTaken,
         RefusalForm::LostReplyRepeatable { reply, .. } => {
             ScheduleCreateOutcome::MaybeCreated(MaybeCreated {
-                reason: reply.calling_again("schedules.create"),
+                reason: reply.reading_the_state("schedules.create"),
             })
         }
         RefusalForm::LostReplySameCall(_) => crate::link::defect(
             "schedules.create".to_owned(),
-            "expected a lost reply with retry ONLY_AS_REPEAT, got SAME_CALL_AGAIN".to_owned(),
+            "expected a lost reply with retry SAME_CALL_READS_THE_STATE, got SAME_CALL_AGAIN"
+                .to_owned(),
         ),
         other @ (RefusalForm::KeyConflict { .. }
         | RefusalForm::CoreOnly(_)
@@ -372,11 +373,12 @@ fn fire_failure(refusal: horsies_core::refusal::Refusal) -> FireOutcome {
 fn fire_failure_of(any: AnyRefusal) -> FireOutcome {
     match any.form() {
         RefusalForm::LostReplyRepeatable { reply, .. } => FireOutcome::MaybeFired(MaybeFired {
-            reason: reply.calling_again("schedules.fire"),
+            reason: reply.reading_the_state("schedules.fire"),
         }),
         RefusalForm::LostReplySameCall(_) => crate::link::defect(
             "schedules.fire".to_owned(),
-            "expected a lost reply with retry ONLY_AS_REPEAT, got SAME_CALL_AGAIN".to_owned(),
+            "expected a lost reply with retry SAME_CALL_READS_THE_STATE, got SAME_CALL_AGAIN"
+                .to_owned(),
         ),
         other @ (RefusalForm::KeyConflict { .. }
         | RefusalForm::ScheduleNameTaken
@@ -1765,10 +1767,10 @@ mod lost_reply_reason_tests {
     fn schedule_and_feed_lost_replies_match_core_and_reject_mismatches() {
         match create_result_of(lost_repeat(
             CoreCallName::CreateSchedule,
-            LostCallKeying::Unkeyed,
+            LostCallKeying::ReadsTheState,
         )) {
             ScheduleCreateOutcome::MaybeCreated(maybe) => {
-                assert_eq!(maybe.reason.retry(), RetryCondition::OnlyAsRepeat);
+                assert_eq!(maybe.reason.retry(), RetryCondition::SameCallReadsTheState);
             }
             other => panic!("unexpected create outcome: {other:?}"),
         }
@@ -1784,10 +1786,10 @@ mod lost_reply_reason_tests {
 
         match fire_failure_of(lost_repeat(
             CoreCallName::FireSchedule,
-            LostCallKeying::Unkeyed,
+            LostCallKeying::ReadsTheState,
         )) {
             FireOutcome::MaybeFired(maybe) => {
-                assert_eq!(maybe.reason.retry(), RetryCondition::OnlyAsRepeat);
+                assert_eq!(maybe.reason.retry(), RetryCondition::SameCallReadsTheState);
             }
             other => panic!("unexpected fire outcome: {other:?}"),
         }

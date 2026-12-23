@@ -44,6 +44,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `RUN_LIMIT_DEFINITION_CONFLICT`, `TASK_RUN_LIMIT_CONFLICT` | PROBLEM | A run limit or the limit of a task differs from the stored one. |
 | `END_HOOK_TARGET_MAXIMUM_REACHED` | PROBLEM | The run hooks of this build make more end hook target rows than the maximum. |
 | `SCHEDULE_NAME_OWNED_BY_DATA` | PROBLEM | The name belongs to a schedule that an operator made. |
+| `SCHEDULE_NAME_OWNED_BY_OTHER_SET` | PROBLEM | The name belongs to another schedule set. No worker of this build can start. |
 | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | PROBLEM | The stored input of a schedule does not fit the input type of its target. |
 | `VALUE_CODEC_CANNOT_DECODE` | PROBLEM | The codec of this build cannot decode a stored task result (a bounded sample). |
 | `APP_DATABASE_OUTBOX_MISSING`, `APP_DATABASE_OUTBOX_SCHEMA_OLD`, `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`, `APP_DATABASE_IS_HORSIES_DATABASE`, `APP_DATABASE_UNREADABLE` | PROBLEM | An app database has no outbox table, an old one, or the one of another horsies installation, is the horsies database, or cannot be read. |
@@ -124,26 +125,22 @@ A run holds the name of its task. A worker that does not know the name gives the
 
 A task that a workflow version with open runs uses must stay too: `horsies check --live` reports `REFERENCED_TASK_REMOVED`.
 
-## Rename a Signal or an Error Code
-
-The database stores these names too: a waiting run holds the name of its signal, and a run that ended with a declared error holds its code. horsies has no alias for an old name. Treat a new name as a new definition: declare a new `version` of the workflow, or a task with a new name, and keep the old one in `Definitions` until its runs have ended. `horsies check --live` reports a removed signal that open runs wait for (`AWAITED_SIGNAL_REMOVED`). It does not report a renamed error code: `STORED_OUTCOME_TYPE_CHANGED` judges stored outputs only. A read of a run that ended with the old code gives `NotRead` with `RUN_ERROR_CODE_UNKNOWN`, and a durable function that meets it is quarantined with `RECORD_UNREADABLE`.
-
 ## Workflow Versions
 
 A durable function or a graph names its `version` (1 to 32,767). A start runs the version that it names, a rerun runs the version of its source, and a schedule fire runs the version that the schedule names. A run keeps the version that it started on. To change the code of a workflow that has open runs:
 
 1. Add the new code as a new version, and keep the old version declared in `Definitions` until its open runs end. `horsies check --live` reports `VERSION_WITH_OPEN_RUNS_REMOVED` when an open run's version is missing.
 2. Start new runs on the new version.
-3. For a change that is safe inside one version, declare a `Patch("name")` and branch on `ctx.patch_applies(patch)`: it is true in a run that reaches the call for the first time on the new build, and false in a run whose record already goes past it. Call it at one place and keep the answer in a variable.
+3. For a change that is safe inside one version, declare a `Patch("name")` and branch on `ctx.patch_applies(patch)`: it is true in a run that first asks for the patch on the new build, and false in a run whose record already goes past that first call. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch.
 4. `await app.move_to_version(run, version=, reason=)` moves an open durable-function run to another registered version. The next wake-up of the run replays on that version. A quarantined run has no wake-up until you unblock it: move it first, then call `app.unblock(run, quarantine=, reason=)`. `await app.ops.replay_test(max_runs=)` replays the open runs on this build, with no side effects, and reports the runs that this build cannot replay. It runs no step. It also reports a run whose next inline or database step has no body in this build.
 
 ## A Rolling Deploy
 
-Each worker writes its definitions to the database when it starts: the queue, the time limit, the retry policy and the retention of each task, its code schedules and its `Cluster` settings. The newest start wins for the whole database, and the next send uses its values.
+Each worker writes its definitions to the database when it starts: the queue, the time limit, the retry policy and the retention of each task, the code schedules of its schedule set and the `Cluster` settings. The newest start wins, and the next send uses its values.
 
 1. In CI: `horsies check app:app`.
 2. Before the deploy: `horsies check app:app --live` against the database. Fix each problem.
-3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/horsies/workers/worker-architecture/#the-files-of-a-running-worker)). A worker of the old build that starts again deletes a code schedule that only the new build lists: see [List the Same Code Schedules in Every Worker](/horsies/scheduling/scheduler-overview/#list-the-same-code-schedules-in-every-worker).
+3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/horsies/workers/worker-architecture/#the-files-of-a-running-worker)). A worker of the old build that starts again deletes a code schedule of the same schedule set that only the new build lists: see [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
 4. Drain each worker of the old build with `app.ops.drain_worker(worker_id, reason=)`. A drained worker stops claiming, finishes its running work and stops. See [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/).
 5. A producer that must make no run during the switch is built with `refuse_sends_and_starts=True`. Its sends and starts answer `SENDS_AND_STARTS_TURNED_OFF`. Reads, waits and operator calls work.
 

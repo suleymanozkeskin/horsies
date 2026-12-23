@@ -134,33 +134,55 @@ A new database refuses each send until a worker with the task has started: with 
 
 ```python title="producer.py"
 import asyncio
+import os
 from datetime import timedelta
 
-from horsies import Completed, Sent
+from horsies import (
+    AsyncHorsies,
+    Completed,
+    Database,
+    Err,
+    MaybeSent,
+    NotCompleted,
+    NotRead,
+    NotSent,
+    Ok,
+    Sent,
+    StillOpen,
+)
 
-from app import app
-from tasks import GreetInput, greet
+from tasks import DEFINITIONS, GreetInput, greet
 
 
 async def main() -> None:
+    match AsyncHorsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL"])):
+        case Ok(app):
+            pass
+        case Err(error):
+            raise SystemExit(f"invalid horsies config: {error.problems}")
+
     async with app:
         match await app.send(greet, GreetInput(name="world")):
             case Sent(run):
                 pass
-            case other:
-                raise SystemExit(f"greet was not sent: {other}")
+            case NotSent(reason):
+                raise SystemExit(f"send refused ({reason.code}): {reason.detail}")
+            case MaybeSent() as maybe:
+                raise SystemExit(f"send outcome unknown ({maybe.reason.code}): run {maybe.run.id.to_text()} may exist")
 
         match await app.wait(run, max_wait=timedelta(seconds=30)):
             case Completed(greeting):
                 print(greeting)
-            case other:
-                raise SystemExit(f"greet has no value: {other}")
+            case NotCompleted(reason):
+                raise SystemExit(f"greet did not complete ({reason.code}): {reason.detail}")
+            case StillOpen(state):
+                raise SystemExit(f"greet is still open: {state}")
+            case NotRead(reason):
+                raise SystemExit(f"wait refused ({reason.code}): {reason.detail}")
 
 
 asyncio.run(main())
 ```
-
-The producer uses the app of `app.py`. An app with a `worker=` also sends and reads; only `horsies worker` starts its child processes.
 
 In a second terminal, with the same `DATABASE_URL`:
 
@@ -172,7 +194,7 @@ python producer.py
 hello, world
 ```
 
-Each call returns an outcome. It does not raise for an expected failure. The program stops at each outcome that is not the success. A program that repairs a failure matches the outcomes of this table:
+Each call returns an outcome. It does not raise for an expected failure.
 
 | Call | Outcome | Meaning |
 |------|---------|---------|
@@ -192,7 +214,7 @@ Each call returns an outcome. It does not raise for an expected failure. The pro
 import os
 from datetime import timedelta
 
-from horsies import Completed, Database, Err, Horsies, Ok, Sent
+from horsies import Completed, Database, Err, Horsies, NotSent, Ok, Sent
 
 from tasks import DEFINITIONS, GreetInput, greet
 
@@ -206,8 +228,10 @@ match Horsies.create(DEFINITIONS, database=Database(url=os.environ["DATABASE_URL
                             print(greeting)
                         case other:
                             raise SystemExit(f"greet has no value: {other}")
+                case NotSent(reason):
+                    raise SystemExit(f"send refused ({reason.code}): {reason.detail}")
                 case other:
-                    raise SystemExit(f"greet was not sent: {other}")
+                    raise SystemExit(f"send outcome unknown: {other}")
     case Err(error):
         raise SystemExit(f"invalid horsies config: {error.problems}")
 ```

@@ -319,7 +319,7 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
         tasks: vec![],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: vec![],
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -408,7 +408,7 @@ fn reapable_worker_request(name: &str) -> RegistrationRequest {
             signals: vec![],
             retention: Some(RetentionKind::Period { days: 14 }),
         }],
-        code_schedules: vec![],
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: Some(crate::broker::registries::ClusterCapDeclaration {

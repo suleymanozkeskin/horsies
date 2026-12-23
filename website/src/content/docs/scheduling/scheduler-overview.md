@@ -19,28 +19,38 @@ A schedule makes a run of a task, a durable function or a graph at each fire tim
 | Scheduler | The loop in a worker process that makes the runs of the fire times that are due. |
 | Fire record | One row for a fire time that the scheduler made a run for, or refused to make a run for. |
 
-There is no separate scheduler process and no `horsies scheduler` command. A worker that has a `Scheduler` runs the loop beside its child processes. See [Schedule Config](/horsies/scheduling/schedule-config/) for the code.
+There is no separate scheduler process and no `horsies scheduler` command. A worker whose `Definitions` has a schedule runs the loop beside its child processes. A `Scheduler` option sets its interval, and turns the loop on for an app that has only data schedules. See [Schedule Config](/horsies/scheduling/schedule-config/) for the code.
 
 ## Two Owners
 
 | Owner | Made by | Changed by |
 |-------|---------|------------|
-| Code | `Definitions(schedules=...)` | A deploy of new definitions. |
+| Code | `Definitions(schedules=ScheduleSet(name, ...))` | A deploy of new definitions. |
 | Data | `app.schedules.create` | `app.schedules.change` and `app.schedules.remove`, without a deploy. |
 
 A schedule has one owner for its whole life. The name of a schedule is unique across both owners.
 
 - A data call that changes or removes a code schedule gives `ScheduleOwnedByCode`.
-- A worker that starts with a code schedule whose name a data schedule has already gives `SCHEDULE_NAME_OWNED_BY_DATA` and does not start.
+- A worker that starts with a code schedule whose name a data schedule has already gives `SCHEDULE_NAME_OWNED_BY_DATA` and does not start. The same worker gives `SCHEDULE_NAME_OWNED_BY_OTHER_SET` for a name that another schedule set has.
 - `pause` and `resume` work on both owners, because a pause is an operator fact and not a definition.
 - A code schedule that a deploy removes and a later deploy adds again keeps its pause. The fire times between the two deploys do not fire.
 
-### List the Same Code Schedules in Every Worker
+### One Schedule Set for Each Service
 
-Give every worker of one database the same `Definitions(schedules=...)`. A worker that starts writes its own code schedules and deletes every other code schedule of the database. The pause and the counts of a deleted schedule stay stored under its name. A worker whose `Definitions` lists no schedule deletes all code schedules. A worker does this with or without a `Scheduler`. It never deletes a data schedule.
+The code schedules of an app are a `ScheduleSet`: a name and a list of schedules. The name says which service owns them. Give all workers of one service the same set, and give each service on the database a set name of its own.
 
-- **Two services on one database:** list the schedules of both services in both `Definitions`, or make them data schedules.
-- **A rolling deploy that adds a schedule:** a worker of the old build that starts during the deploy deletes the new schedule. The next worker of the new build writes it again, with its pause and with the next fire time computed from the database time.
+A worker that starts writes the schedules of its set. It deletes each schedule of the same set that its list does not name. It never writes or deletes a schedule of another set, and never a data schedule. A worker does this with or without a `Scheduler`.
+
+| `Definitions` of the worker | What its start deletes |
+|-----------------------------|------------------------|
+| No `schedules` | Nothing. |
+| `ScheduleSet("billing", (a, b))` | The schedules of the set `billing` other than `a` and `b`. |
+| `ScheduleSet("billing", ())` | Every schedule of the set `billing`. |
+
+- **To remove all code schedules of a service:** deploy its set with an empty list. When you remove the `schedules` argument instead, the schedules stay in the database and go on firing.
+- **To move a schedule to another set, or to rename a set:** first deploy the old set without the schedule, then deploy the new set. A schedule name belongs to one set at a time.
+- **A rolling deploy that adds a schedule:** a worker of the old build that starts during the deploy deletes the new schedule, because both builds have the same set. The next worker of the new build that starts writes it again, with its pause and its counts. Its next fire time is computed from the database time.
+- **A deleted schedule keeps its pause and its counts.** They come back when a later deploy lists the name again.
 
 ## One Run for Each Fire Time
 

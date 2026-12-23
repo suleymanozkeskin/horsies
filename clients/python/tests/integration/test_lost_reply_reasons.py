@@ -94,6 +94,7 @@ def _keyed_lost(call: CallName) -> LostWriteWire:
     [
         (WriteVerb.APPLY, _call_again(CallName.CANCEL_RUN)),
         (WriteVerb.APPLY, _keyed_lost(CallName.CANCEL_RUN)),
+        (WriteVerb.APPLY, _unkeyed_lost(CallName.CANCEL_RUN)),
         (WriteVerb.CREATE_SCHEDULE, _call_again(CallName.CREATE_SCHEDULE)),
         (WriteVerb.FIRE_SCHEDULE, _call_again(CallName.FIRE_SCHEDULE)),
         (WriteVerb.REGISTER_READER, _unkeyed_lost(CallName.REGISTER_FEED_READER)),
@@ -124,17 +125,17 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
         cancelled = await rt.app.cancel(sent.run, scope=horsies.CancelScope.STOP_IF_RUNNING, reason='lost cancel')
         assert isinstance(cancelled, horsies.MaybeApplied), cancelled
         assert isinstance(cancelled.reason, LostReply)
-        assert cancelled.reason.retry is RetryCondition.ONLY_AS_REPEAT, cancelled
+        assert cancelled.reason.retry is RetryCondition.SAME_CALL_READS_THE_STATE, cancelled
 
         rt.lose_reply_until_give_up(horsies.CallName.PAUSE_QUEUE)
         paused = await rt.app.queues.pause(_QUEUE.name, reason='lost pause')
         assert isinstance(paused, horsies.MaybeApplied), paused
-        assert paused.reason.retry is RetryCondition.ONLY_AS_REPEAT, paused
+        assert paused.reason.retry is RetryCondition.SAME_CALL_READS_THE_STATE, paused
 
         rt.lose_reply_until_give_up(horsies.CallName.SET_MAX_OPEN)
         max_open = await rt.app.limits.set_max_open('lr_limit', max_open=2, reason='lost limit')
         assert isinstance(max_open, horsies.MaybeApplied), max_open
-        assert max_open.reason.retry is RetryCondition.ONLY_AS_REPEAT, max_open
+        assert max_open.reason.retry is RetryCondition.SAME_CALL_READS_THE_STATE, max_open
 
         rt.lose_reply_until_give_up(horsies.CallName.CREATE_SCHEDULE)
         sched = await rt.app.schedules.create(
@@ -147,7 +148,7 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
             reason='lost create',
         )
         assert isinstance(sched, horsies.MaybeCreated), sched
-        assert sched.reason.retry is RetryCondition.ONLY_AS_REPEAT, sched
+        assert sched.reason.retry is RetryCondition.SAME_CALL_READS_THE_STATE, sched
 
         created_sched = await rt.app.schedules.create(
             'lr_sched_fire',
@@ -167,7 +168,7 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
             reason='lost fire',
         )
         assert isinstance(fired, horsies.MaybeFired), fired
-        assert fired.reason.retry is RetryCondition.ONLY_AS_REPEAT, fired
+        assert fired.reason.retry is RetryCondition.SAME_CALL_READS_THE_STATE, fired
 
         rt.lose_reply_until_give_up(horsies.CallName.REGISTER_FEED_READER)
         reg = await rt.app.feed.register('lr_reader', start=horsies.FeedStart.NOW, max_lag=timedelta(minutes=5))
@@ -201,25 +202,15 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
         assert sig_keyed.reason.retry is RetryCondition.SAME_CALL_AGAIN, sig_keyed
 
         rt.lose_reply_until_give_up(horsies.CallName.SIGNAL_OR_START)
-        sos_unkeyed = await rt.app.signal_or_start(
-            _wf,
-            Num(n=1),
-            _Ping(value=3),
-            key=horsies.Once.forever('lr-sos-unkeyed'),
-        )
-        assert isinstance(sos_unkeyed, horsies.MaybeSignaledOrStarted), sos_unkeyed
-        assert sos_unkeyed.reason.retry is RetryCondition.ONLY_AS_REPEAT, sos_unkeyed
-
-        rt.lose_reply_until_give_up(horsies.CallName.SIGNAL_OR_START)
-        sos_keyed = await rt.app.signal_or_start(
+        sos = await rt.app.signal_or_start(
             _wf,
             Num(n=1),
             _Ping(value=4),
-            key=horsies.Once.forever('lr-sos-keyed'),
+            key=horsies.Once.forever('lr-sos'),
             dedup_key='lr-sos-dedup',
         )
-        assert isinstance(sos_keyed, horsies.MaybeSignaledOrStarted), sos_keyed
-        assert sos_keyed.reason.retry is RetryCondition.SAME_CALL_AGAIN, sos_keyed
+        assert isinstance(sos, horsies.MaybeSignaledOrStarted), sos
+        assert sos.reason.retry is RetryCondition.SAME_CALL_AGAIN, sos
 
 
 async def _idle(rt: horsies.TestRuntime) -> None:

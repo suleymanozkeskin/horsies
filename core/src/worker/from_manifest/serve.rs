@@ -1384,7 +1384,7 @@ fn settle_before_launch(serving: &Serving, owed: EndBeforeLaunch) {
     let coordinator = Arc::clone(&serving.coordinator);
     let freed = Arc::clone(&serving.freed);
     let subject = EndSubject::TaskRun(owed.attempt.task_run_id);
-    let (hand_over, no_slot_holds_it) = serving.held_ends.hand_over(subject);
+    let (hand_over, no_slot_holds_it) = serving.held_ends.hand_over();
     drop(no_slot_holds_it);
     serving.settle_tasks.spawn(subject, async move {
         if let Err(error) = coordinator.settle_before_launch(&owed).await {
@@ -1436,8 +1436,7 @@ fn dispatch(serving: &Serving, dispatchable: DispatchableAttempt) {
                 task: task.clone(),
             });
             let claim_read = ClaimRead::now();
-            let subject = EndSubject::TaskRun(attempt.task_run_id);
-            let (watch, receipt) = watched_placement(&serving.held_ends, subject);
+            let (watch, receipt) = watched_placement(&serving.held_ends);
             let child = match dispatchable.requires_fresh_isolated_process {
                 true => ChildOfRun::FreshChild,
                 false => ChildOfRun::AnyChild,
@@ -1452,9 +1451,10 @@ fn dispatch(serving: &Serving, dispatchable: DispatchableAttempt) {
                 ended_spans: serving.telemetry.ended_spans.clone(),
                 claim_read,
             };
-            serving
-                .settle_tasks
-                .spawn(subject, settle_attempt(paths, task, submitted, receipt));
+            serving.settle_tasks.spawn(
+                EndSubject::TaskRun(attempt.task_run_id),
+                settle_attempt(paths, task, submitted, receipt),
+            );
         }
         ChildRun::InputNotText => settle_before_launch(
             serving,

@@ -109,7 +109,7 @@ pub enum RelayWake {
     Poll(Duration),
 }
 
-/// Settings of the whole cluster; each worker registers them. Defaults: `stored_value_limit_bytes` 8 MiB;
+/// Settings of the whole database, given once with [`Definitions::cluster`]. Defaults: `stored_value_limit_bytes` 8 MiB;
 /// `repeat_records` 1 day; `worker_snapshots` 7 days; `incident_records` 30 days; `batches_at_once` 4;
 /// `lock_entries_for_other_apps` 1,000; `cluster_cap` `Cap::Unlimited`. Bounds: `stored_value_limit_bytes` 1 KiB to
 /// 256 MiB; the record lengths are whole days, 1 to 1,825; `batches_at_once` 0 to 10,000.
@@ -264,7 +264,7 @@ impl ChildProcessStart {
     }
 }
 
-/// A worker: what this process runs when `serve` is called. Defaults: [`Cluster`] defaults; `claim_lease` 60 s;
+/// A worker: what this process runs when `serve` is called. Defaults: `claim_lease` 60 s;
 /// `beat_interval` 30 s; `self_stop_after` 120 s; `liveness_margin` 30 s; `shutdown_wait_limit` 300 s; no prefetch; no
 /// child process start; `parent_cpu` [`ParentCpu::Shared`]. A worker needs at least one group of child processes; an
 /// app with workflows gives `workflows` (`WorkflowPolicyMissing`).
@@ -296,9 +296,6 @@ impl Worker {
     pub fn child_process_start(self, start: ChildProcessStart) -> Worker {
         unimplemented!("API design crate")
     }
-    pub fn cluster(self, cluster: Cluster) -> Worker {
-        unimplemented!("API design crate")
-    }
     pub fn claim_lease(self, lease: Duration) -> Worker {
         unimplemented!("API design crate")
     }
@@ -328,7 +325,9 @@ pub enum ParentCpu {
 }
 
 /// The scheduler of this process. Several schedulers never fire a fire time twice. `check_interval`: whole seconds,
-/// 1 to 60 (default 1 s).
+/// 1 to 60 (default 1 s). A worker whose [`Definitions`] have a schedule runs the scheduler with no
+/// `Config::scheduler`. Give it to set the interval, or when the only schedules are the data schedules of the database
+/// (`schedules().create`).
 #[derive(Debug, Clone)]
 pub struct Scheduler {
     check_interval: Duration,
@@ -580,6 +579,7 @@ pub enum CheckProblemCode {
     RunLimitLiveMaxOpenDiffersFromInitial,
     TaskRunLimitConflict,
     ScheduleNameOwnedByData,
+    ScheduleNameOwnedByOtherSet,
     ChildProcessExitNotSeen,
     SynchronousReplicationOff,
     IdleTransactionTimeoutOff,
@@ -873,12 +873,12 @@ impl CallerConnection for StepConnection {
     }
 }
 
-/// The caller's own transaction on the horsies database. An unkeyed send, an unkeyed send batch and an unkeyed rerun
-/// are written in it (`…OnCommit`: the run exists if and only if it commits); every other call is held (`…Held`:
-/// horsies applies it after the commit, and `call_answer` reads the apply). There is no `Maybe…`: the caller's commit
-/// decides. A failed call leaves the transaction able only to roll back (horsies runs a statement that fails on
-/// purpose), so the row and the run are stored together, or not at all. It has no `Drop`: the caller's driver
-/// transaction commits or rolls back, and the borrow ends at the last call.
+/// The caller's own transaction on the horsies database. Its two objects say when a call takes effect:
+/// [`now`](CallerTransaction::now) writes the call in the transaction, and
+/// [`after_commit`](CallerTransaction::after_commit) holds the call, which horsies applies after the commit. There is no
+/// `Maybe…`: the caller's commit decides. A failed call leaves the transaction able only to roll back (horsies runs a
+/// statement that fails on purpose), so the row and the run are stored together, or not at all. It has no `Drop`: the
+/// caller's driver transaction commits or rolls back, and the borrow ends at the last call.
 pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
     connection: &'c mut C,
 }
@@ -888,12 +888,54 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     pub fn connection(&mut self) -> &mut C {
         self.connection
     }
+    /// The calls that are written in this transaction: `send`, `send_batch` and `rerun`.
+    pub fn now(&mut self) -> CallsNow<'_, C> {
+        unimplemented!("API design crate")
+    }
+    /// The calls that horsies applies after this transaction commits: every keyed call, start and signal.
+    pub fn after_commit(&mut self) -> CallsAfterCommit<'_, C> {
+        unimplemented!("API design crate")
+    }
+}
+
+/// `tx.now()`: the calls that horsies writes in the caller's transaction (`…OnCommit`). The run exists if and only if the
+/// transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies can
+/// write there; every other call is in `tx.after_commit()`.
+pub struct CallsNow<'t, C: CallerConnection = StepConnection> {
+    connection: &'t mut C,
+}
+
+impl<'t, C: CallerConnection> CallsNow<'t, C> {
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
         unimplemented!("API design crate")
     }
+    /// 1 to 1,000 unkeyed sends.
+    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        calls: Vec<TaskCall<In, T, E>>,
+    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
+        unimplemented!("API design crate")
+    }
+    pub async fn rerun<R: RunRef>(
+        &mut self,
+        source: &R,
+        reason: &str,
+    ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
+        unimplemented!("API design crate")
+    }
+}
+
+/// `tx.after_commit()`: the held calls (`…Held`). The transaction stores the call, and horsies applies it after the commit.
+/// The apply can refuse the call when the transaction has already committed: `call_answer` reads its answer. A rollback
+/// leaves no call.
+pub struct CallsAfterCommit<'t, C: CallerConnection = StepConnection> {
+    connection: &'t mut C,
+}
+
+impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
@@ -904,14 +946,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     > {
         unimplemented!("API design crate")
     }
-    /// 1 to 1,000 unkeyed sends, written in the transaction.
-    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
-        &mut self,
-        calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
-        unimplemented!("API design crate")
-    }
-    /// 1 to 1,000 keyed sends, held.
+    /// 1 to 1,000 keyed sends.
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
@@ -947,16 +982,18 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     {
         unimplemented!("API design crate")
     }
-    /// Held: the signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
+    /// The signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
     /// the commit.
-    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, TransactionSignalReason> {
         unimplemented!("API design crate")
     }
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
+    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
         key: Once,
@@ -964,15 +1001,6 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
         unimplemented!("API design crate")
     }
-    /// An unkeyed rerun, written in the transaction.
-    pub async fn rerun<R: RunRef>(
-        &mut self,
-        source: &R,
-        reason: &str,
-    ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
-        unimplemented!("API design crate")
-    }
-    /// A keyed rerun, held.
     pub async fn rerun_keyed<R: RunRef>(
         &mut self,
         source: &R,
@@ -983,8 +1011,9 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     }
 }
 
-/// The caller's own transaction on a separate [`AppDatabase`] (`transaction_in`). Every call writes one outbox row
-/// and is held: horsies relays it after the commit. Nothing is written when the caller rolls back.
+/// The caller's own transaction on a separate [`AppDatabase`] (`transaction_in`). It has only
+/// [`after_commit`](OutboxTransaction::after_commit): no call can be a part of the commit of another database. Nothing is
+/// written when the caller rolls back.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
     connection: &'c mut C,
 }
@@ -994,6 +1023,19 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     pub fn connection(&mut self) -> &mut C {
         self.connection
     }
+    /// The calls that horsies applies after this transaction commits.
+    pub fn after_commit(&mut self) -> OutboxCallsAfterCommit<'_, C> {
+        unimplemented!("API design crate")
+    }
+}
+
+/// `tx.after_commit()` of a transaction on an app database: every call writes one outbox row and is held (`…Held`). horsies
+/// applies it on the horsies database after the commit. The apply can refuse the call: `call_answer` reads its answer.
+pub struct OutboxCallsAfterCommit<'t, C: CallerConnection> {
+    connection: &'t mut C,
+}
+
+impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
@@ -1050,14 +1092,16 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
         unimplemented!("API design crate")
     }
-    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> Result<SignalHeld<R>, OutboxCallReason> {
         unimplemented!("API design crate")
     }
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
+    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
         key: Once,
@@ -1171,7 +1215,7 @@ impl RunFilter {
     }
 }
 
-/// Schedules at run time. A schedule is declared in code (`Definitions::schedule`) or made at run time with
+/// Schedules at run time. A schedule is declared in code (`Definitions::schedules`) or made at run time with
 /// `schedules().create` (owned by data). `reason`: 1 to 1,024 bytes, kept with the command.
 #[derive(Debug)]
 pub struct Schedules {
@@ -1504,20 +1548,22 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
-    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
         unimplemented!("API design crate")
     }
-    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup
+    /// key (`SIGNAL.with(payload).dedup_key(text)`), so the same call again is safe after a lost reply. A signal with no
+    /// dedup key does not compile here.
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
+        signal: SignalCall<P, R, RepairBySameCall>,
+    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason> {
         unimplemented!("API design crate")
     }
     /// Starts a new run from the input of a failed, cancelled or deadline-passed run (`Origin::RerunOf`).

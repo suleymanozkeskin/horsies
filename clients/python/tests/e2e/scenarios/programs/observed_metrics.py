@@ -38,7 +38,7 @@ def program() -> Program:
     return cmp01_program(PLAN)
 
 
-@horsies.signal('obs01_letter', buffer_limit=4)
+@horsies.signal('obs01_letter', buffer_limit=4, match_key=horsies.MatchKey.REQUIRED)
 @dataclass(frozen=True)
 class Letter(horsies.Signal):
     text: str

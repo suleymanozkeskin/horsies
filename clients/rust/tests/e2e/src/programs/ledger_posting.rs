@@ -655,6 +655,7 @@ macro_rules! async_program {
                         panic!("post_entry insert: {error:?}");
                     }
                     match tx
+                        .now()
                         .send(Notify::call(NotifyIn {
                             entry_id: value.entry_id.clone(),
                         }))
@@ -664,6 +665,7 @@ macro_rules! async_program {
                         Err(reason) => panic!("post_entry send: {reason:?}"),
                     }
                     match tx
+                        .after_commit()
                         .start(Reconcile::call(ReconcileIn {
                             entry_id: value.entry_id.clone(),
                         }))
@@ -1216,13 +1218,13 @@ pub mod shared_thread {
             {
                 panic!("post_entry insert: {error:?}");
             }
-            match tx.send(Notify::call(NotifyIn {
+            match tx.now().send(Notify::call(NotifyIn {
                 entry_id: value.entry_id.clone(),
             })) {
                 Ok(_) => {}
                 Err(reason) => panic!("post_entry send: {reason:?}"),
             }
-            match tx.start(Reconcile::call(ReconcileIn {
+            match tx.after_commit().start(Reconcile::call(ReconcileIn {
                 entry_id: value.entry_id.clone(),
             })) {
                 Ok(_) => {}

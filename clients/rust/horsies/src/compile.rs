@@ -13,19 +13,20 @@ use horsies_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckProblem, CheckProblemCode as CoreCheckCode,
     CheckSeverity as CoreSeverity, CheckSubject, ClientCheckCode, ClientCheckProblem,
     DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings,
-    DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline,
-    DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest,
-    DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
-    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    DefinitionSite, DurableBodyScan, GRAPH_CHECK_INPUT_MAXIMUM, NoSourceCause, ProblemLocation,
+    DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions, DeclaredErrorCode,
+    DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber,
+    DeclaredOnStopRequest, DeclaredPlaceReuse, DeclaredPublishedValue, DeclaredQueue,
+    DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline,
+    DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes,
+    DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
+    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, DefinitionSite,
+    DurableBodyScan, GRAPH_CHECK_INPUT_MAXIMUM, NoSourceCause, ProblemLocation,
     RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall,
 };
 use horsies_core::definitions::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
-    DeclaredTaskOptions, ExecutionMode, RetentionFamily, RetryCodeScope, RunLimitBinding,
-    RunLimitScope, RunLimitWhenFull, TaskOptionsSpec, WaitTarget, WorkflowForm,
+    DeclaredTaskOptions, ExecutionMode, PlaceReuseStart, RetentionFamily, RetryCodeScope,
+    RunLimitBinding, RunLimitScope, RunLimitWhenFull, TaskOptionsSpec, WaitTarget, WorkflowForm,
 };
 use horsies_core::host::{
     AppCodeParts, DatabaseStepBody, GraphNodeKind, StoredValueOwner, StoredValueTypeCheck,
@@ -35,13 +36,16 @@ use horsies_core::refusal::RegisteredName;
 
 use crate::child_nesting::{NestedRun, NestingWalk, nesting_of_check_input};
 use crate::client::{ChildProcessStart, Cluster, ValueCodec};
-use crate::definitions::{BodyRead, Cap, ExecutionKind, OnStopRequest, Retention, WhenFull};
+use crate::definitions::{
+    BodyRead, Cap, ExecutionKind, OnStopRequest, PlaceReuseDelay, Retention, WhenFull,
+};
 use crate::graph_build::{BuildStopped, BuiltGraph};
 use crate::input_shape::InputShape;
 use crate::registry::{
     CallSpecs, CodeScheduleEntry, DatabaseStepEntry, DurableFunctionSpecData, EndHookTargetData,
-    ExecutionData, PatternData, Registry, RetryData, RetryPolicy, RunLimitData, ScheduleTargetKind,
-    ScopeData, StoredValueLimit, TaskEntry, WaitTargetData, WorkflowEntry, WorkflowKindEntry,
+    ExecutionData, PatternData, Registry, RetryData, RetryPolicy, RunLimitData, ScheduleSetEntry,
+    ScheduleTargetKind, ScopeData, StoredValueLimit, TaskEntry, WaitTargetData, WorkflowEntry,
+    WorkflowKindEntry,
 };
 
 /// Unit factor: the nanoseconds of one day (86,400 seconds of 10^9 nanoseconds).
@@ -490,6 +494,17 @@ fn run_limit_key_problems(registry: &Registry) -> Vec<ClientCheckProblem> {
     of_tasks.chain(of_workflows).collect()
 }
 
+fn declared_place_reuse(reuse: PlaceReuseDelay) -> DeclaredPlaceReuse {
+    let (delay, counts_from) = match reuse {
+        PlaceReuseDelay::FromTake(delay) => (delay, PlaceReuseStart::Take),
+        PlaceReuseDelay::FromEnd(delay) => (delay, PlaceReuseStart::HolderEnd),
+    };
+    DeclaredPlaceReuse {
+        delay_micros: DeclaredNumber::microseconds_of(delay),
+        counts_from,
+    }
+}
+
 /// Adds the declaration of the run limit `limit` to `seen` when `seen` does not hold the same declaration: each distinct
 /// declaration is listed once. Two declarations of one name with different settings are two entries, and the core
 /// reports the repeated name (`RUN_LIMIT_NAME_REPEATED`).
@@ -498,7 +513,7 @@ fn collect_run_limit(limit: &RunLimitData, seen: &mut Vec<DeclaredRunLimit>) {
     let declaration = DeclaredRunLimit {
         name: limit.name.to_owned(),
         initial_max_open: DeclaredNumber::from(limit.initial_max_open),
-        place_reuse_after_micros: limit.place_reuse_delay.map(DeclaredNumber::microseconds_of),
+        place_reuse: limit.place_reuse_delay.map(declared_place_reuse),
         when_full: match limit.when_full {
             WhenFull::Wait => RunLimitWhenFull::Wait,
             WhenFull::Refuse => RunLimitWhenFull::Refuse,
@@ -1477,6 +1492,30 @@ fn compile_code_schedule(
     })
 }
 
+/// The declared schedule set of the app. A schedule that does not compile is left out, and its problem is listed.
+fn declared_code_schedules(
+    registry: &Registry,
+    problems: &mut Vec<CheckProblem>,
+    client_problems: &mut Vec<ClientCheckProblem>,
+) -> DeclaredCodeSchedules {
+    let ScheduleSetEntry::Set {
+        name,
+        schedules,
+        site,
+    } = &registry.schedules
+    else {
+        return DeclaredCodeSchedules::NoSet;
+    };
+    DeclaredCodeSchedules::Set(DeclaredScheduleSet {
+        name: name.clone(),
+        schedules: schedules
+            .iter()
+            .filter_map(|entry| compile_code_schedule(entry, registry, problems, client_problems))
+            .collect(),
+        site: site.clone(),
+    })
+}
+
 fn push_retention_class(
     classes: &mut Vec<DeclaredRetentionClass>,
     family: RetentionFamily,
@@ -1663,23 +1702,18 @@ pub(crate) fn stored_value_limit_of(cluster: &Cluster) -> StoredValueLimit {
 
 /// The call specs that the bodies of the app read: the stored options texts of the steps and the stored value limit of
 /// the cluster (`stored_value_limit_of`).
-fn call_specs_of(
-    registry: &Registry,
-    declared: &DeclaredTasks,
-    cluster: &Cluster,
-) -> Arc<CallSpecs> {
+fn call_specs_of(registry: &Registry, declared: &DeclaredTasks) -> Arc<CallSpecs> {
     Arc::new(registry.call_specs_with(
         &declared.task_option_texts,
         &declared.db_step_option_texts,
-        stored_value_limit_of(cluster),
+        stored_value_limit_of(&registry.cluster),
     ))
 }
 
-/// Makes the declared definitions and the code parts of `registry`, under the cluster settings `cluster`, optional
+/// Makes the declared definitions and the code parts of `registry`, under its cluster settings, the optional
 /// value codec `codec`, optional child start hook `child_start`, and the panic strategy `panic_strategy` of the build.
 pub(crate) fn compile(
     registry: &Registry,
-    cluster: &Cluster,
     codec: Option<&Arc<dyn ValueCodec>>,
     child_start: Option<&ChildProcessStart>,
     panic_strategy: PanicStrategy,
@@ -1692,7 +1726,7 @@ pub(crate) fn compile(
     let mut value_types: ValueTypes = BTreeMap::new();
 
     let mut declared = declared_tasks(registry, &mut run_limits);
-    let specs = call_specs_of(registry, &declared, cluster);
+    let specs = call_specs_of(registry, &declared);
     let core_codec = crate::bodies::core_codec_of(codec);
     let (tasks, database_steps) = task_bodies(registry, &specs, &mut value_types);
 
@@ -1718,17 +1752,11 @@ pub(crate) fn compile(
         ..
     } = outputs;
 
-    let code_schedules: Vec<DeclaredCodeSchedule> = registry
-        .schedules
-        .iter()
-        .filter_map(|entry| {
-            compile_code_schedule(entry, registry, &mut problems, &mut client_problems)
-        })
-        .collect();
+    let code_schedules = declared_code_schedules(registry, &mut problems, &mut client_problems);
 
     let definitions = DeclaredDefinitions {
         queues: declared_queues(registry),
-        retention_classes: retention_classes(registry, &code_schedules),
+        retention_classes: retention_classes(registry, code_schedules.listed()),
         default_retention: registry
             .default_retention
             .explicit()
@@ -1739,7 +1767,7 @@ pub(crate) fn compile(
         workflows,
         workflow_versions,
         code_schedules,
-        cluster_settings: declared_cluster_settings(cluster),
+        cluster_settings: declared_cluster_settings(&registry.cluster),
         site: DefinitionSite::NotCaptured,
     };
     let parts = AppCodeParts {
@@ -1768,6 +1796,22 @@ mod tests {
     const DAY: Duration = Duration::from_secs(86_400);
 
     /// A window of whole days crosses as its days.
+    /// Each form of the reuse delay reaches the core with its length and with the point from which it counts.
+    #[test]
+    fn a_reuse_delay_is_declared_with_the_point_from_which_it_counts() {
+        let delay = std::time::Duration::from_secs(3);
+        let declared = |reuse| super::declared_place_reuse(reuse);
+        let take = declared(crate::definitions::PlaceReuseDelay::FromTake(delay));
+        let end = declared(crate::definitions::PlaceReuseDelay::FromEnd(delay));
+        assert_eq!(take.counts_from, super::PlaceReuseStart::Take);
+        assert_eq!(end.counts_from, super::PlaceReuseStart::HolderEnd);
+        assert_eq!(
+            take.delay_micros,
+            super::DeclaredNumber::microseconds_of(delay)
+        );
+        assert_eq!(end.delay_micros, take.delay_micros);
+    }
+
     #[test]
     fn a_cluster_window_of_whole_days_crosses_as_its_days() {
         assert_eq!(declared_days(7 * DAY), DeclaredNumber::Whole(7));

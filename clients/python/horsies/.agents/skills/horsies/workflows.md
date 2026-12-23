@@ -162,13 +162,13 @@ Rules of a durable function:
 | `await ctx.run_database_step(db_task, input)` | Run a `@horsies.database_step_task` inside the step transaction. Its writes commit once, together with the record of the step. It follows the retry policy of the task. A shared group with `database_step_connections=0` runs none; with no setting the group has the connections that it needs. |
 | `await ctx.run_child(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `await ctx.start_child(workflow, input, when_parent_ends=ChildAtParentEnd.CANCEL)` | Start a child with no wait. Gives a `ChildPending` (a `Pending` with `run`, the child's typed run ref). `KEEP_RUNNING` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(pending.run, payload)`. |
-| `await ctx.wait_first(m1, m2, ..., until=...)` | The first of 1 to 8 members, or `until`. The answer is `First(x)`, `Second(x)`, ..., or `TimeReached`. |
+| `await ctx.wait_first(m1, m2, ..., until=...)` | The first of 1 to 8 members, or `until`. The answer is `First(x)`, `Second(x)`, ..., or `TimeReached`. The other members go on; with `others=horsies.OtherMembers.STOP` the open steps and children among them are stopped, and the answer comes when they have ended. |
 | `await ctx.wait_all(p1, p2, ...)` | Every member (`Pending`, `ChangeOf.end(...)`). Optional `on_signal=` and `until=`. `until=` is required when `on_signal=` is given or a member is a `ChangeOf` member (`WAIT_NEEDS_UNTIL`). Without it the body raises a defect and the run is quarantined. |
 | `await ctx.wait_all_list(pendings)` | A list of 1 to 10,000 members. |
 | `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `timedelta` or a `datetime`. |
 | `await ctx.stop_steps(*pendings)` | Ask open steps and children to stop. |
 | `await ctx.now()`, `await ctx.new_id()`, `await ctx.record(fn)` | Recorded time, UUID and value. `fn` does no I/O and calls no horsies. Name its return type: a `lambda` gives plain JSON (a dataclass comes back as a `dict`). |
-| `await ctx.patch_applies(PATCH)` | True in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
+| `await ctx.patch_applies(PATCH)` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `ctx.new_segment(workflow, input)` | Gives `Ok(NewSegment)` or `Err(...)`. `return` the `NewSegment`: the run continues in a fresh record with the same run id (long-lived loops). Called alone it does nothing, and the segment fills (`SEGMENT_FULL`). |
 
 Wait members: `Signal.arrival(match_key=...)`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
@@ -215,17 +215,18 @@ async def record_sale(tx: AsyncCallerTransaction, input: Item) -> TaskResult[str
 - List it in `Definitions(tasks=(...))`. A durable body runs it with `await ctx.run_database_step(record_sale, item)`. The tables are in the horsies database.
 - `tx.connection.execute(sql, params)` takes `$1` placeholders and gives a list of tuples with untyped columns. It is not psycopg: `%s` and a cursor belong to the connection of your own transaction. A parameter is `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, an aware `datetime`, a `dict` or a `list` (`jsonb`). Cast a value or a column of another type in the SQL (`$1::numeric`, `amount::text`).
 - A returned error, an exception or the timeout rolls the writes back. After a failed statement, let the exception leave the body or return an error, never a value: nothing of the transaction can commit. A deadlock ends the step `UNHANDLED_EXCEPTION` too: list that code in `retry=` when the body can meet one.
-- The body can run again after a lost connection, so it does nothing but SQL and calls of `tx` (`tx.send`, `tx.start`, `tx.signal`).
+- The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now` and `tx.after_commit`.
 
 ### Signals
 
-- Declare a signal class: a frozen dataclass that extends `Signal` (no reply) or `Signal[R]` (reply type `R`), under `@horsies.signal(name, buffer_limit=1..10000)`.
+- Declare a signal class: a frozen dataclass that extends `Signal` (no reply) or `Signal[R]` (reply type `R`), under `@horsies.signal(name, buffer_limit=1..10000, match_key=MatchKey.NOT_TAKEN)`.
   List it in `signals=(...)` of each workflow that waits for it.
-- Send: `await app.signal(run, Approval(by='ann'), match_key=None, dedup_key=None)`. A buffered signal waits until a wait takes it.
+- Send: `await app.signal(run, Approval(by='ann'), dedup_key=None)`. A buffered signal waits until a wait takes it.
   `dedup_key` makes a repeat of the same signal write nothing (`DUPLICATE`). The same key with another payload gives `NotSignaled(SignalDedupKeyConflict)`. A signal to an ended run gives `NotSignaled(RunAlreadyEnded)`. A payload that does not fit the fields of the signal gives `InvalidCall` with `PAYLOAD_REFUSED`.
-- `app.signal_or_start(workflow, input, payload, key=Once(...))` signals the open run of the key, or starts it with the signal.
+- `app.signal_or_start(workflow, input, payload, key=Once(...), dedup_key=text)` signals the open run of the key, or starts it with the signal.
+  `dedup_key` is required: after a lost reply (`MaybeSignaledOrStarted`) make the same call again. In `app.transaction` and in a durable body it is optional.
 - A reply: the body calls `ctx.reply(received, value)` once. The sender calls `app.wait_reply(signaled.sent, max_wait=...)`. A signal with a reply goes only to a durable function.
-- `match_key` routes: `Approval.arrival(match_key='order-1')` takes only a signal sent with that key. With no `match_key`, a wait takes only signals sent with no key.
+- A match key routes a signal to the wait with the same key. Declare it: `@horsies.signal('paid', buffer_limit=5, match_key=horsies.MatchKey.REQUIRED)`. Each send and each wait then gives the key: `app.signal(run, Paid(...), match_key='order-1')`, `Paid.arrival(match_key='order-1')`. A signal with `MatchKey.NOT_TAKEN` (the default) takes none. A send of the other form gives `InvalidCall` (`SIGNAL_MATCH_KEY_MISSING`, `SIGNAL_MATCH_KEY_NOT_TAKEN`). A wait of the other form quarantines the run; in a graph, `horsies check` reports it.
 
 ### Published values
 
@@ -236,7 +237,7 @@ A reader calls `app.published(run, STAGE)` (latest value) or `app.wait_published
 
 A start runs the version that it names, and the run keeps it. A rerun runs the version of its source. Deploy a new version beside the old one: list both in `Definitions(workflows=(...))`.
 Do not remove a version that has open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`).
-Declare a `Patch('name')` in `patches=(...)` for a small change of an existing body, and branch on `ctx.patch_applies(patch)`. Call it at one place and keep the answer in a variable: each call answers for its own place in the record, so one run can get False and later True.
+Declare a `Patch('name')` in `patches=(...)` for a small change of an existing body, and branch on `ctx.patch_applies(patch)`. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch.
 A replay that finds a different step than the record quarantines the run (see `monitoring.md`). A run input or a recorded value that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops.replay_test(max_runs=...)` finds such runs before a deploy, and `horsies check --live` reports a changed output type of a task, a step or a workflow version (`STORED_OUTCOME_TYPE_CHANGED`).
 `app.move_to_version(run, version=2, reason=...)` moves an open run to another version. The next wake-up replays on that version. A quarantined run has no wake-up until you unblock it, so move it first and then unblock it.

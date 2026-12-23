@@ -604,7 +604,7 @@ export function program(mode: Mode): Program {
     const number = await recordDbStepStart("post_entry", value.entryId);
 
     await tx.connection.query(INSERT_ROW, [value.entryId, "post", number]);
-    const sent = await tx.send(notify, { entryId: value.entryId });
+    const sent = await tx.now.send(notify, { entryId: value.entryId });
 
     assert.equal(sent.kind, "SENT_ON_COMMIT", JSON.stringify(sent));
 
@@ -612,7 +612,7 @@ export function program(mode: Mode): Program {
       throw new Error(`post_entry: send gave ${JSON.stringify(sent)}`);
     }
 
-    const started = await tx.start(reconcile, { entryId: value.entryId });
+    const started = await tx.afterCommit.start(reconcile, { entryId: value.entryId });
 
     assert.equal(started.kind, "START_HELD", JSON.stringify(started));
 

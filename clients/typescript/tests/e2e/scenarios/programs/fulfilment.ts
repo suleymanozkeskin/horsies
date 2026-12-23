@@ -144,6 +144,7 @@ export const Approved = defineSignal({
   name: "approved",
   payload: h.object({ approver: h.string() }),
   bufferLimit: 4,
+  matchKey: "REQUIRED",
 });
 
 export function reportOf(summary: SummaryIn): BatchReport {

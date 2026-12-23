@@ -5,8 +5,8 @@
 use std::fmt;
 
 use horsies_core::host::{
-    DurableHandle, DurableStepOutcome, ReceivedSignal, WaitAllAnswer, WaitAllMemberAnswer,
-    WaitFirstAnswer,
+    DurableHandle, DurableStepOutcome, OtherMembers, ReceivedSignal, WaitAllAnswer,
+    WaitAllMemberAnswer, WaitFirstAnswer,
 };
 use horsies_core::operations::wire::context::request_members::WaitMemberWire;
 use horsies_core::values::ValueCodec as CoreValueCodec;
@@ -29,6 +29,7 @@ use crate::outcomes::{
     StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
 };
 use crate::reasons::*;
+use crate::registry::Bound;
 use crate::run_ops::WorkflowOps as _;
 use crate::runs::{
     AttemptWorker, ChangeToken, ChildOutcome, DurableRunRef, GraphRunRef, Origin, QuarantineId,
@@ -176,20 +177,22 @@ impl NoWaitApp {
         crate::calls::start_batch_keyed(&self.runner, &self.specs, items).await
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
-    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
     ) -> SignalOutcome<R, NoWaitSignalReason, LostReply<K>> {
         crate::calls::signal(&self.runner, run, signal).await
     }
-    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup
+    /// key (`SIGNAL.with(payload).dedup_key(text)`), so the same call again is safe after a lost reply. A signal with no
+    /// dedup key does not compile here.
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason, LostReply<K>> {
+        signal: SignalCall<P, R, RepairBySameCall>,
+    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason> {
         crate::calls::signal_or_start(&self.runner, &self.specs, call, key, signal).await
     }
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
@@ -2098,7 +2101,7 @@ impl WorkflowContext {
     ) -> StepOutcome<T, E> {
         durable_calls::run_inline_step(&self.inner, call, hooks).await
     }
-    /// Reads and writes tables of the horsies database in the step's transaction: once, with the record of the step.
+    /// Reads and writes tables in the horsies database and records the step in one transaction, exactly once.
     pub async fn run_database_step<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: DatabaseStepCall<In, T, E>,
@@ -2184,7 +2187,7 @@ impl WorkflowContext {
     ) -> Result<KeyedStarted<S::Run>, RecordedKeyedNewRunReason> {
         crate::recorded_calls::start_keyed(&self.inner, call, key).await
     }
-    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
@@ -2192,7 +2195,8 @@ impl WorkflowContext {
         crate::recorded_calls::signal(&self.inner, run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. Recorded.
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// The dedup key is optional here: the record of this run holds the call, so a replay sends no second signal.
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         call: S,
         key: Once,
@@ -2220,47 +2224,47 @@ impl WorkflowContext {
     pub async fn reply<P, R: Value>(&self, received: &SignalReceived<P, R>, value: R) {
         crate::recorded_calls::reply(&self.inner, received, value).await;
     }
-    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). A wait never
-    /// stops work: the other members stay as they are.
+    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). The other members go
+    /// on: `wait_first_and_stop_others` stops them.
     pub async fn wait_first<M: WaitFirstMembers>(
         &self,
         members: M,
         until: impl TimeBound,
     ) -> M::Answer {
-        let wires = members
-            .to_wait_wires(CallName::Wait)
-            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
-        let answer = durable_calls::run_wait_first(
-            &self.inner,
-            wires,
-            crate::sealed::BoundSource::to_bound(&until),
-        )
-        .await;
-        let codec = self.inner.codec.as_ref();
-        self.inner
-            .reading(|| members.decode_wait_first(answer, codec))
+        let until = crate::sealed::BoundSource::to_bound(&until);
+        self.first_of(members, until, OtherMembers::LetRun).await
+    }
+    /// As `wait_first`, and stops the open steps and child runs among the members that did not come first (every one
+    /// when `until` passed), as `stop_steps` does. The answer comes when they have ended, so the body never goes on
+    /// beside one.
+    pub async fn wait_first_and_stop_others<M: WaitFirstMembers>(
+        &self,
+        members: M,
+        until: impl TimeBound,
+    ) -> M::Answer {
+        let until = crate::sealed::BoundSource::to_bound(&until);
+        self.first_of(members, until, OtherMembers::Stop).await
     }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
-    /// instant). A wait never stops work: the other members stay as they are.
+    /// instant). The other members go on: `wait_first_list_and_stop_others` stops them.
     pub async fn wait_first_list<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
         until: impl TimeBound,
     ) -> FirstOfList<M::Answer> {
-        let wires = members
-            .iter()
-            .map(|member| member.to_wait_member_wire(CallName::Wait))
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
-        let answer = durable_calls::run_wait_first(
-            &self.inner,
-            wires,
-            crate::sealed::BoundSource::to_bound(&until),
-        )
-        .await;
-        let codec = self.inner.codec.as_ref();
-        self.inner
-            .reading(|| decode_wait_first_list(&members, answer, codec))
+        let until = crate::sealed::BoundSource::to_bound(&until);
+        self.first_of_list(members, until, OtherMembers::LetRun)
+            .await
+    }
+    /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
+    /// `wait_first_and_stop_others` does. At most 1,000 members are steps or child runs.
+    pub async fn wait_first_list_and_stop_others<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: impl TimeBound,
+    ) -> FirstOfList<M::Answer> {
+        let until = crate::sealed::BoundSource::to_bound(&until);
+        self.first_of_list(members, until, OtherMembers::Stop).await
     }
     /// Waits for every pending member (1 to 8); answers their ends in order.
     pub async fn wait_all<M: WaitAllMembers>(&self, pending: M) -> M::Answers {
@@ -2439,8 +2443,9 @@ impl WorkflowContext {
     pub async fn new_id(&self) -> uuid::Uuid {
         durable_calls::new_id(&self.inner).await
     }
-    /// Records and answers whether `patch` applies to this run: true in a run that reaches this call after the deploy
-    /// that adds the patch, false in a run that passed this point before it. A replay gives the recorded answer.
+    /// Records and answers whether `patch` applies to this run: true in a run that first asks for it after the deploy
+    /// that adds the patch, false in a run that passed that first call before the deploy. The first call decides: each
+    /// later call gives the same answer, until a new segment.
     pub async fn patch_applies(&self, patch: Patch) -> bool {
         durable_calls::patch_applies(&self.inner, patch.name()).await
     }
@@ -2559,6 +2564,38 @@ impl WorkflowContext {
 }
 
 impl WorkflowContext {
+    /// The first of `members` or `until`, with `others` for the members that did not come first.
+    async fn first_of<M: WaitFirstMembers>(
+        &self,
+        members: M,
+        until: Bound,
+        others: OtherMembers,
+    ) -> M::Answer {
+        let wires = members
+            .to_wait_wires(CallName::Wait)
+            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
+        let answer = durable_calls::run_wait_first(&self.inner, wires, until, others).await;
+        let codec = self.inner.codec.as_ref();
+        self.inner
+            .reading(|| members.decode_wait_first(answer, codec))
+    }
+    /// As `first_of`, for a runtime-length list.
+    async fn first_of_list<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: Bound,
+        others: OtherMembers,
+    ) -> FirstOfList<M::Answer> {
+        let wires = members
+            .iter()
+            .map(|member| member.to_wait_member_wire(CallName::Wait))
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap_or_else(|invalid| durable_calls::defect_on_invalid(CallName::Wait, invalid));
+        let answer = durable_calls::run_wait_first(&self.inner, wires, until, others).await;
+        let codec = self.inner.codec.as_ref();
+        self.inner
+            .reading(|| decode_wait_first_list(&members, answer, codec))
+    }
     pub(crate) fn new(
         handle: horsies_core::host::DurableContextHandle,
         specs: std::sync::Arc<crate::registry::CallSpecs>,

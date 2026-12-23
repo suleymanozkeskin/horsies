@@ -147,7 +147,7 @@ verb = "signal_or_start"
 fact = "maybe"
 params = ["R", "S", "Reason"]
 fields = { run = "R (the run a start would make)", reason = "LostReply or OutcomeUnknowable" }
-meaning = "The call may have committed. With a dedup key (retry SAME_CALL_AGAIN) the same call again is safe: a signal that was written answers delivery DUPLICATE. With no dedup key (retry ONLY_AS_REPEAT) no call can repair it: app.repeat does not take it, and the same call again signals the open run of the key once more, so the run can get the signal twice. Give a dedup key to make the call repairable."
+meaning = "The call may have committed. After a lost reply (retry SAME_CALL_AGAIN) the same call again is safe: its dedup key stops a second signal, and a signal that was written answers delivery DUPLICATE."
 
 [outcome.Rerun]
 verb = "rerun"
@@ -277,7 +277,7 @@ meaning = "The command was not applied."
 verb = "command"
 fact = "maybe"
 params = ["Reason"]
-fields = { reason = "LostReplyCallingAgain (LostReply with ONLY_AS_REPEAT; the same call again)" }
+fields = { reason = "LostReplyReadsTheState (LostReply with SAME_CALL_READS_THE_STATE)" }
 meaning = "The command may have been applied. app.repeat does not take it. A command sets a state, so the same command again is safe: when the first command was applied, the second one finds the state set and answers so (a schedule change writes the same values again and answers Applied); when it was not, the second one applies now. The `called_again` text of each command row states its answers."
 
 [outcome.EndRequestRecorded]
@@ -326,7 +326,7 @@ meaning = "No schedule was created."
 verb = "schedules.create"
 fact = "maybe"
 params = ["Reason"]
-fields = { reason = "LostReplyCallingAgain (LostReply with ONLY_AS_REPEAT; the same call again)" }
+fields = { reason = "LostReplyReadsTheState (LostReply with SAME_CALL_READS_THE_STATE)" }
 meaning = "The create may have committed. app.repeat does not take it. The same call again is safe: it answers ScheduleNameTaken when the first create committed (another create of the name answers the same), and Created when it did not."
 
 [outcome.Fired]
@@ -352,7 +352,7 @@ meaning = "The fire time made no run."
 verb = "schedules.fire"
 fact = "maybe"
 params = ["Reason"]
-fields = { reason = "LostReplyCallingAgain (LostReply with ONLY_AS_REPEAT; the same call again)" }
+fields = { reason = "LostReplyReadsTheState (LostReply with SAME_CALL_READS_THE_STATE)" }
 meaning = "The fire may have committed. app.repeat does not take it. The same call again is safe: the schedule name and the fire time fix the id of the run, so it answers AlreadyFired with that run when the first fire committed, and Fired when it did not. After a change of the input or the target of the schedule, a fired time answers NotFired(FireTimeTakenByAnotherRun) with that run."
 
 [outcome.ReaderRegistered]
@@ -514,12 +514,18 @@ params = ["S"]
 fields = { state = "WorkflowRunStateCode" }
 meaning = "max_wait passed with no newer state. One name per wait."
 
+[outcome.NoMoreValues]
+verb = "wait_published"
+fact = "answer"
+fields = { end = "RunEndKind" }
+meaning = "The run ended, and it published no value after the given token (or none, with no token). An ended run cannot publish, so no later wait finds one."
+
 [outcome.NoNewValueYet]
 verb = "wait_published"
 fact = "answer"
 params = ["S"]
 fields = { state = "the state code of the run" }
-meaning = "No newer value within max_wait, or the run ended with none (state says which)."
+meaning = "max_wait passed on an open run with no newer value. One name per wait."
 
 [outcome.OutputRead]
 verb = "wait_output"

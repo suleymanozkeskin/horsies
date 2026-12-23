@@ -244,7 +244,7 @@ fn app() -> AppDefinitions {
         run_limits: vec![RunLimitDeclaration {
             name: LIMIT.to_owned(),
             initial_max_open: 5,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Wait,
             key_field: None,
             scope: RunLimitScope::WholeLimit,
@@ -261,7 +261,7 @@ fn app() -> AppDefinitions {
         ],
         workflows: workflow_declarations(),
         workflow_versions: version_declarations(),
-        code_schedules: Vec::new(),
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,

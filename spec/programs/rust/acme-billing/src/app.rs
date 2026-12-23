@@ -4,7 +4,7 @@
 use std::time::Duration;
 
 use horsies::{
-    Client, Config, Database, Definitions, InvalidConfig, Retention, Scheduler,
+    Client, Config, Database, Definitions, InvalidConfig, Retention, ScheduleSet,
     SharedAsyncProcesses, SharedProcessSpec, Worker, WorkflowPolicy,
 };
 
@@ -32,8 +32,12 @@ pub fn definitions() -> Definitions {
         .task::<FinalizeReconciliation>()
         .durable_function::<InvoiceLifecycle>()
         .graph::<NightlyReconcile>()
-        .schedule(daily_reconcile())
-        .schedule(hourly_dunning_sweep())
+        // The schedules have a name of their own, so another service on this database keeps its schedules.
+        .schedules(
+            ScheduleSet::new("billing")
+                .schedule(daily_reconcile())
+                .schedule(hourly_dunning_sweep()),
+        )
         // The retention default of the app lives with the definitions, so `horsies check` prints
         // it.
         .default_retention(Retention::days(14))
@@ -64,10 +68,8 @@ pub fn create_api_app(database_url: &str) -> Result<Client, InvalidConfig> {
     Client::create(definitions(), config)
 }
 
-/// The worker and scheduler client of the background process.
+/// The worker client of the background process. It runs the scheduler, because the definitions have schedules.
 pub fn create_worker_app(database_url: &str) -> Result<Client, InvalidConfig> {
-    let config = Config::new(Database::new(database_url))
-        .worker(worker())
-        .scheduler(Scheduler::new());
+    let config = Config::new(Database::new(database_url)).worker(worker());
     Client::create(definitions(), config)
 }
