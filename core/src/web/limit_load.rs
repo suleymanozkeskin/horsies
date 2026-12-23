@@ -25,7 +25,8 @@ use super::recent_tasks::WINDOW_RUNS;
 use super::time_text::utc;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::limit_load::{
-    read_limit_load, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan, LoadWindow, SpanStanding,
+    read_limit_load, CoolingPlace, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan, LoadWindow,
+    SpanStanding,
 };
 
 /// The chart draws the time of the runs that the Tasks page counts, and reads as
@@ -120,8 +121,9 @@ fn span_at(
         SpanStanding::InLine => SpanAt::Waits,
         SpanStanding::NotArrived => SpanAt::Nothing,
         SpanStanding::HoldsPlace { taken_from } if at >= taken_from => SpanAt::Holds,
-        // It got the place at a time that no row keeps; now it has it.
-        SpanStanding::HoldsPlace { .. } if at >= as_of => SpanAt::Cools,
+        // It got the place at a time that no row keeps. Now it is not in line
+        // any more, and its place counts as one that cools down.
+        SpanStanding::HoldsPlace { .. } if at >= as_of => SpanAt::Nothing,
         SpanStanding::HoldsPlace { .. } => SpanAt::Waits,
         SpanStanding::Ended { ended_at } if at >= ended_at => {
             // A time past the range of the clock is never reached.
@@ -165,8 +167,83 @@ fn other_lines(limit: &LimitSpans) -> Vec<KeyLine> {
         .collect()
 }
 
-/// The load of `limit` at `instants`, whose last one is `as_of`. Each run is
-/// looked at once for each instant, and each key is found once for each run.
+/// The places that cool down now after a run that `limit` does not hold as a
+/// span, the oldest takes of each key. With them, the last point has the cooling
+/// places that the limit has now.
+fn other_cooling(limit: &LimitSpans, reuse: TimeDelta, as_of: DateTime<Utc>) -> Vec<CoolingPlace> {
+    let mut after_a_span: HashMap<Uuid, usize> = HashMap::new();
+    for span in &limit.spans {
+        if span_at(span, reuse, as_of, as_of) == SpanAt::Cools {
+            *after_a_span.entry(span.key_digest).or_default() += 1;
+        }
+    }
+    let mut places: HashMap<Uuid, Vec<CoolingPlace>> = HashMap::new();
+    for place in &limit.cooling {
+        places.entry(place.key_digest).or_default().push(*place);
+    }
+    places
+        .into_iter()
+        .flat_map(|(key, mut places)| {
+            places.sort_unstable_by_key(|place| place.taken_at);
+            let of_spans = after_a_span.get(&key).copied().unwrap_or(0);
+            places.truncate(places.len().saturating_sub(of_spans));
+            places
+        })
+        .collect()
+}
+
+/// The load of one limit while its runs are counted.
+struct LoadCount {
+    points: Vec<LoadPointView>,
+    /// For each key, the instants at which a run of it holds, cools or waits.
+    in_use: HashMap<Uuid, Vec<bool>>,
+}
+
+impl LoadCount {
+    fn new(instants: &[DateTime<Utc>]) -> Self {
+        let empty = |at: &DateTime<Utc>| LoadPointView {
+            at: *at,
+            held: 0,
+            cooling: 0,
+            waiting: 0,
+            ceiling: 0,
+        };
+        Self {
+            points: instants.iter().map(empty).collect(),
+            in_use: HashMap::new(),
+        }
+    }
+
+    /// Counts `runs` runs of `key` that do the same at each instant.
+    fn add(&mut self, key: Uuid, runs: u32, does: impl Fn(DateTime<Utc>) -> SpanAt) {
+        let instants = self.points.len();
+        let key_in_use = self
+            .in_use
+            .entry(key)
+            .or_insert_with(|| vec![false; instants]);
+        for (point, in_use) in self.points.iter_mut().zip(key_in_use) {
+            match does(point.at) {
+                SpanAt::Nothing => continue,
+                SpanAt::Waits => point.waiting += runs,
+                SpanAt::Holds => point.held += runs,
+                SpanAt::Cools => point.cooling += runs,
+            }
+            *in_use = true;
+        }
+    }
+
+    /// The points, each with the places of the keys in use at its instant.
+    fn finish(mut self, max_open: i32) -> Vec<LoadPointView> {
+        for key in self.in_use.values() {
+            for (point, in_use) in self.points.iter_mut().zip(key) {
+                point.ceiling += i64::from(max_open) * i64::from(*in_use);
+            }
+        }
+        self.points
+    }
+}
+
+/// The load of `limit` at `instants`, whose last one is `as_of`.
 fn points_of(
     limit: &LimitSpans,
     instants: &[DateTime<Utc>],
@@ -174,46 +251,20 @@ fn points_of(
 ) -> Vec<LoadPointView> {
     // A reuse time past the range of a time difference never ends.
     let reuse = TimeDelta::from_std(limit.place_reuse).unwrap_or(TimeDelta::MAX);
-    let mut points: Vec<LoadPointView> = instants
-        .iter()
-        .map(|at| LoadPointView {
-            at: *at,
-            held: 0,
-            cooling: 0,
-            waiting: 0,
-            ceiling: 0,
-        })
-        .collect();
-    // For each key, the instants at which a run of it holds, cools or waits.
-    let mut in_use: HashMap<Uuid, Vec<bool>> = HashMap::new();
-    let unused = || vec![false; instants.len()];
+    let mut load = LoadCount::new(instants);
     for span in &limit.spans {
-        let key = in_use.entry(span.key_digest).or_insert_with(unused);
-        for (point, key_in_use) in points.iter_mut().zip(key) {
-            match span_at(span, reuse, point.at, as_of) {
-                SpanAt::Nothing => continue,
-                SpanAt::Waits => point.waiting += 1,
-                SpanAt::Holds => point.held += 1,
-                SpanAt::Cools => point.cooling += 1,
-            }
-            *key_in_use = true;
-        }
+        load.add(span.key_digest, 1, |at| span_at(span, reuse, at, as_of));
     }
     for line in other_lines(limit) {
-        in_use
-            .entry(line.key_digest)
-            .or_insert_with(unused)
-            .fill(true);
-        for point in &mut points {
-            point.waiting += line.in_line;
-        }
+        load.add(line.key_digest, line.in_line, |_| SpanAt::Waits);
     }
-    for key in in_use.values() {
-        for (point, key_in_use) in points.iter_mut().zip(key) {
-            point.ceiling += i64::from(limit.max_open) * i64::from(*key_in_use);
-        }
+    for place in other_cooling(limit, reuse, as_of) {
+        load.add(place.key_digest, 1, |at| match at >= place.taken_at {
+            true => SpanAt::Cools,
+            false => SpanAt::Nothing,
+        });
     }
-    points
+    load.finish(limit.max_open)
 }
 
 /// The value at `percent` of the sorted `waits`: the smallest value that at
