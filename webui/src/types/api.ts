@@ -623,10 +623,68 @@ export interface RunLimit {
   max_open: number;
   when_full: 'WAIT' | 'REFUSE';
   place_reuse_after_seconds: number | null;
-  holders: number;
-  waiters: number;
-  active_keys: number;
+  /** The input field that keys the limit; `null`: no field keys it. */
+  key_field: string | null;
+  /** The keys that hold, cool or wait. */
+  keys_in_use: number;
+  /** The keys whose places are all held or cooling. */
+  full_keys: number;
+  /** The places whose holder may run. */
+  held: number;
+  /** The places that no run may use yet. */
+  cooling: number;
+  waiting: number;
+  /** Whether the counts stopped before the last key in use. */
+  capped: boolean;
 }
+
+/** What a key of a run limit is. */
+export type LimitKeyText =
+  | { kind: 'WHOLE_LIMIT' }
+  | { kind: 'SHOWN'; value: string | number }
+  /** The key is the run that created the limited runs. */
+  | { kind: 'CREATING_RUN' }
+  | {
+      kind: 'NOT_SHOWN';
+      reason: 'NO_RUN_OF_THE_KEY' | 'INPUT_TOO_LARGE' | 'INPUT_NOT_READABLE' | 'VALUE_NOT_IN_INPUT';
+    };
+
+export interface BusyKey {
+  key_digest: string;
+  key: LimitKeyText;
+  held: number;
+  cooling: number;
+  waiting: number;
+  waits_since: Instant | null;
+}
+
+/** The busiest keys of a limit, the longest wait first. */
+export type BusiestKeys =
+  | { kind: 'NO_KEY_IN_USE' }
+  | { kind: 'KEYS'; max_open: number; as_of: Instant; keys: BusyKey[]; more: boolean };
+
+export interface LimitLoadPoint {
+  at: Instant;
+  held: number;
+  cooling: number;
+  waiting: number;
+  /** The most places of the keys that held, cooled or waited. */
+  ceiling: number;
+}
+
+export interface LimitLoad {
+  name: string;
+  runs: number;
+  /** From the due time of a run to its latest claim. */
+  wait: { kind: 'NO_CLAIM' } | { kind: 'MEASURED'; p50_ms: number; p99_ms: number };
+  points: LimitLoadPoint[];
+}
+
+/** The load of every limit over the newest task runs. Workflow runs are not
+ *  in it: they keep no time of their place. */
+export type LimitLoadAnswer =
+  | { kind: 'EMPTY' }
+  | { kind: 'NEWEST'; runs: number; oldest_sent_at: Instant; as_of: Instant; limits: LimitLoad[] };
 
 export interface DataSchedule {
   name: string;

@@ -39,6 +39,8 @@ use super::feed_stream;
 use super::fleet_now;
 use super::fleet_route::{fleet_metrics, FleetReads};
 use super::handler::Actions;
+use super::limit_keys;
+use super::limit_load;
 use super::name_list;
 use super::ops_routes;
 use super::recent_tasks;
@@ -240,6 +242,8 @@ pub(crate) fn build_router(state: WebState) -> Router {
         .merge(run_history::router())
         .merge(fleet_now::router())
         .merge(recent_tasks::router())
+        .merge(limit_keys::router())
+        .merge(limit_load::router())
         .route("/meta", get(read_meta))
         .route("/events", get(feed_stream::events))
         .route_layer(middleware::from_fn_with_state(state.clone(), view_guard));

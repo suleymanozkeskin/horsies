@@ -14,6 +14,8 @@ mod feed_stream;
 mod fleet_now;
 mod fleet_route;
 mod handler;
+mod limit_keys;
+mod limit_load;
 mod name_list;
 mod ops_routes;
 mod recent_tasks;
@@ -58,6 +60,9 @@ mod action_tests;
 
 #[cfg(test)]
 mod db_tests;
+
+#[cfg(test)]
+mod limit_reads_tests;
 
 #[cfg(test)]
 mod read_count_tests;

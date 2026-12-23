@@ -18,9 +18,9 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 use uuid::Uuid;
 
+use crate::broker::ops::limit_list::ListedLimit;
 use crate::broker::ops::workflow_view::StepFacts;
 use crate::broker::registries::{RunLimitWhenFull, WorkflowForm};
-use crate::broker::run_limits::RunLimitFacts;
 use crate::broker::schedules::{
     ScheduleFiringState, ScheduleOwner, ScheduleRecord, ScheduleTarget,
 };
@@ -1058,21 +1058,35 @@ pub(crate) struct RunLimitView {
     /// again at the later of its holder's end and this time after the take.
     /// `None` when it is free at its holder's end.
     pub place_reuse_after_seconds: Option<f64>,
-    pub holders: i64,
-    pub waiters: i64,
-    pub active_keys: i64,
+    /// The input field that keys the limit. `None`: no field keys it.
+    pub key_field: Option<String>,
+    /// The keys that hold, cool or wait.
+    pub keys_in_use: i64,
+    /// The keys whose places are all held or cooling.
+    pub full_keys: i64,
+    /// The places whose holder may run.
+    pub held: i64,
+    /// The places that no run may use yet.
+    pub cooling: i64,
+    pub waiting: i64,
+    /// Whether the counts stopped before the last key in use.
+    pub capped: bool,
 }
 
-impl From<&RunLimitFacts> for RunLimitView {
-    fn from(facts: &RunLimitFacts) -> Self {
+impl From<&ListedLimit> for RunLimitView {
+    fn from(limit: &ListedLimit) -> Self {
         Self {
-            name: facts.name.clone(),
-            max_open: facts.max_open,
-            when_full: when_full_text(facts.when_full),
-            place_reuse_after_seconds: facts.place_reuse_after.map(|after| after.as_secs_f64()),
-            holders: facts.total_holders,
-            waiters: facts.total_waiters,
-            active_keys: facts.active_keys,
+            name: limit.name.clone(),
+            max_open: limit.max_open,
+            when_full: when_full_text(limit.when_full),
+            place_reuse_after_seconds: limit.place_reuse.map(|after| after.as_secs_f64()),
+            key_field: limit.key_field.clone(),
+            keys_in_use: limit.keys_in_use,
+            full_keys: limit.full_keys,
+            held: limit.held,
+            cooling: limit.cooling,
+            waiting: limit.waiting,
+            capped: limit.capped(),
         }
     }
 }

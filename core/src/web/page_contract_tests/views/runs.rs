@@ -8,6 +8,8 @@ use crate::catalog::{
 };
 use crate::core::lifecycle::attempt::AttemptQueueState;
 use crate::core::task::TaskRunOrigin;
+use crate::web::limit_keys::{BusiestKeysView, BusyKeyView, KeyNotShown, KeyTextView};
+use crate::web::limit_load::{LimitLoadView, LoadPointView, LoadView, WaitView};
 use crate::web::ops_routes::{
     LimitRunsView, LimitedRunView, QuarantineMarkView, RunKindView, RunPageView, RunSummaryView,
     StandingView, StateView,
@@ -335,20 +337,86 @@ fn run_limits() -> PageView<RunLimitView> {
             max_open: 4,
             when_full: "WAIT",
             place_reuse_after_seconds: None,
-            holders: 4,
-            waiters: 6,
-            active_keys: 12,
+            key_field: Some("customer".to_owned()),
+            keys_in_use: 12,
+            full_keys: 1,
+            held: 4,
+            cooling: 0,
+            waiting: 6,
+            capped: false,
         },
         RunLimitView {
             name: "burst".to_owned(),
             max_open: 10,
             when_full: "REFUSE",
             place_reuse_after_seconds: Some(60.0),
-            holders: 2,
-            waiters: 0,
-            active_keys: 1,
+            key_field: None,
+            keys_in_use: 1,
+            full_keys: 0,
+            held: 1,
+            cooling: 1,
+            waiting: 0,
+            capped: false,
         },
     ])
+}
+
+/// Keys of a limit that an input field keys: a text, a number, and each reason
+/// for which a text is not shown.
+fn limit_keys() -> BusiestKeysView {
+    let key = |key, waiting| BusyKeyView {
+        key_digest: run_id(1),
+        key,
+        held: 1,
+        cooling: 1,
+        waiting,
+        waits_since: (waiting > 0).then(|| at_second(30)),
+    };
+    let not_shown = |reason| key(KeyTextView::NotShown { reason }, 0);
+    let shown = |value| key(KeyTextView::Shown { value }, 6);
+    BusiestKeysView::Keys {
+        max_open: 2,
+        as_of: at_second(60),
+        keys: vec![
+            shown(serde_json::json!("acme")),
+            shown(serde_json::json!(42)),
+            key(KeyTextView::WholeLimit, 0),
+            key(KeyTextView::CreatingRun, 0),
+            not_shown(KeyNotShown::NoRunOfTheKey),
+            not_shown(KeyNotShown::InputTooLarge),
+            not_shown(KeyNotShown::InputNotReadable),
+            not_shown(KeyNotShown::ValueNotInInput),
+        ],
+        more: true,
+    }
+}
+
+fn limit_load() -> LoadView {
+    let load = |name: &str, wait| LimitLoadView {
+        name: name.to_owned(),
+        runs: 40,
+        wait,
+        points: vec![LoadPointView {
+            at: at_second(0),
+            held: 3,
+            cooling: 1,
+            waiting: 6,
+            ceiling: 8,
+        }],
+    };
+    let measured = WaitView::Measured {
+        p50_ms: 86,
+        p99_ms: 31_400,
+    };
+    LoadView::Newest {
+        runs: 5_000,
+        oldest_sent_at: at_second(0),
+        as_of: at_second(120),
+        limits: vec![
+            load("per_customer", measured),
+            load("burst", WaitView::NoClaim),
+        ],
+    }
 }
 
 fn schedules() -> PageView<ScheduleView> {
@@ -494,6 +562,10 @@ pub(super) fn examples() -> Vec<Example> {
         ),
         Example::of("limitRunsPage", "LimitRunsPage", &limit_runs()),
         Example::of("runLimitPage", "Page<RunLimit>", &run_limits()),
+        Example::of("limitKeys", "BusiestKeys", &limit_keys()),
+        Example::of("noLimitKeys", "BusiestKeys", &BusiestKeysView::NoKeyInUse),
+        Example::of("limitLoad", "LimitLoadAnswer", &limit_load()),
+        Example::of("noLimitLoad", "LimitLoadAnswer", &LoadView::Empty),
         Example::of("schedulePage", "Page<DataSchedule>", &schedules()),
         Example::of("recentTasks", "RecentTasks", &recent_tasks()),
         Example::of("noRecentTasks", "RecentTasks", &no_recent_tasks()),
