@@ -9,6 +9,7 @@ import {
   Definitions,
   Duration,
   h,
+  ignore,
   implement,
   ok,
   Retention,
@@ -31,14 +32,14 @@ const ALIAS_FLOW = defineDurableFunction({ name: "sends_alias", ...FLOW_OPTIONS 
 const LISTED_BODY = implement(LISTED_TASK, async (_attempt, input) => ok(input));
 
 const PROVEN_BODY = implement(PROVEN_FLOW, async (ctx, input) => {
-  await ctx.send(LISTED_TASK, input);
-  await ctx.send(GHOST_TASK, input);
+  ignore(await ctx.send(LISTED_TASK, input));
+  ignore(await ctx.send(GHOST_TASK, input));
 
   return ok(input);
 });
 
 const ALIAS_BODY = implement(ALIAS_FLOW, async (ctx, input) => {
-  await ctx.send(GHOST_ALIAS, input);
+  ignore(await ctx.send(GHOST_ALIAS, input));
 
   return ok(input);
 });
