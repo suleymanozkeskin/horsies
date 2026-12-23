@@ -60,7 +60,7 @@ pub use answers::{
     WorkflowPublishedWaitAnswer, WorkflowWaitAnswer,
 };
 pub use attempts::ReadAttempts;
-pub use definition::ReadWorkflowDefinition;
+pub use definition::{ReadWorkflowDefinition, WorkflowOfRun};
 pub use history::ReadHistory;
 pub use hooks::{ReadRunEndHooks, ReadStepEndHooks};
 pub use input::{ReadTaskInput, ReadWorkflowInput};
@@ -85,8 +85,8 @@ pub use crate::core::task::{AttemptStopCause, InvocationKind, TaskRunOrigin};
 pub use crate::broker::output_chunks::{OutputChunkData, OutputChunkKind, OutputChunkRow};
 pub use crate::broker::schedules::ScheduleFiredBy;
 pub use crate::broker::workflow_reads::{
-    StepFailureCode, StepSelector, WorkflowRunDefinition, WorkflowRunFailureCause,
-    WorkflowRunFailureRead, WorkflowStepKind, WorkflowStepOutcomeRead, WorkflowStepState,
+    StepFailureCode, StepSelector, WorkflowRunFailureCause, WorkflowRunFailureRead,
+    WorkflowStepKind, WorkflowStepOutcomeRead, WorkflowStepState,
 };
 pub use crate::broker::workflow_waits::{ChangeAfter, ChangeSeen, ChangeToken, ChangeTokenRefused};
 pub use crate::core::history::reads::detail::{

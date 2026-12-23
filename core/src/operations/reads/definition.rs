@@ -13,7 +13,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::workflow_reads::WorkflowRunDefinition;
+use crate::broker::registries::WorkflowForm;
 use crate::client::Connected;
 use crate::operations::reads::context::{until_closed, ReadContext};
 use crate::operations::reads::refusals::{
@@ -31,6 +31,14 @@ pub struct ReadWorkflowDefinition {
     pub run: WorkflowRunId,
 }
 
+/// Which workflow a run is a run of: what a ref of the run names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkflowOfRun {
+    pub workflow_name: String,
+    pub version: i16,
+    pub form: WorkflowForm,
+}
+
 /// The refusals of the read of a definition: the run is absent, or the
 /// database could not serve the call.
 const DEFINITION_REFUSALS: &[RefusalCode] =
@@ -39,9 +47,14 @@ const DEFINITION_REFUSALS: &[RefusalCode] =
 async fn read_workflow_definition(
     on: &Connected,
     run: WorkflowRunId,
-) -> Result<WorkflowRunDefinition, Failure> {
+) -> Result<WorkflowOfRun, Failure> {
     let ctx = ReadContext::open(on, CallName::State)?;
-    workflow_definition(&ctx, CallName::State, run).await
+    let found = workflow_definition(&ctx, CallName::State, run).await?;
+    Ok(WorkflowOfRun {
+        workflow_name: found.workflow_name,
+        version: found.version,
+        form: found.form,
+    })
 }
 
 impl sealed::Sealed for ReadWorkflowDefinition {}
@@ -49,7 +62,7 @@ impl sealed::Sealed for ReadWorkflowDefinition {}
 impl CoreOperation for ReadWorkflowDefinition {
     const CALL: CallName = CallName::State;
     const REFUSALS: &'static [RefusalCode] = DEFINITION_REFUSALS;
-    type Answer = WorkflowRunDefinition;
+    type Answer = WorkflowOfRun;
 
     fn target(&self) -> SubjectTarget {
         SubjectTarget::Run(RunId::Workflow(self.run))
@@ -59,11 +72,7 @@ impl CoreOperation for ReadWorkflowDefinition {
         LostReplyRepair::ReadOnly
     }
 
-    fn apply<'a>(
-        self,
-        on: &'a Connected,
-        _mode: CallMode,
-    ) -> OperationFuture<'a, WorkflowRunDefinition> {
+    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, WorkflowOfRun> {
         Box::pin(until_closed(
             on,
             Self::CALL,

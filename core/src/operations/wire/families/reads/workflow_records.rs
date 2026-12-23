@@ -27,9 +27,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::registries::WorkflowForm;
-use crate::broker::workflow_reads::{
-    StepFailureCode, WorkflowRunDefinition, WorkflowStepKind, WorkflowStepState,
-};
+use crate::broker::workflow_reads::{StepFailureCode, WorkflowStepKind, WorkflowStepState};
 use crate::catalog::{
     BuiltInCode, CancelCause, DeadlineCause, EndingTaskPolicy, GraphBuildStage, LimitPlace,
     PauseReason, QuarantineReason, RunEndKind, WakeUpQueueState, WorkflowCommand,
@@ -38,6 +36,7 @@ use crate::catalog::{
 use crate::core::defaults::{END_JOIN_NOT_MET_CAP, QUARANTINE_DETAIL_MAXIMUM};
 use crate::core::history::reads::detail::{DecodedValue, RunKeyText};
 use crate::core::value_codec::ValueErased;
+use crate::operations::reads::definition::WorkflowOfRun;
 use crate::operations::reads::public_state::{
     PublicLiveWakeUp, PublicQuarantine, PublicRunOrigin, PublicStepOutcome, PublicWorkflowRunEnd,
     PublicWorkflowRunFacts, PublicWorkflowRunState, PublicWorkflowStep,
@@ -199,11 +198,11 @@ wire_answer_rw!(PublicWorkflowRunFacts {
     wake_up_suspect_count: small_of(wake_up_suspect_count),
 });
 
-wire_answer_rw!(WorkflowRunDefinition {
+wire_answer_rw!(WorkflowOfRun {
     workflow_name: DefinitionNameText = |found| text(&found.workflow_name),
     version: StoredSmallint = |found| smallint(found.version),
     form: Code<WorkflowForm> = |found| Code(found.form),
-} reads WorkflowRunDefinition {
+} reads WorkflowOfRun {
     workflow_name: workflow_name.0,
     version: small_of(version),
     form: form.0,

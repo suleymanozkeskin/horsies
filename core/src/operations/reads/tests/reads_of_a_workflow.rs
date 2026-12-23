@@ -107,7 +107,7 @@ async fn a_client_with_no_codec_reads_which_workflow_a_run_is_a_run_of_and_not_i
         .expect("the definition of the run");
     assert_eq!(
         found,
-        WorkflowRunDefinition {
+        WorkflowOfRun {
             workflow_name: "dur.w".to_owned(),
             version: 1,
             form: WorkflowForm::DurableFunction,
