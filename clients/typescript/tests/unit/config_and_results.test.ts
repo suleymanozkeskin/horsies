@@ -822,6 +822,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       ["VERSION_MOVE_CHANGES_RUN_LIMIT", "AFTER_CALL_CHANGE"],
       ["FEED_POSITION_AHEAD_OF_READER", "AFTER_CALL_CHANGE"],
       ["SCHEDULE_OWNED_BY_CODE", "AFTER_CALL_CHANGE"],
+      ["ATTEMPT_LOST_CLAIM", "NEVER"],
       ["RUN_NOT_FOUND", "NEVER"],
       ["RUN_DROPPED_BY_RETENTION", "NEVER"],
       ["SIGNAL_REFUSED_WORKFLOW_RUN_ENDING", "NEVER"],
@@ -852,7 +853,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       assert.equal(reason.retry, expectedRetry);
     }
 
-    for (const wireCode of ["ATTEMPT_LOST_CLAIM", "OUTPUT_AFTER_LIMIT", "INLINE_STEP_HAS_NO_OUTPUT"]) {
+    for (const wireCode of ["OUTPUT_AFTER_LIMIT", "INLINE_STEP_HAS_NO_OUTPUT"]) {
       const defect = refusalFromRecord(domainRecord(wireCode));
 
       assert.equal(defect.kind, "DEFECT");

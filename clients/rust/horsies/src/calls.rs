@@ -200,6 +200,7 @@ fn result_of_send_reason(reason: &SendReason) -> CallResult {
         SendReason::RunLimitFull(_) => CallResult::RunLimitFull,
         SendReason::DeployError(_) => CallResult::DeployError,
         SendReason::TransientError(_) => CallResult::TransientError,
+        SendReason::AttemptLostClaim(_) => CallResult::AttemptLostClaim,
     }
 }
 
@@ -209,6 +210,7 @@ fn result_of_keyed_send_reason(reason: &KeyedSendReason) -> CallResult {
         KeyedSendReason::RunLimitFull(_) => CallResult::RunLimitFull,
         KeyedSendReason::DeployError(_) => CallResult::DeployError,
         KeyedSendReason::TransientError(_) => CallResult::TransientError,
+        KeyedSendReason::AttemptLostClaim(_) => CallResult::AttemptLostClaim,
     }
 }
 
@@ -220,6 +222,7 @@ fn result_of_batch_send_reason(reason: &BatchSendReason) -> CallResult {
         BatchSendReason::BatchItemRunLimitFull(_) => CallResult::RunLimitFull,
         BatchSendReason::DeployError(_) => CallResult::DeployError,
         BatchSendReason::TransientError(_) => CallResult::TransientError,
+        BatchSendReason::AttemptLostClaim(_) => CallResult::AttemptLostClaim,
     }
 }
 
@@ -232,6 +235,7 @@ fn result_of_keyed_batch_send_reason(reason: &KeyedBatchSendReason) -> CallResul
         KeyedBatchSendReason::BatchItemRunLimitFull(_) => CallResult::RunLimitFull,
         KeyedBatchSendReason::DeployError(_) => CallResult::DeployError,
         KeyedBatchSendReason::TransientError(_) => CallResult::TransientError,
+        KeyedBatchSendReason::AttemptLostClaim(_) => CallResult::AttemptLostClaim,
     }
 }
 
@@ -241,6 +245,7 @@ fn result_of_start_reason(reason: &StartReason) -> CallResult {
         StartReason::RunLimitFull(_) => CallResult::RunLimitFull,
         StartReason::DeployError(_) => CallResult::DeployError,
         StartReason::TransientError(_) => CallResult::TransientError,
+        StartReason::AttemptLostClaim(_) => CallResult::AttemptLostClaim,
     }
 }
 
@@ -250,6 +255,7 @@ fn result_of_keyed_start_reason(reason: &KeyedStartReason) -> CallResult {
         KeyedStartReason::RunLimitFull(_) => CallResult::RunLimitFull,
         KeyedStartReason::DeployError(_) => CallResult::DeployError,
         KeyedStartReason::TransientError(_) => CallResult::TransientError,
+        KeyedStartReason::AttemptLostClaim(_) => CallResult::AttemptLostClaim,
     }
 }
 
@@ -261,6 +267,7 @@ fn result_of_batch_start_reason(reason: &BatchStartReason) -> CallResult {
         BatchStartReason::BatchItemRunLimitFull(_) => CallResult::RunLimitFull,
         BatchStartReason::DeployError(_) => CallResult::DeployError,
         BatchStartReason::TransientError(_) => CallResult::TransientError,
+        BatchStartReason::AttemptLostClaim(_) => CallResult::AttemptLostClaim,
     }
 }
 
@@ -273,6 +280,7 @@ fn result_of_keyed_batch_start_reason(reason: &KeyedBatchStartReason) -> CallRes
         KeyedBatchStartReason::BatchItemRunLimitFull(_) => CallResult::RunLimitFull,
         KeyedBatchStartReason::DeployError(_) => CallResult::DeployError,
         KeyedBatchStartReason::TransientError(_) => CallResult::TransientError,
+        KeyedBatchStartReason::AttemptLostClaim(_) => CallResult::AttemptLostClaim,
     }
 }
 

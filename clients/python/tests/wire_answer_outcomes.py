@@ -469,8 +469,8 @@ def _lost_reply_code_of(operation: str) -> str:
     return 'OUTCOME_UNKNOWN_CALL_AGAIN' if operation in _REPAIRED_BY_THE_SAME_CALL else 'OUTCOME_UNKNOWN'
 
 
-_CODES_OF_AN_ATTEMPT: Final[frozenset[str]] = frozenset({'COMMAND_ON_OWN_RUN'})
-"""The core gives it only to a command that a body sends (`NoWait` in `core/src/operations/commands/run_commands`)."""
+_CODES_OF_AN_ATTEMPT: Final[frozenset[str]] = frozenset({'COMMAND_ON_OWN_RUN', 'ATTEMPT_LOST_CLAIM'})
+"""The core gives them only to a command that a body sends (`NoWait` in `core/src/operations/commands/run_commands`)."""
 
 
 def refusal_codes_of(operation: str, call: str) -> frozenset[str]:

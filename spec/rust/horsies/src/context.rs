@@ -52,7 +52,8 @@ impl OutputWriter {
 
 /// The calls of a task body that send, start, read or command other work. It has no wait: a body must not hold its
 /// seat while another run needs one. `state` and `published` are one-shot reads. The outcomes are the ones of the
-/// client; a command adds `CommandOnOwnRun`.
+/// client; a command adds `CommandOnOwnRun`. A call commits only while the attempt holds its claim: after that it gives
+/// `AttemptLostClaim`, and nothing was written.
 #[derive(Debug)]
 pub struct NoWaitApp {
     attempt: u32,

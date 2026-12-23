@@ -57,7 +57,7 @@ macro_rules! workflow_refusals_no_wait {
         refusal_set!(
             INFRASTRUCTURE_CODES;
             RunAlreadyEnded, OutcomeUnknown, CommandIdReused, RunNotFound, RunDroppedByRetention,
-            RunNotFoundMayStillCommit, RunOfAnotherDefinition, CommandOnOwnRun, $($code),*
+            RunNotFoundMayStillCommit, RunOfAnotherDefinition, CommandOnOwnRun, AttemptLostClaim, $($code),*
         )
     };
 }

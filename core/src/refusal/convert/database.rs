@@ -7,6 +7,8 @@
 //! - a statement that the server refused wrote nothing;
 //! - a statement whose reply was lost may have committed: the answer follows
 //!   how the call is repaired ([`LostReplyRepair`]);
+//! - a commit of a call of an attempt whose claim is gone is
+//!   [`RefusalKind::AttemptLostClaim`]: nothing was written;
 //! - on the caller's transaction, a failed statement is
 //!   [`RefusalKind::CallerTransactionFailed`] with the code that names why.
 //!
@@ -24,6 +26,7 @@
 
 use crate::catalog::{DeployCode, TransientCode};
 use crate::core::history::rerun::SqlStateCode;
+use crate::db::claim_of_call::is_claim_of_call_lost;
 use crate::db::{
     classify_transient_or_deploy, CheckoutFailure, ConnectError, ConnectFailure, NotSentCause,
     PoolingCheckFailure, SqlStateClassification, StatementFailure, UnknownOutcomeCause,
@@ -48,11 +51,19 @@ enum Reach<'a> {
     MayHaveWritten(Option<&'a str>),
 }
 
+/// The detail of a call that an attempt made after it lost its claim.
+const CLAIM_OF_CALL_LOST_DETAIL: &str =
+    "the attempt that made the call no longer holds its claim: \
+     it ended, or its worker gave it back or was lost; nothing of the call was written";
+
 /// The failure of `failure` at `site`: the one database failure rule. Pure.
 pub(crate) fn database_failure(failure: &StatementFailure, site: &CallSite) -> Failure {
     let detail = failure.to_string();
     match failure {
         StatementFailure::NotSent { cause, .. } => not_sent_failure(cause, site, &detail),
+        StatementFailure::StatementRefused { .. } if is_claim_of_call_lost(failure) => {
+            Failure::refused(RefusalKind::AttemptLostClaim, CLAIM_OF_CALL_LOST_DETAIL)
+        }
         StatementFailure::StatementRefused { cause, .. } => classified(
             Reach::NothingWritten(Some(cause.server_error().code().code())),
             site,

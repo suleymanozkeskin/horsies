@@ -79,6 +79,7 @@ export type {
   AttemptEndedByHorsies,
   AttemptFacts,
   AttemptFailed,
+  AttemptLostClaim,
   AttemptSupersededEvent,
   AttemptsReason,
   BatchItemKeyConflict,

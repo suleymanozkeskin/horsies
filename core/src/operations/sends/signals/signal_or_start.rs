@@ -195,6 +195,7 @@ impl CoreOperation for SignalOrStartWorkflow {
             RefusalCode::SignalBufferFull,
             RefusalCode::SignalDedupKeyConflict,
             RefusalCode::OutcomeUnknown,
+            RefusalCode::AttemptLostClaim,
         ],
         INVALID_CALL_CODES,
         DEPLOY_CODES,

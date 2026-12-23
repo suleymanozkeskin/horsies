@@ -6,6 +6,9 @@
 # not take: what the same call again answers after a first call that was applied, and after one that wrote nothing).
 # The library repeats a lost write and retries a passing fault inside give_up_after (5 s by default), always with the
 # same run id. Only after that does a write give Not... (no try can have written) or Maybe... (one may have).
+# The calls of surfaces app and no_wait_app list AttemptLostClaim: only a call of attempt.app gives it, when the attempt
+# ended or lost its claim before the call committed. app.repeat of a lost call gives it too when the first call did not
+# commit; it answers a first call that committed also after the attempt ended.
 
 [input_group.send_options]
 inputs = [
@@ -34,7 +37,7 @@ blocking = true
 inputs = [{ name = "task", type = "Task[In, T, E]" }, { name = "input", type = "In" }, "@send_options"]
 outcomes = [
   "Sent",
-  { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull", "DeployError", "TransientError"] },
+  { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull", "AttemptLostClaim", "DeployError", "TransientError"] },
   { name = "MaybeSent", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -53,7 +56,7 @@ inputs = [
 ]
 outcomes = [
   "Sent", "KeyConflict",
-  { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull", "DeployError", "TransientError"] },
+  { name = "NotSent", reasons = ["InvalidCall", "RunLimitFull", "AttemptLostClaim", "DeployError", "TransientError"] },
   { name = "MaybeSent", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
@@ -72,7 +75,7 @@ inputs = [
 ]
 outcomes = [
   "BatchSent",
-  { name = "NotSent", reasons = ["BatchItemRefused", "BatchItemRunLimitFull", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotSent", reasons = ["BatchItemRefused", "BatchItemRunLimitFull", "AttemptLostClaim", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeBatchSent", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -91,7 +94,7 @@ inputs = [
 ]
 outcomes = [
   "BatchSent",
-  { name = "NotSent", reasons = ["BatchItemRefused", "BatchItemKeyConflict", "BatchItemRunLimitFull", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotSent", reasons = ["BatchItemRefused", "BatchItemKeyConflict", "BatchItemRunLimitFull", "AttemptLostClaim", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeBatchSent", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
@@ -108,7 +111,7 @@ blocking = true
 inputs = [{ name = "workflow", type = "DurableFunction[In, T, E] or Graph[In, T]" }, { name = "input", type = "In" }, "@start_options"]
 outcomes = [
   "Started",
-  { name = "NotStarted", reasons = ["InvalidCall", "RunLimitFull", "DeployError", "TransientError"] },
+  { name = "NotStarted", reasons = ["InvalidCall", "RunLimitFull", "AttemptLostClaim", "DeployError", "TransientError"] },
   { name = "MaybeStarted", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -128,7 +131,7 @@ inputs = [
 ]
 outcomes = [
   "Started", "KeyConflict",
-  { name = "NotStarted", reasons = ["InvalidCall", "RunLimitFull", "DeployError", "TransientError"] },
+  { name = "NotStarted", reasons = ["InvalidCall", "RunLimitFull", "AttemptLostClaim", "DeployError", "TransientError"] },
   { name = "MaybeStarted", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
@@ -148,7 +151,7 @@ inputs = [
 ]
 outcomes = [
   "BatchStarted",
-  { name = "NotStarted", reasons = ["BatchItemRefused", "BatchItemRunLimitFull", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotStarted", reasons = ["BatchItemRefused", "BatchItemRunLimitFull", "AttemptLostClaim", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeBatchStarted", reasons = ["LostReply"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -168,7 +171,7 @@ inputs = [
 ]
 outcomes = [
   "BatchStarted",
-  { name = "NotStarted", reasons = ["BatchItemRefused", "BatchItemKeyConflict", "BatchItemRunLimitFull", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotStarted", reasons = ["BatchItemRefused", "BatchItemKeyConflict", "BatchItemRunLimitFull", "AttemptLostClaim", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeBatchStarted", reasons = ["LostReply"] },
 ]
 lost_reply = "SAME_CALL_AGAIN"
@@ -190,7 +193,7 @@ inputs = [
 ]
 outcomes = [
   "Signaled",
-  { name = "NotSignaled", reasons = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotSignaled", reasons = ["RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "AttemptLostClaim", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeSignaled", reasons = ["LostReply"] },
 ]
 lost_reply = { key_input = "dedup_key", with_key = "SAME_CALL_AGAIN", without_key = "ONLY_AS_REPEAT" }
@@ -212,7 +215,7 @@ inputs = [
 ]
 outcomes = [
   "SignaledOpenRun", "StartedWithSignal", "KeyConflict",
-  { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError", "TransientError"] },
+  { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "AttemptLostClaim", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeSignaledOrStarted", reasons = ["LostReply"] },
 ]
 lost_reply = { key_input = "dedup_key", with_key = "SAME_CALL_AGAIN", without_key = "ONLY_AS_REPEAT" }
@@ -305,7 +308,7 @@ repeat_of = "MaybeSent"
 inputs = [{ name = "maybe", type = "MaybeSent with LostReply ONLY_AS_REPEAT" }]
 outcomes = [
   "Sent",
-  { name = "NotSent", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunLimitFull", "DeployError"] },
+  { name = "NotSent", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunLimitFull", "AttemptLostClaim", "DeployError"] },
   { name = "MaybeSent", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -322,7 +325,7 @@ repeat_of = "MaybeBatchSent"
 inputs = [{ name = "maybe", type = "MaybeBatchSent with LostReply ONLY_AS_REPEAT" }]
 outcomes = [
   "BatchSent",
-  { name = "NotSent", reasons = ["RepeatRefusedFirstCallNotCommitted", "BatchItemRunLimitFull", "DeployError"] },
+  { name = "NotSent", reasons = ["RepeatRefusedFirstCallNotCommitted", "BatchItemRunLimitFull", "AttemptLostClaim", "DeployError"] },
   { name = "MaybeBatchSent", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -339,7 +342,7 @@ repeat_of = "MaybeStarted"
 inputs = [{ name = "maybe", type = "MaybeStarted with LostReply ONLY_AS_REPEAT" }]
 outcomes = [
   "Started",
-  { name = "NotStarted", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunLimitFull", "DeployError"] },
+  { name = "NotStarted", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunLimitFull", "AttemptLostClaim", "DeployError"] },
   { name = "MaybeStarted", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -356,7 +359,7 @@ repeat_of = "MaybeBatchStarted"
 inputs = [{ name = "maybe", type = "MaybeBatchStarted with LostReply ONLY_AS_REPEAT" }]
 outcomes = [
   "BatchStarted",
-  { name = "NotStarted", reasons = ["RepeatRefusedFirstCallNotCommitted", "BatchItemRunLimitFull", "DeployError"] },
+  { name = "NotStarted", reasons = ["RepeatRefusedFirstCallNotCommitted", "BatchItemRunLimitFull", "AttemptLostClaim", "DeployError"] },
   { name = "MaybeBatchStarted", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"
@@ -373,7 +376,7 @@ repeat_of = "MaybeSignaled"
 inputs = [{ name = "maybe", type = "MaybeSignaled with LostReply ONLY_AS_REPEAT" }]
 outcomes = [
   "Signaled",
-  { name = "NotSignaled", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "DeployError"] },
+  { name = "NotSignaled", reasons = ["RepeatRefusedFirstCallNotCommitted", "RunNotFound", "RunDroppedByRetention", "RunNotFoundMayStillCommit", "RunOfAnotherDefinition", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "AttemptLostClaim", "DeployError"] },
   { name = "MaybeSignaled", reasons = ["LostReply", "OutcomeUnknowable"] },
 ]
 lost_reply = "ONLY_AS_REPEAT"

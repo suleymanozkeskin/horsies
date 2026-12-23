@@ -35,6 +35,7 @@ import type {
   AppDatabase,
   ApplyRefused,
   Attempt,
+  AttemptLostClaim,
   BatchItemRefused,
   BatchItemRunLimitFull,
   RetryableBuiltInCode,
@@ -215,9 +216,6 @@ type FlatRefusal<C extends string, R extends RetryCondition> = RefusalBase<C, C,
 // ---------------------------------------------------------------------------------------------------------------------
 // The three infrastructure kinds
 // ---------------------------------------------------------------------------------------------------------------------
-
-/** This attempt no longer holds its task run; its write is refused. Stop the body. */
-export interface AttemptLostClaim extends FlatRefusal<"ATTEMPT_LOST_CLAIM", "NEVER"> {}
 
 /** The attempt's live output reached its bound; nothing more is kept. */
 export interface OutputAfterLimit extends FlatRefusal<"OUTPUT_AFTER_LIMIT", "NEVER"> {}

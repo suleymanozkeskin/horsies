@@ -27,6 +27,7 @@ from horsies._outcomes import (
     Started,
 )
 from horsies._reasons import (
+    AttemptLostClaim,
     BatchItemKeyConflict,
     BatchItemRefused,
     BatchItemRunLimitFull,
@@ -60,6 +61,7 @@ type _NotSentReason = (
     | RunLimitFull
     | DeployError
     | TransientError
+    | AttemptLostClaim
     | BatchItemRefused
     | BatchItemRunLimitFull
     | BatchItemKeyConflict
@@ -181,6 +183,8 @@ def _reason_label(reason: _NotSentReason) -> str:
             return 'DEPLOY_ERROR'
         case TransientError():
             return 'TRANSIENT_ERROR'
+        case AttemptLostClaim():
+            return 'ATTEMPT_LOST_CLAIM'
         case InvalidCall() | BatchItemRefused():
             return 'INVALID_CALL'
         case BatchItemKeyConflict():

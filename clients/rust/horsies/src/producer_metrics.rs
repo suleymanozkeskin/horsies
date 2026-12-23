@@ -26,6 +26,7 @@ pub(crate) fn call_result_label(result: CallResult) -> &'static str {
         CallResult::InvalidCall => "INVALID_CALL",
         CallResult::DeployError => "DEPLOY_ERROR",
         CallResult::TransientError => "TRANSIENT_ERROR",
+        CallResult::AttemptLostClaim => "ATTEMPT_LOST_CLAIM",
     }
 }
 

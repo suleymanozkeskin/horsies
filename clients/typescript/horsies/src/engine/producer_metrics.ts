@@ -194,6 +194,8 @@ function resultLabel(outcome: RecordedWriteOutcome): CallResultValue {
           return "DEPLOY_ERROR";
         case "TRANSIENT_ERROR":
           return "TRANSIENT_ERROR";
+        case "ATTEMPT_LOST_CLAIM":
+          return "ATTEMPT_LOST_CLAIM";
         case "INVALID_CALL":
         case "BATCH_ITEM_REFUSED":
           return "INVALID_CALL";

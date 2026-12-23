@@ -1736,11 +1736,11 @@ A transaction takes locks in this order:
 2. All advisory locks, in ascending namespace order and ascending second key within a namespace.
 3. Live rows, in table order and key order.
 
-A tried lock never waits, so it stays outside this order.
+A tried lock never waits, so it stays outside this order. One of them is the claim of an attempt: a call through `attempt.app` holds it as the last lock before its commit.
 
 ## Functions
 
-The schema has 61 functions. A function that a client calls is part of the install, not an API. The names are:
+The schema has 65 functions. A function that a client calls is part of the install, not an API. The names are:
 
 - `horsies_active_wake_up_span_id`
 - `horsies_arm_wake_up`
@@ -1761,6 +1761,8 @@ The schema has 61 functions. A function that a client calls is part of the insta
 - `horsies_feed_sequence`
 - `horsies_feed_workflow_event_data`
 - `horsies_give_back_unbegun_wake_up`
+- `horsies_hold_claim_of_attempt`
+- `horsies_hold_claim_of_inline_step`
 - `horsies_hold_leaf`
 - `horsies_id_range_admit`
 - `horsies_insert_version_move_refused_at_ending`

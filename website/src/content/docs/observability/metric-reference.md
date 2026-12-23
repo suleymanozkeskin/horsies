@@ -826,7 +826,7 @@ Send calls from this producer, by task, queue and result. A call counts once, so
 | ------------------------------- | ------ |
 | `horsies.task.name` / `horsies_task_name` | the declared task names; any other value is `(unregistered)` |
 | `horsies.queue` / `horsies_queue` | the declared queue names; any other value is `(unknown)` |
-| `horsies.result` / `horsies_result` | `ok`, `KEY_CONFLICT`, `RUN_LIMIT_FULL`, `OUTCOME_UNKNOWN`, `INVALID_CALL`, `DEPLOY_ERROR`, `TRANSIENT_ERROR` |
+| `horsies.result` / `horsies_result` | `ok`, `KEY_CONFLICT`, `RUN_LIMIT_FULL`, `OUTCOME_UNKNOWN`, `INVALID_CALL`, `DEPLOY_ERROR`, `TRANSIENT_ERROR`, `ATTEMPT_LOST_CLAIM` |
 
 ### horsies.task.send.duration
 
@@ -856,7 +856,7 @@ Starts of workflow runs from this producer, by workflow and result. A call count
 | Attribute key and exporter name | Values |
 | ------------------------------- | ------ |
 | `horsies.workflow.name` / `horsies_workflow_name` | the declared workflow names; any other value is `(unregistered)` |
-| `horsies.result` / `horsies_result` | `ok`, `KEY_CONFLICT`, `RUN_LIMIT_FULL`, `OUTCOME_UNKNOWN`, `INVALID_CALL`, `DEPLOY_ERROR`, `TRANSIENT_ERROR` |
+| `horsies.result` / `horsies_result` | `ok`, `KEY_CONFLICT`, `RUN_LIMIT_FULL`, `OUTCOME_UNKNOWN`, `INVALID_CALL`, `DEPLOY_ERROR`, `TRANSIENT_ERROR`, `ATTEMPT_LOST_CLAIM` |
 
 ### horsies.workflow.start.duration
 

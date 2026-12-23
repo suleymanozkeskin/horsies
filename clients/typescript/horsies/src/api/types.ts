@@ -699,6 +699,9 @@ export interface TaskRunIsStepOfWorkflowRun extends FlatReason<"TASK_RUN_IS_STEP
 }
 /** A run cannot command itself; return or end from its body. */
 export interface CommandOnOwnRun extends FlatReason<"COMMAND_ON_OWN_RUN", "AFTER_CALL_CHANGE"> {}
+/** Only from `attempt.app`: the attempt that made the call ended or lost its claim before the call committed. Nothing was
+ * written. */
+export interface AttemptLostClaim extends FlatReason<"ATTEMPT_LOST_CLAIM", "NEVER"> {}
 /** The command id was used for another command. A command id belongs to one command. */
 export interface CommandIdReused extends FlatReason<"COMMAND_ID_REUSED", "AFTER_CALL_CHANGE"> {}
 /** (`unblock`) The run is not quarantined now. */
@@ -835,6 +838,7 @@ export type Reason =
   | CancelRefusedTaskRunning
   | TaskRunIsStepOfWorkflowRun
   | CommandOnOwnRun
+  | AttemptLostClaim
   | CommandIdReused
   | NotQuarantined
   | QuarantineNotCurrent
@@ -888,6 +892,7 @@ export type ReasonCode =
   | "CANCEL_REFUSED_TASK_RUNNING"
   | "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN"
   | "COMMAND_ON_OWN_RUN"
+  | "ATTEMPT_LOST_CLAIM"
   | "COMMAND_ID_REUSED"
   | "NOT_QUARANTINED"
   | "QUARANTINE_NOT_CURRENT"
@@ -2635,12 +2640,21 @@ export type TargetNotReadable = RunNotFound | RunDroppedByRetention | RunNotFoun
 
 // ── send ─────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export type SendReason = RunLimitFull | SendFaults;
-export type SendKeyedReason = RunLimitFull | SendKeyedFaults;
-export type SendBatchReason = BatchItemRefused | BatchItemRunLimitFull | SendBatchFaults;
-export type SendBatchKeyedReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | SendBatchKeyedFaults;
-export type RepeatSendReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatSendFaults;
-export type RepeatSendBatchReason = RepeatRefusedFirstCallNotCommitted | BatchItemRunLimitFull | RepeatSendBatchFaults;
+export type SendReason = RunLimitFull | AttemptLostClaim | SendFaults;
+export type SendKeyedReason = RunLimitFull | AttemptLostClaim | SendKeyedFaults;
+export type SendBatchReason = BatchItemRefused | BatchItemRunLimitFull | AttemptLostClaim | SendBatchFaults;
+export type SendBatchKeyedReason =
+  | BatchItemRefused
+  | BatchItemKeyConflict
+  | BatchItemRunLimitFull
+  | AttemptLostClaim
+  | SendBatchKeyedFaults;
+export type RepeatSendReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | AttemptLostClaim | RepeatSendFaults;
+export type RepeatSendBatchReason =
+  | RepeatRefusedFirstCallNotCommitted
+  | BatchItemRunLimitFull
+  | AttemptLostClaim
+  | RepeatSendBatchFaults;
 /** `ctx.send` of a durable body: a recorded call answers no passing fault and no lost reply. */
 export type RecordedSendReason = RunLimitFull | RecordedSendFaults;
 export type RecordedSendKeyedReason = RunLimitFull | RecordedSendKeyedFaults;
@@ -2752,12 +2766,21 @@ export type HeldSendBatchKeyedAnswer<R = AnyTaskRunRef> =
 
 // ── start ────────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export type StartReason = RunLimitFull | StartFaults;
-export type StartKeyedReason = RunLimitFull | StartKeyedFaults;
-export type StartBatchReason = BatchItemRefused | BatchItemRunLimitFull | StartBatchFaults;
-export type StartBatchKeyedReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | StartBatchKeyedFaults;
-export type RepeatStartReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatStartFaults;
-export type RepeatStartBatchReason = RepeatRefusedFirstCallNotCommitted | BatchItemRunLimitFull | RepeatStartBatchFaults;
+export type StartReason = RunLimitFull | AttemptLostClaim | StartFaults;
+export type StartKeyedReason = RunLimitFull | AttemptLostClaim | StartKeyedFaults;
+export type StartBatchReason = BatchItemRefused | BatchItemRunLimitFull | AttemptLostClaim | StartBatchFaults;
+export type StartBatchKeyedReason =
+  | BatchItemRefused
+  | BatchItemKeyConflict
+  | BatchItemRunLimitFull
+  | AttemptLostClaim
+  | StartBatchKeyedFaults;
+export type RepeatStartReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | AttemptLostClaim | RepeatStartFaults;
+export type RepeatStartBatchReason =
+  | RepeatRefusedFirstCallNotCommitted
+  | BatchItemRunLimitFull
+  | AttemptLostClaim
+  | RepeatStartBatchFaults;
 /** `ctx.start` takes the codes of a recorded send: a start has the same checks as a send. */
 export type RecordedStartReason = RunLimitFull | RecordedSendFaults;
 export type RecordedStartKeyedReason = RunLimitFull | RecordedSendKeyedFaults;
@@ -2883,8 +2906,8 @@ export type SignalTargetReason =
   | SignalRefusedWorkflowRunEnding
   | SignalBufferFull
   | SignalDedupKeyConflict;
-export type SignalReason = SignalTargetReason | SignalFaults;
-export type RepeatSignalReason = RepeatRefusedFirstCallNotCommitted | SignalTargetReason | RepeatSignalFaults;
+export type SignalReason = SignalTargetReason | AttemptLostClaim | SignalFaults;
+export type RepeatSignalReason = RepeatRefusedFirstCallNotCommitted | SignalTargetReason | AttemptLostClaim | RepeatSignalFaults;
 export type RecordedSignalReason = SignalTargetReason | RecordedSignalFaults;
 export type TransactionSignalReason = TxSignalTransactionFailure | TxSignalFaults;
 export type OutboxSignalReason = OutboxCallTransactionFailure | OutboxCallFaults;
@@ -2937,7 +2960,7 @@ export type SignalOrStartTargetReason =
   | RunLimitFull
   | SignalBufferFull
   | SignalDedupKeyConflict;
-export type SignalOrStartReason = SignalOrStartTargetReason | SignalOrStartFaults;
+export type SignalOrStartReason = SignalOrStartTargetReason | AttemptLostClaim | SignalOrStartFaults;
 export type RecordedSignalOrStartReason = SignalOrStartTargetReason | RecordedSignalOrStartFaults;
 export type TransactionSignalOrStartReason = TxSignalOrStartTransactionFailure | TxSignalOrStartFaults;
 export type OutboxSignalOrStartReason = OutboxCallTransactionFailure | OutboxCallFaults;
@@ -3151,14 +3174,14 @@ export type MoveToVersionReason =
   | VersionMoveChangesRunLimit
   | VersionMoveDropsBufferedSignal
   | CommandMoveVersionFaults;
-/** The reasons of a command of the app (`"APP"`), of `attempt.app` (`"NO_WAIT"`: a run cannot command itself), or of a
- * durable body (`"RECORDED"`: a recorded call answers no passing fault). */
+/** The reasons of a command of the app (`"APP"`), of `attempt.app` (`"NO_WAIT"`: a run cannot command itself, and the
+ * attempt must hold its claim), or of a durable body (`"RECORDED"`: a recorded call answers no passing fault). */
 export type CommandCaller = "APP" | "NO_WAIT" | "RECORDED";
 export type CommandReasonOf<Self extends CommandCaller, Domain extends Reason, Faults extends Reason, RecordedFaults extends Reason> =
   Self extends "APP"
     ? Domain | CommandIdReused | Faults
     : Self extends "NO_WAIT"
-      ? Domain | CommandIdReused | CommandOnOwnRun | Faults
+      ? Domain | CommandIdReused | CommandOnOwnRun | AttemptLostClaim | Faults
       : Domain | CommandOnOwnRun | RecordedFaults;
 /** A command answers its own fact `A`, `ALREADY_IN_TARGET_STATE` (when `Already` is), `NOT_APPLIED`, or (outside a
  * durable body) `MAYBE_APPLIED`. */
@@ -3174,6 +3197,7 @@ export type NotAppliedReason =
   | RequestEndReason
   | MoveToVersionReason
   | CommandOnOwnRun
+  | AttemptLostClaim
   | RecordedCommandFaults
   | RecordedRequestEndFaults
   | RecordedMoveVersionFaults
@@ -4236,7 +4260,8 @@ export interface WriteCalls {
 }
 
 /** The calls of a task body that send, start, signal, read once or command. It has no wait: a body must not hold its
- * seat while another run needs one. */
+ * seat while another run needs one. A call commits only while the attempt holds its claim: after that it gives
+ * `ATTEMPT_LOST_CLAIM`, and nothing was written. */
 export interface NoWaitApp extends WriteCalls, RunCommands<"NO_WAIT"> {}
 
 /** One attempt of a task run, as its body sees it. */

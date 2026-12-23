@@ -236,6 +236,7 @@ class ReasonCode(StrEnum):
     CANCEL_REFUSED_TASK_RUNNING = "CANCEL_REFUSED_TASK_RUNNING"
     TASK_RUN_IS_STEP_OF_WORKFLOW_RUN = "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN"
     COMMAND_ON_OWN_RUN = "COMMAND_ON_OWN_RUN"
+    ATTEMPT_LOST_CLAIM = "ATTEMPT_LOST_CLAIM"
     COMMAND_ID_REUSED = "COMMAND_ID_REUSED"
     NOT_QUARANTINED = "NOT_QUARANTINED"
     QUARANTINE_NOT_CURRENT = "QUARANTINE_NOT_CURRENT"
@@ -721,6 +722,13 @@ class CommandOnOwnRun(_RetryAfterCallChange):
     """A run cannot command itself; return or end from its body."""
     @property
     def code(self) -> Literal[ReasonCode.COMMAND_ON_OWN_RUN]: ...
+
+@final
+class AttemptLostClaim(_RetryNever):
+    """Only from `attempt.app`: the attempt that made the call ended or lost its claim before the call committed. Nothing was
+    written."""
+    @property
+    def code(self) -> Literal[ReasonCode.ATTEMPT_LOST_CLAIM]: ...
 
 @final
 class CommandIdReused(_RetryAfterCallChange):

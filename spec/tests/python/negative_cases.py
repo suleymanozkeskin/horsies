@@ -10,6 +10,7 @@ import horsies
 from horsies import (
     AttemptEnded,
     AttemptFacts,
+    AttemptLostClaim,
     AttemptOpen,
     AttemptReleasedAtDrain,
     CallerTransactionCode,
@@ -122,6 +123,8 @@ async def n1b_missing_reason(app: AsyncHorsies, data: In) -> None:
         case Sent():
             pass
         case NotSent(InvalidCall()) | NotSent(DeployError()) | NotSent(TransientError()):
+            pass
+        case NotSent(AttemptLostClaim()):
             pass
         case MaybeSent():
             pass
@@ -614,6 +617,8 @@ async def key_kept_forever_is_an_answer(app: AsyncHorsies, data: In) -> None:
         case NotSignaledOrStarted(horsies.SignalDedupKeyConflict()) | NotSignaledOrStarted(InvalidCall()):
             pass
         case NotSignaledOrStarted(DeployError()) | NotSignaledOrStarted(TransientError()):
+            pass
+        case NotSignaledOrStarted(AttemptLostClaim()):
             pass
 
 

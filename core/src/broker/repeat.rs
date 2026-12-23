@@ -51,6 +51,7 @@ use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
 use crate::core::history::periods::aligned_range_for_date;
 use crate::core::task::DeadlineScope;
 use crate::core::width::item_index_i32;
+use crate::db::claim_of_call::is_claim_of_call_lost;
 use crate::db::{
     CorePool, ParameterType, PooledConnection, RefusalCause, StatementFailure, TypedStatement,
     WorkDeadline,
@@ -1848,7 +1849,8 @@ pub async fn repeat_task_send_batch_with_lineage(
 pub(crate) enum EndOfRepeat {
     /// The write was refused. A first copy that committed while the write
     /// waited for it can be the cause: it fills the limit, holds the place or
-    /// has the run id.
+    /// has the run id. So does a repeat of an attempt that lost its claim: the
+    /// first copy of the same attempt can have committed before.
     Refused,
     /// The id range of a run is not open.
     RangeNotOpen,
@@ -1860,7 +1862,9 @@ pub(crate) enum EndOfRepeat {
 /// What the end `ended` of the repeat's own send says. Pure.
 pub(crate) fn end_of_send(ended: &SendTaskError) -> EndOfRepeat {
     match ended {
-        SendTaskError::Broker(error) if is_unique_violation(error) => EndOfRepeat::Refused,
+        SendTaskError::Broker(error) if is_unique_violation(error) || is_claim_lost(error) => {
+            EndOfRepeat::Refused
+        }
         SendTaskError::Broker(_) | SendTaskError::OutcomeUnknown { .. } => EndOfRepeat::SaysNothing,
         SendTaskError::IdRangeNotOpen { .. } => EndOfRepeat::RangeNotOpen,
         SendTaskError::Validation(_)
@@ -1892,6 +1896,11 @@ fn is_unique_violation(error: &BrokerError) -> bool {
             ..
         }) if server.code().code() == "23505"
     )
+}
+
+/// Whether the attempt that makes the repeat no longer holds its claim. Pure.
+fn is_claim_lost(error: &BrokerError) -> bool {
+    matches!(error, BrokerError::Statement(failure) if is_claim_of_call_lost(failure))
 }
 
 /// The answer of a repeat whose own send ended with `ended`: a refusal looks
@@ -2784,7 +2793,9 @@ pub async fn repeat_workflow_start_batch_with_lineage(
 /// What the end `ended` of the repeat's own start says. Pure.
 pub(crate) fn end_of_start(ended: &StartWorkflowError) -> EndOfRepeat {
     match ended {
-        StartWorkflowError::Broker(error) if is_unique_violation(error) => EndOfRepeat::Refused,
+        StartWorkflowError::Broker(error) if is_unique_violation(error) || is_claim_lost(error) => {
+            EndOfRepeat::Refused
+        }
         StartWorkflowError::Broker(_) | StartWorkflowError::OutcomeUnknown { .. } => {
             EndOfRepeat::SaysNothing
         }

@@ -683,6 +683,7 @@ from horsies._outcomes import (
 from horsies._reasons import (
     AnyCode as AnyCode,
     ApplyRefused as ApplyRefused,
+    AttemptLostClaim as AttemptLostClaim,
     BatchItemKeyConflict as BatchItemKeyConflict,
     BatchItemRefused as BatchItemRefused,
     BatchItemRunLimitFull as BatchItemRunLimitFull,
@@ -982,6 +983,7 @@ __all__ = [
     'AttemptEndedByHorsies',
     'AttemptFacts',
     'AttemptFailed',
+    'AttemptLostClaim',
     'AttemptOpen',
     'AttemptPublishedReadOutcome',
     'AttemptReleasedAtDrain',

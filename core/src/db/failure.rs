@@ -17,6 +17,7 @@ use std::time::Duration;
 
 use tokio_postgres::error::{DbError, Severity, SqlState};
 
+use super::claim_of_call::CLAIM_OF_CALL_LOCKED_SQLSTATE;
 use super::pool::PoolRole;
 use super::url::MaskedUrl;
 use crate::catalog::{DeployCode, TransientCode};
@@ -177,7 +178,9 @@ pub fn classify_transient_or_deploy(
             ),
             false => SqlStateClassification::OutcomeUnknown,
         },
-        "40001" => SqlStateClassification::Transient(TransientCode::DatabaseTransactionConflict),
+        "40001" | CLAIM_OF_CALL_LOCKED_SQLSTATE => {
+            SqlStateClassification::Transient(TransientCode::DatabaseTransactionConflict)
+        }
         "40P01" => SqlStateClassification::Transient(TransientCode::DatabaseDeadlockDetected),
         "40000" => SqlStateClassification::Transient(TransientCode::DatabaseTransactionRolledBack),
         "40002" => {
@@ -236,13 +239,18 @@ pub fn sqlstate_transience(code: &SqlState) -> Transience {
 
 /// The transience of a five-character SQLSTATE code: a code that the
 /// server answers for its own state (`25006`, `25P03`, `58030`) is
-/// transient; any other code by its class (the first two characters,
+/// transient, and so is a claim that another transaction holds
+/// ([`CLAIM_OF_CALL_LOCKED_SQLSTATE`]); any other code by its class (the first two characters,
 /// [`TRANSIENT_SQLSTATE_CLASSES`]). A code shorter than two characters is
 /// permanent. Pure.
 pub fn sqlstate_code_transience(code: &str) -> Transience {
     match (sqlstate_subject(code), code.get(..2)) {
         (SqlStateSubject::ServerState(_), _) => Transience::Transient,
-        (SqlStateSubject::Request, _) if code == INTERNAL_ERROR_SQLSTATE => Transience::Transient,
+        (SqlStateSubject::Request, _)
+            if code == INTERNAL_ERROR_SQLSTATE || code == CLAIM_OF_CALL_LOCKED_SQLSTATE =>
+        {
+            Transience::Transient
+        }
         (SqlStateSubject::Request, Some(class)) if TRANSIENT_SQLSTATE_CLASSES.contains(&class) => {
             Transience::Transient
         }
