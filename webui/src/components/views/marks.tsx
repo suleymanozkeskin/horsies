@@ -8,7 +8,7 @@ import { Hint } from '@/components/ui/hint';
 import type { RunToOpen } from '@/components/views/run-trail';
 import { Key, type KeyItem } from '@/components/views/shared';
 import { statusLabel } from '@/lib/status-utils';
-import type { Attempt, ChildFacts, Step, StepState } from '@/types/api';
+import type { Attempt, Step, StepState } from '@/types/api';
 
 /** One drawn segment: its share of the bar, its color, and the words for it. */
 export interface Segment {
@@ -46,68 +46,6 @@ export function SegmentBar({ segments, label }: { segments: Segment[]; label: st
         ))}
     </div>
   );
-}
-
-// ---- worker seats ----
-
-export function seatSegments(seats: {
-  isolated: number;
-  shared_async: number;
-  shared_thread: number;
-  down: number;
-}): Segment[] {
-  const total = seats.isolated + seats.shared_async + seats.shared_thread + seats.down;
-  const share = (count: number): number => (total === 0 ? 0 : count / total);
-  return [
-    {
-      label: 'isolated',
-      share: share(seats.isolated),
-      color: 'var(--info)',
-      hint: `${seats.isolated} seats run one attempt in a process of their own.`,
-    },
-    {
-      label: 'shared async',
-      share: share(seats.shared_async),
-      color: 'var(--success)',
-      hint: `${seats.shared_async} seats run attempts as tasks of one shared process.`,
-    },
-    {
-      label: 'shared thread',
-      share: share(seats.shared_thread),
-      color: 'var(--chart-4)',
-      hint: `${seats.shared_thread} seats run attempts on threads of one shared process.`,
-    },
-    {
-      label: 'down',
-      share: share(seats.down),
-      color: 'var(--error)',
-      hint: `${seats.down} seats are out of service: a seat defect, or a draining child process.`,
-    },
-  ];
-}
-
-export const SEAT_KEY: KeyItem[] = [
-  { label: 'isolated', color: 'var(--info)', hint: 'Seats that run one attempt in its own process.' },
-  { label: 'shared async', color: 'var(--success)', hint: 'Seats of a shared process that run async attempts.' },
-  { label: 'shared thread', color: 'var(--chart-4)', hint: 'Seats of a shared process that run attempts on threads.' },
-  { label: 'down', color: 'var(--error)', hint: 'Seats out of service.' },
-];
-
-export function SeatBar({
-  seats,
-}: {
-  seats: { isolated: number; shared_async: number; shared_thread: number; down: number };
-}): ReactNode {
-  return <SegmentBar segments={seatSegments(seats)} label="Seats by mode" />;
-}
-
-/** The child states as one line of facts: how many serve, close, drain, or are killed. */
-export function childCounts(children: ChildFacts[]): Record<ChildFacts['state'], number> {
-  const counts = { SERVING: 0, CLOSING: 0, DRAINING: 0, KILLED: 0 };
-  for (const child of children) {
-    counts[child.state] += 1;
-  }
-  return counts;
 }
 
 // ---- steps of a workflow run ----
