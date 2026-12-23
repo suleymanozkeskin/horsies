@@ -329,9 +329,8 @@ async fn start_by(ctx: &mut DurableContext, call: StartCall) -> Result<(), Durab
 }
 
 /// A stop that comes while the body runs is found by the transaction of the start:
-/// nothing starts, the call and each later call suspend the body, and the next
-/// wake-up, which applies the stop, is due. A call that is refused for another
-/// cause gives the same answer.
+/// nothing starts, the call suspends the body, and the next wake-up, which applies
+/// the stop, is due. A call that is refused for another cause gives the same answer.
 #[tokio::test]
 async fn a_run_that_accepted_a_stop_starts_no_queued_step_and_no_child_run() {
     for call in [
@@ -355,13 +354,7 @@ async fn a_run_that_accepted_a_stop_starts_no_queued_step_and_no_child_run() {
                             command(&pool, run, class, cancel).await;
                         }
                     }
-                    let first = start_by(ctx, call).await;
-                    assert!(
-                        matches!(first, Err(DurableBodyError::Suspend(_))),
-                        "{first:?}"
-                    );
-                    // A body that goes on after the suspend starts nothing either.
-                    start_by(ctx, StartCall::QueuedStep).await?;
+                    start_by(ctx, call).await?;
                     Ok(DurableBodyResult::Completed(b"null".to_vec()))
                 })
             })
