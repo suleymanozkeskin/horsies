@@ -153,6 +153,72 @@ export interface CtxStartStepAns {
   readonly childWorkflowRunId: string | null;
 }
 
+export interface CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineAfterEnd {
+  readonly kind: "after_end";
+  readonly length: number;
+}
+
+export interface CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineNoDeadline {
+  readonly kind: "no_deadline";
+}
+
+export type CtxStartStepsReqItemsItemEndHooksItemTaskDeadline =
+  | CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineAfterEnd
+  | CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineNoDeadline;
+
+export interface CtxStartStepsReqItemsItemEndHooksItemTask {
+  readonly kind: "task";
+  readonly taskName: string;
+  readonly deadline: CtxStartStepsReqItemsItemEndHooksItemTaskDeadline;
+}
+
+export interface CtxStartStepsReqItemsItemEndHooksItemWorkflowVersion {
+  readonly kind: "workflow_version";
+  readonly workflowName: string;
+  readonly version: number;
+}
+
+export type CtxStartStepsReqItemsItemEndHooksItem =
+  | CtxStartStepsReqItemsItemEndHooksItemTask
+  | CtxStartStepsReqItemsItemEndHooksItemWorkflowVersion;
+
+export interface CtxStartStepsReqItemsItemDeadlineAt {
+  readonly kind: "at";
+  readonly instant: number;
+  readonly scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
+}
+
+export interface CtxStartStepsReqItemsItemDeadlineAfterDue {
+  readonly kind: "after_due";
+  readonly duration: number;
+  readonly scope: "BEFORE_FIRST_ATTEMPT" | "BEFORE_EVERY_ATTEMPT";
+}
+
+export type CtxStartStepsReqItemsItemDeadline =
+  | CtxStartStepsReqItemsItemDeadlineAt
+  | CtxStartStepsReqItemsItemDeadlineAfterDue;
+
+export interface CtxStartStepsReqItemsItem {
+  readonly plainInput: Uint8Array;
+  readonly priorityOverride?: number | null | undefined;
+  readonly limitKey?: Uint8Array | null | undefined;
+  readonly endHooks: ReadonlyArray<CtxStartStepsReqItemsItemEndHooksItem>;
+  readonly deadline?: CtxStartStepsReqItemsItemDeadline | null | undefined;
+}
+
+export interface CtxStartStepsReq {
+  readonly taskName: string;
+  readonly items: ReadonlyArray<CtxStartStepsReqItemsItem>;
+  readonly itemsAfter: number;
+}
+
+export interface CtxStartStepsAnsItem {
+  readonly stepSeq: number;
+  readonly kind: "QUEUED_TASK" | "INLINE_TASK" | "DATABASE_TASK" | "CHILD_WORKFLOW" | "SLEEP" | "SIGNAL_WAIT" | "RECORDED_COMMAND" | "PUBLISHED_VALUE" | "RECORDED_VALUE" | "SIGNAL_REPLY" | "RECORDED_READ" | "SIGNAL_OR_START" | "WAIT_FIRST" | "WAIT_ALL" | "STOP_STEPS" | "SIGNAL" | "JOIN_NODE" | "SEND" | "START";
+  readonly taskRunId: string | null;
+  readonly childWorkflowRunId: string | null;
+}
+
 export interface CtxAwaitStepReqHandle {
   readonly stepSeq: number;
   readonly kind: "QUEUED_TASK" | "INLINE_TASK" | "DATABASE_TASK" | "CHILD_WORKFLOW" | "SLEEP" | "SIGNAL_WAIT" | "RECORDED_COMMAND" | "PUBLISHED_VALUE" | "RECORDED_VALUE" | "SIGNAL_REPLY" | "RECORDED_READ" | "SIGNAL_OR_START" | "WAIT_FIRST" | "WAIT_ALL" | "STOP_STEPS" | "SIGNAL" | "JOIN_NODE" | "SEND" | "START";
@@ -5649,6 +5715,138 @@ function decCtxStartStepAns(raw: WireJson | undefined, dec: WireDecoder): CtxSta
   const fTaskRunId = rawTaskRunId === undefined || rawTaskRunId === null ? null : dec.expectUuid(rawTaskRunId, "CtxStartStepAns.task_run_id");
   const rawChildWorkflowRunId = obj["child_workflow_run_id"];
   const fChildWorkflowRunId = rawChildWorkflowRunId === undefined || rawChildWorkflowRunId === null ? null : dec.expectUuid(rawChildWorkflowRunId, "CtxStartStepAns.child_workflow_run_id");
+
+  return {
+    stepSeq: fStepSeq,
+    kind: fKind,
+    taskRunId: fTaskRunId,
+    childWorkflowRunId: fChildWorkflowRunId,
+  };
+}
+
+function encCtxStartStepsReqItemsItemEndHooksItemTaskDeadlineAfterEnd(val: CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineAfterEnd, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["length"] = enc.micros(val.length);
+
+  return obj;
+}
+
+function encCtxStartStepsReqItemsItemEndHooksItemTaskDeadlineNoDeadline(_val: CtxStartStepsReqItemsItemEndHooksItemTaskDeadlineNoDeadline, _enc: WireEncoder): Record<string, WireJson> {
+  return {};
+}
+
+function encCtxStartStepsReqItemsItemEndHooksItemTaskDeadline(val: CtxStartStepsReqItemsItemEndHooksItemTaskDeadline, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "after_end":
+      return { kind: "after_end", ...encCtxStartStepsReqItemsItemEndHooksItemTaskDeadlineAfterEnd(val, enc) };
+    case "no_deadline":
+      return { kind: "no_deadline", ...encCtxStartStepsReqItemsItemEndHooksItemTaskDeadlineNoDeadline(val, enc) };
+  }
+}
+
+function encCtxStartStepsReqItemsItemEndHooksItemTask(val: CtxStartStepsReqItemsItemEndHooksItemTask, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["task_name"] = val.taskName;
+  obj["deadline"] = encCtxStartStepsReqItemsItemEndHooksItemTaskDeadline(val.deadline, enc);
+
+  return obj;
+}
+
+function encCtxStartStepsReqItemsItemEndHooksItemWorkflowVersion(val: CtxStartStepsReqItemsItemEndHooksItemWorkflowVersion, _enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["workflow_name"] = val.workflowName;
+  obj["version"] = val.version;
+
+  return obj;
+}
+
+function encCtxStartStepsReqItemsItemEndHooksItem(val: CtxStartStepsReqItemsItemEndHooksItem, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "task":
+      return { kind: "task", ...encCtxStartStepsReqItemsItemEndHooksItemTask(val, enc) };
+    case "workflow_version":
+      return { kind: "workflow_version", ...encCtxStartStepsReqItemsItemEndHooksItemWorkflowVersion(val, enc) };
+  }
+}
+
+function encCtxStartStepsReqItemsItemDeadlineAt(val: CtxStartStepsReqItemsItemDeadlineAt, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["instant"] = enc.epochMicros(val.instant);
+  obj["scope"] = val.scope;
+
+  return obj;
+}
+
+function encCtxStartStepsReqItemsItemDeadlineAfterDue(val: CtxStartStepsReqItemsItemDeadlineAfterDue, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["duration"] = enc.micros(val.duration);
+  obj["scope"] = val.scope;
+
+  return obj;
+}
+
+function encCtxStartStepsReqItemsItemDeadline(val: CtxStartStepsReqItemsItemDeadline, enc: WireEncoder): Record<string, WireJson> {
+  switch (val.kind) {
+    case "at":
+      return { kind: "at", ...encCtxStartStepsReqItemsItemDeadlineAt(val, enc) };
+    case "after_due":
+      return { kind: "after_due", ...encCtxStartStepsReqItemsItemDeadlineAfterDue(val, enc) };
+  }
+}
+
+function encCtxStartStepsReqItemsItem(val: CtxStartStepsReqItemsItem, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["plain_input"] = enc.slot(val.plainInput);
+
+  if (val.priorityOverride !== undefined && val.priorityOverride !== null) {
+    const vPriorityOverride = val.priorityOverride;
+    obj["priority_override"] = vPriorityOverride;
+  }
+
+  if (val.limitKey !== undefined && val.limitKey !== null) {
+    const vLimitKey = val.limitKey;
+    obj["limit_key"] = enc.slot(vLimitKey);
+  }
+
+  obj["end_hooks"] = val.endHooks.map((item0) => encCtxStartStepsReqItemsItemEndHooksItem(item0, enc));
+
+  if (val.deadline !== undefined && val.deadline !== null) {
+    const vDeadline = val.deadline;
+    obj["deadline"] = encCtxStartStepsReqItemsItemDeadline(vDeadline, enc);
+  }
+
+  return obj;
+}
+
+function encCtxStartStepsReq(val: CtxStartStepsReq, enc: WireEncoder): Record<string, WireJson> {
+  const obj: Record<string, WireJson> = {};
+  obj["task_name"] = val.taskName;
+  obj["items"] = val.items.map((item0) => encCtxStartStepsReqItemsItem(item0, enc));
+  obj["items_after"] = val.itemsAfter;
+
+  return obj;
+}
+
+function decCtxStartStepsAnsItem(raw: WireJson | undefined, dec: WireDecoder): CtxStartStepsAnsItem {
+  const obj = dec.expectObject(raw, "CtxStartStepsAnsItem");
+
+  if (!Object.hasOwn(obj, "step_seq")) {
+    throw new WireDecodeError("missing member CtxStartStepsAnsItem.step_seq");
+  }
+
+  const rawStepSeq = obj["step_seq"];
+  const fStepSeq = dec.expectInt(rawStepSeq, "CtxStartStepsAnsItem.step_seq");
+
+  if (!Object.hasOwn(obj, "kind")) {
+    throw new WireDecodeError("missing member CtxStartStepsAnsItem.kind");
+  }
+
+  const rawKind = obj["kind"];
+  const fKind = dec.expectChoice(rawKind, ["QUEUED_TASK", "INLINE_TASK", "DATABASE_TASK", "CHILD_WORKFLOW", "SLEEP", "SIGNAL_WAIT", "RECORDED_COMMAND", "PUBLISHED_VALUE", "RECORDED_VALUE", "SIGNAL_REPLY", "RECORDED_READ", "SIGNAL_OR_START", "WAIT_FIRST", "WAIT_ALL", "STOP_STEPS", "SIGNAL", "JOIN_NODE", "SEND", "START"] as const, "CtxStartStepsAnsItem.kind");
+  const rawTaskRunId = obj["task_run_id"];
+  const fTaskRunId = rawTaskRunId === undefined || rawTaskRunId === null ? null : dec.expectUuid(rawTaskRunId, "CtxStartStepsAnsItem.task_run_id");
+  const rawChildWorkflowRunId = obj["child_workflow_run_id"];
+  const fChildWorkflowRunId = rawChildWorkflowRunId === undefined || rawChildWorkflowRunId === null ? null : dec.expectUuid(rawChildWorkflowRunId, "CtxStartStepsAnsItem.child_workflow_run_id");
 
   return {
     stepSeq: fStepSeq,
@@ -20490,6 +20688,24 @@ export function decodeCtxStartStepAnswer(meta: Uint8Array, values: Uint8Array): 
   const dec = new WireDecoder(values);
 
   return decCtxStartStepAns(rawAnswer, dec);
+}
+
+export function encodeCtxStartSteps(request: CtxStartStepsReq): WireCall {
+  const enc = new WireEncoder();
+
+  const metaObj: Record<string, WireJson> = {
+    "call": "start_steps",
+    ...encCtxStartStepsReq(request, enc),
+  };
+
+  return enc.finish(metaObj);
+}
+
+export function decodeCtxStartStepsAnswer(meta: Uint8Array, values: Uint8Array): ReadonlyArray<CtxStartStepsAnsItem> {
+  const rawAnswer = decodeAnswerEnvelope(meta);
+  const dec = new WireDecoder(values);
+
+  return dec.expectArray(rawAnswer, "ctx.start_steps.answer").map((item0) => decCtxStartStepsAnsItem(item0, dec));
 }
 
 export function encodeCtxAwaitStep(request: CtxAwaitStepReq): WireCall {

@@ -75,6 +75,7 @@ pub(super) async fn command(
 pub(super) enum WorkCall {
     RunStep,
     StartStep,
+    StartSteps,
     Inline,
     Database,
     Child,
@@ -89,6 +90,7 @@ impl WorkCall {
             Self::Inline | Self::Database => 1,
             Self::RunStep
             | Self::StartStep
+            | Self::StartSteps
             | Self::Child
             | Self::Send
             | Self::Start
@@ -99,7 +101,12 @@ impl WorkCall {
     const fn workflow_runs_when_active(self) -> i64 {
         match self {
             Self::Child | Self::Start | Self::SignalOrStart => 2,
-            Self::RunStep | Self::StartStep | Self::Inline | Self::Database | Self::Send => 1,
+            Self::RunStep
+            | Self::StartStep
+            | Self::StartSteps
+            | Self::Inline
+            | Self::Database
+            | Self::Send => 1,
         }
     }
 
@@ -111,6 +118,7 @@ impl WorkCall {
         match self {
             Self::RunStep => invoke_run_step(ctx).await,
             Self::StartStep => invoke_start_step(ctx).await,
+            Self::StartSteps => invoke_start_steps(ctx).await,
             Self::Inline => invoke_inline_step(ctx, env).await,
             Self::Database => invoke_database_step(ctx, env).await,
             Self::Child => invoke_child(ctx).await,
@@ -142,6 +150,24 @@ async fn invoke_start_step(ctx: &mut DurableContext) -> Result<(), DurableBodyEr
         .start_task(DurableTaskRequest::new("work.echo", b"\"x\"".to_vec()))
         .await?;
     let _ = ctx.await_step(handle)?;
+    Ok(())
+}
+
+async fn invoke_start_steps(ctx: &mut DurableContext) -> Result<(), DurableBodyError> {
+    let batch = DurableTaskBatch {
+        task_name: "work.echo".to_owned(),
+        items: vec![DurableTaskBatchItem {
+            plain_input: b"\"x\"".to_vec(),
+            priority_override: None,
+            limit_key_json: None,
+            end_hooks: Vec::new(),
+            deadline: None,
+        }],
+        items_after: 0,
+    };
+    for handle in ctx.start_tasks(batch).await? {
+        let _ = ctx.await_step(handle)?;
+    }
     Ok(())
 }
 
@@ -406,6 +432,11 @@ async fn a_paused_run_refuses_a_new_run_step_call() {
 #[tokio::test]
 async fn a_paused_run_refuses_a_new_start_step_call() {
     assert_new_work_call_resumes(WorkCall::StartStep).await;
+}
+
+#[tokio::test]
+async fn a_paused_run_refuses_a_new_start_steps_call() {
+    assert_new_work_call_resumes(WorkCall::StartSteps).await;
 }
 
 #[tokio::test]

@@ -34,12 +34,13 @@ use super::tests::DurableFixture;
 use super::waits::{ReceivedSignal, SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil};
 use super::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableHandle, DurableSleepRequest,
-    DurableStepKind, DurableStepOutcome, DurableStepState, DurableTaskRequest, DurableTurnOutcome,
-    InlineStepConfig,
+    DurableStepKind, DurableStepOutcome, DurableStepState, DurableTaskBatch, DurableTaskBatchItem,
+    DurableTaskRequest, DurableTurnOutcome, InlineStepConfig,
 };
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{DeadlineCause, InvalidCallCode, QuarantineReason};
+use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::task::DeadlineScope;
@@ -85,6 +86,43 @@ fn over_the_limit() -> Vec<u8> {
     vec![b'1'; limit + 1]
 }
 
+/// A batch start of one good item and one item with `input` and `deadline`.
+async fn start_two(
+    ctx: DurableContextHandle,
+    input: Vec<u8>,
+    deadline: Option<TaskSendDeadline>,
+) -> String {
+    let item = |plain_input, deadline| DurableTaskBatchItem {
+        plain_input,
+        priority_override: None,
+        limit_key_json: None,
+        end_hooks: Vec::new(),
+        deadline,
+    };
+    let batch = DurableTaskBatch {
+        task_name: "work.echo".to_owned(),
+        items: vec![item(b"1".to_vec(), None), item(input, deadline)],
+        items_after: 0,
+    };
+    heard(ctx.start_steps(batch).await)
+}
+
+/// The first item of a list with one item more than a list may have.
+async fn start_a_part_of_too_many(ctx: DurableContextHandle) -> String {
+    let batch = DurableTaskBatch {
+        task_name: "work.echo".to_owned(),
+        items: vec![DurableTaskBatchItem {
+            plain_input: b"1".to_vec(),
+            priority_override: None,
+            limit_key_json: None,
+            end_hooks: Vec::new(),
+            deadline: None,
+        }],
+        items_after: WAIT_MEMBER_MAXIMUM,
+    };
+    heard(ctx.start_steps(batch).await)
+}
+
 /// A database step body that a refused call never runs.
 struct NeverRuns;
 
@@ -111,6 +149,9 @@ fn starts_with_an_oversized_input() -> Vec<Refused> {
         Refused::new(ContextCallName::StartStep, too_large, |ctx| {
             let request = DurableTaskRequest::new("work.echo", over_the_limit());
             Box::pin(async move { heard(ctx.start_step(request).await) })
+        }),
+        Refused::new(ContextCallName::StartSteps, too_large, |ctx| {
+            Box::pin(start_two(ctx, over_the_limit(), None))
         }),
         Refused::new(ContextCallName::StartChild, too_large, |ctx| {
             let request = DurableChildRequest::new("dur.child", over_the_limit());
@@ -153,6 +194,13 @@ fn starts_with_a_deadline_of_zero_length() -> Vec<Refused> {
             });
             Box::pin(async move { heard(ctx.start_step(request).await) })
         }),
+        Refused::new(ContextCallName::StartSteps, too_early, |ctx| {
+            let deadline = TaskSendDeadline::AfterDue {
+                duration: Duration::ZERO,
+                scope: DeadlineScope::BeforeFirstAttempt,
+            };
+            Box::pin(start_two(ctx, b"2".to_vec(), Some(deadline)))
+        }),
         Refused::new(ContextCallName::StartChild, too_early, |ctx| {
             let mut request = DurableChildRequest::new("dur.child", b"{}".to_vec());
             request.deadline = ChildRunDeadline::AfterDue(Duration::ZERO);
@@ -161,10 +209,27 @@ fn starts_with_a_deadline_of_zero_length() -> Vec<Refused> {
     ]
 }
 
-/// Calls that name what the segment or the workflow does not have, and a reply
-/// over the limit of a stored value.
+/// Calls that name what the segment or the workflow does not have, lists of steps
+/// with too few or too many items, and a reply over the limit of a stored value.
 fn calls_on_what_is_not_there() -> Vec<Refused> {
     vec![
+        Refused::new(
+            ContextCallName::StartSteps,
+            InvalidCallCode::CountOutOfRange,
+            |ctx| {
+                let nothing = DurableTaskBatch {
+                    task_name: "work.echo".to_owned(),
+                    items: Vec::new(),
+                    items_after: 0,
+                };
+                Box::pin(async move { heard(ctx.start_steps(nothing).await) })
+            },
+        ),
+        Refused::new(
+            ContextCallName::StartSteps,
+            InvalidCallCode::CountOutOfRange,
+            |ctx| Box::pin(start_a_part_of_too_many(ctx)),
+        ),
         Refused::new(
             ContextCallName::StopSteps,
             InvalidCallCode::StepNotInSegment,

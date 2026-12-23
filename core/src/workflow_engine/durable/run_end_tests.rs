@@ -19,12 +19,13 @@ use uuid::Uuid;
 
 use super::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext,
-    DurableRunOptions, DurableStepOutcome, DurableStepState, DurableTaskRequest,
-    DurableTurnOutcome, DurableWakeUpReport,
+    DurableRunOptions, DurableStepOutcome, DurableStepState, DurableTaskBatch,
+    DurableTaskBatchItem, DurableTaskRequest, DurableTurnOutcome, DurableWakeUpReport,
 };
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::registries::{
-    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
+    EndHookDeadline, HookTargetSpec, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
+    RunLimitWhenFull, WaitTarget,
 };
 use crate::broker::run_limits::run_workflow_arrival_pass;
 use crate::broker::workflow_start::{
@@ -740,6 +741,127 @@ async fn a_queued_step_at_a_full_refuse_limit_fails_run_limit_full_and_replays_i
         [(Some(2), Some(DurableStepState::Failed.to_db_code()))],
         "no task run tells the end of the refused step, so the run does, once"
     );
+    h.teardown().await;
+}
+
+/// The items of a batch start with the inputs 1 to `count`, each with one end hook.
+fn hooked_items(count: usize) -> Vec<DurableTaskBatchItem> {
+    (1..=count)
+        .map(|number| DurableTaskBatchItem {
+            plain_input: number.to_string().into_bytes(),
+            priority_override: None,
+            limit_key_json: None,
+            end_hooks: vec![HookTargetSpec::Task {
+                task_name: "t.echo".to_owned(),
+                deadline: EndHookDeadline::NoDeadline,
+            }],
+            deadline: None,
+        })
+        .collect()
+}
+
+fn batch_turn(
+    task_name: &'static str,
+    count: usize,
+    seen: &Seen<DurableStepOutcome>,
+) -> impl for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a> {
+    let seen = Arc::clone(seen);
+    move |ctx| {
+        Box::pin(async move {
+            let batch = DurableTaskBatch {
+                task_name: task_name.to_owned(),
+                items: hooked_items(count),
+                items_after: 0,
+            };
+            let handles = ctx.start_tasks(batch).await?;
+            // The last step first: a refused one has its end at once.
+            for handle in handles.into_iter().rev() {
+                let outcome = ctx.await_step(handle)?;
+                seen.lock().expect("seen").push(outcome);
+            }
+            Ok(DurableBodyResult::Completed(b"null".to_vec()))
+        })
+    }
+}
+
+/// One of three items gets the place. Each of the others ends `RUN_LIMIT_FULL` with a
+/// rank, an event and its hook, and the replay reads the same ends.
+#[tokio::test]
+async fn the_items_of_a_batch_that_a_full_limit_refuses_fail_alone_and_replay() {
+    let h = harness().await;
+    let run = h.start_graph(MAIN, 1, b"{}").await;
+    let seen: Seen<DurableStepOutcome> = Arc::new(Mutex::new(Vec::new()));
+    let parked = h
+        .durable_turn_of(MAIN, batch_turn("t.refuse", 3, &seen))
+        .await;
+    assert!(
+        matches!(parked.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        parked.outcome
+    );
+    assert_eq!(limit_counts(&h, "lim.refuse_task").await, (1, 0));
+    let hook_runs = "SELECT count(*) FROM horsies.horsies_task_runs \
+                     WHERE hook_index IS NOT NULL AND $1::uuid IS NOT NULL";
+    assert_eq!(scalar_i64(&h, hook_runs, run).await, 2, "a hook of each");
+    let ranks = format!(
+        "SELECT count(DISTINCT ended_rank) FROM horsies.horsies_workflow_run_steps \
+         WHERE workflow_run_id = $1 AND state = {}",
+        DurableStepState::Failed.to_db_code()
+    );
+    assert_eq!(scalar_i64(&h, &ranks, run).await, 2, "a rank of each");
+    let changes = h
+        .read_events(run)
+        .await
+        .into_iter()
+        .filter(|event| event.kind == WorkflowEventKind::NonTaskStepChange)
+        .filter_map(|event| event.step_seq)
+        .collect::<Vec<i32>>();
+    assert_eq!(changes, [2, 3], "an event of each");
+
+    let first = seen.lock().expect("seen").clone();
+    assert_eq!(first.len(), 2, "the body read the two ends and then waited");
+    assert!(first.iter().all(|outcome| matches!(
+        outcome,
+        DurableStepOutcome::Failed { error_code, .. }
+            if error_code == BuiltInCode::RunLimitFull.as_str()
+    )));
+    let open = "SELECT count(*) FROM horsies.horsies_task_runs \
+                WHERE workflow_run_id = $1 AND step_seq IS NOT NULL";
+    assert_eq!(scalar_i64(&h, open, run).await, 1, "one step has a run");
+    h.teardown().await;
+}
+
+/// Four items at a limit of two places: the first two have the places, and the others
+/// wait in item order, as four single starts do.
+#[tokio::test]
+async fn the_items_of_a_batch_at_a_waiting_limit_take_its_places_in_item_order() {
+    let h = harness().await;
+    let run = h.start_graph(MAIN, 1, b"{}").await;
+    let seen: Seen<DurableStepOutcome> = Arc::new(Mutex::new(Vec::new()));
+    let parked = h
+        .durable_turn_of(MAIN, batch_turn("t.fan", FAN_OUT, &seen))
+        .await;
+    assert!(
+        matches!(parked.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        parked.outcome
+    );
+    assert_eq!(limit_counts(&h, "lim.fan").await, (2, 2));
+    let client = crate::test_support::connect(h.db.url()).await;
+    let entries: Vec<(i32, i16)> = client
+        .query(
+            "SELECT t.step_seq, q.state FROM horsies.horsies_attempt_queue q \
+             JOIN horsies.horsies_task_runs t ON t.id = q.task_run_id \
+             WHERE t.workflow_run_id = $1 AND t.step_seq IS NOT NULL \
+             ORDER BY q.limit_wait_seq NULLS FIRST, t.step_seq",
+            &[&run],
+        )
+        .await
+        .expect("read the entries")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    assert_eq!(entries, [(1, 1), (2, 1), (3, 6), (4, 6)]);
     h.teardown().await;
 }
 

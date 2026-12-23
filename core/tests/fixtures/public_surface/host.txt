@@ -96,6 +96,8 @@ use DurableStepOutcome
 use DurableSuspendReason
 use DurableSuspendSignal
 use DurableSuspendToken
+use DurableTaskBatch
+use DurableTaskBatchItem
 use DurableTaskRequest
 use EndFailure
 use EndPathEntry
