@@ -348,7 +348,7 @@ async def settle_order(ctx: AsyncWorkflowContext, order: Order) -> WorkflowResul
 | `stop_steps(*pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
 | `sleep(until)` | Suspends for a `timedelta` or until a `datetime`. A sleep longer than the deadline of the run is refused with `SLEEP_LONGER_THAN_DEADLINE`. |
 | `now()`, `new_id()`, `record(f)` | Recorded values. |
-| `patch_applies(patch)` | Recorded: true in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
+| `patch_applies(patch)` | Recorded: true in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `new_segment(workflow, input)` | Goes on in a fresh record with the same run id. See below. |
 | `cancel`, `pause`, `resume`, `unblock`, `fail`, `request_end`, `move_to_version` | The commands of an app, recorded. A body cannot command its own run (`CommandOnOwnRun`). |
 | `segment_steps_left()` | The calls left in the segment. |
@@ -488,7 +488,7 @@ A durable function has a `version` from 1 to 32,767. Several versions of one nam
 
 A wake-up decodes the input of the run and each recorded value (a step outcome, a child outcome, a signal payload, a reply) with the type that the build declares. A value that does not decode quarantines the run with `RECORD_UNREADABLE` at its first wake-up on that build. Deploy a build that reads the value, then unblock the run. `horsies check --live` reads the newest stored outcomes of each step before the deploy and reports `STORED_OUTCOME_TYPE_CHANGED`. The subject names the function, the version and the step.
 
-A **patch** is a named change inside a version. `await ctx.patch_applies(PATCH)` is true in a run that reaches the call for the first time on a build with the patch, and false in a run whose record already goes past it. So one body serves both. An open run that has not reached the call takes the new branch. Call it at one place and keep the answer in a variable: each call answers for its own place in the record, so one run can get false at the first place and true at a later place. `app.move_to_version(run, version=2, reason=...)` makes the next wake-up of an open run replay on another version.
+A **patch** is a named change inside a version. `await ctx.patch_applies(PATCH)` is true in a run that first asks for the patch on a build that has it, and false in a run whose record already goes past that first call. So one body serves both. An open run that has not reached the call takes the new branch. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch. `app.move_to_version(run, version=2, reason=...)` makes the next wake-up of an open run replay on another version.
 
 `workflow_v2.py` declares a second version with a patch. It is checked with the type checker:
 

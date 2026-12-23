@@ -242,7 +242,7 @@ Rules of a durable function:
 | `ctx.sleep(until).await` | Suspend with no worker seat. `until` is a `Duration` or an instant. |
 | `ctx.stop_steps((p1, ..)).await`, `stop_steps_list(vec)` | Ask open steps and children to stop. |
 | `ctx.now().await`, `ctx.new_id().await`, `ctx.record(closure).await` | Recorded time, UUID and value. The closure does no I/O and calls no horsies. |
-| `ctx.patch_applies(PATCH).await` | True in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
+| `ctx.patch_applies(PATCH).await` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). It gives `Result<NewSegment, NewSegmentWithOpenSteps>`: on `Ok(segment)` return `Err(segment.into())`. With open steps it gives `Err(NewSegmentWithOpenSteps)`: wait for or stop them first. `ctx.segment_steps_left()` gives the steps left in the segment. |
 
 Wait members: `Signal::arrival()`, `Signal::arrival_matching(key)`, `EndRequest::arrival()`, `ChangeOf::end(&run)`, `ChangeOf::state(&run)`,
@@ -361,7 +361,7 @@ A graph node can publish its output with `g.publish_as(&node, STAGE)`.
 
 A start runs the version that it names, and the run keeps it. A rerun runs the version of its source. Deploy a new version beside the old one: a second type with the same `NAME` and a higher `VERSION`. List both in `Definitions`.
 Do not remove a version that has open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`).
-Declare a `Patch::new("name")` constant and list it with `.patch(PATCH)` for a small change of an existing body. Branch on `ctx.patch_applies(PATCH).await`. Call it at one place and keep the answer in a variable: each call answers for its own place in the record, so one run can get false and later true.
+Declare a `Patch::new("name")` constant and list it with `.patch(PATCH)` for a small change of an existing body. Branch on `ctx.patch_applies(PATCH).await`. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch.
 A replay that finds a different step than the record quarantines the run (see `monitoring.md`). A run input or a recorded value that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops().replay_test(max_runs)` finds such runs before a deploy, and `app.ops().check_live()` reports a changed output type of a task, a step or a workflow version (`STORED_OUTCOME_TYPE_CHANGED`).
 `app.move_to_version(&run, version, reason)` moves an open durable-function run to another version. A graph run has no version move. The next wake-up replays on that version. A quarantined run has no wake-up until you unblock it, so move it first and then unblock it.

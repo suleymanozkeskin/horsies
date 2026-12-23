@@ -314,7 +314,7 @@ The body scan reads only direct calls in the body source. It cannot see a call t
 | `ctx.stopSteps(pending)` | Asks 1 to 1,000 open steps or children to stop. A step that ended keeps its outcome. |
 | `ctx.sleep(until)` | Suspends for a `Duration` (more than 0) or until a `Date`. A sleep past the deadline of the run is not refused: the run ends `DEADLINE_PASSED`. |
 | `ctx.now()`, `ctx.newId()`, `ctx.record(schema, compute)` | Recorded values. |
-| `ctx.patchApplies(patch)` | Recorded: true in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
+| `ctx.patchApplies(patch)` | Recorded: true in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `ctx.newSegment(workflow, input)` | Goes on in a fresh record with the same run id. See below. |
 | `ctx.cancel`, `pause`, `resume`, `unblock`, `fail`, `requestEnd`, `moveToVersion` | The commands of an app, recorded. A body cannot command its own run. |
 | `ctx.segmentStepsLeft()` | The calls left in the segment. |
@@ -454,7 +454,7 @@ A durable function has a `version` from 1 to 32,767. Several versions of one nam
 
 A wake-up decodes the input of the run and each recorded value (a step outcome, a child outcome, a signal payload, a reply) with the schema that the build declares. A value that does not decode quarantines the run with `RECORD_UNREADABLE` at its first wake-up on that build. Deploy a build that reads the value, then unblock the run. `horsies check --live` reads the newest stored outcomes of each step before the deploy and reports `STORED_OUTCOME_TYPE_CHANGED`. The subject names the function, the version and the step.
 
-A **patch** is a named change inside a version. `await ctx.patchApplies(PATCH)` is true in a run that reaches the call for the first time on a build with the patch, and false in a run whose record already goes past it. So one body serves both. An open run that has not reached the call takes the new branch. Call it at one place and keep the answer in a variable: each call answers for its own place in the record, so one run can get false at the first place and true at a later place. `app.moveToVersion(run, { version, reason })` makes the next wake-up of an open run replay on another version. The replay must find the calls that the record holds, so the new body keeps the calls that came before the move.
+A **patch** is a named change inside a version. `await ctx.patchApplies(PATCH)` is true in a run that first asks for the patch on a build that has it, and false in a run whose record already goes past that first call. So one body serves both. An open run that has not reached the call takes the new branch. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch. `app.moveToVersion(run, { version, reason })` makes the next wake-up of an open run replay on another version. The replay must find the calls that the record holds, so the new body keeps the calls that came before the move.
 
 `workflow_v2.ts` declares the second version of `checkout` with a patch:
 

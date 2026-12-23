@@ -1043,8 +1043,8 @@ class AsyncWorkflowContext:
         return await self._eng._call_async(meta, values, wc.decode_ctx_new_id_answer, call=CallName.START)
 
     async def patch_applies(self, patch: Patch) -> bool:
-        """Recorded: true in a run that reaches this call after the deploy that adds `patch`, false in a run that passed
-                this point before it. A replay gives the recorded answer."""
+        """Recorded: true in a run that first asks for `patch` after the deploy that adds it, false in a run that passed that
+                first call before the deploy. The first call decides: each later call gives the same answer, until a new segment."""
         meta, values = wc.encode_ctx_patch_applies(wc.CtxPatchAppliesReq(patch_id=patch._name))
         return await self._eng._call_async(meta, values, wc.decode_ctx_patch_applies_answer, call=CallName.START)
 
@@ -1928,8 +1928,8 @@ class WorkflowContext:
         return self._eng._call_blocking(meta, values, wc.decode_ctx_new_id_answer, call=CallName.START)
 
     def patch_applies(self, patch: Patch) -> bool:
-        """Recorded: true in a run that reaches this call after the deploy that adds `patch`, false in a run that passed
-                this point before it. A replay gives the recorded answer."""
+        """Recorded: true in a run that first asks for `patch` after the deploy that adds it, false in a run that passed that
+                first call before the deploy. The first call decides: each later call gives the same answer, until a new segment."""
         meta, values = wc.encode_ctx_patch_applies(wc.CtxPatchAppliesReq(patch_id=patch._name))
         return self._eng._call_blocking(meta, values, wc.decode_ctx_patch_applies_answer, call=CallName.START)
 

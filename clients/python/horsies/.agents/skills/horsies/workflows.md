@@ -168,7 +168,7 @@ Rules of a durable function:
 | `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `timedelta` or a `datetime`. |
 | `await ctx.stop_steps(*pendings)` | Ask open steps and children to stop. |
 | `await ctx.now()`, `await ctx.new_id()`, `await ctx.record(fn)` | Recorded time, UUID and value. `fn` does no I/O and calls no horsies. Name its return type: a `lambda` gives plain JSON (a dataclass comes back as a `dict`). |
-| `await ctx.patch_applies(PATCH)` | True in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
+| `await ctx.patch_applies(PATCH)` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `ctx.new_segment(workflow, input)` | Gives `Ok(NewSegment)` or `Err(...)`. `return` the `NewSegment`: the run continues in a fresh record with the same run id (long-lived loops). Called alone it does nothing, and the segment fills (`SEGMENT_FULL`). |
 
 Wait members: `Signal.arrival(match_key=...)`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
@@ -236,7 +236,7 @@ A reader calls `app.published(run, STAGE)` (latest value) or `app.wait_published
 
 A start runs the version that it names, and the run keeps it. A rerun runs the version of its source. Deploy a new version beside the old one: list both in `Definitions(workflows=(...))`.
 Do not remove a version that has open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`).
-Declare a `Patch('name')` in `patches=(...)` for a small change of an existing body, and branch on `ctx.patch_applies(patch)`. Call it at one place and keep the answer in a variable: each call answers for its own place in the record, so one run can get False and later True.
+Declare a `Patch('name')` in `patches=(...)` for a small change of an existing body, and branch on `ctx.patch_applies(patch)`. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch.
 A replay that finds a different step than the record quarantines the run (see `monitoring.md`). A run input or a recorded value that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops.replay_test(max_runs=...)` finds such runs before a deploy, and `horsies check --live` reports a changed output type of a task, a step or a workflow version (`STORED_OUTCOME_TYPE_CHANGED`).
 `app.move_to_version(run, version=2, reason=...)` moves an open run to another version. The next wake-up replays on that version. A quarantined run has no wake-up until you unblock it, so move it first and then unblock it.

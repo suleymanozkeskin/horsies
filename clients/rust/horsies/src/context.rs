@@ -2439,8 +2439,9 @@ impl WorkflowContext {
     pub async fn new_id(&self) -> uuid::Uuid {
         durable_calls::new_id(&self.inner).await
     }
-    /// Records and answers whether `patch` applies to this run: true in a run that reaches this call after the deploy
-    /// that adds the patch, false in a run that passed this point before it. A replay gives the recorded answer.
+    /// Records and answers whether `patch` applies to this run: true in a run that first asks for it after the deploy
+    /// that adds the patch, false in a run that passed that first call before the deploy. The first call decides: each
+    /// later call gives the same answer, until a new segment.
     pub async fn patch_applies(&self, patch: Patch) -> bool {
         durable_calls::patch_applies(&self.inner, patch.name()).await
     }

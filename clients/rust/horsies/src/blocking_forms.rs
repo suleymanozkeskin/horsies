@@ -1786,8 +1786,9 @@ impl WorkflowContext {
         self.runtime
             .run("WorkflowContext::new_id", self.inner.new_id())
     }
-    /// Records and answers whether `patch` applies to this run: true in a run that reaches this call after the deploy
-    /// that adds the patch, false in a run that passed this point before it. A replay gives the recorded answer.
+    /// Records and answers whether `patch` applies to this run: true in a run that first asks for it after the deploy
+    /// that adds the patch, false in a run that passed that first call before the deploy. The first call decides: each
+    /// later call gives the same answer, until a new segment.
     pub fn patch_applies(&self, patch: Patch) -> bool {
         self.runtime.run(
             "WorkflowContext::patch_applies",

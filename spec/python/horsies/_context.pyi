@@ -418,8 +418,8 @@ class AsyncWorkflowContext:
     async def new_id(self) -> UUID:
         """A recorded UUID."""
     async def patch_applies(self, patch: Patch) -> bool:
-        """Recorded: true in a run that reaches this call after the deploy that adds `patch`, false in a run that passed
-        this point before it. A replay gives the recorded answer."""
+        """Recorded: true in a run that first asks for `patch` after the deploy that adds it, false in a run that passed that
+        first call before the deploy. The first call decides: each later call gives the same answer, until a new segment."""
     def segment_steps_left(self) -> int:
         """The steps left in this segment before `SEGMENT_FULL`."""
     def new_segment[In](

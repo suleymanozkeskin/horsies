@@ -209,7 +209,7 @@ impl DurableFunction for SettleOrder {
 | `ctx.sleep(until).await` | Suspend with no worker seat. `until` is a `Duration` or an instant. |
 | `ctx.stop_steps((p1, ..)).await`, `stop_steps_list(vec)` | Ask open steps and children to stop. |
 | `ctx.now().await`, `ctx.new_id().await`, `ctx.record(closure).await` | Recorded time, UUID and value. The closure does no I/O and calls no horsies. |
-| `ctx.patch_applies(PATCH).await` | True in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
+| `ctx.patch_applies(PATCH).await` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `ctx.segment_steps_left()` | The number of steps left in the current segment before the run must roll over with `new_segment`. A segment keeps the limit that your code declared when the segment began: a deploy with a lower limit holds from the next segment. |
 | `ctx.new_segment::<D>(input)` | Continue in a fresh record with the same run id (long-lived loops). Return `Err(segment.into())`. A segment on another version of the workflow needs the same run limit there, and a wait for each signal in the buffer of the run. Otherwise the run is quarantined with `NEW_SEGMENT_CHANGES_RUN_LIMIT` or `NEW_SEGMENT_DROPS_BUFFERED_SIGNAL`. |
 
@@ -302,8 +302,8 @@ impl DatabaseStepTask for RecordPayment {
 A run keeps its version. Deploy a new version as a second type with the same `NAME` and a higher `VERSION`; list both
 in `Definitions`. Do not remove a version that has open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`). Declare
 `Patch::new("name")` and list it with `.patch(PATCH)` for a small change of an existing body; branch on
-`ctx.patch_applies(PATCH).await`. Call it at one place and keep the answer in a variable: each call answers for its own
-place in the record, so one run can get false at the first place and true at a later place.
+`ctx.patch_applies(PATCH).await`. The first call decides the answer for the run, until a new segment: each later
+call gives the same answer and records nothing. For a second change, declare a second patch.
 A replay that finds a different step than the record quarantines the run with `JOURNAL_MISMATCH`. A run
 input or a recorded value that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops().replay_test(max_runs)` finds such runs before a deploy, and `check --live` reports a changed outcome type of

@@ -198,7 +198,7 @@ Rules of a durable function:
 | `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `Duration` or a `Date`. |
 | `await ctx.stopSteps(pendings)` | Ask open steps and children to stop. |
 | `await ctx.now()`, `await ctx.newId()`, `await ctx.record(schema, compute)` | Recorded time, id and value. `compute` does no I/O and calls no horsies. |
-| `await ctx.patchApplies(patch)` | True in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
+| `await ctx.patchApplies(patch)` | True in a run that first asks for the patch on a build that has it. False in a run whose record already goes past that first call. Each later call gives the same answer, until a new segment. |
 | `ctx.newSegment(workflow, input)` | Continue in a fresh record with the same run id (long-lived loops). Return its `NEW_SEGMENT` value. `ctx.segmentStepsLeft()` gives the places left in the segment. |
 
 Wait members: `Signal.arrival({ matchKey })`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
@@ -295,7 +295,7 @@ A reader calls `app.published(run, STAGE)` (latest value) or `app.waitPublished(
 
 A start runs the version that it names, and the run keeps it. A rerun runs the version of its source. Deploy a new version beside the old one: list both in `Definitions({ workflows: [...] })`.
 Do not remove a version that has open runs (`VERSION_WITH_OPEN_RUNS_REMOVED`).
-Declare a `Patch("name")` in `patches: [...]` for a small change of an existing body, and branch on `await ctx.patchApplies(patch)`. Call it at one place and keep the answer in a variable: each call answers for its own place in the record, so one run can get false and later true.
+Declare a `Patch("name")` in `patches: [...]` for a small change of an existing body, and branch on `await ctx.patchApplies(patch)`. The first call decides the answer for the run, until a new segment: each later call gives the same answer and records nothing. For a second change, declare a second patch.
 A replay that finds a different step than the record quarantines the run (see `monitoring.md`). A run input or a recorded value that does not decode into the schema of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops.replayTest({ maxRuns })` finds such runs before a deploy, and `horsies check --live` reports a changed output schema of a task, a step or a workflow version (`STORED_OUTCOME_TYPE_CHANGED`).
 `app.moveToVersion(run, { version: 2, reason })` moves an open durable-function run to another version. The next wake-up replays on that version. A quarantined run has no wake-up until you unblock it, so move it first and then unblock it.

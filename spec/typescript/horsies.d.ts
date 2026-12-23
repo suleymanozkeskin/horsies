@@ -4689,7 +4689,8 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   now(): Promise<Instant>;
   /** A recorded new unique id text. */
   newId(): Promise<string>;
-  /** Recorded: true in runs that reached this point after `patch` was deployed, false in older runs. */
+  /** Recorded: true in a run that first asks for `patch` after the deploy that adds it, false in a run that passed that
+   * first call before the deploy. The first call decides: each later call gives the same answer, until a new segment. */
   patchApplies(patch: Patch): Promise<boolean>;
   /** The step places left in this segment before `maxStepsPerSegment` (`SEGMENT_FULL`). */
   segmentStepsLeft(): number;
