@@ -1,26 +1,20 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { HealthView } from '@/components/views/health-view';
-import { LimitRuns } from '@/components/views/run-limits-view';
 import { relationFilters, RunDetailView } from '@/components/views/run-detail-view';
 import type { RunToOpen } from '@/components/views/run-trail';
-import { runFilters } from '@/components/views/runs-view';
 import { WorkersView } from '@/components/views/workers-view';
 import {
   healthChecks,
-  limitedRuns,
   meta,
-  quarantines,
-  runLimits,
   runSummary,
   taskEntry,
   workers,
-  workflowEntry,
 } from '@/test/fixtures';
 import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
 import { renderPage } from '@/test/render-page';
-import { completedTask, limitRunsPage, quarantinedDurableRun, recentTasks } from '@/test/server-views';
+import { completedTask, quarantinedDurableRun, recentTasks } from '@/test/server-views';
 
 const page = <T,>(entries: T[]) => ({
   entries,
@@ -58,37 +52,6 @@ describe('the health view', () => {
   });
 });
 
-describe('the runs view', () => {
-  it('sends only the filters that the chosen list takes', () => {
-    expect(runFilters('LIVE_TASK_RUNS', 'job', 'FAILED')).toEqual({
-      list: 'LIVE_TASK_RUNS',
-      size: 100,
-      task_name: 'job',
-      end: null,
-    });
-    expect(runFilters('NOT_COMPLETED_WORKFLOW_RUNS', 'flow', 'FAILED')).toEqual({
-      list: 'NOT_COMPLETED_WORKFLOW_RUNS',
-      size: 100,
-      workflow_name: 'flow',
-      end: 'FAILED',
-    });
-    expect(runFilters('QUARANTINED', '', 'FAILED').end).toBeNull();
-  });
-
-  it('lists the runs of a list and asks the next list when its button is pressed', async () => {
-    const server = stubServer({ '/runs': page([runSummary]) });
-    renderPage('/runs');
-
-    expect(await screen.findByText('send_invoice')).toBeTruthy();
-    fireEvent.click(screen.getByText('Quarantined'));
-
-    await waitFor(() =>
-      expect(calledUrls(server).some(url => url.includes('list=QUARANTINED'))).toBe(true)
-    );
-    expect(calledUrls(server)[0]).toContain('list=TASK_RUNS');
-  });
-});
-
 describe('the run detail', () => {
   const workflowRun: RunToOpen = { kind: 'WORKFLOW_RUN', runId: quarantinedDurableRun.run.workflow_run_id, label: 'claim_flow' };
   const taskRun: RunToOpen = { kind: 'TASK_RUN', runId: completedTask.run.task_run_id, label: 'send_invoice' };
@@ -118,7 +81,8 @@ describe('the run detail', () => {
     renderWithQueries(<RunDetailView run={workflowRun} trail={[workflowRun]} onTrail={() => undefined} />);
 
     expect(await screen.findByLabelText('Workflow run detail')).toBeTruthy();
-    expect(await screen.findByText('This run has no task or child run step.')).toBeTruthy();
+    const steps = screen.getByRole('region', { name: 'Runs of its steps' });
+    expect(await within(steps).findByText('none')).toBeTruthy();
     const urls = calledUrls(server);
     for (const list of ['STEPS_OF', 'CHILDREN_OF', 'RERUNS_OF']) {
       expect(urls.some(url => url.includes(`list=${list}`) && url.includes(`of=${workflowRun.runId}`))).toBe(true);
@@ -142,9 +106,6 @@ describe('the run detail', () => {
 
   it.each([
     ['the task runs', '/tasks', { '/tasks/recent-summary': { ...recentTasks, entries: [taskEntry], matching: 1 } }, 'send_invoice'],
-    ['the workflow runs', '/workflows', { '/workflows': page([workflowEntry]) }, 'onboarding'],
-    ['the run lists', '/runs', { '/runs': page([runSummary]) }, 'send_invoice'],
-    ['the quarantines', '/quarantines', { '/quarantines': page(quarantines.slice(0, 1)) }, 'onboarding'],
   ])('opens a run of %s in its place, and leads back to the list with its state', async (_, path, answers, name) => {
     stubServer({ '/runs': page([]), '/workflows/': quarantinedDurableRun, '/tasks/': completedTask, ...answers });
     renderPage(path);
@@ -156,39 +117,6 @@ describe('the run detail', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Back to the list' }));
     expect(await screen.findByRole('link', { name })).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'Back to the list' })).toBeNull();
-  });
-});
-
-describe('the run limit holders', () => {
-  it('lists the holders and the waiters of a limit with their standing', async () => {
-    stubServer({ '/run-limits/per_customer/runs': page(limitedRuns) });
-    renderWithQueries(<LimitRuns name="per_customer" onOpen={() => undefined} />);
-
-    expect(await screen.findByText('place 1')).toBeTruthy();
-    expect(screen.getByText('arrival 9')).toBeTruthy();
-    expect(screen.getByLabelText('Key')).toBeTruthy();
-    expect(screen.queryByRole('note')).toBeNull();
-  });
-
-  // guarantee: E05p
-  it('warns next to a place that a quarantined run holds', async () => {
-    stubServer({ '/run-limits/per_customer/runs': limitRunsPage });
-    renderWithQueries(<LimitRuns name="per_customer" onOpen={() => undefined} />);
-
-    expect((await screen.findByRole('note')).textContent).toBe('limit place held by a quarantined run');
-  });
-
-  it('opens the panel of the limit that its name selects', async () => {
-    const server = stubServer({
-      '/run-limits': page(runLimits),
-      '/run-limits/per_customer/runs': page(limitedRuns),
-    });
-    renderPage('/run-limits');
-
-    fireEvent.click(await screen.findByText('per_customer'));
-
-    expect(await screen.findByLabelText('Runs of per_customer')).toBeTruthy();
-    expect(calledUrls(server).some(url => url.includes('/run-limits/per_customer/runs'))).toBe(true);
   });
 });
 

@@ -141,7 +141,7 @@ use crate::core::value_codec::{
 use crate::db::{ParameterType, StatementFailure, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
 use crate::workflow_engine::quarantine::{
-    render_quarantine_detail, QuarantineDetail, StepCallKind,
+    render_quarantine_detail, QuarantineDetail, UnreadableRecord,
 };
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 

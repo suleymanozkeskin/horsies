@@ -23,6 +23,7 @@ import { Capsule, CapsuleSeparator } from '@/components/ui/capsule';
 import { Hint } from '@/components/ui/hint';
 import { useFeedStream, type StreamState } from '@/hooks/use-feed-stream';
 import { useMeta } from '@/hooks/use-meta';
+import { useQuarantines } from '@/hooks/use-quarantines';
 import { ApiError } from '@/lib/http';
 import {
   LEDGER_EMPTY_MESSAGE,
@@ -34,14 +35,29 @@ import type { Meta } from '@/types/api';
 
 const NAV = [
   { to: '/tasks', label: 'Tasks' },
-  { to: '/workflows', label: 'Durable functions' },
-  { to: '/quarantines', label: 'Quarantines' },
-  { to: '/run-limits', label: 'Run limits' },
-  { to: '/schedules', label: 'Schedules' },
-  { to: '/runs', label: 'Runs' },
+  { to: '/workflows', label: 'Workflows' },
   { to: '/workers', label: 'Workers' },
+  { to: '/run-limits', label: 'Limits' },
+  { to: '/schedules', label: 'Schedules' },
   { to: '/health', label: 'Health' },
 ] as const;
+
+/** The number of quarantined runs on the tab of the workflows: each of them
+ * waits for an operator. Nothing shows while there is none. */
+function QuarantineCount(): ReactNode {
+  const { entries, hasMore } = useQuarantines(null);
+  if (entries.length === 0) {
+    return null;
+  }
+  const count = `${entries.length}${hasMore ? '+' : ''}`;
+  return (
+    <span className="ml-2 inline-flex items-center gap-1 rounded-full border border-hairline-strong px-1.5 text-xs" title={`${count} runs are quarantined and wait for an operator.`}>
+      <span className="size-1.5 rounded-full" style={{ background: 'var(--error-dark)' }} aria-hidden />
+      <span className="tabular-nums">{count}</span>
+      <span className="sr-only">quarantined</span>
+    </span>
+  );
+}
 
 /** How the page follows the feed: the dot, its color and its words. */
 export const STREAM_MARKS: Record<StreamState, { color: string; label: string; hint: string }> = {
@@ -135,6 +151,7 @@ function TopBar({ version }: { version: string }): ReactNode {
               inactiveProps={{ className: 'hover:bg-surface-hover' }}
             >
               {item.label}
+              {item.to === '/workflows' && <QuarantineCount />}
             </Link>
           ))}
         </Capsule>

@@ -141,7 +141,7 @@ use crate::workflow_engine::durable::{
 use crate::workflow_engine::graph_runtime::mint_step_task_run_id;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
-use crate::workflow_engine::quarantine::StepCallKind;
+use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
 
 static READ_PG_BACKEND_PID: TypedStatement = TypedStatement::new(
     "durable_db_step_pg_backend_pid",

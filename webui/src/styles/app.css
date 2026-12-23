@@ -84,6 +84,7 @@
   --shell-block: calc(
     var(--shell-header) + var(--shell-gap) + 2 * var(--shell-pad-block)
   );
+  --shell-page-height: calc(100dvh - var(--shell-block));
   --capsule-height: 2.5rem;
   --capsule-item: calc(var(--capsule-height) - 0.5rem);
   --segment-item: calc(var(--capsule-item) - 0.375rem);

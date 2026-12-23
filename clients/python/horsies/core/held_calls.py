@@ -970,18 +970,25 @@ def _decode_workflow_rerun_in_caller(
 # --- call_answer
 
 
+def _refuses_the_read(refusal: WireRefusal) -> bool:
+    """Whether `refusal` refuses the read of `app.call_answer` itself, and not the held call that it reads."""
+    match refusal:
+        case TransientError() | DeployError() | InvalidCall():
+            return True
+        case Reason() | KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | UnmappedReasonWire():
+            return False
+        case _:
+            assert_never(refusal)
+
+
 def decode_call_answer_reply(answered: bool, meta: bytes, values: bytes, call: DeferredCall) -> HeldCallAnswer:
     """`app.call_answer`: a pending answer, the answer of the verb of `call`, or `NotRead` when the call itself was
     refused (transient, deployment or an invalid text). A refusal that the apply stored is read by the verb."""
     if not answered:
         refusal = decode_refusal(meta)
-        match refusal:
-            case TransientError() | DeployError() | InvalidCall():
-                return not_read(refusal, CallName.CALL_ANSWER, lambda r: r)
-            case Reason() | KeyConflictWire() | ScheduleNameTakenWire() | LostWriteWire() | CallAgainWire() | UnmappedReasonWire():
-                return call._decoder.refused(refusal)
-            case _:
-                assert_never(refusal)
+        if _refuses_the_read(refusal):
+            return not_read(refusal, CallName.CALL_ANSWER, lambda r: r)
+        return call._decoder.refused(refusal)
     ans = wo.decode_call_answer_answer(meta, values)
     match ans:
         case wo.CallAnswerAnsNotCommittedYet():

@@ -428,7 +428,7 @@ async fn a_statement_that_conflicts_answers_the_transaction_failure_and_the_core
     let (op, run) = rerun_op(&h, source, RerunKey::Unkeyed);
     let mut driver = ConflictingDriver {
         inner: TestCallerTransaction::begin(h.db.url()).await,
-        failing: "wf_start_owe_route_notices",
+        failing: "wf_start_owe_notices",
     };
     let refusal = dispatch_caller(&on, op, &mut driver, &FaultSeam::Production)
         .await

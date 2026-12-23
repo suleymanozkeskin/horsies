@@ -52,17 +52,17 @@ describe('the layout of a graph', () => {
       ...Array.from({ length: count }, (_, index) => node(index + 2, 1)),
     ];
     expect(columnsOf(fanOut(6)).map(column => column.length)).toEqual([1, 6]);
-    expect(columnsOf(fanOut(12)).map(column => column.length)).toEqual([1, 6, 6]);
+    expect(columnsOf(fanOut(12)).map(column => column.length)).toEqual([1, 4, 4, 4]);
   });
 
   it('lets the edges of a column pass between the cards of the next one', () => {
-    const { positions } = layoutGraph([node(1), ...Array.from({ length: 12 }, (_, index) => node(index + 2, 1))]);
-    const [first, second] = [positions.get(2)!, positions.get(8)!];
-    expect(second.x).toBe(first.x + NODE_WIDTH + 26);
-    const lineOfFirst = first.y + NODE_HEIGHT / 2;
-    for (const seq of [8, 9, 10, 11, 12, 13]) {
-      const card = positions.get(seq)!;
-      expect(lineOfFirst > card.y && lineOfFirst < card.y + NODE_HEIGHT).toBe(false);
+    const nodes = [node(1), ...Array.from({ length: 12 }, (_, index) => node(index + 2, 1))];
+    const { positions } = layoutGraph(nodes);
+    const [, first, second] = columnsOf(nodes).map(column => column.map(seq => positions.get(seq)!));
+    expect(second!.length).toBeGreaterThan(1);
+    for (const { y } of first!) {
+      const line = y + NODE_HEIGHT / 2;
+      expect(second!.some(card => line > card.y && line < card.y + NODE_HEIGHT)).toBe(false);
     }
   });
 
@@ -72,7 +72,7 @@ describe('the layout of a graph', () => {
     const cards = [...positions.values()];
 
     expect(positions.size).toBe(42);
-    expect(columnsOf(wide).map(column => column.length)).toEqual([1, 8, 8, 8, 8, 8, 1]);
+    expect(columnsOf(wide).map(column => column.length)).toEqual([1, 6, 6, 6, 6, 6, 6, 4, 1]);
     for (const [index, card] of cards.entries()) {
       expect(card.x >= 0 && card.x + NODE_WIDTH <= width && card.y >= 0 && card.y + NODE_HEIGHT <= height).toBe(true);
       const overlapped = cards

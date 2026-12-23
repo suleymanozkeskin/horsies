@@ -488,6 +488,15 @@ describe("CMP-09 a sent run is untouched when the sender returns", () => {
             attempts.length === 1 && attempt?.kind === "ENDED" && attempt.end.kind === "ATTEMPT_COMPLETED",
             JSON.stringify(attempts),
           );
+
+          // The gate held the other emails of the day too: they end on their own.
+          for (const number of SEND_STEPS) {
+            const sent = await helpers.sentRun(app, root, number, prog.sendEmail, { what: `the run of email ${String(number)}` });
+            const sentEnd = await invariants.waitWorkflow(app, sent, harness.STEP_BOUND);
+
+            assert.deepEqual(sentEnd, { kind: "COMPLETED", value: { day, number } }, JSON.stringify(sentEnd));
+          }
+
           await invariants.checkNoStuckRun(app);
         });
       });

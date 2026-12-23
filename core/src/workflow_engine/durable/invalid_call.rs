@@ -23,7 +23,6 @@ use crate::refusal::CallField;
 use crate::workflow_engine::durable::ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH;
 use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError};
 use crate::workflow_engine::lifecycle::CommandValidationError;
-use crate::workflow_engine::quarantine::{QuarantineDetail, StepCallKind};
 use crate::workflow_engine::signals::{EndRequestValidationError, SignalValidationError};
 
 use crate::broker::task_run_cancel::TaskRunCancelValidationError;
