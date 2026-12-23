@@ -2,12 +2,13 @@
 //! signal: the waits at which a wake-up lingers beside a queued step.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use super::{register_test_durable, succeeded, FLOW_OUTPUT, LEAF_FLOW};
 use crate::host::{
     DurableBody, DurableBodyError, DurableBodyFuture, DurableBodyResult, DurableChildRequest,
-    DurableContextHandle, SignalArrival, SignalMatchKey, WaitFirstAnswer, WaitMember, WaitUntil,
-    WorkflowCode,
+    DurableContextHandle, GraphTimerTarget, SignalArrival, SignalMatchKey, WaitFirstAnswer,
+    WaitMember, WaitUntil, WorkflowCode,
 };
 
 /// The durable function that runs [`LEAF_FLOW`] as its child, waits for it at once,
@@ -17,6 +18,8 @@ pub(in crate::worker::from_manifest) const CHILD_WAIT_FLOW: &str = "app.flows.ch
 pub(in crate::worker::from_manifest) const SIGNAL_WAIT_FLOW: &str = "app.flows.signal_wait";
 /// The signal of [`SIGNAL_WAIT_FLOW`].
 pub(in crate::worker::from_manifest) const WAITED_SIGNAL: &str = "waited";
+/// The bound that a wait for a signal must have: longer than each test.
+const SIGNAL_WAIT: Duration = Duration::from_secs(3_600);
 
 /// Registers the workflow bodies of this module in the app of the core test child.
 ///
@@ -53,7 +56,8 @@ async fn payload_of_the_signal(ctx: &DurableContextHandle) -> Result<Vec<u8>, Du
         name: WAITED_SIGNAL.to_owned(),
         match_key: SignalMatchKey::NoKey,
     });
-    match ctx.wait_first(vec![signal], WaitUntil::NoTimeBound).await? {
+    let until = WaitUntil::Bound(GraphTimerTarget::after_duration(SIGNAL_WAIT));
+    match ctx.wait_first(vec![signal], until).await? {
         WaitFirstAnswer::SignalReceived { signal, .. } => Ok(signal.payload.clone()),
         other @ (WaitFirstAnswer::StepEnded { .. }
         | WaitFirstAnswer::EndRequested { .. }

@@ -799,6 +799,7 @@ core/src/worker/from_manifest/site_walk.rs	61	HOLD	Duration	Duration::from_milli
 core/src/worker/from_manifest/site_walk.rs	64	RUNS_AT_ONCE	usize	6	no
 core/src/worker/from_manifest/snapshots.rs	76	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/test_child/app_relay_bodies.rs	52	DELAY_MICROS	i64	3_600_000_000	no
+core/src/worker/from_manifest/test_child/lingering_wait_bodies.rs	22	SIGNAL_WAIT	Duration	Duration::from_secs(3_600)	no
 core/src/worker/from_manifest/test_child/loss_bodies.rs	105	INLINE_STEP_OPTIONS	&[u8]	br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#	no
 core/src/worker/from_manifest/test_child/parity_app.rs	87	ONE_SECOND	Duration	Duration::from_secs(1)	no
 core/src/worker/from_manifest/test_child/parity_app.rs	89	HOLD	Duration	Duration::from_secs(30)	no
