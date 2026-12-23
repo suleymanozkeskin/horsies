@@ -50,6 +50,13 @@ export const Approval = defineSignal({
 });
 /** A signal with no reply type. */
 export const Ping = defineSignal({ name: "ping", payload: h.object({ at: h.int() }), bufferLimit: 1 });
+/** A signal whose sends and waits each give a match key. */
+export const KeyedPing = defineSignal({
+  name: "keyed_ping",
+  payload: h.object({ at: h.int() }),
+  bufferLimit: 1,
+  matchKey: "REQUIRED",
+});
 
 /** A limit that refuses a run over it. */
 export const PER_TENANT = RunLimit("per_tenant", { initialMaxOpen: 1, whenFull: "REFUSE" });
@@ -225,7 +232,7 @@ export const approvalGraph = defineGraph({
   queue: QUEUE,
   deadline: Duration.days(1),
   retention: Retention.days(7),
-  signals: [Ping],
+  signals: [Ping, KeyedPing],
   published: [PROGRESS],
   waitsOn: [order],
 });

@@ -338,7 +338,7 @@ blocking = true
 inputs = [
   { name = "run", type = "DurableRunRef or GraphRunRef (a signal with a reply type: DurableRunRef only)" },
   { name = "payload", type = "a payload of a declared Signal" },
-  { name = "match_key", type = "text", default = "none", bound = "1..255 bytes" },
+  { name = "match_key", type = "text", default = "none", bound = "1..255 bytes; required when the signal declares MatchKey.REQUIRED, refused when it does not" },
   { name = "dedup_key", type = "text", default = "none", bound = "1..255 bytes" },
 ]
 outcomes = [
@@ -360,7 +360,7 @@ blocking = true
 inputs = [
   { name = "run", type = "DurableRunRef or GraphRunRef (a signal with a reply type: DurableRunRef only)" },
   { name = "payload", type = "a payload of a declared Signal" },
-  { name = "match_key", type = "text", default = "none", bound = "1..255 bytes" },
+  { name = "match_key", type = "text", default = "none", bound = "1..255 bytes; required when the signal declares MatchKey.REQUIRED, refused when it does not" },
   { name = "dedup_key", type = "text", default = "none", bound = "1..255 bytes" },
 ]
 outcomes = [
@@ -382,7 +382,7 @@ blocking = true
 inputs = [
   { name = "workflow", type = "DurableFunction[In, T, E] or Graph[In, T] (a reply signal: DurableFunction only)" },
   { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" },
-  { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none" },
+  { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" },
   { name = "dedup_key", type = "text", default = "none" },
 ]
 outcomes = [
@@ -405,7 +405,7 @@ blocking = true
 inputs = [
   { name = "workflow", type = "DurableFunction[In, T, E] or Graph[In, T] (a reply signal: DurableFunction only)" },
   { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" },
-  { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none" },
+  { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" },
   { name = "dedup_key", type = "text", default = "none" },
 ]
 outcomes = [

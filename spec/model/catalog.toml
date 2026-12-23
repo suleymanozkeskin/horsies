@@ -76,6 +76,8 @@ CheckProblemCode = [
   { add = "ERROR_DATA_MEMBER_RESERVED", source = "the data of a declared error has a member kind; a TypeScript error is one flat object whose kind is its code, so the member replaces the code and the reader sees another error; clients = typescript" },
   { remove = "COMMAND_NOT_UTF8", source = "withdrawn before release; TEXT_NOT_UTF8 owns the cause" },
   { add = "ON_STOP_REQUEST_ON_SHARED_TASK", source = "a shared task that names on_stop_request got no effect and no word; the choice is between a killed child process and a child process that is left to the body, so only an isolated task has it" },
+  { add = "SIGNAL_MATCH_KEY_MISSING", source = "a signal wait of a graph gives no match key, and the declaration of its signal requires one; the InvalidCall code of the same cause has the same name" },
+  { add = "SIGNAL_MATCH_KEY_NOT_TAKEN", source = "a signal wait of a graph gives a match key, and the declaration of its signal takes none; the InvalidCall code of the same cause has the same name" },
   { add = "NAME_TEXT_INVALID", source = "the name of a worker or of an app database has a character that its form does not allow; an empty name and a name above its bound stay NAME_INVALID, whose remedy is a length" },
 ]
 TransientCode = [
@@ -104,6 +106,8 @@ InvalidCallCode = [
   { add = "INPUT_NOT_JSON", source = "an input text that is not strict JSON; a JSON text that is no user value (a reserved key, a depth above the bound) stays INPUT_REFUSED" },
   { add = "ID_GENERATION_FAILED", source = "the clock or the entropy source of the client cannot mint a run id; it was refused with COUNT_OUT_OF_RANGE" },
   { add = "TEXT_HAS_NUL", source = "a key, a name, a reason or a queue name with a NUL character (U+0000): PostgreSQL stores no such text (SQLSTATE 22021); the call panicked or raised a defect before" },
+  { add = "SIGNAL_MATCH_KEY_MISSING", source = "the declaration of the signal requires a match key, and the send or the wait gives none; the signal went to the buffer and no wait took it" },
+  { add = "SIGNAL_MATCH_KEY_NOT_TAKEN", source = "the declaration of the signal takes no match key, and the send or the wait gives one; the sibling of SIGNAL_MATCH_KEY_MISSING" },
 ]
 
 [catalog.TransientCode]
@@ -186,7 +190,7 @@ members = [
   "TIME_BEFORE_MINIMUM", "TIME_NOT_WHOLE_MICROSECONDS", "DURATION_NOT_WHOLE_MICROSECONDS",
   "SIGNAL_NAME_RESERVED", "WINDOW_ENDS_BEFORE_START", "BATCH_EMPTY", "QUEUE_NAME_INVALID", "CALL_STORAGE_MISMATCH",
   "INPUT_NOT_JSON", "ID_GENERATION_FAILED",
-  "TEXT_HAS_NUL",
+  "TEXT_HAS_NUL", "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN",
 ]
 
 [catalog.BuiltInCode]
@@ -294,6 +298,7 @@ members = [
   "GRAPH_BUILDER_READS_CLOCK", "GRAPH_BUILDER_RAISED_ON_CHECK_INPUT", "SINK_NODE_NOT_IN_END_JOIN",
   "OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN", "RUN_LIMIT_KEY_OF_ANOTHER_INPUT", "RUN_LIMIT_WAIT_CYCLE",
   "LIMITED_WORKFLOW_WITHOUT_DEADLINE", "SIGNAL_NAME_RESERVED", "GRAPH_SIGNAL_WAIT_OF_END_REQUEST",
+  "SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN",
   "ERROR_CODE_TEXT_INVALID", "ERROR_CODE_REPEATED", "ERROR_CODE_RESERVED",
   "TYPE_CANNOT_CROSS_WIRE", "RETRY_CODE_NOT_DECLARED_BY_TASK", "RETRY_CODE_NAMED_TWICE", "RETRY_ON_UNHANDLED_MAYBE_OUTCOME",
   "VALUE_OUT_OF_BOUND", "DURATION_NOT_WHOLE_MICROSECONDS", "NAME_INVALID",
@@ -404,6 +409,8 @@ DURABLE_BODY_CONCURRENCY_PRIMITIVE = ["python", "typescript"]  # a Rust body, bu
 RECORD_FUNCTION_CALLS_HORSIES = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
 RECORD_FUNCTION_DOES_IO = ["python", "typescript"]  # a Rust body, builder or record function with this mistake does not compile
 ON_STOP_REQUEST_ON_SHARED_TASK = ["python", "rust"]  # the TypeScript client keeps the option of an isolated task only, and its types refuse it on another task
+SIGNAL_MATCH_KEY_MISSING = ["python", "typescript"]  # the type of a Rust signal refuses the wait
+SIGNAL_MATCH_KEY_NOT_TAKEN = ["python", "typescript"]  # the type of a Rust signal refuses the wait
 ERROR_CODE_REPEATED = ["python", "typescript"]  # a Rust error enum with one code on two variants does not compile
 # The guards of the core: the declarations of the three clients cannot make the problem, so no client lists the code.
 WORKFLOW_NAME_REPEATED = []
@@ -636,6 +643,11 @@ codes = ["INPUT_REFUSED", "INPUT_NOT_JSON", "VALUE_TOO_LARGE"]
 catalog = "InvalidCallCode"
 source = "core/src/operations/sends/signals/convert.rs, core/src/workflow_engine/signals.rs, core/src/operations/wire/families/sends/values.rs: a signal payload and a signal name"
 codes = ["PAYLOAD_REFUSED", "VALUE_TOO_LARGE", "SIGNAL_NOT_DECLARED", "SIGNAL_NAME_RESERVED"]
+
+[family.i_match_key]
+catalog = "InvalidCallCode"
+source = "core/src/workflow_engine/signals.rs (MatchKeyRule::take): a match key against the declaration of its signal"
+codes = ["SIGNAL_MATCH_KEY_MISSING", "SIGNAL_MATCH_KEY_NOT_TAKEN"]
 
 [family.i_value]
 catalog = "InvalidCallCode"
@@ -981,12 +993,12 @@ add_InvalidCall = ["i_batch"]
 [profile.signal]
 TransientError = ["t_database", "t_id_range"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_store_value", "d_key_compare"]
-InvalidCall = ["i_payload", "i_text", "i_name", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_text_utf8", "i_text_nul"]
 
 [profile.signal_or_start]
 TransientError = ["t_database", "t_id_range", "t_key_moved"]
 DeployError = ["d_database", "d_database_write", "d_connect", "d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
-InvalidCall = ["i_input", "i_payload", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul"]
 
 [profile.rerun_task]
 TransientError = ["t_database", "t_id_range"]
@@ -1223,12 +1235,12 @@ add_InvalidCall = ["i_batch", "i_text", "i_text_utf8", "i_text_nul"]
 
 [profile.tx_signal]
 DeployError = ["d_store_value", "d_caller_connection", "d_holding_class"]
-InvalidCall = ["i_payload", "i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_caller_transaction", "i_text_utf8", "i_text_nul"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
 
 [profile.tx_signal_or_start]
 DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_caller_connection"]
-InvalidCall = ["i_input", "i_payload", "i_text", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_time", "i_text_nul"]
 CallerTransactionFailed = ["t_database", "d_database", "d_database_write", "x_already_aborted", "d_connect", "t_id_range"]
 
 [profile.tx_rerun]
@@ -1244,7 +1256,7 @@ add_InvalidCall = ["i_duration"]
 # A call on a separate app database writes one outbox row with the caller connection; horsies applies it later.
 [profile.outbox_call]
 DeployError = ["d_store_value_for_outbox", "d_new_runs", "d_batch"]
-InvalidCall = ["i_input", "i_payload", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_name", "i_batch", "i_app_database", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_queue_name", "i_text_nul"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_name", "i_batch", "i_app_database", "i_caller_transaction", "i_text_utf8", "i_id_generation", "i_queue_name", "i_text_nul"]
 CallerTransactionFailed = ["t_database", "t_app_database", "d_database", "d_database_write", "d_app_database", "x_already_aborted"]
 
 [profile.apply_refused]
@@ -1389,10 +1401,10 @@ InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text_nu
 InvalidCall = ["i_input", "i_time", "i_duration", "i_count", "i_due", "i_text", "i_text_utf8", "i_text_nul"]
 
 [profile.recorded_signal]
-InvalidCall = ["i_payload", "i_text", "i_name", "i_text_utf8", "i_text_nul"]
+InvalidCall = ["i_payload", "i_match_key", "i_text", "i_name", "i_text_utf8", "i_text_nul"]
 
 [profile.recorded_signal_or_start]
-InvalidCall = ["i_input", "i_payload", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_time", "i_text_nul"]
+InvalidCall = ["i_input", "i_payload", "i_match_key", "i_text", "i_duration", "i_count", "i_due", "i_text_utf8", "i_time", "i_text_nul"]
 
 [profile.recorded_read]
 InvalidCall = ["i_name", "i_text_utf8", "i_text_nul"]
@@ -1461,6 +1473,8 @@ RUN_LIMIT_WAIT_CYCLE = "Break the cycle: a run that holds a place of one limit m
 LIMITED_WORKFLOW_WITHOUT_DEADLINE = "Give the workflow a run deadline, so that a run that holds a place cannot hold it for ever."
 SIGNAL_NAME_RESERVED = "Rename the signal: the name is reserved for the built-in end request."
 GRAPH_SIGNAL_WAIT_OF_END_REQUEST = "Wait for a declared signal in the graph; accept end requests in a durable function instead."
+SIGNAL_MATCH_KEY_MISSING = "Give the signal wait a match key: the declaration of the signal requires one."
+SIGNAL_MATCH_KEY_NOT_TAKEN = "Remove the match key of the signal wait, or declare that the signal requires a match key."
 ERROR_CODE_TEXT_INVALID = "Change the error code to the allowed form; the detail states the rule it breaks."
 ERROR_CODE_REPEATED = "Give each declared error of one definition its own code."
 ERROR_CODE_RESERVED = "Rename the error code: the name is a built-in or reserved code."

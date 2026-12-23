@@ -88,9 +88,9 @@ rs = ".max_steps_per_segment(n)"
 ts = "maxStepsPerSegment?"
 
 [row.DEF-23]
-py = "@horsies.signal(name, buffer_limit=) on a frozen dataclass of Signal[R] (Signal: no reply)"
-rs = "const S: Signal<P, R> = Signal::new(name, buffer_limit)"
-ts = "defineSignal({ name, payload, reply?, bufferLimit })"
+py = "@horsies.signal(name, buffer_limit=, match_key=MatchKey.NOT_TAKEN or MatchKey.REQUIRED) on a frozen dataclass of Signal[R] (Signal: no reply)"
+rs = "const S: Signal<P, R> = Signal::new(name, buffer_limit); with a match key: const S: Signal<P, R, MatchKeyRequired> = Signal::new(name, buffer_limit).match_key_required()"
+ts = "defineSignal({ name, payload, reply?, bufferLimit, matchKey? })"
 
 [row.DEF-25]
 py = "EndRequest.arrival() (not a Signal)"

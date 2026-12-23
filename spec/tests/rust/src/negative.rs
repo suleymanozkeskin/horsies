@@ -1631,3 +1631,39 @@ pub mod task_body_returns_another_output_type {
         }
     }
 }
+
+#[cfg(feature = "keyed_signal_sent_with_no_match_key")]
+pub mod keyed_signal_sent_with_no_match_key {
+    use crate::fixtures::*;
+    /// A signal that requires a match key has no `with`: a send gives the key by `with_match_key` (E0599).
+    pub fn case(nudge: Nudge) {
+        let _ = NUDGE_OF_BATCH.with(nudge);
+    }
+}
+
+#[cfg(feature = "unkeyed_signal_sent_with_a_match_key")]
+pub mod unkeyed_signal_sent_with_a_match_key {
+    use crate::fixtures::*;
+    /// A signal that takes no match key has no `with_match_key` (E0599).
+    pub fn case(nudge: Nudge) {
+        let _ = NUDGE.with_match_key(nudge, "batch");
+    }
+}
+
+#[cfg(feature = "keyed_signal_waited_for_with_no_match_key")]
+pub mod keyed_signal_waited_for_with_no_match_key {
+    use crate::fixtures::*;
+    /// A signal that requires a match key has no `arrival`: a wait gives the key by `arrival_matching` (E0599).
+    pub fn case() {
+        let _ = NUDGE_OF_BATCH.arrival();
+    }
+}
+
+#[cfg(feature = "unkeyed_signal_waited_for_with_a_match_key")]
+pub mod unkeyed_signal_waited_for_with_a_match_key {
+    use crate::fixtures::*;
+    /// A signal that takes no match key has no `arrival_matching` (E0599).
+    pub fn case() {
+        let _ = NUDGE.arrival_matching("batch");
+    }
+}

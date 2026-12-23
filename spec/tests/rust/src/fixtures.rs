@@ -52,6 +52,12 @@ pub struct Nudge {
 pub const APPROVAL: Signal<Approval, Ack> = Signal::new("approval", 10);
 /// A signal with no reply.
 pub const NUDGE: Signal<Nudge, Infallible> = Signal::new("nudge", 10);
+/// A signal with a reply whose sends and waits each give a match key.
+pub const APPROVAL_OF_ORDER: Signal<Approval, Ack, horsies::MatchKeyRequired> =
+    Signal::new("approval_of_order", 10).match_key_required();
+/// A signal with no reply whose sends and waits each give a match key.
+pub const NUDGE_OF_BATCH: Signal<Nudge, Infallible, horsies::MatchKeyRequired> =
+    Signal::new("nudge_of_batch", 10).match_key_required();
 
 #[derive(Debug, Clone, HorsiesError, Serialize, Deserialize)]
 pub enum ChargeError {
@@ -277,6 +283,7 @@ impl DurableFunction for Fulfill {
             .queue(QUEUE)
             .retention(Retention::days(30))
             .signal(APPROVAL)
+            .signal(APPROVAL_OF_ORDER)
             .signal(NUDGE)
             .publish(STAGE)
             .end_hook(EndHook::task(
@@ -318,6 +325,7 @@ impl Graph for Batch {
         }];
         GraphSpec::new(Execution::Shared, horsies::RunDeadline::NoDeadline, check)
             .signal(NUDGE)
+            .signal(NUDGE_OF_BATCH)
             .publish(STAGE)
             .end_hook(EndHook::task(
                 BatchEnded::definition(),

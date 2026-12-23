@@ -275,6 +275,12 @@ pub enum InvalidCallCode {
     IdGenerationFailed,
     /// A key, a name or a reason has a NUL character (U+0000), which PostgreSQL stores in no text.
     TextHasNul,
+    /// The declaration of the signal requires a match key, and the send or the wait gives none. The type of a Rust
+    /// signal refuses such a call at compile time.
+    SignalMatchKeyMissing,
+    /// The declaration of the signal takes no match key, and the send or the wait gives one. The type of a Rust
+    /// signal refuses such a call at compile time.
+    SignalMatchKeyNotTaken,
 }
 
 code_text!(

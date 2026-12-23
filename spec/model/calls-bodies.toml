@@ -276,7 +276,7 @@ name = "signal"
 family = "write"
 targets = ["workflow"]
 blocking = true
-inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "match_key", type = "text", default = "none" }, { name = "dedup_key", type = "text", default = "none" }]
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "dedup_key", type = "text", default = "none" }]
 outcomes = ["Signaled", { name = "NotSignaled", reasons = ["@READ", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall"] }]
 codes = ["recorded_signal"]
 
@@ -288,7 +288,7 @@ name = "signal_or_start"
 family = "write"
 targets = ["durable", "graph"]
 blocking = true
-inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none" }, { name = "dedup_key", type = "text", default = "none" }]
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "dedup_key", type = "text", default = "none" }]
 outcomes = ["SignaledOpenRun", "StartedWithSignal", "KeyConflict", { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall"] }]
 codes = ["recorded_signal_or_start"]
 
@@ -573,7 +573,7 @@ capability = ["GRA-8"]
 surfaces = ["graph_builder"]
 name = "signal_wait"
 family = "builder"
-inputs = [{ name = "node_id", type = "text" }, { name = "signal", type = "a Signal class with no reply type" }, { name = "until", type = "duration or time" }, { name = "match_key", type = "text", default = "none" }, { name = "waits_for", type = "Join", default = "none" }]
+inputs = [{ name = "node_id", type = "text" }, { name = "signal", type = "a Signal class with no reply type" }, { name = "until", type = "duration or time" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "waits_for", type = "Join", default = "none" }]
 returns = "SignalWaitNode[S]"
 
 [[call]]

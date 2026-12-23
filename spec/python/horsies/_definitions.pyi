@@ -168,6 +168,15 @@ class Error:
 
 # --- Signals and the end request
 
+class MatchKey(Enum):
+    """Whether the sends and the waits of a signal give a match key. A send or a wait of the other form is
+    `InvalidCall`, so a forgotten key does not leave the signal in the buffer for a wait that has another key."""
+    NOT_TAKEN = "NOT_TAKEN"
+    """No send and no wait gives a match key (`SIGNAL_MATCH_KEY_NOT_TAKEN`)."""
+    REQUIRED = "REQUIRED"
+    """Each send and each wait gives a match key (`SIGNAL_MATCH_KEY_MISSING`); a wait takes only the signals of its
+    key."""
+
 class AnySignal:
     """Base of every signal class (for `signals=` lists)."""
 
@@ -175,12 +184,15 @@ class Signal[R = Never](AnySignal):
     """Base of a signal payload dataclass. `R` is the reply type; `Signal` alone takes no reply."""
     @classmethod
     def arrival(cls, *, match_key: str | None = None) -> SignalArrival[SignalReceived[Self]]:
-        """The wait member for the next signal of this class (`match_key=None` matches only signals sent with none)."""
+        """The wait member for the next signal of this class. `match_key`: given exactly when the class declares
+        `MatchKey.REQUIRED`; the wait then takes only a signal with this key."""
     def _reply(self, reply: R) -> R: ...
 
-def signal[S: AnySignal](name: str, *, buffer_limit: int) -> Callable[[type[S]], type[S]]:
-    """Declares a signal name and its buffer limit (1 to 10,000; one limit per workflow and signal name,
-    `SIGNAL_BUFFER_LIMIT_CONFLICT`)."""
+def signal[S: AnySignal](
+    name: str, *, buffer_limit: int, match_key: MatchKey = MatchKey.NOT_TAKEN
+) -> Callable[[type[S]], type[S]]:
+    """Declares a signal name, its buffer limit (1 to 10,000; one limit per workflow and signal name,
+    `SIGNAL_BUFFER_LIMIT_CONFLICT`) and whether each send and each wait of the signal gives a match key."""
 
 @final
 class EndRequest:

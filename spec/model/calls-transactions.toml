@@ -168,7 +168,7 @@ name = "signal"
 family = "write"
 targets = ["workflow"]
 blocking = true
-inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "match_key", type = "text", default = "none" }, { name = "dedup_key", type = "text", default = "none" }]
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "dedup_key", type = "text", default = "none" }]
 outcomes = ["SignalHeld", { name = "NotSignaled", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "signal"
 codes = ["tx_signal"]
@@ -181,7 +181,7 @@ name = "signal_or_start"
 family = "write"
 targets = ["durable", "graph"]
 blocking = true
-inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none" }, { name = "dedup_key", type = "text", default = "none" }]
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "dedup_key", type = "text", default = "none" }]
 outcomes = ["SignalOrStartHeld", { name = "NotSignaledOrStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "signal_or_start"
 codes = ["tx_signal_or_start"]
@@ -333,7 +333,7 @@ name = "signal"
 family = "write"
 targets = ["workflow"]
 blocking = true
-inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "match_key", type = "text", default = "none" }, { name = "dedup_key", type = "text", default = "none" }]
+inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "dedup_key", type = "text", default = "none" }]
 outcomes = ["SignalHeld", { name = "NotSignaled", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "signal"
 codes = ["outbox_call"]
@@ -346,7 +346,7 @@ name = "signal_or_start"
 family = "write"
 targets = ["durable", "graph"]
 blocking = true
-inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none" }, { name = "dedup_key", type = "text", default = "none" }]
+inputs = [{ name = "workflow", type = "DurableFunction or Graph" }, { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" }, { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none", bound = "required when the signal declares MatchKey.REQUIRED, refused when it does not" }, { name = "dedup_key", type = "text", default = "none" }]
 outcomes = ["SignalOrStartHeld", { name = "NotSignaledOrStarted", reasons = ["CallerTransactionFailed", "InvalidCall", "DeployError"] }]
 held_answer = "signal_or_start"
 codes = ["outbox_call"]
