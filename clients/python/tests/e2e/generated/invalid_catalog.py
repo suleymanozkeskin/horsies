@@ -112,7 +112,6 @@ NOT_BUILT: Final = 'not built in this package: needs a hand-written definition o
 PYTHON_CANNOT: Final = 'the Python client cannot make it: '
 
 RUST_ONLY: Final = 'a code of the Rust client only: it is in the core list and not in the Python enum'
-TYPESCRIPT_ONLY: Final = 'a code of the TypeScript client only: it is in the core list and not in the Python enum'
 NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     **{
         code: CONFIG
@@ -176,7 +175,6 @@ CODES_THE_CLIENT_DOES_NOT_LIST: Final[dict[str, str]] = {
     'BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND': RUST_ONLY,
     'PANIC_STRATEGY_IS_ABORT': RUST_ONLY,
     'SCHEDULE_OPTION_NOT_FOR_TARGET': RUST_ONLY,
-    'ERROR_DATA_MEMBER_RESERVED': TYPESCRIPT_ONLY,
 }
 
 

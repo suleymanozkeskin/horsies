@@ -177,14 +177,14 @@ export const CHECK_RULES: readonly CheckRule[] = [
   },
   {
     code: CheckProblemCode.WAIT_TARGETS_NOT_DECLARED,
-    text: "A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in waits_on.",
+    text: "A durable body has an unnameable step or child call, an unreadable body, or passes its context on, or it observes another run, without declaring the possible targets in waits_on.",
     replacement: { kind: "REPLACE_WITH", text: "name every step or child target directly at the call site, or declare the possible targets in waits_on" },
     floors: { kind: "NO_FLOOR_LIST" },
   },
   {
     code: CheckProblemCode.ERROR_DATA_MEMBER_RESERVED,
-    text: "The data of a declared error has a member `kind`. The error is one flat object whose `kind` is its code, so the member would replace the code.",
-    replacement: { kind: "REPLACE_WITH", text: "rename the member: `kind` holds the code of the error" },
+    text: "The data of a declared error has a member with the name of the fact that holds its code (`kind` in TypeScript, `code` in Python), so the member would replace the code.",
+    replacement: { kind: "REPLACE_WITH", text: "rename the member: its name belongs to the code of the error" },
     floors: { kind: "NO_FLOOR_LIST" },
   },
 ];
