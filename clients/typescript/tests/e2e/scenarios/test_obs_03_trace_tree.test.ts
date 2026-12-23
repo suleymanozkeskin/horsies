@@ -399,7 +399,25 @@ async function suspendedGeneration(app: H.Horsies, run: invariants.AnyWorkflowRu
   );
 }
 
-/** An attempt is under the span of its own step, a child run under the step span that started it, and a wait span stays
+/** The generations of the wake-ups of the ended `run` during which its one wait for a signal was recorded: the wake-up
+ * that opened the wait. It can stay on its seat while the wait is open, so the history has it only after its end. A
+ * `Date` holds milliseconds, so two wake-ups can fit when one ended in the millisecond in which the next one recorded
+ * the wait. */
+async function openingGenerations(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<readonly number[]> {
+  const waits = (await invariants.steps(app, run)).filter((step) => step.kind === "WAIT_FOR_FIRST" && step.state === "ENDED");
+  const [wait] = waits;
+
+  assert.ok(wait !== undefined && waits.length === 1, `one ended wait: ${JSON.stringify(waits)}`);
+
+  const recordedAt = wait.recordedAt.getTime();
+
+  return invariants
+    .eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT")
+    .filter((wakeUp) => wakeUp.beganAt.getTime() <= recordedAt && recordedAt <= wakeUp.endedAt.getTime())
+    .map((wakeUp) => wakeUp.generation);
+}
+
+/** An attempt is under the span of its own step, a child run under the step span that started it, and a wait span
  * under the wake-up span that opened it. */
 function checkTreeLinks(result: RunResult): void {
   const tree = result.spans.filter((span) => !span.attributes.has("horsies.task.name"));
@@ -462,17 +480,18 @@ function checkTreeLinks(result: RunResult): void {
     }
 
     const opener = parentOf(span);
-    const openedIn = result.waitOpenedIn.get(String(opener.attributes.get("horsies.workflow.id")));
+    const openedIn = result.waitOpenedIn.get(String(opener.attributes.get("horsies.workflow.id"))) ?? [];
+    const generation = Number(opener.attributes.get("horsies.wake_up.generation"));
 
     // guarantee: E09p
-    assert.equal(Number(opener.attributes.get("horsies.wake_up.generation")), openedIn, `generation of the wake-up that opened the wait: ${span.name}`);
+    assert.ok(openedIn.includes(generation), `the wake-up that opened the wait ${span.name}: ${String(generation)}, not ${openedIn.join(" or ")}`);
   }
 }
 
 interface RunResult {
   readonly steps: StepsOfRuns;
-  /** Per order run that waited for a signal: the generation of the wake-up that suspended it at that wait. */
-  readonly waitOpenedIn: ReadonlyMap<string, number>;
+  /** Per order run that waited for a signal: the generation of the wake-up that opened that wait (`openingGenerations`). */
+  readonly waitOpenedIn: ReadonlyMap<string, readonly number[]>;
   readonly spans: readonly SpanFacts[];
   readonly rootTrace: string;
   readonly rootSpanId: string;
@@ -559,8 +578,6 @@ async function runScenario(scenario: harness.Scenario): Promise<RunResult> {
         const stateTraceId = state.kind === "FOUND" ? state.value.traceId : undefined;
         const orders = await orderRuns(app, prog, root);
 
-        const waitOpenedIn = new Map<string, number>();
-
         for (const orderId of APPROVED_ORDERS) {
           const order = orders.get(orderId);
 
@@ -571,16 +588,22 @@ async function runScenario(scenario: harness.Scenario): Promise<RunResult> {
           }
 
           await waitOrderOpen(app, order, orderId);
-          waitOpenedIn.set(
-            order.id.toText(),
-            await suspendedGeneration(app, order, `${orderId} suspended at its wait`),
-          );
           await signalOrder(app, order, orderId);
         }
 
         const end = await helpers.waitForEnd(app, root, { bound: harness.STEP_BOUND });
 
         assert.deepEqual(end, { kind: "COMPLETED", value: expectedReport(BATCH) }, JSON.stringify(end));
+
+        const waitOpenedIn = new Map<string, readonly number[]>();
+
+        for (const orderId of APPROVED_ORDERS) {
+          const order = orders.get(orderId);
+
+          assert.ok(order !== undefined, `missing order ${orderId}`);
+          waitOpenedIn.set(order.id.toText(), await openingGenerations(app, order));
+        }
+
         await invariants.checkWorkflowEnd(app, root, "COMPLETED", end);
         await helpers.checkFreshAppReads(prog.definitions, url, [[root, end]]);
         await invariants.checkEffectsOnce(url, expectedEffects(BATCH));
