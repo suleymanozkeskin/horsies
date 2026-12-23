@@ -35,7 +35,6 @@ use super::{
     RECORDED_CALL_CHECKOUT,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::checkout_batch;
 use crate::broker::enqueue_task::{
     apply_send_items_with_lineage_on_tx, DurableSendLineage, ReplayedRunEnd, SendItemOutcome,
     SendLimitDisposition, SendMode, SendTaskError, SendTaskLineage,
@@ -490,8 +489,11 @@ impl DurableContext {
         recorded: &T,
     ) -> Result<(), DurableBodyError> {
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
@@ -521,8 +523,11 @@ impl DurableContext {
         prepared: &crate::core::history::enqueue::PreparedTaskSend,
     ) -> Result<RecordedSend, DurableBodyError> {
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
@@ -592,8 +597,11 @@ impl DurableContext {
         prepared: &PreparedWorkflowStart,
     ) -> Result<RecordedStart, DurableBodyError> {
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await

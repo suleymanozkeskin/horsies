@@ -30,9 +30,7 @@ use super::{
 };
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name, RetentionClassMeta};
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{
-    checkout_batch, first_row, query_unnamed_in, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{first_row, query_unnamed_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::{read_stored_task_run_state_in_tx, tree_root_in};
 use crate::broker::value_tree_root::TaskRunTreeFacts;
@@ -318,8 +316,11 @@ impl DurableContext {
             target_text,
         };
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
