@@ -11,6 +11,23 @@ use std::time::Duration;
 /// runs under `block_in_place` (`in_end_path`).
 pub const LOOP_BLOCK_LIMIT: Duration = Duration::from_millis(5_000);
 
+/// A thread or a slot that looks at the clock at least once per second, and
+/// finds that this much time passed since its last look, was in a process that
+/// stood still: its container or its host was paused, or it got no processor.
+/// The code of the process did not run in that time, and the child or the
+/// parent on the other end of the socket stood still with it, so neither side
+/// counts the time against the other. Engine tuning, half of
+/// [`LOOP_BLOCK_LIMIT`]: a shorter stop adds too little to the block of a
+/// loop that turns to reach the limit. With a smaller value, a thread that a
+/// busy machine wakes late starts a block again more often. A loop that is
+/// blocked is reported in each case, at most one limit later.
+pub const STOOD_STILL_AFTER: Duration = Duration::from_millis(2_500);
+
+const _: () = assert!(
+    STOOD_STILL_AFTER.as_millis() * 2 == LOOP_BLOCK_LIMIT.as_millis(),
+    "a stop below half the limit cannot make a loop that turns pass the limit",
+);
+
 /// After `second_cancel` or `leftover_cancel`, the wait before the stuck
 /// report: two more cancel rounds 0.1 s apart and one interval (Python
 /// `STUCK_REPORT_DELAY_S`, `EXTRA_CANCEL_ROUNDS`, `CANCEL_ROUND_INTERVAL_S`).

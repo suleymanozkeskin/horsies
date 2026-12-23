@@ -136,6 +136,58 @@ pub(super) async fn send_parent_command(h: &GraphTestHarness, run: Uuid, command
         .expect("arm the wake-up");
 }
 
+/// The doorbells of `run` that no drain sent yet.
+async fn owed_doorbells(h: &GraphTestHarness, run: Uuid) -> i64 {
+    crate::test_support::connect(h.db.url())
+        .await
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_notice_outbox \
+             WHERE channel LIKE 'horsies!_route!_%' ESCAPE '!' AND payload = $1::uuid::text",
+            &[&run],
+        )
+        .await
+        .expect("read the owed notices")
+        .get(0)
+}
+
+/// The arm holds the entry locked up to its commit, and a claim passes over a
+/// locked entry. So the entry rings again, also when the arm changes nothing.
+#[tokio::test]
+async fn an_arm_of_an_entry_that_is_due_already_owes_its_doorbell_again() {
+    let h = graph_harness().await;
+    let run = h.start_graph("wf.main", 1, b"{}").await;
+    send_parent_command(&h, run, PARENT_PAUSE_COMMAND).await;
+    let first = owed_doorbells(&h, run).await;
+    send_parent_command(&h, run, PARENT_RESUME_COMMAND).await;
+    assert_eq!(owed_doorbells(&h, run).await, first + 1);
+    h.teardown().await;
+}
+
+/// The notice for a wake-up that a worker holds has a payload of its own form:
+/// the claim loops of the route pass over it, and the worker that holds the
+/// wake-up routes it to its seat.
+#[tokio::test]
+async fn an_arm_of_a_held_wake_up_owes_the_notice_of_a_held_wake_up_and_no_doorbell() {
+    let h = graph_harness().await;
+    let run = h.start_graph("wf.main", 1, b"{}").await;
+    let _held = h.begin_next_wake_up_of("wf.main").await;
+    let doorbells = owed_doorbells(&h, run).await;
+    send_parent_command(&h, run, PARENT_PAUSE_COMMAND).await;
+    assert_eq!(owed_doorbells(&h, run).await, doorbells);
+    let held_notices: i64 = crate::test_support::connect(h.db.url())
+        .await
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_notice_outbox \
+             WHERE payload = 'held:' || $1::uuid::text",
+            &[&run],
+        )
+        .await
+        .expect("read the owed notices")
+        .get(0);
+    assert_eq!(held_notices, 1);
+    h.teardown().await;
+}
+
 async fn state_of(h: &GraphTestHarness, run: Uuid) -> WorkflowRunState {
     h.read_run(run, None).await.run.state
 }

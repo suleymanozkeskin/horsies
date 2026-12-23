@@ -35,6 +35,7 @@ use super::{
     decode_record, encode_record, signal_digest, signal_send_failure, RecordedOutcome,
     RecordedRefusalCode, RecordedStepWrite, RECORDED_CALL_CHECKOUT,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, roll_back};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -56,6 +57,7 @@ use crate::workflow_engine::signals::{
     SignalRefusal, SignalSendAnswer, SignalSendRequest, SignalSender,
 };
 use crate::workflow_engine::start::{PreparedWorkflowStart, WorkflowStartItem};
+use crate::workflow_engine::start_statement::StartWorkflowError;
 
 /// One recorded signal-or-start call, as the durable function gives it. The
 /// start must carry its key (`once`); the frontier mints the new run's id.
@@ -414,7 +416,13 @@ fn signal_or_start_failure_recorded(
 /// The error that ends a signal-or-start call unrecorded.
 fn signal_or_start_failure(step_seq: i32, error: SignalOrStartError) -> DurableBodyError {
     match error {
-        SignalOrStartError::Broker(broker) => DurableBodyError::Broker(broker),
+        SignalOrStartError::Broker(broker)
+        | SignalOrStartError::Start(StartWorkflowError::Broker(broker)) => {
+            DurableBodyError::Broker(broker)
+        }
+        SignalOrStartError::Start(StartWorkflowError::OutcomeUnknown { source, .. }) => {
+            BrokerError::from(source).into()
+        }
         SignalOrStartError::Signal(signal) => {
             signal_send_failure(step_seq, StepCallKind::SignalOrStart, signal)
         }
@@ -426,11 +434,11 @@ fn signal_or_start_failure(step_seq: i32, error: SignalOrStartError) -> DurableB
         | SignalOrStartError::KeyRequired
         | SignalOrStartError::Validation(_)
         | SignalOrStartError::Start(_)
-        | SignalOrStartError::KeyRunHasNoRow { .. }) => {
-            DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
-                "step {step_seq}: recorded signal or start: {other}"
-            )))
-        }
+        | SignalOrStartError::KeyRunHasNoRow { .. }) => ContractBreach::impossible(
+            format!("the recorded signal or start of step {step_seq}"),
+            format!("its refusal was not recorded: {other}"),
+        )
+        .into(),
     }
 }
 

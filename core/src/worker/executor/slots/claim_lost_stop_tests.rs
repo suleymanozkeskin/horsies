@@ -24,7 +24,6 @@ use super::seat_runs::{
     CancelSend, ChildService, CloseCulprit, CloseReason, LossSight, RunStopReport, RunStopSent,
     RunWork, SeatRun, SeatRuns, SharedChildKind,
 };
-use super::shared_stop::ChildKill;
 use super::*;
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::worker::cancel_router::{AttemptFenceKey, LiveDispatches, StopCause, StopRouting};

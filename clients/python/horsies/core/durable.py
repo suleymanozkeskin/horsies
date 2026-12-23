@@ -45,6 +45,7 @@ from horsies._outcomes import (
     RecordedWorkflowCommandOutcome,
     Replied,
     ReplyNotComing,
+    RunEndedValueTooLarge,
     Seen,
     Sent,
     Signaled,
@@ -867,6 +868,8 @@ def _decode_change_answer(
         return NotRead(_decode_absent_reason(answer.refusal, call))
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerReplySignalNotFound, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound)):
         return NotRead(RunDroppedByRetention(subject=_subject(call), detail='signal not found'))
+    if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerEndedValueTooLarge, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge)):
+        return RunEndedValueTooLarge(end=RunEndKind(answer.end))
     if isinstance(answer, (wc.CtxWaitFirstAnsChangedAnswerReplyNotComing, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing)):
         return ReplyNotComing(
             cause=ReplyNotComingCause(answer.cause),

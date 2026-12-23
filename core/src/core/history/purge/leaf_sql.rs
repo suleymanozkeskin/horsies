@@ -46,6 +46,12 @@ pub(super) const WORKFLOW_TABLES_CHILDREN_FIRST: [(&str, &str); 8] = [
     (WORKFLOW_RUNS_TABLE, "id"),
 ];
 
+/// Whether `table` holds one row for each run: the run itself, or its end. The
+/// other fact tables hold any count of rows for one run. Pure.
+pub(super) fn holds_one_row_per_run(table: &str) -> bool {
+    [TASK_RUN_ENDS, TASK_RUNS, WORKFLOW_RUNS_TABLE].contains(&table)
+}
+
 /// The name suffix of the leaf-local index of the roots of ended trees (on
 /// the workflow runs leaf).
 pub(super) const INDEX_ROOTS_SUFFIX: &str = "_purge_roots";
@@ -63,6 +69,8 @@ pub(super) const INDEX_ENDED_SUFFIX: &str = "_purge_ended";
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct LeafIndex {
     pub(super) name: String,
+    /// The leaf that carries the index.
+    pub(super) leaf: String,
     pub(super) create_sql: String,
 }
 
@@ -84,6 +92,7 @@ pub(super) fn workflow_family_indexes(
                 "CREATE INDEX CONCURRENTLY {roots} ON horsies.{workflow_runs} (ended_at, id) \
                  WHERE depth = 0 AND ended_at IS NOT NULL"
             ),
+            leaf: workflow_runs.to_owned(),
             name: roots,
         },
         LeafIndex {
@@ -91,6 +100,7 @@ pub(super) fn workflow_family_indexes(
                 "CREATE INDEX CONCURRENTLY {tree} ON horsies.{workflow_runs} \
                  (root_workflow_run_id, id) WHERE depth > 0"
             ),
+            leaf: workflow_runs.to_owned(),
             name: tree,
         },
         LeafIndex {
@@ -98,6 +108,7 @@ pub(super) fn workflow_family_indexes(
                 "CREATE INDEX CONCURRENTLY {owner} ON horsies.{task_runs} (workflow_run_id, id) \
                  WHERE workflow_run_id IS NOT NULL"
             ),
+            leaf: task_runs.to_owned(),
             name: owner,
         },
     ])
@@ -114,6 +125,7 @@ pub(super) fn task_family_indexes(leaves: &RangeLeaves) -> Result<Vec<LeafIndex>
         create_sql: format!(
             "CREATE INDEX CONCURRENTLY {ended} ON horsies.{ends} (ended_at, task_run_id)"
         ),
+        leaf: ends.to_owned(),
         name: ended,
     }])
 }
@@ -137,6 +149,30 @@ pub(super) fn delete_statement(
     ))
 }
 
+/// As [`delete_statement`], for at most `$3` rows. The rows are found by their
+/// place in the leaf (`ctid`), which has no other writer: every run of `$1`
+/// ended. Pure.
+///
+/// Errors: the range has no leaf of `table` (a defect of the caller).
+pub(super) fn delete_some_statement(
+    leaves: &RangeLeaves,
+    table: &'static str,
+    id_column: &'static str,
+) -> Result<String, HistoryError> {
+    let leaf = leaves.leaf(table)?;
+    Ok(format!(
+        "WITH removed AS ( \
+             DELETE FROM horsies.{leaf} \
+             WHERE ctid = ANY (ARRAY( \
+                 SELECT d.ctid FROM horsies.{leaf} d \
+                 WHERE d.{id_column} = ANY($1::uuid[]) \
+                   AND d.retention_class_id = $2::smallint \
+                 LIMIT $3::bigint)) \
+             RETURNING 1 \
+         ) SELECT count(*)::bigint AS removed FROM removed"
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -155,6 +191,19 @@ mod tests {
         let mut expected: Vec<&str> = ALL_FACT_TABLES.iter().map(|spec| spec.table_name).collect();
         expected.sort_unstable();
         assert_eq!(ordered, expected);
+    }
+
+    /// A delete of the rows of one run in parts keeps the end and the run
+    /// itself for its last transaction.
+    #[test]
+    fn only_the_runs_and_their_ends_hold_one_row_for_each_run() {
+        let one_row: Vec<&str> = TASK_TABLES_CHILDREN_FIRST
+            .iter()
+            .chain(WORKFLOW_TABLES_CHILDREN_FIRST.iter())
+            .map(|(table, _column)| *table)
+            .filter(|table| holds_one_row_per_run(table))
+            .collect();
+        assert_eq!(one_row, [TASK_RUN_ENDS, TASK_RUNS, WORKFLOW_RUNS_TABLE]);
     }
 
     #[test]

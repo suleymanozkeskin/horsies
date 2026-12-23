@@ -778,6 +778,20 @@ impl std::fmt::Display for SqlStateCode {
     }
 }
 
+/// The stored form is the five characters.
+impl serde::Serialize for SqlStateCode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SqlStateCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
 /// What a driver error says about SQLSTATE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqlStateOf {
@@ -1150,7 +1164,7 @@ pub(crate) fn caller_transaction(
 pub(crate) enum OwedAtCommit {
     /// The statements owe notices (`horsies_owe_notice`) in the caller's
     /// transaction `0`: the doorbells of the runs that they wrote, the
-    /// arrival of a limited run that is due at once ([`RunsToArrive`]), or the
+    /// arrival of a limited run ([`RunsToArrive`]), or the
     /// relay notice of the command that they held. A drain sends them after
     /// its commit.
     Notices(CallerTransactionId),
@@ -1161,27 +1175,24 @@ pub(crate) enum OwedAtCommit {
     Nothing,
 }
 
-/// Whether the statements wrote a run of a run limit that is due at once. In a
-/// caller's transaction such a run takes no place of its limit: it waits in
-/// state 7, and a worker arrives it at its limit after the commit.
+/// Whether the statements wrote a limited run that a worker arrives at its run
+/// limit (state 7): a run of a caller's transaction, which takes no place of
+/// its limit before the commit, or a delayed run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RunsToArrive {
-    /// A worker arrives a run at once: the transaction owes its notice.
-    DueAtOnce,
-    /// The statements wrote no limited run, or each is due later: a worker
-    /// finds a run that becomes due at its poll.
-    NoneDue,
+    /// They did. The transaction owes the notice of an arrival: a worker reads
+    /// the due time of the run at it, and arrives the run when it is due.
+    SomeWait,
+    /// They did not.
+    NoneWaits,
 }
 
 impl RunsToArrive {
-    /// Of the due times `arrives_at` of the written limited runs. Pure.
-    pub(crate) fn by(
-        db_now: DateTime<Utc>,
-        mut arrives_at: impl Iterator<Item = DateTime<Utc>>,
-    ) -> Self {
-        match arrives_at.any(|due| due <= db_now) {
-            true => Self::DueAtOnce,
-            false => Self::NoneDue,
+    /// Of `runs_in_state_7`, the written runs that wait for their arrival. Pure.
+    pub(crate) fn among<R>(mut runs_in_state_7: impl Iterator<Item = R>) -> Self {
+        match runs_in_state_7.next() {
+            Some(_first) => Self::SomeWait,
+            None => Self::NoneWaits,
         }
     }
 }

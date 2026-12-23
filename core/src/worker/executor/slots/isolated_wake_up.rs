@@ -44,7 +44,7 @@ use super::booting::lost_after_kill;
 use super::child_exit::{ChildExitReport, LossTrigger, WakeUpSlotOccupant};
 use super::defects::{CatchPanic, SlotDefect, TasksFinished};
 use super::dispatch::{ExecutionMode, NotRunCause};
-use super::isolated::AfterRun;
+use super::isolated::{first_answer, AfterRun, FirstAnswer};
 use super::pool::{PoolShared, QueuedWakeUp, SlotHeldChild};
 use super::replacement::reason_of_loss;
 use super::seat_runs::SHARED_BACKSTOP_MARGIN;
@@ -85,7 +85,7 @@ pub(super) async fn serve_wake_up(
 ) -> AfterRun {
     let QueuedWakeUp {
         work,
-        child: _,
+        waits_for: _,
         answer,
     } = queued;
     let occupant = IsolatedWakeUp {
@@ -291,9 +291,9 @@ fn report_bound(frame: &WakeUpFrame) -> Duration {
         .saturating_add(WAKE_UP_REPORT_MARGIN)
 }
 
-/// After the run frame of the wake-up `key` did not reach the child: an
-/// encode failure is a defect of the slot; a write that failed or timed out
-/// kills the child, an exit that no frame of the wake-up caused: an
+/// After a run frame, a cancel or a linger signal that did not reach the
+/// child: an encode failure is a defect of the slot; a write that failed or
+/// timed out kills the child, an exit that no frame of the wake-up caused: an
 /// unexplained death.
 async fn after_unsent(
     channel: &mut ChildChannel,
@@ -307,7 +307,7 @@ async fn after_unsent(
                 workflow_run_id = %key.workflow_run_id,
                 wake_up_generation = key.claim_generation,
                 %error,
-                "the wake-up frame could not be encoded: {error}",
+                "a frame of the wake-up could not be encoded: {error}",
             );
             let lost = defect_kill(channel).await;
             answer.end_at_loss(channel, lost, LossTrigger::OfCause, OccupantAtExit::Running);
@@ -318,7 +318,7 @@ async fn after_unsent(
                 workflow_run_id = %key.workflow_run_id,
                 wake_up_generation = key.claim_generation,
                 %failure,
-                "the wake-up frame could not be sent",
+                "a frame of the wake-up could not be sent; its child is killed",
             );
             let lost = lost_after_kill(channel).await;
             answer.end_at_loss(
@@ -342,6 +342,8 @@ enum WakeUpWait {
     /// The worker's bound of the report passed.
     BoundPassed,
     DrainDeadline,
+    /// The child did not take a cancel or a linger signal.
+    NoticeNotSent(SendFailure),
 }
 
 /// The held wake-up of a slot and the bell of its linger signals.
@@ -353,7 +355,8 @@ pub(super) struct HeldSignals<'a> {
 /// Waits for the report of the held wake-up until `until`, the drain
 /// deadline, or a loss of the child. At the stop of the pools it sends
 /// `cancel_wake_up` once and waits on; each linger signal that the worker
-/// routes to the wake-up goes to the child as its frame.
+/// routes to the wake-up goes to the child as its frame. A child that does not
+/// take one of them ends the wait.
 async fn wait_for_end(
     shared: &PoolShared,
     channel: &mut ChildChannel,
@@ -363,69 +366,58 @@ async fn wait_for_end(
     let key = signals.held.key();
     let mut cancel_sent = false;
     loop {
-        let bound = Some(until.saturating_duration_since(Instant::now()));
         let stopping = async {
             match cancel_sent {
                 true => std::future::pending::<()>().await,
                 false => shared.board.stop.cancelled().await,
             }
         };
-        let waited = tokio::select! {
-            wait = channel.await_frame(bound) => wait,
-            () = shared.board.drain_deadline.cancelled() => return WakeUpWait::DrainDeadline,
+        let first = tokio::select! {
+            biased;
+            first = first_answer(&shared.board, channel, Some(until)) => first,
             () = stopping => {
                 cancel_sent = true;
-                send_cancel(channel, key).await;
-                continue;
+                match send_cancel(channel, key).await {
+                    Ok(()) => continue,
+                    Err(failure) => return WakeUpWait::NoticeNotSent(failure),
+                }
             }
             () = signals.bell.rung() => {
-                send_linger_signal(channel, signals.held).await;
-                continue;
+                match send_linger_signal(channel, signals.held).await {
+                    Ok(()) => continue,
+                    Err(failure) => return WakeUpWait::NoticeNotSent(failure),
+                }
             }
         };
-        return match waited {
-            FrameWait::Frame(frame) => WakeUpWait::Frame(frame),
-            FrameWait::Lost(lost) => WakeUpWait::Lost(lost),
-            FrameWait::Expired => WakeUpWait::BoundPassed,
+        return match first {
+            FirstAnswer::Wait(FrameWait::Frame(frame)) => WakeUpWait::Frame(frame),
+            FirstAnswer::Wait(FrameWait::Lost(lost)) => WakeUpWait::Lost(lost),
+            FirstAnswer::Wait(FrameWait::Expired) => WakeUpWait::BoundPassed,
+            FirstAnswer::DrainDeadline => WakeUpWait::DrainDeadline,
         };
     }
 }
 
 /// Sends `cancel_wake_up` for the worker's stop to the child of the
-/// wake-up `key`. A send that fails leaves the child to the drain deadline.
-async fn send_cancel(channel: &mut ChildChannel, key: WakeUpFenceKey) {
+/// wake-up `key` ([`ChildChannel::send_notice`]).
+async fn send_cancel(channel: &mut ChildChannel, key: WakeUpFenceKey) -> Result<(), SendFailure> {
     let cancel = ParentFrame::CancelWakeUp {
         workflow_run_id: key.workflow_run_id,
         claim_generation: key.claim_generation,
         cause: WakeUpCancelCause::WorkerStop,
     };
-    if let Err(failure) = channel.send(&cancel).await {
-        tracing::warn!(
-            workflow_run_id = %key.workflow_run_id,
-            wake_up_generation = key.claim_generation,
-            %failure,
-            "the cancel of the wake-up at the worker's stop could not be sent ({failure}); the \
-             drain deadline ends its child"
-        );
-    }
+    channel.send_notice(&cancel).await
 }
 
 /// Sends the linger signal that waits for the held wake-up, if any, as its
-/// frame. A send that fails is logged: a lost wake costs at most the linger
-/// time, and a lost suspend-now ends at the linger time.
-pub(super) async fn send_linger_signal(channel: &mut ChildChannel, held: &HeldWakeUp) {
-    let Some(signal) = held.take_signal() else {
-        return;
-    };
-    let key = held.key();
-    let frame = linger_frame(key, signal);
-    if let Err(failure) = channel.send(&frame).await {
-        tracing::warn!(
-            workflow_run_id = %key.workflow_run_id,
-            wake_up_generation = key.claim_generation,
-            %failure,
-            "the linger signal {signal:?} of the wake-up could not be sent ({failure})"
-        );
+/// frame ([`ChildChannel::send_notice`]).
+async fn send_linger_signal(
+    channel: &mut ChildChannel,
+    held: &HeldWakeUp,
+) -> Result<(), SendFailure> {
+    match held.take_signal() {
+        Some(signal) => channel.send_notice(&linger_frame(held.key(), signal)).await,
+        None => Ok(()),
     }
 }
 
@@ -478,6 +470,7 @@ async fn end_of(
                 reason: reason_of_loss(&lost),
             }
         }
+        WakeUpWait::NoticeNotSent(failure) => after_unsent(channel, key, failure, answer).await,
     }
 }
 
@@ -622,3 +615,6 @@ async fn defect_kill(channel: &mut ChildChannel) -> ChildLost {
     let _exit: ChildExit = channel.wait_exit(channel.kill_wait()).await;
     channel.lost_for(LossCause::SlotDefect)
 }
+
+#[cfg(test)]
+mod stalled_notice_tests;

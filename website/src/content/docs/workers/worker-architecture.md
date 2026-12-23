@@ -121,7 +121,7 @@ See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what thes
 | Setting | Default | Bound | Meaning |
 |---------|---------|-------|---------|
 | `Worker(parent_cpu=)` | `ParentCpu.SHARED` | | `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux. |
-| `WorkflowPolicy(wake_up_crash_limit=)` | required | 1 to 1,000 | Consecutive attributed wake-up crashes before the run is quarantined. |
+| `WorkflowPolicy(wake_up_crash_limit=)` | required | 1 to 1,000 | Consecutive attributed wake-up crashes before the run is quarantined. It also limits the wake-ups in a row of a run whose statement the database refuses. |
 | `WorkflowPolicy(wake_up_time_limit=)` | 60 s | 1 s to 1 h | The longest wall time of one wake-up. |
 | `WorkflowPolicy(wake_up_time_slice=)` | 10 s | 1 s to 10 min | The cadence at which a wake-up flushes its steps. |
 | `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | How long a wake-up of a durable function keeps its seat while the task steps that it waits for run or are ready to run. A wait for a signal, a child run, another run or a time gives the seat back at once. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
@@ -139,7 +139,11 @@ Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...
 
 A wake-up holds its seat until its code has ended: the body of a durable function or the builder of a graph, and the work that this code started. A suspend of a durable function is recorded after that, so its body never runs beside the code of an earlier wake-up. The steps of a graph start when its builder has returned, and do not wait for work that the builder left. When a body returns and no step of the run is open, the end of the run is recorded at once, and does not wait for work that the body left. With open steps, the run stops them first and ends in a later wake-up. The worker that still holds the seat starts that wake-up when the seat is free. A run that a cancel or a fail command stops ends only when its code has ended, or when its child process is gone. Code that does not end holds the seat up to the time limit of the wake-up. Then the worker ends the child process. A run that has ended keeps its result. For every other run, the wake-up ends with `STUCK_CHILD_KILLED`, which counts toward `wake_up_crash_limit`. See [When a Seat Is Free Again](/horsies/workers/execution-modes/#when-a-seat-is-free-again).
 
-A database call that fails is no time limit. When a database call of a wake-up fails for a cause that can clear (a lost connection, a deadlock, a lock timeout, a server shutdown), the wake-up ends with `DATABASE_CALL_FAILED`. The wake-up is due again at once, nobody is blamed, and `wake_up_crash_limit` does not count it. When the end of an inline step of that wake-up was not written, the attempt of the step ends with `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`. The step runs again only if its retry policy lists this code.
+A database call that fails is no time limit. When a database call of a wake-up fails for a cause that can clear (a lost connection, a deadlock, a lock timeout, a server shutdown), the wake-up ends with `DATABASE_CALL_FAILED`. Nobody is blamed, and `wake_up_crash_limit` does not count it. The run is due again at once. After more such ends in a row it is due after 1 s, then after twice the time before, up to 30 s. It is retried for as long as the database fails, and a wake-up that ends in another way starts this again.
+
+The database can also refuse a statement of horsies for a cause that stays, for example a broken constraint. The wake-up ends in the same way, and the run is due again after the same delays. When `wake_up_crash_limit` wake-ups in a row have failed, the run is quarantined with `DATABASE_STATEMENT_REFUSED`. The detail of the quarantine names the statement, the SQLSTATE and the text of the server. The child process and its other runs go on.
+
+When the end of an inline step of a wake-up with a failed database call was not written, the attempt of the step ends with `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`. The step runs again only if its retry policy lists this code.
 
 ## Stop the Worker
 
@@ -166,6 +170,16 @@ Each child process sets its own `oom_score_adj` to 1000 before its program runs.
 - `recycle_above_memory_bytes` of a group replaces a child above that size. Set it below the memory limit.
 
 Other platforms have no `oom_score_adj`.
+
+Give the process supervisor a stop grace that is longer than the longest stop. A supervisor that kills the worker before loses its running work, and another worker recovers it only after the death span. The longest stop is the sum of `shutdown_wait_limit`, `self_stop_after`, two times `beat_interval` and 77 s for the fixed steps: 557 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start.
+
+| Supervisor | Setting | Its default |
+|---|---|---|
+| Kubernetes | `terminationGracePeriodSeconds` | 30 s |
+| Docker, Docker Compose | `docker stop --time`, `stop_grace_period` | 10 s |
+| systemd | `TimeoutStopSec` | 90 s |
+
+In a container, start the worker below an init process, for example with `docker run --init` or `tini`. When the worker is process 1 of the container, a helper process that the code of a killed child process started stays as a zombie process after its end.
 
 ## Read the State of a Worker
 
@@ -311,6 +325,7 @@ check TASK_BODY_MISSING: PASSING
 check FEED_SEQUENCER_LAG: PASSING
 check PINNED_RANGES: PASSING
 check ENDING_RUNS: PASSING
+check UNSERVED_ROUTES: PASSING
 ```
 
 A `WorkerFacts` also holds the memory and CPU of the worker and its children, the queues that it serves, the `tasks_without_body` that it claimed and released, and the state of its telemetry. `worker.state` is `LIVE`, `DRAIN_REQUESTED`, `STOPPED` or `DECLARED_DEAD`. A worker that stopped cleanly reads `STOPPED` at once. A worker that has registered and not yet written a snapshot reads as not yet reported (`WorkerWithoutSnapshot`); this covers its first boot until its partition coverage pass returns. `FUTURE_ID_RANGES` is the readiness check for sends: a send, a start or a fire by hand during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`). The refusal clears when the worker's coverage pass ends; repeat the call after the check passes.

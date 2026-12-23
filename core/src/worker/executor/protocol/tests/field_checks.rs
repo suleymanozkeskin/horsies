@@ -523,6 +523,7 @@ fn every_boot_cause_round_trips_with_any_detail() {
         ReportedBootCause::ChildPoolSetupFailed,
         ReportedBootCause::TaskLoopCreateFailed,
         ReportedBootCause::ThreadStartRefused,
+        ReportedBootCause::StartHookFailed,
     ];
     causes.extend(ShortageErrno::ALL.map(ReportedBootCause::ResourceShortage));
     for cause in causes {
@@ -542,6 +543,29 @@ fn every_boot_cause_round_trips_with_any_detail() {
             );
         }
     }
+}
+
+/// The report of a failed start hook is a boot failure with a cause of its
+/// own, and its detail is the cause of the hook.
+#[test]
+fn the_report_of_a_failed_start_hook_has_a_cause_of_its_own() {
+    let frame = child_bytes(&ChildFrame::BootFailed(BootFailedFrame {
+        cause: ReportedBootCause::StartHookFailed,
+        error_name: BootErrorName::new("StartHookFailed".to_owned()).unwrap(),
+        detail: BootDetail::new("it panicked: no cache".to_owned()).unwrap(),
+    }));
+    assert_eq!(
+        meta_text_and_body(&frame),
+        (
+            concat!(
+                r#"{"kind":"boot_failed","cause":{"kind":"start_hook_failed"},"#,
+                r#""error_name":"StartHookFailed","#,
+                r#""detail":"it panicked: no cache"}"#,
+            )
+            .to_owned(),
+            Vec::new(),
+        )
+    );
 }
 
 /// Python `TestMalformedMetadata::test_both_decoders_refuse`.

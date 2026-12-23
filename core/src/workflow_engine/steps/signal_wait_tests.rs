@@ -14,7 +14,6 @@
 use uuid::Uuid;
 
 use super::StepSignalWait;
-use crate::broker::error::BrokerError;
 
 const STEP: i32 = 7;
 const NAME: i32 = 41;
@@ -66,12 +65,9 @@ fn columns_that_hold_no_single_signal_wait_are_refused_with_the_step() {
         let shown = format!("{names:?} {keys:?}");
         let refused = StepSignalWait::from_columns(STEP, names.as_deref(), keys.as_deref())
             .expect_err("columns that hold no single signal wait");
-        let BrokerError::HistoryReadContract(detail) = &refused else {
-            panic!("{shown}: expected a read contract error, got {refused:?}");
-        };
         assert!(
-            detail.contains(&format!("graph step {STEP}")),
-            "{shown}: {detail}"
+            refused.subject().contains(&format!("graph step {STEP}")),
+            "{shown}: {refused}"
         );
     }
 }

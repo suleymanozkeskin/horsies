@@ -4,8 +4,10 @@
 //! - [`OwnerDeathTracker`] judges worker death purely on the reaper's local
 //!   monotonic clock (`Instant`), making it completely immune to PostgreSQL
 //!   clock steps. A live worker whose `beat_count` remains unchanged across
-//!   reads spanning at least `death_span` (`T_dead`) is declared dead via a
-//!   compare-and-swap on `horsies_workers`:
+//!   reads spanning at least the death span that this worker registered
+//!   (`horsies_workers.death_span`) is declared dead via a compare-and-swap on
+//!   `horsies_workers`. The settings of the reaping worker play no part: a
+//!   worker with slow beats is healthy beside a reaper with fast ones.
 //!   `UPDATE horsies_workers SET dead_at = greatest(horsies_now(), alive_at)
 //!    WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL AND beat_count = $2
 //!    RETURNING dead_at`. A stopped worker (`stopped_at` set) is not read and not declared.
@@ -58,7 +60,7 @@ const MAX_TRACKED_WORKERS: usize = 100_000;
 
 static READ_LIVE_WORKERS: TypedStatement = TypedStatement::new(
     "read_live_workers",
-    "SELECT worker_id, beat_count \
+    "SELECT worker_id, beat_count, extract(epoch FROM death_span)::float8 AS death_span_seconds \
      FROM horsies.horsies_workers \
      WHERE dead_at IS NULL AND stopped_at IS NULL \
      ORDER BY worker_id",
@@ -284,30 +286,32 @@ struct ObservedWorker {
     first_observed_at: Instant,
 }
 
+/// One live worker as a reaper reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveWorker {
+    pub worker_id: i32,
+    pub beat_count: i64,
+    /// The time that `beat_count` may stand still before the worker is dead, as
+    /// the worker registered it.
+    pub death_span: Duration,
+}
+
 /// Pure local monotonic clock tracker judging live workers stalled past
-/// `death_span` (`T_dead`).
+/// their own death span.
 ///
 /// Completely immune to PostgreSQL wall-clock steps: only changes in a
 /// worker's integer `beat_count` reset its observation timer.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct OwnerDeathTracker {
-    death_span: Duration,
     observed: BTreeMap<i32, ObservedWorker>,
 }
 
 impl OwnerDeathTracker {
-    /// Creates a tracker declaring a worker stalled once its `beat_count`
-    /// stays unchanged for at least `death_span` on the local monotonic clock.
-    pub fn new(death_span: Duration) -> Self {
-        Self {
-            death_span,
-            observed: BTreeMap::new(),
-        }
-    }
-
-    /// Configured death span (`T_dead`).
-    pub const fn death_span(&self) -> Duration {
-        self.death_span
+    /// A tracker that observed no worker yet. It takes a worker as stalled once
+    /// its `beat_count` stays unchanged for at least the death span of that
+    /// worker on the local monotonic clock.
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Number of live peer workers currently tracked.
@@ -321,23 +325,23 @@ impl OwnerDeathTracker {
         let _removed = self.observed.remove(&worker_id);
     }
 
-    /// Feeds one live-worker snapshot (`(worker_id, beat_count)`) read at
-    /// local monotonic instant `now`, excluding `self_worker_id`.
+    /// Feeds one snapshot of the live workers read at local monotonic instant
+    /// `now`, excluding `self_worker_id`.
     ///
     /// - Updates `(beat_count, first_observed_at = now)` whenever a worker is
     ///   newly seen or its `beat_count` changed.
     /// - Prunes any worker no longer present in `live_rows`.
     /// - Returns `(worker_id, stalled_beat_count)` for every live peer whose
-    ///   `beat_count` has stayed unchanged for `>= death_span`.
+    ///   `beat_count` has stayed unchanged for at least its `death_span`.
     pub fn observe_live_workers(
         &mut self,
-        live_rows: &[(i32, i64)],
+        live_rows: &[LiveWorker],
         now: Instant,
         self_worker_id: Option<i32>,
     ) -> Vec<(i32, i64)> {
         let live_ids: HashSet<i32> = live_rows
             .iter()
-            .map(|&(worker_id, _)| worker_id)
+            .map(|live| live.worker_id)
             .filter(|&worker_id| self_worker_id != Some(worker_id))
             .collect();
         self.observed
@@ -348,13 +352,18 @@ impl OwnerDeathTracker {
         }
 
         let mut stalled = Vec::new();
-        for &(worker_id, beat_count) in live_rows {
+        for &LiveWorker {
+            worker_id,
+            beat_count,
+            death_span,
+        } in live_rows
+        {
             if self_worker_id == Some(worker_id) {
                 continue;
             }
             match self.observed.get_mut(&worker_id) {
                 Some(entry) if entry.beat_count == beat_count => {
-                    if now.saturating_duration_since(entry.first_observed_at) >= self.death_span {
+                    if now.saturating_duration_since(entry.first_observed_at) >= death_span {
                         stalled.push((worker_id, beat_count));
                     }
                 }
@@ -388,7 +397,7 @@ pub struct DeadWorkerDeclared {
 
 /// Reads all live workers (`dead_at IS NULL AND stopped_at IS NULL`), feeds `tracker` at local
 /// monotonic instant `now`, and runs the compare-and-swap death declaration
-/// for every peer stalled past `tracker.death_span()`, each on its own.
+/// for every peer stalled past its own death span, each on its own.
 ///
 /// Errors: the read failed; or a declaration failed: the first failure, after
 /// every stalled peer was tried. The peers declared before and after it stay
@@ -415,7 +424,13 @@ pub async fn declare_stalled_workers_dead(
     for row in &rows {
         let worker_id: i32 = column(row, read_stmt, "worker_id")?;
         let beat_count: i64 = column(row, read_stmt, "beat_count")?;
-        live_rows.push((worker_id, beat_count));
+        let death_span: f64 = column(row, read_stmt, "death_span_seconds")?;
+        live_rows.push(LiveWorker {
+            worker_id,
+            beat_count,
+            // A span past the range of a duration holds for ever.
+            death_span: Duration::try_from_secs_f64(death_span).unwrap_or(Duration::MAX),
+        });
     }
 
     let stalled = tracker.observe_live_workers(&live_rows, now, self_worker_id);

@@ -10,9 +10,10 @@
 )]
 
 use crate::broker::repeat_signal::repeat_signal;
-use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
+use crate::operations::commands::support::record_lost_to_retention;
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::signals::convert::SignalWorkflowError;
@@ -195,8 +196,32 @@ impl CoreOperation for SignalWorkflow {
             };
             send(&self.prepared, on, mode.copy)
                 .await
-                .map_err(|error| error.failure(&site))
+                .map_err(|error| failure_of_copy(error, mode.copy, self.prepared.target(), &site))
         })
+    }
+}
+
+/// The failure of the copy `copy` of a signal to the run at `target` that
+/// ended with `error`. Retention drops the signals of a run with the run: a
+/// repeat to a dropped run cannot see whether the run took its first copy, so
+/// the outcome of the first copy cannot be known. Pure.
+fn failure_of_copy(
+    error: SignalWorkflowError,
+    copy: CallCopy,
+    target: WorkflowRunLocation,
+    site: &CallSite,
+) -> Failure {
+    match (copy, &error) {
+        (
+            CallCopy::Repeat,
+            SignalWorkflowError::Send(SignalSendError::Absent(
+                WorkflowAbsenceReason::RunDroppedByRetention,
+            )),
+        ) => record_lost_to_retention(
+            Some(RunId::Workflow(WorkflowRunId::new(target.workflow_run_id))),
+            "retention dropped the run and its signals, so the first call cannot be found",
+        ),
+        (CallCopy::First | CallCopy::Repeat, _) => error.failure(site),
     }
 }
 

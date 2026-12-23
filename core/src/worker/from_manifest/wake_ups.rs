@@ -34,12 +34,12 @@
 
 use std::sync::{Arc, Mutex, PoisonError};
 
-use tokio::sync::Notify;
-use tokio_util::task::TaskTracker;
 use uuid::Uuid;
 
 use super::child_exits::{settle_wake_up_exit_share, Dispatched};
 use super::confirmations::{dispatch_confirmation, Confirmation};
+use super::freed_seats::{FreedSeats, LeftOfRun};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::SeatEndCode;
 use crate::telemetry::worker::WorkerTelemetry;
@@ -51,6 +51,7 @@ use crate::worker::executor::slots::{
     wake_up_end, ChildOfRun, ExecutionMode, NotRunCause, SubmittedWakeUp, WakeUpEnd,
     WakeUpExitShare, WakeUpSettlement,
 };
+use crate::worker::held_ends::EndSubject;
 use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorError};
 use crate::workflow_engine::wake_up::{StepsRecorded, WakeUpRecordKey, WakeUpReleaseOutcome};
 
@@ -71,6 +72,41 @@ pub struct UnhostedWakeUps {
     pub left_to_the_reaper: usize,
 }
 
+impl UnhostedWakeUps {
+    /// Counts the release `released` of the wake-up `key` that no child took
+    /// for `not_run`. A release that was not written, or that met a run row of
+    /// another claim, is logged.
+    fn count(
+        &mut self,
+        key: WakeUpFenceKey,
+        not_run: NotRunCause,
+        released: Result<WakeUpReleaseOutcome, WorkerCoordinatorError>,
+    ) {
+        match released {
+            Ok(
+                WakeUpReleaseOutcome::Released
+                | WakeUpReleaseOutcome::Suspended
+                | WakeUpReleaseOutcome::Quarantined,
+            ) => self.release_applied += 1,
+            Ok(
+                WakeUpReleaseOutcome::AlreadyEnded
+                | WakeUpReleaseOutcome::LostClaim
+                | WakeUpReleaseOutcome::WakeUpAbsent
+                | WakeUpReleaseOutcome::RunAbsent,
+            ) => self.not_held += 1,
+            // The release gave the entry back to every worker.
+            Ok(WakeUpReleaseOutcome::Defect) => {
+                log_run_of_another_claim(key, not_run);
+                self.release_applied += 1;
+            }
+            Err(error) => {
+                log_left_to_the_reaper(key, &error);
+                self.left_to_the_reaper += 1;
+            }
+        }
+    }
+}
+
 /// What the dispatch of wake-ups shares with the tasks that settle them.
 #[derive(Clone)]
 pub(super) struct WakeUpDispatch {
@@ -79,10 +115,10 @@ pub(super) struct WakeUpDispatch {
     pub(super) dispatched: Arc<Dispatched>,
     /// Notified when the end of a wake-up came back from its pool: a seat
     /// may be free.
-    pub(super) freed: Arc<Notify>,
+    pub(super) freed: Arc<FreedSeats>,
     pub(super) unhosted: Arc<Mutex<UnhostedWakeUps>>,
     /// The tasks that settle the ends, waited for at the stop.
-    pub(super) tasks: TaskTracker,
+    pub(super) tasks: super::supervision::SettleTasks,
     /// The telemetry of the worker.
     pub(super) telemetry: WorkerTelemetry,
 }
@@ -126,8 +162,8 @@ impl WakeUpService {
 pub(super) struct WakeUpServiceParts {
     pub(super) coordinator: Arc<WorkerCoordinator>,
     pub(super) dispatched: Arc<Dispatched>,
-    pub(super) freed: Arc<Notify>,
-    pub(super) tasks: TaskTracker,
+    pub(super) freed: Arc<FreedSeats>,
+    pub(super) tasks: super::supervision::SettleTasks,
     pub(super) telemetry: WorkerTelemetry,
 }
 
@@ -142,12 +178,10 @@ pub(super) fn dispatch_wake_up(
     let frame = dispatch.coordinator.wake_up_frame(&wake_up);
     let dispatched_at = tokio::time::Instant::now();
     let submitted = dispatch.seats.submit(budget, frame, ChildOfRun::AnyChild);
-    let _task = dispatch.tasks.spawn(settle_wake_up(
-        dispatch.clone(),
-        wake_up,
-        submitted,
-        dispatched_at,
-    ));
+    dispatch.tasks.spawn(
+        EndSubject::WakeUp(wake_up.workflow_run_id),
+        settle_wake_up(dispatch.clone(), wake_up, submitted, dispatched_at),
+    );
 }
 
 /// What the settlement of the end of a wake-up leaves to do.
@@ -155,15 +189,18 @@ pub(super) fn dispatch_wake_up(
 pub(super) struct SettledEnd {
     pub(super) after: AfterWakeUp,
     pub(super) steps: StepsOfEnd,
+    /// What the end left of the run in the queue of the wake-ups.
+    pub(super) left: LeftOfRun,
 }
 
 impl SettledEnd {
-    /// The settlement of a wake-up that is over, with its steps in `steps`.
-    /// Pure.
+    /// The settlement of a wake-up that is over, with its steps in `steps`. The
+    /// next wake-up of its run can be due. Pure.
     const fn over(steps: StepsOfEnd) -> Self {
         Self {
             after: AfterWakeUp::Settled,
             steps,
+            left: LeftOfRun::MaybeADueEntry,
         }
     }
 }
@@ -222,7 +259,7 @@ async fn settle_wake_up(
         &dispatch.dispatched,
     )
     .await;
-    after_settled(&dispatch, wake_up, settled.after);
+    after_settled(&dispatch, wake_up, &settled);
     count_steps_of_end(&dispatch, record, settled.steps).await;
 }
 
@@ -251,15 +288,15 @@ pub(super) async fn count_steps_of_end(
     }
 }
 
-/// Acts on `after`, what the settle of the end of `wake_up` left: forgets a
-/// settled wake-up; dispatches the confirmation of a kept one.
+/// Acts on `settled`, the settle of the end of `wake_up`: forgets a settled
+/// wake-up; dispatches the confirmation of a kept one.
 pub(super) fn after_settled(
     dispatch: &WakeUpDispatch,
     wake_up: PreparedBegunWakeUp,
-    after: AfterWakeUp,
+    settled: &SettledEnd,
 ) {
-    match after {
-        AfterWakeUp::Settled => forget_settled(dispatch, wake_up.workflow_run_id),
+    match settled.after {
+        AfterWakeUp::Settled => forget_settled(dispatch, wake_up.workflow_run_id, settled.left),
         AfterWakeUp::KeptForConfirmation { generation } => dispatch_confirmation(
             dispatch,
             Confirmation::Kept {
@@ -271,15 +308,15 @@ pub(super) fn after_settled(
 }
 
 /// Forgets `run`, whose wake-up's end was settled or whose claim was
-/// released, and wakes the claim loop: the claim skipped the run while this
-/// worker held it ([`ClaimWakeUpsRequest::runs_held_by_worker`]), and its
-/// entry may be due now.
+/// released, and gives its seat back to the claim loop with what the end left
+/// of the run: the claim skipped the run while this worker held it
+/// ([`ClaimWakeUpsRequest::runs_held_by_worker`]), and its entry may be due now.
 ///
 /// [`ClaimWakeUpsRequest::runs_held_by_worker`]: crate::broker::claims::ClaimWakeUpsRequest::runs_held_by_worker
-pub(super) fn forget_settled(dispatch: &WakeUpDispatch, run: Uuid) {
+pub(super) fn forget_settled(dispatch: &WakeUpDispatch, run: Uuid, left: LeftOfRun) {
     dispatch.dispatched.wake_ups.forget(run);
     dispatch.coordinator.note_wake_up_run_forgotten(run);
-    dispatch.freed.notify_one();
+    dispatch.freed.give_back(left);
 }
 
 /// Settles `end`, the end of the begun `wake_up`.
@@ -295,7 +332,11 @@ pub(super) async fn settle_end(
 ) -> SettledEnd {
     match end {
         WakeUpEnd::Ended(committed_by_the_child) => {
-            SettledEnd::over(steps_of_committed_end(&committed_by_the_child))
+            let steps = steps_of_committed_end(&committed_by_the_child);
+            SettledEnd {
+                left: LeftOfRun::of_wake_up(&committed_by_the_child),
+                ..SettledEnd::over(steps)
+            }
         }
         WakeUpEnd::EndNotWritten(not_written) => {
             SettledEnd::over(write_not_written(&dispatch.coordinator, wake_up, &not_written).await)
@@ -378,7 +419,7 @@ async fn settle_exit(dispatch: &WakeUpDispatch, share: &WakeUpExitShare) -> Sett
             after: AfterWakeUp::KeptForConfirmation {
                 generation: new_claim_generation,
             },
-            steps: StepsOfEnd::InTheRecord,
+            ..SettledEnd::over(StepsOfEnd::InTheRecord)
         },
         // An answer that this write changed nothing leaves the record to an
         // earlier write, whose reply was lost.
@@ -405,14 +446,8 @@ fn key_of(wake_up: &PreparedBegunWakeUp) -> WakeUpFenceKey {
     WakeUpFenceKey::new(wake_up.workflow_run_id, wake_up.claim_generation)
 }
 
-/// Counts the release `released` of the wake-up `key` that no child took for
-/// `cause`.
-///
-/// # Panics
-///
-/// When the release statement answers `Defect` (a newer generation of the
-/// run began, or another worker holds this generation): this worker held
-/// the claim and no child had the wake-up.
+/// Counts the release `released` of the wake-up `key` that no child took
+/// for `cause` ([`UnhostedWakeUps::count`]).
 pub(super) fn count_release(
     dispatch: &WakeUpDispatch,
     key: WakeUpFenceKey,
@@ -423,29 +458,24 @@ pub(super) fn count_release(
         .unhosted
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    match released {
-        Ok(
-            WakeUpReleaseOutcome::Released
-            | WakeUpReleaseOutcome::Suspended
-            | WakeUpReleaseOutcome::Quarantined,
-        ) => unhosted.release_applied += 1,
-        Ok(
-            WakeUpReleaseOutcome::AlreadyEnded
-            | WakeUpReleaseOutcome::LostClaim
-            | WakeUpReleaseOutcome::WakeUpAbsent
-            | WakeUpReleaseOutcome::RunAbsent,
-        ) => unhosted.not_held += 1,
-        Ok(WakeUpReleaseOutcome::Defect) => panic!(
-            "the unhosted release of the wake-up of workflow run {} ({cause:?}) answered Defect: \
-             a newer generation began or another worker holds this one, yet no child had the \
-             wake-up",
-            key.workflow_run_id
-        ),
-        Err(error) => {
-            log_left_to_the_reaper(key, &error);
-            unhosted.left_to_the_reaper += 1;
-        }
-    }
+    unhosted.count(key, cause, released);
+}
+
+/// Logs that the row of the run of `key` shows another claim than the one that this worker
+/// held for a wake-up that no child took for `not_run`.
+fn log_run_of_another_claim(key: WakeUpFenceKey, not_run: NotRunCause) {
+    let breach = ContractBreach::impossible(
+        format!("workflow run {}", key.workflow_run_id),
+        "its row shows a newer wake-up generation than its claim, or another worker at it",
+    );
+    tracing::error!(
+        workflow_run_id = %key.workflow_run_id,
+        wake_up_generation = key.claim_generation,
+        %not_run,
+        cause = %breach,
+        "the released claim of a wake-up does not fit its run ({breach}); any worker claims the \
+         run again",
+    );
 }
 
 /// Logs an end of the wake-up `key` that the worker could not write: its
@@ -460,4 +490,38 @@ pub(super) fn log_left_to_the_reaper(key: WakeUpFenceKey, error: &WorkerCoordina
         "the end of the wake-up of workflow run {run} was not written ({error}); the reaper \
          releases its entry once the worker is declared dead"
     );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::LogCapture;
+
+    /// The release gives the entry of such a run back, so the worker counts it
+    /// and goes on with its other runs.
+    #[test]
+    fn a_release_that_meets_a_run_row_of_another_claim_is_logged_and_counted() {
+        let key = WakeUpFenceKey::new(Uuid::from_u128(7), 3);
+        let capture = LogCapture::new();
+        let mut unhosted = UnhostedWakeUps::default();
+        {
+            let _guard = capture.set_default();
+            let released = Ok(WakeUpReleaseOutcome::Defect);
+            unhosted.count(key, NotRunCause::PoolStopping, released);
+        }
+
+        let counted = UnhostedWakeUps {
+            release_applied: 1,
+            ..UnhostedWakeUps::default()
+        };
+        assert_eq!(unhosted, counted);
+        let lines =
+            capture.lines_starting(tracing::Level::ERROR, "the released claim of a wake-up");
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.message.contains(&key.workflow_run_id.to_string())),
+            "{lines:?}"
+        );
+    }
 }

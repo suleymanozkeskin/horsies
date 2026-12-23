@@ -40,6 +40,7 @@ use crate::core::history::rerun::{
 use crate::core::value_codec::ValueCodec;
 use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::database::CallerDatabase;
+use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::signals::{
     SignalInCallerAnswer, SignalOrStartWorkflowInCaller, SignalWorkflowInCaller,
 };
@@ -264,10 +265,12 @@ async fn workflow_default_retention_class_id_in(
         .await
         .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
-        return Err(Failure::refused(
-            RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
-            &format!("workflow {workflow_name} version {version} is not registered"),
-        ));
+        return Err(
+            crate::operations::wire::families::sends::resolve::workflow_version_not_registered(
+                workflow_name,
+                version,
+            ),
+        );
     };
     column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
         .map_err(|error| error.failure(&site))
@@ -370,10 +373,7 @@ async fn task_send_defaults_in(
         .await
         .map_err(|error| error.failure(&site))?;
     let row = first_row(rows).ok_or_else(|| {
-        Failure::refused(
-            RefusalKind::Deploy(DeployCode::TaskNotRegistered),
-            &format!("task {task_name} is not registered"),
-        )
+        crate::operations::wire::families::sends::resolve::task_not_registered(task_name)
     })?;
     let queue_priority: Option<i16> =
         column(&row, &TASK_DEFAULTS, "queue_priority").map_err(|error| error.failure(&site))?;
@@ -653,7 +653,7 @@ pub(crate) async fn run_start(
     let op = StartWorkflowInCaller::new(prepared, definition, record_name).with_origin(origin);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
-    settle_step::<StartWorkflowInCaller>(target, op.apply_on_caller(&mut own).await)
+    settle_step::<StartWorkflowInCaller>(target, op.apply_on_caller(CallerRun::new(&mut own)).await)
 }
 
 pub(crate) async fn run_start_batch(
@@ -712,7 +712,10 @@ pub(crate) async fn run_start_batch(
     let op = StartWorkflowBatchInCaller::new(prepared, definition, record_name).with_origin(origin);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
-    settle_step::<StartWorkflowBatchInCaller>(target, op.apply_on_caller(&mut own).await)
+    settle_step::<StartWorkflowBatchInCaller>(
+        target,
+        op.apply_on_caller(CallerRun::new(&mut own)).await,
+    )
 }
 
 pub(crate) async fn run_signal(
@@ -780,7 +783,10 @@ pub(crate) async fn run_signal(
         SignalWorkflowInCaller::on_horsies(signal, knowledge, record_name)?.with_origin(origin);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
-    settle_step::<SignalWorkflowInCaller>(target, op.apply_with_codec(codec, &mut own).await)
+    settle_step::<SignalWorkflowInCaller>(
+        target,
+        op.apply_with_codec(codec, CallerRun::new(&mut own)).await,
+    )
 }
 
 pub(crate) async fn run_signal_or_start(
@@ -818,12 +824,9 @@ pub(crate) async fn run_signal_or_start(
         .await
         .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?,
     };
-    let run = item_id_from(
-        ids,
-        request.call.item.run.map(|run| run.uuid()),
-        contract.call,
-    )
-    .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?;
+    let given = request.call.item.run.map(|run| run.uuid());
+    let run = item_id_from(ids, given, contract.call)
+        .map_err(|f| build_err::<SignalOrStartWorkflowInCaller>(f.into()))?;
     let item = workflow_start_item(
         &request.call.workflow,
         request.call.trace.as_ref(),
@@ -852,7 +855,10 @@ pub(crate) async fn run_signal_or_start(
         .with_origin(origin);
     let target = op.target();
     let mut own = OwnTransaction::new(tx, deadline);
-    settle_step::<SignalOrStartWorkflowInCaller>(target, op.apply_with_codec(codec, &mut own).await)
+    settle_step::<SignalOrStartWorkflowInCaller>(
+        target,
+        op.apply_with_codec(codec, CallerRun::new(&mut own)).await,
+    )
 }
 
 /// The source of a task rerun that a step makes.

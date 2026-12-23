@@ -20,6 +20,7 @@ use super::record::{
     encode_command_event_data, insert_command_row_in, CommandEventData, OperatorCommandKind,
 };
 use super::{CommandIssuer, WorkflowRunCommand};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
@@ -342,34 +343,37 @@ fn row_value<'row, T: tokio_postgres::types::FromSql<'row>>(
 /// Decodes the standing of a run from its row. The row's CHECKs fix which
 /// facts each state carries.
 ///
-/// Panics (a defect: the row breaks its CHECKs): a state without the facts
-/// that its CHECK requires.
+/// Errors: a column that does not decode; a code outside its CHECK, or a state
+/// without the facts that its CHECK requires ([`BrokerError::ReadContract`]).
 fn decode_standing(row: &Row, run_id: Uuid) -> Result<RunStanding, BrokerError> {
-    let state = WorkflowRunState::from_db_code(row_value(row, "state")?)
-        .unwrap_or_else(|| panic!("workflow run {run_id}: unknown state code"));
-    let defect = |fact: &str| -> ! {
-        panic!("workflow run {run_id} in state {state:?} has no {fact}: its row breaks the state CHECK")
+    let outside = |column: &'static str, found: i16| {
+        ContractBreach::outside_its_set(format!("workflow run {run_id}"), column, found)
+    };
+    let code: i16 = row_value(row, "state")?;
+    let state = WorkflowRunState::from_db_code(code).ok_or_else(|| outside("state", code))?;
+    let lacks = |fact: &'static str| {
+        ContractBreach::fact_missing(format!("workflow run {run_id} in state {state:?}"), fact)
     };
     let quarantine = || -> Result<QuarantineFacts, BrokerError> {
         let reason: Option<i16> = row_value(row, "quarantine_reason")?;
         let seq: Option<i64> = row_value(row, "quarantine_event_seq")?;
         let at: Option<DateTime<Utc>> = row_value(row, "quarantined_at")?;
         let (Some(reason), Some(seq), Some(quarantined_at)) = (reason, seq, at) else {
-            defect("current quarantine")
+            return Err(lacks("current quarantine").into());
         };
         Ok(QuarantineFacts {
             id: QuarantineId::from_event_seq(seq),
             reason: QuarantineReason::from_db_code(reason)
-                .unwrap_or_else(|| defect("known quarantine reason")),
+                .ok_or_else(|| outside("quarantine reason", reason))?,
             quarantined_at,
             workflow_version_id: row_value(row, "workflow_version_id")?,
         })
     };
     let policy = || -> Result<EndingTaskPolicy, BrokerError> {
         let code: Option<i16> = row_value(row, "ending_task_policy")?;
-        Ok(code
-            .and_then(EndingTaskPolicy::from_db_code)
-            .unwrap_or_else(|| defect("ending policy")))
+        let code = code.ok_or_else(|| lacks("ending policy"))?;
+        let policy = EndingTaskPolicy::from_db_code(code);
+        Ok(policy.ok_or_else(|| outside("ending policy", code))?)
     };
     Ok(match state {
         WorkflowRunState::Active => RunStanding::Active,
@@ -390,7 +394,7 @@ fn decode_standing(row: &Row, run_id: Uuid) -> Result<RunStanding, BrokerError> 
             let ended_at: Option<DateTime<Utc>> = row_value(row, "ended_at")?;
             RunStanding::Ended {
                 state,
-                ended_at: ended_at.unwrap_or_else(|| defect("end time")),
+                ended_at: ended_at.ok_or_else(|| lacks("end time"))?,
             }
         }
     })
@@ -398,8 +402,8 @@ fn decode_standing(row: &Row, run_id: Uuid) -> Result<RunStanding, BrokerError> 
 
 /// Decodes the run's version facts from its row.
 ///
-/// Panics (a defect: the row breaks the CHECK of its version's run limit
-/// shape): a run limit with no scope, or a scope with no run limit.
+/// Errors: a column that does not decode; a run limit with no scope, or a
+/// scope with no run limit ([`BrokerError::ReadContract`]).
 fn decode_run_versions(row: &Row, run_id: Uuid) -> Result<RunVersions, BrokerError> {
     let pending: Option<i32> = row_value(row, "pending_version_id")?;
     let limit_id: Option<i32> = row_value(row, "version_run_limit_id")?;
@@ -410,10 +414,13 @@ fn decode_run_versions(row: &Row, run_id: Uuid) -> Result<RunVersions, BrokerErr
             run_limit_id,
             scope,
         },
-        (Some(_), None) | (None, Some(_)) => panic!(
-            "workflow run {run_id}: its version's run limit {limit_id:?} and scope {scope:?} \
-             break the run limit shape CHECK"
-        ),
+        (Some(_), None) | (None, Some(_)) => {
+            return Err(ContractBreach::impossible(
+                format!("the version of workflow run {run_id}"),
+                format!("it has the run limit {limit_id:?} with the scope {scope:?}"),
+            )
+            .into())
+        }
     };
     Ok(RunVersions {
         current_version_id: row_value(row, "workflow_version_id")?,
@@ -770,8 +777,9 @@ const fn pause_reason_of(issuer: CommandIssuer) -> PauseReason {
 /// The compare-and-swap of a transition on the locked run row. An unblock
 /// also names the quarantine id that it lifts.
 ///
-/// Panics (a defect): the swap changed no row, although the decision read the
-/// row under its row lock.
+/// Errors: a failed statement; the swap changed no row, although the decision
+/// read the row under its row lock ([`BrokerError::ReadContract`]). The caller
+/// rolls back.
 async fn compare_and_swap_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -826,12 +834,12 @@ async fn compare_and_swap_in(
         deadline,
     )
     .await?;
-    let row = first_row(rows).unwrap_or_else(|| {
-        panic!(
-            "workflow run {}: the {transition:?} swap changed no row under the run row lock",
-            command.target.workflow_run_id
+    let row = first_row(rows).ok_or_else(|| {
+        ContractBreach::impossible(
+            format!("workflow run {}", command.target.workflow_run_id),
+            format!("the swap of {transition:?} changed no row under its row lock"),
         )
-    });
+    })?;
     Ok(Swapped {
         applied_at,
         event_seq: swap_value(&row, "event_seq")?,
@@ -921,7 +929,8 @@ fn swap_value<'row, T: tokio_postgres::types::FromSql<'row>>(
 
 /// Deletes the current quarantine row of a quarantine that the command lifts.
 ///
-/// Panics (a defect): no current quarantine row, although the run row names it.
+/// Errors: a failed statement; no current quarantine row, although the run row
+/// names it ([`BrokerError::ReadContract`]). The caller rolls back.
 async fn delete_current_quarantine_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -938,13 +947,17 @@ async fn delete_current_quarantine_in(
         .value(&workflow_run_id)
         .finish();
     let deleted = query_in(tx, log, &statement, deadline).await?;
-    assert!(
-        deleted.len() == 1,
-        "workflow run {workflow_run_id}: quarantine {:?} has {} current quarantine rows, not 1",
-        quarantine.id,
-        deleted.len(),
-    );
-    Ok(())
+    match deleted.len() {
+        1 => Ok(()),
+        found => Err(ContractBreach::impossible(
+            format!("workflow run {workflow_run_id}"),
+            format!(
+                "its quarantine {:?} has {found} current quarantine rows, not 1",
+                quarantine.id
+            ),
+        )
+        .into()),
+    }
 }
 
 /// Inserts the command's event and its feed row: a state change with its cause,
@@ -1076,6 +1089,9 @@ const fn wake_version_after(transition: &Transition, target: &CommandTarget) -> 
 ///
 /// Writes: the waiter row and the key row of a run in the wait line, the
 /// entry, and the notice of its route.
+///
+/// Errors: a failed statement; the locked entry did not leave its limit
+/// ([`BrokerError::ReadContract`]). The caller rolls back.
 async fn leave_run_limit_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -1104,9 +1120,12 @@ async fn leave_run_limit_in(
         .value(&workflow_run_id)
         .finish();
     let rows = query_in(tx, log, &moved, deadline).await?;
-    let row = first_row(rows).unwrap_or_else(|| {
-        panic!("workflow run {workflow_run_id}: its locked entry did not leave its run limit")
-    });
+    let row = first_row(rows).ok_or_else(|| {
+        ContractBreach::impossible(
+            format!("the wake-up entry of workflow run {workflow_run_id}"),
+            "it is locked and did not leave its run limit",
+        )
+    })?;
     let route_id: i32 = column(&row, &ENTRY_LEAVES_ITS_LIMIT, "route_id")?;
     let subject = workflow_run_id.to_string();
     let owe = OWE_ROUTE_NOTICE

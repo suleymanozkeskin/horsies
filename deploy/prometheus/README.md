@@ -28,13 +28,13 @@ scrape_configs:
 | `HorsiesOldestWaitingTaskTooOld` | the oldest due WAITING task of a queue and execution class waits more than 300 s | 5m | warning |
 | `HorsiesTaskFailureRatioHigh` | more than 10% of the attempts of a task ended `FAILED` or `WORKER_FAILURE` in 10 minutes, with at least 10 attempts | 5m | warning |
 | `HorsiesNoLiveWorker` | the fleet collector counts no live worker: every state of `horsies_fleet_workers` is 0 | 5m | critical |
-| `HorsiesUnservedClass` | a queue and execution class has WAITING tasks or due wake-ups, and no live worker serves it | 5m | critical |
+| `HorsiesUnservedClass` | a queue and execution class has a due WAITING task or a due wake-up, and no live worker can claim it | 5m | critical |
 | `HorsiesEventsDropped` | a worker dropped notices in the last 10 minutes | none | warning |
 | `HorsiesTelemetryDown` | live workers have their metrics endpoint down | 5m | warning |
 | `HorsiesFleetQueryFailed` | the last run of a query of the fleet collector failed or passed its time limit | 5m | warning |
 | `HorsiesWorkflowRunQuarantined` | a workflow run was quarantined in the last 10 minutes (the feed counter by reason) | none | warning |
 | `HorsiesScheduleFireRefused` | the scheduler refused a fire time in the last 10 minutes | none | warning |
-| `HorsiesHeldEndsRefused` | the held end store of a worker refused an end at a bound; the worker stops | none | critical |
+| `HorsiesHeldEndsRefused` | the held end store of a worker refused an end at its byte bound; the worker stops | none | critical |
 | `HorsiesReaperPassFailing` | a reaper pass stopped at a failure in the last 10 minutes | none | warning |
 | `HorsiesSeriesDropped` | a metric of a worker holds its greatest number of series | none | warning |
 | `HorsiesFeedSequencerStalled` | the oldest pending feed group waits more than 60 s | 1m | critical |

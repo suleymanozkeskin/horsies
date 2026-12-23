@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use futures::FutureExt;
 use uuid::Uuid;
 
+use super::operation::EarlierCall;
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::open_pools_for_test_url;
@@ -80,6 +81,7 @@ enum Script {
 struct ScriptedOp {
     script: Script,
     repair: LostReplyRepair,
+    earlier: EarlierCall,
     modes: Arc<Mutex<Vec<CallMode>>>,
 }
 
@@ -88,7 +90,17 @@ impl ScriptedOp {
         Self {
             script,
             repair: LostReplyRepair::ReadOnly,
+            earlier: EarlierCall::NoneNamed,
             modes: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    /// A call that repeats the lost call of [`record`].
+    fn repeating(script: Script) -> Self {
+        Self {
+            repair: LostReplyRepair::Repeat(record()),
+            earlier: EarlierCall::LostItsReply(record()),
+            ..Self::new(script)
         }
     }
 
@@ -114,6 +126,10 @@ impl CoreOperation for ScriptedOp {
 
     fn lost_reply(&self) -> LostReplyRepair {
         self.repair.clone()
+    }
+
+    fn earlier_call(&self) -> EarlierCall {
+        self.earlier.clone()
     }
 
     fn apply<'a>(self, _on: &'a Connected, mode: CallMode) -> OperationFuture<'a, u32> {
@@ -526,6 +542,34 @@ async fn an_attempt_runs_a_no_wait_operation_with_its_own_fence_as_the_origin() 
             crate::operations::QueuedAttempt::of_own_root(fence)
         ))
     );
+}
+
+/// A call of an attempt has one try. A fault stops the repeat before it looks
+/// for the lost call; a refusal of the call comes after the look.
+#[tokio::test]
+async fn a_repeat_of_an_attempt_that_meets_a_fault_answers_that_its_lost_call_is_unknown() {
+    let attempt = AttemptHandle::direct(
+        CallOrigin::App,
+        Arc::new(connected()),
+        FaultSeam::Production,
+    );
+    let fault = RefusalKind::Transient(TransientCode::DatabaseConnectionLost);
+    let stopped = attempt
+        .run_here(ScriptedOp::repeating(Script::Refuses(fault)))
+        .await
+        .expect_err("the fault stops the only try");
+    assert_eq!(
+        stopped.kind,
+        RefusalKind::OutcomeUnknown {
+            lost_call: record()
+        }
+    );
+    let conflict = RefusalKind::KeyConflict { existing: run_id() };
+    let refused = attempt
+        .run_here(ScriptedOp::repeating(Script::Refuses(conflict.clone())))
+        .await
+        .expect_err("the call is refused");
+    assert_eq!(refused.kind, conflict);
 }
 
 #[tokio::test]

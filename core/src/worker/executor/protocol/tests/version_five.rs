@@ -58,7 +58,7 @@ fn the_stop_of_a_lost_claim_names_its_cause() {
     );
 }
 
-/// A `cancel_run` with no cause, or with a cause outside the two, is
+/// A `cancel_run` with no cause, or with a cause outside the known ones, is
 /// refused with the field.
 #[test]
 fn a_cancel_run_with_no_cause_or_an_unknown_cause_is_refused() {
@@ -76,7 +76,8 @@ fn a_cancel_run_with_no_cause_or_an_unknown_cause_is_refused() {
         ),
         MalformedFrame::BrokenRule {
             field: "cause".to_owned(),
-            rule: "is not one of operator, workflow_ending, workflow_stop_steps, run_cancel, claim_lost",
+            rule: "is not one of operator, workflow_ending, workflow_stop_steps, run_cancel, \
+                   claim_lost, wake_up_time_limit, worker_draining, timeout",
         },
     );
     assert_eq!(

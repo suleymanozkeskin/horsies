@@ -27,7 +27,10 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
-use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
+use crate::broker::claims::{
+    is_undefined_table, load_retention_classes_on, registered_class, retention_leaf_name,
+};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, query_in, query_on, query_unnamed_in,
     query_unnamed_on, roll_back, RowDecodeError, StatementLog,
@@ -165,6 +168,12 @@ pub enum PublishedValueError {
     Codec(#[from] ValueCodecError),
     #[error(transparent)]
     Broker(#[from] BrokerError),
+}
+
+impl From<ContractBreach> for PublishedValueError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(breach.into())
+    }
 }
 
 /// Resolves a task's registered `value_name_id` from `horsies_value_names`
@@ -456,14 +465,11 @@ async fn resolve_leaf_on(
     deadline: WorkDeadline,
 ) -> Result<String, BrokerError> {
     let class_meta = load_retention_classes_on(conn, log, &[retention_class_id], deadline).await?;
-    let meta = class_meta
-        .get(&retention_class_id)
-        .copied()
-        .ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-            "retention_class_id {retention_class_id} not registered in horsies_retention_classes"
-        ))
-        })?;
+    let meta = registered_class(
+        &class_meta,
+        retention_class_id,
+        format_args!("task run {task_run_id}"),
+    )?;
     retention_leaf_name(table, task_run_id, retention_class_id, meta)
 }
 

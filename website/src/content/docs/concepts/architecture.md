@@ -60,7 +60,7 @@ A worker describes its child processes with `SharedAsyncProcesses`, `SharedThrea
 
 - The worker parent writes a heartbeat every `beat_interval` from a dedicated OS thread with its own connection. A stall of task code, of the async runtime or of the main connection pool does not stop it.
 - A second thread watches the clock that does not jump with a host suspend. A worker that has had no committed beat for `self_stop_after` stops itself, before its leases expire.
-- A reaper declares a worker dead after the death span with no beat. The death span is `self_stop_after` plus `beat_interval` plus the child kill wait plus `liveness_margin`. Recovery then takes over the work of that worker. The fencing token of each attempt stops the old attempt from writing after its replacement started. See [Fencing Token](/horsies/concepts/fencing-token/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
+- A reaper declares a worker dead after the death span of that worker with no beat. The death span is `self_stop_after` plus `beat_interval` plus the child kill wait plus `liveness_margin`. Recovery then takes over the work of that worker. The fencing token of each attempt stops the old attempt from writing after its replacement started. See [Fencing Token](/horsies/concepts/fencing-token/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
 - All times that decide a lease or a deadline are database times.
 
 ## Workflows

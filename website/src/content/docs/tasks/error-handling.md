@@ -284,7 +284,7 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 | `TASK_RUN_CANCEL_BY_RUN` | Another run cancelled the task run. | Cancelled, `CANCELLED_BY_RUN` |
 | `WORKFLOW_RUN_ENDING` | The workflow run that owns the step is ending. | Cancelled, `CANCELLED_BY_WORKFLOW_ENDING` |
 | `STOPPED_BY_WORKFLOW_CODE` | The durable body stopped the step with `ctx.stop_steps`. | Cancelled, `STOPPED_BY_WORKFLOW_CODE` |
-| `TIMEOUT_PASSED` | The attempt passed its `timeout` on a shared seat. An isolated child process is killed at its timeout, with no request. | Failed, `TASK_TIMEOUT` |
+| `TIMEOUT_PASSED` | The attempt passed its `timeout`. | Failed, `TASK_TIMEOUT` |
 | `WAKE_UP_TIME_LIMIT` | The wake-up that runs the inline step passed its time limit. | Failed, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` |
 | `WORKER_DRAINING` | The worker drains. | No end: the attempt is released |
 | `CLAIM_LOST` | The attempt lost its claim. | No end by this attempt: its writes are refused |
@@ -292,7 +292,7 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 - After a cancel, a timeout or a lost claim, horsies drops every value that the body returns.
 - At a drain, a body may finish its work and return its own result. A body that returns the `StopRequested` value releases its attempt: the run is no failure, starts no retry, and keeps its attempt number. A worker claims it again. `app.attempts(run)` shows the release as `AttemptReleasedAtDrain`.
 
-After a cancel, a body has `cancel_grace` to end, and then horsies stops it. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`. [Defining Tasks](/horsies/tasks/defining-tasks/#execution-and-the-kind-of-the-body) shows the rule for each seat.
+After a cancel or a timeout, a body has `cancel_grace` to end, and then horsies stops it. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`. [Defining Tasks](/horsies/tasks/defining-tasks/#execution-and-the-kind-of-the-body) shows the rule for each seat.
 
 ### Wait in Short Parts
 

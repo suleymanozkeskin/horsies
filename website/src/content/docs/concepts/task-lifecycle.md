@@ -207,9 +207,8 @@ state: ENDED FAILED
 
 - `timeout` is the time limit of one attempt, from 1 second to 49.7 days. An attempt that runs longer ends as `FAILED` with `TASK_TIMEOUT`.
 - A `Deadline` is the latest time at which an attempt may begin. A run that has not begun by then ends as `DEADLINE_PASSED`, with `DEADLINE_PASSED_BEFORE_ATTEMPT`, `DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE` or `DEADLINE_PASSED_WHILE_QUEUE_PAUSED` as its cause.
-- An isolated child process is killed at its `timeout`, with no stop request.
-- `cancel_grace` is the time that a body has to stop after a cancel, and on a shared async seat after the timeout too. The default is 5 seconds. The body reads the request with `attempt.stop_request()` (TypeScript `attempt.stopRequest()`). After the grace, the seat decides:
-  - An isolated child is killed, unless the task sets `on_stop_request=OnStopRequest.LEAVE_TO_BODY`.
+- `cancel_grace` is the time that a body has to stop after a cancel, and on an isolated and a shared async seat after the timeout too. The default is 5 seconds. The body reads the request with `attempt.stop_request()` (TypeScript `attempt.stopRequest()`). After the grace, the seat decides:
+  - An isolated child is killed. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` it is not killed after a cancel, and it is killed 5 seconds after its `timeout`.
   - On a shared async seat, Python raises `asyncio.CancelledError` at the current `await`, and Rust drops the future. TypeScript abandons the body, because JavaScript cannot stop a running function: the body runs on, and horsies refuses its later writes.
   - A shared thread seat has no grace (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). Its body runs on.
 

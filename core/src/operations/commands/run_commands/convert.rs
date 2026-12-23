@@ -20,6 +20,7 @@ use crate::broker::terminalization::TerminalizationError;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowReadError};
 use crate::catalog::DeployCode;
 use crate::operations::commands::support::record_lost_to_retention;
+use crate::operations::sends::signals::convert::send_failure;
 use crate::operations::CallSite;
 use crate::refusal::convert::database::defect;
 use crate::refusal::{
@@ -28,7 +29,7 @@ use crate::refusal::{
     WorkflowRunId,
 };
 use crate::workflow_engine::lifecycle::{CommandError, CommandRefusal};
-use crate::workflow_engine::signals::{EndRequestError, EndRequestRefusal};
+use crate::workflow_engine::signals::{EndRequestError, EndRequestRefusal, SignalRefusal};
 
 /// An error of a command on the run `run`.
 #[derive(Debug)]
@@ -226,15 +227,40 @@ impl RefusalOf for OnRun<EndRequestError> {
                 RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
                 "the reserved end request signal is not registered for the workflow",
             ),
-            EndRequestError::SignalRefused(_) | EndRequestError::Signal(_) => defect(
-                DefectCause::ContractBroken {
-                    what: ContractDefect::EndRequestSignalRefused,
-                },
-                CoreComponent::Conversion,
-            ),
+            EndRequestError::SignalRefused(refusal) => end_signal_refusal_failure(&refusal),
+            EndRequestError::Signal(error) => send_failure(error, site),
             EndRequestError::OutcomeUnknown { source, .. } => source.failure(site),
             EndRequestError::Broker(broker) => broker.failure(site),
         }
+    }
+}
+
+/// The failure of an end request whose signal was refused. The end request holds
+/// the lock of the run, checked its state and is the first one of the run, so
+/// only the size of the signal can refuse it: the signal holds the reason.
+fn end_signal_refusal_failure(refusal: &SignalRefusal) -> Failure {
+    match refusal {
+        SignalRefusal::PayloadOverLimit {
+            stored_bytes,
+            limit_bytes,
+        } => Failure::refused(
+            RefusalKind::Deploy(DeployCode::ValueOverRegisteredLimit),
+            &format!(
+                "the end request with its reason is {stored_bytes} stored bytes; the registered \
+                 limit of a stored value is {limit_bytes}"
+            ),
+        ),
+        SignalRefusal::RunEnding
+        | SignalRefusal::RunEnded { .. }
+        | SignalRefusal::RunOfAnotherDefinition { .. }
+        | SignalRefusal::NotDeclared
+        | SignalRefusal::BufferFull { .. }
+        | SignalRefusal::DedupKeyConflict { .. } => defect(
+            DefectCause::ContractBroken {
+                what: ContractDefect::EndRequestSignalRefused,
+            },
+            CoreComponent::Conversion,
+        ),
     }
 }
 

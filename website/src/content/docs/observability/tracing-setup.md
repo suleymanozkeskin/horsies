@@ -52,9 +52,9 @@ def build_app() -> AsyncHorsies:
 app = build_app()
 ```
 
-- `otlp_trace_endpoint` is a text of 1 to 2,048 bytes. `None` is the default: no span is exported.
+- `otlp_trace_endpoint` is an absolute `http` or `https` URL of 1 to 2,048 bytes. `None` is the default: no span is exported. `AsyncHorsies.create` and `horsies check` refuse another text, such as a URL with a line end after it, with `VALUE_OUT_OF_BOUND`.
 - The worker starts one handler child when this field is set, or when the app has an `on_notice` handler. The handler child is a process apart from the task children. `horsies.worker.memory.rss{process="handler_child"}` shows it.
-- A failure to export a span never changes a task outcome and never stops the worker.
+- A failure to export a span never changes a task outcome and never stops the worker. The same holds for an exporter that a child process cannot build, for example on a host with no CA certificates: the child logs one warning and runs its tasks without spans.
 
 Check the setting:
 

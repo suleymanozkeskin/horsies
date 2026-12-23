@@ -22,6 +22,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_in, query_unnamed_in, roll_back, RowDecodeError,
     StatementLog,
@@ -206,6 +207,12 @@ impl From<StatementFailure> for EndRequestError {
     }
 }
 
+impl From<ContractBreach> for EndRequestError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(BrokerError::from(breach))
+    }
+}
+
 impl From<SignalSendError> for EndRequestError {
     /// A broker error keeps its own cause, so a caller still sees whether a
     /// failed statement may clear. Every other variant is an answer of the
@@ -274,15 +281,16 @@ struct EndRequestPayload {
     window_ends_at_micros: i64,
 }
 
-fn encode_end_request_payload(requested: &EndRequested) -> Result<Vec<u8>, BrokerError> {
+fn encode_end_request_payload(requested: &EndRequested) -> Result<Vec<u8>, ContractBreach> {
     let payload = EndRequestPayload {
         command_id: requested.command_id,
         reason: requested.reason.clone(),
         requested_at_micros: requested.requested_at.timestamp_micros(),
         window_ends_at_micros: requested.window_ends_at.timestamp_micros(),
     };
-    serde_json::to_vec(&payload).map_err(|err| {
-        BrokerError::HistoryReadContract(format!("end request payload did not encode: {err}"))
+    serde_json::to_vec(&payload).map_err(|cause| {
+        let payload = format!("the payload of the end request {}", requested.command_id);
+        ContractBreach::does_not_encode(payload, cause)
     })
 }
 
@@ -424,12 +432,14 @@ pub(crate) async fn request_end_locked_in_tx(
                 EndWindow::EndsAt(window_ends_at) => {
                     Ok(EndRequestAnswer::AlreadyApplied { window_ends_at })
                 }
-                EndWindow::NotRequested => Err(EndRequestError::Broker(
-                    BrokerError::HistoryReadContract(format!(
-                        "end request command {} applied but the run has no end window",
-                        command.command_id
-                    )),
-                )),
+                EndWindow::NotRequested => Err(ContractBreach::fact_missing(
+                    format!(
+                        "workflow run {}, whose end request {} is applied,",
+                        command.target.workflow_run_id, command.command_id
+                    ),
+                    "end window",
+                )
+                .into()),
             };
             return Ok(EndRequestOutcome::NothingWritten(answer));
         }
@@ -602,12 +612,11 @@ async fn read_ended_at(
         deadline,
     )
     .await?;
-    let row = first_row(rows).ok_or_else(|| {
-        EndRequestError::Broker(BrokerError::HistoryReadContract(format!(
-            "run {} has an end state and no row",
-            location.workflow_run_id
-        )))
-    })?;
+    let run = format!(
+        "workflow run {}, which has an end state,",
+        location.workflow_run_id
+    );
+    let row = first_row(rows).ok_or_else(|| ContractBreach::row_missing(&run, &leaves.run))?;
     let ended_at: Option<DateTime<Utc>> = row.try_get("ended_at").map_err(|cause| {
         BrokerError::from(RowDecodeError::Column {
             statement: "end_request_read_ended_at",
@@ -615,12 +624,7 @@ async fn read_ended_at(
             cause,
         })
     })?;
-    ended_at.ok_or_else(|| {
-        EndRequestError::Broker(BrokerError::HistoryReadContract(format!(
-            "run {} has an end state and no end time",
-            location.workflow_run_id
-        )))
-    })
+    ended_at.ok_or_else(|| ContractBreach::fact_missing(run, "end time").into())
 }
 
 enum CommandProbe {
@@ -715,10 +719,13 @@ async fn write_end_window(
     )
     .await?;
     let row = first_row(rows).ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "end window CAS of run {} changed no row under its row lock",
-            command.target.workflow_run_id
-        ))
+        ContractBreach::impossible(
+            format!(
+                "the end window of workflow run {}",
+                command.target.workflow_run_id
+            ),
+            "its write changed no row under the lock of the run row",
+        )
     })?;
     let column_of = |name: &'static str| {
         row.try_get::<_, DateTime<Utc>>(name)
@@ -780,12 +787,14 @@ async fn send_end_request_signal(
             })
         }
         SignalApplyOutcome::Refused(refusal) => Err(EndRequestError::SignalRefused(refusal)),
-        SignalApplyOutcome::DedupRowFound { .. } => Err(EndRequestError::Broker(
-            BrokerError::HistoryReadContract(format!(
-                "run {} has an end request signal but no end window",
+        SignalApplyOutcome::DedupRowFound { .. } => Err(ContractBreach::fact_missing(
+            format!(
+                "workflow run {}, which has an end request signal,",
                 command.target.workflow_run_id
-            )),
-        )),
+            ),
+            "end window",
+        )
+        .into()),
         SignalApplyOutcome::Absent(reason) => Err(EndRequestError::Absent(reason)),
     }
 }

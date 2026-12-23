@@ -22,6 +22,7 @@
 
 use chrono::{DateTime, Utc};
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{first_row, query_unnamed_in, StatementLog};
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::errors::HistoryError;
@@ -29,6 +30,7 @@ use crate::core::history::names::WORKFLOW_RUNS_TABLE;
 use crate::core::history::outcomes::RangeState;
 use crate::core::history::partitions::catalog::{checkout_maintenance, unnamed_column};
 use crate::core::history::partitions::retirement::try_id_range_lock_in;
+use crate::core::history::periods::sql_days;
 use crate::core::history::purge::range::{PurgeRange, RangeLeaves};
 use crate::core::history::purge::report::SealOutcome;
 use crate::db::{CorePool, IsolationLevel, ParameterType};
@@ -67,6 +69,9 @@ fn seal_statement(family: RetentionFamily, leaves: &RangeLeaves) -> Result<Strin
             )
         }
     };
+    let class_period = sql_days!("c.period_days");
+    let range_period = sql_days!("r.period_days");
+    let leaf_width = sql_days!("r.leaf_days");
     Ok(format!(
         "WITH r AS ( \
              SELECT p.range_id, p.retention_class_id, p.lower_id, p.upper_id, p.state, \
@@ -75,7 +80,7 @@ fn seal_statement(family: RetentionFamily, leaves: &RangeLeaves) -> Result<Strin
              JOIN horsies.horsies_retention_classes c ON c.retention_class_id = p.retention_class_id \
              WHERE p.range_id = $1::integer AND c.kind = 1 AND p.state IN (1, 2) \
                AND horsies.horsies_now() >= horsies.horsies_uuid_time(p.upper_id) \
-                                            + make_interval(days => c.period_days::integer) \
+                                            + {class_period} \
          ), live AS ( \
              SELECT r.range_id, \
                     (EXISTS (SELECT 1 FROM horsies.horsies_attempt_queue q \
@@ -96,8 +101,8 @@ fn seal_statement(family: RetentionFamily, leaves: &RangeLeaves) -> Result<Strin
          WHERE p.range_id = r.range_id \
            AND (r.state = 1 \
                 OR (r.state = 2 AND r.purged_at IS NULL \
-                    AND r.closed_at + make_interval(days => r.period_days::integer) \
-                        > horsies.horsies_now() + make_interval(days => r.leaf_days::integer))) \
+                    AND r.closed_at + {range_period} \
+                        > horsies.horsies_now() + {leaf_width})) \
          RETURNING p.state AS state, p.purged_at AS purged_at"
     ))
 }
@@ -110,7 +115,7 @@ fn seal_statement(family: RetentionFamily, leaves: &RangeLeaves) -> Result<Strin
 ///
 /// Errors: a statement failed ([`HistoryError::Statement`]); the transaction
 /// rolled back, so the range is unchanged. A range row outside the states of
-/// the candidate read ([`HistoryError::Contract`]).
+/// the candidate read ([`HistoryError::ReadContract`]).
 pub(super) async fn seal_range(
     pool: &CorePool,
     log: StatementLog,
@@ -129,10 +134,11 @@ pub(super) async fn seal_range(
             purged_at: None, ..
         } => {}
         RangeState::Detaching { .. } | RangeState::Dropped { .. } => {
-            return Err(HistoryError::contract(format!(
-                "range {} is detaching or dropped: a purge does not handle it",
-                range.range_id
-            )));
+            return Err(ContractBreach::impossible(
+                format!("id range {}", range.range_id),
+                "a purge got it, and it is detaching or dropped",
+            )
+            .into());
         }
     }
 
@@ -172,9 +178,10 @@ pub(super) async fn seal_range(
         (5, true) => Ok(SealStep::Ready(SealOutcome::SealedPinned)),
         (2, true) => Ok(SealStep::Ready(SealOutcome::MarkedClosedRange)),
         (2, false) => Ok(SealStep::Closed),
-        (state, has_purged_at) => Err(HistoryError::contract(format!(
-            "the seal of range {} left state {state} with purged_at set = {has_purged_at}",
-            range.range_id
-        ))),
+        (state, _) => Err(ContractBreach::impossible(
+            format!("the seal of id range {}", range.range_id),
+            format!("it left the state {state} with purged_at {purged_at:?}"),
+        )
+        .into()),
     }
 }

@@ -206,7 +206,9 @@ pub enum ContextReply {
     Defect(HorsiesDefect),
 }
 
-/// Runs `call` over the context behind its lock.
+/// Runs `call` over the context behind its lock. The whole call is a database
+/// call of horsies, its waits for a connection and for a lock included; the
+/// body of an inline step or of a database step enters its own phase.
 #[expect(
     clippy::too_many_lines,
     reason = "one arm for each call of the closed set; a split would hide a missing call"
@@ -217,6 +219,7 @@ pub(crate) fn execute(
     services: HostServices,
 ) -> CallFuture<'_, ContextAnswer> {
     Box::pin(async move {
+        let _database_call = context.enter_database_call();
         match call {
             ContextCall::RunInlineStep(step) => run_hosted_inline_step(context, &services, step)
                 .await

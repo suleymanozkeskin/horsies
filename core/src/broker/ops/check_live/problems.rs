@@ -63,6 +63,12 @@ impl<'a> LiveSites<'a> {
             .map_or_else(Self::not_captured, |task| task.site.location())
     }
 
+    fn workflow(&self, name: &str) -> ProblemLocation {
+        self.definitions
+            .and_then(|defs| defs.workflow(name))
+            .map_or_else(Self::not_captured, |workflow| workflow.site.location())
+    }
+
     fn version(&self, workflow: &str, version: i16) -> ProblemLocation {
         let version = DeclaredNumber::Whole(i64::from(version));
         self.definitions
@@ -139,7 +145,8 @@ fn advice(
     CheckProblem::new(code, CheckSeverity::Finding, subject, detail, location)
 }
 
-fn owner_subject(owner: &StoredValueOwner) -> String {
+/// The owner of a stored value, as the subject of a problem names it. Pure.
+pub(super) fn owner_subject(owner: &StoredValueOwner) -> String {
     match owner {
         StoredValueOwner::TaskOutcome(name) => format!("task {}", name.as_str()),
         StoredValueOwner::WorkflowOutcome { name, version } => {
@@ -201,6 +208,19 @@ fn conflict_problem(conflict: &RegistryConflict, sites: &LiveSites<'_>) -> Check
             schedule,
             "the name belongs to a schedule that an operator made",
             sites.schedule(schedule),
+        ),
+        RegistryConflict::WorkflowForm {
+            workflow,
+            stored,
+            declared,
+        } => problem(
+            CheckProblemCode::VersionDefinitionConflict,
+            &format!("workflow {workflow}"),
+            &format!(
+                "`form`: stored {stored:?}, declared {declared:?}; every version keeps the stored \
+                 form, so give the workflow of the other form a new name"
+            ),
+            sites.workflow(workflow),
         ),
         RegistryConflict::VersionDefinition {
             workflow,

@@ -30,11 +30,13 @@ use crate::broker::outbox::{
     CallRefusedAtApply, CallerCommandKind, DeferredCallRecord, DeferredVerb, Keying,
     SignalRefusedAtApply,
 };
+use crate::broker::pools::{app_outbox_relay_pool, PoolSettingsError};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::Connected;
-use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::config::app_databases::{AppDatabaseName, SeparateAppDatabase};
 use crate::core::history::reads::TaskReadOutcome;
-use crate::db::{CorePool, ParameterType, TypedStatement};
+use crate::core::PostgresConfig;
+use crate::db::{ConnectionEnvironment, CorePool, LoopWork, ParameterType, TypedStatement};
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::signals::{
     location_of_refused_run, read_refused_run_facts, signal_refusal_kind_of_stored,
@@ -61,32 +63,43 @@ static RUN_LIMIT_BY_ID: TypedStatement = TypedStatement::new(
 );
 
 /// Where the call was deferred, and what the answer reads for it.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum CallAnswerSource {
     /// The call was made on the horsies database. `expected_database` is the
     /// name that the client gives its app database; the call must name it.
     Horsies { expected_database: AppDatabaseName },
-    /// The call was deferred into the outbox of a separate app database. The
-    /// build of the call opens `pool` on that database from the declaration
-    /// of the client; the answer closes it after the read.
-    App {
-        outbox: AppOutbox,
-        pool: Arc<CorePool>,
-    },
+    /// The call was deferred into the outbox of a separate app database.
+    App(Arc<SeparateOutbox>),
 }
 
-impl std::fmt::Debug for CallAnswerSource {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Horsies { expected_database } => formatter
-                .debug_struct("Horsies")
-                .field("expected_database", expected_database)
-                .finish(),
-            Self::App { outbox, .. } => formatter
-                .debug_struct("App")
-                .field("outbox", outbox)
-                .finish_non_exhaustive(),
-        }
+/// The outbox of a separate app database, and what a pool on that database
+/// opens from. The answer of a call reads it more than once when a read meets
+/// a passing fault: each read opens its own pool and closes it.
+#[derive(Debug)]
+pub struct SeparateOutbox {
+    pub outbox: AppOutbox,
+    /// The app database as the client declares it.
+    pub declared: SeparateAppDatabase,
+    /// The settings of the horsies database of the client: the pool takes its
+    /// checkout wait and its socket settings from them.
+    pub config: PostgresConfig,
+}
+
+impl SeparateOutbox {
+    /// A pool on the app database. It connects at its first checkout.
+    ///
+    /// Errors: the failure of the pool settings, for the call at `site`: a
+    /// URL, a TLS file or an environment that cannot be read.
+    fn open_pool(&self, site: &CallSite) -> Result<CorePool, Failure> {
+        let environment = ConnectionEnvironment::capture()
+            .map_err(|cause| PoolSettingsError::Environment(cause).failure(site))?;
+        app_outbox_relay_pool(
+            self.declared.database_url(),
+            &self.config,
+            LoopWork::NoLoops,
+            &environment,
+        )
+        .map_err(|error| error.failure(site))
     }
 }
 
@@ -660,10 +673,17 @@ impl CoreOperation for CallAnswer {
                 CallAnswerSource::Horsies { expected_database } => {
                     call_answer_horsies(pools.main(), log, expected_database, &self.call).await
                 }
-                CallAnswerSource::App { outbox, pool } => {
-                    let read =
-                        call_answer_outbox(pools.main(), pool, log, outbox, &self.call).await;
-                    pool.close();
+                CallAnswerSource::App(separate) => {
+                    let app_pool = separate.open_pool(&site)?;
+                    let read = call_answer_outbox(
+                        pools.main(),
+                        &app_pool,
+                        log,
+                        &separate.outbox,
+                        &self.call,
+                    )
+                    .await;
+                    app_pool.close();
                     read
                 }
             }

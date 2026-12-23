@@ -115,12 +115,14 @@ impl RerunTaskRunInCaller {
         }
     }
 
+    /// Runs this rerun: the read of the source on `pool`, then the write on
+    /// the transaction of `run`.
     pub(crate) async fn apply_with_pool<T: CallerTransaction>(
         self,
         pool: &crate::db::CorePool,
         log: crate::broker::core_rows::StatementLog,
         codec: &dyn crate::core::value_codec::ValueCodec,
-        caller: &mut T,
+        mut run: CallerRun<'_, T>,
     ) -> Result<CallerCommit<CallerRerunAnswer>, crate::refusal::Failure> {
         let site = caller_site(CallName::Rerun);
         let RerunTaskRunInCaller {
@@ -137,22 +139,19 @@ impl RerunTaskRunInCaller {
                     app_database,
                     origin,
                 };
-                Self::apply_prepared(*rerun, target, pool, log, codec, caller).await
+                Self::apply_prepared(*rerun, target, pool, log, codec, run).await
             }
-            RerunSource::Outbox(row) => {
-                let mut run = CallerRun::new(caller);
-                (*row)
-                    .write(&mut run)
-                    .await
-                    .map(|call| {
-                        let lineage = RerunLineage {
-                            rerun_of_task_run_id: source_task_run_id,
-                            rerun_root_task_run_id: source_task_run_id,
-                        };
-                        queued(CallerRerunAnswer::Queued { lineage, call })
-                    })
-                    .map_err(|error| held_failure(error, &site))
-            }
+            RerunSource::Outbox(row) => (*row)
+                .write(&mut run)
+                .await
+                .map(|call| {
+                    let lineage = RerunLineage {
+                        rerun_of_task_run_id: source_task_run_id,
+                        rerun_root_task_run_id: source_task_run_id,
+                    };
+                    queued(CallerRerunAnswer::Queued { lineage, call })
+                })
+                .map_err(|error| held_failure(error, &site)),
         }
     }
 
@@ -194,7 +193,7 @@ impl RerunTaskRunInCaller {
         pool: &crate::db::CorePool,
         log: crate::broker::core_rows::StatementLog,
         codec: &dyn crate::core::value_codec::ValueCodec,
-        caller: &mut T,
+        mut run: CallerRun<'_, T>,
     ) -> Result<CallerCommit<CallerRerunAnswer>, crate::refusal::Failure> {
         let PreparedRerunTarget {
             database,
@@ -210,7 +209,6 @@ impl RerunTaskRunInCaller {
             .await
             .map_err(|error| error.failure(&prelude))?;
         let prepared = ready_rerun(outcome, &rerun)?;
-        let mut run = CallerRun::new(caller);
         match &database {
             CallerDatabase::Horsies => {
                 write_on_horsies(&mut run, &prepared, app_database, origin).await
@@ -321,7 +319,7 @@ impl CallerOperation for RerunTaskRunInCaller {
                 pools.main(),
                 on.statement_log(),
                 on.codec().as_ref(),
-                caller,
+                CallerRun::of_client(caller, on),
             )
             .await
         })

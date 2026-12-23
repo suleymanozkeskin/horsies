@@ -33,6 +33,7 @@ use super::{
     DeferredRunEntry, HeldCallOrigin, OutboxError, ANSWER_DETAIL_VERSION,
     CALLER_COMMAND_PAYLOAD_MAXIMUM, COMMAND_PAYLOAD_VERSION,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
@@ -264,6 +265,9 @@ pub(super) fn read_workflow_rerun_key_replayed(
 /// The answer of an inline workflow rerun: its run row, with its lineage;
 /// or, with no row, what the range of its id says (not committed yet, not
 /// committed, or unknowable).
+///
+/// Errors: a failed statement; a run row that breaks its contract
+/// ([`BrokerError::ReadContract`]).
 pub(super) async fn call_answer_inline_workflow_rerun(
     horsies_pool: &CorePool,
     log: StatementLog,
@@ -288,7 +292,9 @@ pub(super) async fn call_answer_inline_workflow_rerun(
         .await
         .map_err(BrokerError::from)?;
     let Some(row) = rows.first() else {
-        panic!("the inline workflow rerun probe of {run_id} returned no row for its one entry");
+        let probe = format!("the probe of the inline workflow rerun {run_id}");
+        let breach = ContractBreach::impossible(probe, "it answered no row for its one entry");
+        return Err(BrokerError::from(breach).into());
     };
     let found: bool = column(row, probe, "found").map_err(BrokerError::from)?;
     if !found {
@@ -299,10 +305,8 @@ pub(super) async fn call_answer_inline_workflow_rerun(
     let root: Option<Uuid> =
         column(row, probe, "rerun_root_workflow_run_id").map_err(BrokerError::from)?;
     let (Some(rerun_of_workflow_run_id), Some(rerun_root_workflow_run_id)) = (source, root) else {
-        panic!(
-            "the inline workflow rerun {run_id} has a run row with no rerun lineage, outside its \
-             origin CHECK"
-        );
+        let run = format!("the run of the inline workflow rerun {run_id}");
+        return Err(BrokerError::from(ContractBreach::fact_missing(run, "rerun lineage")).into());
     };
     let form_code: i16 = column(row, probe, "form").map_err(BrokerError::from)?;
     let form =

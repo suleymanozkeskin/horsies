@@ -14,6 +14,7 @@ use std::time::Duration;
 use uuid::Uuid;
 
 use crate::broker::claims::{release_attempt, ReleaseAttemptOutcome};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::error::BrokerError;
@@ -239,16 +240,14 @@ pub async fn resolve_published_value_slot(
     let value_name_id: Option<i32> = column(&row, &RESOLVE_PUBLISHED_VALUE_SLOT, "value_name_id")?;
     let limit: Option<i64> = column(&row, &RESOLVE_PUBLISHED_VALUE_SLOT, "stored_value_limit")?;
     let Some(limit) = limit else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "the cluster has no settings row (the task run {task_run_id} can exist only after a \
-             worker registered it)"
-        )));
+        return Err(ContractBreach::row_missing(
+            format!("the cluster of task run {task_run_id}"),
+            "horsies_cluster_settings",
+        )
+        .into());
     };
-    let stored_value_limit = usize::try_from(limit).map_err(|_| {
-        BrokerError::HistoryReadContract(format!(
-            "the stored value limit of the cluster is {limit} bytes, not a size"
-        ))
-    })?;
+    let stored_value_limit = usize::try_from(limit)
+        .map_err(|_| ContractBreach::outside_its_set("the cluster", "stored value limit", limit))?;
     Ok(match value_name_id {
         Some(value_name_id) => PublishedValueSlot::Declared {
             value_name_id,

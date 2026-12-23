@@ -19,12 +19,13 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::channel::{frame_that_fits, ReplyBound};
 use super::relay::{
     Accepted, Admissions, AdmittedRun, AttemptCallFuture, AttemptCalls, AttemptRoute, ChannelRelay,
-    RelayViolation, ReplyLine, ReplyNotSent,
+    RelayEnd, RelayViolation, ReplyLine, ReplyNotSent,
 };
 use crate::core::lifecycle::AttemptFence;
 use crate::operations::wire::{WireCall, WireReply};
@@ -71,7 +72,12 @@ impl GatedRunner {
 }
 
 impl AttemptCalls for GatedRunner {
-    fn run(&self, run: AdmittedRun, _call: WireCall) -> AttemptCallFuture<'_> {
+    fn run(
+        &self,
+        run: AdmittedRun,
+        _call: WireCall,
+        _run_ended: CancellationToken,
+    ) -> AttemptCallFuture<'_> {
         Box::pin(async move {
             self.seen
                 .lock()
@@ -80,7 +86,7 @@ impl AttemptCalls for GatedRunner {
             self.started.fetch_add(1, Ordering::SeqCst);
             let place = self.gate.acquire().await.expect("the gate stays open");
             place.forget();
-            answer()
+            RelayEnd::Reply(answer())
         })
     }
 }
@@ -257,6 +263,52 @@ async fn a_call_of_a_run_that_is_not_admitted_runs_nothing_and_gets_a_parent_def
     );
 }
 
+/// The isolated run of the task `task` under the claim `claim_generation`.
+fn isolated_occupant(task: u128, claim_generation: i64) -> AttemptOccupant {
+    AttemptOccupant::Isolated {
+        task_id: Uuid::from_u128(task),
+        claim_generation,
+    }
+}
+
+/// An isolated child runs the attempts of one task run after each other. A call
+/// that the first one left behind in the process comes while the second one
+/// runs: it runs nothing under the fence of the second one, and it takes none of
+/// its places.
+#[tokio::test]
+async fn a_call_that_an_earlier_attempt_left_behind_does_not_run_as_the_attempt_of_the_child() {
+    let runner = GatedRunner::closed();
+    let Setup {
+        relay,
+        admissions,
+        line,
+    } = setup(Arc::clone(&runner));
+    let ended = admissions.admit(isolated_occupant(7, 11), admitted_run(7));
+    drop(ended);
+    let _next = admissions.admit(isolated_occupant(7, 12), admitted_run(7));
+
+    assert_eq!(
+        relay.accept(call_frame(1, isolated_occupant(7, 11))),
+        Accepted::NotAdmitted
+    );
+    until_written(&line, 1).await;
+    assert_eq!(
+        line.written()[0].clone().into_reply(),
+        AttemptReply::ParentDefect
+    );
+    assert_eq!(runner.started.load(Ordering::SeqCst), 0);
+    for number in 0..ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT as u64 {
+        assert_eq!(
+            relay.accept(call_frame(2 + number, isolated_occupant(7, 12))),
+            Accepted::Started,
+            "the attempt that runs has all its places"
+        );
+    }
+    runner
+        .gate
+        .add_permits(ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT);
+}
+
 #[tokio::test]
 async fn a_child_that_makes_no_relayed_call_and_makes_one_breaks_the_protocol() {
     let admissions = Admissions::default();
@@ -330,10 +382,10 @@ async fn the_calls_in_flight_of_one_occupant_do_not_count_against_another() {
         .add_permits(ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT + 1);
 }
 
+/// A thread that outlives its attempt waits for the reply of a call that it made
+/// before the end.
 #[tokio::test]
-async fn the_reply_of_a_run_that_ended_before_its_reply_is_dropped_and_logged() {
-    let capture = LogCapture::new();
-    let _capturing = capture.set_default();
+async fn the_reply_of_a_run_that_ended_before_its_reply_goes_to_the_child() {
     let runner = GatedRunner::closed();
     let Setup {
         relay,
@@ -351,14 +403,8 @@ async fn the_reply_of_a_run_that_ended_before_its_reply_is_dropped_and_logged() 
 
     drop(held);
     runner.gate.add_permits(1);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
-    assert!(line.written().is_empty(), "the reply is not written");
-    assert_eq!(
-        ids_of_line(&capture, "the reply is dropped"),
-        ids_of_run_7(),
-        "the line of the drop names the task run, its attempt and its step"
-    );
+    until_written(&line, 1).await;
+    assert_eq!(line.written().len(), 1);
 }
 
 #[tokio::test]

@@ -7,6 +7,9 @@
 //! - an attempt whose read or begin is refused does not hold back the attempts
 //!   that were claimed with it, also when it waits for the lock of its workflow
 //!   run, and a pass sends no more release after a failure that may clear;
+//! - a claim turn writes no end: it gives the end of an attempt that no child
+//!   runs back to its caller, so a lock that holds the write does not hold back
+//!   the attempts that were claimed with it;
 //! - the claim of the worker skips the run of each attempt that the worker
 //!   holds, also of one that waits claimed for a seat;
 //! - the recovery turn ends a begun attempt that the worker lost sight of, and
@@ -42,7 +45,7 @@ use crate::broker::terminalization::EndBatchOptions;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::task::AttemptLineage;
-use crate::core::value_codec::CodecRoot;
+use crate::core::value_codec::{CodecContext, CodecRoot, ValueCodec};
 use crate::db::{CheckoutClass, CorePool};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -58,8 +61,8 @@ use crate::worker::recovery::ReaperPassOptions;
 use crate::worker::relay::AppOutboxRelays;
 use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::worker::worker::{
-    AttemptConfirmationBegin, ConfirmationBeginError, WorkerClaimTurn, WorkerCoordinator,
-    WorkerCoordinatorConfig,
+    AttemptConfirmationBegin, ConfirmationBeginError, EndBeforeLaunch, NoLaunchCause,
+    WorkerClaimTurn, WorkerCoordinator, WorkerCoordinatorConfig,
 };
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
@@ -89,13 +92,23 @@ fn default_route(fx: &TaskSendFixture) -> ClaimRouteInput {
 }
 
 /// A coordinator of the fixture's worker for `plain_task` on the
-/// [`default_route`], whose main pool is `main_pool`.
+/// [`default_route`], whose main pool is `main_pool`, for an app with no value
+/// codec.
 fn coordinator_on(fx: &TaskSendFixture, main_pool: CorePool) -> WorkerCoordinator {
+    coordinator_of(fx, main_pool, None)
+}
+
+/// [`coordinator_on`] for an app whose value codec is `codec`.
+fn coordinator_of(
+    fx: &TaskSendFixture,
+    main_pool: CorePool,
+    codec: Option<Arc<dyn ValueCodec>>,
+) -> WorkerCoordinator {
     WorkerCoordinator::new(
         Arc::new(main_pool),
         Arc::new(session_core_pool_for_test_url(fx.pool.url(), 1)),
         StatementLog::Off,
-        None,
+        codec,
         open_pools_for_test_url(fx.pool.url()),
         AppOutboxRelays::none(),
         WorkerCoordinatorConfig {
@@ -131,8 +144,18 @@ fn direct_coordinator(fx: &TaskSendFixture) -> WorkerCoordinator {
 
 /// Sends one task `task_name` of `class`; returns its run.
 async fn sent(pool: &CorePool, task_name: &str, class: i16) -> Uuid {
+    sent_with(pool, task_name, class, &PrepareSendConfig::default()).await
+}
+
+/// [`sent`] by an app that sends with `config`.
+async fn sent_with(
+    pool: &CorePool,
+    task_name: &str,
+    class: i16,
+    config: &PrepareSendConfig<'_>,
+) -> Uuid {
     let item = TaskSendItem::new(task_name, class, b"{}".to_vec());
-    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+    let prepared = prepare_task_send(&item, config).expect("prepare");
     let answer = send_task(
         pool,
         StatementLog::Off,
@@ -220,8 +243,7 @@ async fn a_claim_turn_whose_begin_loses_its_reply_begins_the_same_attempt_again(
 
     let again = coordinator
         .begin_claimed_ahead(&turn.begin_unanswered, &CancellationToken::new())
-        .await
-        .expect("the begin is sent again");
+        .await;
     assert_eq!(dispatched(&again), vec![run]);
     assert!(again.begin_unanswered.is_empty());
 }
@@ -685,6 +707,81 @@ async fn a_claim_skips_the_run_of_an_attempt_that_the_worker_holds_for_a_seat() 
     assert_eq!(runs_of(&third.claimed_ahead), vec![run]);
 }
 
+/// The codec of an app whose key was erased: it reads none of its values.
+struct ErasedKeyCodec;
+
+impl ValueCodec for ErasedKeyCodec {
+    fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+        data.to_vec()
+    }
+
+    fn decode(&self, _data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        None
+    }
+}
+
+/// The time in which a claim turn ends whose own statements wait for no lock:
+/// below the bound of one send of an end.
+const TURN_WITHOUT_A_WAIT: Duration = Duration::from_secs(5);
+
+/// The input of one claimed task was erased, so the worker owes its end, and a
+/// lock on the table of the ends holds each write of one. The task that was
+/// claimed with it goes to dispatch at once, and the end is written once the
+/// lock is gone.
+#[tokio::test]
+async fn an_end_before_launch_that_waits_for_a_lock_holds_back_no_task_claimed_with_it() {
+    let fx = TaskSendFixture::new().await;
+    registered_code(&fx, BuiltInCode::StoredInputUnreadable).await;
+    let class = fx.period_14d_class;
+    let coordinator = coordinator_of(
+        &fx,
+        session_core_pool_for_test_url(fx.pool.url(), 2),
+        Some(Arc::new(ErasedKeyCodec)),
+    );
+    let encoding = PrepareSendConfig::default().with_codec(&ErasedKeyCodec);
+    let erased = sent_with(&fx.core, "plain_task", class, &encoding).await;
+    let readable = sent(&fx.core, "plain_task", class).await;
+    let holder = crate::test_support::connect(fx.pool.url()).await;
+    holder
+        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_task_run_ends IN SHARE MODE")
+        .await
+        .expect("lock the table of the ends");
+
+    let turn = tokio::time::timeout(
+        TURN_WITHOUT_A_WAIT,
+        claim_turn(&coordinator, BeginRoom::unbounded()),
+    )
+    .await
+    .expect("the claim turn waits for no write of an end");
+
+    assert_eq!(dispatched(&turn), vec![readable]);
+    let [EndBeforeLaunch { attempt, cause }] = turn.ends_before_launch.as_slice() else {
+        panic!(
+            "one attempt reaches no child: {:?}",
+            turn.ends_before_launch
+        );
+    };
+    assert_eq!(
+        (attempt.task_run_id, *cause),
+        (erased, NoLaunchCause::InputErased)
+    );
+    assert_eq!(end_of(&fx, erased).await, None, "the turn wrote the end");
+    holder.batch_execute("ROLLBACK").await.expect("unlock");
+    let _written = coordinator
+        .settle_before_launch(&turn.ends_before_launch[0])
+        .await
+        .expect("write the end");
+    assert_eq!(
+        end_of(&fx, erased).await,
+        Some((
+            RunEndKind::Failed.to_db_code(),
+            BuiltInCode::StoredInputUnreadable.as_str().to_owned(),
+            AttemptEndedBy::Worker.to_db_code(),
+            SeatEndCode::StoredInputUnreadable.to_db_code(),
+        ))
+    );
+}
+
 /// The outcome, the error code, the ender and the seat end of the end of `run`.
 async fn end_of(fx: &TaskSendFixture, run: Uuid) -> Option<(i16, String, i16, i16)> {
     sql::query_as(
@@ -699,21 +796,26 @@ async fn end_of(fx: &TaskSendFixture, run: Uuid) -> Option<(i16, String, i16, i1
     .expect("read the end")
 }
 
+/// Registers the built-in error code `code` in the database of the fixture,
+/// which has no worker that registers them.
+async fn registered_code(fx: &TaskSendFixture, code: BuiltInCode) {
+    let _registered = sql::query(
+        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
+         VALUES (7300, $1) ON CONFLICT (code) DO NOTHING",
+    )
+    .bind(code.as_str())
+    .execute(&fx.pool)
+    .await
+    .expect("seed the error code");
+}
+
 /// The recovery turn ends a begun attempt that the worker lost sight of, once
 /// the death span passed since. It does not touch the attempt while a part of
 /// the worker holds it, however long that is, and not before the span.
 #[tokio::test]
 async fn a_begun_attempt_that_the_worker_lost_sight_of_ends_as_lost_after_the_death_span() {
     let fx = TaskSendFixture::new().await;
-    let lost = BuiltInCode::AttemptLostWithWorker.as_str();
-    let _seeded = sql::query(
-        "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
-         VALUES (7300, $1) ON CONFLICT (code) DO NOTHING",
-    )
-    .bind(lost)
-    .execute(&fx.pool)
-    .await
-    .expect("seed the error code");
+    registered_code(&fx, BuiltInCode::AttemptLostWithWorker).await;
     let coordinator = direct_coordinator(&fx);
     let run = sent(&fx.core, "plain_task", fx.period_14d_class).await;
     let turn = claim_turn(&coordinator, BeginRoom::unbounded()).await;
@@ -740,7 +842,7 @@ async fn a_begun_attempt_that_the_worker_lost_sight_of_ends_as_lost_after_the_de
         end_of(&fx, run).await,
         Some((
             RunEndKind::Failed.to_db_code(),
-            lost.to_owned(),
+            BuiltInCode::AttemptLostWithWorker.as_str().to_owned(),
             AttemptEndedBy::Recovery.to_db_code(),
             SeatEndCode::WorkerLost.to_db_code(),
         ))

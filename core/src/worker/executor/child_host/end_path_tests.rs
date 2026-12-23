@@ -21,10 +21,8 @@ use super::cancel_tests::{
     LONG_TIMEOUT_MICROS,
 };
 use super::run::result_end;
-use super::run_work::{
-    entry_counts, in_end_path, with_test_run_scope, RunCancelSignal, RunScope, TestRunFacts,
-    Watched,
-};
+use super::run_work::test_run::{with_test_run_scope, TestRunFacts};
+use super::run_work::{entry_counts, in_end_path, RunCancelSignal, RunScope, Watched};
 use super::seats::{serve_shared_async, PollWatch, TaskServeEnd};
 use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
 use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult};

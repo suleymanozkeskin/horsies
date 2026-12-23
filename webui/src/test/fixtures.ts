@@ -369,6 +369,7 @@ export const healthChecks: Health['checks'] = [
   { name: 'FEED_SEQUENCER_LAG', status: 'PASSING', detail: 'no group is pending' },
   { name: 'PINNED_RANGES', status: 'PASSING', detail: 'no range is pinned' },
   { name: 'ENDING_RUNS', status: 'PASSING', detail: 'no run is ending' },
+  { name: 'UNSERVED_ROUTES', status: 'PASSING', detail: 'live workers serve the 0 routes with due work' },
 ];
 
 export const runSummary: RunSummary = {

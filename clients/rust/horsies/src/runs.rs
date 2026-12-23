@@ -1440,6 +1440,9 @@ pub enum QuarantineReason {
     SentRunNotInDefinitions,
     ObservedRunNotInDefinitions,
     SegmentFull,
+    /// A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a
+    /// step outcome, a signal payload, a reply; or a row that horsies keeps for the run breaks its contract. The detail
+    /// names the record.
     RecordUnreadable,
     GraphBuildRefused,
     /// The worker process ended before it recorded the wake-up's end.
@@ -1449,6 +1452,9 @@ pub enum QuarantineReason {
     /// Durable code caught or suppressed the engine's suspension point.
     DurableSuspendSwallowed,
     StepStartDeploymentProblem,
+    /// The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail
+    /// names the statement, the SQLSTATE and the text of the server.
+    DatabaseStatementRefused,
 }
 
 /// The current quarantine of a run.
@@ -2274,6 +2280,8 @@ pub enum HealthCheckName {
     PinnedRanges,
     /// Ending workflow runs drain within their end windows.
     EndingRuns,
+    /// A live worker serves each queue and execution mode with due work.
+    UnservedRoutes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

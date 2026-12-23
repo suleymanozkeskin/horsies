@@ -1,6 +1,6 @@
 //! Durable function execution engine: frontier state, deterministic replay,
 //! segments, `record` / `patch`, in-process inline steps, transactional
-//! database steps (with `pg_cancel_backend` cancellation), `stop_steps`,
+//! database steps (a body past its time gets a cancel request), `stop_steps`,
 //! durable publish, and durable child workflow runs.
 //!
 //! Locking & transaction invariants:
@@ -21,6 +21,8 @@
 
 mod body_panic;
 #[cfg(test)]
+mod broken_row_tests;
+#[cfg(test)]
 mod changed_input_tests;
 #[cfg(test)]
 mod claim_fence_tests;
@@ -35,6 +37,8 @@ mod database_step_fault_tests;
 mod end_cause_tests;
 #[cfg(test)]
 mod end_statement_tests;
+#[cfg(test)]
+mod engine_failure_tests;
 #[cfg(test)]
 mod exactly_once_tests;
 pub mod frontier;
@@ -83,13 +87,22 @@ mod started_step_tests;
 #[cfg(test)]
 mod step_attempt_tests;
 #[cfg(test)]
+mod step_cancel_tests;
+#[cfg(test)]
 mod step_change_tests;
 pub(crate) mod step_deadline;
 pub(crate) mod step_definitions;
+mod step_ends;
 pub(crate) mod step_hooks;
+#[cfg(test)]
+mod step_pool_tests;
 mod step_retry;
 #[cfg(test)]
+mod step_run_lock_tests;
+#[cfg(test)]
 mod step_run_read_tests;
+#[cfg(test)]
+mod step_set_tests;
 pub(crate) mod step_without_body;
 #[cfg(test)]
 mod step_without_body_tests;
@@ -108,6 +121,7 @@ mod tests;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, execute_in, execute_unnamed_in, query_in, query_unnamed_in, RowDecodeError,
     StatementLog,
@@ -127,14 +141,14 @@ use crate::workflow_engine::quarantine::{
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 
 pub(crate) use database_step::{
-    database_step_app_database, execute_database_step, DatabaseStepTarget, DatabaseStepTx,
+    database_step_app_database, execute_database_step, DatabaseStepTarget, DatabaseStepTx, StepPool,
 };
 pub use database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
 };
 pub(crate) use frontier::{
-    run_durable_wake_up, run_hosted_wake_up, DurableContext, DurableRunOptions, DurableTurnEnd,
-    RunEndNote,
+    drive_hosted_wake_up, run_durable_wake_up, run_hosted_wake_up, DurableContext,
+    DurableRunOptions, DurableTurnEnd, RunEndNote,
 };
 pub use frontier::{
     DurableChildRequest, DurableSleepRequest, DurableTaskRequest, DurableWakeUpReport, RecordBegun,
@@ -713,6 +727,12 @@ impl From<RowDecodeError> for DurableBodyError {
     }
 }
 
+impl From<ContractBreach> for DurableBodyError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(BrokerError::from(breach))
+    }
+}
+
 /// Why a recorded call to another run is deferred to the next wake-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeferredCallCause {
@@ -941,14 +961,18 @@ pub(crate) fn refuse_undeclarable_end_code(
     end
 }
 
-/// The error code of a stored error, or the refusal as the stored record that
-/// does not read. Pure.
-pub(crate) fn stored_error_code_of(code: &str) -> Result<ErrorCodeText, BrokerError> {
+/// The error code `code` of the stored error of `holder`. Pure.
+///
+/// Errors: `code` breaks the rules of an error code.
+pub(crate) fn stored_error_code_of(
+    code: &str,
+    holder: &str,
+) -> Result<ErrorCodeText, ContractBreach> {
     ErrorCodeText::parse(code).map_err(|refusal| {
-        BrokerError::HistoryReadContract(format!(
-            "a stored error code of {} bytes is refused: {refusal}",
-            code.len()
-        ))
+        ContractBreach::does_not_decode(
+            format!("the error code of {holder}"),
+            format!("its {} bytes are refused: {refusal}", code.len()),
+        )
     })
 }
 
@@ -1424,9 +1448,11 @@ pub(crate) async fn insert_durable_workflow_event_in(
     )
     .await?;
     let Some(row) = rows.first() else {
-        return Err(BrokerError::HistoryReadContract(
-            "durable workflow event insert returned no seq".to_owned(),
-        ));
+        return Err(ContractBreach::impossible(
+            format!("the event of workflow run {workflow_run_id}"),
+            "its insert answered no row",
+        )
+        .into());
     };
     row.try_get("seq").map_err(|cause| {
         BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {

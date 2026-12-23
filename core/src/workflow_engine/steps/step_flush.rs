@@ -38,6 +38,7 @@ use uuid::Uuid;
 use super::{
     StepRow, WorkflowRunLeafRow, DELETE_READY_STEPS, INSERT_READY_STEPS, UPSERT_READY_STEPS,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     execute_in, execute_unnamed_in, first_row, query_unnamed_in, RowDecodeError, StatementLog,
 };
@@ -235,7 +236,9 @@ impl<'s> StepDefinitionColumns<'s> {
         let mut columns = Self::default();
         for step in steps.values() {
             columns.kinds.push(step.kind);
-            columns.static_inputs.push(step.static_input.as_deref());
+            columns
+                .static_inputs
+                .push(step.static_input.held(step.step_seq));
             columns
                 .signal_name_ids
                 .push(step.signal_wait.map(|wait| wait.signal_name_id));
@@ -553,16 +556,15 @@ pub(super) async fn flush_dirty_steps_and_run_in(
     Ok(())
 }
 
-/// The kind and the state of `step`, from its stored codes.
+/// The kind and the state of `step`, from its stored codes. Pure.
 ///
-/// Errors: [`BrokerError::HistoryReadContract`] when a code names no kind or
-/// no state.
-fn kind_and_state_of(step: &StepRow) -> Result<(DurableStepKind, DurableStepState), BrokerError> {
-    let unknown = |what: &str, code: i16| {
-        BrokerError::HistoryReadContract(format!(
-            "step {} of a graph run has the {what} code {code}, which names none",
-            step.step_seq
-        ))
+/// Errors: a code names no kind or no state.
+fn kind_and_state_of(
+    step: &StepRow,
+) -> Result<(DurableStepKind, DurableStepState), ContractBreach> {
+    let unknown = |column: &'static str, code: i16| {
+        let step = format!("step {} of a graph run", step.step_seq);
+        ContractBreach::outside_its_set(step, column, code)
     };
     let kind =
         DurableStepKind::from_db_code(step.kind).ok_or_else(|| unknown("kind", step.kind))?;

@@ -14,7 +14,8 @@ use uuid::Uuid;
 
 use crate::broker::claims::{
     has_due_unclaimed_attempt, renew_attempt_leases, ClaimAttemptsRequest, ClaimLimit,
-    ClaimRouteInput, ClaimWakeUpsRequest, ClaimedWakeUp, WakeUpClaimRouteInput,
+    ClaimRouteInput, ClaimWakeUpsRequest, ClaimedWakeUp, LeftInRoutes, NextDue,
+    WakeUpClaimRouteInput,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -31,7 +32,7 @@ use crate::core::lifecycle::AttemptFence;
 #[cfg(test)]
 use crate::core::lifecycle::ExitFacts;
 use crate::core::value_codec::ValueCodec;
-use crate::db::CorePool;
+use crate::db::{CorePool, WORST_END_AFTER_DEADLINE};
 use crate::events::SpanEndState;
 use crate::worker::cancel_router::LiveWakeUps;
 use crate::worker::claim_pass::{
@@ -64,8 +65,9 @@ use crate::worker::recovery::{
     ReaperPassReport, ReaperRelayInputs, TaskEndDeadWorkerReleaser,
 };
 use crate::worker::relay::{
-    log_relay_failures, relay_same_db_commands, AppOutboxListenStopped, AppOutboxRelays,
-    RelayError, RelayLoopInputs, RelayPassReport, RelaySource, RELAY_LISTEN_SAFETY_PASS_EVERY,
+    log_relay_failures, relay_held_commands, AppOutboxListenStopped, AppOutboxRelays, PassLimits,
+    RelayError, RelayInputs, RelayLoopInputs, RelayPassReport, RelaySource, RelayWalk,
+    RELAY_LISTEN_SAFETY_PASS_EVERY,
 };
 use crate::worker::waiting_runs::{RoundEnd, WaitingRunPasses, WaitingRuns};
 use crate::worker::worker_state::{
@@ -118,6 +120,10 @@ pub struct WorkerCoordinatorConfig {
     /// is held in it and sent by the one resend rule of the end path; its
     /// confirmations of liveness after a loss are the end batcher's.
     pub held_ends: HeldEnds,
+    /// The death span of this worker: a begun attempt that it lost sight of for
+    /// so long is ended by the worker itself
+    /// ([`WorkerCoordinator::end_unsettled_attempts`]). The reaper judges each
+    /// other worker by the span which that worker registered.
     pub owner_death_span: Duration,
     pub reaper_options: ReaperPassOptions,
     /// The wake-ups that the children of the worker hold, the registry that
@@ -139,8 +145,15 @@ pub struct WorkerWakeUpClaimTurn {
     pub unbegun: Vec<ClaimedWakeUp>,
     pub released_unserved_version_ids: Vec<i32>,
     pub reconciled_without_dispatch: usize,
+    /// The claims that the turn settled with nothing to run and nothing that is
+    /// due again at once ([`WakeUpClaimPassOutcome::settled_without_dispatch`]).
+    ///
+    /// [`WakeUpClaimPassOutcome::settled_without_dispatch`]: crate::worker::claim_pass::WakeUpClaimPassOutcome::settled_without_dispatch
+    pub settled_without_dispatch: usize,
     pub worker_live: bool,
     pub cut_at_stop: bool,
+    /// What the claim of the turn left in its routes.
+    pub left: LeftInRoutes,
 }
 
 /// Dispatchable attempt returned by [`WorkerCoordinator::run_claim_turn`].
@@ -150,6 +163,25 @@ pub struct DispatchableAttempt {
     /// True when the attempt must run alone in a fresh isolated child
     /// (`occupants_done == 0`), e.g. code-16 fresh confirmation or final try.
     pub requires_fresh_isolated_process: bool,
+}
+
+/// Why no child runs a begun attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NoLaunchCause {
+    /// The value codec reported the stored input erased.
+    InputErased,
+    /// The decoded input is not UTF-8 text, the form that a child takes.
+    InputNotText,
+    /// A stop request reached the attempt before its launch.
+    StopRequested,
+}
+
+/// A begun attempt that no child runs: the worker owes its end
+/// ([`WorkerCoordinator::settle_before_launch`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EndBeforeLaunch {
+    pub attempt: PreparedBegunAttempt,
+    pub cause: NoLaunchCause,
 }
 
 /// The execution modes whose routes one claim turn takes from.
@@ -163,7 +195,7 @@ pub enum ClaimedModes<'a> {
 
 impl ClaimedModes<'_> {
     /// Whether the routes of `mode` are taken. Pure.
-    fn names(self, mode: ExecutionMode) -> bool {
+    pub(crate) fn names(self, mode: ExecutionMode) -> bool {
         match self {
             Self::EveryServedMode => true,
             Self::Only(modes) => modes.contains(&mode),
@@ -188,13 +220,23 @@ pub struct WorkerClaimTurn {
     /// The claims that the turn did not begin: each is to release
     /// ([`crate::worker::executor::slots::OutcomeWriter::release_unreached`]).
     pub unbegun: Vec<UnbegunClaim>,
-    pub erased_input_settled: Vec<(Uuid, HeldEndWrite)>,
-    pub stopped_before_launch_settled: Vec<(Uuid, HeldEndWrite)>,
+    /// The begun attempts that no child runs. The turn writes no end: a write
+    /// can wait as long as `T_self`, and the attempts to dispatch wait for the
+    /// turn.
+    pub ends_before_launch: Vec<EndBeforeLaunch>,
+    /// The claims that the turn released to the `ISOLATED` route of their queue,
+    /// due as before: the next turn of the isolated children can take them.
+    pub moved_to_isolated_route: usize,
     pub missing_body_task_name_ids: Vec<i32>,
     pub codec_refused_task_run_ids: Vec<Uuid>,
     pub missing_leaf_task_run_ids: Vec<(Uuid, String)>,
+    /// The claims that the turn settled with nothing to run and nothing that is
+    /// due again at once ([`ClaimPassOutcome::settled_without_dispatch`]).
+    pub settled_without_dispatch: usize,
     pub worker_live: bool,
     pub end: ClaimPassEnd,
+    /// What the claim of the turn left in its routes.
+    pub left: LeftInRoutes,
 }
 
 /// One occupant of an exited child: the facts of the exit about it, its
@@ -379,12 +421,18 @@ pub enum WorkerCoordinatorError {
         sends: u32,
         left: SpanEndState,
     },
-    /// The end did not fit the held end store: nothing was sent, and the
-    /// worker stops by the liveness rule.
-    #[error("the end of task_run_id {task_run_id} was not held; the worker stops: {stop}")]
+    /// The last send did not write the end, and the held end store could not
+    /// keep it for a resend: the worker stops by the liveness rule, and the
+    /// reaper recovers the row.
+    #[error(
+        "the end of task_run_id {task_run_id} was not held after {sends} sends ({left:?}); the \
+         worker stops: {stop}"
+    )]
     HeldEndsAtBound {
         task_run_id: Uuid,
         stop: EndPathStop,
+        sends: u32,
+        left: SpanEndState,
     },
     /// A send of a wake-up end failed with an error that no resend can
     /// clear; the entry stays claimed by this worker for the reaper.
@@ -408,15 +456,17 @@ pub enum WorkerCoordinatorError {
         stop: EndPathStop,
         sends: u32,
     },
-    /// The wake-up end did not fit the held end store: nothing was sent,
-    /// and the worker stops by the liveness rule.
+    /// The last send did not write the wake-up end, and the held end store
+    /// could not keep it for a resend: the worker stops by the liveness rule,
+    /// and the reaper recovers the entry.
     #[error(
-        "the end of the wake-up of workflow run {workflow_run_id} was not held; the worker \
-         stops: {stop}"
+        "the end of the wake-up of workflow run {workflow_run_id} was not held after {sends} \
+         sends; the worker stops: {stop}"
     )]
     WakeUpEndNotHeld {
         workflow_run_id: Uuid,
         stop: EndPathStop,
+        sends: u32,
     },
 }
 
@@ -598,7 +648,7 @@ impl WorkerCoordinator {
             learned_skips: Mutex::new(LearnedSkips::new()),
             live_wake_ups: config.live_wake_ups,
             wake_up_reconcile: WakeUpReconcile::default(),
-            pass_memory: Mutex::new(ReaperPassMemory::new(config.owner_death_span)),
+            pass_memory: Mutex::new(ReaperPassMemory::new()),
             reaper_options: config.reaper_options,
         }
     }
@@ -704,6 +754,15 @@ impl WorkerCoordinator {
         self.held_ends.claim_gate()
     }
 
+    /// The longest that one database step of a claim turn takes: the deadline
+    /// of a unit of the worker parent, then the end of its statement after it.
+    pub fn longest_claim_statement(&self) -> Duration {
+        self.main_pool
+            .worker_parent_work_deadline()
+            .bound()
+            .saturating_add(WORST_END_AFTER_DEADLINE)
+    }
+
     /// [`Self::run_claim_turn_of`] over the routes of every execution mode
     /// that the worker serves.
     pub async fn run_claim_turn(
@@ -717,8 +776,9 @@ impl WorkerCoordinator {
     }
 
     /// Executes one claim -> missing-body check -> pre-begin input decode ->
-    /// parent batch begin pass, immediately finalizing erased-input and
-    /// stopped-before-launch attempts through the unified 64-item end batcher.
+    /// parent batch begin pass. It gives back the begun attempts that no child
+    /// runs (an erased input, a stop before the launch) with the end that the
+    /// caller is to write ([`WorkerClaimTurn::ends_before_launch`]).
     /// The pass claims at most `room` attempts of the routes that `modes`
     /// names, and never more than the claim limit of the coordinator: the
     /// claim loop gives the seats that take a task at once. It begins the
@@ -729,10 +789,8 @@ impl WorkerCoordinator {
     /// attempt of a turn is held while a value of the turn stands for it
     /// ([`crate::worker::held_claims`]).
     ///
-    /// Errors: the claim failed ([`WorkerCoordinatorError::Broker`]), or the
-    /// fence of a begun attempt does not build
-    /// ([`WorkerCoordinatorError::InvalidFence`]). A failure after the claim
-    /// does not fail the turn ([`ClaimPassEnd::Failed`]).
+    /// Errors: the claim failed ([`WorkerCoordinatorError::Broker`]). A failure
+    /// after the claim does not fail the turn ([`ClaimPassEnd::Failed`]).
     pub async fn run_claim_turn_of(
         &self,
         stop: &CancellationToken,
@@ -747,7 +805,10 @@ impl WorkerCoordinator {
             .copied()
             .collect();
         if routes.is_empty() {
-            return Ok(WorkerClaimTurn::default());
+            return Ok(WorkerClaimTurn {
+                left: LeftInRoutes::NoneDue(NextDue::NoneWaits),
+                ..WorkerClaimTurn::default()
+            });
         }
         let now_tokio = TokioInstant::now();
         let skipped = {
@@ -755,7 +816,7 @@ impl WorkerCoordinator {
                 .learned_skips
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            skips.current(now_tokio)
+            skips.current(now_tokio, modes)
         };
 
         let request = ClaimAttemptsRequest {
@@ -781,7 +842,7 @@ impl WorkerCoordinator {
             stop,
         )
         .await?;
-        self.settle_pass(pass).await
+        Ok(self.turn_of(pass))
     }
 
     /// Whether at least one due, unclaimed attempt of the routes that `modes`
@@ -807,7 +868,7 @@ impl WorkerCoordinator {
                 .learned_skips
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            skips.current(now_tokio)
+            skips.current(now_tokio, modes)
         };
         Ok(has_due_unclaimed_attempt(
             &self.main_pool,
@@ -822,17 +883,13 @@ impl WorkerCoordinator {
     /// Begins the attempts `attempts`, claimed ahead of the free seats or
     /// left with no reply by an earlier begin, now that seats take them, and
     /// finishes the pass as a claim turn does. The begin of an attempt that
-    /// began already gives it to dispatch.
-    ///
-    /// Errors: the fence of a begun attempt does not build
-    /// ([`WorkerCoordinatorError::InvalidFence`]). A begin that failed does
-    /// not fail the turn: its attempts are in `begin_unanswered` or in
-    /// `unbegun`.
+    /// began already gives it to dispatch. The attempts of a begin that failed
+    /// are in `begin_unanswered` or in `unbegun`.
     pub async fn begin_claimed_ahead(
         &self,
         attempts: &[ClaimedAheadAttempt],
         stop: &CancellationToken,
-    ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
+    ) -> WorkerClaimTurn {
         let pass = begin_claimed_ahead(
             &self.main_pool,
             self.log,
@@ -842,7 +899,7 @@ impl WorkerCoordinator {
             stop,
         )
         .await;
-        self.settle_pass(pass).await
+        self.turn_of(pass)
     }
 
     /// Logs and counts one claim that the worker dropped at its begin: the
@@ -863,40 +920,36 @@ impl WorkerCoordinator {
         self.held_ends.telemetry().claim_dropped(claim.cause);
     }
 
-    /// Finishes a claim pass: learns the missing bodies, ends the erased
-    /// inputs and the stops before launch, and tags each attempt to
-    /// dispatch.
-    async fn settle_pass(
-        &self,
-        pass: ClaimPassOutcome,
-    ) -> Result<WorkerClaimTurn, WorkerCoordinatorError> {
+    /// The claim turn of a claim pass: learns the missing bodies and the tasks
+    /// with no seat, names the end of each attempt that no child runs, and tags
+    /// each attempt to dispatch. Sends no statement.
+    fn turn_of(&self, pass: ClaimPassOutcome) -> WorkerClaimTurn {
         for dropped in &pass.dropped_claims {
             self.note_dropped_claim(dropped);
         }
-        if !pass.missing_body_task_name_ids.is_empty() {
+        if !pass.missing_body_task_name_ids.is_empty() || !pass.tasks_without_seat.is_empty() {
+            let now = TokioInstant::now();
             let mut skips = self
                 .learned_skips
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner);
-            let _ =
-                skips.learn_missing_bodies(&pass.missing_body_task_name_ids, TokioInstant::now());
+            let _ = skips.learn_missing_bodies(&pass.missing_body_task_name_ids, now);
+            let _ = skips.learn_tasks_without_seat(&pass.tasks_without_seat, now);
         }
 
-        // Immediately finalize erased-input attempts (ended_how = 23, non-retryable).
-        let mut erased_input_settled = Vec::with_capacity(pass.erased_input_begun.len());
-        for attempt in pass.erased_input_begun {
-            let item = stored_input_unreadable_item(&attempt, StoredInputUnreadable::Erased)?;
-            let out = self.write_end_of(&attempt, item).await;
-            erased_input_settled.push((attempt.task_run_id, out));
-        }
-
-        // Immediately finalize attempts already in state = 5 before child launch.
-        let mut stopped_before_launch_settled =
-            Vec::with_capacity(pass.stopped_before_launch.len());
-        for attempt in pass.stopped_before_launch {
-            let out = self.write_stopped_before_launch(&attempt).await?;
-            stopped_before_launch_settled.push((attempt.task_run_id, out));
-        }
+        let not_launched = |cause: NoLaunchCause| {
+            move |attempt: PreparedBegunAttempt| EndBeforeLaunch { attempt, cause }
+        };
+        let ends_before_launch = pass
+            .erased_input_begun
+            .into_iter()
+            .map(not_launched(NoLaunchCause::InputErased))
+            .chain(
+                pass.stopped_before_launch
+                    .into_iter()
+                    .map(not_launched(NoLaunchCause::StopRequested)),
+            )
+            .collect();
 
         // Tag each dispatchable attempt with whether it runs alone in a fresh
         // isolated child, by the stored seat end of the attempt it replaces.
@@ -909,20 +962,22 @@ impl WorkerCoordinator {
             })
             .collect();
 
-        Ok(WorkerClaimTurn {
+        WorkerClaimTurn {
             ready_to_dispatch,
             confirmations: pass.confirmations,
             claimed_ahead: pass.claimed_ahead,
             begin_unanswered: pass.begin_unanswered,
             unbegun: pass.unbegun,
-            erased_input_settled,
-            stopped_before_launch_settled,
+            ends_before_launch,
+            moved_to_isolated_route: pass.moved_to_isolated_route,
             missing_body_task_name_ids: pass.missing_body_task_name_ids,
             codec_refused_task_run_ids: pass.codec_refused_task_run_ids,
             missing_leaf_task_run_ids: pass.missing_leaf_task_run_ids,
+            settled_without_dispatch: pass.settled_without_dispatch,
             worker_live: pass.worker_live,
             end: pass.end,
-        })
+            left: pass.left,
+        }
     }
 
     /// Settles the exit of a child that ended `exit.occupants` and
@@ -1120,6 +1175,7 @@ impl WorkerCoordinator {
             return Ok(WorkerWakeUpClaimTurn {
                 worker_live: true,
                 cut_at_stop: stop.is_cancelled(),
+                left: LeftInRoutes::NoneDue(NextDue::NoneWaits),
                 ..Default::default()
             });
         }
@@ -1149,8 +1205,10 @@ impl WorkerCoordinator {
             unbegun: pass.unbegun,
             released_unserved_version_ids: pass.released_unserved_version_ids,
             reconciled_without_dispatch: pass.reconciled_without_dispatch,
+            settled_without_dispatch: pass.settled_without_dispatch,
             worker_live: pass.worker_live,
             cut_at_stop: pass.cut_at_stop,
+            left: pass.left,
         })
     }
 
@@ -1305,6 +1363,32 @@ impl WorkerCoordinator {
         report
     }
 
+    /// Executes one purge turn
+    /// ([`run_purge_turn`](crate::worker::recovery::run_purge_turn)) on the
+    /// session pool, with the memory of the purge loop. Starts nothing once
+    /// `stop` is cancelled.
+    pub(crate) async fn run_purge_turn(
+        &self,
+        memory: &mut crate::worker::recovery::PurgeTurnMemory,
+        stop: &CancellationToken,
+    ) -> ReaperPassReport {
+        let report = crate::worker::recovery::run_purge_turn(
+            &self.session_pool,
+            self.log,
+            memory,
+            &self.reaper_options.purge,
+            stop,
+        )
+        .await;
+        self.held_ends.telemetry().reaper_pass(&report);
+        report
+    }
+
+    /// The wait of the purge loop between two turns.
+    pub(crate) fn purge_every(&self) -> Duration {
+        self.reaper_options.purge_every
+    }
+
     fn pass_memory_snapshot(&self) -> ReaperPassMemory {
         self.pass_memory
             .lock()
@@ -1319,25 +1403,31 @@ impl WorkerCoordinator {
             .unwrap_or_else(PoisonError::into_inner) = memory;
     }
 
-    /// One bounded relay pass of the held commands of the horsies database
-    /// (at most [`RELAY_BATCH`] answers): the pass that a relay notice, a
+    /// One bounded pass of `walk` over the held commands of the horsies
+    /// database (at most [`RELAY_BATCH`] tries): the pass that a relay notice, a
     /// reconnect of the listener or the safety pass of the relay loop runs.
+    /// The pass reads `stop` before each command and ends when it is cancelled.
     /// The notices that the applied commands owe (the doorbells of their sends
     /// and starts) are sent after their commits by the pump of the worker.
-    /// Each failed command, and each signal that waits for its start, is
-    /// logged and stays queued. The recovery turn relays the same commands.
+    /// Each command that stays queued is logged.
     ///
     /// Errors: [`RelayError`] when the pass failed before a command row was
     /// locked; each command answered before it is committed.
-    pub async fn relay_held_commands(&self) -> Result<RelayPassReport, RelayError> {
-        let report = relay_same_db_commands(
-            &self.main_pool,
-            self.log,
-            Some(&self.notice_pump),
-            self.codec.as_deref(),
-            RELAY_BATCH,
-        )
-        .await?;
+    pub(crate) async fn relay_held_commands(
+        &self,
+        stop: &CancellationToken,
+        walk: &mut RelayWalk,
+    ) -> Result<RelayPassReport, RelayError> {
+        let inputs = RelayInputs {
+            log: self.log,
+            notice_pump: Some(&self.notice_pump),
+            codec: self.codec.as_deref(),
+        };
+        let limits = PassLimits {
+            stop,
+            most_tries: RELAY_BATCH,
+        };
+        let report = relay_held_commands(&self.main_pool, inputs, limits, walk).await?;
         log_relay_failures(RelaySource::HorsiesDatabase, &report);
         self.held_ends.telemetry().relay_pass(
             crate::telemetry::labels::RelaySource::HorsiesDatabase,
@@ -1377,6 +1467,7 @@ impl WorkerCoordinator {
         let inputs = RelayLoopInputs {
             horsies_pool: Arc::clone(&self.main_pool),
             log: self.log,
+            notice_pump: Arc::clone(&self.notice_pump),
             codec: self.codec.clone(),
             safety_pass_every: RELAY_LISTEN_SAFETY_PASS_EVERY,
             telemetry: self.held_ends.telemetry().clone(),
@@ -1393,15 +1484,6 @@ impl WorkerCoordinator {
         &self.app_outboxes
     }
 
-    /// Ends a begun attempt whose decoded input is not the text that a
-    /// child takes (not UTF-8) as `STORED_INPUT_UNREADABLE` (seat end 23,
-    /// no retry), held and sent by the one resend rule of the end path. No
-    /// child runs it.
-    ///
-    /// Errors: [`WorkerCoordinatorError::InvalidFence`] for an attempt with
-    /// no fence; the end path errors of [`Self::submit_checked`]: refused
-    /// for good, held past the self-stop, the batcher closed, or the held
-    /// end store at its bound.
     /// Writes the end of the begun `attempt` that a stop request reached
     /// before its launch: seat end 20, with no child.
     ///
@@ -1411,26 +1493,24 @@ impl WorkerCoordinator {
         &self,
         attempt: &PreparedBegunAttempt,
     ) -> Result<HeldEndWrite, WorkerCoordinatorError> {
-        let fence = attempt_fence_of(attempt)?;
-        let item = EndTaskRunItem::worker_failed(
-            fence,
-            attempt.retention_class_id,
-            SeatEndCode::StoppedAtStopRequest,
-            None,
-            STOPPED_AT_STOP_REQUEST_CODE,
-            None,
-            None,
-            None,
-        );
+        let item = end_before_launch_item(attempt, NoLaunchCause::StopRequested)?;
         Ok(self.write_end_of(attempt, item).await)
     }
 
-    pub async fn settle_input_not_text(
+    /// Writes the end of the begun attempt of `owed`, which no child runs
+    /// ([`end_before_launch_item`]), held and sent by the one resend rule of
+    /// the end path.
+    ///
+    /// Errors: [`WorkerCoordinatorError::InvalidFence`] for an attempt with
+    /// no fence; the end path errors of [`Self::submit_checked`]: refused
+    /// for good, held past the self-stop, the batcher closed, or the held
+    /// end store at its bound.
+    pub async fn settle_before_launch(
         &self,
-        attempt: &PreparedBegunAttempt,
+        owed: &EndBeforeLaunch,
     ) -> Result<EndTaskRunItemOutcome, WorkerCoordinatorError> {
-        let item = stored_input_unreadable_item(attempt, StoredInputUnreadable::NotText)?;
-        self.submit_checked(attempt, item).await
+        let item = end_before_launch_item(&owed.attempt, owed.cause)?;
+        self.submit_checked(&owed.attempt, item).await
     }
 
     /// Holds and sends `item`, the end of `attempt`, which no child runs, by
@@ -1457,7 +1537,7 @@ impl WorkerCoordinator {
             HeldEndWrite::Refused { .. }
             | HeldEndWrite::ReachedSelfStop { .. }
             | HeldEndWrite::BatcherClosed { .. }
-            | HeldEndWrite::StoreAtBound(_) => {}
+            | HeldEndWrite::StoreAtBound { .. } => {}
         }
         written
     }
@@ -1527,8 +1607,13 @@ impl WorkerCoordinator {
                     left,
                 })
             }
-            HeldEndWrite::StoreAtBound(stop) => {
-                Err(WorkerCoordinatorError::HeldEndsAtBound { task_run_id, stop })
+            HeldEndWrite::StoreAtBound { stop, sends, left } => {
+                Err(WorkerCoordinatorError::HeldEndsAtBound {
+                    task_run_id,
+                    stop,
+                    sends,
+                    left,
+                })
             }
         }
     }
@@ -1556,34 +1641,40 @@ pub struct CoordinatorStopped {
     pub batcher: CloseReport,
 }
 
-/// Why the stored input of a begun attempt cannot reach a child.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum StoredInputUnreadable {
-    /// The value codec reported the stored input erased.
-    Erased,
-    /// The decoded input is not UTF-8 text.
-    NotText,
-}
-
-/// The `STORED_INPUT_UNREADABLE` end of `attempt` (seat end 23, no retry),
-/// with the message of `cause`.
+/// The end of `attempt`, which no child runs for `cause`, with no retry: an
+/// input that cannot reach a child ends it as `STORED_INPUT_UNREADABLE` (seat
+/// end 23), a stop request as stopped at it (seat end 20).
 ///
 /// Errors: [`WorkerCoordinatorError::InvalidFence`].
-fn stored_input_unreadable_item(
+fn end_before_launch_item(
     attempt: &PreparedBegunAttempt,
-    cause: StoredInputUnreadable,
+    cause: NoLaunchCause,
 ) -> Result<EndTaskRunItem, WorkerCoordinatorError> {
-    let message = match cause {
-        StoredInputUnreadable::Erased => "stored task input was erased before execution",
-        StoredInputUnreadable::NotText => "stored task input is not UTF-8 text",
+    let unreadable = BuiltInCode::StoredInputUnreadable.as_str();
+    let (seat_end, code, message) = match cause {
+        NoLaunchCause::InputErased => (
+            SeatEndCode::StoredInputUnreadable,
+            unreadable,
+            Some("stored task input was erased before execution".to_owned()),
+        ),
+        NoLaunchCause::InputNotText => (
+            SeatEndCode::StoredInputUnreadable,
+            unreadable,
+            Some("stored task input is not UTF-8 text".to_owned()),
+        ),
+        NoLaunchCause::StopRequested => (
+            SeatEndCode::StoppedAtStopRequest,
+            STOPPED_AT_STOP_REQUEST_CODE,
+            None,
+        ),
     };
     Ok(EndTaskRunItem::worker_failed(
         attempt_fence_of(attempt)?,
         attempt.retention_class_id,
-        SeatEndCode::StoredInputUnreadable,
+        seat_end,
         None,
-        BuiltInCode::StoredInputUnreadable.as_str(),
-        Some(message.to_owned()),
+        code,
+        message,
         None,
         None,
     ))
@@ -1622,6 +1713,7 @@ mod tests {
     use crate::core::value_codec::CodecRoot;
     use crate::test_support::sql;
     use crate::test_support::task_send_fixture::TaskSendFixture;
+    use crate::worker::probation::BlockedLoopCulprit;
     use crate::worker::retry::read_stored_options;
 
     /// A wake-up whose begin or end write failed while the worker still
@@ -2046,7 +2138,7 @@ mod tests {
             register_worker, ClusterSettingsDeclaration, QueueDeclaration, RegistrationRequest,
             RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkerIdentity,
             WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-            TEST_DURABLE_SEGMENT_STEPS,
+            TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
         };
         use crate::broker::workflow_start::{
             prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -2070,6 +2162,8 @@ mod tests {
                     hostname: "coord-wu-host".to_owned(),
                     process_name: "coord-wu-worker".to_owned(),
                     capabilities: vec![1],
+                    death_span: TEST_DEATH_SPAN,
+                    claim_lease: TEST_CLAIM_LEASE,
                 },
                 prefetch_buffer: 0,
                 retention_classes: vec![rc],
@@ -2501,13 +2595,10 @@ mod tests {
     #[tokio::test]
     async fn the_graceful_stop_waits_for_the_ends_in_flight_before_the_batcher_closes() {
         let coordinator = unreached_coordinator(Duration::from_secs(60));
-        let held = coordinator
-            .held_ends
-            .hold(
-                crate::worker::held_ends::EndSubject::TaskRun(Uuid::from_u128(1)),
-                crate::core::config::ByteSize::from_bytes(16),
-            )
-            .expect("the end fits the store");
+        let held = coordinator.held_ends.hold(
+            crate::worker::held_ends::EndSubject::TaskRun(Uuid::from_u128(1)),
+            crate::core::config::ByteSize::from_bytes(16),
+        );
         let released = tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(100)).await;
             drop(held);
@@ -2529,13 +2620,10 @@ mod tests {
     #[tokio::test]
     async fn the_graceful_stop_closes_the_batcher_at_t_self_with_the_ends_still_in_flight() {
         let coordinator = unreached_coordinator(Duration::from_millis(200));
-        let _held = coordinator
-            .held_ends
-            .hold(
-                crate::worker::held_ends::EndSubject::TaskRun(Uuid::from_u128(2)),
-                crate::core::config::ByteSize::from_bytes(16),
-            )
-            .expect("the end fits the store");
+        let _held = coordinator.held_ends.hold(
+            crate::worker::held_ends::EndSubject::TaskRun(Uuid::from_u128(2)),
+            crate::core::config::ByteSize::from_bytes(16),
+        );
         let began = std::time::Instant::now();
 
         let stopped = coordinator.shutdown().await;
@@ -2751,7 +2839,7 @@ mod tests {
                 execution_mode: ExecutionMode::SharedAsync,
                 occupants_done: 0,
                 trigger: ChildExitTrigger::BlockedEventLoop {
-                    culprit: Some(culprit_id),
+                    culprit: BlockedLoopCulprit::Named(culprit_id),
                     exit_facts: sigkill,
                 },
                 occupants: &occupants,
@@ -2862,7 +2950,7 @@ mod tests {
                 execution_mode: ExecutionMode::SharedAsync,
                 occupants_done: 0,
                 trigger: ChildExitTrigger::BlockedEventLoop {
-                    culprit: Some(culprit_id),
+                    culprit: BlockedLoopCulprit::Named(culprit_id),
                     exit_facts: sigkill,
                 },
                 occupants: &occupants,

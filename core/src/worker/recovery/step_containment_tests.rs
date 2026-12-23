@@ -17,6 +17,7 @@ use std::time::{Duration, Instant};
 use tokio_util::sync::CancellationToken;
 
 use super::*;
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::core::history::commands::{AnalyzeOptions, CloseOptions, CoverageOptions};
@@ -79,7 +80,7 @@ async fn a_step_that_fails_on_every_pass_does_not_stop_the_steps_after_it() {
         .execute(&fx.pool)
         .await
         .unwrap();
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
     let never_stopped = CancellationToken::new();
 
     for pass in 0..FAIL_EVERY_PASS_PASSES {
@@ -250,7 +251,7 @@ async fn a_failing_leaf_does_not_block_the_other_leaves_of_the_coverage() {
 async fn a_cancelled_worker_stop_ends_the_pass_before_any_step_runs() {
     let fx = TaskSendFixture::new().await;
     let releaser = releaser_of(&fx);
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
     let stop = CancellationToken::new();
     stop.cancel();
 
@@ -272,7 +273,7 @@ async fn a_cancelled_worker_stop_ends_the_pass_before_any_step_runs() {
 async fn a_closed_pool_ends_the_pass_and_is_not_a_failed_step() {
     let fx = TaskSendFixture::new().await;
     let releaser = releaser_of(&fx);
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
     fx.core.close();
 
     let report = one_pass(&fx, &releaser, &mut memory, &CancellationToken::new()).await;
@@ -289,7 +290,7 @@ fn unit_failure(retention_class_id: i16) -> PartitionUnitFailure {
             range_id: 1,
             retention_class_id,
         },
-        error: HistoryError::contract("boom"),
+        error: ContractBreach::fact_missing("id range 1", "leaf").into(),
     }
 }
 
@@ -301,7 +302,11 @@ fn each_partition_step_is_failed_or_succeeded_on_its_own() {
     let report = ReaperPassReport {
         partition_maintenance: StepOutcome::Done(MaintenancePassReport {
             coverage: SubStepOutcome::Done(CoveragePassReport::default()),
-            close: SubStepOutcome::Failed(HistoryError::contract("candidates unreadable")),
+            close: SubStepOutcome::Failed(HistoryError::from(ContractBreach::outside_its_set(
+                "id range 2",
+                "state",
+                9,
+            ))),
             drop: SubStepOutcome::Done(DropPassReport {
                 failures: vec![unit_failure(3)],
                 ..DropPassReport::default()
@@ -324,7 +329,7 @@ fn each_partition_step_is_failed_or_succeeded_on_its_own() {
         ]
     );
     assert!(
-        failures[0].cause.contains("candidates unreadable"),
+        failures[0].cause.contains("id range 2 has the state 9"),
         "{:?}",
         failures[0]
     );
@@ -355,7 +360,7 @@ async fn a_deadline_pass_whose_batch_cannot_run_returns_an_error_and_is_recorded
         .await
         .expect("rename attempt queue");
     let releaser = releaser_of(&fx);
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
     let options = ReaperPassOptions {
         run_lease_expiry: false,
         run_deadline_expiry: true,
@@ -399,6 +404,59 @@ async fn a_deadline_pass_whose_batch_cannot_run_returns_an_error_and_is_recorded
         report.failures()
     );
 }
+
+/// A purge pass goes on past a range that fails. The step failed then, with the
+/// count of its failed units and the first of them; a pass with no failed unit
+/// succeeded.
+#[test]
+fn a_purge_pass_with_a_failed_range_is_a_failed_step() {
+    let report = |failures| ReaperPassReport {
+        purge: StepOutcome::Done(PurgePassReport {
+            ranges: Vec::new(),
+            failures,
+        }),
+        ..ReaperPassReport::default()
+    };
+    let failed = report(vec![PartitionUnitFailure {
+        unit: PartitionUnit::Range {
+            range_id: 4,
+            retention_class_id: 2,
+        },
+        error: ContractBreach::fact_missing("id range 4", "leaf").into(),
+    }]);
+    assert_eq!(failed_steps(&failed), [RecoveryStep::Purge]);
+    assert!(failed.succeeded_steps().is_empty());
+    let cause = &failed.failures()[0].cause;
+    assert!(
+        cause.starts_with("1 of its units failed") && cause.contains("range_id: 4"),
+        "{cause}"
+    );
+
+    let clean = report(Vec::new());
+    assert!(clean.failures().is_empty());
+    assert_eq!(clean.succeeded_steps(), [RecoveryStep::Purge]);
+}
+
+/// A purge turn runs the purge step only, whatever the time since the last one,
+/// and starts nothing after the stop of the worker.
+#[tokio::test]
+async fn a_purge_turn_runs_the_purge_only_and_starts_nothing_after_the_stop() {
+    let fx = TaskSendFixture::new().await;
+    let mut memory = PurgeTurnMemory::default();
+    let options = PurgeOptions::default();
+    let stop = CancellationToken::new();
+
+    for _turn in 0..2 {
+        let ran = run_purge_turn(&fx.core, StatementLog::Off, &mut memory, &options, &stop).await;
+        assert_eq!(ran.succeeded_steps(), [RecoveryStep::Purge]);
+        assert_eq!(ran.end, PassEnd::Completed);
+    }
+    stop.cancel();
+    let stopped = run_purge_turn(&fx.core, StatementLog::Off, &mut memory, &options, &stop).await;
+    assert!(matches!(stopped.purge, StepOutcome::NotReached));
+    assert_eq!(stopped.end, PassEnd::StoppedByWorker);
+}
+
 /// Appends `application_name=<name>` to `url` so triggers can distinguish
 /// which pool issued a statement.
 fn url_with_application_name(url: &str, name: &str) -> String {
@@ -488,7 +546,7 @@ async fn the_reaper_recovers_on_the_main_pool_and_maintains_on_the_session_pool(
         2,
     );
     let releaser = releaser_of(&fx);
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
     let stop = CancellationToken::new();
     let report = run_reaper_pass(
         ReaperPassContext {

@@ -919,6 +919,8 @@ class HealthCheckName(Enum):
     """Live workers are serving every registered task body."""
     ENDING_RUNS = "ENDING_RUNS"
     """Workflow runs in `ENDING` are making progress toward terminal state."""
+    UNSERVED_ROUTES = "UNSERVED_ROUTES"
+    """A live worker serves each queue and execution mode with due work."""
 
 class HealthCheckStatus(Enum):
     PASSING = "PASSING"

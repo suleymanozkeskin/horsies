@@ -17,7 +17,8 @@ use crate::blocking::Client;
 ///   It prints `check passed: <definitions> definitions, <builders> builders` and each default that a definition uses
 ///   (`[DEFAULT] <option> (<subject>): <value>`) on standard output, and each problem and finding on standard error.
 /// - `check --live`: the same static check; when it passes, the live check against the database. Exit 0, 1 or 2 as
-///   above, 3 when a transient fault stopped the live check, 2 when the deployment refused it.
+///   above, 3 when a transient fault stopped the live check, 2 when the deployment refused it. The warnings of the core
+///   go to standard error, unless the process has a `tracing` subscriber of its own.
 /// - Any other command line: the usage on standard error and exit 64. `--help` prints the usage and exits 0.
 ///
 /// In a child process of a worker, `run` reads no command line: it serves the child, and the child host ends the

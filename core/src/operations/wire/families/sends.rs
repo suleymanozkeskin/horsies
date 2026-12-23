@@ -36,12 +36,10 @@ mod workflow_tests;
 use std::sync::Arc;
 
 use crate::broker::outbox::{AppOutbox, DeferredCallRecord, DeferredCallStorage};
-use crate::broker::pools::{app_outbox_relay_pool, PoolSettingsError};
 use crate::catalog::InvalidCallCode;
 use crate::core::config::app_databases::AppDatabaseLocation;
-use crate::db::{ConnectionEnvironment, LoopWork};
 use crate::operations::sends::keyed::{
-    CallAnswer, CallAnswerSource, TaskRunForKey, WorkflowRunForKey,
+    CallAnswer, CallAnswerSource, SeparateOutbox, TaskRunForKey, WorkflowRunForKey,
 };
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
@@ -300,9 +298,7 @@ impl WireOperation for WorkflowRunForKey {
 /// Errors: `InvalidCall(APP_DATABASE_NOT_IN_CONFIG, database)` for a record
 /// whose database the client does not declare;
 /// `InvalidCall(CALL_OF_ANOTHER_DATABASE, call)` for a record of a separate
-/// database that the client declares as the horsies database; the failure of
-/// the pool settings (a URL, a TLS file or the environment that cannot be
-/// read).
+/// database that the client declares as the horsies database.
 fn call_answer_of(
     call: DeferredCallRecord,
     context: &BuildContext<'_>,
@@ -323,12 +319,11 @@ fn call_answer_of(
 }
 
 /// The source of the answer of a call deferred into a separate app database:
-/// its outbox and a pool on it.
+/// the outbox that the client declares for it.
 fn separate_source(
     call: &DeferredCallRecord,
     context: &BuildContext<'_>,
 ) -> Result<CallAnswerSource, Failure> {
-    let site = resolve::build_site(CallName::CallAnswer);
     let refused = |code: InvalidCallCode, field: CallField, detail: String| {
         Failure::refused(RefusalKind::InvalidCall { code, field }, &detail)
     };
@@ -352,19 +347,11 @@ fn separate_source(
             ),
         ));
     };
-    let environment = ConnectionEnvironment::capture()
-        .map_err(|cause| PoolSettingsError::Environment(cause).failure(&site))?;
-    let pool = app_outbox_relay_pool(
-        separate.database_url(),
-        context.checked().config().connect().config(),
-        LoopWork::NoLoops,
-        &environment,
-    )
-    .map_err(|error| error.failure(&site))?;
-    Ok(CallAnswerSource::App {
+    Ok(CallAnswerSource::App(Arc::new(SeparateOutbox {
         outbox: AppOutbox::of_declaration(declared.name().clone(), separate),
-        pool: Arc::new(pool),
-    })
+        declared: separate.clone(),
+        config: context.checked().config().connect().config().clone(),
+    })))
 }
 
 impl WireOperation for CallAnswer {

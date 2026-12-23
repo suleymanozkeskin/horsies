@@ -498,6 +498,7 @@ context_union! {
             receiver_end: WorkflowRunStateWire,
         },
         ReplySignalNotFound = "reply_signal_not_found" {},
+        EndedValueTooLarge = "ended_value_too_large" { end: RunEndKindWire },
     }
 }
 
@@ -523,6 +524,9 @@ impl From<ChangeAnswer> for ChangeAnswerWire {
                 receiver_end: receiver_end.into(),
             },
             ChangeAnswer::ReplySignalNotFound => Self::ReplySignalNotFound {},
+            ChangeAnswer::EndedValueTooLarge { end } => {
+                Self::EndedValueTooLarge { end: end.into() }
+            }
         }
     }
 }

@@ -99,7 +99,7 @@ const FULL_WORKER: Worker = {
 
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
   It needs `workflows` when `Definitions` lists a workflow (`WORKFLOW_POLICY_MISSING`).
-  A `runDatabaseStep` uses the pool of its child process with every value of `databaseStepConnections`, also with 0.
+  A `runDatabaseStep` uses the `databaseStepConnections` of its child process and holds none of the wake-ups. With 0 it uses the pool of the child process.
 - Worker timing, all with defaults: `claimLease` 60 s, `beatInterval` 30 s, `selfStopAfter` 120 s, `livenessMargin` 30 s, `shutdownWaitLimit` 300 s, `prefetchBuffer` absent.
   `prefetchBuffer` is not compatible with `cluster: { clusterCap }` (`CLUSTER_CAP_WITH_PREFETCH`).
 - `workflows`: `wakeUpCrashLimit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine), `wakeUpTimeLimit` 60 s,
@@ -266,6 +266,7 @@ export async function runCheckExample(_url: string): Promise<void> {
 ## Test runtime
 
 `TestRuntime` runs the engine in the process on a real PostgreSQL test database. It has a clock that the test moves and fault switches.
+A task body has the timeout, the stop request and the cancel grace that a worker gives it. These times pass in real time, not on the test clock.
 Use a database that holds nothing else: `create` makes a fresh schema, refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`)
 and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `await runtime.close()` drops the schema (`await using` does it at the end of a block).
 

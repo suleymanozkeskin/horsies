@@ -142,6 +142,44 @@ async fn a_burst_on_several_doorbells_wakes_once_and_a_wake_takes_at_most_its_bo
     database.drop().await;
 }
 
+/// No claim can take a wake-up that a worker holds, so its notice rings no claim
+/// loop. The doorbell of an armed entry on the same channel does.
+#[tokio::test]
+async fn the_notice_for_a_held_wake_up_rings_no_claim_loop() {
+    let database = TestDatabase::create_empty().await;
+    let listener = listener_on(&database);
+    let wakes = ClaimWakes::subscribe(&listener, &burst_routes())
+        .await
+        .expect("subscribe the claim wakes");
+    let marker = listener
+        .subscribe_wake(fixed_channel(MARKER_CHANNEL), PayloadFilter::AnyPayload)
+        .await
+        .expect("subscribe the marker");
+    let run = "0190a000-0000-7000-8000-000000000009";
+    let mut taken = Vec::new();
+    for payload in [format!("held:{run}"), run.to_owned()] {
+        database
+            .client()
+            .batch_execute(&format!(
+                "SELECT pg_notify('horsies_route_8', '{payload}'); \
+                 SELECT pg_notify('{MARKER_CHANNEL}', 'x')"
+            ))
+            .await
+            .expect("send the notices");
+        assert_eq!(
+            tokio::time::timeout(NOTICE_WAIT, marker.recv()).await,
+            Ok(WakeEvent::Notified),
+            "the marker arrives"
+        );
+        let (mut rung, mut gap) = (RungBudgets::default(), ListenerGap::NoGap);
+        taken.push(wakes.take_pending(bound(10), &mut rung, &mut gap));
+    }
+    assert_eq!(taken, [0, 1], "the held wake-up, then the armed entry");
+
+    drop((wakes, marker, listener));
+    database.drop().await;
+}
+
 #[tokio::test]
 async fn a_stopped_listener_wakes_once_as_stopped_and_then_never_again() {
     let database = TestDatabase::create_empty().await;

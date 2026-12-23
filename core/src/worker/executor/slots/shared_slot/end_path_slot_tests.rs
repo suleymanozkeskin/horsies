@@ -1,7 +1,9 @@
 //! Tests of the slot glue of the end path: the call of `on_end_progress` for
 //! an `end_progress` frame, the call of `run_backstops` when the wait for a
 //! frame expires, the hold of a due backstop for a frame in reception, and
-//! the re-arm of a backstop by a cancel.
+//! the re-arm of a backstop by a cancel. Then the same step at a report that
+//! is read after a kill, at a pause of the worker, and at the stop of the
+//! pools.
 //!
 //! Each test drives `serve_step`, the step of the real slot loop, on a
 //! generation whose child is a process that writes back every byte that the
@@ -31,8 +33,8 @@ use crate::worker::cancel_router::{
 };
 use crate::worker::executor::protocol::{
     encode_child_frame, encode_parent_frame, CancelGraceMicros, CancelRunCause, CancelTarget,
-    ChildAfterFrame, ChildFrame, DispatchNumber, EndProgressFrame, EndWork, ParentFrame,
-    TaskTimeoutMicros,
+    ChildAfterFrame, ChildFrame, DispatchNumber, EndProgressFrame, EndWork, LoopCulprit,
+    ParentFrame, TaskTimeoutMicros,
 };
 use crate::worker::executor::slots::board::PoolBoard;
 use crate::worker::executor::slots::dispatch::{
@@ -42,13 +44,14 @@ use crate::worker::executor::slots::pool::{Answer, SlotHeldChild};
 use crate::worker::executor::slots::reception_hold::{
     ReceptionHold, RECEPTION_GAP, RECEPTION_STALL,
 };
-use crate::worker::executor::slots::scripted::{layout, shared_async_init, shared_config};
+use crate::worker::executor::slots::scripted::{
+    fill_socket, layout, loop_blocked, shared_async_init, shared_config, shell,
+};
 use crate::worker::executor::slots::seat_runs::SHARED_BACKSTOP_MARGIN;
 use crate::worker::executor::slots::shared::SharedPoolShared;
-use crate::worker::executor::slots::shared_stop::ChildKill;
 use crate::worker::executor::supervisor::{
     ChildChannel, ChildCommand, ChildSource, LossCause, MailboxBound, ReceptionState, Spawner,
-    SpawnerStopReport, CHILD_KILL_WAIT,
+    SpawnerStopReport, CHILD_KILL_WAIT, FRAME_WRITE_BOUND,
 };
 
 const TIMEOUT_MICROS: u64 = 1_000_000;
@@ -169,6 +172,7 @@ impl Slot {
             tasks_done: 0,
             defect: None,
             ready: super::ReadyNotice::Pending,
+            stop_notice: super::StopNotice::NotSent,
             drain: super::DrainClock::NotDraining,
         };
         Self {
@@ -334,6 +338,14 @@ impl Slot {
             .backstop
     }
 
+    /// Why the slot killed its child.
+    fn kill_reason(&self) -> &KillReason {
+        match &self.generation.kill {
+            KillSent::Sent { reason, .. } => reason,
+            KillSent::NotSent => panic!("the slot sent no kill"),
+        }
+    }
+
     fn report_of(&self, dispatch: u64) -> RunStopReport {
         self.generation
             .runs
@@ -390,12 +402,8 @@ async fn an_end_path_whose_work_grows_keeps_its_seat_and_a_stopped_end_path_is_k
     tokio::time::resume();
     let lost = slot.until_lost().await;
     assert_eq!(
-        slot.generation.kill,
-        KillSent::Sent(KillReason::Backstop { run: run_ref(1) })
-    );
-    assert_eq!(
-        slot.generation.runs.kill(),
-        &ChildKill::OwnBackstop { run: run_ref(1) }
+        slot.kill_reason(),
+        &KillReason::Backstop { run: run_ref(1) }
     );
     assert_eq!(lost.cause, LossCause::KilledByParent);
     slot.end_and_stop(lost).await;
@@ -439,10 +447,150 @@ async fn a_frame_of_another_seat_in_reception_holds_a_due_backstop_until_it_stal
     tokio::time::resume();
     let lost = slot.until_lost().await;
     assert_eq!(
-        slot.generation.kill,
-        KillSent::Sent(KillReason::Backstop { run: run_ref(1) })
+        slot.kill_reason(),
+        &KillReason::Backstop { run: run_ref(1) }
     );
     slot.end_and_stop(lost).await;
+}
+
+/// The run `2` holds the event loop, and the report of the child waits unread
+/// while the backstop of the run `1` kills the child. The slot reads the
+/// report after its kill: the run `2` is the culprit, and the run `1` ends by
+/// its own deadline, not as the stuck run of the kill.
+#[tokio::test]
+async fn a_blocked_loop_report_that_is_read_after_a_backstop_kill_names_the_culprit() {
+    let mut slot = Slot::start(2).await;
+    let mut late = slot.add_run(1, Duration::ZERO);
+    let mut holder = slot.add_run(2, FAR_LATER);
+    tokio::time::pause();
+    advance_to(slot.due_of(1)).await;
+    slot.send_frames(&[loop_blocked(LoopCulprit::Run(run_ref(2)))])
+        .await;
+
+    // The frame that just came holds the due backstop for one gap.
+    run_backstops(&mut slot.generation).await;
+    assert!(slot.generation.kill == KillSent::NotSent);
+    advance_to(slot.due_of(1)).await;
+    tokio::time::resume();
+    run_backstops(&mut slot.generation).await;
+    assert_eq!(
+        slot.kill_reason(),
+        &KillReason::Backstop { run: run_ref(1) }
+    );
+
+    let lost = slot.until_lost().await;
+    slot.end_and_stop(lost).await;
+    assert_eq!(
+        own_seat_end(&holder.try_recv().unwrap()),
+        SeatEndCode::BlockedSharedEventLoop,
+        "the report names the run that held the loop"
+    );
+    assert_eq!(
+        own_seat_end(&late.try_recv().unwrap()),
+        SeatEndCode::TimeLimitAloneInOwnCode
+    );
+}
+
+/// The worker and its child stand still (their container is paused) past the
+/// backstop of the run `1`. The slot does not kill the child, which could not
+/// report the stop of the run: the run has its whole window after the pause.
+#[tokio::test]
+async fn a_pause_of_the_worker_past_a_backstop_does_not_kill_the_child() {
+    let mut slot = Slot::start(1).await;
+    let _answer = slot.add_run(1, Duration::ZERO);
+    let past_due = slot.due_of(1) + Duration::from_secs(20);
+    tokio::time::pause();
+    let pause = past_due.saturating_duration_since(Instant::now());
+
+    tokio::join!(slot.step_on(), tokio::time::advance(pause));
+
+    assert!(
+        slot.generation.kill == KillSent::NotSent,
+        "the child stood still with its worker"
+    );
+    assert_eq!(slot.due_of(1), Instant::now() + window());
+
+    tokio::time::resume();
+    slot.dispose_and_stop().await;
+}
+
+/// The pools stop while the slot handles a frame of an open child: the slot
+/// sees the stop at its next step, not in its wait. It still tells the run
+/// that its worker drains. The child of the test answers the notice.
+#[tokio::test]
+async fn a_stop_that_comes_while_the_slot_is_busy_reaches_the_run() {
+    let notice_len = encode_parent_frame(&ParentFrame::CancelRun {
+        target: CancelTarget::Shared(run_ref(1)),
+        cause: CancelRunCause::WorkerDraining,
+    })
+    .unwrap()
+    .to_bytes()
+    .len();
+    let answer = encode_child_frame(&progress(1, 7)).unwrap().to_bytes();
+    let mut slot = Slot::start_on(1, answering_command(0, notice_len, &answer)).await;
+    let _run = slot.add_run(1, FAR_LATER);
+
+    slot.pool.board.begin_stop();
+    let answered = tokio::time::timeout(REAL_WAIT, async {
+        while end_work(&slot.report_of(1)).is_none() {
+            slot.step_on().await;
+        }
+    })
+    .await;
+
+    assert!(answered.is_ok(), "the child got no notice for its run");
+    slot.dispose_and_stop().await;
+}
+
+/// The child reads nothing and its socket is full when the pools stop. The
+/// first notice stalls, and a part of it can be on the socket: the slot sends
+/// no other frame, kills the child, and the runs end with the exit of the
+/// child.
+#[tokio::test]
+async fn a_child_that_does_not_take_the_notice_of_a_drain_is_killed() {
+    let mut slot = Slot::start_on(2, shell("exec sleep 60")).await;
+    let mut first = slot.add_run(1, FAR_LATER);
+    let _second = slot.add_run(2, FAR_LATER);
+    fill_socket(&mut slot.generation.channel).await;
+    slot.pool.board.begin_stop();
+    tokio::time::pause();
+    let began = Instant::now();
+
+    super::tell_runs_of_stop(&slot.pool, &mut slot.generation).await;
+
+    assert_eq!(slot.kill_reason(), &KillReason::SendFailed);
+    assert!(
+        began.elapsed() < FRAME_WRITE_BOUND * 2,
+        "one stalled notice, not one for each run: {:?}",
+        began.elapsed()
+    );
+    tokio::time::resume();
+    let lost = slot.until_lost().await;
+    slot.end_and_stop(lost).await;
+    assert_eq!(
+        own_seat_end(&first.try_recv().unwrap()),
+        SeatEndCode::LostWithSharedChildProcess
+    );
+}
+
+/// A child reports its blocked event loop two times, and the second report
+/// names no run: the first one keeps the cause of the kill and its culprit.
+#[tokio::test]
+async fn a_second_report_of_a_blocked_loop_does_not_change_the_culprit() {
+    let mut slot = Slot::start(1).await;
+    let mut holder = slot.add_run(1, Duration::ZERO);
+    slot.send_frames(&[
+        loop_blocked(LoopCulprit::Run(run_ref(1))),
+        loop_blocked(LoopCulprit::Unknown),
+    ])
+    .await;
+
+    let lost = slot.until_lost().await;
+    slot.end_and_stop(lost).await;
+    assert_eq!(
+        own_seat_end(&holder.try_recv().unwrap()),
+        SeatEndCode::BlockedSharedEventLoop
+    );
 }
 
 /// 16 seats; the run `1` is in its end path with its first backstop about to
@@ -709,8 +857,8 @@ async fn a_due_backstop_whose_gap_ended_kills_the_child_though_a_frame_is_in_rec
     tokio::time::resume();
     let lost = slot.until_lost().await;
     assert_eq!(
-        slot.generation.kill,
-        KillSent::Sent(KillReason::Backstop { run: run_ref(1) })
+        slot.kill_reason(),
+        &KillReason::Backstop { run: run_ref(1) }
     );
     assert_eq!(lost.cause, LossCause::KilledByParent);
     slot.end_and_stop(lost).await;

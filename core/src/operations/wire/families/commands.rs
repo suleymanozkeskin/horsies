@@ -36,7 +36,7 @@ mod schedule_tests;
 pub(crate) mod test_support;
 
 // The requests of the commands: a typed client builds them and passes them
-// to `ClientCore::build`.
+// to `ClientCore::run_request`.
 pub use fires::FiresArgs;
 pub use queues_limits::{LimitRunsArgs, SetMaxOpenArgs};
 pub use run_commands::{

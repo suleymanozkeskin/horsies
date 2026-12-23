@@ -9,6 +9,8 @@
     clippy::unused_result_ok
 )]
 
+use crate::core::history::outcomes::PartitionUnitFailure;
+
 /// How the pass found the range before its first delete.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SealOutcome {
@@ -25,10 +27,11 @@ pub enum SealOutcome {
 /// How a range pass ended.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PurgeEnd {
-    /// The pass read every candidate of the range: nothing that qualifies is
-    /// left.
+    /// The pass read the last candidate of the range: the next pass starts at
+    /// the first candidate again.
     CandidatesExhausted,
-    /// The pass spent its batch or page bound; more may qualify.
+    /// The pass spent its batch or page bound; more may qualify, and the next
+    /// pass goes on behind the last candidate that this one handled.
     BoundSpent,
     /// Another session holds the id range lock (a close, a drop, an
     /// admission, or another purge); a delete transaction wrote nothing.
@@ -92,6 +95,13 @@ pub enum RangePurgeOutcome {
         seal: SealOutcome,
         indexes_built: usize,
     },
+    /// Another worker builds or drops an index of a leaf of the range; the
+    /// range is purged at a later pass, once that work ended.
+    IndexWorkHeldByAnotherWorker {
+        range_id: i32,
+        seal: SealOutcome,
+        indexes_built: usize,
+    },
     /// The pass purged the range.
     Purged(RangePurged),
 }
@@ -114,7 +124,7 @@ pub struct RangePurged {
 
 impl RangePurgeOutcome {
     /// Whether the pass changed the database for this range (a seal, an
-    /// index, a deleted row): the pass stops after the first range that did.
+    /// index, a deleted row). Pure.
     pub fn did_work(&self) -> bool {
         match self {
             RangePurgeOutcome::ClosedWithoutLiveWork { .. } => true,
@@ -127,6 +137,11 @@ impl RangePurgeOutcome {
                 seal,
                 indexes_built,
                 ..
+            }
+            | RangePurgeOutcome::IndexWorkHeldByAnotherWorker {
+                seal,
+                indexes_built,
+                ..
             } => *seal != SealOutcome::AlreadyPurging || *indexes_built > 0,
             RangePurgeOutcome::SealLockHeldByAnotherSession { .. }
             | RangePurgeOutcome::NoLongerEligible { .. }
@@ -136,9 +151,12 @@ impl RangePurgeOutcome {
 }
 
 /// The report of one purge pass: the ranges that it examined, in order.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Default)]
 pub struct PurgePassReport {
     pub ranges: Vec<RangePurgeOutcome>,
+    /// The ranges, and the single runs, whose purge failed; the pass went on
+    /// with the others.
+    pub failures: Vec<PartitionUnitFailure>,
 }
 
 impl PurgePassReport {
@@ -152,7 +170,8 @@ impl PurgePassReport {
                 | RangePurgeOutcome::ClosedWithoutLiveWork { .. }
                 | RangePurgeOutcome::NoLongerEligible { .. }
                 | RangePurgeOutcome::LeafNotAttached { .. }
-                | RangePurgeOutcome::IndexBuildWaitedForOlderTransactions { .. } => total,
+                | RangePurgeOutcome::IndexBuildWaitedForOlderTransactions { .. }
+                | RangePurgeOutcome::IndexWorkHeldByAnotherWorker { .. } => total,
             })
     }
 }

@@ -20,7 +20,7 @@ use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
 use crate::core::history::rerun::{
     rerun_workflow_run, validate_rerun, RerunKey, WorkflowRerunAnswer, WorkflowRerunError,
-    WorkflowRerunRequest,
+    WorkflowRerunRefusal, WorkflowRerunRequest,
 };
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
@@ -207,7 +207,7 @@ impl CoreOperation for RerunWorkflowRun {
                 })) if self.ids.are_only_old(id_time, db_now) => rerun(StartMode::Repeat).await,
                 answered => answered,
             }
-            .map_err(|error| error.failure(&site))?;
+            .map_err(|error| failure_of_copy(error, mode.copy, &site))?;
             Ok(match mode.copy {
                 CallCopy::First => Answered::first_copy(answer),
                 CallCopy::Repeat => {
@@ -216,6 +216,23 @@ impl CoreOperation for RerunWorkflowRun {
                 }
             })
         })
+    }
+}
+
+/// The failure of the copy `copy` of a rerun that ended with `error`. A
+/// repeat looks for the command of its first copy before and after a closed id
+/// range refuses it, and no copy can commit into a closed range: the refusal
+/// proves that the first call did not commit. Pure.
+fn failure_of_copy(error: WorkflowRerunError, copy: CallCopy, site: &CallSite) -> Failure {
+    match (copy, error) {
+        (
+            CallCopy::Repeat,
+            WorkflowRerunError::Refused(WorkflowRerunRefusal::IdRangeClosed { .. }),
+        ) => Failure::refused(
+            RefusalKind::RepeatRefusedFirstCallNotCommitted,
+            "the first call did not commit and the id window of its run is closed",
+        ),
+        (CallCopy::First | CallCopy::Repeat, error) => error.failure(site),
     }
 }
 

@@ -11,10 +11,10 @@
 //!    `CheckedClient`; `ClientCore::create`;
 //! 3. `ClientCore::serve` on its own database, with one isolated child of
 //!    this program;
-//! 4. typed operations, each built from its request (`ClientCore::build`)
-//!    and run by `ClientCore::run`: a send, a start of the durable function
-//!    and of the graph, a state read, the waits for the three ends, and the
-//!    queue commands (pause, the queue state, resume);
+//! 4. typed operations, each run from its request (`ClientCore::run_request`):
+//!    a send, a start of the durable function and of the graph, a state read,
+//!    the waits for the three ends, and the queue commands (pause, the queue
+//!    state, resume);
 //! 5. the web handler of the client (`WebHandler::from_client`) answers one
 //!    request (feature `web`);
 //! 6. the graceful stop of the worker and the close of the client;

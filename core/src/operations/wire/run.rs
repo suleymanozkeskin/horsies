@@ -7,14 +7,17 @@
 //!    defect `CallShapeRefused` with its path;
 //! 2. the request of the operation reads from `args`: a value outside its v9
 //!    bound is the refusal `InvalidCall` with its argument;
-//! 3. the guards, the check of turned-off sends and starts and the lazy
-//!    connect of the client;
-//! 4. the operation builds from its request (the registry names, the value
-//!    codec, the prepare step);
-//! 5. the operation runs through `ClientCore::run_waiting` (or
-//!    `run_caller`), so the fault seam and the allowed refusals apply;
+//! 3. the guards and the check of turned-off sends and starts;
+//! 4. the lazy connect of the client, then the operation builds from its
+//!    request (the registry names, the value codec, the prepare step);
+//! 5. the operation runs, so the fault seam and the allowed refusals apply;
 //! 6. the answer writes as JSON plus value bytes, or the refusal writes as its
 //!    record.
+//!
+//! A call of the app takes the steps 3 to 5 in `ClientCore::run_call`: the
+//! steps 4 and 5 run inside `give_up_after`, and a transient refusal of the
+//! step 4 runs it again. A call of an attempt and a call in the caller's
+//! transaction take each step once.
 
 #![deny(
     clippy::too_many_lines,
@@ -28,8 +31,7 @@
 use serde_json::Value;
 
 use crate::broker::client_family::ClientFamily;
-use std::sync::Arc;
-
+use crate::client::client_core::app_call::{CallTerms, OperationOfCall, OperationSource};
 use crate::client::{
     AttemptAppFacts, AttemptHandle, CallForm, CallGiveUp, CallerTransaction, ClientCore,
     ConnectWait, Connected, GiveUpAfter,
@@ -37,6 +39,7 @@ use crate::client::{
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::failure::lift_refusal;
 use crate::operations::list::{caller_operation_of, client_operation_of, OPERATION_SCHEMAS};
+use crate::operations::operation::EarlierCall;
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::wire::families::caller;
 use crate::operations::wire::families::caller::database::resolve_database;
@@ -52,11 +55,12 @@ use crate::operations::wire::refusal_record::refusal_record;
 use crate::operations::wire::schema::WireEntry;
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::operations::wire::{WireCall, WireReply, WIRE_META_MAXIMUM};
-use crate::operations::CallName;
+use crate::operations::{CallCopy, CallName};
 use crate::refusal::{
     BatchIndex, BatchItemCause, CallField, ContractDefect, CoreComponent, DefectCause,
     DefectSubject, Failure, HorsiesDefect, Refusal, RefusalKind, SubjectTarget, WirePath,
 };
+use crate::values::STORED_VALUE_MAXIMUM;
 
 /// Who makes a wire call, and so how it connects, builds and runs.
 #[derive(Clone, Copy)]
@@ -82,31 +86,6 @@ impl<'a> WireHost<'a> {
         }
     }
 
-    /// The connected client for the call `call` on `target`, after the guards
-    /// and the check of turned-off sends and starts.
-    ///
-    /// Errors: the refusals of those steps for the subject of `call` and
-    /// `target`.
-    async fn connected(
-        self,
-        call: CallName,
-        target: SubjectTarget,
-        allowed: &[crate::refusal::RefusalCode],
-        form: CallForm,
-        wait: ConnectWait,
-    ) -> Result<Arc<Connected>, Refusal> {
-        match self {
-            WireHost::App(core) => {
-                core.connected_for_wire(call, target, allowed, form, wait)
-                    .await
-            }
-            WireHost::Attempt { handle, facts } => {
-                facts.admitted_subject(call, target)?;
-                Ok(Arc::clone(handle.here().connected))
-            }
-        }
-    }
-
     /// What the build of a call of this host on `connected` reads.
     fn build_context(self, connected: &'a Connected) -> BuildContext<'a> {
         match self {
@@ -114,20 +93,6 @@ impl<'a> WireHost<'a> {
             WireHost::Attempt { handle, facts } => {
                 facts.build_context(handle.here().origin, connected)
             }
-        }
-    }
-
-    /// Runs `operation`: as a call of the app, or as the attempt.
-    async fn run<O: WireOperation>(
-        self,
-        operation: O,
-        form: CallForm,
-        wait: ConnectWait,
-        give_up: CallGiveUp,
-    ) -> Result<O::Answer, Refusal> {
-        match self {
-            WireHost::App(core) => core.run_waiting(operation, form, wait, give_up).await,
-            WireHost::Attempt { handle, .. } => operation.run_in_attempt(handle).await,
         }
     }
 }
@@ -250,6 +215,44 @@ pub(crate) fn encode_answer<A: WriteWire>(answer: &A) -> WireAnswer {
     }
 }
 
+/// The refusal of a call of the operation `O` with the request `args`, whose
+/// values `values` are together above [`STORED_VALUE_MAXIMUM`], the largest
+/// limit of a stored value that a cluster sets: the refusal that a run of the
+/// call ends with. Nothing runs, and no value is copied.
+///
+/// - A batch is refused with `BATCH_TOO_LARGE`; its values are not read.
+/// - Another call has a value above that maximum, and the reader of its request
+///   refuses it with its argument. A call that the reader takes holds a batch
+///   (a repeated one), and gets the refusal of a batch.
+///
+/// A shape failure raises the defect.
+pub(crate) fn refuse_large_values<O: WireOperation>(args: &Value, values: &[u8]) -> Refusal {
+    let is_batch = O::CALL == CallName::SendBatch || O::CALL == CallName::StartBatch;
+    let target = SubjectTarget::NoTarget;
+    let area = ValueArea::new(values);
+    let read = match is_batch {
+        true => Ok(()),
+        false => {
+            read_request::<O::Request>(O::CALL, target.clone(), args, area, O::REFUSALS).map(drop)
+        }
+    };
+    match read {
+        Err(refusal) => refusal,
+        Ok(()) => {
+            let detail = format!(
+                "the values of the batch are {} bytes together; no cluster stores more than \
+                 {STORED_VALUE_MAXIMUM} bytes of them",
+                values.len()
+            );
+            let failure = Failure::refused(
+                RefusalKind::Deploy(crate::catalog::DeployCode::BatchTooLarge),
+                &detail,
+            );
+            refusal_at_prepare(O::CALL, target, failure, O::REFUSALS)
+        }
+    }
+}
+
 /// Runs the client operation `O` for the call.
 ///
 /// Errors: the refusal of the call. A defect panics with a [`HorsiesDefect`]
@@ -266,43 +269,154 @@ pub(crate) async fn run_one<O: WireOperation>(
             },
         );
     }
-    let request: O::Request = read_request(
-        O::CALL,
-        SubjectTarget::NoTarget,
-        call.args,
-        call.area,
-        O::REFUSALS,
-    )?;
-    let wait = O::connect_wait(&request);
-    let operation = build_operation::<O>(call.host, request, call.form, wait).await?;
-    let answer = call
-        .host
-        .run(operation, call.form, wait, call.give_up)
-        .await?;
+    let answer = match call.host {
+        WireHost::App(core) => {
+            let source = RequestOfCall::<O>::read(SubjectTarget::NoTarget, call.args, call.area)?;
+            let terms = source.terms(call.form, call.give_up);
+            core.run_call(source, terms).await?
+        }
+        WireHost::Attempt { handle, facts } => {
+            let request: O::Request = read_request(
+                O::CALL,
+                SubjectTarget::NoTarget,
+                call.args,
+                call.area,
+                O::REFUSALS,
+            )?;
+            run_as_attempt::<O>(handle, facts, request).await?
+        }
+    };
     Ok(encode_answer(&answer))
 }
 
-/// Builds the operation `O` from a request that passed the reader: the
-/// guards, the check of turned-off sends and starts and the lazy connect of
-/// `host`, then the build (the registry names, the value codec, the prepare
-/// step).
+/// Runs the operation `O` of `request` as the attempt of `handle`: the check of
+/// turned-off sends and starts of `facts`, the build on the connection of the
+/// attempt, and one try.
 ///
-/// Errors: the refusal of those steps or of the build, for the subject of
-/// the call. A defect panics with a [`HorsiesDefect`] payload.
+/// Errors: the refusal of the step that ended the call. A defect panics with a
+/// [`HorsiesDefect`] payload.
+async fn run_as_attempt<O: WireOperation>(
+    handle: &AttemptHandle,
+    facts: &AttemptAppFacts,
+    request: O::Request,
+) -> Result<O::Answer, Refusal> {
+    let target = O::target_of(&request);
+    facts.admitted_subject(O::CALL, target.clone())?;
+    let connected = handle.here().connected;
+    let host = WireHost::Attempt { handle, facts };
+    let operation = build_operation::<O>(host, connected, request, target).await?;
+    operation.run_in_attempt(handle).await
+}
+
+/// Builds the operation `O` on `connected` from a request that passed the
+/// reader: the registry names, the value codec, the prepare step. It writes
+/// nothing.
+///
+/// Errors: the refusal of the build, for the call of `O` on `target`. A defect
+/// panics with a [`HorsiesDefect`] payload.
 async fn build_operation<O: WireOperation>(
     host: WireHost<'_>,
+    connected: &Connected,
     request: O::Request,
-    form: CallForm,
-    wait: ConnectWait,
+    target: SubjectTarget,
 ) -> Result<O, Refusal> {
-    let target = O::target_of(&request);
-    let connected = host
-        .connected(O::CALL, target.clone(), O::REFUSALS, form, wait)
-        .await?;
-    let context = host.build_context(&connected);
+    let context = host.build_context(connected);
     O::build(request, &context)
         .await
         .map_err(|failure| refusal_of_build(O::CALL, target, failure, O::REFUSALS))
+}
+
+/// The request that the next build of a call takes.
+enum NextRequest<R> {
+    /// The request that the reader gave. The first build takes it.
+    Given(R),
+    /// A build took the request, so the reader reads it again.
+    ReadAgain,
+}
+
+/// The request of a call of the app in its wire form: the source of the
+/// operation `O`.
+struct RequestOfCall<'a, O: WireOperation> {
+    next: NextRequest<O::Request>,
+    args: &'a Value,
+    area: ValueArea<'a>,
+    target: SubjectTarget,
+    earlier: EarlierCall,
+    wait: ConnectWait,
+}
+
+impl<'a, O: WireOperation> RequestOfCall<'a, O> {
+    /// Reads the request from `args` and the values `area`.
+    ///
+    /// Errors: `InvalidCall` for a value outside its bound, for the call on
+    /// `refused_target`. A shape failure raises the defect.
+    fn read(
+        refused_target: SubjectTarget,
+        args: &'a Value,
+        area: ValueArea<'a>,
+    ) -> Result<Self, Refusal> {
+        let request: O::Request = read_request(O::CALL, refused_target, args, area, O::REFUSALS)?;
+        Ok(Self {
+            target: O::target_of(&request),
+            earlier: O::earlier_call_of(&request),
+            wait: O::connect_wait(&request),
+            next: NextRequest::Given(request),
+            args,
+            area,
+        })
+    }
+
+    /// The terms of the first copy of the call: it waits for a connect as its
+    /// request says.
+    fn terms(&self, form: CallForm, give_up: CallGiveUp) -> CallTerms {
+        CallTerms {
+            form,
+            wait: self.wait,
+            give_up,
+            copy: CallCopy::First,
+        }
+    }
+
+    /// The request for the next build.
+    ///
+    /// Errors: as [`RequestOfCall::read`]. The reader took the same request
+    /// before, so a later read gives it again.
+    fn take_request(&mut self) -> Result<O::Request, Refusal> {
+        match std::mem::replace(&mut self.next, NextRequest::ReadAgain) {
+            NextRequest::Given(request) => Ok(request),
+            NextRequest::ReadAgain => read_request(
+                O::CALL,
+                self.target.clone(),
+                self.args,
+                self.area,
+                O::REFUSALS,
+            ),
+        }
+    }
+}
+
+impl<O: WireOperation> OperationSource for RequestOfCall<'_, O> {
+    type Operation = O;
+
+    fn target(&self) -> SubjectTarget {
+        self.target.clone()
+    }
+
+    fn earlier_call(&self) -> EarlierCall {
+        self.earlier.clone()
+    }
+
+    fn operation_on<'a>(
+        &'a mut self,
+        core: &'a ClientCore,
+        connected: &'a Connected,
+    ) -> OperationOfCall<'a, O> {
+        let target = self.target.clone();
+        let request = self.take_request();
+        Box::pin(async move {
+            build_operation::<O>(WireHost::App(core), connected, request?, target).await
+        })
+    }
 }
 
 /// The request `request` after the reader of the wire: it is written to its
@@ -324,36 +438,39 @@ pub(crate) fn read_back<R: ReadWire + WriteWire>(
 }
 
 impl ClientCore {
-    /// Builds the operation `O` from its typed request: the boundary parser of
-    /// a typed call (the Rust client). Run the operation with
-    /// [`ClientCore::run`].
-    ///
-    /// Steps, in order: the request passes the reader of the wire (every v9
-    /// bound and every user value check, the answers of
-    /// [`ClientCore::run_wire`]); the guards, the check of turned-off sends
-    /// and starts and the lazy connect; the build (the registry names, the
-    /// value codec, the prepare step). Writes nothing.
+    /// Runs the operation `O` of a typed request as a call of the app: the
+    /// typed form of [`ClientCore::run_wire`], with the same steps and the same
+    /// answers. The request is written to its wire form and read back, so
+    /// every bound and every user value check of a wire call applies.
     ///
     /// Errors: the refusal of the call: `InvalidCall` for a value outside its
-    /// bound, a refusal of the connect, or a refusal of the build (for
-    /// example `TASK_NOT_REGISTERED`). A defect panics with a
+    /// bound, or the refusal of the connect, of the build (for example
+    /// `TASK_NOT_REGISTERED`) or of the operation. A defect panics with a
     /// [`HorsiesDefect`] payload.
-    pub async fn build<O: WireOperation>(
+    pub async fn run_request<O: WireOperation>(
         &self,
         request: O::Request,
         form: CallForm,
-    ) -> Result<O, Refusal> {
+        give_up: CallGiveUp,
+    ) -> Result<O::Answer, Refusal> {
         let target = O::target_of(&request);
-        let request = read_back(O::CALL, target, O::REFUSALS, &request)?;
-        let wait = O::connect_wait(&request);
-        build_operation::<O>(WireHost::App(self), request, form, wait).await
+        let mut out = WireOut::new();
+        let args = request.write(&mut out);
+        drop(request);
+        let values = out.into_values();
+        let source = RequestOfCall::<O>::read(target, &args, ValueArea::new(&values))?;
+        let terms = source.terms(form, give_up);
+        self.run_call(source, terms).await
     }
 
     /// Builds the operation `O` of a caller's transaction from its typed
-    /// request: as [`ClientCore::build`], for [`ClientCore::run_caller`].
+    /// request, for [`ClientCore::run_caller`]. The request passes the reader
+    /// of the wire, as in [`ClientCore::run_request`]; then come the guards,
+    /// the check of turned-off sends and starts, the lazy connect and the
+    /// build. Writes nothing.
     ///
-    /// Errors: as [`ClientCore::build`]. A defect panics with a
-    /// [`HorsiesDefect`] payload.
+    /// Errors: the refusal of the step that ended the build. A defect panics
+    /// with a [`HorsiesDefect`] payload.
     pub async fn build_caller<O: WireCallerOperation>(
         &self,
         request: O::Request,
@@ -714,3 +831,6 @@ impl ClientCore {
         reply_of(result, self.family())
     }
 }
+
+#[cfg(test)]
+mod tests;

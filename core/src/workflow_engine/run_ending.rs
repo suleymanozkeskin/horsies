@@ -13,6 +13,7 @@
 use tokio_postgres::Row;
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, one_row, query_unnamed_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -252,10 +253,12 @@ impl EnterEndingAnswer {
             "ALREADY_ENDING" => Ok(Self::AlreadyEnding),
             "ALREADY_ENDED" => Ok(Self::AlreadyEnded),
             "RUN_ABSENT" => Ok(Self::RunAbsent),
-            other => Err(BrokerError::TerminalizationContract(format!(
-                "{statement}: horsies_enter_workflow_ending answered {other:?} for workflow run \
-                 {workflow_run_id}, which is no answer of the function"
-            ))),
+            other => Err(BrokerError::TerminalizationContract(
+                ContractBreach::impossible(
+                    enter_ending_of(statement, workflow_run_id),
+                    format!("it answered {other:?}, which is no answer of the function"),
+                ),
+            )),
         }
     }
 
@@ -289,13 +292,23 @@ impl EnterEndingAnswer {
     ) -> Result<(), BrokerError> {
         match self == expected {
             true => Ok(()),
-            false => Err(BrokerError::TerminalizationContract(format!(
-                "{statement}: horsies_enter_workflow_ending answered {self:?} for workflow run \
-                 {workflow_run_id}, whose locked row the caller read as one that answers \
-                 {expected:?}"
-            ))),
+            false => Err(BrokerError::TerminalizationContract(
+                ContractBreach::impossible(
+                    enter_ending_of(statement, workflow_run_id),
+                    format!(
+                        "it answered {self:?}, and the caller read the locked row as one that \
+                         answers {expected:?}"
+                    ),
+                ),
+            )),
         }
     }
+}
+
+/// The subject of a breach of the call `statement` that moves the workflow run
+/// `workflow_run_id` into its ending. Pure.
+fn enter_ending_of(statement: &'static str, workflow_run_id: Uuid) -> String {
+    format!("horsies_enter_workflow_ending of workflow run {workflow_run_id} in {statement}")
 }
 
 #[cfg(test)]

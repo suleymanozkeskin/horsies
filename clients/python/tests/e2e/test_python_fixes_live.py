@@ -56,7 +56,7 @@ async def _wait_for_id_ranges_ahead(app: horsies.AsyncHorsies, *, timeout_s: flo
 
     A worker is visible in `ops.health()` before its boot pass has opened the id ranges of a fresh database (it
     registers first, opens the ranges next). The pass opens, for each registered retention class, the range of the
-    current leaf and the two leaves ahead. A call whose id lies in a range that is not open yet is refused: a send
+    current leaf and the three leaves ahead. A call whose id lies in a range that is not open yet is refused: a send
     with the transient `ID_RANGE_NOT_OPEN`, a hand fire with `ID_RANGE_CLOSED`. The check passes while no retention
     class is registered. A worker registers its classes before it is visible, so call this after
     `_wait_for_live_worker`."""

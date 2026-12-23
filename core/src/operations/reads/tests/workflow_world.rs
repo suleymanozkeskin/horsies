@@ -31,18 +31,26 @@ use crate::workflow_engine::port_tests::support::{
 
 use super::support::connect_plain;
 
-/// A harness with the durable function `dur.w` (published values `status` and
-/// `other`, signal `ask`) and the graph `wf.main` of three tasks: `a` and `b`,
-/// then `c` after `a`.
+/// A harness with the durable function `dur.w` in the versions 1, 2 and 3
+/// (published values `status` and `other`, signal `ask`) and the graph
+/// `wf.main` of three tasks: `a` and `b`, then `c` after `a`.
 pub(super) async fn world() -> (GraphTestHarness, Connected) {
-    let durable = WorkflowSpecConfig {
-        form: WorkflowForm::DurableFunction,
-        ..WorkflowSpecConfig::graph("dur.w")
-    }
-    .with_published_value("status")
-    .with_published_value("other")
-    .with_signal("ask", 4);
-    let mut h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
+    let durable = |version: i16| {
+        WorkflowSpecConfig {
+            form: WorkflowForm::DurableFunction,
+            version,
+            ..WorkflowSpecConfig::graph("dur.w")
+        }
+        .with_published_value("status")
+        .with_published_value("other")
+        .with_signal("ask", 4)
+    };
+    let definitions = [1, 2, 3]
+        .into_iter()
+        .fold(HarnessConfig::default(), |config, version| {
+            config.with_workflow(durable(version))
+        });
+    let mut h = GraphTestHarness::new(definitions).await;
     h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!({"a": 1})));
     h.on_task("t.b", |_| TaskHandlerOutcome::ok_json(&json!({"b": 1})));
     h.on_task("t.c", |_| TaskHandlerOutcome::ok_json(&json!({"c": 1})));

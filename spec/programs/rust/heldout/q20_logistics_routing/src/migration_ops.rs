@@ -37,6 +37,7 @@ fn quarantine_reason_label(reason: QuarantineReason) -> &'static str {
         QuarantineReason::NewSegmentVersionNotRegistered => "NEW_SEGMENT_VERSION_NOT_REGISTERED",
         QuarantineReason::DurableSuspendSwallowed => "DURABLE_SUSPEND_SWALLOWED",
         QuarantineReason::StepStartDeploymentProblem => "STEP_START_DEPLOYMENT_PROBLEM",
+        QuarantineReason::DatabaseStatementRefused => "DATABASE_STATEMENT_REFUSED",
     }
 }
 

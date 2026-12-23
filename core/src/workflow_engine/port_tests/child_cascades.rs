@@ -26,6 +26,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
 };
+use crate::broker::workflow_reads::{WorkflowStepState, WorkflowStepsReadOutcome};
 use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
     StartWorkflowItemOutcome, WorkflowStartItem,
@@ -973,6 +974,40 @@ async fn a_cancel_of_a_graph_ends_its_child_in_the_wait_line_of_a_run_limit() {
 #[tokio::test]
 async fn a_cancel_of_a_durable_run_ends_its_child_in_the_wait_line_of_a_run_limit() {
     a_cancel_ends_a_child_in_the_wait_line(DURABLES_WITH_A_LIMITED_CHILD).await;
+}
+
+// ---------------------------------------------------------------------------
+// The step of a child that ended with its parent
+// ---------------------------------------------------------------------------
+
+/// Cancels a parent with one child: the step of the child is cancelled, and the parent
+/// has no failed step.
+async fn the_step_of_a_child_that_ended_with_its_parent_is_cancelled(family: Family) {
+    let h = harness().await;
+    let (parent, _child) = family.start(&h).await;
+    h.command_applies(parent, CANCEL).await;
+    family.run_to_the_end(&h).await;
+    let run = h.read_run(parent, None).await.run;
+    assert_eq!(run.state, WorkflowRunState::Cancelled);
+    let WorkflowStepsReadOutcome::Found(steps) = h.read_steps(parent, None).await else {
+        panic!("the parent has the step of its child");
+    };
+    let states: Vec<WorkflowStepState> = steps.iter().map(|step| step.state).collect();
+    assert_eq!(
+        (states, run.failed_steps),
+        (vec![WorkflowStepState::Cancelled], 0)
+    );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn the_step_of_a_child_that_ended_with_its_graph_is_cancelled() {
+    the_step_of_a_child_that_ended_with_its_parent_is_cancelled(GRAPHS).await;
+}
+
+#[tokio::test]
+async fn the_step_of_a_child_that_ended_with_its_durable_function_is_cancelled() {
+    the_step_of_a_child_that_ended_with_its_parent_is_cancelled(DURABLES).await;
 }
 
 // ---------------------------------------------------------------------------

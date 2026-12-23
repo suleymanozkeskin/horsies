@@ -156,7 +156,9 @@ fn step_end_with(
 }
 
 fn text(resolved: &ResolvedEndHookInput, codec: Option<&dyn ValueCodec>) -> String {
-    let bytes = end_hook_input_text(resolved, codec).expect("text");
+    let bytes = end_hook_input_text(resolved, codec)
+        .expect("a whole end")
+        .expect("text");
     String::from_utf8(bytes).expect("UTF-8")
 }
 
@@ -254,19 +256,55 @@ fn a_value_that_the_codec_cannot_decode_or_erased_names_the_value_and_builds_no_
     let no_codec = run_end(RunEndKind::Completed, None, shifted("{}"));
     assert!(matches!(
         end_hook_input_text(&no_codec, None),
-        Err(EndHookInputTextError::ValueNotDecoded {
+        Ok(Err(EndHookInputTextError::ValueNotDecoded {
             value: EndHookInputValue::Input,
             ..
-        })
+        }))
     ));
     let erased_result = run_end(RunEndKind::Completed, Some(shifted("1")), shifted("{}"));
     assert!(matches!(
         end_hook_input_text(&erased_result, Some(&ShiftCodec)),
-        Err(EndHookInputTextError::ValueErased {
+        Ok(Err(EndHookInputTextError::ValueErased {
             value: EndHookInputValue::Result,
             ..
-        })
+        }))
     ));
+}
+
+/// A stored end that its writers never write (a value on a cancelled end, an
+/// outcome with no envelope, an error that is no envelope) builds no text and
+/// is refused with its run or its step.
+#[test]
+fn a_stored_end_that_breaks_its_contract_is_refused_with_its_run_or_step() {
+    let (_, run, _) = ids();
+    let no_envelope = step_end(
+        ResolvedStepState::Succeeded,
+        ResolvedStepOutcome::Succeeded {
+            stored_envelope: None,
+        },
+    );
+    for (resolved, refusal) in [
+        (
+            run_end(RunEndKind::Cancelled, Some(plain("1")), plain("{}")),
+            format!(
+                "workflow run {run} breaks its contract: it ended CANCELLED with a stored result \
+                 or error"
+            ),
+        ),
+        (
+            no_envelope,
+            format!("the outcome of step 4 of workflow run {run} has no envelope"),
+        ),
+    ] {
+        let refused = end_hook_input_text(&resolved, None).expect_err("a broken end");
+        assert_eq!(refused.to_string(), refusal);
+    }
+    let no_error = run_end(RunEndKind::Failed, Some(b"{".to_vec()), plain("{}"));
+    let refused = end_hook_input_text(&no_error, None).expect_err("a broken error");
+    assert_eq!(
+        refused.subject(),
+        format!("the stored error of workflow run {run}")
+    );
 }
 
 /// Each end cause with the `end_cause` member that the text writes for it.

@@ -23,7 +23,8 @@
 
 use std::collections::BTreeSet;
 
-use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
+use crate::broker::contract_breach::ContractBreach;
+use crate::broker::core_rows::{column, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::db::{ParameterType, PooledConnection, TypedStatement, WorkDeadline};
 use crate::workflow_engine::graph_runtime::{
@@ -90,9 +91,8 @@ impl NodeDefinition {
 /// The problems of the nodes whose definition is outside the version's
 /// `step_definitions`, in node order; empty when every node is listed.
 ///
-/// Errors: a failed statement or a row that does not decode.
-///
-/// Panics (a defect): a row of a target kind that the statement was not given.
+/// Errors: a failed statement or a row that does not decode; a row of a target
+/// kind that the statement was not given ([`BrokerError::ReadContract`]).
 pub(crate) async fn nodes_outside_step_definitions_on(
     conn: &mut PooledConnection,
     log: StatementLog,
@@ -120,19 +120,20 @@ pub(crate) async fn nodes_outside_step_definitions_on(
     let rows = query_on(conn, log, &statement, deadline).await?;
     let not_listed = rows
         .iter()
-        .map(|row| {
+        .map(|row| -> Result<NodeDefinition, BrokerError> {
             let kind: i16 = column(row, &NODE_DEFINITIONS_NOT_LISTED, "target_kind")?;
             let name: String = column(row, &NODE_DEFINITIONS_NOT_LISTED, "name")?;
-            Ok(match kind {
-                1 => NodeDefinition::Task(name),
-                2 => NodeDefinition::Workflow(name),
-                other => panic!(
-                    "graph build of version {workflow_version_id}: the step-list read returned target kind {other}, \
-                     which it was not given"
-                ),
-            })
+            match kind {
+                1 => Ok(NodeDefinition::Task(name)),
+                2 => Ok(NodeDefinition::Workflow(name)),
+                other => Err(ContractBreach::impossible(
+                    format!("the step list of workflow version {workflow_version_id}"),
+                    format!("its read answered the target kind {other}, which it was not given"),
+                )
+                .into()),
+            }
         })
-        .collect::<Result<BTreeSet<NodeDefinition>, RowDecodeError>>()?;
+        .collect::<Result<BTreeSet<NodeDefinition>, BrokerError>>()?;
     Ok(problems_of(blueprint, &not_listed))
 }
 

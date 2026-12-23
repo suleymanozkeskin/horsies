@@ -338,11 +338,12 @@ async fn an_inbox_item_of_either_end_kind_for_an_unknown_step_fails_loud() {
         ))
         .await;
         match result {
-            Err(BrokerError::HistoryReadContract(text)) => {
+            Err(BrokerError::ReadContract(breach)) => {
+                let text = breach.to_string();
                 assert!(text.contains("999"), "{text}");
                 assert!(text.contains(&format!("kind {kind}")), "{text}");
             }
-            other => panic!("expected a history read contract error, got {other:?}"),
+            other => panic!("expected a broken contract, got {other:?}"),
         }
         h.teardown().await;
     }

@@ -39,7 +39,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS` | PROBLEM | `<k> runs wait to be built; this build has no builder`. |
 | `BUILDER_WITH_PENDING_CHILD_CHANGED` | PROBLEM | A run has a pending child and another graph shape. |
 | `STORED_OUTCOME_TYPE_CHANGED` | PROBLEM | A stored outcome does not decode into the output type that this build declares. The check reads the newest 100 outcomes of each task, of each workflow version and of each step of a durable function version. The subject names it: `task <name>`, `workflow <name> version <n>` or `workflow <name> version <n> step <task>`. |
-| `VERSION_DEFINITION_CONFLICT` | PROBLEM | A version that the database holds has other settings than this build declares (a field is named). |
+| `VERSION_DEFINITION_CONFLICT` | PROBLEM | The database holds the version with other settings, end hooks, steps or observed runs than this build declares, or it holds the workflow in the other form (a field is named). No worker of this build can start. |
 | `RUN_LIMIT_DEFINITION_CONFLICT`, `TASK_RUN_LIMIT_CONFLICT` | PROBLEM | A run limit or the limit of a task differs from the stored one. |
 | `END_HOOK_TARGET_MAXIMUM_REACHED` | PROBLEM | The run hooks of this build make more end hook target rows than the maximum. |
 | `SCHEDULE_NAME_OWNED_BY_DATA` | PROBLEM | The name belongs to a schedule that an operator made. |
@@ -49,7 +49,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `CONNECTIONS_ABOVE_SERVER_LIMIT` | PROBLEM | `needs <n> connections; the server allows <m>`, with the parts of the sum. The sum is for one worker of this build. |
 | `RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL` | FINDING | `live max_open 2, seed of this build 1`. An operator changed the bound with `app.limits.set_max_open`. |
 | `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS`, `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS` | FINDING | A live worker registered another mode, another queue or options, or other cluster settings than this build declares. |
-| `WAITING_WORK_ON_UNSERVED_ROUTE` | FINDING | Work waits on a queue and an execution mode that no live worker serves, or whose live workers have every seat down. |
+| `WAITING_WORK_ON_UNSERVED_ROUTE` | FINDING | Due work waits on a queue and an execution mode that no live worker can claim: no worker serves them, or every seat is down, or a drain was requested. A delayed send and a run that sleeps are due from their time on. |
 | `TASK_RUNS_WITHOUT_LIVE_WORKER` | FINDING | `<k> task runs wait, and the worker that registered the task is dead`. |
 | `CHILD_PROCESS_EXIT_NOT_SEEN` | FINDING | A child process was killed and its exit was not seen. |
 | `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `SERVER_CONNECTION_LIMIT_UNREADABLE` | FINDING | The lock table of the server is small for the batches, or the connection limit could not be read. |
@@ -74,6 +74,18 @@ The command exits with 2 when it prints a problem and with 1 when it prints find
   --> no source: a setting of the database server
   = fix: Set `autovacuum_naptime` of the server to 1 s.
 ```
+
+### The Samples of Stored Values
+
+The live check judges the newest 100 stored values of each owner: the results of each task, the results of each workflow version, the outcomes of each step of a durable function, and the open runs of each graph version that have a pending child. The codec check decodes the newest 100 task results.
+
+The check reads each table from its newest row on. It stops when each owner has 100 values, at the oldest row, or after 15 seconds. When the time stops it, the check judges the values that it found and goes on with the other checks. A warning line on standard error then gives the rows that it read, the time, and each owner with fewer than 100 values, with the count of its values:
+
+```text
+the live check read the newest 9650000 ended task runs and stopped at its time bound of 15s; it judges fewer than 100 stored values of: task close_books (3), task yearly_report (0)
+```
+
+The line does not change the exit code. The outcomes of such an owner that are older were not compared with the types of this build.
 
 ## Change a Stored Type
 

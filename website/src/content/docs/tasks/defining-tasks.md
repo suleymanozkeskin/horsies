@@ -243,7 +243,7 @@ explode: failed with UNHANDLED_EXCEPTION
 | `queue` | no | `Queue.DEFAULT` | The queue where runs wait to be claimed. |
 | `retry` | no | `Retry.none()` | Which failures start a new attempt. See [Retry Policy](/horsies/tasks/retry-policy/). |
 | `retention` | no | `Definitions(default_retention=...)`, 7 days | How long the record of an ended run is kept. |
-| `cancel_grace` | no | 5 seconds | The time that the body has to stop after a cancel, and on an async seat after the timeout too. Then horsies stops it. A shared `def` body takes none. An isolated task with `LEAVE_TO_BODY` takes no default grace. |
+| `cancel_grace` | no | 5 seconds | The time that the body has to stop after a cancel, and on an async seat or in an isolated child after the timeout too. Then horsies stops it. A shared `def` body takes none. An isolated task with `LEAVE_TO_BODY` takes no default grace. |
 | `on_stop_request` | no | `OnStopRequest.KILL_AFTER_GRACE` | Isolated tasks only: what happens after `cancel_grace`. `LEAVE_TO_BODY` leaves the stop to the body. |
 | `published` | no | none | The published values that the task writes. See [Retrieving Results](/horsies/tasks/retrieving-results/). |
 | `run_limit` | no | none | A `RunLimit` or `KeyedRunLimit` that bounds the open runs of this kind. |
@@ -264,7 +264,7 @@ A body reads a stop request with `attempt.stop_request()`. What stops the body d
 |------|----------------|------------------|-------------------|
 | Async seat | horsies cancels the coroutine when `cancel_grace` passes: `asyncio.CancelledError` is raised at its current `await`. | As after a cancel. | The worker waits for the body, up to `shutdown_wait_limit`. |
 | Thread seat | The body runs on. A thread cannot be cancelled. | The body runs on. The child process takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. | The worker waits for the body, up to `shutdown_wait_limit`. |
-| Isolated child process | The child process is killed when `cancel_grace` passes. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` the body stops itself. | The child process is killed at once. The body gets **no** stop request. | The worker waits for the body, up to `shutdown_wait_limit`. |
+| Isolated child process | The child process is killed when `cancel_grace` passes. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` the body stops itself. | As after a cancel. With `on_stop_request=OnStopRequest.LEAVE_TO_BODY` the child process is killed 5 seconds after the timeout. | The worker waits for the body, up to `shutdown_wait_limit`. |
 
 See [Stop Requests](/horsies/tasks/error-handling/#stop-requests).
 

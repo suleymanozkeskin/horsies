@@ -128,6 +128,19 @@ impl ChannelName {
 pub enum PayloadFilter {
     AnyPayload,
     Payload(String),
+    /// Every payload that does not start with this text.
+    NotWithPrefix(&'static str),
+}
+
+impl PayloadFilter {
+    /// Whether a notification with `payload` wakes the subscription. Pure.
+    fn admits(&self, payload: &str) -> bool {
+        match self {
+            Self::AnyPayload => true,
+            Self::Payload(expected) => expected == payload,
+            Self::NotWithPrefix(prefix) => !payload.starts_with(prefix),
+        }
+    }
 }
 
 /// The queue size of a [`PayloadSubscription`].
@@ -524,14 +537,9 @@ impl Shared {
             }
             match &subscriber.sink {
                 sink if payload == GAP_NOTICE_PAYLOAD => sink.push_gap(),
-                Sink::Wake {
-                    filter: PayloadFilter::AnyPayload,
-                    slot,
-                } => slot.push(WakeSignal::Notified),
-                Sink::Wake {
-                    filter: PayloadFilter::Payload(expected),
-                    slot,
-                } if expected == payload => slot.push(WakeSignal::Notified),
+                Sink::Wake { filter, slot } if filter.admits(payload) => {
+                    slot.push(WakeSignal::Notified);
+                }
                 Sink::Wake { .. } => {}
                 Sink::Payloads(queue) => queue.push_payload(payload),
             }

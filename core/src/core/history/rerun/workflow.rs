@@ -29,6 +29,7 @@ use uuid::Uuid;
 
 use super::operations::{encode_rerun_operator_detail, OPERATOR_ANSWER_RUN_CREATED};
 use crate::broker::claims::is_undefined_table;
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, first_row, query_in, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
@@ -59,7 +60,8 @@ use crate::db::{
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
-use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
+use crate::workflow_engine::hooks::model::HookRun;
+use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, StoredHookInput};
 use crate::workflow_engine::signals::target_run::workflow_run_leaves_in;
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart,
@@ -271,7 +273,9 @@ impl RerunSource {
     }
 
     /// What the stored input of the source is, with its codec context. Pure.
-    fn input_form(&self) -> StoredInputForm {
+    ///
+    /// Errors: the stored facts of the source fit no form of an input.
+    fn input_form(&self) -> Result<StoredInputForm, BrokerError> {
         let owner = StoredInputOwner {
             workflow_run_id: self.location.workflow_run_id,
             root_workflow_run_id: self.root_workflow_run_id,
@@ -279,7 +283,16 @@ impl RerunSource {
             segment: self.segment,
             schedule_name: self.schedule_name.as_deref(),
         };
-        owner.input_form()
+        owner.input_form().map_err(BrokerError::from)
+    }
+
+    /// The stored input of a source that is a hook workflow run: a reference to
+    /// the end of its subject. Pure.
+    fn stored_hook_input(&self) -> StoredHookInput<'_> {
+        StoredHookInput {
+            hook_run: HookRun::Workflow(self.location.workflow_run_id),
+            reference: &self.stored_input,
+        }
     }
 
     /// The error of a stored input that cannot be decoded now. Pure.
@@ -545,37 +558,41 @@ fn source_value<'row, T: tokio_postgres::types::FromSql<'row>>(
     })
 }
 
-/// How the run limit `limit_name` of the source of run `run` keys its runs,
-/// from the stored scope and key field. Pure.
+/// How the run limit `limit_name` of the source `run` keys its runs, from the
+/// stored scope and key field. Pure.
 ///
-/// Panics (a defect: the row breaks its CHECKs): a scope that is not a scope,
-/// or an input-field limit with no key field
+/// Errors: a scope outside its CHECK, or an input-field limit with no key field
 /// (`horsies_run_limits_scope_matches_key_field`).
 fn source_keying(
-    run: Uuid,
+    run: &str,
     limit_name: &str,
     scope: i16,
     key_field: Option<String>,
-) -> RunLimitKeying {
+) -> Result<RunLimitKeying, ContractBreach> {
+    let limit = format!("run limit {limit_name:?} of {run}");
     let scope = RunLimitScope::from_i16(scope)
-        .unwrap_or_else(|cause| panic!("workflow run {run}: run limit scope: {cause}"));
+        .map_err(|_| ContractBreach::outside_its_set(&limit, "scope", scope))?;
     match (scope, key_field) {
-        (RunLimitScope::WholeLimit, _) => RunLimitKeying::WholeLimit,
-        (RunLimitScope::CreatingRun, _) => RunLimitKeying::CreatingRun,
-        (RunLimitScope::InputField, Some(key_field)) => RunLimitKeying::InputField { key_field },
-        (RunLimitScope::InputField, None) => panic!(
-            "workflow run {run}: the input-field run limit {limit_name:?} stores no key field"
-        ),
+        (RunLimitScope::WholeLimit, _) => Ok(RunLimitKeying::WholeLimit),
+        (RunLimitScope::CreatingRun, _) => Ok(RunLimitKeying::CreatingRun),
+        (RunLimitScope::InputField, Some(key_field)) => {
+            Ok(RunLimitKeying::InputField { key_field })
+        }
+        (RunLimitScope::InputField, None) => Err(ContractBreach::fact_missing(
+            limit,
+            "key field, and it is keyed by an input field",
+        )),
     }
 }
 
 /// Decodes the source row.
 ///
-/// Panics (a defect: the row breaks its CHECKs): an unknown origin or state,
-/// a run limit name with no scope or key, a scope that is not a scope, or an
-/// input-field limit with no key field.
-fn decode_source(row: &Row, location: WorkflowRunLocation) -> Result<RerunSource, RowDecodeError> {
-    let run = location.workflow_run_id;
+/// Errors: a column that does not decode; an origin or a state outside its
+/// CHECK, a run limit with no scope or key, or the breach of [`source_keying`].
+fn decode_source(row: &Row, location: WorkflowRunLocation) -> Result<RerunSource, BrokerError> {
+    let run = format!("workflow run {}", location.workflow_run_id);
+    let outside =
+        |column: &'static str, code: i16| ContractBreach::outside_its_set(&run, column, code);
     let origin_code: i16 = source_value(row, "origin")?;
     let state_code: i16 = source_value(row, "state")?;
     let limit_name: Option<String> = source_value(row, "run_limit_name")?;
@@ -585,21 +602,26 @@ fn decode_source(row: &Row, location: WorkflowRunLocation) -> Result<RerunSource
     let run_limit = match (limit_name, scope, key) {
         (None, None, None) => SourceRunLimit::Unlimited,
         (Some(limit_name), Some(scope), Some(limit_key_digest)) => SourceRunLimit::Limited {
-            keying: source_keying(run, &limit_name, scope, key_field),
+            keying: source_keying(&run, &limit_name, scope, key_field)?,
             limit_name,
             limit_key_digest,
         },
-        (name, scope, key) => panic!(
-            "workflow run {run}: run limit {name:?}, scope {scope:?} and key {key:?} break the \
-             run limit CHECKs"
-        ),
+        (name, scope, key) => {
+            return Err(ContractBreach::impossible(
+                &run,
+                format!(
+                    "it has the run limit {name:?} with the scope {scope:?} and the key {key:?}"
+                ),
+            )
+            .into())
+        }
     };
     Ok(RerunSource {
         location,
         origin: WorkflowOrigin::from_db_code(origin_code)
-            .unwrap_or_else(|| panic!("workflow run {run}: unknown origin {origin_code}")),
+            .ok_or_else(|| outside("origin", origin_code))?,
         state: WorkflowRunState::from_db_code(state_code)
-            .unwrap_or_else(|| panic!("workflow run {run}: unknown state {state_code}")),
+            .ok_or_else(|| outside("state", state_code))?,
         root_workflow_run_id: source_value(row, "root_workflow_run_id")?,
         rerun_root_workflow_run_id: source_value(row, "rerun_root_workflow_run_id")?,
         workflow_name: source_value(row, "workflow_name")?,
@@ -622,10 +644,10 @@ async fn source_plain_input(
     codec: Option<&dyn ValueCodec>,
     source: &RerunSource,
 ) -> Result<Vec<u8>, WorkflowRerunError> {
-    match source.input_form() {
+    match source.input_form()? {
         StoredInputForm::SubjectReference => {
-            let reference = &source.stored_input;
-            let text = resolve_end_hook_input_text(pool, log, reference, codec).await?;
+            let stored = source.stored_hook_input();
+            let text = resolve_end_hook_input_text(pool, log, stored, codec).await?;
             plain_input_of_reference(source, text)
         }
         StoredInputForm::Value(context) => plain_input_of_value(source, codec, &context),

@@ -2,6 +2,8 @@
 
 pub mod backoff;
 pub mod cancel_router;
+#[cfg(test)]
+mod changed_mode_tests;
 pub mod children;
 #[cfg(test)]
 mod claim_hold_tests;

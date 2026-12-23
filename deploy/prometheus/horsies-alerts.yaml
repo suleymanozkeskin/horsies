@@ -111,11 +111,11 @@ groups:
           description: "The schedule moves on and never fires the refused slot again. The cause tells what to fix."
 
       - alert: HorsiesHeldEndsRefused
-        expr: sum by (bound) (increase(horsies_end_path_held_ends_refused_total[10m])) > 0
+        expr: sum(increase(horsies_end_path_held_ends_refused_total[10m])) > 0
         labels:
           severity: critical
         annotations:
-          summary: "A worker refused to hold an end at its {{ $labels.bound }} bound, and stops."
+          summary: "A worker refused to hold an end at its byte bound, and stops."
           description: "The worker stops by the liveness rule and recovery writes the rows. Check the database and the size of the results."
 
       - alert: HorsiesReaperPassFailing

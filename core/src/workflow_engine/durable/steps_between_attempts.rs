@@ -16,9 +16,12 @@
     clippy::unused_result_ok
 )]
 
+use std::fmt::Display;
+
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{first_row, query_in, query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -135,8 +138,8 @@ async fn end_task_run_in(
     let Some(row) = first_row(rows) else {
         return Err(defect(run, step, "its task run has no row"));
     };
-    let answer = AttemptEndOutcome::decode_row(&row)
-        .map_err(|refused| defect(run, step, &refused.to_string()))?;
+    let answer =
+        AttemptEndOutcome::decode_row(&row).map_err(|refused| defect(run, step, refused))?;
     match answer {
         AttemptEndOutcome::Applied { ended_at, .. } => Ok(ended_at),
         other @ (AttemptEndOutcome::AlreadyApplied { .. }
@@ -145,7 +148,7 @@ async fn end_task_run_in(
         | AttemptEndOutcome::TaskAbsent) => Err(defect(
             run,
             step,
-            &format!("the end of its task run answered {other:?}"),
+            format!("the end of its task run answered {other:?}"),
         )),
     }
 }
@@ -215,9 +218,12 @@ async fn cancel_step_row_in(
 }
 
 /// The defect `cause` of `step`, which the ending of `run` cannot end. Pure.
-fn defect(run: WorkflowRunLocation, step: StepBetweenAttempts, cause: &str) -> BrokerError {
-    BrokerError::TerminalizationContract(format!(
-        "the ending of durable run {} cannot end step {} (task run {}) between two attempts: {cause}",
-        run.workflow_run_id, step.step_seq, step.task_run_id
+fn defect(run: WorkflowRunLocation, step: StepBetweenAttempts, cause: impl Display) -> BrokerError {
+    BrokerError::TerminalizationContract(ContractBreach::impossible(
+        format!(
+            "the end of step {} (task run {}) of durable run {} between two attempts",
+            step.step_seq, step.task_run_id, run.workflow_run_id
+        ),
+        cause,
     ))
 }

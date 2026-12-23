@@ -4,7 +4,8 @@
 /// Declares a family of client operations.
 ///
 /// Generates, in the invoking module: `Name` (one variant for each operation),
-/// `Name::of_text`, `SCHEMAS`, and `run` (the exhaustive match of the names).
+/// `Name::of_text`, `SCHEMAS`, and `run` and `refuse_large_values` (each the
+/// exhaustive match of the names).
 #[macro_export]
 macro_rules! wire_family {
     ($( $op:ident ),* $(,)?) => {
@@ -56,6 +57,21 @@ macro_rules! wire_family {
         > {
             match name {
                 $( Name::$op => $crate::operations::wire::run::run_one::<$op>(call).await ),*
+            }
+        }
+
+        /// The refusal of a call of the operation `name` with the request
+        /// `args`, whose values `values` are together too large
+        /// (`wire::run::refuse_large_values`).
+        pub(crate) fn refuse_large_values(
+            name: Name,
+            args: &serde_json::Value,
+            values: &[u8],
+        ) -> $crate::refusal::Refusal {
+            match name {
+                $( Name::$op => {
+                    $crate::operations::wire::run::refuse_large_values::<$op>(args, values)
+                } ),*
             }
         }
     };

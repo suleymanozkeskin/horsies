@@ -127,9 +127,10 @@ impl StartWorkflowInCaller {
         self
     }
 
+    /// Runs this call on the transaction of `run`.
     pub(crate) async fn apply_on_caller<T: CallerTransaction>(
         self,
-        caller: &mut T,
+        mut run: CallerRun<'_, T>,
     ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
         let site = transaction_site(Self::CALL);
         let origin = self.origin;
@@ -140,7 +141,6 @@ impl StartWorkflowInCaller {
                 main_database,
             } => (prepared, definition, main_database),
             StartSource::Outbox(row) => {
-                let mut run = CallerRun::new(caller);
                 return row
                     .write(&mut run)
                     .await
@@ -161,7 +161,6 @@ impl StartWorkflowInCaller {
             payload: &payload,
             definition,
         };
-        let mut run = CallerRun::new(caller);
         hold_on_horsies(
             &mut run,
             &main_database,
@@ -199,10 +198,10 @@ impl CallerOperation for StartWorkflowInCaller {
 
     fn apply<'a, T: CallerTransaction>(
         self,
-        _on: &'a Connected,
+        on: &'a Connected,
         caller: &'a mut T,
     ) -> OperationFuture<'a, CallerCommit<Self::Answer>> {
-        Box::pin(self.apply_on_caller(caller))
+        Box::pin(self.apply_on_caller(CallerRun::of_client(caller, on)))
     }
 }
 
@@ -260,9 +259,10 @@ impl StartWorkflowBatchInCaller {
         self
     }
 
+    /// Runs this call on the transaction of `run`.
     pub(crate) async fn apply_on_caller<T: CallerTransaction>(
         self,
-        caller: &mut T,
+        mut run: CallerRun<'_, T>,
     ) -> Result<CallerCommit<HeldCallAnswer>, crate::refusal::Failure> {
         let site = transaction_site(Self::CALL);
         let origin = self.origin;
@@ -273,7 +273,6 @@ impl StartWorkflowBatchInCaller {
                 main_database,
             } => (prepared, definition, main_database),
             StartBatchSource::Outbox(row) => {
-                let mut run = CallerRun::new(caller);
                 return row
                     .write(&mut run)
                     .await
@@ -294,7 +293,6 @@ impl StartWorkflowBatchInCaller {
             payload: &payload,
             definition,
         };
-        let mut run = CallerRun::new(caller);
         hold_on_horsies(&mut run, &main_database, &held, &prepared.items)
             .await
             .map_err(|error| held_failure(error, &site))
@@ -335,9 +333,9 @@ impl CallerOperation for StartWorkflowBatchInCaller {
 
     fn apply<'a, T: CallerTransaction>(
         self,
-        _on: &'a Connected,
+        on: &'a Connected,
         caller: &'a mut T,
     ) -> OperationFuture<'a, CallerCommit<Self::Answer>> {
-        Box::pin(self.apply_on_caller(caller))
+        Box::pin(self.apply_on_caller(CallerRun::of_client(caller, on)))
     }
 }

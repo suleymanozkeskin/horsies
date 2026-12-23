@@ -162,6 +162,16 @@ pub struct StateEventRow {
     pub code: i16,
 }
 
+/// The version with which a run started, as its stored events show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartedVersion {
+    /// No version move changed the run: its row holds the version.
+    InTheRunRow,
+    /// The version that the first version move of the run replaced. The run
+    /// row holds the version that the run has now.
+    ReplacedByFirstMove(i16),
+}
+
 /// The rows of one page of the history of a run, each source after the
 /// position that the page names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +183,7 @@ pub struct HistorySourceRows {
     pub wake_ups: Vec<WakeUpRow>,
     /// Every state change and quarantine event of the run, in seq order.
     pub state_events: Vec<StateEventRow>,
+    pub started_version: StartedVersion,
 }
 
 /// How a source is cut after a position.
@@ -355,13 +366,15 @@ async fn read_sources_in(
     let events = read_events(tx, log, &leaves, location, after, limit, deadline).await?;
     let signals = read_signals(tx, log, &leaves, location, after, limit, deadline).await?;
     let wake_ups = read_wake_ups(tx, log, &leaves, location, after, limit, deadline).await?;
-    let state_events = read_state_events(tx, log, &leaves, location, deadline).await?;
+    let (state_events, started_version) =
+        read_state_events(tx, log, &leaves, location, deadline).await?;
     Ok(Some(HistorySourceRows {
         location,
         events,
         signals,
         wake_ups,
         state_events,
+        started_version,
     }))
 }
 
@@ -537,17 +550,39 @@ pub(crate) fn wake_up_row(
     })
 }
 
+/// The version that the version move `row` replaced.
+fn replaced_version(
+    row: &Row,
+    statement: &'static str,
+) -> Result<StartedVersion, WorkflowReadError> {
+    let version: Option<i16> = col(row, statement, "replaced_version")?;
+    version
+        .map(StartedVersion::ReplacedByFirstMove)
+        .ok_or_else(|| {
+            let reason = "a version move replaced no registered version";
+            shape(statement, reason.to_owned())
+        })
+}
+
+/// Reads the events that change what the run is, over the whole run: every
+/// state change and quarantine, in seq order, and the version that its first
+/// version move replaced. The data of a move starts with the id of that
+/// version (four bytes, most significant first).
 async fn read_state_events(
     tx: &mut crate::db::Transaction<'_>,
     log: StatementLog,
     leaves: &WorkflowRunLeaves,
     location: WorkflowRunLocation,
     deadline: WorkDeadline,
-) -> Result<Vec<StateEventRow>, WorkflowReadError> {
+) -> Result<(Vec<StateEventRow>, StartedVersion), WorkflowReadError> {
     const STMT: &str = "workflow_history_state_events";
     let sql = format!(
-        "SELECT e.seq, e.kind, e.code FROM horsies.{} e \
-         WHERE e.workflow_run_id = $1 AND e.retention_class_id = $2 AND e.kind IN (1, 2) \
+        "SELECT e.seq, e.kind, e.code, replaced.version AS replaced_version \
+         FROM horsies.{} e \
+         LEFT JOIN horsies.horsies_workflow_versions replaced \
+           ON e.kind = 9 AND replaced.workflow_version_id = \
+              ('x' || encode(substr(e.data, 1, 4), 'hex'))::bit(32)::integer \
+         WHERE e.workflow_run_id = $1 AND e.retention_class_id = $2 AND e.kind IN (1, 2, 9) \
          ORDER BY e.seq",
         leaves.events
     );
@@ -562,17 +597,24 @@ async fn read_state_events(
     )
     .await
     .map_err(BrokerError::from)?;
-    rows.iter()
-        .map(|row| {
-            let kind_raw: i16 = col(row, STMT, "kind")?;
-            let kind = WorkflowEventKind::from_db_code(kind_raw)
-                .ok_or_else(|| shape(STMT, format!("unknown workflow event kind {kind_raw}")))?;
-            let code: Option<i16> = col(row, STMT, "code")?;
-            Ok(StateEventRow {
-                seq: col(row, STMT, "seq")?,
-                kind,
-                code: code.ok_or_else(|| shape(STMT, "a state event has no code".to_owned()))?,
-            })
-        })
-        .collect()
+    let mut state_events = Vec::with_capacity(rows.len());
+    let mut started_version = StartedVersion::InTheRunRow;
+    for row in &rows {
+        let kind_raw: i16 = col(row, STMT, "kind")?;
+        let kind = WorkflowEventKind::from_db_code(kind_raw)
+            .ok_or_else(|| shape(STMT, format!("unknown workflow event kind {kind_raw}")))?;
+        if kind == WorkflowEventKind::VersionMoved {
+            if started_version == StartedVersion::InTheRunRow {
+                started_version = replaced_version(row, STMT)?;
+            }
+            continue;
+        }
+        let code: Option<i16> = col(row, STMT, "code")?;
+        state_events.push(StateEventRow {
+            seq: col(row, STMT, "seq")?,
+            kind,
+            code: code.ok_or_else(|| shape(STMT, "a state event has no code".to_owned()))?,
+        });
+    }
+    Ok((state_events, started_version))
 }

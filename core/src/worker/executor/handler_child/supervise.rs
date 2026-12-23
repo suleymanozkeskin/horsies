@@ -112,9 +112,9 @@ async fn supervise_until_end(supervision: &Supervision, queue: &mut EventQueue) 
                     Served::Lost(lost) => down_after_loss(&mut counts, &lost, served_since),
                 }
             }
-            BootAttempt::Ended(BootEnd::ChildHookFailed) => HandlerChildDown {
+            BootAttempt::Ended(BootEnd::ChildHookFailed { detail }) => HandlerChildDown {
                 cause: HandlerDownCause::StartHookFailed,
-                detail: HandlerDownCause::StartHookFailed.to_string(),
+                detail: detail.as_str().to_owned(),
                 since: Utc::now(),
                 next: AfterDown::StaysDown,
             },

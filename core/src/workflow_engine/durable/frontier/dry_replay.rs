@@ -17,9 +17,6 @@
 //! code of the build. No step body runs. A step that has to run and whose body
 //! the build does not have is a difference, because the build would quarantine
 //! the run at that call.
-//!
-//! The caller gives a pool whose sessions are read only, so a write that a
-//! replayed call still owes fails at the database instead of changing a row.
 
 #![deny(
     clippy::too_many_lines,
@@ -43,7 +40,7 @@ use crate::broker::core_rows::{checkout_batch, column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{QuarantineReason, WorkflowRunState};
+use crate::catalog::QuarantineReason;
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, IsolationLevel, WorkDeadline};
 use crate::host::hosted_steps::CodeAccess;
@@ -203,7 +200,7 @@ async fn load_context(
             "the run or its version has no record",
         )));
     };
-    let origin = row.run_origin();
+    let origin = row.run_origin()?;
     let root_origin = match row.root_workflow_run_id == row.id {
         true => origin.clone(),
         false => {
@@ -269,12 +266,6 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         origin,
         root_origin,
     } = parts;
-    if WorkflowRunState::from_db_code(row.state).is_none() {
-        panic!(
-            "durable run {} has the state {}, outside its CHECK",
-            inputs.run.workflow_run_id, row.state
-        );
-    }
     let cancel = tokio_util::sync::CancellationToken::new();
     // The body of a dry replay holds no seat: nothing waits for its work.
     let no_time = WakeUpTime {
@@ -284,6 +275,7 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
     let work = WakeUpBodyScope::new(inputs.run.workflow_run_id, no_time, cancel.clone());
     DurableContext {
         pool: Arc::clone(inputs.pool),
+        step_pool: super::StepPool::SameAsWakeUp,
         log: inputs.log,
         codec: Arc::clone(&inputs.codec),
         leaves,
@@ -410,15 +402,8 @@ async fn read_journal(
         deadline,
     )
     .await?;
-    let cancelled_causes = super::phase1::resolve_cancelled_steps_causes_in(
-        tx,
-        log,
-        run.workflow_run_id,
-        run.retention_class_id,
-        &steps,
-        deadline,
-    )
-    .await?;
+    let cancelled_causes =
+        super::cancel_causes::causes_of_cancelled_steps_in(tx, log, run, &steps, deadline).await?;
     Ok(Some((
         row,
         version_meta,

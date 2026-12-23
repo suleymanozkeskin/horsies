@@ -4,9 +4,10 @@
 //! order with `horsies_now()`. Only active (`firing_state = 1`) rows are
 //! surfaced. A paused schedule (`firing_state = 2`) keeps its `next_fire_at`:
 //! the fire times that pass during the pause wait for the resume, where
-//! `catch_up` decides which of them fire. The scan reads past the paused rows
-//! that are due, so it reads as many index entries as the schedules that are
-//! paused with a fire time in the past.
+//! `catch_up` decides which of them fire. A row with no definition (a code
+//! schedule that the registry does not list) keeps its `next_fire_at` too. The
+//! scan reads past the rows of both kinds that are due, so it reads as many index
+//! entries as such rows have a fire time in the past.
 
 use chrono::{DateTime, Utc};
 
@@ -26,6 +27,7 @@ static SCAN_DUE_SCHEDULES: TypedStatement = TypedStatement::new(
     "SELECT s.schedule_name_id, n.name, s.next_fire_at, s.firing_state \
      FROM horsies.horsies_schedule_state s \
      JOIN horsies.horsies_schedule_names n ON n.schedule_name_id = s.schedule_name_id \
+     JOIN horsies.horsies_schedule_definitions d ON d.schedule_name_id = s.schedule_name_id \
      WHERE s.next_fire_at <= horsies.horsies_now() \
        AND s.firing_state = 1 \
        AND ($1::timestamptz IS NULL OR (s.next_fire_at, s.schedule_name_id) > ($1, $2)) \

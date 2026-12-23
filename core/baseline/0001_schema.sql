@@ -203,9 +203,8 @@ CREATE SEQUENCE horsies_hook_target_id AS integer NO CYCLE CACHE 1;
 -- newest registration wins. A database step task (kind 2) has no queue and no mode. Every writer of a new task run (a
 -- send, a schedule fire, a rerun, a step start, a hook start) reads its route and its options from this row in its
 -- own statement, never from a process cache. Registration creates the attempt route of each (queue, mode) pair that a
--- registered task names, in the transaction that writes the row. A worker that finds the row written by a dead worker
--- (registered_by) with values that differ from its own declaration writes its own, by a compare-and-swap on
--- registered_by.
+-- registered task names, in the transaction that writes the row. When the worker of registered_by is dead or stopped, a
+-- live worker that declares the task writes the row again at its registry refresh, under the registry order lock.
 CREATE TABLE horsies_task_names (
     task_name_id integer NOT NULL,
     options_id integer NOT NULL,          -- the stored options of the newest registration (timeout, cancel grace,
@@ -447,10 +446,11 @@ CREATE TABLE horsies_workflow_version_waits (
 );
 
 -- the workflow versions that a worker serves, from its registration. Written in the registration transaction of the
--- worker (one row per version that its definitions list), never updated; the reaper deletes the rows of a worker when
--- it writes reaped_at (4.5), in the transaction that releases its claims. horsies_limit_wait_cycle reads it: a worker
--- takes only the wake-ups of the versions that it serves (wake-up routes per version), so a run of a served version
--- can make waits. Bounded by the unreaped workers times their versions.
+-- worker (one row per version that its definitions list), never updated; the reaper deletes the rows of a dead worker
+-- when it writes reaped_at (4.5), in the transaction that releases its claims, and a worker deletes its own rows in the
+-- statement that writes its stopped_at. horsies_limit_wait_cycle reads it: a worker takes only the wake-ups of the
+-- versions that it serves (wake-up routes per version), so a run of a served version can make waits. Bounded by the
+-- workers that are neither stopped nor reaped times their versions.
 CREATE TABLE horsies_worker_workflow_versions (
     workflow_version_id integer NOT NULL,
     worker_id integer NOT NULL,
@@ -460,7 +460,9 @@ CREATE TABLE horsies_worker_workflow_versions (
 CREATE INDEX horsies_worker_workflow_versions_worker ON horsies_worker_workflow_versions (worker_id);
 
 -- A claim route is one claim scan: (queue, execution mode) for attempts, (queue, workflow version, execution mode)
--- for wake-ups. The route is the placement of an entry: a worker claims a route only into seats of its mode. The
+-- for wake-ups. The route is the placement of an entry: a worker claims a route only into seats of its mode. A worker
+-- claims each attempt route of its declared queues that its seats serve, also a route that no task of its build names:
+-- a task run keeps the route that it was sent to when a later build gives its task another mode or queue. The
 -- ISOLATED route means "alone in a process": an isolated seat, or a fresh child process of the declared mode that
 -- holds only that seat occupant. A culprit and a solo suspect are moved to the ISOLATED route of their queue or
 -- version for the rest of their task run or workflow run. A workflow version whose mode is not isolated has two
@@ -650,9 +652,16 @@ CREATE TABLE horsies_workers (
     beat_count bigint NOT NULL,           -- the worker's own beat counter: each beat writes the next value of a
                                           -- counter in the worker's memory, so no value repeats after a lost commit;
                                           -- the reaper judges death by this count
+    death_span interval NOT NULL,         -- the time that beat_count may stand still before another worker declares this
+                                          -- one dead: its own self_stop_after + beat_interval + the kill wait of its
+                                          -- children + liveness_margin, written at its registration. Each reaper counts
+                                          -- it on its own monotonic clock
+    claim_lease interval NOT NULL,        -- the time after which a wake-up that this worker claimed and never began
+                                          -- goes back to waiting, counted from the later of the claim and the last beat
+                                          -- (alive_at): the worker's own claim_lease, written at its registration
     booted_at timestamptz NOT NULL,
-    alive_at timestamptz NOT NULL,        -- the database time of the last beat (display only; not used to judge
-                                          -- death)
+    alive_at timestamptz NOT NULL,        -- the database time of the last beat (display, and the lease of the claimed
+                                          -- wake-ups; not used to judge death)
     dead_at timestamptz NULL,             -- written once, by the reaper, as greatest(horsies_now, alive_at)
     reaped_at timestamptz NULL,           -- written once, by a reaper that found no claimed or begun entry of this
                                           -- dead worker, as greatest(horsies_now, dead_at); after it no entry of the
@@ -674,6 +683,8 @@ CREATE TABLE horsies_workers (
                                           -- reaper never declares it dead
     CONSTRAINT horsies_workers_pkey PRIMARY KEY (worker_id),
     CONSTRAINT horsies_workers_beat_count_nonnegative CHECK (beat_count >= 0),
+    CONSTRAINT horsies_workers_death_span_positive CHECK (death_span > interval '0'),
+    CONSTRAINT horsies_workers_claim_lease_positive CHECK (claim_lease > interval '0'),
     CONSTRAINT horsies_workers_dead_after_alive CHECK (dead_at IS NULL OR dead_at >= alive_at),
     CONSTRAINT horsies_workers_stopped_after_alive CHECK (stopped_at IS NULL OR stopped_at >= alive_at),
     CONSTRAINT horsies_workers_not_stopped_and_dead CHECK (stopped_at IS NULL OR dead_at IS NULL),
@@ -709,8 +720,8 @@ CREATE UNIQUE INDEX horsies_queue_permit_pools_one_per_queue ON horsies_queue_pe
 CREATE UNIQUE INDEX horsies_queue_permit_pools_one_cluster ON horsies_queue_permit_pools (kind) WHERE kind = 2;
 
 -- the settings that act on the whole cluster, one registered row. Each worker writes its declared values at its
--- registration (the newest registration wins, as for task names; a worker that finds the row written by a dead worker
--- with other values writes its own). A process that finds no row refuses CLUSTER_SETTINGS_NOT_REGISTERED. A sweep
+-- registration (the newest registration wins, as for task names; when that worker is not live, the newest live worker
+-- writes its declaration again). A process that finds no row refuses CLUSTER_SETTINGS_NOT_REGISTERED. A sweep
 -- reads its window in its own statement; the stored-value check reads the row through the registry cache. one window
 -- for every side record of a request; the cluster cap is a fact of the cluster. batches_at_once, the batches that the
 -- app runs at once over the cluster, which horsies check --live uses (SHARED_LOCK_TABLE_SMALL_FOR_BATCHES); no
@@ -719,7 +730,9 @@ CREATE TABLE horsies_cluster_settings (
     registered_at timestamptz NOT NULL,
     stored_value_limit bigint NOT NULL,   -- bytes: the largest stored value that a writer accepts (1 KiB to
                                           -- STORED_VALUE_MAXIMUM); it acts at a write only
-    registered_by integer NOT NULL,       -- the worker that wrote the row
+    registered_by integer NOT NULL,       -- the worker that wrote the registry last: each write of a whole declaration
+                                          -- writes this row. When that worker is not live, the newest live worker
+                                          -- writes its declaration again
     cluster_cap integer NULL,             -- the cluster cap in queue permits; NULL: no cluster cap
     worker_snapshot_days smallint NOT NULL,       -- the window of horsies_worker_states
     incident_record_days smallint NOT NULL,       -- the window of horsies_child_process_incidents
@@ -920,7 +933,8 @@ CREATE INDEX horsies_attempt_queue_arrival_by_key ON horsies_attempt_queue
 -- is work of.
 
 -- One wake-up entry: the next wake-up of a live workflow run. States 1 waiting, 2 claimed, 6 waits for a limit place,
--- 7 arrives when due. A claimed wake-up has no lease: its claim lasts while its worker lives. The claim moves the
+-- 7 arrives when due. A claimed wake-up that never began goes back when the claim lease of its worker ended; a begun one
+-- stays while its worker lives. The claim moves the
 -- entry out of the claim scan (claimed_at set), into the index of claimed wake-ups by worker. A claimed wake-up holds
 -- queue permits (the suspend, the end, the re-arm and the yield give them back). Fillfactor 70.
 CREATE TABLE horsies_wake_up_queue (
@@ -1080,8 +1094,8 @@ CREATE TABLE horsies_workflow_run_quarantines (
     retention_class_id smallint NOT NULL,
     CONSTRAINT horsies_workflow_run_quarantines_pkey PRIMARY KEY (quarantine_reason, workflow_version_id,
         quarantined_at, workflow_run_id),
-    -- reason 16, SENT_RUN_NOT_IN_SENT_DEFINITIONS
-    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 16)
+    -- the reasons of horsies_workflow_runs.quarantine_reason
+    CONSTRAINT horsies_workflow_run_quarantines_reason_known CHECK (quarantine_reason BETWEEN 1 AND 17)
 ) WITH (fillfactor = 100, autovacuum_vacuum_scale_factor = 0, autovacuum_vacuum_threshold = 1000);
 
 -- One graph step whose join rule is met and that has not started: its workflow run is paused or quarantined, or the
@@ -1657,8 +1671,9 @@ CREATE TABLE horsies_attempt_drain_releases (
 --   3 quarantined (the engine stopped it because it cannot go on; unblock continues it after the cause is fixed)
 --   4 ending (it stops its open steps before its intended end); 5 quarantined while ending (the engine stopped the
 --   ending; unblock continues the ending)
---   6 quarantined while paused (the engine stopped a paused run: the crash limit, an unreadable record; unblock
---   returns it to paused, resume moves it to quarantined, cancel ends it; cleanup
+--   6 quarantined while paused (the engine stopped a paused run: the crash limit, an unreadable record, a wake-up end
+--   not recorded, a refused statement; unblock returns it to paused, resume moves it to quarantined, cancel ends it;
+--   cleanup
 --   code 11 takes the place of the code that retired)
 --   7 completed, 8 failed, 9 cancelled, 10 expired (ended).
 CREATE TABLE horsies_workflow_runs (
@@ -1736,14 +1751,14 @@ CREATE TABLE horsies_workflow_runs (
     quarantine_reason smallint NULL,      -- states 3, 5 and 6, by the API name: 1 WORKFLOW_CODE_RAISED (the durable
                                           -- function body or the graph builder raised), 2 JOURNAL_MISMATCH, 3
                                           -- STEP_INPUT_CHANGED, 4 WAKE_UP_CRASH_LIMIT_REACHED, 5
-                                          -- STEP_NOT_IN_STEP_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8
-                                          -- unused, 9 WAKE_UP_END_NOT_RECORDED, 10
-                                          -- NEW_SEGMENT_VERSION_NOT_REGISTERED, 11
-                                          -- GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED; 13
+                                          -- STEP_NOT_IN_DEFINITIONS, 6 SEGMENT_FULL, 7 RECORD_UNREADABLE, 8 unused, 9
+                                          -- WAKE_UP_END_NOT_RECORDED, 10 NEW_SEGMENT_VERSION_NOT_REGISTERED, 11
+                                          -- GRAPH_BUILD_REFUSED, 12 DURABLE_SUSPEND_SWALLOWED, 13
                                           -- END_HOOK_TARGET_NOT_IN_DEFINITIONS, 14 STEP_START_DEPLOYMENT_PROBLEM, 15
-                                          -- OBSERVED_RUN_NOT_IN_OBSERVED_DEFINITIONS, 16
-                                          -- SENT_RUN_NOT_IN_SENT_DEFINITIONS; 13 to 16 state 3 only; states 5 and 6:
-                                          -- 4, 7 and 9 only
+                                          -- OBSERVED_RUN_NOT_IN_DEFINITIONS, 16 SENT_RUN_NOT_IN_DEFINITIONS, 17
+                                          -- DATABASE_STATEMENT_REFUSED (the database refused a statement of horsies
+                                          -- for this run, in as many wake-ups in a row as the crash limit). States 5
+                                          -- and 6: 4, 7, 9 and 17 only
     intended_end smallint NULL,           -- states 4, 5: 7 completed (a durable Ok that waits for its cleanup), 8
                                           -- failed, 9 cancelled, 10 expired
     form smallint NOT NULL,               -- 1 graph, 2 durable function
@@ -1794,10 +1809,11 @@ CREATE TABLE horsies_workflow_runs (
         (state IN (2, 6)) = (pause_reason IS NOT NULL) AND (pause_reason IS NULL OR pause_reason IN (1, 2, 3))
         AND (pause_reason IS NULL) = (pause_event_seq IS NULL)
     ),
-    -- reasons 13, 14 and 15 in state 3; reason 16 in state 3
+    -- the reasons that stop a paused or an ending run: the crash limit (4), an unreadable record (7), a wake-up end not
+    -- recorded (9) and a refused statement (17); every other reason stops an active run only
     CONSTRAINT horsies_workflow_runs_quarantine_by_state CHECK (
-        ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 16)
-         OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9))
+        ((state = 3 AND quarantine_reason IS NOT NULL AND quarantine_reason BETWEEN 1 AND 17)
+         OR (state IN (5, 6) AND quarantine_reason IS NOT NULL AND quarantine_reason IN (4, 7, 9, 17))
          OR (state NOT IN (3, 5, 6) AND quarantine_reason IS NULL))
         AND (quarantine_reason IS NULL) = (quarantine_detail IS NULL)
         AND (quarantine_reason IS NULL) = (quarantine_event_seq IS NULL)
@@ -2338,7 +2354,8 @@ CREATE TABLE horsies_workflow_run_wake_ups (
                                           -- worker killed its child process (not blamed), 26 a horsies database call
                                           -- of the wake-up failed for a cause that can clear: a lost connection, a
                                           -- deadlock, a lock timeout, a server shutdown (not blamed; the wake-up is
-                                          -- due again at once). When the worker process is gone, the reaper writes 10
+                                          -- due again at once, and after more such ends in a row 1 s to 30 s later).
+                                          -- When the worker process is gone, the reaper writes 10
     exit_kind smallint NULL,              -- how the child process ended, by the list of
                                           -- horsies_child_process_incidents.exit_kind: 1 an OS signal, 2 the core
                                           -- stopped (exit 80), 3 another exit code, 4 a protocol violation; and 5 not
@@ -2401,11 +2418,11 @@ CREATE TABLE horsies_workflow_run_events (
     -- the kinds 1 to 11 with no gap
     CONSTRAINT horsies_workflow_run_events_kind_known CHECK (kind BETWEEN 1 AND 11),
     -- the code of a state change is a cause; of a quarantine, a reason; the causes 1 to 25 with no gap; reasons 1 to
-    -- 16; of an end hook that started nothing, its cause: 1 the depth limit, 2 a full REFUSE run limit, 3 a task
+    -- 17; of an end hook that started nothing, its cause: 1 the depth limit, 2 a full REFUSE run limit, 3 a task
     -- target that a later deploy made a database step task
     CONSTRAINT horsies_workflow_run_events_code_by_kind CHECK (
         (kind <> 1 OR (code IS NOT NULL AND code BETWEEN 1 AND 25))
-        AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 16))
+        AND (kind <> 2 OR (code IS NOT NULL AND code BETWEEN 1 AND 17))
         AND (kind <> 10 OR (code IS NOT NULL AND code IN (1, 2, 3)))
         AND (kind <> 11 OR (code IS NULL AND step_seq IS NOT NULL))
     ),
@@ -2423,8 +2440,9 @@ CREATE TABLE horsies_workflow_run_events (
 CREATE TABLE horsies_partition_ranges (
     lower_id uuid NOT NULL,
     upper_id uuid NOT NULL,
-    closed_at timestamptz NULL,           -- set once, as horsies_clock_timestamp after the id range lock: no live
-                                          -- work can write into the range any more
+    closed_at timestamptz NULL,           -- horsies_clock_timestamp after the id range lock: no live work can write
+                                          -- into the range while it is set. NULL again when the range opens again
+                                          -- (state 1)
     purged_at timestamptz NULL,           -- set when sealed for pinned-leaf purge (state 5) or marked
                                           -- for purge on a long-closed range (state 2); monotonic once set
     dropped_at timestamptz NULL,          -- set when the last leaf of the range was dropped
@@ -2833,7 +2851,10 @@ CREATE INDEX horsies_worker_states_snapshot_at ON horsies_worker_states USING bt
 -- resume sets 1 and resumed_at, each under the row lock with its operator command row (kinds 14 and 15). The fire
 -- locks the row FOR UPDATE as its first row and reads firing_state from the locked version (a row that another
 -- transaction changed is read again in its newest version after the wait), so a pause that committed while the fire
--- waited is seen ( needed a second statement for the separate pause row).
+-- waited is seen ( needed a second statement for the separate pause row). The row of a code schedule outlives its
+-- definition: a registration that does not list the schedule deletes the definition only, so the pause (a fact of the
+-- operator, not of the definition) and the counts are there when a later one lists it again. A row with no definition
+-- never fires. At most one row for each schedule name.
 CREATE TABLE horsies_schedule_state (
     schedule_name_id integer NOT NULL,    -- horsies_schedule_names
     next_fire_at timestamptz NOT NULL,
@@ -3029,16 +3050,17 @@ CREATE FUNCTION horsies_run_limit_lock_key(p_run_limit_id integer, p_key_digest 
 -- a set of (limit, definition, flag) rows and lreach of (limit, limit) rows, with UNION. It reads registry rows only.
 -- it follows the edges of the source versions only, the versions whose runs can make a wait now
 --   - the newest registered version of each workflow (a new version's default start edge and run-limit check cover it)
---   - a version that a worker serves (a row of horsies_worker_workflow_versions, kept to the worker's reap): a worker
---     takes only the wake-ups of the versions that it serves, and a run creates runs and waits only in its wake-ups.
+--   - a version that a worker serves (a row of horsies_worker_workflow_versions, kept to the worker's stop or reap): a
+--     worker takes only the wake-ups of the versions that it serves, and a run creates runs and waits only in its
+--     wake-ups.
 -- A run of any other version makes no new wait: it holds what it holds until a worker serves its version again (that
 -- registration runs this check with the version as a source) or until its deadline or a cancel ends it. An edge
 -- reaches target definitions, whose limits count; the edges of a target count only when it is a source too. An edge
 -- of kind 1 to a workflow reaches each version at or above its lowest_target_version (a run of the source creates
 -- runs of those only); an edge of kind 2 reaches every version (an observed run can be of any version). The sources
--- change only at a registration (under this lock) and at a reap (a reaped worker's claims are released, so its
--- versions make no new wait), and the reach of an edge only grows, so a start in flight across a registration cannot
--- bring back a cycle. formerly joined every registered version, which allowed a retired version with a limit could
+-- change only at a registration (under this lock), at a reap (a reaped worker's claims are released, so its versions
+-- make no new wait) and at the own stop of a worker (it holds no claim then), and the reach of an edge only grows, so a
+-- start in flight across a registration cannot bring back a cycle. formerly joined every registered version, which allowed a retired version with a limit could
 -- refuse a registration that no run could ever deadlock.
 CREATE FUNCTION horsies_limit_wait_cycle() RETURNS text LANGUAGE sql STABLE SET search_path = horsies, pg_temp AS $$
 WITH RECURSIVE
@@ -3109,6 +3131,28 @@ BEGIN
     FROM (SELECT DISTINCT r FROM unnest(p_range_ids) AS r) x
     WHERE NOT EXISTS (SELECT 1 FROM horsies_partition_ranges p WHERE p.range_id = x.r AND p.state = 1);
     RETURN v_not_open;
+END $$;
+
+-- The hold of one leaf for a transaction that reads the facts of a run by leaf name, in more than one statement. It
+-- takes ACCESS SHARE on the leaf p_leaf up to the end of the caller's transaction and returns true, or returns false
+-- when no table has that name: the id range was dropped, or its leaves were never made. The drop of an id range takes
+-- ACCESS EXCLUSIVE on every leaf of the range in one transaction, so it waits for the holder, and no later statement of
+-- the holder finds a leaf of the range gone. The run leaves are the first ones that the drop takes of their family
+-- (horsies_task_runs, horsies_workflow_runs): a caller holds the run leaf before it reads another leaf of that family.
+-- While a drop is open the call waits for it, as the read of the leaf would, and then returns false.
+CREATE FUNCTION horsies_hold_leaf(p_leaf text) RETURNS boolean
+    LANGUAGE plpgsql VOLATILE STRICT
+    SET search_path = horsies, pg_temp
+    AS $$
+BEGIN
+    IF to_regclass(format('%I', p_leaf)) IS NULL THEN
+        RETURN false;
+    END IF;
+    EXECUTE format('LOCK TABLE %I IN ACCESS SHARE MODE', p_leaf);
+    RETURN true;
+EXCEPTION WHEN undefined_table THEN
+    -- the drop committed between the look at the catalog and the lock
+    RETURN false;
 END $$;
 
 -- one sequencer transaction. The caller runs it alone in its transaction with synchronous_commit on and commits.

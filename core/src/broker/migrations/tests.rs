@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::time::Duration;
 
@@ -24,6 +25,27 @@ fn baseline_checksum(form: BaselineForm) -> Vec<u8> {
 fn the_chain_of_this_build_is_the_baseline_at_version_1() {
     assert_eq!(BASELINE_MIGRATION_VERSION, 1);
     assert_eq!(expected_schema_version(), 1);
+}
+
+/// A function of the schema raises an own SQLSTATE (one with the letter `H`)
+/// for a cause that its caller reads as a typed error. A code that is not in
+/// this list would reach the caller as a refused statement with no meaning.
+#[test]
+fn each_own_sqlstate_that_a_function_raises_has_its_typed_error() {
+    let raised: BTreeSet<&str> = BASELINE_SQL
+        .split("ERRCODE = '")
+        .skip(1)
+        .filter_map(|after| after.split('\'').next())
+        .filter(|code| code.len() == 5 && code.contains('H'))
+        .collect();
+
+    assert_eq!(
+        raised,
+        BTreeSet::from([
+            crate::workflow_engine::hooks::run_end::ENDING_CAUSE_MISSING_SQLSTATE,
+            crate::broker::terminalization::ERROR_CODE_NOT_REGISTERED_SQLSTATE,
+        ])
+    );
 }
 
 #[test]
@@ -1393,7 +1415,7 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         )
         .await
         .expect("read the functions of the schema");
-    assert_eq!(functions.len(), 57);
+    assert_eq!(functions.len(), 62);
     for function in &functions {
         let name: String = function.get(0);
         let config: Vec<String> = function.get(1);
@@ -1418,7 +1440,8 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
                     horsies.horsies_crash_limit_event_data(1::smallint, 3::smallint), \
                     horsies.horsies_feed_event(1::smallint, NULL, NULL, NULL, NULL, NULL, now(), NULL, NULL), \
                     horsies.horsies_feed_workflow_event_data(NULL, NULL, NULL), \
-                    horsies.horsies_id_range_admit(ARRAY[1]); \
+                    horsies.horsies_id_range_admit(ARRAY[1]), \
+                    horsies.horsies_hold_leaf('horsies_task_runs'); \
              ROLLBACK;",
         )
         .await
@@ -1474,16 +1497,19 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         "horsies_begin_wake_up",
         "horsies_crash_limit_detail",
         "horsies_crash_limit_event_data",
+        "horsies_database_failure_delay",
         "horsies_end_task_run",
         "horsies_end_task_run_batch",
         "horsies_end_workflow_run",
         "horsies_enter_workflow_ending",
+        "horsies_failed_wake_ups_in_a_row",
         "horsies_insert_version_move_refused_at_ending",
         "horsies_keep_wake_up_for_fresh_confirmation",
         "horsies_lease_expiry_pass",
         "horsies_next_wake_up_route",
         "horsies_quarantine_workflow_run",
         "horsies_release_attempt",
+        "horsies_release_attempt_to_isolated_route",
         "horsies_release_begun_attempt",
         "horsies_release_unreached_attempt",
         "horsies_release_unreached_wake_up",
@@ -1502,6 +1528,7 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         "horsies_run_limit_shrink_free",
         "horsies_steps_recorded_since",
         "horsies_task_fact_leaf_name",
+        "horsies_wake_up_claim_expiry_pass",
         "horsies_workflow_fact_leaf_name",
         "horsies_workflow_run_is_ending",
     ];

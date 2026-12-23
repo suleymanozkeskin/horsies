@@ -144,19 +144,12 @@ impl LeafStorageProfile {
 /// manager.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PartitionDdl {
-    /// `CREATE TABLE IF NOT EXISTS <class_partition> PARTITION OF <parent> FOR VALUES IN (<class_id>) PARTITION BY RANGE (<range_column>)`
-    CreateClassPartitionRange {
-        parent: SqlIdentifier,
+    /// `CREATE TABLE IF NOT EXISTS <class_partition> (LIKE <parent> INCLUDING DEFAULTS INCLUDING CONSTRAINTS) PARTITION BY RANGE (<range_column>)`:
+    /// the class partition of a period class, not attached yet.
+    CreatePlainClassRange {
         class_partition: SqlIdentifier,
-        class_id: i16,
+        parent: SqlIdentifier,
         range_column: SqlIdentifier,
-    },
-    /// `CREATE TABLE IF NOT EXISTS <class_partition> PARTITION OF <parent> FOR VALUES IN (<class_id>) WITH (<storage>)`
-    CreateClassPartitionForever {
-        parent: SqlIdentifier,
-        class_partition: SqlIdentifier,
-        class_id: i16,
-        storage: LeafStorageProfile,
     },
     /// `CREATE TABLE IF NOT EXISTS <leaf> (LIKE <parent> INCLUDING DEFAULTS INCLUDING CONSTRAINTS) WITH (<storage>)`
     CreatePlainLeafLike {
@@ -172,6 +165,12 @@ pub enum PartitionDdl {
         id_column: SqlIdentifier,
         lower_id: Uuid,
         upper_id: Uuid,
+    },
+    /// `ALTER TABLE <parent> ATTACH PARTITION <class_partition> FOR VALUES IN (<class_id>)`
+    AttachPartitionList {
+        parent: SqlIdentifier,
+        class_partition: SqlIdentifier,
+        class_id: i16,
     },
     /// `ALTER TABLE <class_partition> ATTACH PARTITION <leaf> FOR VALUES FROM ('<lower_id>') TO ('<upper_id>')`
     AttachPartitionRange {
@@ -206,10 +205,10 @@ impl PartitionDdl {
     /// autocommit so statistics refreshes do not hold open transactions.
     pub const fn allowed_in_transaction(&self) -> bool {
         match self {
-            PartitionDdl::CreateClassPartitionRange { .. }
-            | PartitionDdl::CreateClassPartitionForever { .. }
+            PartitionDdl::CreatePlainClassRange { .. }
             | PartitionDdl::CreatePlainLeafLike { .. }
             | PartitionDdl::AddLeafRangeCheck { .. }
+            | PartitionDdl::AttachPartitionList { .. }
             | PartitionDdl::AttachPartitionRange { .. }
             | PartitionDdl::DropTableIfExists { .. } => true,
             PartitionDdl::DetachConcurrently { .. }
@@ -221,10 +220,10 @@ impl PartitionDdl {
     /// The name of the statement in errors and logs.
     pub const fn name(&self) -> &'static str {
         match self {
-            PartitionDdl::CreateClassPartitionRange { .. } => "create_class_partition_range",
-            PartitionDdl::CreateClassPartitionForever { .. } => "create_class_partition_forever",
+            PartitionDdl::CreatePlainClassRange { .. } => "create_plain_class_range",
             PartitionDdl::CreatePlainLeafLike { .. } => "create_plain_leaf_like",
             PartitionDdl::AddLeafRangeCheck { .. } => "add_leaf_range_check",
+            PartitionDdl::AttachPartitionList { .. } => "attach_partition_list",
             PartitionDdl::AttachPartitionRange { .. } => "attach_partition_range",
             PartitionDdl::DetachConcurrently { .. } => "detach_partition_concurrently",
             PartitionDdl::DetachFinalize { .. } => "detach_partition_finalize",
@@ -236,24 +235,14 @@ impl PartitionDdl {
     /// Renders the SQL statement text.
     pub fn sql(&self) -> String {
         match self {
-            PartitionDdl::CreateClassPartitionRange {
-                parent,
+            PartitionDdl::CreatePlainClassRange {
                 class_partition,
-                class_id,
+                parent,
                 range_column,
             } => format!(
-                "CREATE TABLE IF NOT EXISTS horsies.{class_partition} PARTITION OF horsies.{parent} \
-                 FOR VALUES IN ({class_id}) PARTITION BY RANGE ({range_column})"
-            ),
-            PartitionDdl::CreateClassPartitionForever {
-                parent,
-                class_partition,
-                class_id,
-                storage,
-            } => format!(
-                "CREATE TABLE IF NOT EXISTS horsies.{class_partition} PARTITION OF horsies.{parent} \
-                 FOR VALUES IN ({class_id}) WITH ({})",
-                storage.with_clause()
+                "CREATE TABLE IF NOT EXISTS horsies.{class_partition} \
+                 (LIKE horsies.{parent} INCLUDING DEFAULTS INCLUDING CONSTRAINTS) \
+                 PARTITION BY RANGE ({range_column})"
             ),
             PartitionDdl::CreatePlainLeafLike {
                 leaf,
@@ -277,6 +266,14 @@ impl PartitionDdl {
                  CHECK (retention_class_id = {class_id} \
                  AND {id_column} >= '{lower_id}'::uuid \
                  AND {id_column} < '{upper_id}'::uuid)"
+            ),
+            PartitionDdl::AttachPartitionList {
+                parent,
+                class_partition,
+                class_id,
+            } => format!(
+                "ALTER TABLE horsies.{parent} ATTACH PARTITION horsies.{class_partition} \
+                 FOR VALUES IN ({class_id})"
             ),
             PartitionDdl::AttachPartitionRange {
                 class_partition,
@@ -384,34 +381,31 @@ mod tests {
         let lower = Uuid::parse_str("019af9bb-2000-0000-0000-000000000000").unwrap();
         let upper = Uuid::parse_str("019afeda-c000-0000-0000-000000000000").unwrap();
 
-        let class_range = PartitionDdl::CreateClassPartitionRange {
-            parent: identifier("horsies_workflow_run_steps"),
+        let class_range = PartitionDdl::CreatePlainClassRange {
             class_partition: identifier("horsies_workflow_run_steps_c3"),
-            class_id: 3,
+            parent: identifier("horsies_workflow_run_steps"),
             range_column: identifier("workflow_run_id"),
         };
         assert!(class_range.allowed_in_transaction());
-        assert_eq!(class_range.name(), "create_class_partition_range");
+        assert_eq!(class_range.name(), "create_plain_class_range");
         assert_eq!(
             class_range.sql(),
             "CREATE TABLE IF NOT EXISTS horsies.horsies_workflow_run_steps_c3 \
-             PARTITION OF horsies.horsies_workflow_run_steps \
-             FOR VALUES IN (3) PARTITION BY RANGE (workflow_run_id)"
+             (LIKE horsies.horsies_workflow_run_steps INCLUDING DEFAULTS INCLUDING CONSTRAINTS) \
+             PARTITION BY RANGE (workflow_run_id)"
         );
 
-        let class_forever = PartitionDdl::CreateClassPartitionForever {
+        let class_attach = PartitionDdl::AttachPartitionList {
             parent: identifier("horsies_workflow_run_steps"),
-            class_partition: identifier("horsies_workflow_run_steps_c4"),
-            class_id: 4,
-            storage: LeafStorageProfile::WorkflowRunSteps,
+            class_partition: identifier("horsies_workflow_run_steps_c3"),
+            class_id: 3,
         };
-        assert!(class_forever.allowed_in_transaction());
-        assert_eq!(class_forever.name(), "create_class_partition_forever");
+        assert!(class_attach.allowed_in_transaction());
+        assert_eq!(class_attach.name(), "attach_partition_list");
         assert_eq!(
-            class_forever.sql(),
-            "CREATE TABLE IF NOT EXISTS horsies.horsies_workflow_run_steps_c4 \
-             PARTITION OF horsies.horsies_workflow_run_steps \
-             FOR VALUES IN (4) WITH (fillfactor = 63, autovacuum_vacuum_insert_scale_factor = 0)"
+            class_attach.sql(),
+            "ALTER TABLE horsies.horsies_workflow_run_steps \
+             ATTACH PARTITION horsies.horsies_workflow_run_steps_c3 FOR VALUES IN (3)"
         );
 
         let plain_leaf = PartitionDdl::CreatePlainLeafLike {

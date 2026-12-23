@@ -76,7 +76,7 @@ A worker profile has up to three groups of child processes. A task needs the gro
 | `SharedThreadProcesses` | `Execution.SHARED` + `def` | `count`, `seats_per_process` 1 to 256, `max_drain_time`, `database_step_connections` |
 | `IsolatedProcesses` | `Execution.ISOLATED` | `count` 1 to 1,024 |
 
-`database_step_connections` (default 0, at most `Database.pool_size`) is a number that `horsies check --live` adds to the connections of each shared child. `ctx.run_database_step` uses the pool of its child with every value, also with 0.
+`database_step_connections` (default 0, at most `Database.pool_size`) is a number that `horsies check --live` adds to the connections of each shared child. `ctx.run_database_step` uses these connections and holds none of the wake-ups. With 0 it uses the pool of its child.
 
 ```python
 from horsies import ChildProcessStart, Cluster, IsolatedProcesses, ParentCpu, SharedThreadProcesses
@@ -223,6 +223,7 @@ async def run_check_example(url: str) -> None:
 ## Test runtime
 
 `TestRuntime` runs the engine in the process on a real PostgreSQL test database. It has a clock that the test moves and fault switches.
+A task body has the timeout, the stop request and the cancel grace that a worker gives it. These times pass in real time, not on the test clock.
 Use a database that holds nothing else: `create` makes a fresh schema, refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`)
 and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `async with runtime:` drops the schema.
 
