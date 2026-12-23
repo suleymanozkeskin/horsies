@@ -187,6 +187,7 @@ impl ClientCore {
                 NotConnected::AttemptFailed(_)
                 | NotConnected::BoundPassed
                 | NotConnected::Closed
+                | NotConnected::Defect(_)
                 | NotConnected::AttemptLost
                 | NotConnected::SchemaStopped(_),
             ) => None,
