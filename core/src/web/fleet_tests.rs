@@ -538,7 +538,7 @@ async fn an_unreadable_worker_snapshot_refuses_only_the_workers_part_and_names_t
 #[tokio::test]
 async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
     use crate::core::task::ExecutionMode;
-    use crate::telemetry::fleet::ClassKey;
+    use crate::telemetry::fleet::{ClassKey, ClusterCap, SeatedWork};
     use crate::telemetry::labels::LiveTaskStatus;
     use crate::test_support::sql;
 
@@ -570,6 +570,16 @@ async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
         .await
         .expect("update attempt state");
     }
+    // One permit of the capped queue is in use.
+    sql::query(
+        "UPDATE horsies.horsies_queue_permit_stripes s SET free = s.free - 1 \
+          FROM horsies.horsies_queue_permit_pools p \
+          JOIN horsies.horsies_queues q ON q.queue_id = p.queue_id \
+         WHERE s.pool_id = p.pool_id AND s.stripe = 1 AND q.name = 'capped'",
+    )
+    .execute(&fx.pool)
+    .await
+    .expect("take a permit");
 
     let reading = read_fleet(&fx.core).await;
     assert!(
@@ -607,6 +617,23 @@ async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
     assert!(tasks
         .other
         .contains(&(default_iso, LiveTaskStatus::Running, 1)));
+    let caps: Vec<(&str, u64)> = tasks
+        .caps
+        .queues
+        .iter()
+        .map(|(queue, cap)| (queue.as_str(), cap.in_use))
+        .collect();
+    assert_eq!(caps, [("capped", 1)]);
+    assert_eq!(tasks.caps.cluster, ClusterCap::NoCap);
+    assert_eq!(
+        tasks.seated,
+        [SeatedWork {
+            worker_id: fx.ids.worker_id,
+            execution: ExecutionMode::Isolated,
+            count: 1,
+        }],
+        "a claimed attempt has no seat yet"
+    );
 }
 
 #[tokio::test]

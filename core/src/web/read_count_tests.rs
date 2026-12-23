@@ -196,7 +196,7 @@ async fn the_fleet_is_read_once_for_all_viewers_and_the_pauses_with_each_request
     let after_second = sent();
 
     assert_eq!(status, StatusCode::OK, "{first}");
-    assert_eq!((after_first - before, after_second - after_first), (12, 1));
+    assert_eq!((after_first - before, after_second - after_first), (13, 1));
     let waiting = &first["waiting_tasks"];
     assert_eq!(waiting["kind"], "READ", "{first}");
     let sent_task =
