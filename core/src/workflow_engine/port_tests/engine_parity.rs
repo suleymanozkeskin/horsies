@@ -983,10 +983,11 @@ enum Difference {
     CauseOfADirectEnd,
     ResultWithNoOutput,
     ErrorOfARunWhoseStepFailed,
+    RunningStepsOfAFailure,
 }
 
 /// Every difference that is meant, with its reason.
-const MEANT_TO_DIFFER: [(Difference, &str); 7] = [
+const MEANT_TO_DIFFER: [(Difference, &str); 8] = [
     (
         Difference::TimeOfASignalWait,
         "The code of a durable function reads that the time of its wait passed; a node has no \
@@ -1022,6 +1023,14 @@ const MEANT_TO_DIFFER: [(Difference, &str); 7] = [
         "A graph fails by its end rule (END_JOIN_NOT_MET), a durable function with the error \
          that its code returns.",
     ),
+    (
+        Difference::RunningStepsOfAFailure,
+        "Nobody asked for the stop of a graph that fails by its end rule, so its running \
+         attempts finish; the code of a durable function returned, and nothing can read its \
+         open steps any more, so they are stopped. The two forms then end a running step in \
+         different ways, so no case here has one: `run_end_rules` has it for a graph, and \
+         `durable::run_end_tests` for a durable function.",
+    ),
 ];
 
 // The stored codes that the differences name.
@@ -1037,6 +1046,9 @@ const STEP_CHANGE: i16 = WorkflowEventKind::NonTaskStepChange.to_db_code();
 const RUN_ENDED: i16 = WorkflowStateChangeCause::Ended.to_db_code();
 const RUN_RETURNED: i16 = WorkflowStateChangeCause::EndingByReturn.to_db_code();
 const RUN_COMPLETED: i16 = WorkflowRunState::Completed.to_db_code();
+const RUN_FAILED: i16 = WorkflowRunState::Failed.to_db_code();
+const RUNNING_STEPS_FINISH: i16 = EndingTaskPolicy::WaitingOrClaimedOnly.to_db_code();
+const RUNNING_STEPS_STOP: i16 = EndingTaskPolicy::IncludeRunning.to_db_code();
 /// The outcome kind of a step that has a value.
 const HAS_A_VALUE: i16 = 1;
 
@@ -1082,6 +1094,15 @@ impl Difference {
                 let run = &mut graph.run[0];
                 if run["error"] == "END_JOIN_NOT_MET" {
                     run["error"] = json!("USER_ERR");
+                }
+            }
+            Self::RunningStepsOfAFailure => {
+                let run = &mut graph.run[0];
+                if run["state"] == RUN_FAILED
+                    && run["ending_cause"] == RUN_RETURNED
+                    && run["ending_task_policy"] == RUNNING_STEPS_FINISH
+                {
+                    run["ending_task_policy"] = json!(RUNNING_STEPS_STOP);
                 }
             }
         }
@@ -1311,12 +1332,6 @@ cases! {
         Case::of(
             Step::TaskBesideAnother(TaskStep::of(TASK)),
             &[WakeUps, Begin, FAILED, WakeUps],
-        )
-        .that_needs_the_value();
-    a_run_that_fails_while_another_step_runs =>
-        Case::of(
-            Step::TaskBesideAnother(TaskStep::of(TASK)),
-            &[WakeUps, Begin, Begin, FAILED, WakeUps, COMPLETED, WakeUps],
         )
         .that_needs_the_value();
     a_run_that_is_paused_before_its_first_wake_up =>
