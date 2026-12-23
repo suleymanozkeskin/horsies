@@ -1418,23 +1418,6 @@
       ]
     },
     {
-      "name": "form_StepStateNotice_PENDING",
-      "wire": [
-        "FeedNotice",
-        [
-          "WorkflowRun",
-          [
-            "StepRecorded",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            1,
-            1,
-            "QUEUED_TASK",
-            "PENDING"
-          ]
-        ]
-      ]
-    },
-    {
       "name": "form_StepStateNotice_READY",
       "wire": [
         "FeedNotice",
@@ -2422,24 +2405,6 @@
             [
               "BuiltIn",
               "TASK_NOT_FOUND"
-            ]
-          ]
-        ]
-      ]
-    },
-    {
-      "name": "code_BuiltInCode_UNHANDLED_EXCEPTION",
-      "wire": [
-        "FeedNotice",
-        [
-          "TaskRun",
-          [
-            "Ended",
-            "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "FAILED",
-            [
-              "BuiltIn",
-              "UNHANDLED_EXCEPTION"
             ]
           ]
         ]

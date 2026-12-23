@@ -263,18 +263,24 @@ fn event_with(goal: &Form) -> AnyEvent {
     decode_event(&wire).unwrap_or_else(|refusal| panic!("{goal:?}: {wire}: {refusal:?}"))
 }
 
-/// One vector for each form of the contract that none of `written` holds, in the order of the forms.
+/// The vectors of the forms that none of `written` holds, in the order of the forms. A form that an earlier one of them
+/// holds gets none, so no two vectors are the same event.
 pub(super) fn form_vectors(written: &[(String, AnyEvent)]) -> Vec<(String, AnyEvent)> {
-    let mut reached = BTreeSet::new();
-    for (_, event) in written {
-        reached.extend(forms_of_event(
-            &encode_event(event).expect("a vector encodes"),
-        ));
+    let forms_of =
+        |event: &AnyEvent| forms_of_event(&encode_event(event).expect("a vector encodes"));
+    let mut reached: BTreeSet<Form> = written
+        .iter()
+        .flat_map(|(_, event)| forms_of(event))
+        .collect();
+    let mut made = Vec::new();
+    for goal in all_forms() {
+        if !reached.contains(&goal) {
+            let event = event_with(&goal);
+            reached.extend(forms_of(&event));
+            made.push((goal.vector_name(), event));
+        }
     }
-    all_forms()
-        .difference(&reached)
-        .map(|goal| (goal.vector_name(), event_with(goal)))
-        .collect()
+    made
 }
 
 /// A new variant, value or code of the contract without a vector fails here, and a client that does not read it fails
