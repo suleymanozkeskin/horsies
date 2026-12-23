@@ -30,6 +30,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::live_call::CodeAtStep;
 use crate::catalog::{DeployCode, QuarantineReason};
 use crate::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
 use crate::core::history::rerun::SqlStateCode;
@@ -304,10 +305,18 @@ pub enum QuarantineDetail {
         place: CodePlace,
         message: DetailText,
     },
-    /// 2: the code's call differs from the recorded step.
-    JournalMismatch { step_seq: i32, cause: DetailText },
-    /// 3: the input of a recorded step changed.
-    StepInputChanged { step_seq: i32, cause: DetailText },
+    /// 2: the code does something else at the recorded step.
+    JournalMismatch {
+        step_seq: i32,
+        cause: DetailText,
+        code_now: CodeAtStep,
+    },
+    /// 3: the code makes the call of a recorded step with another input.
+    StepInputChanged {
+        step_seq: i32,
+        cause: DetailText,
+        code_now: CodeAtStep,
+    },
     /// 4: the wake-ups crashed up to the crash limit.
     WakeUpCrashLimitReached { crash_count: i16, crash_limit: i16 },
     /// 5: a step whose definition is outside the version's `step_definitions`.
@@ -430,18 +439,20 @@ impl QuarantineDetail {
 
     /// The detail of a call that differs from its recorded step (reason 2).
     /// Pure.
-    pub fn journal_mismatch(step_seq: i32, cause: &str) -> Self {
+    pub fn journal_mismatch(step_seq: i32, cause: &str, code_now: CodeAtStep) -> Self {
         Self::JournalMismatch {
             step_seq,
             cause: DetailText::cut(cause),
+            code_now,
         }
     }
 
     /// The detail of a recorded step whose input changed (reason 3). Pure.
-    pub fn step_input_changed(step_seq: i32, cause: &str) -> Self {
+    pub fn step_input_changed(step_seq: i32, cause: &str, code_now: CodeAtStep) -> Self {
         Self::StepInputChanged {
             step_seq,
             cause: DetailText::cut(cause),
+            code_now,
         }
     }
 
@@ -717,18 +728,23 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
         D::WorkflowCodeRaised { place, message } => {
             format!("{} raised: {}", place_words(*place), message.as_str())
         }
-        D::JournalMismatch { step_seq, cause } | D::StepInputChanged { step_seq, cause } => {
+        D::JournalMismatch {
+            step_seq, cause, ..
+        }
+        | D::StepInputChanged {
+            step_seq, cause, ..
+        } => {
             format!("step {step_seq}: {}", cause.as_str())
         }
         D::WakeUpCrashLimitReached {
             crash_count,
             crash_limit,
-        } => format!("the wake-up crash count reached {crash_count}; the crash limit is {crash_limit}"),
+        } => render_crash_limit(*crash_count, *crash_limit),
         D::StepNotInDefinitions {
             step_seq,
             target,
             miss,
-        } => format!("step {step_seq} runs {}, which {}", target_words(target), miss_words(*miss)),
+        } => render_missed_step(*step_seq, target, *miss),
         D::SegmentFull {
             step_seq,
             segment,
@@ -751,19 +767,13 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
             suspended_step,
             next_call,
         } => render_swallowed_suspend(*suspended_step, *next_call),
-        D::EndHookTargetNotInDefinitions { step_seq, target } => format!(
-            "step {step_seq} declares an end hook on {}, which is not registered",
-            target_words(target)
-        ),
+        D::EndHookTargetNotInDefinitions { step_seq, target } => render_end_hook(*step_seq, target),
         D::StepStartDeploymentProblem {
             step_seq,
             call,
             deploy_code,
-        } => format!("step {step_seq} ({}): {}", call_words(*call), deploy_code.as_str()),
-        D::ObservedRunNotInDefinitions { step_seq, target } => format!(
-            "step {step_seq} names a run of {}, which the version's observed_definitions do not list",
-            target_words(target)
-        ),
+        } => render_start_problem(*step_seq, *call, *deploy_code),
+        D::ObservedRunNotInDefinitions { step_seq, target } => render_observed(*step_seq, target),
         D::SentRunNotInDefinitions {
             step_seq,
             call,
@@ -778,10 +788,51 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
             requested_version,
             signal,
         } => render_dropped_signal(*requested_version, signal),
-        D::NewSegmentChangesRunLimit { requested_version } => {
-            render_refused_segment(*requested_version, "has another run limit than the version of the run")
-        }
+        D::NewSegmentChangesRunLimit { requested_version } => render_refused_segment(
+            *requested_version,
+            "has another run limit than the version of the run",
+        ),
     }
+}
+
+/// The text of a run whose wake-ups crashed up to the limit. Pure.
+fn render_crash_limit(crash_count: i16, crash_limit: i16) -> String {
+    format!("the wake-up crash count reached {crash_count}; the crash limit is {crash_limit}")
+}
+
+/// The text of a step whose target the version cannot run. Pure.
+fn render_missed_step(step_seq: i32, target: &DetailTarget, miss: StepDefinitionMiss) -> String {
+    format!(
+        "step {step_seq} runs {}, which {}",
+        target_words(target),
+        miss_words(miss)
+    )
+}
+
+/// The text of a step whose start met a problem of the deployment. Pure.
+fn render_start_problem(step_seq: i32, call: StepCallKind, deploy_code: DeployCode) -> String {
+    format!(
+        "step {step_seq} ({}): {}",
+        call_words(call),
+        deploy_code.as_str()
+    )
+}
+
+/// The text of an end hook on a target that is not registered. Pure.
+fn render_end_hook(step_seq: i32, target: &DetailTarget) -> String {
+    format!(
+        "step {step_seq} declares an end hook on {}, which is not registered",
+        target_words(target)
+    )
+}
+
+/// The text of a step that reads a run of a definition that the version does not
+/// list. Pure.
+fn render_observed(step_seq: i32, target: &DetailTarget) -> String {
+    format!(
+        "step {step_seq} names a run of {}, which the version's observed_definitions do not list",
+        target_words(target)
+    )
 }
 
 /// The text of a recorded send or start on a target that is not registered.

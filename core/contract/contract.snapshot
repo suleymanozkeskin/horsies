@@ -568,6 +568,7 @@ column horsies_workflow_runs.intended_end smallint NULL NO DEFAULT
 column horsies_workflow_runs.key_digest uuid NULL NO DEFAULT
 column horsies_workflow_runs.key_text bytea NULL NO DEFAULT
 column horsies_workflow_runs.limit_key_digest uuid NULL NO DEFAULT
+column horsies_workflow_runs.limit_place_taken_at timestamp with time zone NULL NO DEFAULT
 column horsies_workflow_runs.next_ended_rank integer NOT NULL NO DEFAULT
 column horsies_workflow_runs.open_steps integer NOT NULL NO DEFAULT
 column horsies_workflow_runs.origin smallint NOT NULL NO DEFAULT
@@ -983,6 +984,7 @@ constraint horsies_workflow_runs.horsies_workflow_runs_input_length CHECK ((octe
 constraint horsies_workflow_runs.horsies_workflow_runs_intended_end_by_state CHECK ((((state = ANY ('{4,5}'::smallint[])) AND (intended_end IS NOT NULL) AND ((intended_end >= 7) AND (intended_end <= 10))) OR ((state <> ALL ('{4,5}'::smallint[])) AND (intended_end IS NULL))))
 constraint horsies_workflow_runs.horsies_workflow_runs_key_text_pair CHECK ((((key_text IS NULL) = (key_digest IS NULL)) AND ((key_text IS NULL) OR ((octet_length(key_text) >= 1) AND (octet_length(key_text) <= 1024)))))
 constraint horsies_workflow_runs.horsies_workflow_runs_limit_pair CHECK (((run_limit_id IS NULL) = (limit_key_digest IS NULL)))
+constraint horsies_workflow_runs.horsies_workflow_runs_limit_place_taken CHECK (((limit_place_taken_at IS NULL) OR ((run_limit_id IS NOT NULL) AND (ended_at IS NOT NULL) AND (limit_place_taken_at <= ended_at))))
 constraint horsies_workflow_runs.horsies_workflow_runs_origin_shape CHECK (((origin = ANY ('{1,2,3,4,5,6,7}'::smallint[])) AND ((origin = 3) = (parent_workflow_run_id IS NOT NULL)) AND ((origin <> 2) OR (key_digest IS NULL)) AND ((origin = 4) = (rerun_of_workflow_run_id IS NOT NULL)) AND ((rerun_of_workflow_run_id IS NULL) = (rerun_root_workflow_run_id IS NULL)) AND (((origin = 5) AND (started_by_workflow_run_id IS NOT NULL) AND (started_by_step_seq IS NOT NULL)) OR ((origin = 4) AND ((started_by_workflow_run_id IS NULL) = (started_by_step_seq IS NULL))) OR ((origin = 7) AND (started_by_workflow_run_id IS NOT NULL) AND (started_by_step_seq IS NULL)) OR ((origin <> ALL ('{4,5,7}'::smallint[])) AND (started_by_workflow_run_id IS NULL) AND (started_by_step_seq IS NULL))) AND ((origin = 6) = (hook_of_workflow_run_id IS NOT NULL)) AND ((origin = 6) = (hook_index IS NOT NULL)) AND ((hook_of_step_seq IS NULL) OR (origin = 6)) AND ((hook_index IS NULL) OR ((hook_index >= 1) AND (hook_index <= 8)))))
 constraint horsies_workflow_runs.horsies_workflow_runs_outcome_by_state CHECK (((result_or_error IS NULL) OR (state = ANY ('{7,8}'::smallint[])) OR ((state = ANY ('{4,5}'::smallint[])) AND (intended_end = ANY ('{7,8}'::smallint[])))))
 constraint horsies_workflow_runs.horsies_workflow_runs_parent_shape CHECK ((((parent_workflow_run_id IS NULL) = (parent_step_seq IS NULL)) AND ((origin = ANY ('{3,6}'::smallint[])) = (depth > 0)) AND ((depth > 0) OR (root_workflow_run_id = id)) AND ((origin <> 6) OR (root_workflow_run_id <> id))))
