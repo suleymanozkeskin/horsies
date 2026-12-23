@@ -734,6 +734,8 @@ pub enum NotifyChannel {
     Exact(&'static str),
     /// The channel is this prefix followed by the number of a claim route.
     RoutePrefix(&'static str),
+    /// The channel is this prefix followed by the number of a worker.
+    WorkerPrefix(&'static str),
 }
 
 /// One notice channel of the database of horsies, and its payload in words.
@@ -747,7 +749,7 @@ pub struct NotifyDeclaration {
 /// schema functions and of the core. A test compares the list with the functions
 /// and with the channel names of the core. Each channel also carries the gap
 /// notice ([`GAP_NOTICE_PROTOCOL`]).
-pub const NOTIFY_DECLARATIONS: [NotifyDeclaration; 10] = [
+pub const NOTIFY_DECLARATIONS: [NotifyDeclaration; 11] = [
     NotifyDeclaration {
         channel: NotifyChannel::Exact("horsies_app_outbox"),
         payload: "app_database_name",
@@ -777,6 +779,10 @@ pub const NOTIFY_DECLARATIONS: [NotifyDeclaration; 10] = [
         payload: "arrival or change",
     },
     NotifyDeclaration {
+        channel: NotifyChannel::WorkerPrefix("horsies_worker_"),
+        payload: "declared_dead",
+    },
+    NotifyDeclaration {
         channel: NotifyChannel::Exact("run_change"),
         payload: "workflow_run_id",
     },
@@ -794,6 +800,7 @@ fn notify_item(declaration: &NotifyDeclaration) -> ProtocolItem {
     let channel = match declaration.channel {
         NotifyChannel::Exact(name) => name.to_owned(),
         NotifyChannel::RoutePrefix(prefix) => format!("{prefix}<route_id>"),
+        NotifyChannel::WorkerPrefix(prefix) => format!("{prefix}<worker_id>"),
     };
     ProtocolItem(format!("notify {channel} payload {}", declaration.payload))
 }

@@ -21,6 +21,7 @@ async function beatOf(app: H.Horsies, worker: H.WorkerId): Promise<Date> {
   const health = await app.ops.health();
 
   // guarantee: B23
+  // guarantee: L17
   assert.equal(health.kind, "FOUND", JSON.stringify(health));
 
   if (health.kind !== "FOUND") {
@@ -103,10 +104,11 @@ describe("FLT-09 recovery bound", () => {
         console.log(
           `FLT-09: ended ${String(afterLastBeat)} ms after the last beat, ${String(afterKill)} ms after the kill`,
         );
-        // No earlier than the death span after the last beat; within the death span, three beat intervals and the slack.
+        // No earlier than the death span and the settle span after the last beat; within both, a few beat intervals and the
+        // slack.
         assert.ok(
-          afterLastBeat >= helpersI.DEATH_SPAN_OF_PROFILE_MS,
-          `the attempt ended ${String(afterLastBeat)} ms after the last beat, before the death span ${String(helpersI.DEATH_SPAN_OF_PROFILE_MS)} ms`,
+          afterLastBeat >= helpersI.RECOVERY_SPAN_OF_PROFILE_MS,
+          `the attempt ended ${String(afterLastBeat)} ms after the last beat, before the death and settle spans ${String(helpersI.RECOVERY_SPAN_OF_PROFILE_MS)} ms`,
         );
         assert.ok(
           afterKill <= END_AFTER_KILL_BOUND_MS,

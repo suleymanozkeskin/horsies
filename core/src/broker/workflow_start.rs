@@ -35,7 +35,7 @@ mod tests {
         RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
         SignalDeclaration, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
         WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
-        TEST_DURABLE_SEGMENT_STEPS,
+        TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
     };
     use crate::broker::repeat::{
         repeat_workflow_start, repeat_workflow_start_batch, OutcomeUnknownWorkflowStart,
@@ -102,6 +102,7 @@ mod tests {
                 process_name: "wf-test-worker".to_owned(),
                 capabilities: vec![1],
                 death_span: TEST_DEATH_SPAN,
+                settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
@@ -1677,6 +1678,7 @@ mod tests {
                 process_name: "cycle-worker".to_owned(),
                 capabilities: vec![1],
                 death_span: TEST_DEATH_SPAN,
+                settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
@@ -1784,6 +1786,7 @@ mod tests {
                 process_name: "cycle-worker-2".to_owned(),
                 capabilities: vec![1],
                 death_span: TEST_DEATH_SPAN,
+                settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
             },
             workflows: vec![bad_decl.to_workflow_declaration().unwrap()],

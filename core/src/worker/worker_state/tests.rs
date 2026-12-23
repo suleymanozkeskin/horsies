@@ -9,7 +9,7 @@ use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
-    TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
@@ -48,6 +48,7 @@ fn worker_req(name: &str) -> RegistrationRequest {
             process_name: name.to_owned(),
             capabilities: vec![1],
             death_span: TEST_DEATH_SPAN,
+            settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,

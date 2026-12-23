@@ -24,7 +24,7 @@ use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, SignalDeclaration,
     TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkerIdentity,
     WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
+    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
 };
 use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
@@ -120,6 +120,7 @@ impl DurableFixture {
                     process_name: "durable-test-worker".to_owned(),
                     capabilities: vec![1, 2, 3],
                     death_span: TEST_DEATH_SPAN,
+                    settle_span: TEST_SETTLE_SPAN,
                     claim_lease: TEST_CLAIM_LEASE,
                 },
                 prefetch_buffer: 0,

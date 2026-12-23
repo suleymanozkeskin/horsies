@@ -17,7 +17,7 @@ Each attempt of a task run has two facts that task code passes to other systems:
 
 An attempt can still write after horsies started a later attempt of its task run:
 
-- The reaper ends a running attempt of a dead worker with `ATTEMPT_LOST_WITH_WORKER`. The retry policy can then start a later attempt.
+- The reaper ends a running attempt of a dead worker with `ATTEMPT_LOST_WITH_WORKER`. The retry policy can then start a later attempt. A machine that stood still longer than the [settle span](/horsies/workers/heartbeats-recovery/) after that can still run the earlier attempt.
 - A child process of a frozen worker ends itself when its lease passes, with exit code 83. Until then it can run code.
 - A request that the first attempt sent to another system can arrive after the later attempt started.
 

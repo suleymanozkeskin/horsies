@@ -44,7 +44,7 @@ use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, QueueDeclaration,
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind, WorkerIdentity,
     WorkflowDeclaration, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN,
+    TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::core::history::commands::CoverageOptions;
 use crate::test_support::TestDatabase;
@@ -211,6 +211,7 @@ async fn start_fixture() -> StartFixture {
             process_name: "start-statement-worker".to_owned(),
             capabilities: vec![1],
             death_span: TEST_DEATH_SPAN,
+            settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
