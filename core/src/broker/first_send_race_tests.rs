@@ -19,7 +19,9 @@ use crate::broker::enqueue_task::{
     send_task, NoticeDrain, SendItemOutcome, SendMode, SendTaskError,
 };
 use crate::broker::pools::session_core_pool_for_test_url;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::core::history::enqueue::{
+    prepare_task_send, OptionSource, PrepareSendConfig, TaskSendItem,
+};
 use crate::core::task::SendOnce;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -62,6 +64,7 @@ async fn race_under_key(
         sends.spawn(async move {
             let mut item = TaskSendItem::new("plain_task", class, b"{}".to_vec());
             item.priority = priority;
+            item.priority_source = OptionSource::Caller;
             item.once = Some(SendOnce::new(key, 3600).expect("a key of 1 to 255 bytes"));
             let prepared =
                 prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare send");

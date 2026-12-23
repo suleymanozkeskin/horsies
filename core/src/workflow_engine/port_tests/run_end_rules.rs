@@ -558,6 +558,49 @@ async fn a_signal_to_a_run_that_was_paused_before_its_build_does_not_wake_it_up_
     h.teardown().await;
 }
 
+/// The build gives a signal that came before it to the wait, so its wake-up is the
+/// only one that the signal needs. A signal that no wait takes stays buffered and
+/// makes no wake-up due either.
+#[tokio::test]
+async fn a_signal_before_the_build_of_a_run_makes_no_wake_up_due_after_the_build() {
+    const WAKE_UPS_TRIED: usize = 10;
+    let cfg = HarnessConfig::default().with_workflow(
+        WorkflowSpecConfig::graph("wf.sig")
+            .with_signal("approval", 4)
+            .with_signal("note", 4),
+    );
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.register_builder("wf.sig", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::signal_wait(1, "approval", approval_wait(3600), vec![]),
+                GraphNodeSpec::task(
+                    2,
+                    "after_approval",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![GraphEdge::succeeded(1)],
+                ),
+            ],
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        })
+    });
+
+    let run = h.start_graph("wf.sig", 1, br#"{}"#).await;
+    for name in ["approval", "note"] {
+        send_test_signal(&h, run, "wf.sig", name, br#"{"ok":true}"#)
+            .await
+            .expect("a run accepts a signal before its build");
+    }
+
+    assert_eq!(wake_ups_until_idle(&h, WAKE_UPS_TRIED).await, 1);
+    assert_eq!(
+        step_of(&h, run, "approval").await.state,
+        WorkflowStepState::Succeeded,
+        "the build gives the signal to the wait"
+    );
+    h.teardown().await;
+}
+
 fn approval_wait(seconds: u64) -> GraphSignalWaitNodeSpec {
     GraphSignalWaitNodeSpec {
         signal_name: "approval".to_owned(),

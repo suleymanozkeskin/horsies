@@ -114,7 +114,7 @@ impl AsyncTaskFn for LeavesWork {
 }
 
 /// Reads frames of `child` until `is_report` takes one.
-async fn until_reported(child: &mut ChildFrames, is_report: fn(&ChildFrame) -> bool) {
+pub(super) async fn until_reported(child: &mut ChildFrames, is_report: fn(&ChildFrame) -> bool) {
     for _ in 0..MAX_CHILD_FRAMES {
         let frame = child.next().await;
         if is_report(&frame) {

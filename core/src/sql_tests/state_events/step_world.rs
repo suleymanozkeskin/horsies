@@ -379,9 +379,9 @@ fn next_work(state: StepState) -> NextWork {
     };
     let goes_on = match standing {
         Standing::Active | Standing::Ending(_) => NextWork::NothingWakesTheOwner,
-        Standing::Paused => NextWork::Send(StepEvent::Command(OwnerCommand::Resume)),
+        Standing::Paused(_) => NextWork::Send(StepEvent::Command(OwnerCommand::Resume)),
         Standing::Quarantined
-        | Standing::QuarantinedWhilePaused
+        | Standing::QuarantinedWhilePaused(_)
         | Standing::QuarantinedWhileEnding(_) => {
             NextWork::Send(StepEvent::Command(OwnerCommand::Unblock))
         }

@@ -28,13 +28,13 @@ use super::cancel_tests::{
 use super::seats::{
     seat_threads_for_test, serve_shared_async, serve_shared_thread, PollWatch, TaskServeEnd,
 };
-use super::stuck_hold_tests::{begun_wake_up, wake_up_context, wake_up_frame};
+use super::stuck_hold_tests::{begun_wake_up, until_reported, wake_up_context, wake_up_frame};
 use super::ChildStartHook;
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, RawTaskResult};
 use crate::host::{AppCode, AppCodeParts, AppCodec, WorkflowCode};
 use crate::test_support::LogCapture;
-use crate::worker::executor::protocol::{ParentFrame, RunLease, RunRef};
+use crate::worker::executor::protocol::{ChildFrame, ParentFrame, RunLease, RunRef};
 use crate::worker::executor::wake_up_host::BodyHosting;
 
 /// The seats of the child of a test.
@@ -160,30 +160,35 @@ fn code_with_no_workflow() -> AppCode {
 }
 
 /// A child that was started after a deploy can miss the version of a wake-up that
-/// its worker claimed before it. The seat panics before the engine starts, and
-/// the child ends itself at once.
+/// its worker claimed before it. It says so and serves on: the worker gives the
+/// wake-up back, and nobody is blamed.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_shared_child_without_the_code_of_a_wake_up_ends_itself() {
+async fn a_shared_child_without_the_code_of_a_wake_up_reports_it_and_serves_on() {
     let (harness, begun) = Box::pin(begun_wake_up()).await;
-    let (context, _child) =
+    let (context, mut child) =
         wake_up_context(&harness, code_with_no_workflow(), BodyHosting::RuntimeTasks);
     let (parent, mut frames) = mpsc::channel(FRAME_BOUND);
-    parent
-        .send(ParentFrame::SharedRunWakeUp {
-            dispatch: dispatch(1),
-            wake_up: wake_up_frame(&begun),
-            run_lease: RunLease::NotEnforced,
-        })
-        .await
-        .expect("the channel takes a frame");
     let watch = PollWatch::without_thread(Instant::now());
     let serve = Box::pin(serve_shared_async(context, watch, &mut frames, SEATS));
+    let frame = ParentFrame::SharedRunWakeUp {
+        dispatch: dispatch(1),
+        wake_up: wake_up_frame(&begun),
+        run_lease: RunLease::NotEnforced,
+    };
+    let script = async move {
+        parent.send(frame).await.expect("the serve loop reads");
+        until_reported(&mut child, |frame| {
+            matches!(frame, ChildFrame::WakeUpCodeMissing(missing)
+                if missing.dispatch == Some(dispatch(1)))
+        })
+        .await;
+        assert!(!parent.is_closed(), "the child serves on");
+    };
 
-    let end = tokio::time::timeout(END_WAIT, serve)
+    let (end, ()) = tokio::time::timeout(END_WAIT, async { tokio::join!(serve, script) })
         .await
-        .expect("a child without the code of a wake-up ends itself");
+        .expect("the child reports the missing code and ends when its parent is gone");
 
-    assert_eq!(end, TaskServeEnd::EnginePanicked);
-    drop(parent);
+    assert_eq!(end, TaskServeEnd::ParentGone);
     harness.teardown().await;
 }

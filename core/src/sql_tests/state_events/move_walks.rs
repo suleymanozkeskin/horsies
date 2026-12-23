@@ -15,7 +15,7 @@ use super::move_machine::MoveMachine;
 use super::move_table::{
     move_starts, move_table, Move, MoveEntry, MoveState, MovingRun, Record, MOVE_EVENTS,
 };
-use super::standing::{Ending, EndsAs, RunningSteps, Standing};
+use super::standing::{Ending, EndsAs, PausedBy, RunningSteps, Standing};
 use super::walk::{reached, walk, Share};
 
 /// The walk is divided over this many databases, which run at the same time.
@@ -31,9 +31,9 @@ const fn ending_to(to: EndsAs) -> Ending {
 
 const STANDINGS: [Standing; 8] = [
     Standing::Active,
-    Standing::Paused,
+    Standing::Paused(PausedBy::Itself),
     Standing::Quarantined,
-    Standing::QuarantinedWhilePaused,
+    Standing::QuarantinedWhilePaused(PausedBy::Itself),
     Standing::Ending(ending_to(EndsAs::Cancelled)),
     Standing::Ending(ending_to(EndsAs::Expired)),
     Standing::QuarantinedWhileEnding(ending_to(EndsAs::Cancelled)),
@@ -88,9 +88,9 @@ fn why_never(run: MovingRun) -> Option<&'static str> {
         }
         Standing::Ending(ending) => why_never_ending(ending, run.entry),
         Standing::Quarantined
-        | Standing::QuarantinedWhilePaused
+        | Standing::QuarantinedWhilePaused(_)
         | Standing::QuarantinedWhileEnding(_) => why_never_quarantined(run),
-        Standing::Active | Standing::Paused => why_never_open(run),
+        Standing::Active | Standing::Paused(_) => why_never_open(run),
     }
 }
 
