@@ -116,10 +116,8 @@ const REFUSE_THE_SECOND_CHUNK: &str = "\
     CREATE TRIGGER refuse_two BEFORE INSERT ON horsies.horsies_task_run_output \
         FOR EACH ROW EXECUTE FUNCTION public.refuse_two()";
 
-/// Expected failure: the core reports a refused write as done, so the next write leaves a gap in the chunk numbers,
-/// and the gap ends the attempt.
+/// The database numbers the chunks that it keeps, so a refused write leaves no gap and the attempt goes on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[should_panic(expected = "the end of the attempt after a refused write")]
 async fn a_write_that_the_database_refused_does_not_end_the_attempt_at_the_next_write() {
     let database = TestDatabase::create().await;
     let (end, chunks) =

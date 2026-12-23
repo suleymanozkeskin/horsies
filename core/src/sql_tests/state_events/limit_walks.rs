@@ -15,7 +15,7 @@ use super::limit_table::{
     limit_events, limit_starts, limit_table, Deadline, Holder, LimitState, LimitedRun,
     ParentCancel, Place,
 };
-use super::standing::{Ending, EndsAs, RunningSteps, Standing};
+use super::standing::{Ending, EndsAs, PausedBy, RunningSteps, Standing};
 use super::walk::{reached, walk, Share};
 
 const PLACES: [Place; 5] = [
@@ -27,7 +27,7 @@ const PLACES: [Place; 5] = [
 ];
 
 fn every_limited_run() -> Vec<LimitedRun> {
-    let mut standings = vec![Standing::Active, Standing::Paused];
+    let mut standings = vec![Standing::Active, Standing::Paused(PausedBy::Itself)];
     for to in [EndsAs::Failed, EndsAs::Cancelled] {
         for running_steps in [RunningSteps::Finish, RunningSteps::Stop] {
             standings.push(Standing::Ending(Ending { to, running_steps }));
@@ -59,9 +59,9 @@ fn why_never(run: LimitedRun) -> Option<&'static str> {
     let ending = match run.standing {
         Standing::Ending(ending) | Standing::QuarantinedWhileEnding(ending) => Some(ending),
         Standing::Active
-        | Standing::Paused
+        | Standing::Paused(_)
         | Standing::Quarantined
-        | Standing::QuarantinedWhilePaused => None,
+        | Standing::QuarantinedWhilePaused(_) => None,
     };
     let goes_to_its_end = ending.is_some() || run.parent_cancel == ParentCancel::Waits;
     let is_at_its_limit = matches!(

@@ -18,7 +18,7 @@ use super::task_support::{end_row, plain_item, sent, take_entry};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode, SendTaskError};
 use crate::broker::terminalization::{end_task_run, EndBatchOptions, EndTaskRunItem};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig};
+use crate::core::history::enqueue::{prepare_task_send, OptionSource, PrepareSendConfig};
 use crate::core::task::SendOnce;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -28,6 +28,20 @@ const KEY: &str = "one-order";
 const KEEP_SECONDS: u64 = 3_600;
 /// The priority of the second send: a route pair that no send wrote yet.
 const NEW_PAIR_PRIORITY: i16 = 77;
+
+/// A session whose open transaction wrote the route pair of the second send, so that the send waits for it.
+async fn holder_of_the_new_pair(fx: &TaskSendFixture, route: i32) -> Holder {
+    let pair = Holder::connect(fx.pool.url()).await;
+    pair.begin().await;
+    let inserted = pair
+        .execute(
+            "INSERT INTO horsies.horsies_route_priorities (route_id, priority) VALUES ($1, $2)",
+            &[&route, &NEW_PAIR_PRIORITY],
+        )
+        .await;
+    assert_eq!(inserted, 1);
+    pair
+}
 
 #[tokio::test]
 async fn a_keyed_send_that_waits_for_its_route_pair_holds_no_key_row_and_the_end_of_the_keys_run_does_not_wait(
@@ -46,17 +60,10 @@ async fn a_keyed_send_that_waits_for_its_route_pair_holds_no_key_row_and_the_end
         .await
         .expect("read the route")
         .get(0);
-    let pair = Holder::connect(fx.pool.url()).await;
-    pair.begin().await;
-    let inserted = pair
-        .execute(
-            "INSERT INTO horsies.horsies_route_priorities (route_id, priority) VALUES ($1, $2)",
-            &[&route, &NEW_PAIR_PRIORITY],
-        )
-        .await;
-    assert_eq!(inserted, 1);
+    let pair = holder_of_the_new_pair(&fx, route).await;
     let mut second = first.clone();
     second.priority = NEW_PAIR_PRIORITY;
+    second.priority_source = OptionSource::Caller;
     let second = prepare_task_send(&second, &PrepareSendConfig::default()).expect("a valid send");
     let end = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, Some(b"{}".to_vec()));
     let drain = NoticeDrain::LeaveInOutbox;
