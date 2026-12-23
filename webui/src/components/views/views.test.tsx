@@ -18,7 +18,7 @@ import {
 } from '@/test/fixtures';
 import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
 import { renderPage } from '@/test/render-page';
-import { noRecentTasks, workerFacts } from '@/test/server-views';
+import { noRecentTasks, stepTiming, workerFacts } from '@/test/server-views';
 
 const page = <T,>(entries: T[]) => ({ entries, next_cursor: null, has_more: false });
 
@@ -71,14 +71,14 @@ describe('the task runs view', () => {
 
 describe('the workflows page', () => {
   it('shows the quarantine of a run in words, with its steps and its key', async () => {
-    stubServer({ '/workflows': page([workflowEntry]), [`/workflows/${RUN_ID}`]: workflowDetail });
+    stubServer({ '/workflows': page([workflowEntry]), [`/workflows/${RUN_ID}`]: workflowDetail, '/timing': stepTiming });
     renderPage('/workflows');
 
     fireEvent.click(await screen.findByRole('link', { name: /onboarding/ }));
 
     expect(await screen.findByLabelText('Workflow run detail')).toBeTruthy();
     expect(screen.getByText(/Quarantined: journal mismatch/)).toBeTruthy();
-    expect(screen.getByRole('list', { name: '2 steps' })).toBeTruthy();
+    expect(await screen.findByRole('list', { name: 'Timeline' })).toBeTruthy();
     expect(screen.getByLabelText('Key')).toBeTruthy();
     expect(screen.getByText('No turn ended yet.')).toBeTruthy();
   });
