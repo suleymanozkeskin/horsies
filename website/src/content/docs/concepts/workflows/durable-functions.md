@@ -459,6 +459,8 @@ The step runs in the seat of the wake-up and holds one database connection until
 
 `tx.connection` is a connection of horsies, not of your driver. It has one method, `execute(sql, params)`, with the placeholders `$1`, `$2` and so on. It gives the rows as a list of tuples. A `def` body takes a `CallerTransaction` and calls the method with no `await`.
 
+This is not the connection of your own transaction. In [Send in Your Transaction](/horsies/operations/send-in-your-transaction/) you write SQL on your driver: psycopg takes `%s` and gives a cursor. Here the placeholders are `$1` and `$2`, `%s` is a syntax error, and there is no cursor. The columns have no static types: check or convert a value before you use it.
+
 | Subject | Rule |
 |---------|------|
 | Parameters | `None`, `bool`, `int`, `float`, `str`, `bytes`, `uuid.UUID`, a `datetime` with a time zone, and a `dict` or a `list` (as `jsonb`). Pass a value of another type as text and cast it: `$1::numeric`. `None` goes as `text`: cast it for a column of another type (`$1::integer`). |

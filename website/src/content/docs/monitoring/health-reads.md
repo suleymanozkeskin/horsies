@@ -237,6 +237,46 @@ A `RunFilter` names the list. Each constructor is a static method.
 
 `RunFilter.task_runs` lists no completed run. Read the completed task runs from the event feed. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/).
 
+A row holds the id of its run and its `form`. Make the ref from both, and act on it: no read for each run is needed.
+
+```python title="pause_listed.py"
+from horsies import (
+    AsyncHorsies,
+    DurableRunRef,
+    EncodedWorkflowRunRef,
+    Found,
+    GraphRunRef,
+    NotRead,
+    RunFilter,
+    RunForm,
+    TaskRunSummary,
+    WorkflowRunSummary,
+)
+
+
+def ref_of(row: WorkflowRunSummary) -> EncodedWorkflowRunRef:
+    match row.form:
+        case RunForm.DURABLE_FUNCTION:
+            return DurableRunRef.of_id(row.run)
+        case RunForm.GRAPH:
+            return GraphRunRef.of_id(row.run)
+
+
+async def pause_listed(app: AsyncHorsies, workflow: str) -> None:
+    match await app.ops.list_runs(RunFilter.workflow_runs(workflow=workflow), page_size=100):
+        case Found(page):
+            for row in page.items:
+                match row:
+                    case WorkflowRunSummary():
+                        print(row.run.to_text(), await app.pause(ref_of(row), reason="maintenance"))
+                    case TaskRunSummary():
+                        pass
+        case NotRead(reason):
+            print("list not read:", reason.code)
+```
+
+`TaskRunRef.of_id(row.run)` makes the ref of a `TaskRunSummary`. A ref from `of_id` leaves the values encoded. When you have the definition, `definition.ref(row.run)` gives a typed ref.
+
 ## `app.ops.health()`
 
 The report has `workers` and `checks`. See [Worker & Database Health](/horsies/monitoring/worker-health/) for the fields of a worker. A check has a `name`, a `status` (`PASSING` or `FAILING`) and a `detail`.
