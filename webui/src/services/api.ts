@@ -17,6 +17,7 @@ import type {
   TaskDetail,
   NameList,
   RecentTasks,
+  ScheduleFire,
   StepTiming,
   TaskEntry,
   WorkerFactsRead,
@@ -108,6 +109,10 @@ export const commandWorkflow = (
   { name, ...fields }: WorkflowCommandRequest,
   reason: string
 ): Promise<CommandAnswer> => apiPost<CommandAnswer>(`/workflows/${encodeURIComponent(id)}/commands/${name}`, { reason, ...fields });
+
+/** The fires of a schedule since a time, the newest first. */
+export const listScheduleFires = (name: string, params: QueryParams): Promise<Page<ScheduleFire>> =>
+  apiGet<Page<ScheduleFire>>(`/schedules/${encodeURIComponent(name)}/fires`, params);
 
 export const commandSchedule = (
   name: string,

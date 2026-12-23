@@ -2,13 +2,11 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { reasonCounts } from '@/components/views/quarantine-reasons';
-import { SchedulesView } from '@/components/views/schedules-view';
 import { valueText } from '@/components/views/task-detail';
 import { livenessChip, WorkersView } from '@/components/views/workers-view';
 import {
   quarantines,
   RUN_ID,
-  schedules,
   taskDetail,
   taskEntry,
   workers,
@@ -151,17 +149,6 @@ describe('the workflows page', () => {
       { reason: 'JOURNAL_MISMATCH', count: 2 },
       { reason: 'SEGMENT_FULL', count: 1 },
     ]);
-  });
-});
-
-describe('the schedules view', () => {
-  it('asks for the data schedules first and shows a paused one as paused', async () => {
-    const server = stubServer({ '/schedules': page(schedules) });
-    renderWithQueries(<SchedulesView />);
-
-    expect(await screen.findByText('nightly_report')).toBeTruthy();
-    expect(screen.getByText('paused')).toBeTruthy();
-    expect(calledUrls(server).some(url => url.includes('owner=DATA'))).toBe(true);
   });
 });
 

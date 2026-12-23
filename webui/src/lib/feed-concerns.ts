@@ -15,6 +15,7 @@ export type QueryTopic =
   | 'run-limits'
   | 'run-related'
   | 'runs'
+  | 'schedule-fires'
   | 'schedules'
   | 'task'
   | 'tasks'
@@ -68,6 +69,10 @@ export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
         event.kind === 'WORKFLOW_RUN_STARTED' ||
         event.kind === 'WORKFLOW_RUN_EVENT'
       );
+    // The key names the newest fired run, or null before the first fire; a new
+    // fire changes the key.
+    case 'schedule-fires':
+      return (detail !== null && names(event, detail)) || event.kind === 'SCHEDULE_FIRE_REFUSED';
     // A fire sends a task run or starts a workflow run, or it is refused.
     case 'schedules':
       return (

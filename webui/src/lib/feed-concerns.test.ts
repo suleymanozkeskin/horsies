@@ -81,4 +81,12 @@ describe('the answers that an event concerns', () => {
     expect(concerns(['workflow', 'wr_2'], ended)).toBe(false);
     expect(concerns(owner, event('WAKE_UP_ENDED', { subject: OWNER }))).toBe(true);
   });
+
+  it('reads the fires of a schedule again for its newest run, and for a refused fire', () => {
+    const key = (newest: string | null): TopicKey => ['schedule-fires', newest, 'nightly', 0];
+    expect(concerns(key(RUN), event('TASK_RUN_ENDED', { subject: RUN }))).toBe(true);
+    expect(concerns(key(RUN), event('TASK_RUN_ENDED', { subject: 'tr_2' }))).toBe(false);
+    expect(concerns(key(null), event('TASK_RUN_SENT'))).toBe(false);
+    expect(concerns(key(null), event('SCHEDULE_FIRE_REFUSED'))).toBe(true);
+  });
 });
