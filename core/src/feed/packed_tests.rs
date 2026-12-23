@@ -114,12 +114,12 @@ fn a_group_that_does_not_decode_is_refused_whole_with_the_event_and_the_cause() 
         })
     );
     let mut unknown_kind = good.clone();
-    unknown_kind[1] = 11;
+    unknown_kind[1] = 12;
     assert_eq!(
         decode_group(&unknown_kind, 1),
         Err(PackedDecodeError::UnknownKind {
             event_index: 0,
-            code: 11
+            code: 12
         })
     );
 }

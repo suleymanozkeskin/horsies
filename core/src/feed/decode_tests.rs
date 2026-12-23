@@ -11,9 +11,14 @@ use uuid::Uuid;
 use super::decode::{decode_event, needs_of, read_facts, DecodeFacts, EventDecodeError, NameCache};
 use super::event::{
     ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode, EndRequestReason,
-    FeedEvent, FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects, RunOrigin,
-    ScheduleFireRefused, SignalDelivery, SuspectGroup, TaskRunEndCause, TaskRunEvent,
-    WorkflowRunEndCause, WorkflowRunEvent,
+    FeedEvent, FireRefusalCode, HeldCallDefinition, HeldCallRefused, InboxItemKind,
+    IncidentExecutionMode, IncidentSuspects, RunOrigin, ScheduleFireRefused, SignalDelivery,
+    SuspectGroup, TaskRunEndCause, TaskRunEvent, WorkflowRunEndCause, WorkflowRunEvent,
+};
+use super::held_call_refused::{
+    definition_name_bytes, DEFINITION_NOT_NAMED, DEFINITION_NOT_READABLE,
+    DEFINITION_NOT_REGISTERED, DEFINITION_TASK, DEFINITION_WORKFLOW_NAME,
+    DEFINITION_WORKFLOW_VERSION, NO_ITEM,
 };
 use super::packed::{FeedEventKind, PackedEvent};
 use super::position::FeedPosition;
@@ -30,6 +35,11 @@ use crate::broker::workflow_reads::WorkflowStepKind;
 use crate::catalog::{
     BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
     SeatEndCode, WakeUpEndCode, WorkflowFailureCause, WorkflowStateChangeCause,
+};
+use crate::catalog::{DeployCode, InvalidCallCode};
+use crate::events::{
+    HeldCallReasonNotice, HeldCallRefusalNotice, HeldCallRunNotice, HeldCallVerbNotice,
+    RunRefNotice,
 };
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 
@@ -465,6 +475,168 @@ fn a_refused_fire_reads_its_schedule_cause_and_skipped_count() {
     assert_eq!(fire.fire_time, at());
 }
 
+/// A refused held call of the command kind `code` with the refusal tag `detail`,
+/// the item `number` and the data `data`.
+fn refused_call(code: i16, detail: i16, number: i64, data: Vec<u8>) -> PackedEvent {
+    let mut refused = event(FeedEventKind::HeldCallRefused, code, detail, number);
+    refused.other = Some(run(1));
+    refused.data = data;
+    refused
+}
+
+fn decoded_call(refused: &PackedEvent) -> HeldCallRefused {
+    match decoded(refused) {
+        FeedEvent::HeldCallRefused(call) => call,
+        other @ (FeedEvent::TaskRun(_)
+        | FeedEvent::WorkflowRun(_)
+        | FeedEvent::ChildProcessIncident(_)
+        | FeedEvent::ScheduleFireRefused(_)) => panic!("not a refused held call: {other:?}"),
+    }
+}
+
+#[test]
+fn a_refused_held_call_names_its_definition_or_why_it_has_none() {
+    let by_id = |tag: u8, id: i32| [vec![tag], id.to_be_bytes().to_vec()].concat();
+    let named = "ghost".to_owned();
+    for (data, definition) in [
+        (
+            by_id(DEFINITION_TASK, 11),
+            HeldCallDefinition::Task {
+                name: "jobs.send_mail".to_owned(),
+            },
+        ),
+        (
+            by_id(DEFINITION_WORKFLOW_VERSION, 21),
+            HeldCallDefinition::Workflow {
+                name: "billing".to_owned(),
+                version: 3,
+            },
+        ),
+        (
+            definition_name_bytes(DEFINITION_NOT_REGISTERED, "ghost"),
+            HeldCallDefinition::NotRegistered {
+                name: named.clone(),
+            },
+        ),
+        (
+            definition_name_bytes(DEFINITION_WORKFLOW_NAME, "ghost"),
+            HeldCallDefinition::WorkflowOfAnyVersion { name: named },
+        ),
+        (vec![DEFINITION_NOT_NAMED], HeldCallDefinition::NotNamed),
+        (
+            vec![DEFINITION_NOT_READABLE],
+            HeldCallDefinition::NotReadable,
+        ),
+    ] {
+        let call = decoded_call(&refused_call(3, 2, NO_ITEM, data));
+        assert_eq!(call.definition, definition);
+        assert_eq!(call.call, run(1));
+        assert_eq!(call.refused_at, at());
+    }
+}
+
+#[test]
+fn a_refused_held_call_reads_its_verb_its_run_and_its_batch_item() {
+    let task = HeldCallRunNotice::Run {
+        run: RunRefNotice::Task { id: run(1) },
+    };
+    let workflow = HeldCallRunNotice::Run {
+        run: RunRefNotice::Workflow { id: run(1) },
+    };
+    for (code, verb, found) in [
+        (1, HeldCallVerbNotice::Start, workflow),
+        (2, HeldCallVerbNotice::Signal, workflow),
+        (3, HeldCallVerbNotice::Send, task),
+        (4, HeldCallVerbNotice::Rerun, task),
+        (5, HeldCallVerbNotice::SignalOrStart, workflow),
+        (
+            6,
+            HeldCallVerbNotice::StartBatch,
+            HeldCallRunNotice::RunsOfBatch,
+        ),
+        (
+            7,
+            HeldCallVerbNotice::SendBatch,
+            HeldCallRunNotice::RunsOfBatch,
+        ),
+        (8, HeldCallVerbNotice::Rerun, workflow),
+    ] {
+        let call = decoded_call(&refused_call(code, 2, 4, vec![DEFINITION_NOT_NAMED]));
+        assert_eq!((call.verb, call.run), (verb, found), "the kind {code}");
+        assert_eq!(call.item, Some(4));
+    }
+    let mut unread = refused_call(2, 7, NO_ITEM, vec![DEFINITION_NOT_READABLE]);
+    unread.other = None;
+    let unread = decoded_call(&unread);
+    assert_eq!(unread.run, HeldCallRunNotice::NotReadable);
+    assert_eq!(unread.item, None);
+}
+
+#[test]
+fn a_refused_held_call_reads_the_code_of_every_stored_refusal_and_refuses_an_unknown_one() {
+    use HeldCallReasonNotice as Reason;
+    let refusal_of = |tag: i16, text: &str| {
+        let data = [vec![DEFINITION_NOT_NAMED], text.as_bytes().to_vec()].concat();
+        decode_event(&refused_call(3, tag, NO_ITEM, data), &facts()).map(|event| match event {
+            FeedEvent::HeldCallRefused(call) => call.refusal,
+            other @ (FeedEvent::TaskRun(_)
+            | FeedEvent::WorkflowRun(_)
+            | FeedEvent::ChildProcessIncident(_)
+            | FeedEvent::ScheduleFireRefused(_)) => panic!("not a refused held call: {other:?}"),
+        })
+    };
+    for (tag, text, code) in [
+        (1, "", Reason::KeyConflict),
+        (2, "", Reason::RunLimitFull),
+        (3, "", Reason::IdRangeClosed),
+        (4, "", Reason::RunIdTaken),
+        (7, "", Reason::CallNotReadable),
+        (8, "", Reason::RerunRefusedSourceCompleted),
+        (9, "", Reason::RerunRefusedSourceNotEnded),
+        (10, "", Reason::RunNotFound),
+        (11, "", Reason::RunDroppedByRetention),
+        (12, "", Reason::ValueErased),
+        (13, "", Reason::KeyConflict),
+        (14, "", Reason::RunIdTaken),
+        (15, "", Reason::RunNotFoundMayStillCommit),
+        (16, "", Reason::RunOfAnotherDefinition),
+        (17, "RUN_ALREADY_ENDED", Reason::RunAlreadyEnded),
+        (
+            17,
+            "KEY_RUN_ENDED_KEY_KEPT_FOREVER",
+            Reason::KeyRunEndedKeyKeptForever,
+        ),
+        (18, "", Reason::RerunSourceIsChild),
+    ] {
+        assert_eq!(
+            refusal_of(tag, text),
+            Ok(HeldCallRefusalNotice::Reason { code }),
+            "the tag {tag}"
+        );
+    }
+    assert_eq!(
+        refusal_of(5, "TASK_NOT_REGISTERED"),
+        Ok(HeldCallRefusalNotice::Deploy {
+            code: DeployCode::TaskNotRegistered
+        })
+    );
+    assert_eq!(
+        refusal_of(6, "INPUT_REFUSED"),
+        Ok(HeldCallRefusalNotice::InvalidCall {
+            code: InvalidCallCode::InputRefused
+        })
+    );
+    for (tag, text) in [(19, ""), (5, "NO_SUCH_CODE"), (6, ""), (17, "")] {
+        assert!(
+            matches!(
+                refusal_of(tag, text),
+                Err(EventDecodeError::CodeNotInCatalog { .. })
+            ),
+            "the tag {tag} with the text {text:?}"
+        );
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Through the feed, with real registry reads
 // ---------------------------------------------------------------------------
@@ -653,6 +825,9 @@ async fn the_nine_kinds_round_trip_through_pending_sequenced_read_and_typed_deco
             ) | (
                 FeedEventKind::ScheduleFireRefused,
                 FeedEvent::ScheduleFireRefused(_)
+            ) | (
+                FeedEventKind::HeldCallRefused,
+                FeedEvent::HeldCallRefused(_)
             )
         );
         assert!(family_ok, "{:?} decoded to {typed:?}", event.kind);
@@ -1263,7 +1438,7 @@ fn a_hook_run_of_a_run_packs_no_step_and_a_hook_run_of_a_step_packs_its_step() {
 #[test]
 fn the_retired_kind_6_is_no_kind_of_the_feed() {
     assert_eq!(FeedEventKind::from_db_code(6), None);
-    assert_eq!(FeedEventKind::ALL.len(), 9);
+    assert_eq!(FeedEventKind::ALL.len(), 10);
 }
 
 #[test]

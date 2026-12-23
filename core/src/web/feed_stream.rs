@@ -35,6 +35,7 @@ use chrono::{DateTime, Utc};
 use serde::Serialize;
 
 use crate::broker::core_rows::{column, query_on, RowDecodeError, StatementLog};
+use crate::broker::outbox::CallerCommandKind;
 use crate::catalog::WorkflowOrigin;
 use crate::client::ListenerAccess;
 use crate::core::task::TaskRunOrigin;
@@ -149,6 +150,7 @@ pub(crate) const fn kind_text(kind: FeedEventKind) -> &'static str {
         FeedEventKind::WorkflowRunEvent => "WORKFLOW_RUN_EVENT",
         FeedEventKind::ChildProcessIncident => "CHILD_PROCESS_INCIDENT",
         FeedEventKind::ScheduleFireRefused => "SCHEDULE_FIRE_REFUSED",
+        FeedEventKind::HeldCallRefused => "HELD_CALL_REFUSED",
     }
 }
 
@@ -162,7 +164,10 @@ fn subject_run(event: &PackedEvent) -> Option<RunIdView> {
         | FeedEventKind::SignalReceived
         | FeedEventKind::WakeUpEnded
         | FeedEventKind::WorkflowRunEvent => event.subject.map(RunIdView::Workflow),
-        FeedEventKind::ChildProcessIncident | FeedEventKind::ScheduleFireRefused => None,
+        // The subject of a refused held call is the id of the call.
+        FeedEventKind::ChildProcessIncident
+        | FeedEventKind::ScheduleFireRefused
+        | FeedEventKind::HeldCallRefused => None,
     }
 }
 
@@ -184,6 +189,10 @@ fn other_run(event: &PackedEvent) -> Option<RunIdView> {
         | FeedEventKind::WorkflowRunEvent
         | FeedEventKind::ChildProcessIncident
         | FeedEventKind::ScheduleFireRefused => false,
+        FeedEventKind::HeldCallRefused => matches!(
+            CallerCommandKind::from_db_code(event.code),
+            Some(CallerCommandKind::TaskSend | CallerCommandKind::TaskRerun)
+        ),
     };
     event.other.map(match by_a_task_run {
         true => RunIdView::Task,
