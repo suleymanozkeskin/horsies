@@ -1,89 +1,59 @@
 # clients/python/examples/acme/workflows/customer_winback.py
 """Find the abandoned carts, then mail the people who left them.
 
-    abandoned_cart_sweep -> marketing_blast
+    abandoned_cart_sweep -> winback_blast
 
-Two nodes, and the reason it exists as its own definition rather than a branch
-of `daily_report` is the `args_from` edge: the blast's recipient count comes
-from what the sweep actually found, not from a fixed segment size. The same
-`marketing_blast` task runs unparameterised on its daily schedule, which is why
-its `sweep` argument carries a default.
+The blast reads the outcome of the sweep, so the number of recipients is the
+number of carts that the sweep found.
 """
 
 from __future__ import annotations
 
-from typing import Any, Final
+from dataclasses import dataclass
+from typing import Final
 
-from horsies import (
-    Horsies,
-    OnError,
-    TaskNode,
-    WorkflowDefinition,
-    WorkflowSpec,
-)
+import horsies
+from horsies import AllOf, Execution, GraphBuilder, GraphEnd
 
 from .. import tuning
-from ..app import app
 from ..domain import MarketingBlast
-from ..tasks.analytics import abandoned_cart_sweep
-from ..tasks.notify import winback_blast
+from ..tasks.analytics import CartSweepInput, abandoned_cart_sweep
+from ..tasks.notify import WinbackBlastInput, winback_blast
+from . import WORKFLOW_DEADLINE
 
 
-class CustomerWinback(WorkflowDefinition[MarketingBlast]):
-    """Sweep abandoned carts and mail the segment they imply."""
-
-    name = 'customer_winback'
-    definition_key = 'acme.customer_winback.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        segment: str,
-        older_than_minutes: int,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec[MarketingBlast]:
-        """Build a fresh spec for one winback campaign."""
-        sweep = TaskNode(
-            function=abandoned_cart_sweep,
-            kwargs={'older_than_minutes': older_than_minutes},
-            node_id='abandoned_cart_sweep',
-        )
-        blast = TaskNode(
-            function=winback_blast,
-            kwargs={'segment': segment},
-            waits_for=[sweep],
-            args_from={'sweep': sweep},
-            node_id='winback_blast',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[sweep, blast],
-            on_error=OnError.FAIL,
-            output=blast,
-        )
+@dataclass(frozen=True)
+class WinbackParams:
+    segment: str
+    older_than_minutes: int
 
 
-_CHECK_SEGMENT: Final[str] = 'winback-check'
-
-
-@app.check_workflow_builder(
-    cases=[
-        {
-            'segment': _CHECK_SEGMENT,
-            'older_than_minutes': tuning.ABANDONED_CART_AGE_MINUTES,
-        },
-    ],
+_CHECK_PARAMS: Final[WinbackParams] = WinbackParams(
+    segment='winback-check', older_than_minutes=tuning.ABANDONED_CART_AGE_MINUTES,
 )
-def build_customer_winback(
-    *,
-    segment: str,
-    older_than_minutes: int,
-) -> WorkflowSpec[MarketingBlast]:
-    """Build the winback DAG."""
-    return CustomerWinback.build_with(
-        app,
-        segment=segment,
-        older_than_minutes=older_than_minutes,
+
+
+@horsies.graph(
+    'customer_winback',
+    version=1,
+    execution=Execution.SHARED,
+    deadline=WORKFLOW_DEADLINE,
+    check_inputs=(_CHECK_PARAMS,),
+)
+def customer_winback(
+    g: GraphBuilder,
+    params: WinbackParams,
+) -> GraphEnd[MarketingBlast]:
+    """Run one win-back campaign."""
+    sweep = g.task(
+        'abandoned_cart_sweep',
+        abandoned_cart_sweep,
+        CartSweepInput(older_than_minutes=params.older_than_minutes),
     )
+    blast = g.task(
+        'winback_blast',
+        winback_blast,
+        WinbackBlastInput(segment=params.segment, sweep=sweep.outcome()),
+        waits_for=AllOf(sweep),
+    )
+    return g.end(output=blast, completes_when=AllOf(blast))
