@@ -1,13 +1,14 @@
 // The load of a worker over time: its busy seats, its memory and its CPU, over
 // an hour, a day or a week. A line ends where the worker wrote no snapshot.
 
-import { useState, type PointerEvent, type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
 
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { ReadPart } from '@/components/views/read-states';
 import { Key, markStyle, type KeyItem } from '@/components/views/shared';
+import { usePointerPlace } from '@/hooks/use-pointer-place';
 import { clockSecondTextFrom, dateLineText } from '@/lib/clock-text';
 import { areaPath, axisTop, linePath, linesOf, middleMs, nearestPoint, sinceStart, xOf } from '@/lib/load-chart';
 import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
@@ -178,16 +179,6 @@ function Reading({ load, point, words }: { load: WorkerLoad; point: LoadPoint; w
       </span>
     </>
   );
-}
-
-/** The place of the pointer over a chart, 0 to 100; `null` while it is not there. */
-function usePointerPlace(): { x: number | null; follow: (event: PointerEvent<HTMLElement>) => void; leave: () => void } {
-  const [x, setX] = useState<number | null>(null);
-  const follow = (event: PointerEvent<HTMLElement>): void => {
-    const box = event.currentTarget.getBoundingClientRect();
-    setX(box.width === 0 ? null : ((event.clientX - box.left) / box.width) * 100);
-  };
-  return { x, follow, leave: () => setX(null) };
 }
 
 export function LoadChart({ chart, load }: { chart: Chart; load: WorkerLoad }): ReactNode {

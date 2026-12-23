@@ -11,7 +11,7 @@
     clippy::unused_result_ok
 )]
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::extract::{RawQuery, State};
 use axum::routing::get;
@@ -21,6 +21,7 @@ use serde::Serialize;
 
 use super::app::WebState;
 use super::common::{ApiError, QueryValues};
+use super::due_history::DueHistoryView;
 use super::fleet_route::KeptReading;
 use super::routes::{queue_error, PausedQueueView};
 use super::time_text::utc;
@@ -176,6 +177,7 @@ pub(crate) struct FleetView {
     pub open_waits: PartView<Vec<NamedCountView>>,
     pub coverage: PartView<CoverageView>,
     pub paused_queues: Vec<PausedQueueView>,
+    pub due_history: DueHistoryView,
 }
 
 fn part<T, V>(outcome: &QueryOutcome<T>, view: impl FnOnce(&T) -> V) -> PartView<V> {
@@ -356,6 +358,7 @@ impl FleetView {
         kept: &KeptReading,
         coverage: PartView<CoverageView>,
         paused_queues: Vec<PausedQueueView>,
+        due_history: DueHistoryView,
     ) -> Self {
         let reading = &kept.reading;
         Self {
@@ -383,6 +386,7 @@ impl FleetView {
             }),
             coverage,
             paused_queues,
+            due_history,
         }
     }
 }
@@ -409,5 +413,6 @@ async fn fleet_now(
         .await
         .map_err(|error| queue_error(&error))?;
     let paused = paused.iter().map(PausedQueueView::from).collect();
-    Ok(Json(FleetView::of(&kept, coverage, paused)))
+    let due_history = state.due_history.view(Instant::now());
+    Ok(Json(FleetView::of(&kept, coverage, paused, due_history)))
 }

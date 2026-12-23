@@ -1,6 +1,6 @@
 // What a worker started with, in groups of settings with their words. Pure.
 
-import type { ChildrenConfiguration, ProfileSettings, WorkerConfiguration } from '@/types/api';
+import type { ChildrenConfiguration, ProfileSettings, WorkerConfiguration, WorkerStart } from '@/types/api';
 
 export interface Setting {
   label: string;
@@ -124,6 +124,23 @@ function turnsGroup(turns: NonNullable<ProfileSettings['turns']>): SettingGroup 
       { label: 'crash limit', value: count(turns.crash_limit), hint: 'After this many crashes in a row, the run goes to quarantine.' },
     ],
   };
+}
+
+/** What a worker started with, in one line for its card. */
+export function startLine({ claim_lease_ms, profile }: WorkerStart): string {
+  if (profile === null) {
+    return `no profile · claim lease ${settingTime(claim_lease_ms)}`;
+  }
+  const limits = [...new Set(childrenOf(profile).map(({ children }) => children.replaced_after_tasks))];
+  const replaced = limits.length === 1 && limits[0] != null ? [`${count(limits[0])} tasks a child`] : [];
+  const { turns } = profile;
+  return [
+    `beat ${settingTime(profile.beat_interval_ms)}`,
+    `${settingTime(profile.drain_timeout_ms)} at a stop`,
+    `${count(profile.claims_past_seats)} claims past the seats`,
+    ...replaced,
+    ...(turns === null ? [] : [`turns ${settingTime(turns.linger_ms)} linger, ${settingTime(turns.time_limit_ms)} at most`]),
+  ].join(' · ');
 }
 
 /** The settings of `configuration` in groups. `served`: the queues that the

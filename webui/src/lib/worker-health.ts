@@ -4,11 +4,11 @@
 import { settingTime } from '@/lib/started-with';
 import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
-import type { ChildFacts, ExecutionMode, Worker } from '@/types/api';
+import type { ChildFacts, ExecutionMode, Worker, WorkerStart } from '@/types/api';
 
 export const MODE_WORDS: Record<ExecutionMode, string> = { ISOLATED: 'isolated', SHARED_ASYNC: 'async', SHARED_THREAD: 'thread' };
 
-export type HealthKind = 'draining' | 'child' | 'seats_down';
+export type HealthKind = 'late' | 'draining' | 'child' | 'seats_down';
 
 export interface HealthMark {
   /** Unique in the marks of one worker. */
@@ -46,18 +46,48 @@ function childMark(child: ChildFacts, nowMs: number): HealthMark | null {
   };
 }
 
-/** The marks of `worker`: its drain, its child processes in trouble, and its
+/** A beat is late after this many beat intervals: one is the normal age of the
+ * last beat, and the second one leaves time for a slow write. Engine tuning: the
+ * mark is only for the eye, and the death span alone decides over the worker. */
+const LATE_AFTER_BEATS = 2;
+
+/** Whether `worker` is up and its last beat is late. */
+export function isLate({ liveness, last_beat_at, start: { profile } }: Worker, nowMs: number): boolean {
+  const isUp = liveness.kind === 'live' || liveness.kind === 'draining';
+  return isUp && profile !== null && nowMs - instantMs(last_beat_at) > LATE_AFTER_BEATS * profile.beat_interval_ms;
+}
+
+function lateMark(worker: Worker, nowMs: number): HealthMark {
+  const left = instantMs(worker.last_beat_at) + worker.start.death_span_ms - nowMs;
+  return {
+    key: 'late',
+    kind: 'late',
+    tone: 'error',
+    words: `declared dead in ${wholeSeconds(left)}`,
+    short: `dead in ${wholeSeconds(left)}`,
+    hint: 'Its beat is late. When no beat comes, another worker declares it dead at about this time, and its work runs again elsewhere.',
+  };
+}
+
+/** `draining for 40s, at most 4m 20s more` */
+function drainWords(requestedMs: number, { profile }: WorkerStart, nowMs: number): string {
+  const words = `draining for ${wholeSeconds(nowMs - requestedMs)}`;
+  return profile === null ? words : `${words}, at most ${wholeSeconds(requestedMs + profile.drain_timeout_ms - nowMs)} more`;
+}
+
+/** The marks of `worker`: its late beat, its drain, its child processes in trouble, and its
  * seats out of service. */
-export function healthMarks({ liveness, snapshot }: Worker, nowMs: number): HealthMark[] {
-  const marks: HealthMark[] = [];
+export function healthMarks(worker: Worker, nowMs: number): HealthMark[] {
+  const { liveness, snapshot, start } = worker;
+  const marks: HealthMark[] = isLate(worker, nowMs) ? [lateMark(worker, nowMs)] : [];
   if (liveness.kind === 'draining') {
-    const words = `draining for ${wholeSeconds(nowMs - instantMs(liveness.requested_at))}`;
+    const requestedMs = instantMs(liveness.requested_at);
     marks.push({
       key: 'draining',
       kind: 'draining',
       tone: 'warning',
-      words,
-      short: words,
+      words: drainWords(requestedMs, start, nowMs),
+      short: `draining for ${wholeSeconds(nowMs - requestedMs)}`,
       hint: 'The worker claims nothing new. Its running work ends, and then the worker ends.',
     });
   }
@@ -73,8 +103,8 @@ export function healthMarks({ liveness, snapshot }: Worker, nowMs: number): Heal
 /** The marks of a group of workers in short: `1 draining`, `2 with a child in trouble`. */
 export function groupMarks(workers: readonly Worker[], nowMs: number): HealthMark[] {
   const all = workers.map(worker => healthMarks(worker, nowMs));
-  const words: Record<HealthKind, string> = { draining: 'draining', child: 'with a child in trouble', seats_down: 'with seats down' };
-  return (['draining', 'child', 'seats_down'] as const).flatMap(kind => {
+  const words: Record<HealthKind, string> = { late: 'late', draining: 'draining', child: 'with a child in trouble', seats_down: 'with seats down' };
+  return (['late', 'draining', 'child', 'seats_down'] as const).flatMap(kind => {
     const own = all.flatMap(marks => marks.find(mark => mark.kind === kind) ?? []);
     return own.length === 0 ? [] : [{ ...own[0]!, key: kind, words: `${own.length} ${words[kind]}`, short: `${own.length} ${words[kind]}` }];
   });

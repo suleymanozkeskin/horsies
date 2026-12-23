@@ -9,6 +9,7 @@ mod child_exits;
 mod codec;
 mod commands;
 mod common;
+mod due_history;
 mod event_json;
 mod feed_stream;
 mod fleet_now;

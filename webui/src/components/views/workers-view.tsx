@@ -9,6 +9,7 @@ import { Hint } from '@/components/ui/hint';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { ChildDeaths } from '@/components/views/child-deaths';
 import { SEATS_KEY } from '@/components/views/child-processes';
+import { DueChart } from '@/components/views/due-chart';
 import { ModeStrip } from '@/components/views/fleet-strip';
 import { QueuesPanel, type ServedBy } from '@/components/views/queues-panel';
 import { NoRows, ReadPart } from '@/components/views/read-states';
@@ -167,8 +168,13 @@ export function WorkersView(): ReactNode {
   const served: ServedBy = queue => (query.data === undefined || fleet === undefined ? null : servedBy(workers, queue, modesOfQueue(fleet, queue)));
   return (
     <div className="grid gap-x-8 gap-y-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
+      {fleet !== undefined && query.data !== undefined && (
+        <div className="col-span-full grid grid-cols-subgrid gap-y-4 border-b border-hairline-strong pb-4">
+          <ModeStrip fleet={fleet} workers={workers} />
+          <DueChart history={fleet.due_history} />
+        </div>
+      )}
       <div className="flex min-w-0 flex-col gap-6">
-        {fleet !== undefined && query.data !== undefined && <ModeStrip fleet={fleet} workers={workers} />}
         <QueuesPanel canAct={canAct} choice={{ selected, select }} servedBy={served} />
         <ChildDeaths />
         <EndedWorkers workers={workers} />
