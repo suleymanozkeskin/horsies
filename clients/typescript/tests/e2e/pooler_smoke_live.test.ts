@@ -164,7 +164,11 @@ describe("TypeScript PgBouncer transaction-mode smoke", () => {
       writeFileSync(scriptPath, poolerWorkerScript(), "utf8");
       await withTempDatabase("pooler_listen", async (dbUrl) => {
         const throughPooler = poolerUrlFor(basePoolerUrl, dbUrl);
-        const ownListen = await startOfAWorker(scriptPath, throughPooler, { HORSIES_POOLER_SESSION_URL: throughPooler });
+        // `create` refuses the same text for both URLs, so the session URL names another application: it still goes through
+        // the pooler, and only the start of the worker can find that.
+        const sessionUrl = new URL(throughPooler);
+        sessionUrl.searchParams.set("application_name", "horsies_listen");
+        const ownListen = await startOfAWorker(scriptPath, throughPooler, { HORSIES_POOLER_SESSION_URL: sessionUrl.toString() });
 
         // guarantee: O20p
         assert.equal(ownListen.decided, 3, `a worker that listens through the pooler: ${JSON.stringify(ownListen)}`);

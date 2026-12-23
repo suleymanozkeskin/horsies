@@ -19,7 +19,8 @@ const TEST_TIMEOUT_MS = 120_000;
  *
  * The worker has one shared async child of four seats. The neighbour `hold` runs until the test releases it; the body
  * `stubborn` never looks at its stop request: its cancel reaches the child, and after the cancel grace the child sends
- * the second cancel, drops the body, and the worker closes the child with no stuck occupant. The durable run
+ * the second cancel. JavaScript cannot stop the body, so it holds its seat as a stuck occupant: the worker closes the
+ * child and kills it `maxDrainTime` later, which is longer than this test needs the neighbour. The durable run
  * `timer_flow` (its second wake-up comes by a 1 s timer) starts after the close and completes while `hold` still
  * runs: its wake-ups need a seat of the same pool, and only the replacement that the slot boots beside the closed
  * child gives one.
@@ -103,7 +104,7 @@ const created = Horsies.create(defs, {
   database: { url: process.env["HORSIES_E2E_DB_URL"] ?? "" },
   worker: {
     name: "closing-shared-async",
-    sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(5) },
+    sharedAsync: { count: 1, seatsPerProcess: 4, maxDrainTime: Duration.seconds(90) },
     workflows: { wakeUpCrashLimit: 3 },
     beatInterval: Duration.seconds(1),
     selfStopAfter: Duration.seconds(10),
