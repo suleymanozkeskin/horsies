@@ -153,6 +153,16 @@
   --phase-running-fill: var(--phase-running);
   --phase-finalizing-fill: var(--phase-finalizing);
   --phase-advancing-fill: var(--phase-advancing);
+  /* The rows of a workflow run that are no attempt: the child run has a hue of
+     its own, and the waits are greys that differ in their pattern. */
+  --phase-child-run: #8a5bd1;
+  --phase-signal-wait-fill: repeating-linear-gradient(
+    135deg,
+    #8f887a 0 3px,
+    color-mix(in oklab, #8f887a 55%, var(--background)) 3px 6px
+  );
+  --phase-sleep: #c8c0ae;
+  --phase-step-wait: #8f887a;
   --phase-unknown-hatch: repeating-linear-gradient(
     135deg,
     var(--phase-unknown) 0 3px,
@@ -352,6 +362,16 @@
   --phase-running-fill: var(--phase-running);
   --phase-finalizing-fill: var(--phase-finalizing);
   --phase-advancing-fill: var(--phase-advancing);
+  /* The rows of a workflow run that are no attempt: the child run has a hue of
+     its own, and the waits are greys that differ in their pattern. */
+  --phase-child-run: #a98bf0;
+  --phase-signal-wait-fill: repeating-linear-gradient(
+    135deg,
+    #8f8b7b 0 3px,
+    color-mix(in oklab, #8f8b7b 55%, var(--background)) 3px 6px
+  );
+  --phase-sleep: #57544a;
+  --phase-step-wait: #8f8b7b;
   --phase-unknown-hatch: repeating-linear-gradient(
     135deg,
     var(--phase-unknown) 0 3px,

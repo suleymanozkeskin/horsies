@@ -21,6 +21,7 @@ export type QueryTopic =
   | 'worker-history'
   | 'workers'
   | 'workflow'
+  | 'workflow-timing'
   | 'workflows';
 
 /** The key of a kept answer: its topic, then its run id or its filters. */
@@ -45,6 +46,7 @@ export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
   switch (topic) {
     case 'task':
     case 'workflow':
+    case 'workflow-timing':
     case 'run-related':
       return names(event, detail);
     case 'tasks':
