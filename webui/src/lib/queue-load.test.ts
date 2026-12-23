@@ -12,7 +12,7 @@ describe('the load of a queue', () => {
     const load = loadOf(FLEET, 'default');
     expect(load.held).toEqual({ kind: 'READ', count: 9, capped: false });
     expect(load.waiting).toEqual({ kind: 'READ', count: 200_000, capped: true });
-    expect(load.parked).toEqual({ kind: 'READ', count: 6, capped: false });
+    expect(load.parked).toEqual({ kind: 'READ', count: 8, capped: false });
     expect(load.oldestMs).toEqual({ kind: 'READ', ms: 9_000 });
   });
 
@@ -21,6 +21,16 @@ describe('the load of a queue', () => {
     const load = loadOf({ ...FLEET, waiting_tasks: failed, held_tasks: failed, wake_ups: failed, coverage: failed }, 'default');
     expect([load.held, load.waiting, load.parked, load.oldestMs]).toEqual([failed, failed, failed, failed]);
     expect(load.gaps).toEqual([]);
+  });
+
+  it('counts a retry in its backoff as not claimable yet, so it needs no oldest wait', () => {
+    const empty = { kind: 'READ' as const, value: [] };
+    const retries = { ...FLEET, waiting_tasks: empty, held_tasks: empty, oldest_tasks: empty, wake_ups: { kind: 'READ' as const, value: { waiting: [], oldest: [] } } };
+    expect(loadOf(retries, 'default')).toMatchObject({
+      waiting: { count: 0 },
+      parked: { count: 2 },
+      oldestMs: { kind: 'NOTHING_WAITS' },
+    });
   });
 
   it('says that nothing waits when no age is there', () => {

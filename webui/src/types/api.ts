@@ -137,7 +137,7 @@ export interface RecentTasks {
 /** One part of the fleet reading. A part that fails fails alone. */
 export type Part<T> = { kind: 'READ'; value: T } | { kind: 'FAILED' };
 
-/** The tasks or the wake-ups of one class that a worker can claim now. */
+/** The unclaimed tasks or wake-ups of one class. */
 export interface WaitingCount {
   queue: string;
   execution: ExecutionMode;
@@ -182,7 +182,11 @@ export interface Fleet {
   /** The age of the reading. The pauses are read with each request. */
   age_ms: number;
   queues: string[];
+  /** The tasks that a worker can claim now. */
   waiting_tasks: Part<WaitingCount[]>;
+  /** The unclaimed tasks whose due time is ahead: a retry in its backoff, or a
+   *  delayed start. */
+  later_tasks: Part<WaitingCount[]>;
   held_tasks: Part<HeldTasks[]>;
   oldest_tasks: Part<OldestWaiting[]>;
   wake_ups: Part<{ waiting: WaitingCount[]; oldest: OldestWaiting[] }>;
