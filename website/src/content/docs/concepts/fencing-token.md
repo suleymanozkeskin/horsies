@@ -23,7 +23,9 @@ An attempt can still write after horsies started a later attempt of its task run
 
 See [Heartbeats and Recovery](/horsies/workers/heartbeats-recovery/).
 
-horsies refuses each late write of the first attempt to its own tables. horsies cannot refuse the writes of that attempt to your database, your payment provider or your cache. Use the fencing token for the stale write. Use the operation key for the repeated write.
+horsies refuses each late write of the first attempt to its own tables. That holds for the output, the published values and the end of the attempt, and for each call through `attempt.app` that writes: a send, a start, a signal, a command. Such a call commits only while the attempt holds its claim. A later call writes nothing and gives the reason `AttemptLostClaim` (`ATTEMPT_LOST_CLAIM`). A stop request alone does not end the claim: a body that a cancel asked to stop can make its calls until its attempt ends.
+
+horsies cannot refuse the writes of that attempt to your database, your payment provider or your cache. Use the fencing token for the stale write. Use the operation key for the repeated write.
 
 ## The Contract
 

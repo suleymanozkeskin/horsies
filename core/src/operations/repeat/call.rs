@@ -518,13 +518,15 @@ impl RepeatedCall {
 /// The refusals that a repeat may answer: the v9 union of `repeat`. The fixed
 /// part is `RepeatRefusedFirstCallNotCommitted`, `OutcomeUnknowable` (its
 /// `RunsToReconcile` is `NoRunExists` for a call that names no run),
-/// `OutcomeUnknown`, `DeployError` and `TransientError`. The refusal `R` of
+/// `OutcomeUnknown`, `DeployError` and `TransientError`; a repeat of
+/// `attempt.app` adds `AttemptLostClaim`. The refusal `R` of
 /// the lost call is the union of the domain refusals of every repeatable call.
 pub(super) const REPEAT_REFUSALS: &[RefusalCode] = crate::refusal_set![
     &[
         RefusalCode::RepeatRefusedFirstCallNotCommitted,
         RefusalCode::OutcomeUnknowable,
         RefusalCode::OutcomeUnknown,
+        RefusalCode::AttemptLostClaim,
         RefusalCode::KeyConflict,
         RefusalCode::RunLimitFull,
         RefusalCode::BatchItemRefused,

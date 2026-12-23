@@ -24,7 +24,7 @@ use crate::outcomes::{
     BatchSendOutcome, BatchStartOutcome, CommandApplied, CommandOutcome, EndRequestAnswer,
     EndRequestOutcome, KeyedSendOutcome, KeyedSent, KeyedStartOutcome, KeyedStarted,
     MaybeBatchSent, MaybeBatchStarted, MaybeSent, MaybeSignaled, MaybeSignaledOrStarted,
-    MaybeStarted, NotCompleted, OutcomeKind, PublishedAnswer, Repeatable, ReplyNotComing,
+    MaybeStarted, NoWaitRepeatable, NotCompleted, OutcomeKind, PublishedAnswer, ReplyNotComing,
     SendOutcome, Sent, SignalOrStartOutcome, SignalOutcome, Signaled, SignaledOrStarted,
     StartOutcome, Started, StepError, StepOutcome, VersionMoveOutcome, VersionMoveRecorded,
 };
@@ -110,7 +110,8 @@ impl OutputWriter {
 
 /// The calls of a task body that send, start, read or command other work. It has no wait: a body must not hold its
 /// seat while another run needs one. `state` and `published` are one-shot reads. The outcomes are the ones of the
-/// client; a command adds `CommandOnOwnRun`.
+/// client with one more reason in each write: a call commits only while the attempt holds its claim, and after that it
+/// gives `AttemptLostClaim`, and nothing was written. A command adds `CommandOnOwnRun` too.
 #[derive(Debug, Clone)]
 pub struct NoWaitApp {
     runner: crate::link::CallRunner,
@@ -121,46 +122,56 @@ impl NoWaitApp {
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
-    ) -> SendOutcome<TaskRunRef<In, T, E>> {
+    ) -> SendOutcome<TaskRunRef<In, T, E>, NoWaitSendReason> {
         crate::calls::send(&self.runner, &self.specs, call).await
     }
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> KeyedSendOutcome<TaskRunRef<In, T, E>> {
+    ) -> KeyedSendOutcome<TaskRunRef<In, T, E>, NoWaitKeyedSendReason> {
         crate::calls::send_keyed(&self.runner, &self.specs, call, key).await
     }
     /// 1 to 1,000 unkeyed sends in one transaction.
     pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &self,
         calls: Vec<TaskCall<In, T, E>>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>> {
+    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, NoWaitBatchSendReason> {
         crate::calls::send_batch(&self.runner, &self.specs, calls).await
     }
     /// 1 to 1,000 keyed sends in one transaction.
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
-    {
+    ) -> BatchSendOutcome<
+        TaskRunRef<In, T, E>,
+        NoWaitKeyedBatchSendReason,
+        LostReply<RepairBySameCall>,
+    > {
         crate::calls::send_batch_keyed(&self.runner, &self.specs, items).await
     }
-    pub async fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run> {
+    pub async fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run, NoWaitStartReason> {
         crate::calls::start(&self.runner, &self.specs, call).await
     }
-    pub async fn start_keyed<S: StartCall>(&self, call: S, key: Once) -> KeyedStartOutcome<S::Run> {
+    pub async fn start_keyed<S: StartCall>(
+        &self,
+        call: S,
+        key: Once,
+    ) -> KeyedStartOutcome<S::Run, NoWaitKeyedStartReason> {
         crate::calls::start_keyed(&self.runner, &self.specs, call, key).await
     }
     /// 1 to 1,000 unkeyed starts of one workflow in one transaction.
-    pub async fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> BatchStartOutcome<S::Run> {
+    pub async fn start_batch<S: StartCall>(
+        &self,
+        calls: Vec<S>,
+    ) -> BatchStartOutcome<S::Run, NoWaitBatchStartReason> {
         crate::calls::start_batch(&self.runner, &self.specs, calls).await
     }
     /// 1 to 1,000 keyed starts of one workflow in one transaction.
     pub async fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
-    ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
+    ) -> BatchStartOutcome<S::Run, NoWaitKeyedBatchStartReason, LostReply<RepairBySameCall>> {
         crate::calls::start_batch_keyed(&self.runner, &self.specs, items).await
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
@@ -168,7 +179,7 @@ impl NoWaitApp {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
+    ) -> SignalOutcome<R, NoWaitSignalReason, LostReply<K>> {
         crate::calls::signal(&self.runner, run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
@@ -177,7 +188,7 @@ impl NoWaitApp {
         call: S,
         key: Once,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
+    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason, LostReply<K>> {
         crate::calls::signal_or_start(&self.runner, &self.specs, call, key, signal).await
     }
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
@@ -198,8 +209,8 @@ impl NoWaitApp {
         R::published(&self.runner, run, value).await
     }
     /// Repairs a lost reply: finds the first call, or makes the same request now with the same run id.
-    pub async fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
-        maybe.repeat_with(&self.runner).await
+    pub async fn repeat<M: NoWaitRepeatable>(&self, maybe: M) -> M::NoWaitOutcome {
+        crate::run_ops::RepeatOps::<M::NoWaitOutcome>::repeat_with(maybe, &self.runner).await
     }
     pub async fn cancel<R: RunRef>(
         &self,
@@ -1902,16 +1913,16 @@ macro_rules! attempt_not_failure_from {
 }
 
 attempt_not_failure_from!(
-    SendReason => NotSent,
-    KeyedSendReason => NotSent,
-    BatchSendReason => NotSent,
-    KeyedBatchSendReason => NotSent,
-    StartReason => NotStarted,
-    KeyedStartReason => NotStarted,
-    BatchStartReason => NotStarted,
-    KeyedBatchStartReason => NotStarted,
-    SignalReason => NotSignaled,
-    SignalOrStartReason => NotSignaledOrStarted,
+    NoWaitSendReason => NotSent,
+    NoWaitKeyedSendReason => NotSent,
+    NoWaitBatchSendReason => NotSent,
+    NoWaitKeyedBatchSendReason => NotSent,
+    NoWaitStartReason => NotStarted,
+    NoWaitKeyedStartReason => NotStarted,
+    NoWaitBatchStartReason => NotStarted,
+    NoWaitKeyedBatchStartReason => NotStarted,
+    NoWaitSignalReason => NotSignaled,
+    NoWaitSignalOrStartReason => NotSignaledOrStarted,
     NoWaitTaskCancelReason => NotApplied,
     NoWaitWorkflowCommandReason => NotApplied,
     NoWaitUnblockReason => NotApplied,

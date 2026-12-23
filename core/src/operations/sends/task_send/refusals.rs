@@ -15,25 +15,28 @@ use crate::refusal::RefusalCode;
 use crate::refusal_set;
 
 /// `SendError` and `KeyedSendError`: the key refusal is the one member that an
-/// unkeyed send cannot meet.
+/// unkeyed send cannot meet, and only a send of `attempt.app` meets
+/// `AttemptLostClaim`.
 pub(crate) const SEND_REFUSALS: &[RefusalCode] = refusal_set![
     &[
         RefusalCode::KeyConflict,
         RefusalCode::RunLimitFull,
         RefusalCode::OutcomeUnknown,
+        RefusalCode::AttemptLostClaim,
     ],
     INVALID_CALL_CODES,
     DEPLOY_CODES,
     TRANSIENT_CODES,
 ];
 
-/// `BatchError`.
+/// `BatchError`, with `AttemptLostClaim` for a batch of `attempt.app`.
 pub(crate) const SEND_BATCH_REFUSALS: &[RefusalCode] = refusal_set![
     &[
         RefusalCode::BatchItemRefused,
         RefusalCode::BatchItemKeyConflict,
         RefusalCode::BatchItemRunLimitFull,
         RefusalCode::OutcomeUnknown,
+        RefusalCode::AttemptLostClaim,
     ],
     INVALID_CALL_CODES,
     DEPLOY_CODES,
