@@ -1535,7 +1535,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
 
         mustBe(quarantined.state, "QUARANTINED");
         assert.equal(quarantined.state.code, "QUARANTINED", JSON.stringify(quarantined));
-        assert.deepEqual(quarantined.state.quarantine, held, JSON.stringify(quarantined));
+        assert.deepEqual(comparable(quarantined.state.quarantine), comparable(held), JSON.stringify(quarantined));
         assert.deepEqual(
           [...quarantined.allowedCommands].sort(),
           ["CANCEL", "FAIL", "MOVE_TO_VERSION", "UNBLOCK"],
