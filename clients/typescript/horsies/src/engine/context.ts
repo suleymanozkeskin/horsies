@@ -1335,8 +1335,10 @@ function decodeObservedFact(
     case "workflow_published":
     case "task_published": {
       const role = fact.kind === "workflow_published" ? fact.codecRole : "PUBLISHED_VALUE";
+
       const root =
         fact.kind === "workflow_published" ? makeWorkflowRunIdFromUuid(fact.codecRoot) : codecRootOfTask(fact.codecRoot, "ctx.WAIT_PUBLISHED");
+
       const unwrapped = unwrapOrErased(fact.storedValue, valueCodec, role, root, "WAIT_PUBLISHED", "published value", ledger);
 
       if (unwrapped.erased) {
@@ -3115,10 +3117,12 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
       case "workflow_published":
       case "task_published": {
         const role = typedAns.kind === "workflow_published" ? typedAns.codecRole : "PUBLISHED_VALUE";
+
         const root =
           typedAns.kind === "workflow_published"
             ? makeWorkflowRunIdFromUuid(typedAns.codecRoot)
             : codecRootOfTask(typedAns.codecRoot, "ctx.published");
+
         const what = "the published value of a run";
 
         const unwrapped = decodedOrUnreadable(

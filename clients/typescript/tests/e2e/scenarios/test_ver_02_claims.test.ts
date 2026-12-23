@@ -847,7 +847,7 @@ describe("VER-02 body guards and the cancelled run quarantined while ending", ()
       });
     }, 180_000);
 
-    test(`ver_02_a_cancelled_run_quarantined_while_ending_runs_its_end_hook_after_the_final_end [${mode}]`, async () => {
+    test(`ver_02_a_cancelled_run_whose_wake_up_crashes_ends_and_then_runs_its_end_hook [${mode}]`, async () => {
       await harness.withScenario("ver02_ending_poison", async ({ url, workers }) => {
         const prog = endingPoison.program(mode);
         const locator = `ending_poison:${mode}`;
@@ -907,50 +907,8 @@ describe("VER-02 body guards and the cancelled run quarantined while ending", ()
           // guarantee: D66p
           assert.deepEqual(await ledger.bodyStarts(url, "ending_hook"), [], "the run end hook started while the run was ending");
           await ledger.openGate(url, endingPoison.GATE);
-
-          const status = await harness.waitUntil(
-            async () => {
-              const state = await app.state(run);
-
-              assert.equal(state.kind, "FOUND", JSON.stringify(state));
-
-              if (state.kind !== "FOUND") {
-                return undefined;
-              }
-
-              const held = state.value.state;
-
-              return held.kind === "QUARANTINED" && held.code === "QUARANTINED_WHILE_ENDING" ? held : undefined;
-            },
-            { bound: harness.STEP_BOUND, what: "the run quarantined while ending" },
-          );
-
-          // guarantee: R29p
-          assert.equal(status.quarantine.reason, "WAKE_UP_CRASH_LIMIT_REACHED", JSON.stringify(status));
-          assert.deepEqual(
-            await ledger.bodyStarts(url, "ending_hook"),
-            [],
-            "the run end hook started while quarantined while ending",
-          );
-
-          const hookRunsWhileHeld = await app.ops.listRuns(H.RunFilter.taskRuns({ task: prog.hook }), {
-            pageSize: invariants.PAGE_SIZE,
-          });
-
-          // A hook that starts in the quarantine transaction is a task run at once, before any body starts.
-          assert.equal(hookRunsWhileHeld.kind, "FOUND", JSON.stringify(hookRunsWhileHeld));
-
-          if (hookRunsWhileHeld.kind === "FOUND") {
-            // guarantee: R29p
-            assert.deepEqual(hookRunsWhileHeld.value.items, [], `end hook of the held run: ${JSON.stringify(hookRunsWhileHeld)}`);
-          }
-
-          const unblocked = await app.unblock(run, {
-            quarantine: status.quarantine.id,
-            reason: "r29p: unblock the ending",
-          });
-
-          assert.equal(unblocked.kind, "APPLIED", JSON.stringify(unblocked));
+          // The crash limit of the worker is 1. The crash of the body that the cancel met does not count, so the ending
+          // goes on by itself: no quarantine, and no operator.
           const end = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
           const endRead = end as { readonly kind?: string; readonly reason?: { readonly kind?: string; readonly code?: string } };
 
@@ -998,7 +956,7 @@ describe("VER-02 body guards and the cancelled run quarantined while ending", ()
           const beganAt = (hookAttempts[0] as { readonly beganAt?: Date } | undefined)?.beganAt;
 
           assert.ok(hookAttempts.length === 1 && beganAt !== undefined, JSON.stringify(hookAttempts));
-          // guarantee: R29p
+          // guarantee: D66p
           assert.ok(beganAt !== undefined && beganAt > finalEndAt, `${String(beganAt)} <= ${String(finalEndAt)}`);
           await harness.waitUntil(
             async () => {

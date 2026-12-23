@@ -286,6 +286,13 @@ fn fleet_now() -> FleetView {
         waiting_tasks: PartView::Read {
             value: vec![waiting.clone()],
         },
+        later_tasks: PartView::Read {
+            value: vec![WaitingView {
+                count: 2,
+                capped: false,
+                ..waiting.clone()
+            }],
+        },
         held_tasks: PartView::Read {
             value: vec![
                 held(HeldTaskState::NotClaimableYet),

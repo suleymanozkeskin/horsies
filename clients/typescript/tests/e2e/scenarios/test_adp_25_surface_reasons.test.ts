@@ -16,6 +16,7 @@ import { getAddon, unwrapSync } from "../../../horsies/src/engine/bridge.ts";
 import { neutral } from "../../support/neutral_outcomes.ts";
 import { withTempDatabase } from "../../support/pg.ts";
 import * as helpers from "./helpers.ts";
+import { comparable } from "./helpers_feed.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
@@ -1537,7 +1538,7 @@ test("surface_02_run_states_summaries_and_keyed_open_ended", async () => {
 
         mustBe(quarantined.state, "QUARANTINED");
         assert.equal(quarantined.state.code, "QUARANTINED", JSON.stringify(quarantined));
-        assert.deepEqual(quarantined.state.quarantine, held, JSON.stringify(quarantined));
+        assert.deepEqual(comparable(quarantined.state.quarantine), comparable(held), JSON.stringify(quarantined));
         assert.deepEqual(
           [...quarantined.allowedCommands].sort(),
           ["CANCEL", "FAIL", "MOVE_TO_VERSION", "UNBLOCK"],

@@ -797,7 +797,7 @@ async fn ctl_01_a_cancel_with_no_open_attempt_ends_the_same_under_both_policies(
     use horsies_e2e::harness::live_worker_id;
     use horsies_e2e::programs::claims_desk::{Done, Label};
 
-    let mut scenario = Scenario::start(WORKER, "ctl01_cancel_no_attempt")
+    let mut scenario = Scenario::start(WORKER, "ctl01_no_attempt")
         .await
         .expect("the scenario starts");
     let url = scenario.url.clone();
@@ -915,7 +915,7 @@ async fn ctl_05_a_run_quarantined_while_paused_can_be_failed() {
 
     // A paused run does not run its body, so only the engine can quarantine it then: here the wake-up that ran at the
     // pause loses its child process, on a worker whose crash limit is 1.
-    let mut scenario = Scenario::start(WORKER, "ctl05_quarantined_paused")
+    let mut scenario = Scenario::start(WORKER, "ctl05_quar_paused")
         .await
         .expect("the scenario starts");
     let url = scenario.url.clone();
@@ -995,7 +995,7 @@ async fn ctl_05_a_change_wait_resolves_during_pause() {
     use horsies_e2e::harness::live_worker_id;
     use horsies_e2e::programs::claims_desk::{Done, Label};
 
-    let mut scenario = Scenario::start(WORKER, "ctl05_change_wait_paused")
+    let mut scenario = Scenario::start(WORKER, "ctl05_wait_paused")
         .await
         .expect("the scenario starts");
     let url = scenario.url.clone();
@@ -1152,7 +1152,7 @@ async fn ctl_05_a_new_work_call_of_a_running_wake_up_suspends_while_paused() {
     use horsies_e2e::harness::live_worker_id;
     use horsies_e2e::programs::claims_desk::{Done, Label};
 
-    let mut scenario = Scenario::start(WORKER, "ctl05_new_work_paused")
+    let mut scenario = Scenario::start(WORKER, "ctl05_work_paused")
         .await
         .expect("the scenario starts");
     let url = scenario.url.clone();

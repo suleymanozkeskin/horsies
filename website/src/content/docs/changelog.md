@@ -160,18 +160,18 @@ before you upgrade a 0.8 deployment.
   moves a delay in both directions; the jitter of 0.8.2 added up to 25%. A
   policy with different intervals has no 0.9.0 form. Migration:
   `max_retries=3` becomes `max_attempts=4`.
-- **A stop comes as a request first.** At a cancel, at a drain, and at the
-  timeout of a shared task, a body gets a stop request and runs on. When
-  `cancel_grace` (5 s by default) has passed after a cancel, horsies cancels
-  a shared async body, and kills the child process of an `ISOLATED` task.
+- **A stop comes as a request first.** At a cancel, at a drain, and at its
+  timeout, a body gets a stop request and runs on. When `cancel_grace` (5 s
+  by default) has passed after a cancel or the timeout, horsies cancels a
+  shared async body, and kills the child process of an `ISOLATED` task.
   JavaScript cannot stop a running function: a shared async body in
   TypeScript that goes on keeps its seat until it settles, or until the
-  worker replaces its child process.
-  The timeout of a shared async task has the same grace. 0.8.2 cancelled a
-  shared async body at once, and killed an `ISOLATED` task after a cancel only
-  when the task declared `cancel_grace_ms`. The timeout of an `ISOLATED` task
-  kills its child process at once, as before. A grace has no upper bound;
-  0.8.2 took 100 to 10,000 ms.
+  worker replaces its child process. 0.8.2 cancelled a shared async body at
+  once, and killed an `ISOLATED` task after a cancel only when the task
+  declared `cancel_grace_ms`. At its timeout, 0.8.2 killed the child process
+  of an `ISOLATED` task at once. So such a task can now run up to
+  `cancel_grace` longer than its timeout; with `LEAVE_TO_BODY` it is 5 s. A
+  grace has no upper bound; 0.8.2 took 100 to 10,000 ms.
   Migration: to keep the cooperative cancel of an `ISOLATED` task, set
   `on_stop_request` to `LEAVE_TO_BODY` and read the stop request in the body.
 - **Python: an `ISOLATED` `async def` task waits for its calls in a thread.**
@@ -270,13 +270,15 @@ before you upgrade a 0.8 deployment.
 - **Exit codes of `horsies worker`.** The exit code names the cause, from the
   closed list `WorkerExitCode`: 0 stopped after a signal or a drain request,
   1 configuration or definition check failed, 2 the app has no worker
-  configuration, 3 incompatible schema, registration or permissions, at the
-  start or while the worker runs, 4 database unreachable at startup, 5 the
+  configuration, 3 incompatible schema, registration or permissions, or
+  child processes that cannot start, at the start or while the worker runs,
+  4 database unreachable at startup, 5 the
   worker stopped itself before its lease expired, 6 a module failed to
   import, and 64 a wrong command line. The codes 77 and 79 are removed.
   Migration: a supervisor must not restart after 1, 2, 3, 6 and 64 until the
   configuration, the code, the schema or the build changes. A restart can
-  help after 4 and 5.
+  help after 4 and 5, and after 3 when the output names a cause of the child
+  processes, such as `CHILD_START_HOOK_FAILED`.
 - **Exit codes of `horsies check`.** 0 clean, 1 findings only, 2 problems, or
   a live check that the deployment refused, 3 a transient failure, 5 the
   import of the app raised, and 64 a wrong command line. Migration: update a

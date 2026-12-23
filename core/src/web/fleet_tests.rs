@@ -44,10 +44,10 @@ fn answered<T>(outcome: &QueryOutcome<T>) -> &T {
 
 fn waiting_exactly(reading: &FleetReading) -> Vec<u64> {
     answered(&reading.queue_tasks)
-        .waiting
+        .due
         .iter()
-        .filter_map(|(_, count)| match count {
-            WaitingCount::Exactly(waiting) if *waiting > 0 => Some(*waiting),
+        .filter_map(|(_, work)| match work.count() {
+            WaitingCount::Exactly(waiting) if waiting > 0 => Some(waiting),
             WaitingCount::Exactly(_) | WaitingCount::PastLimit => None,
         })
         .collect()
@@ -579,10 +579,10 @@ async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
     let tasks = answered(&reading.queue_tasks);
     let waiting_of = |queue: &str, execution: ExecutionMode| {
         tasks
-            .waiting
+            .due
             .iter()
             .find(|(k, _)| k.queue == queue && k.execution == execution)
-            .map(|(_, c)| *c)
+            .map(|(_, work)| work.count())
     };
     assert_eq!(
         waiting_of("default", ExecutionMode::Isolated),
@@ -839,8 +839,8 @@ async fn wake_ups_of_the_class(harness: &GraphTestHarness) -> (WaitingCount, Str
     use crate::telemetry::fleet::{render_fleet, FleetErrors};
 
     let reading = read_fleet(&harness.pool).await;
-    let (_class, waiting) = answered(&reading.wake_up_backlog)
-        .waiting
+    let (_class, work) = answered(&reading.wake_up_backlog)
+        .due
         .iter()
         .find(|(class, _)| {
             class.queue == "default" && class.execution == ExecutionMode::SharedAsync
@@ -851,7 +851,7 @@ async fn wake_ups_of_the_class(harness: &GraphTestHarness) -> (WaitingCount, Str
         .lines()
         .filter(|line| line.starts_with("horsies_fleet_unserved_classes{"))
         .collect();
-    (*waiting, unserved)
+    (work.count(), unserved)
 }
 
 /// A run that sleeps keeps its entry in the wake-up queue until its time. The
@@ -877,6 +877,70 @@ async fn a_run_that_sleeps_is_no_waiting_wake_up_and_needs_no_worker() {
     assert_eq!(due, (WaitingCount::Exactly(1), series.to_owned()));
     assert_eq!(asleep, (WaitingCount::Exactly(0), String::new()));
     harness.teardown().await;
+}
+
+/// A retry in its backoff has an entry that no worker can claim yet: it is no
+/// waiting work, and it has no age. The metric counts it with the due entries.
+#[tokio::test]
+async fn an_entry_that_is_due_later_is_not_waiting_work() {
+    use crate::core::task::ExecutionMode;
+    use crate::telemetry::fleet::{render_fleet, ClassKey, DueWork, FleetErrors};
+    use crate::test_support::sql;
+
+    let fx = TaskSendFixture::new().await;
+    let _due = send_plain_task(&fx).await;
+    let _later = send_plain_task(&fx).await;
+    let due_later = |count: i64| {
+        let pool = fx.pool.clone();
+        async move {
+            sql::query(
+                "UPDATE horsies.horsies_attempt_queue \
+                    SET due_at = horsies.horsies_now() + interval '1 hour' \
+                  WHERE task_run_id IN (SELECT task_run_id FROM horsies.horsies_attempt_queue \
+                                         WHERE due_at <= horsies.horsies_now() \
+                                         ORDER BY task_run_id DESC LIMIT $1)",
+            )
+            .bind(count)
+            .execute(&pool)
+            .await
+            .expect("move the due time");
+        }
+    };
+    let class_of_the_task = |reading: &FleetReading| {
+        let tasks = answered(&reading.queue_tasks);
+        let is_it = |class: &ClassKey| {
+            class.queue == "default" && class.execution == ExecutionMode::Isolated
+        };
+        let due = tasks.due.iter().find(|(class, _)| is_it(class));
+        let later = tasks.later.iter().find(|(class, _)| is_it(class));
+        (
+            due.expect("the class has a route").1,
+            later.expect("the class has a route").1,
+        )
+    };
+
+    due_later(1).await;
+    let one_due = read_fleet(&fx.core).await;
+    due_later(1).await;
+    let none_due = read_fleet(&fx.core).await;
+
+    let (due, later) = class_of_the_task(&one_due);
+    assert_eq!(
+        (due.count(), later),
+        (WaitingCount::Exactly(1), WaitingCount::Exactly(1))
+    );
+    assert!(due.oldest().is_some());
+    assert_eq!(
+        class_of_the_task(&none_due),
+        (DueWork::Nothing, WaitingCount::Exactly(2))
+    );
+    let text = render_fleet(&none_due, &FleetErrors::default()).expect("render");
+    assert!(
+        text.contains(
+            "horsies_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"WAITING\"} 2\n"
+        ),
+        "{text}"
+    );
 }
 
 #[tokio::test]
