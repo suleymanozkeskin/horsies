@@ -1,16 +1,14 @@
 # clients/python/examples/acme/scenarios/steady.py
-"""Place orders on a retail-day rhythm until Ctrl-C — the "watch the dashboard" mode.
+"""Place orders on the rhythm of a shop day until Ctrl-C.
 
     uv run python -m examples.acme.scenarios steady
 
-Each order starts one `order_fulfillment` run and two standalone sends. Every
-failure the demo can produce appears on its own within a few minutes: retried
-authorizations, declined cards, out-of-stock skips, a stalled invoice, and the
-two promotions crashes.
+Each order starts one `order_fulfillment` run and two sends. The failures of
+the demo appear on their own over time: retried authorizations, declined cards,
+short stock, a stalled invoice, and the promotion faults.
 
-The order rate follows a shop-local daily demand curve (`STEADY_HOURLY_DEMAND`)
-with a short ripple on top: evening peak at full pace, quiet nights, so the
-dashboard's throughput charts show a real day instead of a flat line.
+The order rate follows a daily demand curve of the shop's time zone
+(`STEADY_HOURLY_DEMAND`) with a short wave on top.
 """
 
 from __future__ import annotations
@@ -26,9 +24,14 @@ from horsies import Err, Ok
 from .. import simulate, tuning
 from ..domain import CatalogEntry, Order
 from ..settings import DATABASE
-from ..tasks.promotions import apply_promotions, compute_loyalty_points
-from ..workflows.order_fulfillment import build_order_fulfillment
-from ..workflows.restock import build_restock
+from ..tasks.promotions import (
+    LoyaltyInput,
+    PromotionsInput,
+    apply_promotions,
+    compute_loyalty_points,
+)
+from ..workflows.order_fulfillment import order_fulfillment
+from ..workflows.restock import RestockParams, restock
 from . import (
     WEB_BASE_URL,
     bullet,
@@ -36,17 +39,19 @@ from . import (
     load_catalog_or_explain,
     open_return_for,
     place_order,
+    run_url,
     say,
-    will_pause,
+    send,
+    start,
+    will_be_written_off,
 )
 
 
 def demand_factor(now_epoch: float) -> float:
-    """Demand at this moment: the shop-local hourly curve times a ripple.
+    """Demand at this moment: the hourly curve of the shop times a wave.
 
-    The hourly profile is linearly interpolated so the rate glides between
-    hours instead of stepping; the ripple keeps a short visit interesting.
-    Bounded below so the trough never stalls order flow entirely.
+    The hourly profile is interpolated, so the rate moves between hours without
+    steps. A lower bound keeps orders coming at night.
     """
     local = datetime.fromtimestamp(now_epoch, tz=ZoneInfo(tuning.STEADY_TIMEZONE))
     hour = local.hour + local.minute / 60.0
@@ -61,97 +66,63 @@ def demand_factor(now_epoch: float) -> float:
 
 
 def start_fulfillment(order: Order) -> None:
-    """Start the flagship workflow for one order and print its deep link.
-
-    `resend_on_transient_error` is on, so a transient enqueue failure has
-    already been retried by the time an `Err` arrives here.
-    """
-    match build_order_fulfillment(order=order).start():
-        case Ok(handle):
-            say(
-                f'{order.order_id}  {len(order.lines)} line(s), '
-                f'{order.total_cents / 100:.2f} EUR  ->  '
-                f'{WEB_BASE_URL}/workflows?run={handle.workflow_id}'
-            )
-        case Err(error):
-            say(f'{order.order_id}  workflow start failed: [{error.code}] {error.message}')
+    """Start the order graph for one order and print its address."""
+    run_id = start(order_fulfillment, order)
+    if run_id is not None:
+        say(
+            f'{order.order_id}  {len(order.lines)} line(s), '
+            f'{order.total_cents / 100:.2f} EUR  ->  {run_url(run_id)}'
+        )
 
 
 def send_standalone(order: Order) -> None:
-    """Send the two per-order tasks that are not part of the workflow."""
-    match apply_promotions.send(order_id=order.order_id):
-        case Ok(_):
-            pass
-        case Err(error):
-            say(f'{order.order_id}  apply_promotions send failed: [{error.code}]')
-
-    match compute_loyalty_points.send(
-        customer_id=order.customer_id,
-        order_id=order.order_id,
-    ):
-        case Ok(_):
-            pass
-        case Err(error):
-            say(f'{order.order_id}  compute_loyalty_points send failed: [{error.code}]')
+    """Send the two tasks of an order that are not part of the graph."""
+    send(apply_promotions, PromotionsInput(order_id=order.order_id))
+    send(
+        compute_loyalty_points,
+        LoyaltyInput(customer_id=order.customer_id, order_id=order.order_id),
+    )
 
 
 def spawn_return(order: Order) -> None:
-    """Open a return against a delivered order and start its review run.
-
-    One order in `RETURN_SPAWN_EVERY` gets one. Whether the inspection finds
-    damage — and so whether the run pauses for you — is knowable before it
-    starts, so the link is labelled accordingly.
-    """
+    """Open a return against an order and start its review run."""
     line = order.lines[0]
-    match open_return_for(order.order_id, line.sku, line.quantity):
-        case Err(error):
-            say(f'{order.order_id}  return failed: {error.operation} — {error.message}')
-        case Ok(started):
-            return_id, _, workflow_id = started.partition(' ')
-            marker = 'WILL PAUSE' if will_pause(return_id) else 'clean'
-            say(
-                f'{return_id}  return on {order.order_id} ({marker})  ->  '
-                f'{WEB_BASE_URL}/workflows?run={workflow_id}'
-            )
+    started = open_return_for(order.order_id, line.sku, line.quantity)
+    if started is None:
+        return
+    marker = 'damaged' if will_be_written_off(started.return_id) else 'resellable'
+    say(
+        f'{started.return_id}  return on {order.order_id} ({marker})  ->  '
+        f'{run_url(started.run_id)}'
+    )
 
 
 def spawn_restock() -> None:
-    """Start a supplier restock — the quorum join, in the default demo mode.
-
-    Three feeds, two of which are enough. Whichever supplier times out is
-    absent from the aggregate's context, and the run completes anyway with a
-    failed branch still drawn in the graph.
-    """
-    match build_restock(suppliers=list(tuning.SUPPLIERS)).start():
-        case Err(error):
-            say(f'restock start failed: [{error.code}] {error.message}')
-        case Ok(handle):
-            say(
-                f'restock   {len(tuning.SUPPLIERS)} feeds, quorum '
-                f'{tuning.RESTOCK_MIN_SUCCESSFUL_FEEDS}  ->  '
-                f'{WEB_BASE_URL}/workflows?run={handle.workflow_id}'
-            )
+    """Start a supplier restock, which has the quorum join."""
+    run_id = start(restock, RestockParams(suppliers=tuple(tuning.SUPPLIERS)))
+    if run_id is not None:
+        say(
+            f'restock   {len(tuning.SUPPLIERS)} feeds, quorum '
+            f'{tuning.RESTOCK_MIN_SUCCESSFUL_FEEDS}  ->  {run_url(run_id)}'
+        )
 
 
 def _what_to_watch() -> None:
     heading('what to watch')
-    bullet(f'{WEB_BASE_URL}/workflows              every run, live')
-    bullet(f'{WEB_BASE_URL}/?retried=true          authorizations that survived a PSP outage')
-    bullet(f'{WEB_BASE_URL}/?error_code=CARD_DECLINED       declines — retry one, it declines again')
-    bullet(f'{WEB_BASE_URL}/?error_code=INSUFFICIENT_STOCK  the skip cascade in the graph view')
-    bullet(f'{WEB_BASE_URL}/?error_code=UNHANDLED_EXCEPTION the bundle-pricing crash, as data')
-    bullet(f'{WEB_BASE_URL}/?error_code=DATA_CORRUPTION     the same interception, mapped globally')
-    bullet(f'{WEB_BASE_URL}/?error_code=LOYALTY_ENGINE_BUG  and under a task-local code')
-    bullet(f'{WEB_BASE_URL}/?error_code=TASK_TIMEOUT        a stalled invoice render')
-    bullet(f'{WEB_BASE_URL}/workers                CPU and memory, snapshotted every 10 s')
+    bullet(f'{WEB_BASE_URL}  the web UI')
+    bullet('Tasks: retried authorizations, CARD_DECLINED, INSUFFICIENT_STOCK')
+    bullet('Tasks: UNHANDLED_EXCEPTION, DATA_CORRUPTION, LOYALTY_ENGINE_BUG')
+    bullet('Tasks: a stalled invoice render that passes its timeout')
+    bullet('Durable functions: the graph runs and their nodes')
+    bullet('Workers: seats, child processes, CPU and memory')
     say()
-    bullet('pause a RUNNING workflow from its run page, then resume it')
-    bullet('Ctrl-C stops placing orders; the ones already running finish')
+    bullet('pause a running workflow from its run page, then resume it')
+    bullet('Ctrl-C stops new orders; the runs that started go on')
 
 
 def run() -> int:
     """Place orders until interrupted. Returns a process exit code."""
-    heading('Acme Clothing — steady')
+    heading('Acme Clothing: steady')
     say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
 
     match load_catalog_or_explain():
@@ -170,7 +141,7 @@ def run() -> int:
         while True:
             match place_order(entries):
                 case Err(error):
-                    say(f'could not place an order: {error.operation} — {error.message}')
+                    say(f'could not place an order: {error.operation}: {error.message}')
                     return 1
                 case Ok(order):
                     placed += 1
