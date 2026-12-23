@@ -6,6 +6,7 @@ import type {
   DataSchedule,
   Fleet,
   Health,
+  HistoryEvent,
   LimitLoadAnswer,
   LimitRunsPage,
   LoadWindow,
@@ -46,6 +47,10 @@ export const listWorkflows = (params: QueryParams): Promise<Page<WorkflowEntry>>
 
 export const getWorkflow = (id: string): Promise<WorkflowDetail> =>
   apiGet<WorkflowDetail>(`/workflows/${encodeURIComponent(id)}`);
+
+/** The events of a workflow run, the oldest first. */
+export const listHistory = (id: string, params: QueryParams): Promise<Page<HistoryEvent>> =>
+  apiGet<Page<HistoryEvent>>(`/workflows/${encodeURIComponent(id)}/history`, params);
 
 /** The times of the attempts of the steps of a workflow run. */
 export const getStepTiming = (id: string): Promise<StepTiming> =>

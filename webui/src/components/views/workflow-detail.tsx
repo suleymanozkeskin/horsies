@@ -1,7 +1,7 @@
 // The detail of one workflow run: its facts, where its code stands, what
 // holds it, its steps and nodes, and the turns that ran it.
 
-import { type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
 
@@ -15,6 +15,7 @@ import { RunButton, type RunToOpen } from '@/components/views/run-trail';
 import { QuarantinePanel } from '@/components/views/quarantine-panel';
 import { RunCommands } from '@/components/views/run-commands';
 import { GraphPart } from '@/components/views/graph-part';
+import { RunHistory } from '@/components/views/run-history';
 import { RunTimeline } from '@/components/views/run-timeline';
 import { ReadPart } from '@/components/views/read-states';
 import { shortIdText, StateChip, type KeyItem } from '@/components/views/shared';
@@ -22,6 +23,7 @@ import { Segments } from '@/components/views/segments';
 import { Signals } from '@/components/views/signals';
 import { nodeNames, StepTable } from '@/components/views/step-table';
 import { Starter, TraceId, valueText } from '@/components/views/task-detail';
+import { ViewSwitch } from '@/components/views/view-switch';
 import { isLostTurn, WakeUpTurns } from '@/components/views/wake-up-turns';
 import { useNow } from '@/hooks/use-now';
 import { clockSecondTextFrom, dateLineText } from '@/lib/clock-text';
@@ -356,6 +358,21 @@ function TimelinePart({ detail, nowMs, onOpen }: { detail: WorkflowDetail; nowMs
   );
 }
 
+const DURABLE_VIEWS = ['timeline', 'history'] as const;
+
+/** The drawings of a durable function run. */
+function DurablePart({ detail, nowMs, onOpen }: { detail: WorkflowDetail; nowMs: number; onOpen: (run: RunToOpen) => void }): ReactNode {
+  const [view, setView] = useState<(typeof DURABLE_VIEWS)[number]>('timeline');
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex">
+        <ViewSwitch views={DURABLE_VIEWS} view={view} onView={setView} />
+      </div>
+      {view === 'timeline' ? <TimelinePart detail={detail} nowMs={nowMs} onOpen={onOpen} /> : <RunHistory detail={detail} nowMs={nowMs} />}
+    </div>
+  );
+}
+
 /** Facts in words under the drawing, folded until the reader opens them. */
 function Fold({ title, children }: { title: string; children: ReactNode }): ReactNode {
   return (
@@ -440,7 +457,7 @@ export function WorkflowDetailBody({
       {run.segment_fill_warning !== null && <SegmentFill warning={run.segment_fill_warning} />}
       {run.segment !== null && run.segment > 1 && <SegmentPart run={run} segments={segments} segment={run.segment} steps={steps.length} />}
       {graph === null ? (
-        <TimelinePart detail={detail} nowMs={nowMs} onOpen={onOpen} />
+        <DurablePart key={run.workflow_run_id} detail={detail} nowMs={nowMs} onOpen={onOpen} />
       ) : (
         hasSteps && <GraphPart key={run.workflow_run_id} detail={detail} graph={graph} nowMs={nowMs} onOpen={onOpen} />
       )}
