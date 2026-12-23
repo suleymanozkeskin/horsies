@@ -44,6 +44,7 @@ use crate::feed::event::{
     IncidentSuspects, RunOrigin, ScheduleFireRefused, SignalDelivery, SuspectGroup,
     TaskRunEndCause, TaskRunEvent, WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
 };
+use crate::feed::held_call_refused::{decode_held_call_refused, needed_name, NeededName};
 use crate::feed::incident_suspects::{read_payloads, suspect_groups_of, IncidentSuspectsError};
 use crate::feed::layouts::{
     i16_at, i32_at, split_workflow_event_data, time_at, uuid_at, WorkflowEventTrailer,
@@ -146,7 +147,7 @@ pub(crate) struct DecodeFacts {
     pub incidents: HashMap<i64, Vec<SuspectGroup>>,
 }
 
-fn id32(number: i64) -> Option<i32> {
+pub(super) fn id32(number: i64) -> Option<i32> {
     i32::try_from(number).ok()
 }
 
@@ -181,6 +182,11 @@ pub(crate) fn needs_of<'event>(events: impl IntoIterator<Item = &'event PackedEv
             FeedEventKind::ChildProcessIncident => {
                 needs.incidents.insert(event.number);
             }
+            FeedEventKind::HeldCallRefused => match needed_name(event) {
+                Some(NeededName::TaskName(id)) => needs.task_names.extend([id]),
+                Some(NeededName::WorkflowVersion(id)) => needs.workflow_versions.extend([id]),
+                None => {}
+            },
             FeedEventKind::SignalReceived => {
                 needs.signal_names.extend(i32_at(&event.data, 0));
             }
@@ -509,16 +515,17 @@ pub(crate) fn decode_event(
         FeedEventKind::WorkflowRunEvent => decode_workflow_event(event, facts),
         FeedEventKind::ChildProcessIncident => decode_incident(event, facts),
         FeedEventKind::ScheduleFireRefused => decode_fire_refused(event, facts),
+        FeedEventKind::HeldCallRefused => decode_held_call_refused(event, facts),
     }
 }
 
-fn subject(event: &PackedEvent) -> Result<Uuid, EventDecodeError> {
+pub(super) fn subject(event: &PackedEvent) -> Result<Uuid, EventDecodeError> {
     event
         .subject
         .ok_or(EventDecodeError::MissingSubject { kind: event.kind })
 }
 
-fn name_of(
+pub(super) fn name_of(
     names: &HashMap<i32, String>,
     registry: &'static str,
     number: i64,

@@ -1695,7 +1695,7 @@ mod tests {
         }
 
         let mut g = builder();
-        let mut arrival = signal.arrival();
+        let mut arrival = signal.arrival_matching("order-1");
         arrival.kind = crate::context::WaitMemberKind::EndRequest;
         let wait = g.inner.add_signal_wait::<String>(
             "wait".to_owned(),

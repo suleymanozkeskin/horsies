@@ -21,6 +21,9 @@ use crate::core::defaults::{DEFAULT_STORED_VALUE_LIMIT_BYTES, RELAY_BATCH};
 use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id};
 use crate::core::value_codec::{CodecContext, ValueCodec, CODEC_HEADER_CUSTOM, CODEC_HEADER_PLAIN};
 use crate::db::CorePool;
+use crate::events::HeldCallRefusalNotice;
+use crate::feed::event::{FeedEvent, HeldCallDefinition};
+use crate::feed::support::pending_typed_events;
 use crate::operations::caller::test_adapter::TestCallerTransaction;
 use crate::operations::sends::workflow_start::fixture::{failed_run, DURABLE};
 use crate::operations::wire::families::sends::test_support::{
@@ -294,6 +297,30 @@ async fn a_names_form_outbox_send_of_an_unknown_task_is_refused_at_apply_and_rea
             item_index: 0,
             code: DeployCode::TaskNotRegistered,
         })
+    );
+    let refused: Vec<(HeldCallDefinition, HeldCallRefusalNotice)> =
+        pending_typed_events(fx.pool.url())
+            .await
+            .into_iter()
+            .filter_map(|event| match event {
+                FeedEvent::HeldCallRefused(call) => Some((call.definition, call.refusal)),
+                FeedEvent::TaskRun(_)
+                | FeedEvent::WorkflowRun(_)
+                | FeedEvent::ChildProcessIncident(_)
+                | FeedEvent::ScheduleFireRefused(_) => None,
+            })
+            .collect();
+    assert_eq!(
+        refused,
+        vec![(
+            HeldCallDefinition::NotRegistered {
+                name: "ghost_task".to_owned()
+            },
+            HeldCallRefusalNotice::Deploy {
+                code: DeployCode::TaskNotRegistered
+            }
+        )],
+        "the event has the name that no registry row has"
     );
     app.close().await;
 }

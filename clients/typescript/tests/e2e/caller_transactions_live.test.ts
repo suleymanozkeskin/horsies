@@ -7,7 +7,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, readdirSync, rmSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { after, before, describe, test } from "node:test";
@@ -197,6 +197,17 @@ interface WorkerProcess {
   readonly stop: () => Promise<void>;
 }
 
+/** The file where the notice handler of the worker writes one line for each refused held call. */
+function refusedCallsPath(live: LiveEnv): string {
+  return path.join(live.markerDir, "refused-calls.log");
+}
+
+function refusedCallLines(): string[] {
+  const file = refusedCallsPath(liveEnv());
+
+  return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line !== "") : [];
+}
+
 /** Starts the worker process of `live`; its output goes to `logPath` (a pipe that nobody reads wedges the worker).
  * With `withAppDatabase` false the worker serves the horsies database only, to install its schema. */
 function spawnWorker(live: LiveEnv, logPath: string, withAppDatabase = true): WorkerProcess {
@@ -207,6 +218,7 @@ function spawnWorker(live: LiveEnv, logPath: string, withAppDatabase = true): Wo
       ...process.env,
       HORSIES_E2E_DB_URL: live.dbUrl,
       HORSIES_E2E_APP_DB_URL: withAppDatabase ? live.appDbUrl : "",
+      HORSIES_E2E_REFUSED_CALLS: refusedCallsPath(live),
     },
     stdio: ["ignore", logFd, logFd],
   });
@@ -619,6 +631,46 @@ describe("caller transactions on a live worker", () => {
       await app.close();
     }
   });
+
+  for (const form of FORMS) {
+    test(`a held call refused at its apply on the ${form} form reaches the notice handler once`, { timeout: TEST_TIMEOUT_MS }, async () => {
+      const app = newApp(liveEnv());
+      const label = `send-refused-notice-${form}`;
+
+      try {
+        const runs: string[] = [];
+        const kinds: string[] = [];
+
+        for (const input of [label, `${label}-other`]) {
+          const held = asOutcome(
+            await inTransaction(app, form, true, (tx) => tx.afterCommit.sendKeyed(TX_EFFECT, effect(input), { key: onceOf(label) })),
+          );
+
+          const answer = asOutcome(await answerOf(() => app.callAnswer(held["call"]), `call of ${input}`));
+
+          runs.push(held["run"].id.toText());
+          kinds.push(answer.kind);
+        }
+
+        assert.deepEqual(kinds, ["SENT", "KEY_CONFLICT"]);
+
+        const [applied, refused] = runs;
+
+        assert.ok(applied !== undefined && refused !== undefined);
+
+        const linesOf = (run: string): string[] => refusedCallLines().filter((line) => line.includes(run));
+
+        await until(() => linesOf(refused).length, 1, `the notice of the refused call ${refused}`);
+        assert.deepEqual(
+          linesOf(refused).map((line) => JSON.parse(line) as unknown),
+          [{ run: refused, verb: "SEND", definition: { kind: "TASK", name: TX_EFFECT.name }, hasItem: false, code: "KEY_CONFLICT" }],
+        );
+        assert.deepEqual(linesOf(applied), []);
+      } finally {
+        await app.close();
+      }
+    });
+  }
 
   for (const form of FORMS) {
     for (const keyed of [false, true]) {

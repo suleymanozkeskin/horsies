@@ -12,10 +12,10 @@ use chrono_tz::Tz;
 use horsies::{
     Attempt, AttemptStop, CallName, CancelScope, Config, CrashPoint, Database, Definitions,
     DurableFunction, DurableFunctionSpec, DurableRunRef, Execution, HorsiesDefect,
-    KeyedRerunOutcome, LimitKey, NoError, Once, PageRequest, Queue, QueueStateCode, ReasonCode,
-    RerunOutcome, Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps, Schedule,
-    SchedulePattern, ScheduleSet, ScheduleStateCode, Task, TaskRunRef, TaskSpec, TestRuntime,
-    TestRuntimeReason, TestSettings, WaitAnswer, WhenFull, WorkflowContext,
+    KeyedRerunOutcome, LimitKey, NoError, Once, PageRequest, Queue, QueueStateCode, Reason,
+    ReasonCode, RerunOutcome, Retention, Retry, RunFilter, RunLimit, RunRef, RunStop, RunningSteps,
+    Schedule, SchedulePattern, ScheduleSet, ScheduleStateCode, Task, TaskRunRef, TaskSpec,
+    TestRuntime, TestRuntimeReason, TestSettings, WaitAnswer, WhenFull, WorkflowContext,
 };
 use horsies_test_support::database::TestDatabase;
 
