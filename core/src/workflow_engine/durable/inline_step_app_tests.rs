@@ -26,7 +26,8 @@ use super::hosted_step_tests::{app_with, caller_send_request, count_rows, INLINE
 use super::tests::DurableFixture;
 use super::{
     run_durable_wake_up, run_hosted_wake_up, DurableBodyError, DurableBodyResult,
-    DurableRunOptions, DurableStepOutcome, DurableTurnOutcome, InlineStepConfig,
+    DurableRunOptions, DurableStepOutcome, DurableTurnOutcome, DurableWakeUpReport,
+    InlineStepConfig,
 };
 use crate::broker::client_family::ClientFamily;
 use crate::broker::core_rows::StatementLog;
@@ -188,10 +189,42 @@ where
     T: Send + 'static,
 {
     let kept = Kept::default();
-    let body = Arc::new(Scripted {
+    let body = Scripted {
         script,
         kept: Arc::clone(&kept),
-    });
+    };
+    let ended = Kept::default();
+    let durable = runs_the_step(&ended);
+    let report = run_scripted(begun, host, form, body, &durable).await;
+    assert_eq!(
+        taken(&ended),
+        Some(DurableStepOutcome::Succeeded(STEP_OUTPUT.to_vec())),
+        "{:?}",
+        report.outcome
+    );
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    taken(&kept).expect("the script ran to its end")
+}
+
+/// Runs the wake-up `begun` over the code `durable`, with `body` as the body of
+/// its inline step.
+async fn run_scripted<S, F, T>(
+    begun: &BegunWakeUp,
+    host: StepHost,
+    form: BodyForm,
+    body: Scripted<S, T>,
+    durable: &dyn DurableBody,
+) -> DurableWakeUpReport
+where
+    S: Fn(AttemptHandle) -> F + Send + Sync + 'static,
+    F: Future<Output = T> + Send + 'static,
+    T: Send + 'static,
+{
+    let body = Arc::new(body);
     let metadata = TaskMetadata::default();
     let registered = match form {
         BodyForm::Async => RegisteredTask::Async {
@@ -212,32 +245,18 @@ where
         faults: host.faults,
         ..HostedCode::of_test(app_with(tasks, BTreeMap::new()))
     };
-    let ended = Kept::default();
-    let durable = runs_the_step(&ended);
     let run = Box::pin(run_hosted_wake_up(
         host.pool,
         StatementLog::Off,
         begun,
         &host.options,
         hosted,
-        &durable,
+        durable,
     ));
-    let report = tokio::time::timeout(WAKE_UP_WAIT, run)
+    tokio::time::timeout(WAKE_UP_WAIT, run)
         .await
         .expect("the wake-up ends within the wait of the test")
-        .expect("the wake-up runs");
-    assert_eq!(
-        taken(&ended),
-        Some(DurableStepOutcome::Succeeded(STEP_OUTPUT.to_vec())),
-        "{:?}",
-        report.outcome
-    );
-    assert!(
-        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
-        "{:?}",
-        report.outcome
-    );
-    taken(&kept).expect("the script ran to its end")
+        .expect("the wake-up runs")
 }
 
 /// Starts a parent run and begins its first wake-up.
@@ -737,4 +756,124 @@ async fn every_call_of_an_inline_step_is_answered_on_a_pool_of_one_connection() 
     let answered: BTreeSet<&str> = replies.iter().map(|(op, _)| *op).collect();
     let operations: BTreeSet<&str> = ATTEMPT_APP_NAMES.iter().copied().collect();
     assert_eq!(answered, operations);
+}
+
+// ---------------------------------------------------------------------------
+// Calls after the attempt of the step ended
+// ---------------------------------------------------------------------------
+
+/// Keeps the handle of the attempt, as a thread does that outlives its step.
+async fn keep_the_handle(attempt: AttemptHandle) -> AttemptHandle {
+    attempt
+}
+
+/// The rows that a call of `attempt.app` can write: the task runs, the workflow
+/// runs, the signals and the commands of the database.
+async fn written_rows(fx: &DurableFixture) -> [i64; 4] {
+    let mut counts = [0; 4];
+    for (count, table) in counts.iter_mut().zip([
+        "horsies_task_runs",
+        "horsies_workflow_runs",
+        "horsies_workflow_run_signals",
+        "horsies_operator_commands",
+    ]) {
+        *count = count_rows(fx, &format!("SELECT count(*) FROM horsies.{table}")).await;
+    }
+    counts
+}
+
+/// Asserts that `reply` is the refusal of a call whose attempt lost its claim.
+fn assert_late(op: &str, reply: Reply) {
+    let record = reply.expect_err(op);
+    assert_eq!(record["code"], "ATTEMPT_LOST_CLAIM", "{op}: {record}");
+    assert_eq!(record["retry"], "NEVER", "{op}: {record}");
+}
+
+/// The writing calls of `attempt.app` on `targets`, each with its arguments and
+/// its value bytes. A resume is not one of them here: its run is not paused, so
+/// it has nothing to write.
+fn writing_calls(targets: &Targets) -> Vec<(&'static str, Value, &'static [u8])> {
+    let signal = json!({
+        "run": targets.signalled.to_string(),
+        "workflow": "dur.parent",
+        "signal": approval(&slot(0, 2)),
+    });
+    let commands = calls_on(targets)
+        .into_iter()
+        .filter(|(op, _)| !op.starts_with("read_") && *op != "resume_workflow_run")
+        .map(|(op, args)| (op, args, b"".as_slice()));
+    creating_calls()
+        .into_iter()
+        .chain([("signal_workflow", signal, b"{}".as_slice())])
+        .chain(commands)
+        .collect()
+}
+
+/// A call that is made with the attempt of a step whose wake-up ended writes
+/// nothing and answers `ATTEMPT_LOST_CLAIM`, whichever call it is. A read is
+/// answered.
+#[tokio::test]
+async fn each_writing_call_of_an_inline_step_that_ended_is_refused_and_writes_nothing() {
+    let fx = DurableFixture::new().await;
+    let (begun, targets) = parent_and_targets(&fx).await;
+    let late = in_inline_step(&begun, StepHost::of(&fx), BodyForm::Async, keep_the_handle).await;
+    let before = written_rows(&fx).await;
+
+    for (op, args, values) in writing_calls(&targets) {
+        assert_late(op, called(&late, op, args, values).await);
+    }
+    let own = json!({ "run": step_run_of(&late).to_string(), "expected": null });
+    let state = called(&late, "read_task_state", own, &[]).await;
+
+    assert_eq!(written_rows(&fx).await, before, "no late call wrote a row");
+    assert!(state.is_ok(), "a read has no claim: {state:?}");
+}
+
+/// The wake-up goes on after its step ended, and it still holds its claim. The
+/// attempt of the step does not: its call writes nothing.
+#[tokio::test]
+async fn a_call_of_an_ended_inline_step_is_refused_while_its_wake_up_goes_on() {
+    let fx = DurableFixture::new().await;
+    let begun = begun_parent(&fx).await;
+    let kept: Kept<AttemptHandle> = Kept::default();
+    let late_reply: Kept<Reply> = Kept::default();
+    let body = Scripted {
+        script: keep_the_handle,
+        kept: Arc::clone(&kept),
+    };
+    let (of_step, of_call) = (Arc::clone(&kept), Arc::clone(&late_reply));
+    let durable = move |context: DurableContextHandle| -> DurableBodyFuture {
+        let (of_step, of_call) = (Arc::clone(&of_step), Arc::clone(&of_call));
+        Box::pin(async move {
+            let _outcome = context
+                .run_inline_step(InlineStepCall {
+                    task_name: INLINE_TASK.to_owned(),
+                    plain_input: b"{}".to_vec(),
+                    config: InlineStepConfig::default(),
+                    end_hooks: Vec::new(),
+                })
+                .await?;
+            let late = taken(&of_step).expect("the step kept its handle");
+            let reply = called(&late, "send_task", send_args(), b"{}").await;
+            *of_call.lock().expect("lock") = Some(reply);
+            Ok(DurableBodyResult::Completed(b"{}".to_vec()))
+        })
+    };
+
+    let report = run_scripted(&begun, StepHost::of(&fx), BodyForm::Async, body, &durable).await;
+
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_late(
+        "send_task",
+        taken(&late_reply).expect("the code made the late call"),
+    );
+    assert_eq!(
+        count_rows(&fx, "SELECT count(*) FROM horsies.horsies_task_runs").await,
+        1,
+        "the run of the step"
+    );
 }

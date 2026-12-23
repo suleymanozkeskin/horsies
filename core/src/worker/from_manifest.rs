@@ -100,6 +100,8 @@ mod isolated_timeout_tests;
 #[cfg(test)]
 mod killed_span_tests;
 #[cfg(test)]
+mod late_call_tests;
+#[cfg(test)]
 mod left_call_tests;
 #[cfg(test)]
 mod locked_run_tests;

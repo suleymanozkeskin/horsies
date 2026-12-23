@@ -273,7 +273,7 @@ fn app_kinds() -> [Kind; 4] {
 /// A client that registers `definitions` and serves the worker of the test,
 /// with the setting `sends`: its connection settings are never used, because
 /// the calls of an attempt run on the pools of the worker or of its child.
-fn client_of_the_worker(definitions: &AppDefinitions, sends: SendsAndStarts) -> ClientCore {
+pub(super) fn client_of_the_worker(definitions: &AppDefinitions, sends: SendsAndStarts) -> ClientCore {
     use crate::client::client_core::tests::{checked_with_definitions, small_config};
     ClientCore::create(checked_with_definitions(
         small_config("postgresql://postgres@127.0.0.1:55433/never_connected"),
