@@ -536,7 +536,7 @@ export type NativeWebVerdict = "ALLOWED" | "REFUSED" | "NOT_ASKED";
 export interface NativeWebRequest {
   readonly method: string;
   readonly path: string;
-  readonly rawQuery?: string | null;
+  readonly rawQuery?: string;
   readonly intentHeader?: string | null;
   readonly contentType?: string | null;
   readonly body: Uint8Array;
