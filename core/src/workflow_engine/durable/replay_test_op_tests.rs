@@ -23,8 +23,9 @@ use super::invalid_call::InvalidDurableCall;
 use super::segments::NewSegmentError;
 use super::tests::{flaky_retry_options, DurableFixture};
 use super::{
-    run_hosted_wake_up, DeferredCallCause, DurableBodyError, DurableBodyResult, DurableRunOptions,
-    DurableStepOutcome, DurableTaskRequest, DurableTurnOutcome, InlineStepConfig, StepRetry,
+    run_hosted_wake_up, DeferredCallCause, DurableBodyError, DurableBodyResult,
+    DurableChildRequest, DurableRunOptions, DurableStepOutcome, DurableTaskRequest,
+    DurableTurnOutcome, InlineStepConfig, StepRetry,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS;
@@ -47,6 +48,7 @@ use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::AppCodec;
 
 const PARENT: &str = "dur.parent";
+const CHILD: &str = "dur.child";
 const RECORDED_TASK: &str = "work.echo";
 const CHANGED_TASK: &str = "work.inline";
 const INLINE_TASK: &str = "work.inline";
@@ -205,8 +207,8 @@ async fn wake_up_of(fx: &DurableFixture, recorded: Arc<AppCode>, body: &dyn Dura
 
 fn definitions() -> Arc<crate::worker::from_manifest::AppDefinitions> {
     let mut definitions = crate::client::client_core::tests::empty_definitions();
-    definitions.workflow_versions = vec![crate::broker::registries::WorkflowVersionDeclaration {
-        workflow_name: PARENT.to_owned(),
+    let version_of = |name: &str| crate::broker::registries::WorkflowVersionDeclaration {
+        workflow_name: name.to_owned(),
         version: 1,
         wake_up_queue: "default".to_owned(),
         wake_up_priority: 50,
@@ -222,7 +224,8 @@ fn definitions() -> Arc<crate::worker::from_manifest::AppDefinitions> {
         step_definitions: Vec::new(),
         signals: Vec::new(),
         retention: None,
-    }];
+    };
+    definitions.workflow_versions = vec![version_of(PARENT), version_of(CHILD)];
     Arc::new(definitions)
 }
 
@@ -275,6 +278,103 @@ async fn an_unchanged_body_replays_clean_and_writes_nothing() {
     assert_eq!((report.tested, report.not_tested), (1, 0));
     assert!(report.clean(), "{report:?}");
     assert_eq!(journal_size(&fx).await, before, "the replay wrote a row");
+}
+
+/// The bodies of a parent that waits for its child, and of that child, which waits for
+/// `task`.
+fn code_of_a_family(task: &'static str) -> Arc<AppCode> {
+    let parent: Arc<dyn DurableBody> =
+        Arc::new(move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            Box::pin(async move {
+                ctx.run_child(DurableChildRequest::new(CHILD, b"{}".to_vec()))
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"{}".to_vec()))
+            })
+        });
+    let mut workflows = WorkflowCode::new();
+    for (name, body) in [(PARENT, parent), (CHILD, step_body(task))] {
+        let key = WorkflowCodeKey {
+            name: RegisteredName::new(name.to_owned()).expect("a name"),
+            version: WorkflowVersionNumber::new(1).expect("a version"),
+        };
+        workflows
+            .register_durable(key, body)
+            .expect("the body registers");
+    }
+    Arc::new(AppCode::new(AppCodeParts {
+        tasks: TaskRegistry::new(),
+        database_steps: BTreeMap::new(),
+        workflows,
+        value_types: BTreeMap::new(),
+        child_start: ChildStartHook::NoHook,
+        codec: AppCodec::PlainValues,
+    }))
+}
+
+/// Starts a parent run and runs the first wake-up of it and of its child, so that
+/// both are live with one recorded step. Gives the child.
+async fn live_family(fx: &DurableFixture) -> Uuid {
+    let code = code_of_a_family(RECORDED_TASK);
+    let parent = fx.start_parent(b"{}").await;
+    for (route, version, name) in [
+        (fx.parent_route_id, fx.parent_vid, PARENT),
+        (fx.child_route_id, fx.child_vid, CHILD),
+    ] {
+        let key = WorkflowCodeKey {
+            name: RegisteredName::new(name.to_owned()).expect("a name"),
+            version: WorkflowVersionNumber::new(1).expect("a version"),
+        };
+        let body = Arc::clone(&code.workflows().durable_code(&key).expect("the body").body);
+        let begun = fx.claim_and_begin(route, version).await;
+        let report = run_hosted_wake_up(
+            Arc::clone(&fx.pool),
+            StatementLog::Off,
+            &begun,
+            &DurableRunOptions::for_test_url(fx.db.url()),
+            HostedCode::of_test(Arc::clone(&code)),
+            body.as_ref(),
+        )
+        .await
+        .expect("the wake-up runs");
+        assert!(
+            matches!(report.outcome, DurableTurnOutcome::Suspend { .. }),
+            "{name}: {:?}",
+            report.outcome
+        );
+    }
+    fx.db
+        .client()
+        .query_one(
+            "SELECT id FROM horsies.horsies_workflow_runs WHERE parent_workflow_run_id = $1",
+            &[&parent],
+        )
+        .await
+        .expect("the child run")
+        .get(0)
+}
+
+/// Promise of the replay test: it tests each live run, also a child run. A child reads
+/// the origin of its root too.
+#[tokio::test]
+async fn a_live_child_run_is_tested_beside_its_parent() {
+    let fx = DurableFixture::new().await;
+    let child = live_family(&fx).await;
+
+    let same = replay(&fx, code_of_a_family(RECORDED_TASK), 10)
+        .await
+        .expect("the replay runs");
+    assert_eq!((same.tested, same.not_tested), (2, 0), "{same:?}");
+    assert!(same.clean(), "{same:?}");
+
+    let changed = replay(&fx, code_of_a_family(CHANGED_TASK), 10)
+        .await
+        .expect("the replay runs");
+    assert_eq!(changed.tested, 2, "{changed:?}");
+    let [group] = changed.groups.as_slice() else {
+        panic!("one group of one difference, got {:?}", changed.groups);
+    };
+    assert_eq!(group.workflow_name, CHILD);
+    assert_eq!(group.runs, [child]);
 }
 
 /// A changed body quarantines its live run at the first difference: the

@@ -26,8 +26,8 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowEventKind;
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::change_waiters::{
-    delete_waiter_rows_of_step_in_tx, read_change_fact_in_tx, ChangeMemberRefusal, MemberFactRead,
-    SeenToken, WatchedFact, WorkflowRunFact,
+    delete_waiter_rows_of_step_in_tx, hold_watched_task_runs_in, read_change_fact_in_tx,
+    ChangeMemberRefusal, MemberFactRead, SeenToken, WatchedFact, WorkflowRunFact,
 };
 use crate::workflow_engine::durable::frontier::LeafNames;
 use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
@@ -813,7 +813,27 @@ pub(super) enum ReplyMemberRead<Value> {
     NoReply(ChangeMemberRead),
 }
 
-/// Reads one other-run member's fact (the caller holds the target's lock S).
+/// Holds the task runs that `members` watch, before their facts are read one by one
+/// ([`hold_watched_task_runs_in`]). The caller holds the lock S of every watched
+/// workflow run.
+pub(super) async fn hold_task_runs_of_members_in<'member>(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    members: impl Iterator<Item = &'member StoredMember>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let watched = members.filter_map(|member| match member {
+        StoredMember::Observe { watched, .. } => Some(*watched),
+        StoredMember::Step { .. }
+        | StoredMember::Signal { .. }
+        | StoredMember::Reply(_)
+        | StoredMember::AbsentChange { .. } => None,
+    });
+    hold_watched_task_runs_in(tx, log, watched, deadline).await
+}
+
+/// Reads one other-run member's fact (the caller holds the target's lock S, and called
+/// [`hold_task_runs_of_members_in`] for the members that it reads).
 pub(super) async fn read_change_member_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
