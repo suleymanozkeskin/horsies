@@ -2,8 +2,10 @@
 
 import { apiGet, type QueryParams } from '@/lib/http';
 import type {
+  BusiestKeys,
   DataSchedule,
   Health,
+  LimitLoadAnswer,
   LimitRunsPage,
   LoadWindow,
   RunPage,
@@ -70,6 +72,13 @@ export const getHealth = (): Promise<Health> => apiGet<Health>('/health');
 
 export const listRuns = (params: QueryParams): Promise<RunPage> =>
   apiGet<RunPage>('/runs', params);
+
+/** The busiest keys of a run limit, the longest wait first. */
+export const getBusiestKeys = (name: string, params: QueryParams): Promise<BusiestKeys> =>
+  apiGet<BusiestKeys>(`/run-limits/${encodeURIComponent(name)}/keys`, params);
+
+/** The load of every run limit over the newest task runs. */
+export const getLimitLoad = (): Promise<LimitLoadAnswer> => apiGet<LimitLoadAnswer>('/run-limits/load');
 
 export const listLimitRuns = (name: string, params: QueryParams): Promise<LimitRunsPage> =>
   apiGet<LimitRunsPage>(`/run-limits/${encodeURIComponent(name)}/runs`, params);

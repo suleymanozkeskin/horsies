@@ -323,44 +323,54 @@ function cardsOf(graph: GraphNode[], stepOf: ReadonlyMap<number, Step>, layout: 
 /** The place of a jump in a list that goes round. */
 export const wrapped = (at: number, count: number): number => ((at % count) + count) % count;
 
-/** Steps through `targets` one by one: the count, and a button for each
- * direction. Nothing shows for no target. */
+/** Steps through `targets` one by one. While none of them is selected, it is
+ * the count alone, and a click selects the first one. Nothing shows for no
+ * target. */
 function Jumps({
   what,
   targets,
+  selected,
   icon,
   color,
   onJump,
 }: {
   what: string;
   targets: number[];
+  selected: number | null;
   icon: ReactNode;
   color: string;
   onJump: (stepSeq: number) => void;
 }): ReactNode {
-  const [at, setAt] = useState<number | null>(null);
   if (targets.length === 0) {
     return null;
   }
-  const jump = (to: number): void => {
-    const place = wrapped(to, targets.length);
-    setAt(place);
-    onJump(targets[place]!);
-  };
-  const place = at === null ? null : wrapped(at, targets.length);
+  const jump = (to: number): void => onJump(targets[wrapped(to, targets.length)]!);
+  const place = targets.findIndex(stepSeq => stepSeq === selected);
+  const count = (
+    <>
+      {icon}
+      {targets.length} {what}
+    </>
+  );
+  if (place === -1) {
+    return (
+      <Button variant="ghost" size="sm" className="h-7 gap-1.5 px-1.5 text-xs font-medium" style={{ color }} title={`Select the first ${what} node`} onClick={() => jump(0)}>
+        {count}
+      </Button>
+    );
+  }
   return (
     <span className="inline-flex items-center gap-1 text-xs">
-      <span className="inline-flex items-center gap-1.5 font-medium" style={{ color }}>
-        {icon}
-        {targets.length} {what}
+      <span className="inline-flex items-center gap-1.5 px-1.5 font-medium" style={{ color }}>
+        {count}
       </span>
-      <Button variant="ghost" size="icon" className="size-6" aria-label={`Previous ${what} node`} onClick={() => jump((place ?? 0) - 1)}>
+      <Button variant="ghost" size="icon" className="size-6" aria-label={`Previous ${what} node`} onClick={() => jump(place - 1)}>
         <ChevronLeft />
       </Button>
       <span className="text-muted-foreground tabular-nums">
-        {place === null ? '–' : place + 1}/{targets.length}
+        {place + 1}/{targets.length}
       </span>
-      <Button variant="ghost" size="icon" className="size-6" aria-label={`Next ${what} node`} onClick={() => jump(place === null ? 0 : place + 1)}>
+      <Button variant="ghost" size="icon" className="size-6" aria-label={`Next ${what} node`} onClick={() => jump(place + 1)}>
         <ChevronRight />
       </Button>
     </span>
@@ -420,13 +430,14 @@ export function RunGraph({
         <Jumps
           what="failed"
           targets={failed}
+          selected={selected}
           icon={<TriangleAlert className="size-3.5" aria-hidden />}
           color="var(--error)"
           onJump={jumpTo}
         />
         <span className="ml-auto inline-flex items-center gap-2">
           {found !== null && (
-            <Jumps what="found" targets={found} icon={null} color="var(--foreground)" onJump={jumpTo} key={search} />
+            <Jumps what="found" targets={found} selected={selected} icon={null} color="var(--foreground)" onJump={jumpTo} />
           )}
           {found?.length === 0 && <span className="text-xs text-muted-foreground">no node has this name</span>}
           <Search className="size-3.5 text-muted-foreground" aria-hidden />

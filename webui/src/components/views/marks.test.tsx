@@ -7,9 +7,6 @@ import {
   attemptMarkName,
   attemptWords,
   childCounts,
-  OCCUPANCY_KEY,
-  Occupancy,
-  occupancyModel,
   SEAT_KEY,
   seatSegments,
   SegmentBar,
@@ -33,37 +30,6 @@ describe('the bar of shares', () => {
   it('draws no segment for a share of zero', () => {
     render(<SegmentBar segments={seatSegments({ isolated: 1, shared_async: 0, shared_thread: 0, down: 1 })} label="Seats" />);
     expect(screen.getByRole('img', { name: 'Seats' }).children).toHaveLength(2);
-  });
-});
-
-describe('the occupancy of a run limit', () => {
-  it('splits the places into held and free', () => {
-    const model = occupancyModel(10, 4, 0);
-    expect(model.segments.map(s => [s.label, s.share])).toEqual([
-      ['held', 0.4],
-      ['free', 0.6],
-    ]);
-    expect(model.full).toBe(false);
-  });
-
-  it('is full when every place is held, and never draws more than its places', () => {
-    const model = occupancyModel(4, 9, 3);
-    expect(model.full).toBe(true);
-    expect(model.segments[0]?.share).toBe(1);
-    expect(model.segments[1]?.share).toBe(0);
-    expect(model.waiters).toBe(3);
-  });
-
-  it('draws the waiters as a count with its own hint', () => {
-    render(<Occupancy maxOpen={4} holders={4} waiters={6} />);
-    expect(screen.getByText('4/4')).toBeTruthy();
-    expect(screen.getByText('6 waiting')).toBeTruthy();
-    expect(screen.getByRole('img', { name: '4 of 4 places held, 6 waiting' })).toBeTruthy();
-  });
-
-  it('has a key entry for each mark that it draws', () => {
-    const labels = OCCUPANCY_KEY.map(item => item.label);
-    expect(labels).toEqual(['held place', 'free place', 'waiting']);
   });
 });
 
