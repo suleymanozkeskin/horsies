@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { startedWith } from '@/lib/started-with';
+import { settingTime, startedWith } from '@/lib/started-with';
 import { workerConfiguration } from '@/test/server-views';
 import type { WorkerConfiguration } from '@/types/api';
 
@@ -11,6 +11,12 @@ const valuesOf = (configuration: WorkerConfiguration, title: string, served: str
   startedWith(configuration, served)
     .find(group => group.title === title)
     ?.settings.map(({ label, value }) => `${label}: ${value}`);
+
+describe('the time of a setting', () => {
+  it('is exact, with no unit that is zero', () => {
+    expect([0, 250, 2_000, 60_000, 185_000, 300_500, 86_400_000].map(settingTime)).toEqual(['0s', '250ms', '2s', '1m', '3m 5s', '5m 500ms', '24h']);
+  });
+});
 
 describe('what a worker started with', () => {
   it('has the seats of each mode that the profile starts', () => {

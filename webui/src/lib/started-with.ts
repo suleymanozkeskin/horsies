@@ -1,6 +1,5 @@
 // What a worker started with, in groups of settings with their words. Pure.
 
-import { formatMilliseconds } from '@/lib/format-duration';
 import type { ChildrenConfiguration, ProfileSettings, WorkerConfiguration } from '@/types/api';
 
 export interface Setting {
@@ -18,6 +17,27 @@ const BYTES_IN_A_MIB = 1_048_576;
 const NO_LIMIT = 'no limit';
 
 const count = (value: number): string => value.toLocaleString('en-US');
+
+const TIME_UNITS = [
+  { unit: 'h', ms: 3_600_000 },
+  { unit: 'm', ms: 60_000 },
+  { unit: 's', ms: 1_000 },
+  { unit: 'ms', ms: 1 },
+] as const;
+
+/** The exact time of a setting: `3m 5s`. A measured time is rounded, a setting is not. */
+export function settingTime(ms: number): string {
+  const parts: string[] = [];
+  let left = ms;
+  for (const { unit, ms: size } of TIME_UNITS) {
+    const whole = Math.floor(left / size);
+    left -= whole * size;
+    if (whole > 0) {
+      parts.push(`${whole}${unit}`);
+    }
+  }
+  return parts.length === 0 ? '0s' : parts.join(' ');
+}
 
 const childrenOf = ({ isolated, shared_async, shared_thread }: ProfileSettings): { mode: string; children: ChildrenConfiguration }[] =>
   [
@@ -77,19 +97,19 @@ function replacedGroup(profile: ProfileSettings): SettingGroup {
 }
 
 function lifeGroup({ death_span_ms, claim_lease_ms, profile }: WorkerConfiguration): SettingGroup {
-  const dead = { label: 'declared dead after', value: formatMilliseconds(death_span_ms), hint: 'Another worker declares it dead when its beats stand still for this time.' };
-  const lease = { label: 'claim lease', value: formatMilliseconds(claim_lease_ms), hint: 'Work that it claimed and did not begin goes back to its queue after this time.' };
+  const dead = { label: 'declared dead after', value: settingTime(death_span_ms), hint: 'Another worker declares it dead when its beats stand still for this time.' };
+  const lease = { label: 'claim lease', value: settingTime(claim_lease_ms), hint: 'Work that it claimed and did not begin goes back to its queue after this time.' };
   if (profile === null) {
     return { title: 'life', settings: [dead, lease] };
   }
   return {
     title: 'life',
     settings: [
-      { label: 'beat', value: formatMilliseconds(profile.beat_interval_ms), hint: 'The time between two beats of the worker.' },
-      { label: 'stops itself after', value: formatMilliseconds(profile.self_stop_after_ms), hint: 'The worker ends when no beat of it arrived for this time.' },
+      { label: 'beat', value: settingTime(profile.beat_interval_ms), hint: 'The time between two beats of the worker.' },
+      { label: 'stops itself after', value: settingTime(profile.self_stop_after_ms), hint: 'The worker ends when no beat of it arrived for this time.' },
       dead,
       lease,
-      { label: 'waits at a stop', value: formatMilliseconds(profile.drain_timeout_ms), hint: 'How long a stopping worker waits for its running work.' },
+      { label: 'waits at a stop', value: settingTime(profile.drain_timeout_ms), hint: 'How long a stopping worker waits for its running work.' },
     ],
   };
 }
@@ -98,9 +118,9 @@ function turnsGroup(turns: NonNullable<ProfileSettings['turns']>): SettingGroup 
   return {
     title: 'turns',
     settings: [
-      { label: 'linger', value: formatMilliseconds(turns.linger_ms), hint: 'How long a turn keeps its seat to wait for the next result.' },
-      { label: 'time slice', value: formatMilliseconds(turns.time_slice_ms), hint: 'After this time a turn takes no new work and gives its seat back.' },
-      { label: 'time limit', value: formatMilliseconds(turns.time_limit_ms), hint: 'The worker ends a turn that runs longer.' },
+      { label: 'linger', value: settingTime(turns.linger_ms), hint: 'How long a turn keeps its seat to wait for the next result.' },
+      { label: 'time slice', value: settingTime(turns.time_slice_ms), hint: 'After this time a turn takes no new work and gives its seat back.' },
+      { label: 'time limit', value: settingTime(turns.time_limit_ms), hint: 'The worker ends a turn that runs longer.' },
       { label: 'crash limit', value: count(turns.crash_limit), hint: 'After this many crashes in a row, the run goes to quarantine.' },
     ],
   };

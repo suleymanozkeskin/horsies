@@ -41,7 +41,7 @@ export function StartedWith({ workerId, served }: { workerId: number; served: re
       <h2 className="text-sm font-semibold">Started with</h2>
       <ReadPart query={query}>
         {configuration => (
-          <div className="gap-6 [columns:2_14rem]">
+          <div className="gap-6 [columns:3_13rem]">
             {startedWith(configuration, served).map(group => (
               <Group key={group.title} group={group} />
             ))}
