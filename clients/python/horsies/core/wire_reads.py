@@ -1884,6 +1884,7 @@ def _worker_facts(w: wo.ReadHealthAnsWorkersWorkersItemReportedWorker) -> Worker
         memory_bytes=s.memory_bytes,
         children_memory_bytes=s.children_memory_bytes,
         cpu_millicores=s.cpu_millicores,
+        children_cpu_millicores=s.children_cpu_millicores,
         attempts_running=s.attempts_running,
         attempts_claimed=s.attempts_claimed,
         wake_ups_running=s.wake_ups_running,

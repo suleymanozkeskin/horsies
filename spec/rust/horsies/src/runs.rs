@@ -1481,6 +1481,7 @@ pub struct WorkerFacts {
     pub memory_bytes: Option<u64>,
     pub children_memory_bytes: Option<u64>,
     pub cpu_millicores: Option<u32>,
+    pub children_cpu_millicores: Option<u32>,
     pub attempts_running: u32,
     pub attempts_claimed: u32,
     pub wake_ups_running: u32,

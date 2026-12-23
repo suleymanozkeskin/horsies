@@ -137,6 +137,7 @@ fn snapshot() -> SnapshotFacts {
         memory_bytes: Some(1_000_000),
         children_memory_bytes: None,
         cpu_millicores: Some(250),
+        children_cpu_millicores: Some(1_500),
         attempts_running: 3,
         attempts_claimed: 1,
         wake_ups_running: 1,
@@ -212,6 +213,7 @@ fn worker_load() -> WorkerLoadView {
         seats_busy_mean: f64::from(seats_busy) / 2.0,
         attempts_claimed: 1,
         cpu_millicores: Some(250),
+        children_cpu_millicores: Some(1_500),
         memory_bytes,
         children_memory_bytes: None,
     };

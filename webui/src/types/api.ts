@@ -785,6 +785,7 @@ export interface WorkerSnapshot {
   memory_bytes: number | null;
   children_memory_bytes: number | null;
   cpu_millicores: number | null;
+  children_cpu_millicores: number | null;
   attempts_running: number;
   attempts_claimed: number;
   wake_ups_running: number;
@@ -830,6 +831,7 @@ export interface LoadPoint {
   attempts_claimed: number;
   /** `null`: no snapshot of the bucket has the value. */
   cpu_millicores: number | null;
+  children_cpu_millicores: number | null;
   memory_bytes: number | null;
   children_memory_bytes: number | null;
 }

@@ -32,8 +32,6 @@ interface Series extends KeyItem {
 interface Chart {
   title: string;
   series: Series[];
-  /** What a reader looks for and the snapshots do not have. */
-  absent?: KeyItem;
   /** The text of a value of this chart. */
   textOf: (value: number) => string;
 }
@@ -102,14 +100,16 @@ const CHARTS: Chart[] = [
   },
   {
     title: 'CPU',
-    absent: {
-      label: 'child processes: not recorded',
-      color: 'var(--muted-foreground)',
-      style: 'outline',
-      hint: 'A worker records the CPU time of its own process only.',
-    },
     textOf: value => `${countText(value)}%`,
     series: [
+      {
+        label: 'child processes',
+        color: 'var(--success)',
+        style: 'line',
+        mark: 'line',
+        hint: 'The CPU time of the child processes of the worker together. 100% is one core.',
+        valueOf: point => (point.children_cpu_millicores === null ? null : point.children_cpu_millicores / MILLICORES_PER_PERCENT),
+      },
       {
         label: 'worker process',
         color: 'var(--foreground)',
@@ -210,7 +210,7 @@ export function LoadChart({ chart, load }: { chart: Chart; load: WorkerLoad }): 
         <Lines chart={chart} load={load} top={top} />
         {point !== null && <Reading chart={chart} load={load} point={point} />}
       </div>
-      <Key items={chart.absent === undefined ? chart.series : [...chart.series, chart.absent]} />
+      <Key items={chart.series} />
     </figure>
   );
 }

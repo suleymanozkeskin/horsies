@@ -1413,6 +1413,7 @@ async fn sweep_operational_tables_prunes_all_five_tables_and_keeps_sweep_marks_m
         children_memory_bytes: None,
         pid: 1001,
         cpu_millicores: Some(100),
+        children_cpu_millicores: Some(200),
         attempts_running: 0,
         attempts_claimed: 0,
         wake_ups_running: 0,
