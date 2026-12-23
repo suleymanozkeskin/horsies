@@ -49,4 +49,4 @@ def test_a_send_holds_the_priority_that_the_call_names_and_no_other(
     request = _engine().encode_send(work, 1, key, None, None, priority, None, queue)
     assert not isinstance(request, horsies.InvalidCall), request
     meta, _ = request
-    assert json.loads(meta).get('priority') == sent
+    assert json.loads(meta).get('priority_override') == sent
