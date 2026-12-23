@@ -18,7 +18,7 @@ use super::task_support::{end_row, plain_item, sent, take_entry};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode, SendTaskError};
 use crate::broker::terminalization::{end_task_run, EndBatchOptions, EndTaskRunItem};
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig};
+use crate::core::history::enqueue::{prepare_task_send, OptionSource, PrepareSendConfig};
 use crate::core::task::SendOnce;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -57,6 +57,7 @@ async fn a_keyed_send_that_waits_for_its_route_pair_holds_no_key_row_and_the_end
     assert_eq!(inserted, 1);
     let mut second = first.clone();
     second.priority = NEW_PAIR_PRIORITY;
+    second.priority_source = OptionSource::Caller;
     let second = prepare_task_send(&second, &PrepareSendConfig::default()).expect("a valid send");
     let end = EndTaskRunItem::worker_completed(fence, fx.period_14d_class, Some(b"{}".to_vec()));
     let drain = NoticeDrain::LeaveInOutbox;

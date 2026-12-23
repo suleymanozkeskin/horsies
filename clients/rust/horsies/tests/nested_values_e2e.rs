@@ -522,7 +522,10 @@ async fn a_graph_node_and_an_end_hook_read_values_of_the_most_levels() {
             idle(runtime).await;
             let collected = match app.wait(&graph, SECOND).await {
                 Ok(WaitAnswer::Completed(levels)) => levels,
-                other => panic!("the graph completes: {other:?}"),
+                other => {
+                    let node = app.step(&graph, "measured", Measures::definition()).await;
+                    panic!("the graph completes: {other:?}; its last node: {node:?}")
+                }
             };
             let hook = match app.end_hooks(&subject).await.expect("the hooks") {
                 EndHooksAnswer::Found(runs) => match runs.as_slice() {

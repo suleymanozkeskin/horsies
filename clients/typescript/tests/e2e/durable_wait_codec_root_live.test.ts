@@ -162,10 +162,7 @@ async function runOfFirstStep(client: Horsies, run: AnyDurableRunRef): Promise<T
 }
 
 describe("a durable function that reads a value of a step of another workflow run through a value codec", () => {
-  // It fails for two causes in the core. A value of a task run comes with no root of its tree, so the client decodes it for
-  // the task run itself. And a task run of a step is not found by its id alone, so today each of the three calls answers
-  // `NOT_READ` with `RUN_NOT_FOUND_MAY_STILL_COMMIT`.
-  test.failing("the wait on the value, the wait on the end and the read decode it for the root of its own tree", async () => {
+  test("the wait on the value, the wait on the end and the read decode it for the root of its own tree", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-codec-root-"));
 
     try {
