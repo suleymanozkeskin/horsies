@@ -8,6 +8,7 @@ import { useQueryClient } from '@tanstack/react-query';
 
 import { Button } from '@/components/ui/button';
 import { errorText } from '@/components/views/shared';
+import type { QueryTopic } from '@/lib/feed-concerns';
 import type { CommandAnswer } from '@/types/api';
 
 export function CommandButton({
@@ -22,7 +23,7 @@ export function CommandButton({
   /** False while the deployment or the viewer does not allow actions. */
   enabled: boolean;
   send: (reason: string) => Promise<CommandAnswer>;
-  refreshKeys: string[];
+  refreshKeys: readonly QueryTopic[];
 }): ReactNode {
   const client = useQueryClient();
   const [asking, setAsking] = useState(false);
