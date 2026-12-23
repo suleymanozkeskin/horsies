@@ -276,6 +276,33 @@ async fn the_close_of_a_handle_drains_the_owed_notices() {
     assert_eq!(outbox_rows(&pool).await, 0);
 }
 
+/// The close waits for the drain that runs in the background: the pools close after
+/// it, so it does not fail on a closed pool. The close starts no other run, and a poke
+/// after it starts none.
+#[tokio::test]
+async fn the_close_of_a_handle_lets_the_running_drain_end_and_starts_no_other() {
+    let pool = migrated_pool().await;
+    let handle = Arc::new(core_handle(pool.url()));
+    let open = handle.pools().expect("the pools open");
+    open.notices().hold_for_test();
+    let closing = tokio::spawn({
+        let handle = Arc::clone(&handle);
+        async move { handle.close().await }
+    });
+    tokio::time::sleep(BLOCKED_DRAIN_DEADLINE).await;
+    assert!(!closing.is_finished(), "the close waits for the run");
+
+    open.notices().end_run();
+    let closed = tokio::time::timeout(NOTICE_BOUND, closing)
+        .await
+        .expect("the close goes on after the run")
+        .expect("the close does not panic");
+    assert!(matches!(closed, crate::broker::pools::CloseOutcome::Closed));
+
+    NoticePump::poke(&open);
+    assert!(!open.notices().is_busy(), "a poke after the close");
+}
+
 /// The close of a handle on which no write ended and no commit was watched
 /// does not drain: its pools owe nothing, and a read-only role could not.
 #[tokio::test]

@@ -271,7 +271,7 @@ def outbox_database(url: str) -> horsies.AppDatabase:
     return horsies.AppDatabase(OUTBOX_DATABASE, url=url, relay_wake=horsies.RelayWake.listen_on_database_url())
 
 
-def _app(definitions: horsies.Definitions, **options: Any) -> horsies.AsyncHorsies:  # SAFETY: options of `create`
+def shared_worker_app(definitions: horsies.Definitions, **options: Any) -> horsies.AsyncHorsies:  # SAFETY: options of `create`
     worker = horsies.Worker(
         'cost',
         isolated=horsies.IsolatedProcesses(count=1),
@@ -292,13 +292,13 @@ def _created(definitions: horsies.Definitions, worker: horsies.Worker, **options
 
 def _outbox_app() -> horsies.AsyncHorsies:
     app_database = outbox_database(environment.required_variable(OUTBOX_URL_VARIABLE))
-    return _app(DEFINITIONS, app_databases=(app_database,))
+    return shared_worker_app(DEFINITIONS, app_databases=(app_database,))
 
 
 # SAFETY: the keys are the attribute names of this module that a worker locator can name
 _APPS: Final[dict[str, Callable[[], horsies.AsyncHorsies]]] = {
-    'app': lambda: _app(DEFINITIONS),
-    'app_scheduled': lambda: _app(SCHEDULED_DEFINITIONS, scheduler=horsies.Scheduler()),
+    'app': lambda: shared_worker_app(DEFINITIONS),
+    'app_scheduled': lambda: shared_worker_app(SCHEDULED_DEFINITIONS, scheduler=horsies.Scheduler()),
     'app_outbox': _outbox_app,
     'app_short_life': lambda: _created(DEFINITIONS, mixed_worker('cost', isolated=1, shared_seats=SEATS)),
 }
