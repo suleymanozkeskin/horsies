@@ -5,11 +5,10 @@
 import type { ReactNode } from 'react';
 
 import { Hint } from '@/components/ui/hint';
-import { RunLink, type RunToOpen } from '@/components/views/run-trail';
-import { Key, markStyle, type KeyItem } from '@/components/views/shared';
+import type { RunToOpen } from '@/components/views/run-trail';
+import { Key, type KeyItem } from '@/components/views/shared';
 import { statusLabel } from '@/lib/status-utils';
 import type { Attempt, ChildFacts, Step, StepState } from '@/types/api';
-import { STEP_STATES } from '@/types/server-codes';
 
 /** One drawn segment: its share of the bar, its color, and the words for it. */
 export interface Segment {
@@ -221,12 +220,6 @@ export const STEP_MARKS: Record<StepState, KeyItem> = {
   },
 };
 
-/** The key of the states that `steps` have, in the order of the states. */
-export function stepKey(steps: Step[]): KeyItem[] {
-  const present = new Set(steps.map(step => step.state));
-  return STEP_STATES.filter(state => present.has(state)).map(state => STEP_MARKS[state]);
-}
-
 /** The run that a step works through: its child run or its task run. */
 export function runOfStep(step: Step): RunToOpen | null {
   const label = step.node_id ?? `step ${step.step_seq}`;
@@ -234,44 +227,6 @@ export function runOfStep(step: Step): RunToOpen | null {
     return { kind: 'WORKFLOW_RUN', runId: step.child_workflow_run_id, label };
   }
   return step.task_run_id === null ? null : { kind: 'TASK_RUN', runId: step.task_run_id, label };
-}
-
-function stepWords(step: Step): string {
-  const name = step.node_id === null ? '' : ` ${step.node_id}`;
-  const error = step.error_code === null ? '' : `, error ${step.error_code}`;
-  return `step ${step.step_seq}${name}: ${statusLabel(step.kind)}, ${statusLabel(step.state)}${error}`;
-}
-
-/** One cell for each step, in the order of the record. A step that works
- * through a run of its own is a link to that run. */
-export function StepStrip({ steps, onOpen }: { steps: Step[]; onOpen: (run: RunToOpen) => void }): ReactNode {
-  return (
-    <ol className="flex flex-wrap gap-1" aria-label={`${steps.length} steps`}>
-      {steps.map(step => {
-        const run = runOfStep(step);
-        const look = markStyle(STEP_MARKS[step.state]);
-        return (
-          <li key={step.step_seq} className="flex" data-step={step.step_seq} data-state={step.state}>
-            {run === null ? (
-              <Hint text={stepWords(step)}>
-                <span role="img" aria-label={stepWords(step)} className="block size-4 rounded-sm" style={look} />
-              </Hint>
-            ) : (
-              <Hint text={`${stepWords(step)}. Click to open its run.`}>
-                <RunLink
-                  run={run}
-                  onOpen={onOpen}
-                  aria-label={`${stepWords(step)}, open its run`}
-                  className="block size-4 rounded-sm hover:outline-2 hover:outline-offset-1 hover:outline-foreground focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring"
-                  style={look}
-                />
-              </Hint>
-            )}
-          </li>
-        );
-      })}
-    </ol>
-  );
 }
 
 // ---- attempts of a task run ----

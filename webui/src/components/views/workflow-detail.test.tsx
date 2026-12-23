@@ -301,6 +301,53 @@ describe('the timeline of a durable function', () => {
   });
 });
 
+describe('the drawing of a graph', () => {
+  const childId = waitingGraphRun.steps[3]?.child_workflow_run_id ?? '';
+  const answers = { '/meta': actingMeta, '/timing': stepTiming, [`/workflows/${childId}`]: quarantinedDurableRun };
+
+  function renderGraph(detail: WorkflowDetail = waitingGraphRun): RunToOpen[] {
+    stubServer(answers);
+    const opened: RunToOpen[] = [];
+    renderWithQueries(<WorkflowDetailBody detail={detail} onOpen={run => opened.push(run)} />);
+    return opened;
+  }
+
+  it('counts the nodes of each state and shows what the longest chain spent its time on', async () => {
+    renderGraph();
+    const counts = within(await screen.findByRole('list', { name: 'Nodes by state' })).getAllByRole('listitem');
+    expect(counts.map(item => item.textContent)).toEqual(['2pending', '2started', '1succeeded']);
+    expect(screen.getByRole('group', { name: 'Longest chain' }).textContent).toMatch(/waits for a signal|child run/);
+  });
+
+  it('shows the selected node, and opens its run', async () => {
+    const opened = renderGraph();
+    fireEvent.click(await screen.findByRole('button', { name: /^ship: / }));
+    const panel = within(screen.getByRole('region', { name: 'Selected node' }));
+    expect(panel.getByRole('heading', { name: 'ship' })).toBeTruthy();
+    fireEvent.click(panel.getByRole('link', { name: 'Open its run' }));
+    expect(opened.map(run => run.runId)).toEqual([childId]);
+  });
+
+  it('selects the first failed node by itself, and none when no node failed', async () => {
+    const steps = waitingGraphRun.steps.map(step => (step.step_seq === 3 ? { ...step, state: 'FAILED' as const } : step));
+    const { unmount } = (stubServer(answers), renderWithQueries(<WorkflowDetailBody detail={{ ...waitingGraphRun, steps }} onOpen={() => undefined} />));
+    expect((await screen.findByRole('region', { name: 'Selected node' })).textContent).toContain('charge');
+    unmount();
+    renderGraph();
+    await screen.findByRole('button', { name: /^ship: / });
+    expect(screen.queryByRole('region', { name: 'Selected node' })).toBeNull();
+  });
+
+  it('has a timeline with the steps of a child run, and closes them', async () => {
+    renderGraph();
+    fireEvent.click(await screen.findByRole('radio', { name: 'timeline' }));
+    const rows = () => within(screen.getByRole('list', { name: 'Timeline' })).getAllByRole('listitem');
+    await waitFor(() => expect(rows()).toHaveLength(10));
+    fireEvent.click(screen.getByRole('button', { name: 'Steps of ship', expanded: true }));
+    expect(rows()).toHaveLength(5);
+  });
+});
+
 describe('the failure of a run', () => {
   it('stands at the top with its code', () => {
     renderDetail(failedRun);
