@@ -333,14 +333,14 @@ wire_request!(SignalWire {
 pub struct DedupedSignalWire {
     pub name: Text<SIGNAL_NAME_MAXIMUM>,
     pub payload: PayloadWire,
-    pub match_key: Option<Text<MATCH_KEY_PLAIN_MAXIMUM>>,
+    pub match_key: MatchKeyWire,
     pub dedup_key: Text<DEDUP_KEY_PLAIN_MAXIMUM>,
 }
 
 wire_request!(DedupedSignalWire {
     name: Text<SIGNAL_NAME_MAXIMUM> => CallField::Payload,
     payload: PayloadWire => CallField::Payload,
-    match_key: Option<Text<MATCH_KEY_PLAIN_MAXIMUM>> => CallField::MatchKey,
+    match_key: MatchKeyWire => CallField::MatchKey,
     dedup_key: Text<DEDUP_KEY_PLAIN_MAXIMUM> => CallField::DedupKey,
 });
 

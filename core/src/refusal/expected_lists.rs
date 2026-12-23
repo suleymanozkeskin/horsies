@@ -12,7 +12,7 @@
 )]
 
 /// The members of the v9 `RefusalCode`, in the order of the stub.
-pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 210] = [
+pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 213] = [
     "DATABASE_UNREACHABLE",
     "DATABASE_CONNECTION_LOST",
     "DATABASE_POOL_WAIT_TIMED_OUT",
@@ -229,7 +229,7 @@ pub(crate) const EXPECTED_REFUSAL_CODES: [&str; 210] = [
 ];
 
 /// The members of the v9 `CheckProblemCode`, in the order of the stub.
-pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 161] = [
+pub(crate) const EXPECTED_CHECK_PROBLEM_CODES: [&str; 162] = [
     "NODE_ID_REPEATED",
     "NODE_ID_INVALID",
     "NODE_INPUT_TYPE_MISMATCH",
@@ -580,7 +580,7 @@ pub(crate) const EXPECTED_TRANSIENT_CODES: [&str; 30] = [
 ];
 
 /// The `DeployError` codes of the v9 `RefusalCode`.
-pub(crate) const EXPECTED_DEPLOY_CODES: [&str; 72] = [
+pub(crate) const EXPECTED_DEPLOY_CODES: [&str; 73] = [
     "DATABASE_SERVER_DISK_FULL",
     "DATABASE_AUTHENTICATION_REFUSED",
     "DATABASE_PERMISSION_DENIED",
