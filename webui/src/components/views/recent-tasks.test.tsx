@@ -5,7 +5,7 @@ import { EndsChart, partWords } from '@/components/views/ends-chart';
 import { RUN_ID, taskDetail, taskEntry } from '@/test/fixtures';
 import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
 import { renderPage } from '@/test/render-page';
-import { noRecentTasks, recentTasks } from '@/test/server-views';
+import { noRecentTasks, recentTasks, workerFacts } from '@/test/server-views';
 import type { RecentTasks } from '@/types/api';
 
 const SUMMARY = '/tasks/recent-summary';
@@ -67,19 +67,62 @@ describe('the newest task runs', () => {
     expect(screen.getByRole('group', { name: 'ended' })).toBeTruthy();
   });
 
-  it('says that a database has no run, which is no empty filter', async () => {
-    stubServer({ [SUMMARY]: noRecentTasks });
+  it('names the command of a worker while the database has no run and no worker', async () => {
+    stubServer({ [SUMMARY]: noRecentTasks, '/workers': { ...workerFacts, workers: [] } });
     renderPage('/tasks');
 
-    expect(await screen.findByText('No task run was sent yet.')).toBeTruthy();
-    expect(screen.queryByText('No run matches these filters.')).toBeNull();
+    expect(await screen.findByText('horsies worker <app>')).toBeTruthy();
   });
 
-  it('says that the filters take no run', async () => {
-    stubServer({ [SUMMARY]: { ...answer, entries: [], matching: 0 } });
+  it('says that no run was sent while a worker is up', async () => {
+    stubServer({ [SUMMARY]: noRecentTasks, '/workers': workerFacts });
     renderPage('/tasks');
 
-    expect(await screen.findByText('No run matches these filters.')).toBeTruthy();
+    expect(await screen.findByText('no run was sent')).toBeTruthy();
+  });
+
+  it('says which filter takes no run, and clears it', async () => {
+    const server = stubServer({ [SUMMARY]: { ...answer, entries: [], matching: 0 } });
+    renderPage('/tasks');
+
+    expect(await screen.findByText('no run')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /0 failed/ }));
+    expect(await screen.findByText('no failed run')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'clear' }));
+    expect(await screen.findByText('no run')).toBeTruthy();
+    expect(calledUrls(server).some(url => url.includes('status=FAILED'))).toBe(true);
+  });
+});
+
+describe('the newest task runs in groups', () => {
+  const groups = [
+    { name: 'send_invoice', counts: [{ status: 'COMPLETED', count: 3 }] },
+    { name: 'charge_card', counts: [{ status: 'RUNNING', count: 2 }, { status: 'COMPLETED', count: 3 }, { status: 'FAILED', count: 1 }] },
+  ];
+
+  it('shows the states and the failed share of each task, the highest share first', async () => {
+    stubServer({ [SUMMARY]: { ...answer, tasks: groups } });
+    renderPage('/tasks');
+    fireEvent.click(await screen.findByRole('radio', { name: 'by task' }));
+
+    const rows = within(await screen.findByRole('list', { name: 'Runs by task' })).getAllByRole('listitem');
+    expect(rows.map(row => row.textContent)).toEqual(['charge_card62125.0%', 'send_invoice3––0.0%']);
+    expect(rows[0]?.querySelectorAll('[data-state-of]')).toHaveLength(3);
+  });
+
+  it.each([
+    ['by task', 'charge_card', 'tasks', 'task=charge_card'],
+    ['by queue', 'charge_card', 'queues', 'queue=charge_card'],
+    ['by worker', 'worker 7', 'workers', 'worker=7'],
+  ])('goes to the runs of a group: %s', async (label, name, member, filter) => {
+    const counts = [{ status: 'COMPLETED', count: 1 }];
+    const server = stubServer({ [SUMMARY]: { ...answer, [member]: [{ name: name.replace('worker ', ''), counts }] } });
+    renderPage('/tasks');
+    fireEvent.click(await screen.findByRole('radio', { name: label }));
+    fireEvent.click(await screen.findByRole('button', { name }));
+
+    await waitFor(() => expect(asked(server, filter)).toBe(true));
+    expect(screen.getByRole('radio', { name: 'runs' }).getAttribute('aria-checked')).toBe('true');
   });
 });
 

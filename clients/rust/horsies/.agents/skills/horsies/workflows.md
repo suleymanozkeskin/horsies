@@ -147,7 +147,7 @@ Rules of a graph:
   For `outcome()`, use `.ended(&node)` or `.all_ended(&nodes)`, or a failure skips the reader.
 - Joins: `AllOf::new()`, `AnyOf::new()`, `QuorumOf::new(min)`. Add members with `.completed(&node)` (needs it to complete), `.ended(&node)` (any end), `.all_completed(&nodes)`, `.all_ended(&nodes)` and `.join(other_join)`.
 - `NodeOutcome<T, E>` is an enum: `Completed(value)`, `Failed(error)`, `NotCompleted(not_completed)` or `NodeNotEnded(..)`. `not_completed.reason` is a `NodeEndReason`: `SystemFailure`, `FailedOutcomeReturned`, `Cancelled`, `DeadlinePassed` or `NodeSkipped`. A child-graph node adds `EndJoinNotMet`. `NotCompleted` is `#[non_exhaustive]`: a pattern ends with `..`.
-- `g.end(&node, join)`: every sink node must be in the join (`SINK_NODE_NOT_IN_END_JOIN`). If the join cannot hold, horsies asks the running attempts to stop, skips the nodes that did not start, and the run ends `NotCompleted` with `EndJoinNotMet`.
+- `g.end(&node, join)`: every sink node must be in the join (`SINK_NODE_NOT_IN_END_JOIN`). If the join cannot hold, horsies skips the nodes that did not start, the running attempts finish, and then the run ends `NotCompleted` with `EndJoinNotMet`.
 - A graph signal takes no reply (`Signal<P, Infallible>`). A graph cannot wait for the end request.
 - A graph declares no error: its `wait` has `NoError`.
 
@@ -470,7 +470,7 @@ A child outcome adds `EndJoinNotMet` when the child is a graph whose end join wa
 A run that waits for a run of the same definition in a cycle is refused at `check` (`GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`, `RUN_LIMIT_WAIT_CYCLE`).
 A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets with `.waits_on(Definition::definition())`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waits_on`.
 A body that reads another run (`ctx.state`, `ctx.published`) or waits on it (`ChangeOf`) declares the definition of that run in `.waits_on` too. `check` does not report a missing one; the read or the wait quarantines the run with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
-List every child, step and hook target in `Definitions` (`DEFINITION_REFERENCED_NOT_LISTED`).
+List every child and step (`STEP_CALL_NOT_IN_DEFINITIONS`), the definition of every node (`NODE_DEFINITION_NOT_IN_DEFINITIONS`) and every hook target (`DEFINITION_REFERENCED_NOT_LISTED`) in `Definitions`.
 
 ## Start, command and wait
 

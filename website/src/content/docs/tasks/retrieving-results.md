@@ -274,7 +274,7 @@ When you do not know the form of a workflow run, `await app.workflow_run(id)` re
 
 An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait or a rerun by a ref of the other form answers `RunOfAnotherDefinition`: `found` names the workflow of the run.
 
-Inside a durable function, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run.
+Inside a durable function, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run. In a durable body, the core reads the definition of the run from its row when the ref names none. A recorded read, a wait member or a command through a ref of another definition or of the other workflow form answers `RunOfAnotherDefinition` and changes nothing. A command of the app through an id-only ref checks no form.
 
 ```python
 from horsies import AsyncHorsies, DurableRunRef, NOT_KNOWN, TaskRunId, TaskRunRef, WorkflowRunId

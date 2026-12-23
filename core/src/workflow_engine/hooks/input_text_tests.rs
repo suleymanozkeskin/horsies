@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use super::end_cause::{FailCommandIssuer, ResolvedEndCause, ResolvedStepEndCause};
 use super::input_text::{end_hook_input_text, EndHookInputTextError, EndHookInputValue};
+use super::refused_step::{RefusedStepEnd, RefusedStepInput};
 use super::resolve::{
     ResolvedEndHookInput, ResolvedEndRequest, ResolvedRunEnd, ResolvedRunInput, ResolvedStepEnd,
     ResolvedStepOutcome, ResolvedStepState, ResolvedStepWork,
@@ -162,6 +163,57 @@ fn text(resolved: &ResolvedEndHookInput, codec: Option<&dyn ValueCodec>) -> Stri
     String::from_utf8(bytes).expect("UTF-8")
 }
 
+fn refused_step(code: &str, input: RefusedStepInput) -> ResolvedEndHookInput {
+    let (root, run, _) = ids();
+    ResolvedEndHookInput::RefusedStep(RefusedStepEnd {
+        run: WorkflowRunLocation {
+            workflow_run_id: run,
+            retention_class_id: 3,
+        },
+        root_workflow_run_id: root,
+        step_seq: 4,
+        ended_at: ended_at(),
+        error: encode_step_error_envelope(code, Some("refused"), None),
+        input,
+    })
+}
+
+#[test]
+fn a_refused_step_text_holds_the_decoded_input_and_the_code_of_the_refusal() {
+    let (_, run, _) = ids();
+    let expected = format!(
+        r#"{{"end_hook_input":2,"subject":"STEP_END","run_id":"{run}","step_seq":4,"step_state":"FAILED","end_cause":{{"kind":"STORED_ERROR"}},"work":{{"kind":"NO_RUN"}},"input":[1,2],"outcome":{{"kind":"ERROR","code":"RUN_LIMIT_FULL","message":"refused"}},"ended_at":"2026-12-09T10:30:00.000000Z"}}"#
+    );
+    let input = RefusedStepInput::Stored(shifted("[1,2]"));
+    let resolved = refused_step("RUN_LIMIT_FULL", input);
+    assert_eq!(text(&resolved, Some(&ShiftCodec)), expected);
+    let no_codec = end_hook_input_text(&resolved, None).expect("a whole end");
+    assert!(
+        matches!(
+            no_codec,
+            Err(EndHookInputTextError::ValueNotDecoded {
+                value: EndHookInputValue::Input,
+                ..
+            })
+        ),
+        "{no_codec:?}"
+    );
+}
+
+#[test]
+fn a_refused_step_text_names_a_passed_deadline_and_leaves_out_an_input_that_no_row_holds() {
+    let late = refused_step(
+        "DEADLINE_PASSED_BEFORE_ATTEMPT",
+        RefusedStepInput::NotStored,
+    );
+    let read: serde_json::Value = serde_json::from_str(&text(&late, None)).expect("JSON");
+    assert_eq!(
+        read["end_cause"],
+        serde_json::json!({"kind": "DEADLINE", "code": "DEADLINE_PASSED_BEFORE_ATTEMPT"})
+    );
+    assert_eq!(read.get("input"), None);
+}
+
 #[test]
 fn a_run_end_text_holds_its_members_in_order_with_the_plain_values_byte_for_byte() {
     let resolved = run_end(
@@ -191,7 +243,9 @@ fn a_run_end_text_names_the_form_of_the_run_for_each_form() {
             ResolvedEndHookInput::Run(run) => {
                 ResolvedEndHookInput::Run(ResolvedRunEnd { form, ..run })
             }
-            step @ ResolvedEndHookInput::Step(_) => panic!("a run end was built: {step:?}"),
+            step @ (ResolvedEndHookInput::Step(_) | ResolvedEndHookInput::RefusedStep(_)) => {
+                panic!("a run end was built: {step:?}")
+            }
         };
         let parsed: serde_json::Value =
             serde_json::from_str(&text(&resolved, None)).expect("JSON text");
@@ -390,7 +444,9 @@ fn hook_run_end(end: ResolvedEndHookInput, inner: ResolvedEndHookInput) -> Resol
             input: ResolvedRunInput::EndHookInput(Box::new(inner)),
             ..run
         }),
-        step @ ResolvedEndHookInput::Step(_) => panic!("a step end has no run input: {step:?}"),
+        step @ (ResolvedEndHookInput::Step(_) | ResolvedEndHookInput::RefusedStep(_)) => {
+            panic!("a step end has no run input: {step:?}")
+        }
     }
 }
 

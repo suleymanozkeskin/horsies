@@ -646,13 +646,24 @@ function toWorkflowTarget(
   return { kind: "one_version", name: workflow.name, version: workflow.version };
 }
 
+/** The two selections of a run list exclude each other: a run is in a state, or it ended. The types say it; a program with
+ * no type check gets the defect. */
+function refuseStateWithEnd(call: string, options: { readonly state?: unknown; readonly end?: unknown } | undefined): void {
+  if (options?.state !== undefined && options.end !== undefined) {
+    throw new HorsiesDefect(call, "the options state and end exclude each other: give one of the two");
+  }
+}
+
 export const RunFilter: RunFilterApi = Object.freeze({
   taskRuns(options?: {
     readonly task?: TaskDefinition<unknown, unknown, unknown> | string | undefined;
-    readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined;
-    readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined;
     readonly before?: Date | undefined;
-  }): RunFilterType {
+  } & (
+    | { readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined; readonly end?: undefined }
+    | { readonly state?: undefined; readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined }
+  )): RunFilterType {
+    refuseStateWithEnd("RunFilter.taskRuns", options);
+
     let scope: ListRunsReqFilterTaskRunsScope;
 
     if (options?.end !== undefined) {
@@ -673,10 +684,13 @@ export const RunFilter: RunFilterApi = Object.freeze({
 
   workflowRuns(options?: {
     readonly workflow?: WorkflowDefinition<unknown, unknown, unknown> | string | undefined;
-    readonly state?: WorkflowRunStateCode | undefined;
-    readonly end?: RunEndKind | undefined;
     readonly before?: Date | undefined;
-  }): RunFilterType {
+  } & (
+    | { readonly state?: WorkflowRunStateCode | undefined; readonly end?: undefined }
+    | { readonly state?: undefined; readonly end?: RunEndKind | undefined }
+  )): RunFilterType {
+    refuseStateWithEnd("RunFilter.workflowRuns", options);
+
     let scope: ListRunsReqFilterWorkflowRunsScope;
 
     if (options?.end !== undefined) {
@@ -1117,11 +1131,12 @@ export function createSchedules(
     },
 
     async fire(name, options) {
-      const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
+      const askedTime = dateToMicros(options.fireTime);
+      const refused = firstRefusedArgument({ texts: { name, reason: options.reason }, times: { fireTime: askedTime } });
 
-      if (notUtf8 !== undefined) {
+      if (refused !== undefined) {
         return failedOutcome(
-          makeInvalidCall("TEXT_NOT_UTF8", "FIRE_SCHEDULE", notUtf8.message, notUtf8.field),
+          makeInvalidCall(refused.code, "FIRE_SCHEDULE", refused.message, refused.field),
           "NOT_FIRED",
           "MAYBE_FIRED",
           ledger,
@@ -1131,7 +1146,7 @@ export function createSchedules(
 
       const call = encodeFireSchedule({
         name,
-        fireTime: dateToMicros(options.fireTime),
+        fireTime: askedTime,
         reason: options.reason,
       });
 
@@ -1197,7 +1212,14 @@ export function createSchedules(
     },
 
     async fires(name, options) {
-      const refused = firstRefusedArgument({ texts: { name }, counts: { pageSize: options.pageSize } });
+      const fromAt = options.from !== undefined ? dateToMicros(options.from) : null;
+      const toAt = options.to !== undefined ? dateToMicros(options.to) : null;
+
+      const refused = firstRefusedArgument({
+        texts: { name },
+        counts: { pageSize: options.pageSize },
+        times: { from: fromAt, to: toAt },
+      });
 
       if (refused !== undefined) {
         return failedOutcome(
@@ -1213,8 +1235,8 @@ export function createSchedules(
         name,
         pageSize: options.pageSize,
         after: options.after?.toText() ?? null,
-        fromAt: options.from !== undefined ? dateToMicros(options.from) : null,
-        toAt: options.to !== undefined ? dateToMicros(options.to) : null,
+        fromAt,
+        toAt,
       });
 
       const reply = await unwrapAsync("schedules.fires", () =>
@@ -1866,6 +1888,7 @@ export function createOps(
       const refused = firstRefusedArgument({
         texts: { filter: targetNameOf(wireFilter) },
         counts: { pageSize: pageOptions.pageSize },
+        times: { filter: "before" in wireFilter ? wireFilter.before : undefined },
       });
 
       if (refused !== undefined) {
@@ -1950,6 +1973,9 @@ export function createOps(
               ? { childrenMemoryBytes: Number(s.childrenMemoryBytes) }
               : {}),
             ...(s.cpuMillicores !== null ? { cpuMillicores: s.cpuMillicores } : {}),
+            ...(s.childrenCpuMillicores !== null
+              ? { childrenCpuMillicores: s.childrenCpuMillicores }
+              : {}),
             attemptsRunning: s.attemptsRunning,
             attemptsClaimed: s.attemptsClaimed,
             wakeUpsRunning: s.wakeUpsRunning,

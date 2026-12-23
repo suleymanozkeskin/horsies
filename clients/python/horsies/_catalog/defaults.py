@@ -49,7 +49,7 @@ __all__ = [
     'RUN_UNTIL_IDLE_STEPS_MAXIMUM',
 ]
 
-DATABASE_POOL_SIZE: Final[int] = 5
+DATABASE_POOL_SIZE: Final[int] = 15
 DATABASE_ACQUIRE_TIMEOUT: Final[timedelta] = timedelta(seconds=30)
 DATABASE_RECYCLE_AFTER: Final[timedelta] = timedelta(seconds=1800)
 DATABASE_TCP_USER_TIMEOUT: Final[timedelta] = timedelta(seconds=30)
@@ -71,7 +71,7 @@ SCHEDULER_CHECK_INTERVAL: Final[timedelta] = timedelta(seconds=1)
 WORKFLOW_MAX_STEPS_PER_SEGMENT: Final[int] = 1000
 QUEUE_DEFAULT_PRIORITY: Final[int] = 50
 WIRE_META_MAXIMUM: Final[int] = 7517423
-CONTEXT_WIRE_META_MAXIMUM: Final[int] = 75120527
+CONTEXT_WIRE_META_MAXIMUM: Final[int] = 92310527
 TEST_WIRE_META_MAXIMUM: Final[int] = 256
 STORED_VALUE_MAXIMUM: Final[int] = 268435456
 OUTPUT_CHUNK_BYTES_MAXIMUM: Final[int] = 65536

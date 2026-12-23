@@ -6,7 +6,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import datetime
 from enum import Enum
-from typing import TYPE_CHECKING, Any, Final, Literal, final
+from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, Self, final
 
 import horsies._core as _core
 from horsies._catalog.catalog import (
@@ -51,6 +51,8 @@ if TYPE_CHECKING:
         NodeEndDeadline,
         NodeEndFailure,
         ParseInvalid,
+        SignalWaitEndCancel,
+        SignalWaitEndFailure,
     )
     from horsies._reasons import ValueErased
 
@@ -229,6 +231,7 @@ class _WorkflowRunRefBase:
     """The data that a durable-function ref and a graph ref share: the id, the name, the version and the definition."""
 
     __slots__ = ('_id', '_workflow_name', '_workflow_version', '_definition')
+    _form: ClassVar[RunForm]
     _id: WorkflowRunId
     _workflow_name: str | None
     _workflow_version: int | None
@@ -253,6 +256,10 @@ class _WorkflowRunRefBase:
     @property
     def workflow_name(self) -> str | NotKnown:
         return NOT_KNOWN if self._workflow_name is None else self._workflow_name
+
+    def _of_version(self, workflow_version: int | None) -> Self:
+        """This ref for a run of another version of its workflow; `None`: the version of the run is not known."""
+        return type(self)(self._id, self._workflow_name, workflow_version, self._definition)
 
     @property
     def workflow_version(self) -> int | NotKnown:
@@ -283,6 +290,7 @@ class DurableRunRef[In, T, E](_WorkflowRunRefBase):
     `move_to_version`. Made by `durable_function.ref(id)` or returned by a start."""
 
     __slots__ = ()
+    _form: ClassVar[RunForm] = RunForm.DURABLE_FUNCTION
 
     @staticmethod
     def of_id(id: WorkflowRunId) -> DurableRunRef[EncodedValue, EncodedValue, EncodedError]:
@@ -299,6 +307,7 @@ class GraphRunRef[In, T](_WorkflowRunRefBase):
     """Typed reference to a graph run (`In`, `T`). A graph declares no errors."""
 
     __slots__ = ()
+    _form: ClassVar[RunForm] = RunForm.GRAPH
 
     @staticmethod
     def of_id(id: WorkflowRunId) -> GraphRunRef[EncodedValue, EncodedValue]:
@@ -308,6 +317,11 @@ class GraphRunRef[In, T](_WorkflowRunRefBase):
 
     def _types(self) -> tuple[In, T]:
         raise HorsiesDefect('GraphRunRef._types', 'a marker for the type checker; it has no value to give')
+
+
+def workflow_form_of(run: AnyWorkflowRunRef) -> Literal['GRAPH', 'DURABLE_FUNCTION']:
+    """The form of the workflow that the type of a ref names, also when the ref was made from an id alone."""
+    return 'GRAPH' if isinstance(run, GraphRunRef) else 'DURABLE_FUNCTION'
 
 
 type AnyTaskRunRef = TaskRunRef[object, object, object]
@@ -1205,6 +1219,10 @@ type DurableFunctionStepReadEnd = (
 """The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`)."""
 type GraphStepReadEnd = DurableFunctionStepReadEnd | NotCompleted[EndJoinNotMet]
 """The ends of a child graph that `app.step` reads (the codes of the profile `child_end`)."""
+type SignalWaitStepReadEnd = (
+    NotCompleted[SystemFailure[SignalWaitEndFailure]] | NotCompleted[Cancelled[SignalWaitEndCancel]] | NotCompleted[NodeSkipped]
+)
+"""The ends of a signal wait node that `app.step` reads (the codes of the profile `signal_wait_end`)."""
 
 
 @final
@@ -1542,6 +1560,7 @@ class WorkerFacts:
     memory_bytes: int | None
     children_memory_bytes: int | None
     cpu_millicores: int | None
+    children_cpu_millicores: int | None
     attempts_running: int
     attempts_claimed: int
     wake_ups_running: int
@@ -1632,7 +1651,7 @@ class RegisteredWorkflow:
 
 
 class WorkerExitCode(Enum):
-    """Process exit status of `horsies worker` (numeric exit codes 0 through 6, and 64)."""
+    """Process exit status of `horsies worker` (numeric exit codes 0 through 6, 64 and 70)."""
 
     STOPPED = 'STOPPED'
     """Exit code 0: clean stop after signal or drain request."""
@@ -1650,6 +1669,8 @@ class WorkerExitCode(Enum):
     """Exit code 6: importing the module of the app raised."""
     USAGE_INVALID = 'USAGE_INVALID'
     """Exit code 64: the command line was called wrong (EX_USAGE of sysexits.h)."""
+    WORKER_DEFECT = 'WORKER_DEFECT'
+    """Exit code 70: a defect ended the worker (EX_SOFTWARE of sysexits.h). A restart can repair it."""
 
 
 WORKER_EXIT_CODE_NUMBERS: Final[dict[WorkerExitCode, int]] = {
@@ -1661,6 +1682,7 @@ WORKER_EXIT_CODE_NUMBERS: Final[dict[WorkerExitCode, int]] = {
     WorkerExitCode.SELF_STOPPED_BY_LIVENESS: 5,
     WorkerExitCode.MODULE_IMPORT_FAILED: 6,
     WorkerExitCode.USAGE_INVALID: 64,
+    WorkerExitCode.WORKER_DEFECT: 70,
 }
 
 

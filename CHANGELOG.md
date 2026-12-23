@@ -117,8 +117,8 @@ before you upgrade a 0.8 deployment.
   use the tables of the migration page.
 - **A graph run ends when its end rule can no longer hold.** `g.end(output=,
   completes_when=)` replaces `SuccessPolicy`. When `completes_when` can no
-  longer hold, horsies asks the running attempts to stop, skips the nodes
-  that did not start, and ends the run `END_JOIN_NOT_MET`. In 0.8.2 the other
+  longer hold, horsies skips the nodes that did not start, the running
+  attempts finish, and then the run ends `END_JOIN_NOT_MET`. In 0.8.2 the other
   branches and the recovery tasks (`allow_failed_dependencies=True`) ran to
   their end, and then the workflow failed. Migration: name each node that may
   fail with `node.ended()` in `completes_when`, or write a durable function.

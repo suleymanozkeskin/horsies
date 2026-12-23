@@ -193,7 +193,7 @@ async fn body_of(
             let _now = ctx.now().await?;
         }
         RefusedCall::PublishedValue => {
-            let _published = ctx.publish("status", b"1").await?;
+            ctx.publish("status", b"1").await?;
         }
         RefusedCall::InlineStepBegin | RefusedCall::InlineStepEnd => {
             let config = InlineStepConfig::default();

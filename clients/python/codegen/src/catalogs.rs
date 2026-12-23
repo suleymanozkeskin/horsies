@@ -231,6 +231,16 @@ const MEMBER_TEXTS: &[(&str, &str, &str)] = &[
     ),
     (
         "CrashPoint",
+        "AFTER_RECORDED_CALL_COMMIT",
+        "Just after a call of a durable body on another run (a send, a start, a signal, a command, a read) commits with its record.",
+    ),
+    (
+        "CrashPoint",
+        "AFTER_SEGMENT_COMMIT",
+        "Just after a durable run moved to its next segment.",
+    ),
+    (
+        "CrashPoint",
         "AFTER_RUN_END_BEFORE_NOTICE",
         "After the commit of the end of a run, before the local telemetry notice.",
     ),

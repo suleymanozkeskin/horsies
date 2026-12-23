@@ -22,8 +22,8 @@ use crate::client::{
     ClientConfigData, ConfigSites, ConnectInputs, ConnectInputsRefused, OtlpEndpoint, WorkerChoice,
 };
 use crate::core::config::app_databases::{
-    AppDatabaseManifest, AppDatabaseName, AppDatabasesManifest, RelayWakeManifest,
-    APP_DATABASE_NAME_MAX_BYTES, MAX_APP_DATABASES,
+    AppDatabaseManifest, AppDatabaseName, AppDatabaseNameRefused, AppDatabasesManifest,
+    RelayWakeManifest, APP_DATABASE_NAME_MAX_BYTES, MAX_APP_DATABASES,
 };
 use crate::core::config::worker_profile::{is_valid_profile_name, PROFILE_NAME_MAX_BYTES};
 use crate::core::PostgresConfigError;
@@ -111,6 +111,18 @@ fn app_database_urls(entry: &AppDatabaseManifest) -> Vec<(&'static str, &str)> {
     urls
 }
 
+/// The code of a refused app database name: `NAME_INVALID` for its length,
+/// `NAME_TEXT_INVALID` for a character that the form does not allow. Pure.
+const fn app_database_name_code(refused: AppDatabaseNameRefused) -> CheckProblemCode {
+    match refused {
+        AppDatabaseNameRefused::Empty | AppDatabaseNameRefused::TooLong { .. } => {
+            CheckProblemCode::NameInvalid
+        }
+        AppDatabaseNameRefused::FirstNotLowercaseLetter
+        | AppDatabaseNameRefused::InvalidByte { .. } => CheckProblemCode::NameTextInvalid,
+    }
+}
+
 /// The refused settings of the declared app databases, in name order: a name
 /// outside the rule of an app database name, and a URL that the parser of the
 /// database URL of the client refuses. Pure.
@@ -122,7 +134,7 @@ fn app_database_refusals(
         if let Err(refused) = AppDatabaseName::parse(name) {
             refusals.push(AppDatabaseRefused {
                 name,
-                code: CheckProblemCode::NameInvalid,
+                code: app_database_name_code(refused),
                 detail: format!(
                     "{refused}; an app database name is 1 to {APP_DATABASE_NAME_MAX_BYTES} \
                      bytes: a lowercase ASCII letter, then lowercase ASCII letters, digits or `_`"
@@ -188,17 +200,22 @@ pub(crate) fn app_database_problems(
     }
 }
 
-/// `NAME_INVALID` for a worker name that is no profile name
-/// ([`is_valid_profile_name`]): the snapshots of the worker store it.
+/// The problem of a worker name that the state of the worker cannot store
+/// ([`is_valid_profile_name`]): `NAME_INVALID` for its length, `NAME_TEXT_INVALID`
+/// for a control character.
 fn worker_name_problem(name: &str, worker_site: &DefinitionSite, found: &mut Found) {
     if is_valid_profile_name(name) {
         return;
     }
+    let code = match name.is_empty() || name.len() > PROFILE_NAME_MAX_BYTES {
+        true => CheckProblemCode::NameInvalid,
+        false => CheckProblemCode::NameTextInvalid,
+    };
     found.add(
-        CheckProblemCode::NameInvalid,
+        code,
         "worker",
         &format!(
-            "a worker name is 1 to {PROFILE_NAME_MAX_BYTES} bytes with no character U+0000; the \
+            "a worker name is 1 to {PROFILE_NAME_MAX_BYTES} bytes with no control character; the \
              name is {name:?}"
         ),
         worker_site.location(),
@@ -269,7 +286,6 @@ fn add_setting_problems(refusals: &[WorkerSettingRefused], sites: &ConfigSites, 
             | WorkerSettingField::ShutdownWaitLimit
             | WorkerSettingField::Queue { .. }
             | WorkerSettingField::LaunchCommand
-            | WorkerSettingField::PreloadCommand
             | WorkerSettingField::Cluster(_)
             | WorkerSettingField::MetricsPort => &sites.worker,
         };

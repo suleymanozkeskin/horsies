@@ -6,7 +6,7 @@
 //! payload settings of the worker's loops (`sections`), the
 //! execution class and the declared error codes of each registered task,
 //! the event handlers of the app and the worker-ended span switch (which
-//! decide the handler child), how a child and the preload process start,
+//! decide the handler child), how a child starts,
 //! the app databases that the app declares (the worker relays the outbox of
 //! each separate one) and whether the process runs the scheduler. The
 //! client resolves its
@@ -36,15 +36,14 @@ use crate::core::config::bounded::{BoundedU32, BoundedU64};
 use crate::core::config::no_member_after_the_tag;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::worker_profile::{
-    input, select_worker_profile, ChildPreload, ClaimLimits, DatabaseStepConnectionCount,
-    DrainTimeout, ExecutorThreadCount, ExecutorThreadsSetting, IsolatedChildCount,
-    IsolatedChildren, IsolatedPool, IsolatedRecycle, IsolatedSetting, MemoryBytes,
-    MemoryLimitSetting, ParentCpu, ParentPool, PoolConnectionCount, PoolMinSize, PoolSize,
-    PoolSizeSetting, ProfileRequest, ProfileSelectionRefused, SelectedProfile,
-    SharedAsyncChildCount, SharedAsyncChildren, SharedAsyncSeats, SharedAsyncSetting, SharedPool,
-    SharedRecycle, SharedThreadChildCount, SharedThreadChildren, SharedThreadSeats,
-    SharedThreadSetting, TaskCount, TaskLimitSetting, WorkerProfile, MAX_DRAIN_TIMEOUT,
-    MAX_TASK_LIMIT,
+    input, select_worker_profile, ClaimLimits, DatabaseStepConnectionCount, DrainTimeout,
+    ExecutorThreadCount, ExecutorThreadsSetting, IsolatedChildCount, IsolatedChildren,
+    IsolatedPool, IsolatedRecycle, IsolatedSetting, MemoryBytes, MemoryLimitSetting, ParentCpu,
+    ParentPool, PoolConnectionCount, PoolMinSize, PoolSize, PoolSizeSetting, ProfileRequest,
+    ProfileSelectionRefused, SelectedProfile, SharedAsyncChildCount, SharedAsyncChildren,
+    SharedAsyncSeats, SharedAsyncSetting, SharedPool, SharedRecycle, SharedThreadChildCount,
+    SharedThreadChildren, SharedThreadSeats, SharedThreadSetting, TaskCount, TaskLimitSetting,
+    WorkerProfile, MAX_DRAIN_TIMEOUT, MAX_TASK_LIMIT,
 };
 use crate::core::history::identity::key_horizon::KeyHorizon;
 use crate::core::PostgresConfig;
@@ -782,20 +781,6 @@ pub struct ClaimLimitsManifest {
     pub claimed_per_worker: TaskLimit,
 }
 
-/// What a preload parent imports before it forks children (Linux only).
-#[derive(
-    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum Preload {
-    /// Library code only. Each child imports the app itself.
-    Library,
-    /// Library and app. Children share module state from the app's import.
-    App,
-    /// No preload parent. Every child starts with `exec`.
-    NoPreload,
-}
-
 /// The settings of one worker, every value given.
 #[derive(
     Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
@@ -810,7 +795,6 @@ pub struct WorkerProfileManifest {
     pub claim: ClaimLimitsManifest,
     /// How long a stopping worker waits for running tasks, in microseconds.
     pub drain_timeout_micros: DrainTimeoutMicros,
-    pub preload: Preload,
     pub parent_cpu: ParentCpu,
 }
 
@@ -904,22 +888,6 @@ pub struct ChildCommandManifest {
     pub args: Vec<String>,
 }
 
-/// How the preload process of a worker starts (Linux). A profile whose
-/// `preload` is `LIBRARY` or `APP` runs it.
-#[derive(
-    Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
-)]
-#[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE", deny_unknown_fields)]
-pub enum PreloadLaunch {
-    /// The program and its first arguments. The core appends the descriptor
-    /// number of the preload's socket, the worker pid and the preload mode
-    /// (`library` or `app`).
-    Command { command: ChildCommandManifest },
-    /// The child program has no preload process: every child starts with
-    /// `exec`.
-    NoPreloadProgram,
-}
-
 /// What a child runs.
 #[derive(
     Debug, Clone, PartialEq, Eq, Serialize, Deserialize, horsies_core_derive::ManifestSchema,
@@ -963,7 +931,6 @@ pub enum WorkerLogLevel {
 #[serde(deny_unknown_fields)]
 pub struct ChildLaunchManifest {
     pub command: ChildCommandManifest,
-    pub preload: PreloadLaunch,
     pub program: ChildProgram,
     pub log_level: WorkerLogLevel,
     /// The start hook that each child runs before it takes work, with its
@@ -1258,16 +1225,6 @@ impl SharedThread {
     }
 }
 
-impl Preload {
-    fn setting(self) -> ChildPreload {
-        match self {
-            Self::Library => ChildPreload::Library,
-            Self::App => ChildPreload::App,
-            Self::NoPreload => ChildPreload::NoPreload,
-        }
-    }
-}
-
 impl WorkerProfileManifest {
     /// The profile as the config type. Every value is in its bounds, so the
     /// mapping is total. Pure.
@@ -1284,7 +1241,6 @@ impl WorkerProfileManifest {
                 claimed_per_worker: self.claim.claimed_per_worker.setting(),
             },
             drain_timeout: self.drain_timeout_micros.drain_timeout(),
-            preload: self.preload.setting(),
             parent_cpu: self.parent_cpu,
         }
     }

@@ -218,10 +218,10 @@ first run: COMPLETED
 
 | Filter | Lists |
 |--------|-------|
-| `RunFilter.taskRuns({ task, state, end, before })` | Open task runs, or the ones that ended not completed. |
+| `RunFilter.taskRuns({ task, state, before })` or `({ task, end, before })` | Open task runs, or the ones that ended not completed. `state` and `end` exclude each other. |
 | `RunFilter.notCompletedTaskRuns({ task, before })` | Task runs that ended `FAILED`, `CANCELLED` or `DEADLINE_PASSED`. |
 | `RunFilter.liveTaskRuns({ task })` | Task runs that a worker holds: `CLAIMED`, `RUNNING` and `CANCELLING`. From a bounded scan. |
-| `RunFilter.workflowRuns({ workflow, state, end, before })` | Workflow runs of a graph or a durable function. |
+| `RunFilter.workflowRuns({ workflow, state, before })` or `({ workflow, end, before })` | Workflow runs of a graph or a durable function. `state` and `end` exclude each other. |
 | `RunFilter.notCompletedWorkflowRuns({ workflow, before })` | Workflow runs that ended not completed. |
 | `RunFilter.quarantined({ workflow, reasons, before })` | Quarantined workflow runs. |
 | `RunFilter.childrenOf(run)`, `stepsOf(run)`, `rerunsOf(run)` | The children, the steps and the reruns of a run. |
@@ -242,7 +242,7 @@ The report has `workers` and `checks`. A worker is `WORKER_FACTS` (a snapshot) o
 | `attemptsRunning`, `attemptsClaimed`, `wakeUpsRunning` | The work of the worker now. |
 | `seatsBusy`, `seatsTotal`, `seatsDown`, `seatsIsolated`, `seatsSharedAsync`, `seatsSharedThread` | The seats of the worker. |
 | `telemetryState` | `OFF`, `BINDING`, `SERVING` or `DOWN`: the state of the metrics endpoint. |
-| `memoryBytes`, `childrenMemoryBytes`, `cpuMillicores` | The memory of the worker process, the memory of its children and its CPU use. Each can be absent. |
+| `memoryBytes`, `childrenMemoryBytes`, `cpuMillicores`, `childrenCpuMillicores` | The memory and the CPU use of the worker process and of its children. Each can be absent. |
 | `queues` | The queues that the worker claims from. |
 | `tasksWithoutBody`, `tasksWithoutBodyCount` | Tasks that the worker released because it holds no body for them, and their count. |
 | `childProcesses`, `childProcessCount` | One entry per child process: `pid`, `mode`, `state` (`SERVING`, `CLOSING`, `DRAINING` or `KILLED_EXIT_NOT_SEEN`), `occupants`, `stuck`, `drain`. `drain` is `NO_DRAIN_CLOCK` or `RUNNING` with `startedAt` and `deadline`: the time at which the worker kills the draining child at the latest. |

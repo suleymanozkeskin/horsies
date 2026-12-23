@@ -1,28 +1,29 @@
 # clients/python/examples/acme/tasks/analytics.py
-"""Reporting, imports, and the deliberately crash-prone export.
+"""Reports, imports, and the export that crashes.
 
-`sales_rollup` and `abandoned_cart_sweep` are the scheduled reporting jobs.
-`catalog_import_chunk` is the long unit of work the cancellable import fans out
-over. `flaky_export` is the chaos scenario's tool: it kills its own process, so
-the worker never receives a result and reports `WORKER_CRASHED`.
+`sales_rollup` and `abandoned_cart_sweep` are scheduled reports.
+`catalog_import_chunk` is the unit of work of the catalog import.
+`flaky_export` ends its own process for some export ids. It runs isolated, so
+the crash ends no other run.
 """
 
 from __future__ import annotations
 
 import hashlib
 import os
+from dataclasses import dataclass
 
+import horsies
 from horsies import (
+    Attempt,
+    BuiltInCode,
     Err,
+    Execution,
     Ok,
-    OperationalCode,
-    Result,
-    RetryPolicy,
-    TaskError,
+    TaskResult,
 )
 
 from .. import simulate, store, tuning
-from ..app import QUEUE_ANALYTICS, app
 from ..domain import (
     AbandonedCartSweep,
     CatalogChunk,
@@ -30,27 +31,41 @@ from ..domain import (
     RegionalRollup,
     RetentionAudit,
     SalesRollup,
+    StoreUnavailable,
 )
-from . import store_failure
+from ..queues import QUEUE_ANALYTICS
+from . import (
+    CRASH_RETRY,
+    ISOLATED_TASK_TIMEOUT,
+    SHARED_TASK_TIMEOUT,
+    store_failure,
+    tuned_retry_on,
+)
 
 
-@app.task(
+@dataclass(frozen=True)
+class SalesRollupInput:
+    window: str
+
+
+@horsies.task(
     'sales_rollup',
+    execution=Execution.SHARED,
+    timeout=SHARED_TASK_TIMEOUT,
     queue=QUEUE_ANALYTICS,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+    retry=CRASH_RETRY,
 )
-def sales_rollup(*, window: str) -> Result[SalesRollup, TaskError]:
-    """Aggregate the day's orders. Runs on a DailySchedule at 03:00."""
-    simulate.perform(tuning.SALES_ROLLUP_WORK, window, 'rollup')
+def sales_rollup(
+    attempt: Attempt,
+    input: SalesRollupInput,
+) -> TaskResult[SalesRollup, StoreUnavailable]:
+    """Add up the orders of the shop."""
+    simulate.perform(tuning.SALES_ROLLUP_WORK, input.window, 'rollup')
 
     match store.sales_totals():
         case Err(error):
-            return Err(store_failure(error))
-        case Ok(totals):
-            orders, gross_cents, captured_cents = totals
+            return store_failure(error)
+        case Ok((orders, gross_cents, captured_cents)):
             return Ok(
                 SalesRollup(
                     orders_counted=orders,
@@ -60,48 +75,57 @@ def sales_rollup(*, window: str) -> Result[SalesRollup, TaskError]:
             )
 
 
-@app.task(
+@dataclass(frozen=True)
+class CartSweepInput:
+    older_than_minutes: int
+
+
+@horsies.task(
     'abandoned_cart_sweep',
+    execution=Execution.SHARED,
+    timeout=SHARED_TASK_TIMEOUT,
     queue=QUEUE_ANALYTICS,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+    retry=CRASH_RETRY,
 )
 def abandoned_cart_sweep(
-    *,
-    older_than_minutes: int,
-) -> Result[AbandonedCartSweep, TaskError]:
-    """Count orders that never reached a capture. Runs hourly at :05."""
-    simulate.perform(tuning.ABANDONED_CART_WORK, str(older_than_minutes), 'sweep')
+    attempt: Attempt,
+    input: CartSweepInput,
+) -> TaskResult[AbandonedCartSweep, StoreUnavailable]:
+    """Count the orders that have no capture."""
+    age = input.older_than_minutes
+    simulate.perform(tuning.ABANDONED_CART_WORK, str(age), 'sweep')
 
-    match store.abandoned_orders(older_than_minutes):
+    match store.abandoned_orders(age):
         case Err(error):
-            return Err(store_failure(error))
-        case Ok(result):
-            stranded, oldest = result
-            return Ok(
-                AbandonedCartSweep(swept=stranded, oldest_order_id=oldest),
-            )
+            return store_failure(error)
+        case Ok((stranded, oldest)):
+            return Ok(AbandonedCartSweep(swept=stranded, oldest_order_id=oldest))
 
 
-@app.task(
+@dataclass(frozen=True)
+class RegionalRollupInput:
+    region: str
+
+
+@horsies.task(
     'regional_rollup',
+    execution=Execution.SHARED,
+    timeout=SHARED_TASK_TIMEOUT,
     queue=QUEUE_ANALYTICS,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+    retry=CRASH_RETRY,
 )
-def regional_rollup(*, region: str) -> Result[RegionalRollup, TaskError]:
-    """Roll up sales for one region. One schedule per region."""
+def regional_rollup(
+    attempt: Attempt,
+    input: RegionalRollupInput,
+) -> TaskResult[RegionalRollup, StoreUnavailable]:
+    """Add up the orders of one region."""
+    region = input.region
     simulate.perform(tuning.SALES_ROLLUP_WORK, region, 'regional')
 
     match store.sales_totals():
         case Err(error):
-            return Err(store_failure(error))
-        case Ok(totals):
-            orders, gross_cents, _captured = totals
+            return store_failure(error)
+        case Ok((orders, gross_cents, _captured)):
             share = simulate.integer(15, 55, region, 'share')
             return Ok(
                 RegionalRollup(
@@ -112,97 +136,107 @@ def regional_rollup(*, region: str) -> Result[RegionalRollup, TaskError]:
             )
 
 
-@app.task(
-    'retention_audit',
-    queue=QUEUE_ANALYTICS,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
-)
-def retention_audit(*, older_than_days: int) -> Result[RetentionAudit, TaskError]:
-    """Report what a retention policy would prune.
+@dataclass(frozen=True)
+class RetentionAuditInput:
+    older_than_days: int
 
-    Reports only — it never deletes. horsies prunes its own terminal rows on
-    the schedule `RetentionConfig.terminal_record_retention_hours` sets; this is
-    the application's own data, and deleting a demo's history mid-demo would be
-    a poor showcase.
-    """
-    simulate.perform(tuning.ABANDONED_CART_WORK, str(older_than_days), 'retention')
+
+@horsies.task(
+    'retention_audit',
+    execution=Execution.SHARED,
+    timeout=SHARED_TASK_TIMEOUT,
+    queue=QUEUE_ANALYTICS,
+    retry=CRASH_RETRY,
+)
+def retention_audit(
+    attempt: Attempt,
+    input: RetentionAuditInput,
+) -> TaskResult[RetentionAudit, StoreUnavailable]:
+    """Report what a retention rule of the shop would remove. Removes nothing."""
+    days = input.older_than_days
+    simulate.perform(tuning.ABANDONED_CART_WORK, str(days), 'retention')
 
     match store.sales_totals():
         case Err(error):
-            return Err(store_failure(error))
-        case Ok(totals):
-            orders, _gross, _captured = totals
+            return store_failure(error)
+        case Ok((orders, _gross, _captured)):
             return Ok(
                 RetentionAudit(
-                    older_than_days=older_than_days,
+                    older_than_days=days,
                     orders_examined=orders,
                     rows_prunable=0,
                 ),
             )
 
 
-@app.task(
+@dataclass(frozen=True)
+class CatalogChunkInput:
+    import_id: str
+    chunk_index: int
+
+
+@horsies.task(
     'catalog_import_chunk',
+    execution=Execution.SHARED,
+    timeout=SHARED_TASK_TIMEOUT,
     queue=QUEUE_ANALYTICS,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+    retry=CRASH_RETRY,
 )
 def catalog_import_chunk(
-    *,
-    import_id: str,
-    chunk_index: int,
-) -> Result[CatalogChunk, TaskError]:
-    """Import one chunk of a supplier catalog.
+    attempt: Attempt,
+    input: CatalogChunkInput,
+) -> TaskResult[CatalogChunk]:
+    """Import one chunk of a supplier catalog."""
+    simulate.perform(
+        tuning.CATALOG_IMPORT_CHUNK_WORK, input.import_id, str(input.chunk_index),
+    )
 
-    Slow on purpose. The import fans out 40 of these onto a queue capped at 2,
-    which is what makes the run long enough to cancel and watch drain.
-    """
-    simulate.perform(tuning.CATALOG_IMPORT_CHUNK_WORK, import_id, str(chunk_index))
-
-    digest = hashlib.sha256(f'{import_id}:{chunk_index}'.encode('utf-8')).hexdigest()
+    key = f'{input.import_id}:{input.chunk_index}'.encode('utf-8')
     return Ok(
         CatalogChunk(
-            chunk_index=chunk_index,
+            chunk_index=input.chunk_index,
             rows=tuning.CATALOG_IMPORT_ROWS_PER_CHUNK,
-            checksum=digest[:16],
+            checksum=hashlib.sha256(key).hexdigest()[:16],
         ),
     )
 
 
-@app.task(
+@dataclass(frozen=True)
+class ExportInput:
+    export_id: str
+
+
+@horsies.task(
     'flaky_export',
+    execution=Execution.ISOLATED,
+    timeout=ISOLATED_TASK_TIMEOUT,
     queue=QUEUE_ANALYTICS,
-    # A longer backoff than every other task here, so that each crash is easy
-    # to watch. See `tuning.CHAOS_EXPORT_RETRY_INTERVALS_SECONDS`.
-    retry_policy=RetryPolicy.fixed(
+    # Longer delays than the other tasks, so that each crash is easy to watch.
+    retry=tuned_retry_on(
         tuning.CHAOS_EXPORT_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
+        BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
     ),
 )
-def flaky_export(*, export_id: str) -> Result[ExportManifest, TaskError]:
+def flaky_export(
+    attempt: Attempt,
+    input: ExportInput,
+) -> TaskResult[ExportManifest]:
     """Export a data extract, badly.
 
-    Half of all export ids kill the child process outright with `os._exit(1)`.
-    No exception is raised and nothing is returned — the worker simply loses the
-    child, reports `WORKER_CRASHED`, and the retry policy above brings the task
-    back. The crash draw hashes the export id and the retry keeps that id, so a
-    crashing export crashes every attempt until its retries are spent: this is
-    the one place in the showcase where recovery is demonstrated rather than
-    survived.
+    A share of export ids end the child process with `os._exit(1)`: no
+    exception and no result. The attempt ends
+    `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` and the retry policy starts a new one.
+    The draw hashes the export id, so a crashing export crashes each time until
+    no attempt is left.
     """
-    simulate.perform(tuning.FLAKY_EXPORT_WORK, export_id, 'export')
+    simulate.perform(tuning.FLAKY_EXPORT_WORK, input.export_id, 'export')
 
-    if simulate.draw(tuning.CHAOS_EXPORT_CRASH_RATE, export_id, 'crash'):
+    if simulate.draw(tuning.CHAOS_EXPORT_CRASH_RATE, input.export_id, 'crash'):
         os._exit(1)
 
     return Ok(
         ExportManifest(
-            export_id=export_id,
-            rows=simulate.integer(1_000, 50_000, export_id, 'rows'),
+            export_id=input.export_id,
+            rows=simulate.integer(1_000, 50_000, input.export_id, 'rows'),
         ),
     )

@@ -2,14 +2,17 @@
 # Standalone topology so the shared compose.yaml stays untouched. Private network only.
 name: ${FAULT_COMPOSE_PROJECT:-horsies-faults-tier2}
 
+# Each PostgreSQL service sets PGDATA: the volumes, the tmpfs, the entrypoint scripts and the data-full row use
+# /var/lib/postgresql/data, and the default of the PostgreSQL 18 image is another folder.
 services:
   pg-primary:
-    image: docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
+    image: docker.io/library/postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
     restart: "no"
     entrypoint:
       - bash
       - /etc/tier2-postgres/primary-entrypoint.sh
     environment:
+      PGDATA: /var/lib/postgresql/data
       POSTGRES_USER: horsies
       POSTGRES_PASSWORD: horsies
       POSTGRES_DB: horsies_faults
@@ -74,6 +77,7 @@ services:
       - bash
       - /etc/tier2-postgres/standby-faketime-entrypoint.sh
     environment:
+      PGDATA: /var/lib/postgresql/data
       POSTGRES_USER: horsies
       POSTGRES_PASSWORD: horsies
       POSTGRES_DB: horsies_faults
@@ -119,12 +123,13 @@ services:
       - fault_net
 
   pg-wal:
-    image: docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
+    image: docker.io/library/postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
     restart: "no"
     entrypoint:
       - bash
       - /etc/tier2-postgres/wal-loop-entrypoint.sh
     environment:
+      PGDATA: /var/lib/postgresql/data
       POSTGRES_USER: horsies
       POSTGRES_PASSWORD: horsies
       POSTGRES_DB: horsies_faults
@@ -154,9 +159,10 @@ services:
       - fault_net
 
   pg-data-full:
-    image: docker.io/library/postgres:16@sha256:da8cf245a60506e50a0a8cbb0f39c559ca622d92490605b67fcadc74ca1ea8e4
+    image: docker.io/library/postgres:18@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
     restart: "no"
     environment:
+      PGDATA: /var/lib/postgresql/data
       POSTGRES_USER: horsies
       POSTGRES_PASSWORD: horsies
       POSTGRES_DB: horsies_faults
@@ -192,6 +198,7 @@ services:
       - bash
       - /etc/tier2-postgres/faketime-entrypoint.sh
     environment:
+      PGDATA: /var/lib/postgresql/data
       POSTGRES_USER: horsies
       POSTGRES_PASSWORD: horsies
       POSTGRES_DB: horsies_faults
@@ -477,7 +484,6 @@ services:
     environment:
       FAULT_PROFILE: ${FAULT_PROFILE:-fast}
       FAULT_PGBOUNCER_TRANSACTION_MODE: "1"
-      FAULT_L49_ABOVE_BUDGET: ${FAULT_L49_ABOVE_BUDGET:-0}
       FAULT_DB_URL: postgresql://horsies:horsies@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_w1
       FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_w1_session
       FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_w1_direct
@@ -563,6 +569,32 @@ services:
     networks:
       - fault_net
 
+  # The worker of row L49-above-budget. Its app reads the byte bounds from the core sources.
+  worker-l49-above-budget:
+    image: horsies-fault-tier2-oc6:local
+    init: true
+    restart: "no"
+    environment:
+      FAULT_PROFILE: ${FAULT_PROFILE:-fast}
+      FAULT_PGBOUNCER_TRANSACTION_MODE: "1"
+      FAULT_L49_ABOVE_BUDGET: "1"
+      FAULT_DB_URL: postgresql://horsies:horsies@l49-wire-tap:16432/horsies_faults?sslmode=disable&application_name=fault_l49_above_budget
+      FAULT_SESSION_DB_URL: postgresql://horsies:horsies@toxiproxy:15434/horsies_faults?application_name=fault_l49_above_budget_session
+      FAULT_DIRECT_DB_URL: postgresql://horsies:horsies@toxiproxy:15433/horsies_faults?application_name=fault_l49_above_budget_direct
+      FAULT_SHARED_DIR: /fault-shared
+      FAULT_L49_PARENT_MEMORY_SAMPLER: "1"
+      FAULT_METRICS_PORT: "9101"
+      FAULT_METRICS_PROXY_PORT: "9100"
+    volumes:
+      - fault_shared:/fault-shared
+      - ../../core/src:/workspace/core/src:ro
+    command:
+      - sh
+      - -c
+      - "python -m faults.tier1.app.metrics_proxy & exec horsies worker faults.tier2.app.l49_worker_instance:app"
+    networks:
+      - fault_net
+
   worker-l41:
     image: horsies-fault-tier2-oc6:local
     init: true
@@ -609,6 +641,8 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock
       - fault_shared:/fault-shared
       - ./out:/fault-out
+      # Row L49-above-budget reads HELD_ENDS_BYTE_BOUND and the stored value bounds from these sources.
+      - ../../core/src:/workspace/core/src:ro
     depends_on:
       pg-primary:
         condition: service_healthy

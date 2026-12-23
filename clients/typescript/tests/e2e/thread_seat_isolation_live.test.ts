@@ -203,7 +203,7 @@ const implementations = [
 const METADATA_FAULT_SOURCE = [
   `  const addon = getAddon();`,
   `  const nativeServeChild = addon.serveChild.bind(addon);`,
-  `  addon.serveChild = (socketFd, workerPid, manifest, callbacks, noticeNames, noticeCallback, flushBound, extra) => {`,
+  `  addon.serveChild = (socketFd, workerPid, client, manifest, callbacks, ...others) => {`,
   `    const taskBody = callbacks.taskBody;`,
   `    const faulty = (inv) => ({`,
   `      taskName: inv.taskName,`,
@@ -215,7 +215,7 @@ const METADATA_FAULT_SOURCE = [
   `      },`,
   `    });`,
   `    const wrapped = { ...callbacks, taskBody: (callId, inv) => taskBody(callId, inv.taskName === ${JSON.stringify(METADATA_FAULT_TASK)} ? faulty(inv) : inv) };`,
-  `    return nativeServeChild(socketFd, workerPid, manifest, wrapped, noticeNames, noticeCallback, flushBound, extra);`,
+  `    return nativeServeChild(socketFd, workerPid, client, manifest, wrapped, ...others);`,
   `  };`,
 ].join("\n");
 
@@ -225,16 +225,13 @@ function workerScript(prologue: string, perProcess: string): string {
   return [
     `import { appendFileSync, existsSync, writeFileSync } from "node:fs";`,
     `import { Definitions, Duration, Horsies, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-    `import { checkChildMode, serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};`,
+    `import { checkChildMode } from ${JSON.stringify(CHILD_HOST_URL)};`,
     `import { getAddon } from ${JSON.stringify(BRIDGE_URL)};`,
     prologue,
     TASKS_SOURCE,
     `const definitions = Definitions({ tasks: implementations });`,
-    `const childMode = checkChildMode();`,
-    `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
+    `if (checkChildMode().mode === "CHILD") {`,
     METADATA_FAULT_SOURCE,
-    `  const code = await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions });`,
-    `  process.exit(code);`,
     `}`,
     `const created = Horsies.create(definitions, {`,
     `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,

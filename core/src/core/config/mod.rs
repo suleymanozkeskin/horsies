@@ -28,7 +28,7 @@ pub use schedule::{
     TaskSchedule, Weekday, WeeklySchedule,
 };
 pub use socket::input::{SocketValueRefused, TcpKeepalivesConfig, TcpUserTimeoutConfig};
-pub use worker_profile::{describe_worker_profile, ChildPreload, ParentCpu, WorkerProfile};
+pub use worker_profile::{describe_worker_profile, ParentCpu, WorkerProfile};
 
 /// The body of a unit variant of a tagged config enum: the members after
 /// the tag, which must be none. serde reads a unit variant of an internally

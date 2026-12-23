@@ -19,7 +19,7 @@ use serde_json::value::RawValue;
 
 use crate::code_sets::*;
 use crate::definitions::{HorsiesError, NoError};
-use crate::json_values::{json_text_of, present, value_of_json};
+use crate::json_values::{boxed_value_of_json, json_text_of, present, value_of_json};
 use crate::outcomes::{NotCompleted, StepError};
 use crate::reasons::*;
 use crate::runs::WorkflowRunId;
@@ -1232,6 +1232,44 @@ pub(crate) struct RunEndHookParts<In, T, E, N> {
     pub(crate) end: Result<T, StepError<E, N>>,
 }
 
+/// The facts of a run end hook input without its input, which is still a text.
+struct RunEndFacts<T, E, N> {
+    run_id: WorkflowRunId,
+    workflow_name: String,
+    workflow_version: u16,
+    end: Result<T, StepError<E, N>>,
+    input: Box<RawValue>,
+}
+
+/// Reads the facts of `raw`, on the heap: the read of the input that follows can hold a hook input again, and each level
+/// keeps its facts while the next one reads.
+#[inline(never)]
+fn read_run_end_facts<T, E, N, Er>(raw: &RawValue) -> Result<Box<RunEndFacts<T, E, N>>, Er>
+where
+    T: DeserializeOwned,
+    E: Send + Sync + 'static,
+    N: EndReasonWire,
+    Er: de::Error,
+{
+    let header: RunEndHookWire = serde_json::from_str(raw.get()).map_err(Er::custom)?;
+    check_hook_envelope::<Er>(header.end_hook_input, &header.subject, "RUN_END")?;
+    let run_id = parse_hook_run_id::<Er>(&header.run_id)?;
+    let end = decode_hook_end::<T, E, N, Er>(
+        header.end_kind.as_str(),
+        HookSubject::Run,
+        header.end_cause,
+        header.outcome,
+        header.ended_at,
+    )?;
+    Ok(Box::new(RunEndFacts {
+        run_id,
+        workflow_name: header.workflow_name,
+        workflow_version: header.workflow_version,
+        end,
+        input: header.input,
+    }))
+}
+
 /// Reads the end hook input of a workflow run end.
 pub(crate) fn deserialize_run_end_hook<'de, In, T, E, N, D>(
     deserializer: D,
@@ -1244,22 +1282,21 @@ where
     D: Deserializer<'de>,
 {
     let raw = Box::<RawValue>::deserialize(deserializer)?;
-    let header: RunEndHookWire = serde_json::from_str(raw.get()).map_err(de::Error::custom)?;
-    check_hook_envelope::<D::Error>(header.end_hook_input, &header.subject, "RUN_END")?;
-    let run_id = parse_hook_run_id::<D::Error>(&header.run_id)?;
-    let end = decode_hook_end::<T, E, N, D::Error>(
-        header.end_kind.as_str(),
-        HookSubject::Run,
-        header.end_cause,
-        header.outcome,
-        header.ended_at,
-    )?;
-    let input: In = value_of_json(header.input.get().as_bytes()).map_err(de::Error::custom)?;
+    let facts = read_run_end_facts::<T, E, N, D::Error>(&raw)?;
+    let input =
+        boxed_value_of_json::<In>(facts.input.get().as_bytes()).map_err(de::Error::custom)?;
+    let RunEndFacts {
+        run_id,
+        workflow_name,
+        workflow_version,
+        end,
+        input: _text,
+    } = *facts;
     Ok(RunEndHookParts {
         run_id,
-        workflow_name: header.workflow_name,
-        workflow_version: header.workflow_version,
-        input,
+        workflow_name,
+        workflow_version,
+        input: *input,
         end,
     })
 }
@@ -1428,9 +1465,17 @@ where
     .serialize(serializer)
 }
 
+/// The work of an ended step.
 #[derive(Debug, Deserialize)]
-struct StepWorkWire {
-    id: String,
+#[serde(tag = "kind")]
+enum StepWorkWire {
+    #[serde(rename = "TASK_RUN")]
+    Task {},
+    #[serde(rename = "CHILD_RUN")]
+    Child { id: String },
+    /// The start of the step was refused, so it has no run.
+    #[serde(rename = "NO_RUN")]
+    Nothing {},
 }
 
 #[derive(Debug, Deserialize)]
@@ -1465,7 +1510,13 @@ where
     let step = u32::try_from(header.step_seq)
         .map_err(|_| de::Error::custom(format!("invalid step_seq {}", header.step_seq)))?;
     let end = if header.step_state == "RELEASED" {
-        let child = parse_hook_run_id::<D::Error>(&header.work.id)?;
+        let StepWorkWire::Child { id } = &header.work else {
+            return Err(de::Error::custom(format!(
+                "a released step has the work {:?}, which is no child run",
+                header.work
+            )));
+        };
+        let child = parse_hook_run_id::<D::Error>(id)?;
         crate::context::StepEnd::ChildReleased {
             child,
             released_at: header.ended_at,
@@ -1479,8 +1530,9 @@ where
             header.ended_at,
         )?)
     };
-    let input: In = value_of_json(header.input.get().as_bytes()).map_err(de::Error::custom)?;
-    Ok((run, step, input, end))
+    let input =
+        boxed_value_of_json::<In>(header.input.get().as_bytes()).map_err(de::Error::custom)?;
+    Ok((run, step, *input, end))
 }
 
 #[cfg(test)]
@@ -1708,7 +1760,7 @@ mod tests {
     // ---- the input of an end hook
 
     use crate::context::{GraphRunEndHookInput, RunEndHookInput, StepEnd, StepEndHookInput};
-    use crate::runs::{DurableRunRef, GraphRunRef};
+    use crate::runs::{DurableRunRef, GraphRunRef, RunEndKind, StepEndKind};
 
     #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
     struct OrderInput {
@@ -1761,6 +1813,39 @@ mod tests {
         );
         assert_eq!(back.run.id().to_string(), run_id().to_string());
         assert_eq!(back.input, OrderInput { order: 9 });
+    }
+
+    /// The check of a graph writes its check input and gives the builder what it reads back.
+    #[test]
+    fn a_sample_of_an_end_hook_input_for_a_check_writes_and_reads_back() {
+        register_error::<Declined>();
+        let order = || OrderInput { order: 7 };
+        let run = RunHook::for_check(order(), Ok(12));
+        let read = run_round_trip(&run);
+        assert_eq!(
+            (&read.input, read.end_kind()),
+            (&order(), RunEndKind::Completed)
+        );
+        assert_eq!(read, run);
+        let failed = RunHook::for_check(
+            order(),
+            Err(StepError::Failed(Declined::CardDeclined {
+                reason: "no funds".to_owned(),
+            })),
+        );
+        assert_eq!(run_round_trip(&failed).end_kind(), RunEndKind::Failed);
+
+        let graph = GraphRunEndHookInput::<OrderInput, u32>::for_check(order(), Ok(12));
+        let text = serde_json::to_string(&graph).expect("writes");
+        let read: GraphRunEndHookInput<OrderInput, u32> =
+            serde_json::from_str(&text).expect("reads");
+        assert_eq!(read, graph);
+
+        let step = StepHook::for_check(order(), StepEnd::Ended(Ok(12)));
+        let text = serde_json::to_string(&step).expect("writes");
+        let read: StepHook = serde_json::from_str(&text).expect("reads");
+        assert_eq!((read.step, read.end_kind()), (1, StepEndKind::Completed));
+        assert_eq!(read, step);
     }
 
     #[test]
@@ -2017,6 +2102,70 @@ mod tests {
             }
             other => panic!("another end: {other:?}"),
         }
+    }
+
+    /// The text that the core writes for a step whose start was refused.
+    fn refused_start_text(code: &str, cause: &serde_json::Value) -> serde_json::Value {
+        serde_json::json!({
+            "end_hook_input": 2,
+            "subject": "STEP_END",
+            "run_id": uuid::Uuid::from_u128(0xC0DE).to_string(),
+            "step_seq": 4,
+            "step_state": "FAILED",
+            "end_cause": cause,
+            "work": { "kind": "NO_RUN" },
+            "input": { "order": 2 },
+            "outcome": { "kind": "ERROR", "code": code, "message": "refused" },
+            "ended_at": "2026-12-16T10:00:00.000001Z",
+        })
+    }
+
+    #[test]
+    fn the_hook_input_of_a_step_whose_start_was_refused_has_the_input_and_the_code() {
+        register_error::<Declined>();
+        type ChildHook = StepEndHookInput<OrderInput, u32, Declined, DurableChildEndReason>;
+        for code in ["RUN_LIMIT_FULL", "CHILD_DEPTH_LIMIT_REACHED"] {
+            let text = refused_start_text(code, &serde_json::json!({ "kind": "STORED_ERROR" }));
+            let read = serde_json::from_value::<ChildHook>(text).expect("the text reads");
+            assert_eq!((read.step, read.input), (4, OrderInput { order: 2 }));
+            match read.end {
+                StepEnd::Ended(Err(StepError::NotCompleted(NotCompleted {
+                    reason: DurableChildEndReason::SystemFailure(found),
+                }))) => assert_eq!(ReasonCode::from(found.code).text(), code),
+                other => panic!("{code}: another end: {other:?}"),
+            }
+        }
+        let cause = "DEADLINE_PASSED_BEFORE_ATTEMPT";
+        let text = refused_start_text(
+            cause,
+            &serde_json::json!({ "kind": "DEADLINE", "code": cause }),
+        );
+        let read = serde_json::from_value::<StepHook>(text).expect("the text reads");
+        assert!(
+            matches!(
+                &read.end,
+                StepEnd::Ended(Err(StepError::NotCompleted(NotCompleted {
+                    reason: StepEndReason::DeadlinePassed(_),
+                })))
+            ),
+            "{:?}",
+            read.end
+        );
+    }
+
+    /// The core leaves the input out when no row could hold it.
+    #[test]
+    fn the_hook_input_of_a_refused_start_with_no_input_is_refused() {
+        let mut text = refused_start_text(
+            "STEP_INPUT_REFUSED",
+            &serde_json::json!({ "kind": "STORED_ERROR" }),
+        );
+        let _input = text.as_object_mut().expect("an object").remove("input");
+        let refused = serde_json::from_value::<StepHook>(text).expect_err("no input");
+        assert!(
+            refused.to_string().contains("missing field `input`"),
+            "{refused}"
+        );
     }
 
     #[test]

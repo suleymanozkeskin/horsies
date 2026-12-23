@@ -1,218 +1,216 @@
 # clients/python/examples/acme/tasks/orders.py
 """Order validation, warehouse work, and invoice rendering.
 
-`generate_invoice` carries `timeout_ms`. A stuck render is SIGKILLed at the
-deadline and fails with `TASK_TIMEOUT`; the kill ends only that task's child.
-Every task that writes is idempotent on replay, so a task that dies after its
-work and runs again cannot corrupt an order.
+`generate_invoice` has a short `timeout`. A render that hangs runs past it,
+and horsies stops the isolated child of that task only. Each task that writes
+is safe to run again.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
+import horsies
 from horsies import (
+    Attempt,
     Err,
+    Execution,
     Ok,
-    OperationalCode,
-    Result,
-    RetryPolicy,
-    TaskError,
-    WorkflowMetadata,
+    SentByRun,
+    TaskResult,
+    WorkflowRunId,
 )
 
 from .. import simulate, store, tuning
-from ..app import QUEUE_FULFILLMENT, app
 from ..domain import (
-    ORDER_NOT_FOUND,
-    UNKNOWN_SKU,
     Invoice,
+    OrderNotFound,
     OrderValidation,
     PickPack,
+    StoreUnavailable,
+    UnknownSku,
     WarehouseAllocation,
 )
-from . import store_failure
-
-
-@app.task(
-    'validate_order',
-    queue=QUEUE_FULFILLMENT,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+from ..queues import QUEUE_FULFILLMENT
+from . import (
+    CRASH_RETRY,
+    ISOLATED_TASK_TIMEOUT,
+    SHARED_TASK_TIMEOUT,
+    store_failure,
 )
-def validate_order(*, order_id: str) -> Result[OrderValidation, TaskError]:
-    """Confirm the stored order is complete before anything is reserved."""
-    simulate.perform(tuning.VALIDATE_ORDER_WORK, order_id, 'validate')
 
-    match store.get_order(order_id):
+
+@dataclass(frozen=True)
+class OrderInput:
+    order_id: str
+
+
+@horsies.task(
+    'validate_order',
+    execution=Execution.ISOLATED,
+    timeout=ISOLATED_TASK_TIMEOUT,
+    queue=QUEUE_FULFILLMENT,
+    retry=CRASH_RETRY,
+)
+def validate_order(
+    attempt: Attempt,
+    input: OrderInput,
+) -> TaskResult[OrderValidation, OrderNotFound | StoreUnavailable]:
+    """Confirm that the stored order is complete before anything is reserved."""
+    simulate.perform(tuning.VALIDATE_ORDER_WORK, input.order_id, 'validate')
+
+    match store.get_order(input.order_id):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(order):
             if order is None or not order.lines:
-                return Err(
-                    TaskError(
-                        code=ORDER_NOT_FOUND,
-                        message=f'no order {order_id} with lines to fulfill',
-                        data={'order_id': order_id},
-                    ),
-                )
+                return Err(OrderNotFound(order_id=input.order_id))
             validated = order
 
-    match store.set_order_status(order_id, 'validated'):
+    match store.set_order_status(input.order_id, 'validated'):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(_):
             return Ok(
                 OrderValidation(
-                    order_id=order_id,
+                    order_id=input.order_id,
                     line_count=len(validated.lines),
                     total_cents=validated.total_cents,
                 ),
             )
 
 
-@app.task(
+def _step_of(attempt: Attempt) -> tuple[str | None, int | None]:
+    """The workflow run and step that made this task run, when one did."""
+    match attempt.origin:
+        case SentByRun(run=WorkflowRunId() as run, step=step):
+            return run.to_text(), step
+        case _:
+            return None, None
+
+
+@horsies.task(
     'pick_pack',
+    execution=Execution.ISOLATED,
+    timeout=ISOLATED_TASK_TIMEOUT,
     queue=QUEUE_FULFILLMENT,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+    retry=CRASH_RETRY,
 )
 def pick_pack(
-    *,
-    order_id: str,
-    workflow_meta: WorkflowMetadata | None = None,
-) -> Result[PickPack, TaskError]:
+    attempt: Attempt,
+    input: OrderInput,
+) -> TaskResult[PickPack, OrderNotFound | StoreUnavailable]:
     """Pick and pack the order.
 
-    Packing consumes each line's reservation — the units leave the shelf,
-    so `on_hand` and `reserved` both drop and a completed order stops
-    holding stock. Per-line `consumed` flags make the pass replay-safe.
-
-    Declaring `workflow_meta` is all it takes to receive the workflow id and
-    node index; they land in the result so the node detail shows which run
-    produced this pack.
+    Packing consumes the reservation of each line: the units leave the shelf,
+    so `on_hand` and `reserved` both drop. A `consumed` flag per line makes a
+    second run safe.
     """
-    simulate.perform(tuning.PICK_PACK_WORK, order_id, 'pick')
+    simulate.perform(tuning.PICK_PACK_WORK, input.order_id, 'pick')
 
-    match store.get_order(order_id):
+    match store.get_order(input.order_id):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(order):
             if order is None:
-                return Err(
-                    TaskError(
-                        code=ORDER_NOT_FOUND,
-                        message=f'no order {order_id} to pick',
-                        data={'order_id': order_id},
-                    ),
-                )
+                return Err(OrderNotFound(order_id=input.order_id))
             units = sum(line.quantity for line in order.lines)
 
     for line in order.lines:
-        match store.consume_line(order_id, line.line_no, line.sku, line.quantity):
+        match store.consume_line(input.order_id, line.line_no, line.sku, line.quantity):
             case Err(error):
-                return Err(store_failure(error))
+                return store_failure(error)
             case Ok(_):
                 pass
 
-    match store.set_order_status(order_id, 'packed'):
+    workflow_id, step = _step_of(attempt)
+    match store.set_order_status(input.order_id, 'packed'):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(_):
             return Ok(
                 PickPack(
-                    order_id=order_id,
-                    station=simulate.choice(tuning.PICK_STATIONS, order_id, 'station'),
+                    order_id=input.order_id,
+                    station=simulate.choice(
+                        tuning.PICK_STATIONS, input.order_id, 'station',
+                    ),
                     units_picked=units,
-                    workflow_id=None if workflow_meta is None else workflow_meta.workflow_id,
-                    task_index=None if workflow_meta is None else workflow_meta.node_index,
+                    workflow_id=workflow_id,
+                    task_index=step,
                 ),
             )
 
 
-@app.task(
+@dataclass(frozen=True)
+class AllocateWarehouseInput:
+    sku: str
+    quantity: int
+
+
+@horsies.task(
     'allocate_warehouse',
+    execution=Execution.SHARED,
+    timeout=SHARED_TASK_TIMEOUT,
     queue=QUEUE_FULFILLMENT,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+    retry=CRASH_RETRY,
 )
 def allocate_warehouse(
-    *,
-    sku: str,
-    quantity: int,
-) -> Result[WarehouseAllocation, TaskError]:
-    """Pick the warehouse a transfer should draw from.
-
-    Used by `warehouse_transfer`, which moves stock between sites rather than
-    fulfilling an order — the flagship order DAG allocates implicitly when it
-    reserves.
-    """
-    simulate.perform(tuning.ALLOCATE_WAREHOUSE_WORK, sku, 'allocate')
+    attempt: Attempt,
+    input: AllocateWarehouseInput,
+) -> TaskResult[WarehouseAllocation, UnknownSku | StoreUnavailable]:
+    """Pick the warehouse that a stock transfer draws from."""
+    simulate.perform(tuning.ALLOCATE_WAREHOUSE_WORK, input.sku, 'allocate')
 
     match store.list_catalog():
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(catalog):
-            known = any(entry.product.sku == sku for entry in catalog)
+            known = any(entry.product.sku == input.sku for entry in catalog)
 
     if not known:
-        return Err(
-            TaskError(
-                code=UNKNOWN_SKU,
-                message=f'{sku} is not in the catalog',
-                data={'sku': sku},
-            ),
-        )
+        return Err(UnknownSku(sku=input.sku))
     return Ok(
         WarehouseAllocation(
-            order_id=f'transfer:{sku}',
-            warehouse_code=simulate.choice(tuning.WAREHOUSES, sku, 'warehouse'),
-            distance_km=simulate.integer(20, 1_400, sku, 'distance'),
+            order_id=f'transfer:{input.sku}',
+            warehouse_code=simulate.choice(tuning.WAREHOUSES, input.sku, 'warehouse'),
+            distance_km=simulate.integer(20, 1_400, input.sku, 'distance'),
         ),
     )
 
 
-@app.task(
+@horsies.task(
     'generate_invoice',
+    execution=Execution.ISOLATED,
+    timeout=tuning.INVOICE_TIMEOUT,
     queue=QUEUE_FULFILLMENT,
-    timeout_ms=tuning.INVOICE_TIMEOUT_MS,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+    retry=CRASH_RETRY,
 )
-def generate_invoice(*, order_id: str) -> Result[Invoice, TaskError]:
-    """Render the invoice PDF.
+def generate_invoice(
+    attempt: Attempt,
+    input: OrderInput,
+) -> TaskResult[Invoice, OrderNotFound | StoreUnavailable]:
+    """Render the invoice.
 
-    A small share of orders trip a render that never finishes. `TASK_TIMEOUT`
-    is deliberately not in `retry_for`: the stall is a stable property of
-    the order, so retrying it would only stall again.
+    A small share of orders reach a render that hangs. The timeout is not in
+    the retry policy: the hang belongs to the order, so it would hang again.
     """
-    if simulate.draw(tuning.INVOICE_HANG_RATE, order_id, 'invoice'):
+    if simulate.draw(tuning.INVOICE_HANG_RATE, input.order_id, 'invoice'):
         simulate.stall(tuning.INVOICE_HANG_MS)
 
-    render_ms = simulate.perform(tuning.GENERATE_INVOICE_WORK, order_id, 'render')
+    render_ms = simulate.perform(
+        tuning.GENERATE_INVOICE_WORK, input.order_id, 'render',
+    )
 
-    match store.get_order(order_id):
+    match store.get_order(input.order_id):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(order):
             if order is None:
-                return Err(
-                    TaskError(
-                        code=ORDER_NOT_FOUND,
-                        message=f'no order {order_id} to invoice',
-                        data={'order_id': order_id},
-                    ),
-                )
+                return Err(OrderNotFound(order_id=input.order_id))
             return Ok(
                 Invoice(
-                    order_id=order_id,
-                    invoice_number=f'INV-{order_id}',
+                    order_id=input.order_id,
+                    invoice_number=f'INV-{input.order_id}',
                     total_cents=order.total_cents,
                     render_ms=render_ms,
                 ),

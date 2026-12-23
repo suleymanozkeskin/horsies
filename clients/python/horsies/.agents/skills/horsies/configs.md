@@ -31,8 +31,7 @@ DEFINITIONS = Definitions(tasks=(ping,), default_retention=Retention.days(7))
 
 - `tasks`, `workflows`, `schedules` each hold up to 10,000 definitions. Queues, run limits, signals and published values come from the definitions that name them.
 - A definition that another definition uses must be listed. The refusals by case: `DEFINITION_REFERENCED_NOT_LISTED` (an end hook, a schedule target, `waits_on`),
-  `STEP_CALL_NOT_IN_DEFINITIONS` (a step or child call in a durable body), `NODE_DEFINITION_NOT_IN_DEFINITIONS` (a graph node).
-  `DEFINITION_NOT_LISTED` is a decorated body that has no definition.
+  `STEP_CALL_NOT_IN_DEFINITIONS` (a step or child call in a durable body), `SENT_RUN_NOT_IN_DEFINITIONS` (a `ctx.send` or a `ctx.start`), `NODE_DEFINITION_NOT_IN_DEFINITIONS` (a graph node).
 - Two versions of one workflow are two entries with the same name and different `version`.
 
 ## Create the app
@@ -55,12 +54,12 @@ def build_app() -> Ok[AsyncHorsies] | Err[InvalidConfig]:
     )
 ```
 
-- `create` opens no connection. It reads no file but the source of the bodies. It checks the settings and the definitions and gives `Ok(app)` or `Err(InvalidConfig)` with every problem at once (`error.problems`), each with its place in the code.
+- `create` reads the source files that declare the definitions, and no database. It checks the settings and the definitions and gives `Ok(app)` or `Err(InvalidConfig)` with every problem at once (`error.problems`), each with its place in the code.
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
   `horsies worker module:attr` needs `attr` to be the app object. Unwrap the `Ok(app)` of `create` at module level (see `SKILL.md`).
   Start a serving program as a script file or with `python -m`. Every child runs the program again up to `serve()`, so put no side effect before `serve()`.
   An interactive interpreter, `-c` or a script from standard input is refused (`WORKER_ENTRY_NOT_RERUNNABLE`).
-- `Database(url=..., pool_size=5, acquire_timeout=30 s, recycle_after=30 min, tcp_user_timeout=30 s, pooler_session_url=None, log_statements=False)`. The pool opens at most `pool_size` + 10 connections.
+- `Database(url=..., pool_size=15, acquire_timeout=30 s, recycle_after=30 min, tcp_user_timeout=30 s, pooler_session_url=None, log_statements=False)`.
   Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
 - Other `create` arguments: `scheduler=`, `app_databases=(...)`, `telemetry=`, `value_codec=`, `refuse_sends_and_starts=` (a rolling deploy), `give_up_after=` (5 s).
 - `async with app:` closes the connections at the end of the block. `await app.close()` does it by hand. A call after close is a defect.
@@ -179,7 +178,7 @@ horsies get-docs                           # download the docs of the installed 
 ```
 
 `module:attr` is a Python locator. `attr` is a `Definitions`, an `AsyncHorsies` or a `Horsies` (`--live` and `worker` need an app).
-Exit codes of `check`: 0 passed, 1 findings only, 2 a problem, 3 transient fault, 5 the import of the locator raised, 64 usage invalid.
+Exit codes of `check`: 0 passed, 1 findings only, 2 a problem, 3 transient fault, 5 the import of the locator raised, 64 usage invalid, 70 an exception stopped the check.
 Each problem and finding is three lines on stderr. The third line is the suggested fix:
 
 ```text
@@ -190,7 +189,7 @@ Each problem and finding is three lines on stderr. The third line is the suggest
 
 A problem with no place in the code prints `--> no source:` and its cause, for example `a setting of the database server`.
 Exit codes of `worker`: 0 stopped, 1 config invalid or the locator is not an app, 2 no worker profile (`WORKER_CONFIG_MISSING`), 3 deployment problem, 4 database unreachable,
-5 the worker stopped itself by liveness, 6 the import of the locator raised, 64 usage invalid.
+5 the worker stopped itself by liveness, 6 the import of the locator raised, 64 usage invalid, 70 a defect ended the worker (start it again).
 
 ## Checks
 
@@ -215,7 +214,7 @@ async def run_check_example(url: str) -> None:
 - `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the defaults that each definition uses). A finding is a thing that the check could not verify (for example `BODY_SOURCE_NOT_AVAILABLE`). A finding never refuses `create`.
 - `Err(InvalidConfig(problems=...))` lists every problem. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`PROBLEM` or `FINDING`), `subject`, `detail` and `location`: `SourceLocation(file, line, column)` or `NoSourceLocation(cause)`.
 - Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` must also name `PROCESS_LOSS_CODES`),
-  `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `EXECUTION_MODE_BODY_KIND_MISMATCH`.
+  `DURABLE_BODY_READS_CLOCK`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`.
   `OUTCOME_DISCARDED_WITHOUT_IGNORE` is a finding: `check` exits 1 and `create` does not refuse.
 - `await app.ops.check_live()` (or `horsies check --live`) reads the database: the connections of one worker against the server limit, workers that disagree on settings or modes, waiting work on an unserved route,
   synchronous replication, idle-transaction timeout, outbox schema, schedule ownership. It gives `LiveCheckPassed` or `LiveCheckFoundProblems`.
@@ -239,7 +238,7 @@ and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `async 
 | `runtime.crash_at(CrashPoint.X)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `await runtime.lose_worker()` | Lose the worker with its claims. The next step recovers as a new worker. |
 | `runtime.lose_next_reply(CallName.SEND)` | Commit the next call and lose its reply. The library repairs it inside the call. |
-| `runtime.lose_reply_until_give_up(CallName.SEND)` | Commit the next call and lose the reply of every try until `give_up_after` passes. The app sees the `Maybe...` outcome. |
+| `runtime.lose_reply_until_give_up(CallName.SEND)` | Commit the next call and lose the reply of every try until `give_up_after` passes. The app sees the `Maybe...` outcome. A fault that is armed and never happens is a defect at the end of the runtime. |
 | `runtime.with_body(task, stand_in)` | Replace a task body in this runtime with a stand-in function. |
 
 A crash point is a place where the engine can die: after a send commit, after a claim, in the body (`CHILD_PROCESS_DIES_IN_BODY`),

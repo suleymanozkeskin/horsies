@@ -633,5 +633,39 @@ def read_failure_is_not_read(outcome: NotRead) -> NotSent:
     return outcome  # pyright: ignore[reportReturnType]  # NEG P51: a failed read is NotRead, never NotSent
 
 
+async def signal_wait_read_on_a_durable_run(app: AsyncHorsies, run: DurableRunRef[In, Out, PayError]) -> None:
+    ignore(await app.step(run, 1, Ping))  # pyright: ignore[reportArgumentType, reportCallIssue, reportUnknownArgumentType]  # NEG P53: only a graph has signal wait nodes
+
+
+async def signal_wait_read_gives_the_payload(app: AsyncHorsies, run: GraphRunRef[In, Out]) -> str | None:
+    match await app.step(run, "ping", Ping):
+        case horsies.Found(horsies.StepState(outcome=Completed(ping))):
+            return ping.note
+        case horsies.Found() | NotRead():
+            return None
+
+
+def lost_reply_has_a_text(maybe: horsies.MaybeSent[TaskRunRef[int, int, object], LostReplyCallAgain]) -> str:
+    return maybe.to_text()
+
+
+def unknowable_outcome_has_no_text(maybe: horsies.MaybeSent[TaskRunRef[int, int, object], horsies.OutcomeUnknowable]) -> str:
+    return maybe.to_text()  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P54: only a lost reply has a text
+
+
+async def wait_on_steps_with_no_bound_gives_their_ends(
+    ctx: AsyncWorkflowContext, blocking: horsies.WorkflowContext, first: horsies.Pending[int], second: horsies.Pending[str]
+) -> tuple[tuple[int, str], tuple[int, str]]:
+    return await ctx.wait_all(first, second), blocking.wait_all(first, second)
+
+
+async def wait_on_another_run_needs_a_bound(ctx: AsyncWorkflowContext, run: TaskRunRef[int, int, object]) -> object:
+    return await ctx.wait_all(ChangeOf.end(run))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P55: a `ChangeOf` member needs `until`
+
+
+def blocking_wait_on_another_run_needs_a_bound(ctx: horsies.WorkflowContext, run: TaskRunRef[int, int, object]) -> object:
+    return ctx.wait_all(ChangeOf.end(run))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P56: a `ChangeOf` member needs `until`
+
+
 def unused_names() -> tuple[object, ...]:
     return (Ack, MailRejected, notify, Queue, PublishedValue)

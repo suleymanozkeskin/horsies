@@ -13,7 +13,7 @@
 import { FAILED_OUTCOME_KINDS, MAYBE_OUTCOME_KINDS, declaredErrorOf } from "../api/outcomes.ts";
 import type { OutcomeLedger, UnlookedOutcome } from "../api/outcomes.ts";
 import { HorsiesDefect } from "../defect.ts";
-import { thrownText } from "../native/call/thrown-facts.ts";
+import { thrownText } from "../thrown-facts.ts";
 import { MAX_STORED_JSON_DEPTH } from "./json_text.ts";
 
 /** What the end of a body says. */

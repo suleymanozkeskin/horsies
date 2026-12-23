@@ -21,6 +21,14 @@ _SCHEDULE = horsies.Schedule(
     timezone=ZoneInfo('UTC'),
     catch_up=1,
 )
+_CRON_SCHEDULE = horsies.Schedule(
+    'tr_cron_days_and_weekdays',
+    ok_task,
+    Num(n=4),
+    pattern=horsies.SchedulePattern.cron('0 9 1,15 * 1-5'),
+    timezone=ZoneInfo('UTC'),
+    catch_up=1,
+)
 DEFINITIONS = horsies.Definitions(tasks=FLOW_TASKS, schedules=(_SCHEDULE,))
 
 
@@ -155,5 +163,18 @@ async def test_a_schedule_that_is_due_on_the_test_clock_fires_at_the_next_step_a
         assert isinstance(await runtime.clock.advance(timedelta(minutes=2)), horsies.Ok)
         await run_idle(runtime)
         fires = await runtime.app.schedules.fires('tr_every_minute', page_size=10)
+    assert isinstance(fires, horsies.Found), fires
+    assert len(fires.value.items) >= 1
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_a_cron_expression_whose_stored_form_is_longer_than_255_bytes_fires(db_url: str) -> None:
+    runtime = await open_runtime(horsies.Definitions(tasks=FLOW_TASKS, schedules=(_CRON_SCHEDULE,)), db_url)
+    async with runtime:
+        # Seven days hold a weekday, so the schedule is due at least one time.
+        assert isinstance(await runtime.clock.advance(timedelta(days=7)), horsies.Ok)
+        await run_idle(runtime)
+        fires = await runtime.app.schedules.fires('tr_cron_days_and_weekdays', page_size=10)
     assert isinstance(fires, horsies.Found), fires
     assert len(fires.value.items) >= 1

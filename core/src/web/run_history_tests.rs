@@ -16,7 +16,7 @@ use crate::workflow_engine::port_tests::support::{
 /// Publishes once and goes on in a new segment.
 fn publishes_and_goes_on(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
-        let _published = ctx.publish("stage", b"1").await?;
+        ctx.publish("stage", b"1").await?;
         ctx.new_segment(b"{}".to_vec(), None)
     })
 }

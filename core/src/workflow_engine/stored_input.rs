@@ -12,10 +12,11 @@
 //!   stores the definition's input as the schedule's create or registration
 //!   encoded it, for a workflow run until a new segment replaces it.
 //!
-//! An end hook run's input is a reference to its subject, not a value: its
-//! readers resolve it to the end hook input text and never decode it. In a
-//! workflow run this holds until a new segment replaces the reference with its
-//! carry, which is a value.
+//! An end hook run's input is its subject, not a value: a reference to the rows of
+//! the end, or the end itself for a step whose start was refused
+//! ([`crate::workflow_engine::hooks::refused_step`]). Its readers resolve it to the
+//! end hook input text and never decode it. In a workflow run this holds until a
+//! new segment replaces the subject with its carry, which is a value.
 
 #![deny(
     clippy::too_many_lines,
@@ -55,9 +56,9 @@ pub(crate) struct StoredInputOwner<'a> {
 pub(crate) enum StoredInputForm {
     /// A value: decode it with this context.
     Value(CodecContext),
-    /// An end hook run's reference to its subject, stored until a new segment
-    /// of the run: resolve it to the end hook input text; never decode it.
-    SubjectReference,
+    /// The subject of an end hook run, stored until a new segment of the run:
+    /// resolve it to the end hook input text; never decode it.
+    HookSubject,
 }
 
 impl StoredInputOwner<'_> {
@@ -79,7 +80,7 @@ impl StoredInputOwner<'_> {
                 let run = format!("the scheduled workflow run {}", self.workflow_run_id);
                 Err(ContractBreach::fact_missing(run, "schedule name"))
             }
-            (WorkflowOrigin::EndHook, true, _) => Ok(StoredInputForm::SubjectReference),
+            (WorkflowOrigin::EndHook, true, _) => Ok(StoredInputForm::HookSubject),
             (WorkflowOrigin::ScheduleFire | WorkflowOrigin::EndHook, false, _)
             | (
                 WorkflowOrigin::CallerStart
@@ -132,9 +133,7 @@ impl StoredTaskInputOwner<'_> {
                 CodecRole::Input,
                 self.tree_root,
             ))),
-            TaskRunOrigin::StepHook | TaskRunOrigin::RunHook => {
-                Ok(StoredInputForm::SubjectReference)
-            }
+            TaskRunOrigin::StepHook | TaskRunOrigin::RunHook => Ok(StoredInputForm::HookSubject),
         }
     }
 }
@@ -198,7 +197,7 @@ mod pure_tests {
         for segment in [None, Some(1)] {
             assert_eq!(
                 owner(WorkflowOrigin::EndHook, segment, None).input_form(),
-                Ok(StoredInputForm::SubjectReference)
+                Ok(StoredInputForm::HookSubject)
             );
         }
         assert_eq!(
@@ -259,7 +258,7 @@ mod pure_tests {
         for origin in [TaskRunOrigin::StepHook, TaskRunOrigin::RunHook] {
             assert_eq!(
                 task_owner(origin, Some(Uuid::from_u128(4)), None).input_form(),
-                Ok(StoredInputForm::SubjectReference)
+                Ok(StoredInputForm::HookSubject)
             );
         }
     }

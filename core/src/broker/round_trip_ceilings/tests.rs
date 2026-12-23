@@ -52,7 +52,11 @@ use crate::core::lifecycle::AttemptFence;
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{CodecRoot, NoValueCodec};
 use crate::db::CorePool;
-use crate::operations::reads::{ExpectedDefinition, ExpectedForm, WaitTaskRun, WaitWorkflowRun};
+use crate::operations::commands::run_commands::{PauseWorkflowRun, WorkflowCommandFacts};
+use crate::operations::commands::types::{CommandId, OperatorReason};
+use crate::operations::reads::{
+    ExpectedDefinition, ExpectedForm, ReadRunEndHooks, WaitTaskRun, WaitWorkflowRun,
+};
 use crate::operations::{dispatch, CallMode, CoreOperation};
 use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
@@ -524,6 +528,48 @@ async fn a_typed_workflow_wait_on_a_live_run_stays_within_its_ceiling() {
         count,
         TYPED_WORKFLOW_WAIT_LIVE,
     );
+    h.teardown().await;
+}
+
+/// A pause of a run of its own, as a call on a ref of `expected`.
+async fn counted_pause(
+    h: &GraphTestHarness,
+    on: &Connected,
+    expected: ExpectedDefinition,
+) -> RoundTrips {
+    let run = WorkflowRunId::new(start_item(h).await);
+    let reason = OperatorReason::new("a counted pause".to_owned()).expect("a reason");
+    let facts = WorkflowCommandFacts {
+        run,
+        expected,
+        command_id: CommandId::mint().expect("a command id"),
+        reason,
+    };
+    counted_call(on, PauseWorkflowRun { facts }).await.0
+}
+
+/// The check that a run is a run of the definition that the ref names also finds the
+/// run: a call on a typed ref does not look for the run a second time.
+#[tokio::test]
+async fn a_call_on_a_typed_workflow_ref_looks_for_its_run_once() {
+    let h = graph_harness().await;
+    let on = connect_plain(h.db.url()).await;
+    let run = start_item(&h).await;
+    let hooks = |expected| ReadRunEndHooks {
+        run: WorkflowRunId::new(run),
+        expected,
+        form: ExpectedForm::Any,
+    };
+    let _warm = counted_call(&on, hooks(ExpectedDefinition::Any)).await;
+    let (untyped, _) = counted_call(&on, hooks(ExpectedDefinition::Any)).await;
+    let (typed, _) = counted_call(&on, hooks(ExpectedDefinition::Named(named("wf.main")))).await;
+    assert_eq!(typed, untyped, "the read of the end hooks");
+
+    let _warm = counted_pause(&h, &on, ExpectedDefinition::Any).await;
+    let untyped = counted_pause(&h, &on, ExpectedDefinition::Any).await;
+    let typed = counted_pause(&h, &on, ExpectedDefinition::Named(named("wf.main"))).await;
+    // The drain of the notices of a command can end inside its count or after it.
+    assert!(typed <= untyped + 1, "{typed} and {untyped} round trips");
     h.teardown().await;
 }
 

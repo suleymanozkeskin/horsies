@@ -658,7 +658,7 @@ fn deadlines_blueprint() -> GraphBlueprint {
 
     use crate::core::history::enqueue::TaskSendDeadline;
     use crate::core::task::DeadlineScope;
-    use crate::workflow_engine::start::WorkflowStartDeadline;
+    use crate::workflow_engine::start::ChildRunDeadline;
 
     let mut timed_task = GraphTaskNodeSpec::new("t.a");
     timed_task.deadline = Some(TaskSendDeadline::AfterDue {
@@ -671,7 +671,7 @@ fn deadlines_blueprint() -> GraphBlueprint {
         scope: DeadlineScope::BeforeFirstAttempt,
     });
     let mut timed_child = GraphChildNodeSpec::new("wf.child");
-    timed_child.deadline = WorkflowStartDeadline::AfterDue(Duration::from_secs(90));
+    timed_child.deadline = ChildRunDeadline::AfterDue(Duration::from_secs(90));
     GraphBlueprint {
         nodes: vec![
             GraphNodeSpec::task(1, "timed_task", timed_task, vec![]),

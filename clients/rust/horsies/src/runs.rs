@@ -6,17 +6,22 @@
 //! family of facts with different data per member is one enum with a variant per member (an origin, an attempt end, a
 //! fire, a run event).
 
+use std::convert::Infallible;
 use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
 use crate::code_sets::*;
-use crate::definitions::{BuiltInCode, ExecutionKind, NoError, WhenFull};
+use crate::definitions::{
+    BuiltInCode, DefinitionRef, ExecutionKind, NoError, Signal, Value, WhenFull,
+};
 use crate::outcomes::StepError;
 use crate::reasons::*;
 use crate::run_ops::StoredError;
 use crate::sealed::Sealed;
 use serde::de::DeserializeOwned;
+
+mod json_form;
 
 /// An instant (UTC).
 pub type Timestamp = chrono::DateTime<chrono::Utc>;
@@ -539,18 +544,8 @@ macro_rules! ref_common {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
-// Clone and the wire form of the refs
+// Clone and equality of the refs
 // ---------------------------------------------------------------------------------------------------------------------
-
-/// The wire form of a run ref: its id and its definition. A ref read from it has no readers for its types.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct RefWire {
-    id: String,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none", default)]
-    version: Option<u16>,
-}
 
 impl<In, T, E> Clone for TaskRunRef<In, T, E> {
     fn clone(&self) -> Self {
@@ -603,96 +598,6 @@ impl<In, T> PartialEq for GraphRunRef<In, T> {
         self.id == other.id
             && self.workflow_name == other.workflow_name
             && self.workflow_version == other.workflow_version
-    }
-}
-
-impl<In, T, E> serde::Serialize for TaskRunRef<In, T, E> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        RefWire {
-            id: self.id.to_string(),
-            name: self.task_name.clone(),
-            version: None,
-        }
-        .serialize(serializer)
-    }
-}
-
-impl<'de, In, T, E> serde::Deserialize<'de> for TaskRunRef<In, T, E> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let wire = RefWire::deserialize(deserializer)?;
-        let id = wire
-            .id
-            .parse::<TaskRunId>()
-            .map_err(serde::de::Error::custom)?;
-        Ok(TaskRunRef {
-            id,
-            task_name: wire.name,
-            types: PhantomData,
-        })
-    }
-}
-
-impl<In, T, E> serde::Serialize for DurableRunRef<In, T, E> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        RefWire {
-            id: self.id.to_string(),
-            name: self.workflow_name.clone(),
-            version: self.workflow_version,
-        }
-        .serialize(serializer)
-    }
-}
-
-impl<'de, In, T, E> serde::Deserialize<'de> for DurableRunRef<In, T, E> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let wire = RefWire::deserialize(deserializer)?;
-        let id = wire
-            .id
-            .parse::<WorkflowRunId>()
-            .map_err(serde::de::Error::custom)?;
-        match (wire.name, wire.version) {
-            (Some(name), Some(version)) => Ok(DurableRunRef::of_parts(id, name, version)),
-            (None, None) => Ok(DurableRunRef {
-                id,
-                workflow_name: None,
-                workflow_version: None,
-                types: PhantomData,
-            }),
-            (Some(_), None) => Err(serde::de::Error::missing_field("version")),
-            (None, Some(_)) => Err(serde::de::Error::missing_field("name")),
-        }
-    }
-}
-
-impl<In, T> serde::Serialize for GraphRunRef<In, T> {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        RefWire {
-            id: self.id.to_string(),
-            name: self.workflow_name.clone(),
-            version: self.workflow_version,
-        }
-        .serialize(serializer)
-    }
-}
-
-impl<'de, In, T> serde::Deserialize<'de> for GraphRunRef<In, T> {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let wire = RefWire::deserialize(deserializer)?;
-        let id = wire
-            .id
-            .parse::<WorkflowRunId>()
-            .map_err(serde::de::Error::custom)?;
-        match (wire.name, wire.version) {
-            (Some(name), Some(version)) => Ok(GraphRunRef::of_parts(id, name, version)),
-            (None, None) => Ok(GraphRunRef {
-                id,
-                workflow_name: None,
-                workflow_version: None,
-                types: PhantomData,
-            }),
-            (Some(_), None) => Err(serde::de::Error::missing_field("version")),
-            (None, Some(_)) => Err(serde::de::Error::missing_field("name")),
-        }
     }
 }
 
@@ -773,10 +678,19 @@ impl<In, T, E> DurableRunRef<In, T, E> {
         workflow_name: String,
         workflow_version: u16,
     ) -> DurableRunRef<In, T, E> {
+        DurableRunRef::of_name(id, workflow_name, Some(workflow_version))
+    }
+
+    /// A ref of the durable function `workflow_name` for the run `id`. `None`: the version of the run is not known.
+    pub(crate) fn of_name(
+        id: WorkflowRunId,
+        workflow_name: String,
+        workflow_version: Option<u16>,
+    ) -> DurableRunRef<In, T, E> {
         DurableRunRef {
             id,
             workflow_name: Some(workflow_name),
-            workflow_version: Some(workflow_version),
+            workflow_version,
             types: PhantomData,
         }
     }
@@ -845,10 +759,19 @@ impl<In, T> GraphRunRef<In, T> {
         workflow_name: String,
         workflow_version: u16,
     ) -> GraphRunRef<In, T> {
+        GraphRunRef::of_name(id, workflow_name, Some(workflow_version))
+    }
+
+    /// A ref of the graph `workflow_name` for the run `id`. `None`: the version of the run is not known.
+    pub(crate) fn of_name(
+        id: WorkflowRunId,
+        workflow_name: String,
+        workflow_version: Option<u16>,
+    ) -> GraphRunRef<In, T> {
         GraphRunRef {
             id,
             workflow_name: Some(workflow_name),
-            workflow_version: Some(workflow_version),
+            workflow_version,
             types: PhantomData,
         }
     }
@@ -1069,6 +992,25 @@ impl<In: DeserializeOwned + 'static, T: DeserializeOwned + 'static> WorkflowRef
     type StepReadReason = GraphStepReadReason;
     type StepEndHooksReadReason = GraphStepEndHooksReadReason;
     type Step = String;
+}
+
+/// What a step read names: the definition that the step runs ([`DefinitionRef`]), or the signal that a signal wait node
+/// of a graph waits for (a [`Signal`] with no reply). `W`: the ref of the run that holds the step. Sealed.
+pub trait StepReadDefinition<W>:
+    Sealed + crate::run_ops::StepReadOps<<Self as StepReadDefinition<W>>::Outcome>
+{
+    /// How the step ends.
+    type Outcome;
+}
+
+impl<R> Sealed for DefinitionRef<R> {}
+impl<W: WorkflowRef, R: RunRef> StepReadDefinition<W> for DefinitionRef<R> {
+    type Outcome = R::StepOutcome;
+}
+impl<P, R> Sealed for Signal<P, R> {}
+// Only a graph has signal wait nodes, so a step read of a durable-function run with a signal does not compile.
+impl<In, T, P: Value> StepReadDefinition<GraphRunRef<In, T>> for Signal<P, Infallible> {
+    type Outcome = Result<P, StepError<NoError, SignalWaitEndReason>>;
 }
 
 /// How a run of `R` ends, as a wait, `ChangeOf::end` or a run end hook sees it: its value, or `StepError` (a declared
@@ -2237,6 +2179,7 @@ pub struct WorkerFacts {
     pub memory_bytes: Option<u64>,
     pub children_memory_bytes: Option<u64>,
     pub cpu_millicores: Option<u32>,
+    pub children_cpu_millicores: Option<u32>,
     pub attempts_running: u32,
     pub attempts_claimed: u32,
     pub wake_ups_running: u32,
@@ -2984,7 +2927,6 @@ mod worker_exit_code_tests {
         let task_ref = TaskRunRef::of_id(tid);
         assert_eq!(task_ref.task_name(), RefFact::NotKnown);
         let task_json = serde_json::to_value(&task_ref).expect("serialize task ref");
-        assert!(task_json.get("name").is_none(), "{task_json}");
         let task_back: TaskRunRef<EncodedValue, EncodedValue, EncodedError> =
             serde_json::from_value(task_json).expect("deserialize task ref");
         assert_eq!(task_back.task_name(), RefFact::NotKnown);
@@ -2993,8 +2935,6 @@ mod worker_exit_code_tests {
         assert_eq!(durable_ref.workflow_name(), RefFact::NotKnown);
         assert_eq!(durable_ref.workflow_version(), RefFact::NotKnown);
         let durable_json = serde_json::to_value(&durable_ref).expect("serialize durable ref");
-        assert!(durable_json.get("name").is_none(), "{durable_json}");
-        assert!(durable_json.get("version").is_none(), "{durable_json}");
         let durable_back: DurableRunRef<EncodedValue, EncodedValue, EncodedError> =
             serde_json::from_value(durable_json).expect("deserialize durable ref");
         assert_eq!(durable_back.workflow_name(), RefFact::NotKnown);

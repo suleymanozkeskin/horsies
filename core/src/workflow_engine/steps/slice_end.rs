@@ -245,7 +245,7 @@ async fn output_of_run_in(
         return Ok(Ok(None));
     };
     match outcome.signal_seq {
-        Some(signal_seq) => signal_output_in(tx, &ctx.start, signal_seq).await,
+        Some(signal_seq) => signal_output_in(tx, &ctx.start, output_node, signal_seq).await,
         None => Ok(Ok(outcome.envelope.clone())),
     }
 }

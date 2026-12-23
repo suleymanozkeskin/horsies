@@ -38,6 +38,7 @@ import type { WireRefusal } from "./results.ts";
 import { decodeSchemaBytes } from "./schema.ts";
 import { parseWithAcorn } from "../check/acorn_parser.ts";
 import { serializeDefinitions } from "./serialize.ts";
+import { readSourceFile } from "./source_text.ts";
 import { thrownEndText } from "./body_end.ts";
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
 import { DurationNotWholeMicroseconds, wholeMicrosOrRefusal } from "./units.ts";
@@ -106,6 +107,18 @@ function invalidConfigOf(problems: readonly [ConfigProblem, ...ConfigProblem[]])
     detail: `${problems.length} problem(s) in the configuration or the definitions`,
     problems,
   };
+}
+
+/** Closes the runtime, then reports the faults that the test armed and that never happened: such a test proved nothing
+ * with them. A test that failed before the armed work leaves its fault armed too; `await using` keeps both errors. */
+async function closeRuntime(nativeRt: NativeCoreTestRuntime): Promise<void> {
+  const faults = unwrapSync("CoreTestRuntime.faultsNotMet", () => nativeRt.faultsNotMet());
+
+  await unwrapAsync("CoreTestRuntime.close", () => nativeRt.close());
+
+  if (faults !== null && faults !== undefined) {
+    throw new HorsiesDefect("TestRuntime", faults);
+  }
 }
 
 function buildTestRuntimeInstance(
@@ -371,13 +384,8 @@ function buildTestRuntimeInstance(
       return ok(decodeTestRunUntilIdleAnswer(reply.meta, reply.values));
     },
 
-    async close(): Promise<void> {
-      await unwrapAsync("CoreTestRuntime.close", () => nativeRt.close());
-    },
-
-    async [Symbol.asyncDispose](): Promise<void> {
-      await unwrapAsync("CoreTestRuntime.close", () => nativeRt.close());
-    },
+    close: () => closeRuntime(nativeRt),
+    [Symbol.asyncDispose]: () => closeRuntime(nativeRt),
   };
 }
 
@@ -423,7 +431,7 @@ export const TestRuntime: TestRuntimeApi = Object.freeze({
       return makeErr(refusedLimit, undefined, "TestRuntime.create");
     }
 
-    const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn });
+    const serialized = serializeDefinitions(definitions, { parseProgram: parseWithAcorn, readSource: readSourceFile });
 
     // The test runtime serves no child and has no host loop: the marks are off.
     const callbacks = createHostCallbacks(definitions, LOOP_MARKS_OFF);

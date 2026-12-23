@@ -206,6 +206,11 @@ wire_answer!(SnapshotFacts {
     cpu_millicores: Option<SignedNumber> = |snapshot| {
         snapshot.cpu_millicores.map(|millicores| Int(i64::from(millicores)))
     },
+    children_cpu_millicores: Option<SignedNumber> = |snapshot| {
+        snapshot
+            .children_cpu_millicores
+            .map(|millicores| Int(i64::from(millicores)))
+    },
     attempts_running: UnsignedCount = |snapshot| count(snapshot.attempts_running),
     attempts_claimed: UnsignedCount = |snapshot| count(snapshot.attempts_claimed),
     wake_ups_running: UnsignedCount = |snapshot| count(snapshot.wake_ups_running),

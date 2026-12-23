@@ -153,9 +153,10 @@ pub(super) fn end_of(run: TaskRunLocation) -> WaitMemberRequest {
     WaitMemberRequest::Change(ChangeOfMemberRequest::Observe {
         watched: WatchedFactRequest::TaskRun {
             run: TaskRunTarget::Known(run),
-            fact: TaskRunFact::End,
+            expected: RefDefinition::NotKnown,
+            fact: TaskFactOfMember::End,
         },
-        after: SeenToken::NotSeenYet,
+        after: AfterOfMember::Seen(SeenToken::NotSeenYet),
     })
 }
 
@@ -163,9 +164,10 @@ fn end_of_task_id(id: Uuid) -> WaitMemberRequest {
     WaitMemberRequest::Change(ChangeOfMemberRequest::Observe {
         watched: WatchedFactRequest::TaskRun {
             run: TaskRunTarget::NotKnown(id),
-            fact: TaskRunFact::End,
+            expected: RefDefinition::NotKnown,
+            fact: TaskFactOfMember::End,
         },
-        after: SeenToken::NotSeenYet,
+        after: AfterOfMember::Seen(SeenToken::NotSeenYet),
     })
 }
 
@@ -173,9 +175,10 @@ fn end_of_workflow_id(id: Uuid) -> WaitMemberRequest {
     WaitMemberRequest::Change(ChangeOfMemberRequest::Observe {
         watched: WatchedFactRequest::WorkflowRun {
             run: WorkflowRunTarget::NotKnown(id),
-            fact: WorkflowRunFact::End,
+            expected: ExpectedWorkflowRun::any(),
+            fact: WorkflowFactOfMember::End,
         },
-        after: SeenToken::NotSeenYet,
+        after: AfterOfMember::Seen(SeenToken::NotSeenYet),
     })
 }
 
@@ -381,6 +384,36 @@ async fn a_wait_for_all_reads_its_absent_runs_in_groups_before_its_time_answers(
     for answer in answers {
         assert_eq!(answer, WaitAllMemberAnswer::Change(MAY_STILL_COMMIT));
     }
+}
+
+/// A wait on many runs reads their definitions in bulk. A ref that names another
+/// task gets its refusal, and the other member of the same run gets the end.
+#[tokio::test]
+async fn a_ref_of_another_definition_is_refused_in_a_wait_on_many_runs() {
+    let h = harness().await;
+    let runs = send_tasks(&h, "t.echo", MANY).await;
+    let mut members: Vec<WaitMemberRequest> = runs.iter().copied().map(end_of).collect();
+    members.push(WaitMemberRequest::Change(ChangeOfMemberRequest::Observe {
+        watched: WatchedFactRequest::TaskRun {
+            run: TaskRunTarget::NotKnown(runs[0].task_run_id),
+            expected: RefDefinition::Named("t.other".to_owned()),
+            fact: TaskFactOfMember::End,
+        },
+        after: AfterOfMember::Seen(SeenToken::NotSeenYet),
+    }));
+    let _run = h.start_graph(WAITER, 1, b"{}").await;
+    let seen = SeenFirst::default();
+    suspends(&h, first_of(&members, &seen)).await;
+    completes(&h, first_of(&members, &seen)).await;
+    let answer = seen.lock().expect("seen").take();
+    let Some(WaitFirstAnswer::Changed {
+        member,
+        answer: ChangeAnswer::Refused(ChangeMemberRefusal::RunOfAnotherDefinition { found }),
+    }) = answer
+    else {
+        panic!("expected the refusal of the last member, got {answer:?}");
+    };
+    assert_eq!((member, found.as_str()), (MANY, "t.echo"));
 }
 
 /// The answer of a member whose run has no row while its id range is open.

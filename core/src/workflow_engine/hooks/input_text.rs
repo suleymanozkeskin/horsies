@@ -24,9 +24,14 @@
 //!   `step_seq` (the stored step number), `step_state` (`SUCCEEDED`, `FAILED`,
 //!   `CANCELLED`, `RELEASED`), `end_cause`, `work`
 //!   (`{"kind":"TASK_RUN","id":..,"superseded_attempts":..}` or
-//!   `{"kind":"CHILD_RUN","id":..}`), `input` (the input of the step's task
-//!   run or child run), `outcome`, `ended_at` (when the run recorded the
-//!   step's end).
+//!   `{"kind":"CHILD_RUN","id":..}`, or `{"kind":"NO_RUN"}` for a step whose
+//!   start was refused), `input` (the input of the step's task run or child
+//!   run, or the input that the refused start had), `outcome`, `ended_at` (when
+//!   the run recorded the step's end). A step whose start was refused is
+//!   `FAILED`, and its `outcome` holds the code of the refusal. It has no
+//!   `input` member when no row could hold its input
+//!   ([`super::refused_step::RefusedStepInput::NotStored`]): the reader refuses
+//!   the text, and the code of the hook does not run.
 //! - `end_cause`: `{"kind":"NONE"}` (completed), `{"kind":"STORED_ERROR"}`
 //!   (failed with the error of `outcome`, whose code names the cause),
 //!   `{"kind":"WORKFLOW_FAILURE","code":"FAILED_BY_OPERATOR"|"FAILED_BY_RUN",
@@ -53,13 +58,14 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use uuid::Uuid;
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::catalog::RunEndKind;
+use crate::catalog::{DeadlineCause, RunEndKind};
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
     ValueErased,
 };
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
 use crate::workflow_engine::hooks::end_cause::{ResolvedEndCause, ResolvedStepEndCause};
+use crate::workflow_engine::hooks::refused_step::{RefusedStepEnd, RefusedStepInput};
 use crate::workflow_engine::hooks::resolve::{
     ResolvedEndHookInput, ResolvedEndRequest, ResolvedRunEnd, ResolvedRunInput, ResolvedStepEnd,
     ResolvedStepOutcome, ResolvedStepState, ResolvedStepWork, HOOK_SUBJECT_CHAIN_MAXIMUM,
@@ -71,7 +77,8 @@ pub const END_HOOK_INPUT_TEXT_VERSION: u8 = 2;
 /// The value of a subject that a text holds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndHookInputValue {
-    /// The input of the run, or of the step's task run or child run.
+    /// The input of the run, or of the step's task run or child run, or of the
+    /// refused start of a step.
     Input,
     /// The result of a completed run or a succeeded step.
     Result,
@@ -150,6 +157,7 @@ fn text_of(
     let innermost = loop {
         match current {
             ResolvedEndHookInput::Step(end) => break step_end_text(end, codec)?,
+            ResolvedEndHookInput::RefusedStep(end) => break refused_step_end_text(end, codec)?,
             ResolvedEndHookInput::Run(end) => match &end.input {
                 ResolvedRunInput::Value { stored, context } => {
                     let values = Values {
@@ -183,6 +191,7 @@ fn resolved_run_id(resolved: &ResolvedEndHookInput) -> Uuid {
     match resolved {
         ResolvedEndHookInput::Run(end) => end.run.workflow_run_id,
         ResolvedEndHookInput::Step(end) => end.run.workflow_run_id,
+        ResolvedEndHookInput::RefusedStep(end) => end.run.workflow_run_id,
     }
 }
 
@@ -275,6 +284,42 @@ fn step_end_text(end: &ResolvedStepEnd, codec: Option<&dyn ValueCodec>) -> Resul
     );
     let outcome = step_outcome(end, &values)?;
     text.raw_member("outcome", &outcome);
+    text.text_member("ended_at", &instant(end.ended_at));
+    Ok(text.close())
+}
+
+/// The text of the end of a step whose start was refused.
+///
+/// Errors: an input that the codec does not give; an error that is no error
+/// envelope.
+fn refused_step_end_text(
+    end: &RefusedStepEnd,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<Vec<u8>, NoText> {
+    let values = Values {
+        codec,
+        root: CodecRoot::workflow_run(end.root_workflow_run_id),
+    };
+    let run = end.run.workflow_run_id;
+    let subject = format!("step {} of workflow run {run}", end.step_seq);
+    let refusal = decode_step_error_envelope(&end.error).map_err(|cause| {
+        ContractBreach::does_not_decode(format!("the stored error of {subject}"), cause)
+    })?;
+    let cause = DeadlineCause::from_str_code(&refusal.code)
+        .map_or(ResolvedEndCause::StoredError, ResolvedEndCause::Deadline);
+    let mut text = Text::open("STEP_END");
+    text.text_member("run_id", &run.to_string());
+    text.raw_member("step_seq", end.step_seq.to_string().as_bytes());
+    text.text_member("step_state", "FAILED");
+    text.raw_member("end_cause", end_cause_json(&cause).as_bytes());
+    text.raw_member("work", br#"{"kind":"NO_RUN"}"#);
+    match &end.input {
+        RefusedStepInput::Stored(input) => {
+            text.raw_member("input", &values.plain(EndHookInputValue::Input, input)?);
+        }
+        RefusedStepInput::NotStored => {}
+    }
+    text.raw_member("outcome", &values.error_outcome(&end.error, &subject)?);
     text.text_member("ended_at", &instant(end.ended_at));
     Ok(text.close())
 }

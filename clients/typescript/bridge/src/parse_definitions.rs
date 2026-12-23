@@ -316,7 +316,7 @@ pub struct WorkflowDto {
 #[serde(tag = "kind", deny_unknown_fields)]
 pub enum VersionBodyDto {
     #[serde(rename = "GRAPH")]
-    Graph,
+    Graph { check_input_count: usize },
     #[serde(rename = "DURABLE_FUNCTION")]
     DurableFunction {
         max_steps_per_segment: WideNumber,
@@ -909,7 +909,9 @@ fn convert_workflow_version(dto: WorkflowVersionDto) -> Result<DeclaredWorkflowV
         None => DeclaredRunDeadline::NoDeadline,
     };
     let body = match dto.body {
-        VersionBodyDto::Graph => DeclaredVersionBody::Graph,
+        VersionBodyDto::Graph { check_input_count } => {
+            DeclaredVersionBody::Graph { check_input_count }
+        }
         VersionBodyDto::DurableFunction {
             max_steps_per_segment,
             observed_definitions,

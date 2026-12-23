@@ -335,6 +335,8 @@ When you only have a run id (for example from a log line or another service), bu
 - `DurableRunRef.ofId(id).workflowName` and `workflowVersion` are `NOT_KNOWN`
 - `GraphRunRef.ofId(id).workflowName` and `workflowVersion` are `NOT_KNOWN`
 
+The JSON text of a run ref is its id. So `JSON.stringify` of an answer writes `"run":"tr_..."` or `"run":"wr_..."`, and the id text makes a ref again.
+
 Id-only refs are accepted by the calls that act on an existing run, and the core locates the run by id on the database:
 
 - **Reads and waits:** `app.state`, `app.input`, `app.attempts`, `app.steps`, `app.history`, `app.published`, `app.wait`, `app.waitChange`, `app.waitPublished`, `app.waitOutput`, the context forms `ctx.state` and `ctx.published`, and the `ChangeOf` members of the durable waits
@@ -342,7 +344,7 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 - **Commands and cancel:** `app.pause`, `app.resume`, `app.unblock`, `app.fail`, `app.cancel`, `app.moveToVersion`, and their context forms
 - **Rerun:** `app.rerun`, `app.rerunKeyed`, and caller-transaction `tx.rerun` / `tx.rerunKeyed` (both on the horsies database and in an app outbox, where the relay locates the run by id and keeps the workflow form from the ref's type)
 
-An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait or a rerun by a ref of the other form answers `RUN_OF_ANOTHER_DEFINITION`: `found` names the workflow of the run.
+An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait or a rerun by a ref of the other form answers `RUN_OF_ANOTHER_DEFINITION`: `found` names the workflow of the run. In a durable body, the core reads the definition of the run from its row when the ref names none. A recorded read, a wait member or a command through a ref of another definition or of the other workflow form answers `RUN_OF_ANOTHER_DEFINITION` and changes nothing. A command of the app through an id-only ref checks no form.
 
 The values that a call by an id-only ref reads are left encoded. Inside a durable function, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run.
 

@@ -40,18 +40,18 @@ use crate::refusal::{CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::recorded_calls::{
     DurableSignalOrStartRequest, RecordedEndRequest, RecordedRead, RecordedReadTarget,
-    RecordedReadTargetRequest, RecordedReadWhat, RecordedReply, RecordedSend, RecordedSignal,
+    RecordedReadTargetRequest, RecordedReadWhat, RecordedSend, RecordedSignal,
     RecordedSignalOrStart, RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand,
-    SignalTargetRequest, TaskRunTarget, WorkflowRunTarget,
+    SignalTargetRequest, TaskRunOfRef, TaskRunTarget, WorkflowRunOfRef,
 };
 use crate::workflow_engine::durable::waits::{
     ReceivedSignal, SignalArrival, WaitAllAnswer, WaitFirstAnswer, WaitMember, WaitMemberRequest,
     WaitUntil,
 };
 use crate::workflow_engine::durable::{
-    DurableBodyError, DurableChildRequest, DurableContext, DurableHandle, DurablePublishOutcome,
-    DurableSleepRequest, DurableStepOutcome, DurableTaskRequest, InlineStepBodyError,
-    InlineStepConfig, InvalidDurableCall, RecordBegun, RecordComputed, RecordSlot,
+    DurableBodyError, DurableChildRequest, DurableContext, DurableHandle, DurableSleepRequest,
+    DurableStepOutcome, DurableTaskRequest, InlineStepBodyError, InlineStepConfig,
+    InvalidDurableCall, RecordBegun, RecordComputed, RecordSlot, StartedChild,
 };
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::signals::SignalSendRequest;
@@ -99,17 +99,17 @@ pub enum ContextCall {
         plain_value: Vec<u8>,
     },
     RequestEnd {
-        target: WorkflowRunTarget,
+        target: WorkflowRunOfRef,
         window: Duration,
         reason: String,
     },
     CommandWorkflowRun {
-        target: WorkflowRunTarget,
+        target: WorkflowRunOfRef,
         action: WorkflowRunCommandAction,
         reason: String,
     },
     CancelTaskRun {
-        target: TaskRunTarget,
+        target: TaskRunOfRef,
         scope: CancelScope,
         reason: String,
     },
@@ -170,6 +170,7 @@ pub enum ContextAnswer {
     Done,
     StepOutcome(DurableStepOutcome),
     Handle(DurableHandle),
+    ChildStarted(StartedChild),
     /// The rows or the failure of a database step statement.
     StepStatement(StepStatementOutcome),
     Bool(bool),
@@ -180,7 +181,6 @@ pub enum ContextAnswer {
     Started(RecordedStart),
     Signalled(RecordedSignal),
     SignalOrStarted(RecordedSignalOrStart),
-    Replied(RecordedReply),
     EndRequested(RecordedEndRequest),
     Commanded(RecordedWorkflowCommand),
     TaskCancelled(RecordedTaskRunCancel),
@@ -236,7 +236,12 @@ pub(crate) fn execute(
             ContextCall::StartStep(r) => context.start_task(r).await.map(ContextAnswer::Handle),
             ContextCall::AwaitStep(h) => context.await_step(h).map(ContextAnswer::StepOutcome),
             ContextCall::RunChild(r) => context.run_child(r).await.map(ContextAnswer::StepOutcome),
-            ContextCall::StartChild(r) => context.start_child(r).await.map(ContextAnswer::Handle),
+            ContextCall::StartChild(r) => {
+                let handle = context.start_child(r).await?;
+                context
+                    .child_as_started(handle)
+                    .map(ContextAnswer::ChildStarted)
+            }
             ContextCall::Sleep(r) => context.sleep(r).await.map(|()| ContextAnswer::Done),
             ContextCall::StopSteps(handles) => context
                 .stop_steps(&handles)
@@ -255,7 +260,6 @@ pub(crate) fn execute(
             ContextCall::Publish { name, plain_value } => context
                 .publish(&name, &plain_value)
                 .await
-                .and_then(|outcome| published_without_outcome(&outcome))
                 .map(|()| ContextAnswer::Done),
             ContextCall::Send(item) => context.send(item).await.map(ContextAnswer::Sent),
             ContextCall::Start(item) => context.start(item).await.map(ContextAnswer::Started),
@@ -273,7 +277,7 @@ pub(crate) fn execute(
             } => context
                 .reply(&received, &plain_value)
                 .await
-                .map(ContextAnswer::Replied),
+                .map(|()| ContextAnswer::Done),
             ContextCall::RequestEnd {
                 target,
                 window,
@@ -368,26 +372,6 @@ fn answer_of_another_call(call: ContextCallName, answer: &ContextAnswer) -> ! {
         "the context call {} answered {answer:?}, which is the answer of another call",
         call.text()
     )
-}
-
-/// A publish gives the body no outcome: a value over the stored limit is a
-/// defect of the code, and any other publish is done.
-///
-/// Errors: `InvalidCall(PublishedValueTooLarge)` for a value over its limit.
-fn published_without_outcome(outcome: &DurablePublishOutcome) -> Result<(), DurableBodyError> {
-    match *outcome {
-        DurablePublishOutcome::Published { .. } => Ok(()),
-        DurablePublishOutcome::ValueTooLarge {
-            stored_bytes,
-            limit_bytes,
-            ..
-        } => Err(DurableBodyError::InvalidCall(
-            InvalidDurableCall::PublishedValueTooLarge {
-                actual: stored_bytes,
-                limit: limit_bytes,
-            },
-        )),
-    }
 }
 
 macro_rules! typed_call {
@@ -513,7 +497,17 @@ impl DurableContextHandle {
         &self,
         request: DurableChildRequest,
     ) -> Result<DurableHandle, DurableBodyError> {
-        typed_call!(self, ContextCall::StartChild(request), Handle)
+        self.start_child_told(request)
+            .await
+            .map(|started| started.handle)
+    }
+
+    /// Starts a child workflow and answers its handle, and whether a run began.
+    pub async fn start_child_told(
+        &self,
+        request: DurableChildRequest,
+    ) -> Result<StartedChild, DurableBodyError> {
+        typed_call!(self, ContextCall::StartChild(request), ChildStarted)
     }
 
     /// Sleeps until the request's instant.
@@ -642,14 +636,13 @@ impl DurableContextHandle {
         &self,
         received: ReceivedSignal,
         plain_value: Vec<u8>,
-    ) -> Result<RecordedReply, DurableBodyError> {
+    ) -> Result<(), DurableBodyError> {
         typed_call!(
             self,
             ContextCall::Reply {
                 received,
                 plain_value
-            },
-            Replied
+            }
         )
     }
 
@@ -764,35 +757,5 @@ mod client_closed_tests {
             panic!("a closed client is a defect, got {reply:?}")
         };
         assert_eq!(defect.cause, DefectCause::ClientClosedDuringCall);
-    }
-}
-
-#[cfg(test)]
-mod publish_answer_tests {
-    use super::*;
-
-    #[test]
-    fn a_published_value_gives_the_body_no_outcome() {
-        assert!(
-            published_without_outcome(&DurablePublishOutcome::Published { step_seq: 3 }).is_ok()
-        );
-    }
-
-    #[test]
-    fn a_published_value_over_its_limit_is_an_invalid_call_of_the_code() {
-        let refused = published_without_outcome(&DurablePublishOutcome::ValueTooLarge {
-            step_seq: 3,
-            stored_bytes: 9,
-            limit_bytes: 4,
-        });
-        assert!(matches!(
-            refused,
-            Err(DurableBodyError::InvalidCall(
-                InvalidDurableCall::PublishedValueTooLarge {
-                    actual: 9,
-                    limit: 4
-                }
-            ))
-        ));
     }
 }

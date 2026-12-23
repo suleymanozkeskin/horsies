@@ -16,10 +16,18 @@ use crate::core::config::{
 use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, FIRE_TIMES_READ_MAXIMUM};
 use crate::manifest_schema::IntBound;
 
-use super::crontab_text::crontab_text;
+/// Maximum UTF-8 byte length of a five-field cron expression, as a program
+/// writes it.
+pub const CRON_EXPRESSION_MAX_BYTES: usize = DEFINITION_NAME_MAX_BYTES;
 
-/// Maximum UTF-8 byte length of stored `horsies_schedule_definitions.pattern`.
-pub const SCHEDULE_PATTERN_MAX_BYTES: usize = DEFINITION_NAME_MAX_BYTES;
+/// Maximum UTF-8 byte length of the stored form of a pattern, its JSON text
+/// (the CHECK of `horsies_schedule_definitions.pattern`).
+///
+/// The stored form of each cron expression of [`CRON_EXPRESSION_MAX_BYTES`]
+/// bytes fits: the longest term for its size is a weekday range such as `3-3,`,
+/// four bytes with a stored form of 70 bytes, so the longest stored form has
+/// less than 5,000 bytes.
+pub const STORED_PATTERN_MAX_BYTES: usize = 8_192;
 
 /// Maximum UTF-8 byte length of stored `horsies_schedule_definitions.time_zone`.
 pub const SCHEDULE_TIMEZONE_MAX_BYTES: usize = 64;
@@ -34,8 +42,10 @@ pub struct InvalidTimezone {
 /// Refusal parsing or formatting a stored schedule pattern string.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SchedulePatternTextError {
-    #[error("schedule pattern text must be 1..={SCHEDULE_PATTERN_MAX_BYTES} UTF-8 bytes, got {actual_bytes}")]
-    LengthOutOfRange { actual_bytes: usize },
+    /// A cron expression above [`CRON_EXPRESSION_MAX_BYTES`], a JSON text above
+    /// [`STORED_PATTERN_MAX_BYTES`], or an empty text.
+    #[error("schedule pattern text must be 1..={maximum} UTF-8 bytes, got {actual_bytes}")]
+    LengthOutOfRange { actual_bytes: usize, maximum: usize },
     /// A five-field cron expression that has no cron form: a wrong number of
     /// fields, an empty term, or a term that is not a number, a range or a
     /// step. A number outside its range is [`Self::Invalid`].
@@ -171,52 +181,45 @@ pub fn parse_timezone(timezone: &str) -> Result<Tz, InvalidTimezone> {
     })
 }
 
-/// The stored text of a validated [`SchedulePattern`] (`1..=255` UTF-8 bytes)
-/// for `horsies_schedule_definitions.pattern`: the five fields of a cron
-/// pattern, and the compact canonical JSON of every other pattern.
+/// Serialize a validated [`SchedulePattern`] to its compact canonical JSON text
+/// (at most [`STORED_PATTERN_MAX_BYTES`]) for
+/// `horsies_schedule_definitions.pattern`.
 pub fn canonical_pattern_text(
     pattern: &SchedulePattern,
 ) -> Result<String, SchedulePatternTextError> {
     pattern
         .validate()
         .map_err(|reason| broken_rule_of(pattern, reason))?;
-    let fields = match pattern {
-        SchedulePattern::Cron(cron) => crontab_text(cron),
-        SchedulePattern::Interval(_)
-        | SchedulePattern::Hourly(_)
-        | SchedulePattern::Daily(_)
-        | SchedulePattern::Weekly(_)
-        | SchedulePattern::Monthly(_) => None,
-    };
-    let text = match fields {
-        Some(fields) => fields,
-        None => {
-            serde_json::to_string(pattern).map_err(|err| SchedulePatternTextError::Invalid {
-                reason: err.to_string(),
-            })?
-        }
-    };
-    if text.is_empty() || text.len() > SCHEDULE_PATTERN_MAX_BYTES {
-        return Err(SchedulePatternTextError::LengthOutOfRange {
-            actual_bytes: text.len(),
-        });
-    }
+    let text = serde_json::to_string(pattern).map_err(|err| SchedulePatternTextError::Invalid {
+        reason: err.to_string(),
+    })?;
+    pattern_length_in_bound(&text, STORED_PATTERN_MAX_BYTES)?;
     Ok(text)
+}
+
+/// Checks that `text` has 1 to `maximum` bytes. Pure.
+fn pattern_length_in_bound(text: &str, maximum: usize) -> Result<(), SchedulePatternTextError> {
+    match text.is_empty() || text.len() > maximum {
+        true => Err(SchedulePatternTextError::LengthOutOfRange {
+            actual_bytes: text.len(),
+            maximum,
+        }),
+        false => Ok(()),
+    }
 }
 
 /// Parse a schedule pattern from either canonical JSON (`{"kind":...}`) or
 /// standard 5-field crontab text (`min hour dom month dow`) and validate it.
+/// The JSON text has the bound of the stored form, the crontab text the bound
+/// of an expression.
 pub fn parse_schedule_pattern(text: &str) -> Result<SchedulePattern, SchedulePatternTextError> {
-    if text.is_empty() || text.len() > SCHEDULE_PATTERN_MAX_BYTES {
-        return Err(SchedulePatternTextError::LengthOutOfRange {
-            actual_bytes: text.len(),
-        });
-    }
     let trimmed = text.trim();
     let pattern = if trimmed.starts_with('{') {
+        pattern_length_in_bound(text, STORED_PATTERN_MAX_BYTES)?;
         serde_json::from_str::<SchedulePattern>(trimmed)
             .map_err(|err| refusal_of_json_text(trimmed, &err))?
     } else {
+        pattern_length_in_bound(text, CRON_EXPRESSION_MAX_BYTES)?;
         SchedulePattern::Cron(parse_five_field_cron(trimmed).map_err(cron_malformed)?)
     };
     pattern
@@ -1940,6 +1943,64 @@ mod tests {
         assert_eq!(
             try_next_run_at(&cron, utc(2026, 7, 1, 4, 15, 0), "UTC").unwrap(),
             Some(utc(2026, 7, 1, 8, 15, 0))
+        );
+    }
+
+    /// Ordinary expressions of 11 to 22 bytes whose stored form has more than
+    /// 255 bytes.
+    const EXPRESSIONS_WITH_A_LONG_STORED_FORM: [&str; 5] = [
+        "0 0 1-7 * 1",
+        "*/10 6-9,16-19 * * 1-5",
+        "0 7 * 1-6,9-12 1-5",
+        "0 22 * 11,12 5,6",
+        "0 9 1,15 * 1-5",
+    ];
+
+    #[test]
+    fn the_stored_form_of_an_ordinary_cron_expression_reads_back_as_the_same_pattern() {
+        for expression in EXPRESSIONS_WITH_A_LONG_STORED_FORM {
+            let pattern = parse_schedule_pattern(expression).expect(expression);
+            let stored = canonical_pattern_text(&pattern).expect(expression);
+            assert!(stored.len() > CRON_EXPRESSION_MAX_BYTES, "{stored}");
+            assert_eq!(parse_schedule_pattern(&stored), Ok(pattern));
+        }
+    }
+
+    /// The expression of [`CRON_EXPRESSION_MAX_BYTES`] bytes with the longest
+    /// stored form: as many one-day ranges of the longest weekday name as fit.
+    #[test]
+    fn the_longest_stored_form_of_a_cron_expression_fits_its_bound() {
+        let expression = format!("0 0 * * {}", ["3-3"; 62].join(","));
+        assert_eq!(expression.len(), CRON_EXPRESSION_MAX_BYTES);
+        let pattern = parse_schedule_pattern(&expression).expect("the bound is inclusive");
+        let stored = canonical_pattern_text(&pattern).expect("the stored form fits");
+        assert!(stored.len() < 5_000, "{} bytes", stored.len());
+        assert_eq!(parse_schedule_pattern(&stored), Ok(pattern));
+    }
+
+    #[test]
+    fn an_expression_and_a_stored_form_have_their_own_bounds() {
+        let above = |actual_bytes, maximum| {
+            Err(SchedulePatternTextError::LengthOutOfRange {
+                actual_bytes,
+                maximum,
+            })
+        };
+        let expression = format!("0 0 * * *{}", " ".repeat(CRON_EXPRESSION_MAX_BYTES));
+        assert_eq!(
+            parse_schedule_pattern(&expression),
+            above(expression.len(), CRON_EXPRESSION_MAX_BYTES)
+        );
+        assert_eq!(
+            parse_schedule_pattern(""),
+            above(0, CRON_EXPRESSION_MAX_BYTES)
+        );
+        let interval = r#"{"kind":"interval","every":"PT1S"}"#;
+        let spaces = " ".repeat(STORED_PATTERN_MAX_BYTES - interval.len());
+        assert!(parse_schedule_pattern(&format!("{interval}{spaces}")).is_ok());
+        assert_eq!(
+            parse_schedule_pattern(&format!("{interval}{spaces} ")),
+            above(STORED_PATTERN_MAX_BYTES + 1, STORED_PATTERN_MAX_BYTES)
         );
     }
 

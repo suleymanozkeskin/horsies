@@ -156,7 +156,7 @@ export type DeployCode =
   | "VALUE_CODEC_REFUSED"
   /** The cluster has the most distinct end hook targets it takes. */
   | "END_HOOK_TARGET_MAXIMUM_REACHED"
-  /** `PGPASSWORD`, a TLS file, `~/.pgpass` or the user name cannot be read. `create` reads no file, so this shows at
+  /** `PGPASSWORD`, a TLS file, `~/.pgpass` or the user name cannot be read. `create` reads none of them, so this shows at
    * the first call that needs the database. `detail` names the source. */
   | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
   | "RUN_LIMIT_DEFINITION_CONFLICT"
@@ -194,7 +194,8 @@ export type DeployCode =
   | "WORKER_STOPPED_DURING_CHECK"
   | "DATABASE_SERVER_VERSION_UNSUPPORTED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED"
-  | "TASK_NOT_QUEUED";
+  | "TASK_NOT_QUEUED"
+  | "DATABASE_CONNECTION_VARIABLE_REFUSED";
 
 /** The causes of `InvalidCall`: a value refused at the call boundary. Each call gives only the codes of its own set. */
 export type InvalidCallCode =
@@ -249,7 +250,8 @@ export type InvalidCallCode =
   | "QUEUE_NAME_INVALID"
   | "CALL_STORAGE_MISMATCH"
   | "INPUT_NOT_JSON"
-  | "ID_GENERATION_FAILED";
+  | "ID_GENERATION_FAILED"
+  | "TEXT_HAS_NUL";
 
 /** Built-in failure codes that horsies writes for a task run, a step or a workflow run. `Retry.on` can name the
  * retryable attempt codes. A passed deadline is no failure: its codes are a `DeadlineCause`.
@@ -267,6 +269,7 @@ export type BuiltInCode =
   | "TASK_STUCK"
   | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
   | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
+  | "STEP_TRANSACTION_ABORTED"
   | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
   | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
@@ -502,6 +505,8 @@ export interface NotKnown {
 export interface TaskRunRef<I, O, E> {
   readonly id: TaskRunId;
   readonly taskName: string | NotKnown;
+  /** The id in its text form, so that `JSON.stringify` of an answer names the run. */
+  toJSON(): string;
   readonly [phantom]?: readonly [I, O, E];
 }
 /** A run of one durable function (name and version). `form` tells it apart from a graph run, so a call that takes
@@ -511,6 +516,8 @@ export interface DurableRunRef<I, O, E> {
   readonly id: WorkflowRunId;
   readonly workflowName: string | NotKnown;
   readonly workflowVersion: number | NotKnown;
+  /** The id in its text form, so that `JSON.stringify` of an answer names the run. */
+  toJSON(): string;
   readonly [phantom]?: readonly [I, O, E];
 }
 /** A run of one graph (name and version). A graph has no declared errors and takes no end request. */
@@ -519,6 +526,8 @@ export interface GraphRunRef<I, O> {
   readonly id: WorkflowRunId;
   readonly workflowName: string | NotKnown;
   readonly workflowVersion: number | NotKnown;
+  /** The id in its text form, so that `JSON.stringify` of an answer names the run. */
+  toJSON(): string;
   readonly [phantom]?: readonly [I, O];
 }
 /** A run of a workflow of either form. A call that takes it is valid for both forms. */
@@ -1441,8 +1450,10 @@ export type TaskStepReadEnd = NodeEndReason | NodeSkipped;
 export type DurableFunctionStepReadEnd = ChildEndReason | NodeSkipped | ChildStepReleased;
 /** The ends of a child graph that `app.step` reads (the codes of the profile `child_end`). */
 export type GraphStepReadEnd = DurableFunctionStepReadEnd | EndJoinNotMet;
+/** The ends of a signal wait node that `app.step` reads (the codes of the profile `signal_wait_end`). */
+export type SignalWaitStepReadEnd = SignalWaitEndReason | NodeSkipped;
 /** One step read with its definition: its facts and how it ended (absent: not ended). `N`: the end reasons of the
- * definition's kind (`TaskStepReadEnd`, `DurableFunctionStepReadEnd`, `GraphStepReadEnd`). */
+ * definition's kind (`TaskStepReadEnd`, `DurableFunctionStepReadEnd`, `GraphStepReadEnd`, `SignalWaitStepReadEnd`). */
 export interface StepState<O, E, N extends RunEndReason = TaskStepReadEnd> {
   readonly facts: StepFacts;
   readonly outcome?: Completed<O> | E | NotCompleted<N> | undefined;
@@ -1611,6 +1622,7 @@ export interface WorkerFacts {
   readonly memoryBytes?: number | undefined;
   readonly childrenMemoryBytes?: number | undefined;
   readonly cpuMillicores?: number | undefined;
+  readonly childrenCpuMillicores?: number | undefined;
   readonly attemptsRunning: number;
   readonly attemptsClaimed: number;
   readonly wakeUpsRunning: number;
@@ -1682,7 +1694,8 @@ export interface RegisteredWorkflow {
  * - `4` `DATABASE_UNREACHABLE`: could not reach the database at startup.
  * - `5` `SELF_STOPPED_BY_LIVENESS`: worker self-stopped after exceeding `selfStopAfter`.
  * - `6` `MODULE_IMPORT_FAILED`: importing the module of the app raised.
- * - `64` `USAGE_INVALID`: the command line was called wrong (an unknown option, a missing argument); 64 is `EX_USAGE` of `sysexits.h`. */
+ * - `64` `USAGE_INVALID`: the command line was called wrong (an unknown option, a missing argument); 64 is `EX_USAGE` of `sysexits.h`.
+ * - `70` `WORKER_DEFECT`: a defect ended the worker, for example a service loop of it that died. The settings were accepted, and a start of the worker again can repair it; 70 is `EX_SOFTWARE` of `sysexits.h`. */
 export type WorkerExitCode =
   | "STOPPED"
   | "CONFIG_INVALID"
@@ -1691,7 +1704,8 @@ export type WorkerExitCode =
   | "DATABASE_UNREACHABLE"
   | "SELF_STOPPED_BY_LIVENESS"
   | "MODULE_IMPORT_FAILED"
-  | "USAGE_INVALID";
+  | "USAGE_INVALID"
+  | "WORKER_DEFECT";
 
 // =====================================================================================================================
 // Events: one family for `app.history` and `app.feed` (each event is written once and never changes)
@@ -1998,13 +2012,17 @@ export interface Sent<R = AnyTaskRunRef> extends Outcome<"SENT"> {
 export interface NotSent<Why extends Reason = NotSentReason> extends Outcome<"NOT_SENT"> {
   readonly reason: Why;
 }
+/** The `toText` of a `MAYBE_…`: the text of the lost call, to store for a later repair. A `MAYBE_…` whose reason is
+ * `OutcomeUnknowable` has none, because no call takes such a text. */
+type LostCallText<Why extends MaybeReason> = Why extends LostReply ? () => string : undefined;
+
 /** The send may have committed. `run`: the run that it has if it exists. With `LostReply<"ONLY_AS_REPEAT">` it is
  * `Repeatable`: `app.repeat(it)` repairs it; with `"SAME_CALL_AGAIN"` the same call again repairs it. */
 export interface MaybeSent<R = AnyTaskRunRef, Why extends MaybeReason = MaybeReason, Rep = RepeatedSendOutcome<R>>
   extends Outcome<"MAYBE_SENT"> {
   readonly run: R;
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 /** (keyed calls only) The key names a run made from another request. `run` is that run. */
@@ -2032,7 +2050,7 @@ export interface MaybeStarted<R = AnyWorkflowRunRef, Why extends MaybeReason = M
   extends Outcome<"MAYBE_STARTED"> {
   readonly run: R;
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 /** Every item of the batch committed in one transaction: one `Started` per item, in input order. */
@@ -2071,7 +2089,7 @@ export interface NotSignaled<Why extends Reason = NotSignaledReason> extends Out
 export interface MaybeSignaled<S = SignalSent, Why extends MaybeReason = MaybeReason, Rep = RepeatedSignalOutcome<S>>
   extends Outcome<"MAYBE_SIGNALED"> {
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [phantom]?: (sent: S) => S;
   readonly [repeatOutcome]: Rep;
 }
@@ -2101,7 +2119,6 @@ export interface MaybeSignaledOrStarted<R = AnyWorkflowRunRef, S = SignalSent, W
   extends Outcome<"MAYBE_SIGNALED_OR_STARTED"> {
   readonly run: R;
   readonly reason: Why;
-  toText(): string;
   readonly [phantom]?: (sent: S) => S;
 }
 
@@ -2121,7 +2138,7 @@ export interface MaybeRerun<R = AnyRunRef, Why extends MaybeReason = MaybeReason
   extends Outcome<"MAYBE_RERUN"> {
   readonly run: R;
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 
@@ -2640,7 +2657,11 @@ export type SendKeyedReason = RunLimitFull | SendKeyedFaults;
 export type SendBatchReason = BatchItemRefused | BatchItemRunLimitFull | SendBatchFaults;
 export type SendBatchKeyedReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | SendBatchKeyedFaults;
 export type RepeatSendReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatSendFaults;
-export type RepeatSendBatchReason = RepeatRefusedFirstCallNotCommitted | BatchItemRunLimitFull | RepeatSendBatchFaults;
+export type RepeatSendBatchReason =
+  | RepeatRefusedFirstCallNotCommitted
+  | BatchItemRefused
+  | BatchItemRunLimitFull
+  | RepeatSendBatchFaults;
 /** `ctx.send` of a durable body: a recorded call answers no passing fault and no lost reply. */
 export type RecordedSendReason = RunLimitFull | RecordedSendFaults;
 export type RecordedSendKeyedReason = RunLimitFull | RecordedSendKeyedFaults;
@@ -2651,12 +2672,13 @@ export type TransactionSendBatchKeyedReason = BatchItemRefused | TxSendBatchKeye
 export type OutboxSendReason = OutboxCallTransactionFailure | OutboxCallFaults;
 export type OutboxSendBatchReason = BatchItemRefused | OutboxCallTransactionFailure | OutboxCallFaults;
 /** The reasons of a held call that horsies applied after the commit. */
-export type HeldSendReason = RunLimitFull | IdRangeClosed | ApplyRefused<ApplyRefusedFaults>;
-export type HeldSendBatchReason = BatchItemRunLimitFull | IdRangeClosed | ApplyRefused<ApplyRefusedFaults>;
+export type HeldSendReason = RunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
+export type HeldSendBatchReason = BatchItemRunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
 export type HeldSendBatchKeyedReason =
   | BatchItemKeyConflict
   | BatchItemRunLimitFull
   | IdRangeClosed
+  | ValueErased
   | ApplyRefused<ApplyRefusedFaults>;
 /** Every reason of `NOT_SENT`. */
 export type NotSentReason =
@@ -2682,7 +2704,7 @@ export interface MaybeBatchSent<R = AnyTaskRunRef, Why extends MaybeReason = May
   extends Outcome<"MAYBE_BATCH_SENT"> {
   readonly runs: readonly R[];
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 
@@ -2757,7 +2779,11 @@ export type StartKeyedReason = RunLimitFull | StartKeyedFaults;
 export type StartBatchReason = BatchItemRefused | BatchItemRunLimitFull | StartBatchFaults;
 export type StartBatchKeyedReason = BatchItemRefused | BatchItemKeyConflict | BatchItemRunLimitFull | StartBatchKeyedFaults;
 export type RepeatStartReason = RepeatRefusedFirstCallNotCommitted | RunLimitFull | RepeatStartFaults;
-export type RepeatStartBatchReason = RepeatRefusedFirstCallNotCommitted | BatchItemRunLimitFull | RepeatStartBatchFaults;
+export type RepeatStartBatchReason =
+  | RepeatRefusedFirstCallNotCommitted
+  | BatchItemRefused
+  | BatchItemRunLimitFull
+  | RepeatStartBatchFaults;
 /** `ctx.start` takes the codes of a recorded send: a start has the same checks as a send. */
 export type RecordedStartReason = RunLimitFull | RecordedSendFaults;
 export type RecordedStartKeyedReason = RunLimitFull | RecordedSendKeyedFaults;
@@ -2766,12 +2792,13 @@ export type TransactionStartKeyedReason = TxStartKeyedTransactionFailure | TxSta
 export type TransactionStartBatchReason = BatchItemRefused | TxStartBatchTransactionFailure | TxStartBatchFaults;
 export type OutboxStartReason = OutboxCallTransactionFailure | OutboxCallFaults;
 export type OutboxStartBatchReason = BatchItemRefused | OutboxCallTransactionFailure | OutboxCallFaults;
-export type HeldStartReason = RunLimitFull | IdRangeClosed | ApplyRefused<ApplyRefusedFaults>;
-export type HeldStartBatchReason = BatchItemRunLimitFull | IdRangeClosed | ApplyRefused<ApplyRefusedFaults>;
+export type HeldStartReason = RunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
+export type HeldStartBatchReason = BatchItemRunLimitFull | IdRangeClosed | ValueErased | ApplyRefused<ApplyRefusedFaults>;
 export type HeldStartBatchKeyedReason =
   | BatchItemKeyConflict
   | BatchItemRunLimitFull
   | IdRangeClosed
+  | ValueErased
   | ApplyRefused<ApplyRefusedFaults>;
 /** Every reason of `NOT_STARTED`. */
 export type NotStartedReason =
@@ -2799,7 +2826,7 @@ export interface MaybeBatchStarted<
 > extends Outcome<"MAYBE_BATCH_STARTED"> {
   readonly runs: readonly R[];
   readonly reason: Why;
-  toText(): string;
+  readonly toText: LostCallText<Why>;
   readonly [repeatOutcome]: Rep;
 }
 
@@ -2991,7 +3018,13 @@ export type TransactionRerunTaskReason =
   | TxRerunTransactionFailure
   | TxRerunFaults;
 export type TransactionRerunWorkflowReason = TransactionRerunTaskReason | RerunSourceIsChild;
-export type TransactionRerunKeyedReason = TxRerunKeyedTransactionFailure | TxRerunKeyedFaults;
+export type TransactionRerunKeyedReason =
+  | RerunRefusedSourceCompleted
+  | RerunRefusedSourceNotEnded
+  | RerunSourceIsChild
+  | TargetNotReadable
+  | TxRerunKeyedTransactionFailure
+  | TxRerunKeyedFaults;
 export type OutboxRerunReason = OutboxCallTransactionFailure | OutboxCallFaults;
 export type HeldRerunReason =
   | RerunRefusedSourceCompleted
@@ -3003,6 +3036,7 @@ export type HeldRerunReason =
   | RunOfAnotherDefinition
   | IdRangeClosed
   | ApplyRefused<ApplyRefusedFaults>;
+export type HeldRerunKeyedReason = HeldRerunReason | ValueErased;
 /** Every reason of `NOT_RERUN`. */
 export type NotRerunReason =
   | RerunTaskReason
@@ -3014,7 +3048,7 @@ export type NotRerunReason =
   | TransactionRerunWorkflowReason
   | TransactionRerunKeyedReason
   | OutboxRerunReason
-  | HeldRerunReason;
+  | HeldRerunKeyedReason;
 
 export type RerunTaskOutcome<R = AnyTaskRunRef> =
   | Rerun<R>
@@ -3066,7 +3100,7 @@ export type HeldRerunAnswer<R = AnyRunRef> =
 export type HeldRerunKeyedAnswer<R = AnyRunRef> =
   | Rerun<R>
   | KeyConflict<R>
-  | NotRerun<HeldRerunReason>
+  | NotRerun<HeldRerunKeyedReason>
   | MaybeRerun<R, OutcomeUnknowable, never>;
 
 /** A workflow run ref of either form, with its values left encoded: the answer of `app.workflowRun(id)`, and the run
@@ -3094,9 +3128,13 @@ export type GraphStepEndHooksReason = StepNotInGraph | GraphNotBuiltYet | Target
 export type HistoryReason = TargetNotReadable | ReadPagesFaults;
 export type WaitReason = TargetNotReadable | ValueErased | WaitRunFaults;
 export type WaitChangeReason = TargetNotReadable | WaitChangeFaults;
-export type WaitChangeAfterTokenReason = TokenOfAnotherRun | WaitChangeReason;
+export type WaitChangeAfterTokenReason = TokenOfAnotherRun | TargetNotReadable | WaitChangeAfterFaults;
 export type WaitPublishedReason = TargetNotReadable | ValueErased | WaitPublishedFaults;
-export type WaitPublishedAfterTokenReason = TokenOfAnotherRun | WaitPublishedReason;
+export type WaitPublishedAfterTokenReason =
+  | TokenOfAnotherRun
+  | TargetNotReadable
+  | ValueErased
+  | WaitPublishedAfterFaults;
 export type WaitOutputReason = TargetNotReadable | ValueErased | WaitOutputFaults;
 export type WaitReplyReason = RunDroppedByRetention | ValueErased | WaitReplyFaults;
 export type RunForKeyReason = RunForKeyFaults;
@@ -4642,7 +4680,7 @@ export interface StepEndHookInput<I, O, E, N extends RunEndReason = StepEndReaso
 
 /** The horsies database. horsies never writes `url` to a log.
  * - `url`: required PostgreSQL connection URL.
- * - `poolSize`: max pooled connections (default 5).
+ * - `poolSize`: the most connections of the pool of the process (default 15).
  * - `acquireTimeout`: max wait to acquire a connection from the pool (default 30 s).
  * - `recycleAfter`: max age before a pooled connection is recycled (default 30 minutes).
  * - `tcpUserTimeout`: TCP retransmit timeout on database sockets (default 30 s).
@@ -4862,7 +4900,6 @@ export type CheckProblemCode =
   | "ERROR_CODE_TEXT_INVALID"
   | "ERROR_CODE_REPEATED"
   | "ERROR_CODE_RESERVED"
-  | "TYPE_CANNOT_CROSS_WIRE"
   | "RETRY_CODE_NOT_DECLARED_BY_TASK"
   | "RETRY_CODE_NAMED_TWICE"
   | "RETRY_ON_UNHANDLED_MAYBE_OUTCOME"
@@ -4871,7 +4908,6 @@ export type CheckProblemCode =
   | "NAME_INVALID"
   | "DEFINITION_REFERENCED_NOT_LISTED"
   | "END_HOOK_TARGET_NOT_QUEUED_TASK"
-  | "SCHEDULE_TARGET_NOT_QUEUED_TASK"
   | "DEFINITION_LIST_ABOVE_MAXIMUM"
   | "DATABASE_URL_MALFORMED"
   | "POOLER_SESSION_URL_EQUALS_DATABASE_URL"
@@ -4890,14 +4926,12 @@ export type CheckProblemCode =
   | "PUBLISHED_VALUE_NAME_REPEATED"
   | "RUN_LIMIT_NAME_REPEATED"
   | "SCHEDULE_NAME_REPEATED"
-  | "WORKFLOW_NAME_REPEATED"
   | "WORKFLOW_FORM_MISMATCH"
   | "SCHEDULE_INPUT_DOES_NOT_FIT"
   | "DURABLE_BODY_READS_CLOCK"
   | "DURABLE_BODY_READS_RANDOMNESS"
   | "DURABLE_BODY_CALLS_NETWORK"
   | "DURABLE_BODY_CALLS_DATABASE"
-  | "END_HOOK_INPUT_TYPE_MISMATCH"
   | "END_HOOK_COUNT_ABOVE_MAXIMUM"
   | "SIGNAL_NOT_DECLARED"
   | "PUBLISHED_VALUE_NOT_DECLARED"
@@ -4906,25 +4940,19 @@ export type CheckProblemCode =
   | "NODE_DEFINITION_NOT_IN_DEFINITIONS"
   | "GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR"
   | "CHILD_NESTING_CANNOT_END"
-  | "RUN_LIMIT_SCOPE_INVALID"
   | "RUN_LIMIT_KEY_IS_NODE_REFERENCE"
   | "NODE_INPUT_TOO_LARGE"
   | "DURATION_NOT_ABOVE_ZERO"
   | "EXECUTION_MODE_BODY_KIND_MISMATCH"
   | "CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES"
   | "RETRY_POLICY_HAS_NO_CODES"
-  | "DEFINITION_NOT_LISTED"
-  | "IMPLEMENTATION_NOT_LISTED"
   | "INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT"
   | "INLINE_STEP_OF_LIMITED_TASK"
   | "DURABLE_BODY_READS_ENVIRONMENT"
   | "DURABLE_BODY_READS_FILE"
-  | "DURABLE_BODY_UNORDERED_ITERATION"
   | "DURABLE_BODY_CONCURRENCY_PRIMITIVE"
-  | "DURABLE_BODY_SWALLOWS_SUSPEND"
   | "STEP_CALL_NOT_IN_DEFINITIONS"
   | "INLINE_STEP_ISOLATION_REFUSED"
-  | "OBSERVED_RUN_NOT_IN_DEFINITIONS"
   | "SENT_RUN_NOT_IN_DEFINITIONS"
   | "END_HOOK_CYCLE"
   | "END_HOOK_TARGET_MAXIMUM_REACHED"
@@ -4981,12 +5009,13 @@ export type CheckProblemCode =
   | "GRAPH_JOIN_MEMBER_REPEATED"
   | "OUTPUT_NODE_HAS_NO_VALUE"
   | "NODE_VALUE_OF_NODE_WITHOUT_VALUE"
-  | "RETRY_WAIT_COUNT_MISMATCH"
   | "DURATION_NOT_WHOLE_DAYS"
   | "TEXT_NOT_UTF8"
   | "APP_DATABASE_NAME_REPEATED"
   | "RECORD_UNION_MEMBERS_OVERLAP"
-  | "WAIT_TARGETS_NOT_DECLARED";
+  | "WAIT_TARGETS_NOT_DECLARED"
+  | "NAME_TEXT_INVALID"
+  | "ERROR_DATA_MEMBER_RESERVED";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,
@@ -5265,17 +5294,19 @@ export type RunFilterApi = {
   /** Open or not-completed task runs (completed task runs are read from the feed). `task`: a definition or a name. */
   taskRuns(options?: {
     readonly task?: AnyTaskDefinition | string | undefined;
-    readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined;
-    readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined;
     readonly before?: Date | undefined;
-  }): RunFilter;
+  } & (
+    | { readonly state?: Exclude<TaskRunStateCode, "ENDED"> | undefined; readonly end?: undefined }
+    | { readonly state?: undefined; readonly end?: Exclude<RunEndKind, "COMPLETED"> | undefined }
+  )): RunFilter;
   /** Workflow runs. `workflow`: a definition (one version) or a name (every version). */
   workflowRuns(options?: {
     readonly workflow?: AnyWorkflowDefinition | string | undefined;
-    readonly state?: WorkflowRunStateCode | undefined;
-    readonly end?: RunEndKind | undefined;
     readonly before?: Date | undefined;
-  }): RunFilter;
+  } & (
+    | { readonly state?: WorkflowRunStateCode | undefined; readonly end?: undefined }
+    | { readonly state?: undefined; readonly end?: RunEndKind | undefined }
+  )): RunFilter;
   /** Quarantined workflow runs. `reasons` absent: every reason. */
   quarantined(options?: {
     readonly workflow?: AnyWorkflowDefinition | string | undefined;
@@ -5589,6 +5620,12 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
     node: string,
     definition: GraphDefinition<I, O>,
   ): Promise<Found<StepState<O, never, GraphStepReadEnd>> | NotRead<GraphStepReason>>;
+  /** One signal wait node of a graph run, by the signal that it waits for: `COMPLETED` holds the payload. */
+  step<N extends string, P>(
+    run: AnyGraphRunRef,
+    node: string,
+    signal: SignalDefinition<N, P, never>,
+  ): Promise<Found<StepState<P, never, SignalWaitStepReadEnd>> | NotRead<GraphStepReason>>;
   /** The runs that the end hooks of the run started. */
   endHooks(run: AnyWorkflowRunRef): Promise<Found<EndHooksStarted> | SubjectNotEnded | NotRead<EndHooksReason>>;
   /** The runs that the end hooks of one step (its 1-based number) or one node (its id) started. The
@@ -5626,11 +5663,12 @@ export type StateCodeOf<Ref> = [Ref] extends [AnyTaskRunRef]
     : TaskRunStateCode | WorkflowRunStateCode;
 
 export type HorsiesApi = {
-  /** Checks the configuration and the definitions, with no I/O. `worker` absent: a process that only sends.
+  /** Checks the configuration and the definitions. It reads the source files that declare the definitions, and no
+   * database. `worker` absent: a process that only sends.
    * `scheduler` absent: no scheduler. `giveUpAfter` (0 or more, default 5 s; zero is one try): how long a call
    * repeats a lost write and retries a passing fault, always with the same run id. `valueCodec` absent: values are stored as they are.
    * `refuseSendsAndStarts`: this process refuses sends, starts, signal-or-starts and reruns
-   * (`SENDS_AND_STARTS_TURNED_OFF`), for rolling deploys (default false). It reads no file. */
+   * (`SENDS_AND_STARTS_TURNED_OFF`), for rolling deploys (default false). */
   create(
     definitions: Definitions,
     options: {
@@ -5670,7 +5708,12 @@ export type CrashPoint =
   | "AFTER_WAKE_UP_SLICE_COMMIT"
   /** Right after a graph commits its newly ready nodes, before it dispatches them. */
   | "AFTER_FRONTIER_COMMIT"
+  /** Right after a call of a durable body on another run (a send, a start, a signal, a command, a read) commits with its
+   * record. */
+  | "AFTER_RECORDED_CALL_COMMIT"
   | "BEFORE_DATABASE_STEP_COMMIT"
+  /** Right after a durable run moved to its next segment. */
+  | "AFTER_SEGMENT_COMMIT"
   | "AFTER_QUARANTINE_COMMIT"
   /** Right after a run commits its end, before the local notices. */
   | "AFTER_RUN_END_BEFORE_NOTICE";
@@ -5707,7 +5750,8 @@ export interface TestRuntime {
   /** Runs due work until none is due; answers the step count. `maxSteps`: 1 to 1,000,000. */
   runUntilIdle(options: { readonly maxSteps: number }): Promise<Ok<number> | Err<StepLimitReached | TestRunUntilIdleFaults>>;
   /** Drops the test schema and closes the database connections of the runtime. `await using runtime = ...` closes it
-   * at the end of the block. */
+   * at the end of the block. A fault that the test armed and that never happened, or that another armed fault replaced
+   * before it happened, is a `HorsiesDefect` after the close. */
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }
@@ -5772,8 +5816,8 @@ export type SendDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
@@ -5784,7 +5828,7 @@ export type SendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "ID_GENERATION_FAILED";
+  | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL";
 export type SendFaults = TransientError<SendTransient> | DeployError<SendDeploy> | InvalidCall<SendInvalid>;
 
 // profile send_keyed
@@ -5804,8 +5848,8 @@ export type SendKeyedDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
@@ -5816,7 +5860,7 @@ export type SendKeyedInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
+  | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type SendKeyedFaults =
   | TransientError<SendKeyedTransient> | DeployError<SendKeyedDeploy> | InvalidCall<SendKeyedInvalid>;
 
@@ -5837,8 +5881,8 @@ export type SendBatchDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
@@ -5849,7 +5893,8 @@ export type SendBatchInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "ID_GENERATION_FAILED" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
+  | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION"
+  | "BATCH_EMPTY";
 export type SendBatchFaults =
   | TransientError<SendBatchTransient> | DeployError<SendBatchDeploy> | InvalidCall<SendBatchInvalid>;
 
@@ -5870,8 +5915,8 @@ export type SendBatchKeyedDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
@@ -5882,7 +5927,7 @@ export type SendBatchKeyedInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "KEY_REPEATED_IN_BATCH"
+  | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "KEY_REPEATED_IN_BATCH"
   | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
 export type SendBatchKeyedFaults =
   | TransientError<SendBatchKeyedTransient> | DeployError<SendBatchKeyedDeploy> | InvalidCall<SendBatchKeyedInvalid>;
@@ -5904,8 +5949,8 @@ export type StartDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
@@ -5935,8 +5980,8 @@ export type StartKeyedDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
@@ -5946,7 +5991,7 @@ export type StartKeyedInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
+  | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type StartKeyedFaults =
   | TransientError<StartKeyedTransient> | DeployError<StartKeyedDeploy> | InvalidCall<StartKeyedInvalid>;
 
@@ -5967,8 +6012,8 @@ export type StartBatchDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
@@ -5999,8 +6044,8 @@ export type StartBatchKeyedDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
@@ -6011,7 +6056,7 @@ export type StartBatchKeyedInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "KEY_REPEATED_IN_BATCH"
+  | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "KEY_REPEATED_IN_BATCH"
   | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
 export type StartBatchKeyedFaults =
   | TransientError<StartBatchKeyedTransient> | DeployError<StartBatchKeyedDeploy> | InvalidCall<StartBatchKeyedInvalid>;
@@ -6033,14 +6078,14 @@ export type SignalDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "RUN_VALUE_UNREADABLE";
 export type SignalInvalid =
   | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "SIGNAL_NOT_DECLARED" | "SIGNAL_NAME_RESERVED" | "TEXT_SIZE_OUT_OF_RANGE"
-  | "NAME_INVALID" | "TEXT_NOT_UTF8";
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type SignalFaults = TransientError<SignalTransient> | DeployError<SignalDeploy> | InvalidCall<SignalInvalid>;
 
 // profile signal_or_start
@@ -6060,8 +6105,8 @@ export type SignalOrStartDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
@@ -6071,7 +6116,8 @@ export type SignalOrStartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "PAYLOAD_REFUSED" | "SIGNAL_NOT_DECLARED"
   | "SIGNAL_NAME_RESERVED" | "TEXT_SIZE_OUT_OF_RANGE" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "TEXT_NOT_UTF8" | "ID_GENERATION_FAILED";
+  | "TEXT_NOT_UTF8" | "ID_GENERATION_FAILED" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
+  | "TIME_NOT_WHOLE_MICROSECONDS" | "TEXT_HAS_NUL";
 export type SignalOrStartFaults =
   | TransientError<SignalOrStartTransient> | DeployError<SignalOrStartDeploy> | InvalidCall<SignalOrStartInvalid>;
 
@@ -6092,16 +6138,16 @@ export type RerunTaskDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF";
+  | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
 export type RerunTaskInvalid =
-  | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "QUEUE_NAME_INVALID";
+  | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "QUEUE_NAME_INVALID" | "TEXT_HAS_NUL";
 export type RerunTaskFaults =
   | TransientError<RerunTaskTransient> | DeployError<RerunTaskDeploy> | InvalidCall<RerunTaskInvalid>;
 
@@ -6122,8 +6168,8 @@ export type RerunTaskKeyedDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
   | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
@@ -6131,7 +6177,7 @@ export type RerunTaskKeyedDeploy =
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
 export type RerunTaskKeyedInvalid =
-  | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "QUEUE_NAME_INVALID"
+  | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "QUEUE_NAME_INVALID" | "TEXT_HAS_NUL"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
 export type RerunTaskKeyedFaults =
   | TransientError<RerunTaskKeyedTransient> | DeployError<RerunTaskKeyedDeploy> | InvalidCall<RerunTaskKeyedInvalid>;
@@ -6153,14 +6199,14 @@ export type RerunWorkflowDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
-  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
-export type RerunWorkflowInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "NAME_INVALID" | "TEXT_NOT_UTF8";
+  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
+export type RerunWorkflowInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RerunWorkflowFaults =
   | TransientError<RerunWorkflowTransient> | DeployError<RerunWorkflowDeploy> | InvalidCall<RerunWorkflowInvalid>;
 
@@ -6181,15 +6227,15 @@ export type RerunWorkflowKeyedDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
   | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
   | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
   | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "RUN_VALUE_UNREADABLE";
 export type RerunWorkflowKeyedInvalid =
-  | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "DURATION_OUT_OF_RANGE"
+  | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE"
   | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
 export type RerunWorkflowKeyedFaults =
   | TransientError<RerunWorkflowKeyedTransient> | DeployError<RerunWorkflowKeyedDeploy>
@@ -6201,7 +6247,8 @@ export type RepeatSendDeploy =
   | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
   | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
   | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF";
-export type RepeatSendFaults = DeployError<RepeatSendDeploy>;
+export type RepeatSendInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+export type RepeatSendFaults = DeployError<RepeatSendDeploy> | InvalidCall<RepeatSendInvalid>;
 
 // profile repeat_send_keyed
 export type RepeatSendKeyedDeploy =
@@ -6217,7 +6264,8 @@ export type RepeatSendBatchDeploy =
   | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
   | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
   | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
-export type RepeatSendBatchFaults = DeployError<RepeatSendBatchDeploy>;
+export type RepeatSendBatchInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+export type RepeatSendBatchFaults = DeployError<RepeatSendBatchDeploy> | InvalidCall<RepeatSendBatchInvalid>;
 
 // profile repeat_send_batch_keyed
 export type RepeatSendBatchKeyedDeploy =
@@ -6233,7 +6281,8 @@ export type RepeatStartDeploy =
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF";
-export type RepeatStartFaults = DeployError<RepeatStartDeploy>;
+export type RepeatStartInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+export type RepeatStartFaults = DeployError<RepeatStartDeploy> | InvalidCall<RepeatStartInvalid>;
 
 // profile repeat_start_keyed
 export type RepeatStartKeyedDeploy =
@@ -6249,7 +6298,8 @@ export type RepeatStartBatchDeploy =
   | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF" | "BATCH_TOO_LARGE";
-export type RepeatStartBatchFaults = DeployError<RepeatStartBatchDeploy>;
+export type RepeatStartBatchInvalid = "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+export type RepeatStartBatchFaults = DeployError<RepeatStartBatchDeploy> | InvalidCall<RepeatStartBatchInvalid>;
 
 // profile repeat_start_batch_keyed
 export type RepeatStartBatchKeyedDeploy =
@@ -6263,7 +6313,8 @@ export type RepeatStartBatchKeyedFaults = DeployError<RepeatStartBatchKeyedDeplo
 export type RepeatSignalDeploy =
   | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
   | "VALUE_CODEC_REFUSED" | "RUN_VALUE_UNREADABLE";
-export type RepeatSignalFaults = DeployError<RepeatSignalDeploy>;
+export type RepeatSignalInvalid = "SIGNAL_NOT_DECLARED";
+export type RepeatSignalFaults = DeployError<RepeatSignalDeploy> | InvalidCall<RepeatSignalInvalid>;
 
 // profile repeat_signal_or_start
 export type RepeatSignalOrStartTransient = "KEY_MOVED_DURING_CALL";
@@ -6308,11 +6359,11 @@ export type CommandDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING";
-export type CommandInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "NAME_INVALID" | "TEXT_NOT_UTF8";
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "CLIENT_CLOCK_SKEW_TOO_LARGE";
+export type CommandInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type CommandFaults = TransientError<CommandTransient> | DeployError<CommandDeploy> | InvalidCall<CommandInvalid>;
 
 // profile command_request_end
@@ -6332,14 +6383,14 @@ export type CommandRequestEndDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "WORKFLOW_VERSION_NOT_REGISTERED";
 export type CommandRequestEndInvalid =
-  | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "DURATION_OUT_OF_RANGE"
+  | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE"
   | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
 export type CommandRequestEndFaults =
   | TransientError<CommandRequestEndTransient> | DeployError<CommandRequestEndDeploy>
@@ -6362,30 +6413,30 @@ export type CommandMoveVersionDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED";
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
+  | "WORKFLOW_VERSION_NOT_REGISTERED";
 export type CommandMoveVersionInvalid =
-  | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "COUNT_OUT_OF_RANGE";
+  | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "COUNT_OUT_OF_RANGE";
 export type CommandMoveVersionFaults =
   | TransientError<CommandMoveVersionTransient> | DeployError<CommandMoveVersionDeploy>
   | InvalidCall<CommandMoveVersionInvalid>;
 
 // profile recorded_command
-export type RecordedCommandInvalid =
-  | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "NAME_INVALID" | "TEXT_NOT_UTF8";
+export type RecordedCommandInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RecordedCommandFaults = InvalidCall<RecordedCommandInvalid>;
 
 // profile recorded_request_end
 export type RecordedRequestEndInvalid =
-  | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "NAME_INVALID" | "DURATION_OUT_OF_RANGE"
-  | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8";
+  | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
+  | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RecordedRequestEndFaults = InvalidCall<RecordedRequestEndInvalid>;
 
 // profile recorded_move_version
 export type RecordedMoveVersionInvalid =
-  | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
+  | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RecordedMoveVersionFaults = InvalidCall<RecordedMoveVersionInvalid>;
 
 // profile read_state
@@ -6405,12 +6456,12 @@ export type ReadStateDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadStateInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8";
+export type ReadStateInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type ReadStateFaults =
   | TransientError<ReadStateTransient> | DeployError<ReadStateDeploy> | InvalidCall<ReadStateInvalid>;
 
@@ -6431,8 +6482,8 @@ export type ReadByIdDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING";
 export type ReadByIdFaults = TransientError<ReadByIdTransient> | DeployError<ReadByIdDeploy>;
@@ -6454,12 +6505,12 @@ export type ReadValueDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadValueInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8";
+export type ReadValueInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type ReadValueFaults =
   | TransientError<ReadValueTransient> | DeployError<ReadValueDeploy> | InvalidCall<ReadValueInvalid>;
 
@@ -6480,12 +6531,12 @@ export type ReadPublishedDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadPublishedInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "PUBLISHED_VALUE_NOT_DECLARED";
+export type ReadPublishedInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "PUBLISHED_VALUE_NOT_DECLARED";
 export type ReadPublishedFaults =
   | TransientError<ReadPublishedTransient> | DeployError<ReadPublishedDeploy> | InvalidCall<ReadPublishedInvalid>;
 
@@ -6506,12 +6557,14 @@ export type ReadPagesDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type ReadPagesInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST";
+export type ReadPagesInvalid =
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST"
+  | "TEXT_FORM_MALFORMED" | "TEXT_FROM_NEWER_FORMAT";
 export type ReadPagesFaults =
   | TransientError<ReadPagesTransient> | DeployError<ReadPagesDeploy> | InvalidCall<ReadPagesInvalid>;
 
@@ -6532,13 +6585,14 @@ export type ReadStepDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
 export type ReadStepInvalid =
-  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN";
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN"
+  | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE";
 export type ReadStepFaults =
   | TransientError<ReadStepTransient> | DeployError<ReadStepDeploy> | InvalidCall<ReadStepInvalid>;
 
@@ -6559,13 +6613,14 @@ export type ReadEndHooksDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
 export type ReadEndHooksInvalid =
-  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN";
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "STEP_OF_ANOTHER_DEFINITION" | "NODE_ID_ON_DURABLE_FUNCTION_RUN"
+  | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE";
 export type ReadEndHooksFaults =
   | TransientError<ReadEndHooksTransient> | DeployError<ReadEndHooksDeploy> | InvalidCall<ReadEndHooksInvalid>;
 
@@ -6586,13 +6641,13 @@ export type WaitRunDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
 export type WaitRunInvalid =
-  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS";
 export type WaitRunFaults = TransientError<WaitRunTransient> | DeployError<WaitRunDeploy> | InvalidCall<WaitRunInvalid>;
 
@@ -6613,13 +6668,13 @@ export type WaitChangeDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
 export type WaitChangeInvalid =
-  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS";
 export type WaitChangeFaults =
   | TransientError<WaitChangeTransient> | DeployError<WaitChangeDeploy> | InvalidCall<WaitChangeInvalid>;
@@ -6641,16 +6696,73 @@ export type WaitPublishedDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
 export type WaitPublishedInvalid =
-  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "PUBLISHED_VALUE_NOT_DECLARED" | "DURATION_OUT_OF_RANGE"
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "PUBLISHED_VALUE_NOT_DECLARED" | "DURATION_OUT_OF_RANGE"
   | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
 export type WaitPublishedFaults =
   | TransientError<WaitPublishedTransient> | DeployError<WaitPublishedDeploy> | InvalidCall<WaitPublishedInvalid>;
+
+// profile wait_change_after
+export type WaitChangeAfterTransient =
+  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
+  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
+  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
+  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
+  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
+  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
+  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
+  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
+  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
+  | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
+export type WaitChangeAfterDeploy =
+  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
+  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
+  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
+  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
+  | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
+export type WaitChangeAfterInvalid =
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
+  | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_OF_ANOTHER_KIND";
+export type WaitChangeAfterFaults =
+  | TransientError<WaitChangeAfterTransient> | DeployError<WaitChangeAfterDeploy> | InvalidCall<WaitChangeAfterInvalid>;
+
+// profile wait_published_after
+export type WaitPublishedAfterTransient =
+  | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
+  | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
+  | "DATABASE_TRANSACTION_CONFLICT" | "DATABASE_TRANSACTION_ROLLED_BACK" | "DATABASE_LOCK_WAIT_TIMED_OUT"
+  | "DATABASE_STATEMENT_TIMED_OUT" | "DATABASE_SERVER_UNAVAILABLE" | "DATABASE_SERVER_INTERNAL_ERROR"
+  | "DATABASE_CONNECTION_EXCEPTION" | "DATABASE_CONNECTION_REJECTED" | "DATABASE_CONNECTION_CLOSED"
+  | "DATABASE_CONNECTION_DISCARDED" | "DATABASE_PROTOCOL_VIOLATION" | "DATABASE_IDLE_IN_TRANSACTION_SESSION_TIMEOUT"
+  | "DATABASE_TRANSACTION_RESOLUTION_UNKNOWN" | "DATABASE_DEADLOCK_DETECTED"
+  | "DATABASE_TRANSACTION_INTEGRITY_VIOLATION" | "DATABASE_SERVER_ADMIN_SHUTDOWN" | "DATABASE_SERVER_CRASH_SHUTDOWN"
+  | "DATABASE_OBJECT_NOT_IN_PREREQUISITE_STATE" | "DATABASE_OBJECT_IN_USE" | "DATABASE_STORAGE_FAILED"
+  | "DATABASE_STATEMENT_COMPLETION_UNKNOWN";
+export type WaitPublishedAfterDeploy =
+  | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
+  | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
+  | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
+  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
+  | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
+export type WaitPublishedAfterInvalid =
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "PUBLISHED_VALUE_NOT_DECLARED" | "DURATION_OUT_OF_RANGE"
+  | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_OF_ANOTHER_KIND" | "TEXT_OF_ANOTHER_DEFINITION";
+export type WaitPublishedAfterFaults =
+  | TransientError<WaitPublishedAfterTransient> | DeployError<WaitPublishedAfterDeploy>
+  | InvalidCall<WaitPublishedAfterInvalid>;
 
 // profile wait_output
 export type WaitOutputTransient =
@@ -6669,14 +6781,14 @@ export type WaitOutputDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
 export type WaitOutputInvalid =
-  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS";
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
+  | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE";
 export type WaitOutputFaults =
   | TransientError<WaitOutputTransient> | DeployError<WaitOutputDeploy> | InvalidCall<WaitOutputInvalid>;
 
@@ -6697,8 +6809,8 @@ export type WaitReplyDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
@@ -6723,12 +6835,12 @@ export type RunForKeyDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED";
-export type RunForKeyInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8";
+export type RunForKeyInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RunForKeyFaults =
   | TransientError<RunForKeyTransient> | DeployError<RunForKeyDeploy> | InvalidCall<RunForKeyInvalid>;
 
@@ -6749,12 +6861,12 @@ export type CallAnswerDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_VALUE_UNREADABLE"
   | "RUN_ERROR_CODE_UNKNOWN" | "VALUE_CODEC_REFUSED" | "APP_DATABASE_READ_REFUSED";
-export type CallAnswerInvalid = "CALL_OF_ANOTHER_DATABASE" | "CALL_STORAGE_MISMATCH";
+export type CallAnswerInvalid = "CALL_OF_ANOTHER_DATABASE" | "CALL_STORAGE_MISMATCH" | "APP_DATABASE_NOT_IN_CONFIG";
 export type CallAnswerFaults =
   | TransientError<CallAnswerTransient> | DeployError<CallAnswerDeploy> | InvalidCall<CallAnswerInvalid>;
 
@@ -6775,31 +6887,28 @@ export type ListRunsDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING";
 export type ListRunsInvalid =
-  | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST" | "NAME_INVALID" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
-  | "TIME_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8";
+  | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST" | "TEXT_FORM_MALFORMED" | "TEXT_FROM_NEWER_FORMAT" | "NAME_INVALID"
+  | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL"
+  | "DUE_TIME_OVER_MAXIMUM";
 export type ListRunsFaults =
   | TransientError<ListRunsTransient> | DeployError<ListRunsDeploy> | InvalidCall<ListRunsInvalid>;
 
 // profile tx_send
 export type TxSendDeploy =
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
-  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
-  | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE";
+  | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
+  | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE";
 export type TxSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED";
+  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL";
 export type TxSendCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6813,7 +6922,11 @@ export type TxSendCallerCause =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
+  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
+  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
+  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
 export type TxSendFaults = DeployError<TxSendDeploy> | InvalidCall<TxSendInvalid>;
 export type TxSendTransactionFailure = CallerTransactionFailed<TxSendCallerCause>;
 
@@ -6832,19 +6945,15 @@ export type TxBeginCommitFaults = TransientError<TxBeginCommitTransient>;
 
 // profile tx_send_keyed
 export type TxSendKeyedDeploy =
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
-  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
-  | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
+  | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
+  | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
 export type TxSendKeyedInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
+  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
 export type TxSendKeyedCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6858,25 +6967,25 @@ export type TxSendKeyedCallerCause =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
+  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
+  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
+  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
 export type TxSendKeyedFaults = DeployError<TxSendKeyedDeploy> | InvalidCall<TxSendKeyedInvalid>;
 export type TxSendKeyedTransactionFailure = CallerTransactionFailed<TxSendKeyedCallerCause>;
 
 // profile tx_send_batch
 export type TxSendBatchDeploy =
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
-  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
-  | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "BATCH_TOO_LARGE";
+  | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
+  | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "BATCH_TOO_LARGE";
 export type TxSendBatchInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "KEY_REPEATED_IN_BATCH"
+  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "KEY_REPEATED_IN_BATCH"
   | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
 export type TxSendBatchCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
@@ -6891,25 +7000,26 @@ export type TxSendBatchCallerCause =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
+  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
+  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
+  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
 export type TxSendBatchFaults = DeployError<TxSendBatchDeploy> | InvalidCall<TxSendBatchInvalid>;
 export type TxSendBatchTransactionFailure = CallerTransactionFailed<TxSendBatchCallerCause>;
 
 // profile tx_send_batch_keyed
 export type TxSendBatchKeyedDeploy =
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
-  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "TASK_NOT_REGISTERED"
-  | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE" | "BATCH_TOO_LARGE";
+  | "TASK_NOT_REGISTERED" | "TASK_NOT_QUEUED" | "QUEUE_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE"
+  | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS"
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE"
+  | "BATCH_TOO_LARGE";
 export type TxSendBatchKeyedInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8"
+  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_HAS_NUL" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8"
   | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY";
 export type TxSendBatchKeyedCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
@@ -6924,20 +7034,20 @@ export type TxSendBatchKeyedCallerCause =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
+  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
+  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
+  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
 export type TxSendBatchKeyedFaults = DeployError<TxSendBatchKeyedDeploy> | InvalidCall<TxSendBatchKeyedInvalid>;
 export type TxSendBatchKeyedTransactionFailure = CallerTransactionFailed<TxSendBatchKeyedCallerCause>;
 
 // profile tx_start
 export type TxStartDeploy =
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
-  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
-  | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
-  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
-  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF"
-  | "CALLER_CONNECTION_OTHER_DATABASE";
+  | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
+  | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE";
 export type TxStartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
@@ -6956,25 +7066,25 @@ export type TxStartCallerCause =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
+  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
+  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
+  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
 export type TxStartFaults = DeployError<TxStartDeploy> | InvalidCall<TxStartInvalid>;
 export type TxStartTransactionFailure = CallerTransactionFailed<TxStartCallerCause>;
 
 // profile tx_start_keyed
 export type TxStartKeyedDeploy =
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
-  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
-  | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
-  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
-  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF"
-  | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
+  | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
+  | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
 export type TxStartKeyedInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
+  | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type TxStartKeyedCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -6988,26 +7098,26 @@ export type TxStartKeyedCallerCause =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
+  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
+  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
+  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
 export type TxStartKeyedFaults = DeployError<TxStartKeyedDeploy> | InvalidCall<TxStartKeyedInvalid>;
 export type TxStartKeyedTransactionFailure = CallerTransactionFailed<TxStartKeyedCallerCause>;
 
 // profile tx_start_batch
 export type TxStartBatchDeploy =
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
-  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
-  | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
-  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
-  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF"
-  | "CALLER_CONNECTION_OTHER_DATABASE" | "BATCH_TOO_LARGE";
+  | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
+  | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "BATCH_TOO_LARGE";
 export type TxStartBatchInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
   | "CALLER_TRANSACTION_NOT_OPEN" | "ID_GENERATION_FAILED" | "KEY_REPEATED_IN_BATCH"
-  | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
+  | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type TxStartBatchCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -7021,21 +7131,21 @@ export type TxStartBatchCallerCause =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
+  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
+  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
+  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
 export type TxStartBatchFaults = DeployError<TxStartBatchDeploy> | InvalidCall<TxStartBatchInvalid>;
 export type TxStartBatchTransactionFailure = CallerTransactionFailed<TxStartBatchCallerCause>;
 
 // profile tx_signal
 export type TxSignalDeploy =
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
-  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "CALLER_CONNECTION_OTHER_DATABASE";
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "CALLER_CONNECTION_OTHER_DATABASE" | "RETENTION_CLASS_NOT_REGISTERED";
 export type TxSignalInvalid =
   | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "SIGNAL_NOT_DECLARED" | "SIGNAL_NAME_RESERVED" | "TEXT_SIZE_OUT_OF_RANGE"
-  | "NAME_INVALID" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8";
+  | "NAME_INVALID" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type TxSignalCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -7049,25 +7159,26 @@ export type TxSignalCallerCause =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
+  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
+  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
+  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
 export type TxSignalFaults = DeployError<TxSignalDeploy> | InvalidCall<TxSignalInvalid>;
 export type TxSignalTransactionFailure = CallerTransactionFailed<TxSignalCallerCause>;
 
 // profile tx_signal_or_start
 export type TxSignalOrStartDeploy =
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
-  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "WORKFLOW_VERSION_NOT_REGISTERED"
-  | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED" | "RUN_LIMIT_NOT_REGISTERED"
-  | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
-  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF"
-  | "CALLER_CONNECTION_OTHER_DATABASE";
+  | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "RETENTION_CLASS_NOT_REGISTERED"
+  | "RUN_LIMIT_NOT_REGISTERED" | "RUN_LIMIT_OF_DEFINITION_DIFFERS" | "CLUSTER_SETTINGS_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
+  | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE";
 export type TxSignalOrStartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "PAYLOAD_REFUSED" | "SIGNAL_NOT_DECLARED"
   | "SIGNAL_NAME_RESERVED" | "TEXT_SIZE_OUT_OF_RANGE" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "ID_GENERATION_FAILED";
+  | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "ID_GENERATION_FAILED" | "TIME_ZONE_MISSING"
+  | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "TEXT_HAS_NUL";
 export type TxSignalOrStartCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -7081,21 +7192,21 @@ export type TxSignalOrStartCallerCause =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
+  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
+  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
+  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
 export type TxSignalOrStartFaults = DeployError<TxSignalOrStartDeploy> | InvalidCall<TxSignalOrStartInvalid>;
 export type TxSignalOrStartTransactionFailure = CallerTransactionFailed<TxSignalOrStartCallerCause>;
 
 // profile tx_rerun
 export type TxRerunDeploy =
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
-  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE";
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
 export type TxRerunInvalid =
-  | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "NAME_INVALID" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8"
-  | "QUEUE_NAME_INVALID";
+  | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "QUEUE_NAME_INVALID"
+  | "TEXT_HAS_NUL";
 export type TxRerunCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -7109,21 +7220,21 @@ export type TxRerunCallerCause =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
+  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
+  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
+  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
 export type TxRerunFaults = DeployError<TxRerunDeploy> | InvalidCall<TxRerunInvalid>;
 export type TxRerunTransactionFailure = CallerTransactionFailed<TxRerunCallerCause>;
 
 // profile tx_rerun_keyed
 export type TxRerunKeyedDeploy =
-  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
-  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "CLUSTER_SETTINGS_NOT_REGISTERED"
-  | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
-  | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
+  | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT"
+  | "VALUE_CODEC_REFUSED" | "SENDS_AND_STARTS_TURNED_OFF" | "CALLER_CONNECTION_OTHER_DATABASE" | "RUN_VALUE_UNREADABLE";
 export type TxRerunKeyedInvalid =
-  | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "NAME_INVALID" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8"
-  | "QUEUE_NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
+  | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "QUEUE_NAME_INVALID"
+  | "TEXT_HAS_NUL" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS";
 export type TxRerunKeyedCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -7137,7 +7248,11 @@ export type TxRerunKeyedCallerCause =
   | "DATABASE_SERVER_DISK_FULL" | "DATABASE_PERMISSION_DENIED" | "DATABASE_SCHEMA_OBJECT_MISSING"
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
-  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED";
+  | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "TRANSACTION_ALREADY_ABORTED"
+  | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
+  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
+  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "ID_RANGE_NOT_OPEN";
 export type TxRerunKeyedFaults = DeployError<TxRerunKeyedDeploy> | InvalidCall<TxRerunKeyedInvalid>;
 export type TxRerunKeyedTransactionFailure = CallerTransactionFailed<TxRerunKeyedCallerCause>;
 
@@ -7148,10 +7263,9 @@ export type OutboxCallInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "PAYLOAD_REFUSED" | "SIGNAL_NOT_DECLARED"
   | "SIGNAL_NAME_RESERVED" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE"
-  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED"
-  | "NAME_INVALID" | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY"
-  | "APP_DATABASE_NOT_IN_CONFIG" | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "ID_GENERATION_FAILED"
-  | "QUEUE_NAME_INVALID";
+  | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM" | "TEXT_SIZE_OUT_OF_RANGE" | "NAME_INVALID"
+  | "KEY_REPEATED_IN_BATCH" | "BATCH_ITEM_OF_ANOTHER_DEFINITION" | "BATCH_EMPTY" | "APP_DATABASE_NOT_IN_CONFIG"
+  | "CALLER_TRANSACTION_NOT_OPEN" | "TEXT_NOT_UTF8" | "ID_GENERATION_FAILED" | "QUEUE_NAME_INVALID" | "TEXT_HAS_NUL";
 export type OutboxCallCallerCause =
   | "DATABASE_UNREACHABLE" | "DATABASE_CONNECTION_LOST" | "DATABASE_POOL_WAIT_TIMED_OUT"
   | "DATABASE_CONNECTION_LIMIT_REACHED" | "DATABASE_SERVER_RESOURCES_EXHAUSTED" | "DATABASE_SERVER_OUT_OF_MEMORY"
@@ -7177,13 +7291,13 @@ export type ApplyRefusedDeploy =
   | "WORKFLOW_VERSION_NOT_REGISTERED" | "WAKE_UP_ROUTE_NOT_REGISTERED" | "CLUSTER_SETTINGS_NOT_REGISTERED"
   | "CLIENT_CLOCK_SKEW_TOO_LARGE" | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED"
   | "SENDS_AND_STARTS_TURNED_OFF" | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE"
-  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
-  | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
+  | "DATABASE_CONNECTION_VARIABLE_REFUSED" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT"
+  | "DATABASE_SCHEMA_NOT_OWN_CHAIN" | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "BATCH_TOO_LARGE"
   | "RUN_VALUE_UNREADABLE";
 export type ApplyRefusedInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "PAYLOAD_REFUSED" | "SIGNAL_NOT_DECLARED"
-  | "SIGNAL_NAME_RESERVED" | "NAME_INVALID" | "TEXT_NOT_UTF8";
+  | "SIGNAL_NAME_RESERVED" | "NAME_INVALID" | "TEXT_NOT_UTF8" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
 export type ApplyRefusedFaults = DeployError<ApplyRefusedDeploy> | InvalidCall<ApplyRefusedInvalid>;
 
 // profile schedule_create
@@ -7202,16 +7316,16 @@ export type ScheduleCreateDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "SCHEDULE_TARGET_NOT_REGISTERED"
   | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED";
+  | "VALUE_CODEC_REFUSED" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE";
 export type ScheduleCreateInvalid =
   | "NAME_INVALID" | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "COUNT_OUT_OF_RANGE"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_SIZE_OUT_OF_RANGE"
-  | "TEXT_FORM_MALFORMED" | "TEXT_NOT_UTF8";
+  | "TEXT_NOT_UTF8" | "TEXT_FORM_MALFORMED" | "TEXT_HAS_NUL";
 export type ScheduleCreateFaults =
   | TransientError<ScheduleCreateTransient> | DeployError<ScheduleCreateDeploy> | InvalidCall<ScheduleCreateInvalid>;
 
@@ -7231,16 +7345,17 @@ export type ScheduleChangeDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "SCHEDULE_TARGET_NOT_REGISTERED"
   | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED" | "VALUE_OVER_REGISTERED_LIMIT"
-  | "VALUE_CODEC_REFUSED" | "SCHEDULE_NOT_REGISTERED";
+  | "VALUE_CODEC_REFUSED" | "CLUSTER_SETTINGS_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE"
+  | "SCHEDULE_NOT_REGISTERED";
 export type ScheduleChangeInvalid =
   | "NAME_INVALID" | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "COUNT_OUT_OF_RANGE"
   | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS" | "TEXT_SIZE_OUT_OF_RANGE"
-  | "TEXT_FORM_MALFORMED" | "TEXT_NOT_UTF8";
+  | "TEXT_NOT_UTF8" | "TEXT_FORM_MALFORMED" | "TEXT_HAS_NUL";
 export type ScheduleChangeFaults =
   | TransientError<ScheduleChangeTransient> | DeployError<ScheduleChangeDeploy> | InvalidCall<ScheduleChangeInvalid>;
 
@@ -7260,13 +7375,12 @@ export type ScheduleCommandDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "SCHEDULE_NOT_REGISTERED"
-  | "SCHEDULE_TARGET_NOT_REGISTERED";
-export type ScheduleCommandInvalid =
-  | "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "TEXT_NOT_UTF8";
+  | "SCHEDULE_TARGET_NOT_REGISTERED" | "CLIENT_CLOCK_SKEW_TOO_LARGE";
+export type ScheduleCommandInvalid = "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type ScheduleCommandFaults =
   | TransientError<ScheduleCommandTransient> | DeployError<ScheduleCommandDeploy> | InvalidCall<ScheduleCommandInvalid>;
 
@@ -7287,15 +7401,16 @@ export type ScheduleFireDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "SCHEDULE_NOT_REGISTERED"
   | "SCHEDULE_TARGET_NOT_REGISTERED" | "QUEUE_NOT_SERVED_FOR_TASK_MODE" | "RETENTION_CLASS_NOT_REGISTERED"
-  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED";
+  | "VALUE_OVER_REGISTERED_LIMIT" | "VALUE_CODEC_REFUSED" | "CLIENT_CLOCK_SKEW_TOO_LARGE";
 export type ScheduleFireInvalid =
-  | "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
-  | "TIME_NOT_WHOLE_MICROSECONDS" | "NOT_A_FIRE_TIME_OF_PATTERN" | "TEXT_NOT_UTF8";
+  | "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
+  | "TIME_NOT_WHOLE_MICROSECONDS" | "NOT_A_FIRE_TIME_OF_PATTERN" | "TEXT_NOT_UTF8" | "INPUT_REFUSED" | "INPUT_NOT_JSON"
+  | "VALUE_TOO_LARGE" | "TEXT_HAS_NUL" | "DUE_TIME_OVER_MAXIMUM";
 export type ScheduleFireFaults =
   | TransientError<ScheduleFireTransient> | DeployError<ScheduleFireDeploy> | InvalidCall<ScheduleFireInvalid>;
 
@@ -7316,12 +7431,12 @@ export type ScheduleReadDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "SCHEDULE_NOT_REGISTERED"
   | "SCHEDULE_TARGET_NOT_REGISTERED";
-export type ScheduleReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8";
+export type ScheduleReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type ScheduleReadFaults =
   | TransientError<ScheduleReadTransient> | DeployError<ScheduleReadDeploy> | InvalidCall<ScheduleReadInvalid>;
 
@@ -7342,14 +7457,15 @@ export type ScheduleFiresDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "SCHEDULE_NOT_REGISTERED"
   | "SCHEDULE_TARGET_NOT_REGISTERED";
 export type ScheduleFiresInvalid =
-  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST" | "TIME_ZONE_MISSING"
-  | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS";
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST"
+  | "TEXT_FORM_MALFORMED" | "TEXT_FROM_NEWER_FORMAT" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
+  | "TIME_NOT_WHOLE_MICROSECONDS" | "DUE_TIME_OVER_MAXIMUM";
 export type ScheduleFiresFaults =
   | TransientError<ScheduleFiresTransient> | DeployError<ScheduleFiresDeploy> | InvalidCall<ScheduleFiresInvalid>;
 
@@ -7370,11 +7486,11 @@ export type QueueReadDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "QUEUE_NOT_REGISTERED";
-export type QueueReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8";
+export type QueueReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type QueueReadFaults =
   | TransientError<QueueReadTransient> | DeployError<QueueReadDeploy> | InvalidCall<QueueReadInvalid>;
 
@@ -7394,11 +7510,12 @@ export type QueueCommandDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "QUEUE_NOT_REGISTERED";
-export type QueueCommandInvalid = "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "TEXT_NOT_UTF8";
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "QUEUE_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE";
+export type QueueCommandInvalid = "NAME_INVALID" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type QueueCommandFaults =
   | TransientError<QueueCommandTransient> | DeployError<QueueCommandDeploy> | InvalidCall<QueueCommandInvalid>;
 
@@ -7419,11 +7536,11 @@ export type LimitReadDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_LIMIT_NOT_REGISTERED";
-export type LimitReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8";
+export type LimitReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type LimitReadFaults =
   | TransientError<LimitReadTransient> | DeployError<LimitReadDeploy> | InvalidCall<LimitReadInvalid>;
 
@@ -7444,13 +7561,14 @@ export type LimitListDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_LIMIT_NOT_REGISTERED";
 export type LimitListInvalid =
-  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST" | "RUN_LIMIT_HAS_NO_KEY_FIELD"
-  | "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN" | "TEXT_SIZE_OUT_OF_RANGE";
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL" | "COUNT_OUT_OF_RANGE" | "CURSOR_OF_ANOTHER_LIST"
+  | "TEXT_FORM_MALFORMED" | "TEXT_FROM_NEWER_FORMAT" | "RUN_LIMIT_HAS_NO_KEY_FIELD"
+  | "RUN_LIMIT_NOT_KEYED_BY_CREATING_RUN" | "TEXT_SIZE_OUT_OF_RANGE" | "INPUT_REFUSED";
 export type LimitListFaults =
   | TransientError<LimitListTransient> | DeployError<LimitListDeploy> | InvalidCall<LimitListInvalid>;
 
@@ -7470,12 +7588,13 @@ export type LimitCommandDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_LIMIT_NOT_REGISTERED";
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "RUN_LIMIT_NOT_REGISTERED"
+  | "CLIENT_CLOCK_SKEW_TOO_LARGE";
 export type LimitCommandInvalid =
-  | "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "TEXT_NOT_UTF8";
+  | "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type LimitCommandFaults =
   | TransientError<LimitCommandTransient> | DeployError<LimitCommandDeploy> | InvalidCall<LimitCommandInvalid>;
 
@@ -7495,13 +7614,13 @@ export type FeedRegisterDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING";
 export type FeedRegisterInvalid =
   | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS"
-  | "FEED_START_POSITION_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
+  | "FEED_START_POSITION_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type FeedRegisterFaults =
   | TransientError<FeedRegisterTransient> | DeployError<FeedRegisterDeploy> | InvalidCall<FeedRegisterInvalid>;
 
@@ -7521,11 +7640,11 @@ export type FeedUnregisterDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING";
-export type FeedUnregisterInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8";
+export type FeedUnregisterInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type FeedUnregisterFaults =
   | TransientError<FeedUnregisterTransient> | DeployError<FeedUnregisterDeploy> | InvalidCall<FeedUnregisterInvalid>;
 
@@ -7545,13 +7664,13 @@ export type FeedReadDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING";
 export type FeedReadInvalid =
   | "NAME_INVALID" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM" | "DURATION_NOT_WHOLE_MICROSECONDS"
-  | "TEXT_NOT_UTF8";
+  | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type FeedReadFaults =
   | TransientError<FeedReadTransient> | DeployError<FeedReadDeploy> | InvalidCall<FeedReadInvalid>;
 
@@ -7572,8 +7691,8 @@ export type OpsReadDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING";
 export type OpsReadFaults = TransientError<OpsReadTransient> | DeployError<OpsReadDeploy>;
@@ -7595,12 +7714,12 @@ export type OpsRegisteredWorkflowDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "NAME_NEVER_REGISTERED"
   | "WORKFLOW_VERSION_NOT_REGISTERED";
-export type OpsRegisteredWorkflowInvalid = "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
+export type OpsRegisteredWorkflowInvalid = "NAME_INVALID" | "COUNT_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type OpsRegisteredWorkflowFaults =
   | TransientError<OpsRegisteredWorkflowTransient> | DeployError<OpsRegisteredWorkflowDeploy>
   | InvalidCall<OpsRegisteredWorkflowInvalid>;
@@ -7621,11 +7740,11 @@ export type OpsDrainDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
-  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING";
-export type OpsDrainInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_FORM_MALFORMED" | "TEXT_NOT_UTF8";
+  | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "CLIENT_CLOCK_SKEW_TOO_LARGE";
+export type OpsDrainInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type OpsDrainFaults =
   | TransientError<OpsDrainTransient> | DeployError<OpsDrainDeploy> | InvalidCall<OpsDrainInvalid>;
 
@@ -7646,13 +7765,14 @@ export type OutboxInstallDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING" | "APP_DATABASE_READ_REFUSED"
   | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
   | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION";
-export type OutboxInstallInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "APP_DATABASE_NOT_IN_CONFIG" | "TEXT_NOT_UTF8";
+export type OutboxInstallInvalid =
+  | "TEXT_SIZE_OUT_OF_RANGE" | "APP_DATABASE_NOT_IN_CONFIG" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type OutboxInstallFaults =
   | TransientError<OutboxInstallTransient> | DeployError<OutboxInstallDeploy> | InvalidCall<OutboxInstallInvalid>;
 
@@ -7673,8 +7793,8 @@ export type ReplayTestDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING";
 export type ReplayTestInvalid = "COUNT_OUT_OF_RANGE";
@@ -7698,20 +7818,19 @@ export type ServeDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING"
   | "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS" | "DATABASE_SERVER_VERSION_UNSUPPORTED"
   | "RUN_LIMIT_DEFINITION_CONFLICT" | "TASK_RUN_LIMIT_CONFLICT" | "WORKFLOW_FORM_CONFLICT"
   | "VERSION_DEFINITION_CONFLICT" | "SCHEDULE_NAME_OWNED_BY_DATA" | "REGISTRY_ID_RANGE_EXHAUSTED"
   | "END_HOOK_TARGET_MAXIMUM_REACHED" | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
-  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
-  | "WORKER_HOST_NAME_INVALID" | "WORKER_PLACEMENT_NOT_ON_LINUX" | "WORKER_ALLOWED_CPUS_UNREADABLE"
-  | "WORKER_TOO_FEW_CORES_FOR_OWN_CORE" | "WORKER_CPU_TOPOLOGY_UNREADABLE" | "WORKER_THREADS_UNLISTED"
-  | "WORKER_THREADS_ABOVE_MAXIMUM" | "WORKER_THREAD_CPUS_REFUSED" | "CHILD_START_HOOK_FAILED"
-  | "CHILD_BOOT_ATTEMPTS_EXHAUSTED" | "CHILD_SLOT_DEFECTS_REPEATED" | "CHILD_BASELINE_OVER_LIMIT"
-  | "SESSION_URL_KEEPS_NO_SESSION_STATE" | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED"
+  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION" | "WORKER_HOST_NAME_INVALID" | "WORKER_PLACEMENT_NOT_ON_LINUX"
+  | "WORKER_ALLOWED_CPUS_UNREADABLE" | "WORKER_TOO_FEW_CORES_FOR_OWN_CORE" | "WORKER_CPU_TOPOLOGY_UNREADABLE"
+  | "WORKER_THREADS_UNLISTED" | "WORKER_THREADS_ABOVE_MAXIMUM" | "WORKER_THREAD_CPUS_REFUSED"
+  | "CHILD_START_HOOK_FAILED" | "CHILD_BOOT_ATTEMPTS_EXHAUSTED" | "CHILD_SLOT_DEFECTS_REPEATED"
+  | "CHILD_BASELINE_OVER_LIMIT" | "SESSION_URL_KEEPS_NO_SESSION_STATE" | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED"
   | "LISTENER_SUBSCRIPTION_LIMIT_REACHED" | "WORKER_STOPPED_DURING_CHECK" | "QUEUE_NOT_REGISTERED";
 export type ServeInvalid = "WORKER_CONFIG_MISSING" | "WORKER_ENTRY_NOT_RERUNNABLE";
 export type ServeFaults = TransientError<ServeTransient> | DeployError<ServeDeploy> | InvalidCall<ServeInvalid>;
@@ -7732,8 +7851,8 @@ export type TestCreateDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING"
   | "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS" | "DATABASE_SERVER_VERSION_UNSUPPORTED"
@@ -7760,8 +7879,8 @@ export type TestClockAdvanceDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING";
 export type TestClockAdvanceInvalid =
@@ -7787,8 +7906,8 @@ export type TestClockNowDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING";
 export type TestClockNowFaults = TransientError<TestClockNowTransient> | DeployError<TestClockNowDeploy>;
@@ -7809,8 +7928,8 @@ export type TestRunDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING";
 export type TestRunFaults = TransientError<TestRunTransient> | DeployError<TestRunDeploy>;
@@ -7831,8 +7950,8 @@ export type TestRunUntilIdleDeploy =
   | "DATABASE_CONFIGURATION_LIMIT_REACHED" | "DATABASE_DROPPED" | "DATABASE_DATA_CORRUPTED"
   | "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" | "DATABASE_TABLE_MISSING" | "DATABASE_COLUMN_MISSING"
   | "DATABASE_FUNCTION_MISSING" | "DATABASE_SCHEMA_MISSING" | "DATABASE_READ_ONLY" | "DATABASE_AUTHENTICATION_REFUSED"
-  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
-  | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
+  | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_CONNECTION_VARIABLE_REFUSED"
+  | "DATABASE_SCHEMA_NEWER_THAN_CLIENT" | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY"
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING";
 export type TestRunUntilIdleInvalid = "COUNT_OUT_OF_RANGE";
@@ -7866,7 +7985,8 @@ export type FireTimesFaults = InvalidCall<FireTimesInvalid>;
 export type RecordedSendInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
-  | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM";
+  | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
+  | "TEXT_HAS_NUL";
 export type RecordedSendFaults = InvalidCall<RecordedSendInvalid>;
 
 // profile recorded_send_keyed
@@ -7874,13 +7994,13 @@ export type RecordedSendKeyedInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM"
   | "TIME_NOT_WHOLE_MICROSECONDS" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8";
+  | "TEXT_SIZE_OUT_OF_RANGE" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RecordedSendKeyedFaults = InvalidCall<RecordedSendKeyedInvalid>;
 
 // profile recorded_signal
 export type RecordedSignalInvalid =
   | "PAYLOAD_REFUSED" | "VALUE_TOO_LARGE" | "SIGNAL_NOT_DECLARED" | "SIGNAL_NAME_RESERVED" | "TEXT_SIZE_OUT_OF_RANGE"
-  | "NAME_INVALID" | "TEXT_NOT_UTF8";
+  | "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RecordedSignalFaults = InvalidCall<RecordedSignalInvalid>;
 
 // profile recorded_signal_or_start
@@ -7888,15 +8008,16 @@ export type RecordedSignalOrStartInvalid =
   | "INPUT_REFUSED" | "INPUT_NOT_JSON" | "VALUE_TOO_LARGE" | "PAYLOAD_REFUSED" | "SIGNAL_NOT_DECLARED"
   | "SIGNAL_NAME_RESERVED" | "TEXT_SIZE_OUT_OF_RANGE" | "DURATION_OUT_OF_RANGE" | "DURATION_OVER_MAXIMUM"
   | "DURATION_NOT_WHOLE_MICROSECONDS" | "COUNT_OUT_OF_RANGE" | "DEADLINE_NOT_AFTER_DUE_TIME" | "DUE_TIME_OVER_MAXIMUM"
-  | "TEXT_NOT_UTF8";
+  | "TEXT_NOT_UTF8" | "TIME_ZONE_MISSING" | "TIME_BEFORE_MINIMUM" | "TIME_NOT_WHOLE_MICROSECONDS" | "TEXT_HAS_NUL";
 export type RecordedSignalOrStartFaults = InvalidCall<RecordedSignalOrStartInvalid>;
 
 // profile recorded_read
-export type RecordedReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8";
+export type RecordedReadInvalid = "NAME_INVALID" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RecordedReadFaults = InvalidCall<RecordedReadInvalid>;
 
 // profile recorded_published
-export type RecordedPublishedInvalid = "NAME_INVALID" | "PUBLISHED_VALUE_NOT_DECLARED" | "TEXT_NOT_UTF8";
+export type RecordedPublishedInvalid =
+  | "NAME_INVALID" | "PUBLISHED_VALUE_NOT_DECLARED" | "TEXT_NOT_UTF8" | "TEXT_HAS_NUL";
 export type RecordedPublishedFaults = InvalidCall<RecordedPublishedInvalid>;
 
 // profile recorded_value
@@ -7907,7 +8028,7 @@ export type RecordedValueFaults = InvalidCall<RecordedValueInvalid>;
 export type TaskRunEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
+  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED"
   | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
   | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
   | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
@@ -7932,7 +8053,7 @@ export type TaskRunEndReason =
 export type StepEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
+  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED"
   | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
   | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
   | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
@@ -7986,7 +8107,7 @@ export type ChildEndReason =
 export type NodeEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "UNHANDLED_MAYBE_OUTCOME" | "RETURN_TYPE_MISMATCH"
   | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE" | "TASK_TIMEOUT" | "TASK_STUCK"
-  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
+  | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "STEP_TRANSACTION_ABORTED"
   | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
   | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
   | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK"
@@ -7998,7 +8119,7 @@ export type NodeEndFailure =
   | "ASYNC_CONTEXT" | "INVALID_INPUT" | "WAIT_INSIDE_TASK" | "UNKNOWN_CUSTOM_CODE" | "TASK_CANCELLED" | "TASK_EXPIRED"
   | "RUN_EXPIRED" | "RUN_FAILED" | "RUN_CANCELLED" | "CHILD_RUN_FAILED" | "RUN_SUCCESS_CASE_NOT_MET"
   | "RUN_OUTPUT_SKIPPED" | "VALUE_TOO_LARGE_TO_RECORD" | "VALUE_TOO_LARGE_TO_PUBLISH" | "FAILED_BY_OPERATOR"
-  | "FAILED_BY_RUN" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED";
+  | "FAILED_BY_RUN" | "STEP_INPUT_REFUSED" | "RUN_LIMIT_FULL" | "CHILD_DEPTH_LIMIT_REACHED" | "SIGNAL_WAIT_TIMED_OUT";
 export type NodeEndCancel =
   | "TASK_RUN_CANCELLED_BY_OPERATOR" | "CANCELLED_BY_WORKFLOW_ENDING" | "STOPPED_BY_WORKFLOW_CODE" | "CANCELLED_BY_RUN"
   | "REFUSED_BY_RUN_LIMIT" | "CANCELLED_BY_OPERATOR" | "CANCELLED_BY_PARENT" | "END_REQUEST_ACCEPTED_BY_CODE"
@@ -8009,6 +8130,14 @@ export type NodeEndDeadline =
   | "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED";
 export type NodeEndReason =
   | SystemFailure<NodeEndFailure> | FailedOutcomeReturned | Cancelled<NodeEndCancel> | DeadlinePassed<NodeEndDeadline>;
+
+// profile signal_wait_end
+export type SignalWaitEndFailure = "SIGNAL_WAIT_TIMED_OUT";
+export type SignalWaitEndCancel = "CANCELLED_BY_WORKFLOW_ENDING";
+export type SignalWaitEndReason = SystemFailure<SignalWaitEndFailure> | Cancelled<SignalWaitEndCancel>;
+
+export {};
+
 // The types of the functions of the surface (one alias per function, one signature per overload).
 export type okApi = {
   <T>(value: T): Ok<T>;
@@ -8158,7 +8287,8 @@ export type valuesOfApi = {
 };
 export type checkApi = {
   /** The checks of `horsies check`, from code, with no worker and no database: every definition, every graph builder on
- * its check inputs, every retry policy, end hook and run-limit key, and the scan of durable bodies. Pure. */
+ * its check inputs, every retry policy, end hook and run-limit key, and the scan of durable bodies. It
+ * reads the source files that declare the definitions. */
   (definitions: Definitions): Ok<CheckPassed> | Err<InvalidConfig>;
 };
 

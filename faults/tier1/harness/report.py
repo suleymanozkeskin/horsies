@@ -33,7 +33,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime, timezone
 from enum import Enum
 from pathlib import Path
-from typing import Any, Final
+from typing import Any, Final, Literal
 
 DOC_LIMIT_REF_RE: Final = re.compile(r'^(?P<path>[^\s:#]+)#(?P<anchor>[a-z0-9][a-z0-9_-]*)$')
 _MD_FENCE_RE: Final = re.compile(r'^\s*(`{3,}|~{3,})')
@@ -115,6 +115,15 @@ class RowRecord:
     metrics: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True, slots=True)
+class FailedRowTest:
+    """A phase of a row's own test that failed in pytest, whatever verdict the row recorded before."""
+
+    row: str
+    phase: Literal['setup', 'call', 'teardown']
+    reason: str
+
+
 def validate_row_record(entry: RowRecord) -> None:
     """Enforce rubric invariants before recording a row.
 
@@ -166,6 +175,7 @@ class BaselineReporter:
             '(core/src/worker/recovery/owner_gone.rs).'
         )
         self._rows: dict[str, RowRecord] = {}
+        self._failed_tests: list[FailedRowTest] = []
         self._started_at = datetime.now(timezone.utc).isoformat()
         self._out_dir.mkdir(parents=True, exist_ok=True)
         (self._out_dir / 'logs').mkdir(parents=True, exist_ok=True)
@@ -180,6 +190,11 @@ class BaselineReporter:
     def record(self, entry: RowRecord) -> None:
         validate_row_record(entry)
         self._rows[entry.row] = entry
+        self.flush()
+
+    def record_failed_test(self, failed: FailedRowTest) -> None:
+        """Name a failed test in the report: the runner takes a passing verdict away from its row."""
+        self._failed_tests.append(failed)
         self.flush()
 
     def write_log(self, filename: str, content: str) -> None:
@@ -211,6 +226,7 @@ class BaselineReporter:
             'updated_at': datetime.now(timezone.utc).isoformat(),
             'liveness_bounds_note': self._liveness_bounds_note,
             'rows': serialized_rows,
+            'failed_tests': [asdict(failed) for failed in self._failed_tests],
         }
         (self._out_dir / 'report.json').write_text(
             json.dumps(payload, indent=2, sort_keys=False) + '\n',

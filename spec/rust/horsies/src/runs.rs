@@ -6,12 +6,15 @@
 //! family of facts with different data per member is one enum with a variant per member (an origin, an attempt end, a
 //! fire, a run event).
 
+use std::convert::Infallible;
 use std::fmt;
 use std::marker::PhantomData;
 use std::str::FromStr;
 
 use crate::code_sets::*;
-use crate::definitions::{BuiltInCode, ExecutionKind, NoError, WhenFull};
+use crate::definitions::{
+    BuiltInCode, DefinitionRef, ExecutionKind, NoError, Signal, Value, WhenFull,
+};
 use crate::outcomes::StepError;
 use crate::reasons::*;
 use crate::sealed::Sealed;
@@ -384,6 +387,23 @@ impl<In, T> WorkflowRef for GraphRunRef<In, T> {
     type StepReadReason = GraphStepReadReason;
     type StepEndHooksReadReason = GraphStepEndHooksReadReason;
     type Step = String;
+}
+
+/// What a step read names: the definition that the step runs ([`DefinitionRef`]), or the signal that a signal wait node
+/// of a graph waits for (a [`Signal`] with no reply). `W`: the ref of the run that holds the step. Sealed.
+pub trait StepReadDefinition<W>: Sealed {
+    /// How the step ends.
+    type Outcome;
+}
+
+impl<R> Sealed for DefinitionRef<R> {}
+impl<W: WorkflowRef, R: RunRef> StepReadDefinition<W> for DefinitionRef<R> {
+    type Outcome = R::StepOutcome;
+}
+impl<P, R> Sealed for Signal<P, R> {}
+// Only a graph has signal wait nodes, so a step read of a durable-function run with a signal does not compile.
+impl<In, T, P: Value> StepReadDefinition<GraphRunRef<In, T>> for Signal<P, Infallible> {
+    type Outcome = Result<P, StepError<NoError, SignalWaitEndReason>>;
 }
 
 /// How a run of `R` ends, as a wait, `ChangeOf::end` or a run end hook sees it: its value, or `StepError` (a declared
@@ -1481,6 +1501,7 @@ pub struct WorkerFacts {
     pub memory_bytes: Option<u64>,
     pub children_memory_bytes: Option<u64>,
     pub cpu_millicores: Option<u32>,
+    pub children_cpu_millicores: Option<u32>,
     pub attempts_running: u32,
     pub attempts_claimed: u32,
     pub wake_ups_running: u32,

@@ -183,7 +183,7 @@ mod tests {
     #[test]
     fn defaults_module_pins_client_defaults() {
         let rendered = render_defaults_module();
-        assert!(rendered.contains("DATABASE_POOL_SIZE: Final[int] = 5\n"));
+        assert!(rendered.contains("DATABASE_POOL_SIZE: Final[int] = 15\n"));
         assert!(rendered.contains("WORKFLOW_MAX_STEPS_PER_SEGMENT: Final[int] = 1000\n"));
         assert!(rendered.contains("QUEUE_DEFAULT_PRIORITY: Final[int] = 50\n"));
         assert!(rendered.contains("CLUSTER_STORED_VALUE_LIMIT_BYTES: Final[int] = 8388608\n"));

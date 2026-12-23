@@ -60,6 +60,11 @@ mod outcomes_tests;
 mod pure_tests;
 pub mod read;
 pub mod reference;
+#[cfg(test)]
+mod refused_start_input_tests;
+#[cfg(test)]
+mod refused_start_tests;
+pub mod refused_step;
 pub mod resolve;
 #[cfg(test)]
 pub(crate) mod run_by_id_tests;
@@ -84,6 +89,9 @@ pub use model::{
 };
 pub use read::{read_end_hooks, EndHooksRead, EndHooksReadError, EndHooksSubject};
 pub use reference::{EndHookReference, EndHookReferenceError, END_HOOK_REFERENCE_FORMAT};
+pub use refused_step::{
+    RefusedStepEnd, RefusedStepEndError, RefusedStepInput, REFUSED_STEP_END_FORMAT,
+};
 pub use resolve::{
     resolve_end_hook_input, ResolveEndHookInputError, ResolvedEndHookInput, ResolvedEndRequest,
     ResolvedRunEnd, ResolvedRunInput, ResolvedStepEnd, ResolvedStepOutcome, ResolvedStepState,

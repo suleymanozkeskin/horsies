@@ -28,8 +28,9 @@
 #         DURABLE_BODY, BLOCKING_DURABLE_BODY.
 # stop    What asks the body to stop, or the call at which a durable body leaves its wake-up:
 #         NOTHING, TIMEOUT, WAKE_UP_TIME_LIMIT;
-#         OPERATOR_CANCEL       an operator cancels the task run, or the workflow run of a durable body. The next call of
-#                               the durable body then stops it;
+#         OPERATOR_CANCEL       an operator cancels the task run, or the workflow run of a step or of a durable body, with
+#                               its running steps. An inline step gets the stop request of its run. The next call of a
+#                               durable body stops it;
 #         WORKER_DRAIN          the worker gets its signal to stop while the body runs. The next call of a durable body
 #                               then stops it. The worker waits longer than a body goes on for a time. A second worker of
 #                               the app serves before the signal, so a second body starts there;
@@ -405,6 +406,39 @@ does = "GOES_ON_FOR_A_TIME"
 beside = "NOTHING"
 end = "TASK_TIMEOUT"
 then = "RETRY"
+child = "STAYS"
+not_in = { typescript = "an inline step has an async body" }
+
+# The run is cancelled while its step runs. The step gets the stop request, and it ends cancelled when its body ended. The
+# next wake-up runs no code and ends the run.
+[[case]]
+id = "inline_step_stops_at_the_request_of_the_cancel_of_its_run"
+body = "INLINE_STEP"
+stop = "OPERATOR_CANCEL"
+does = "STOPS_AT_THE_REQUEST"
+beside = "NOTHING"
+end = "CANCELLED"
+then = "NOTHING"
+child = "STAYS"
+
+[[case]]
+id = "inline_step_goes_on_after_the_cancel_of_its_run"
+body = "INLINE_STEP"
+stop = "OPERATOR_CANCEL"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "CANCELLED"
+then = "NOTHING"
+child = "STAYS"
+
+[[case]]
+id = "blocking_inline_step_goes_on_after_the_cancel_of_its_run"
+body = "BLOCKING_INLINE_STEP"
+stop = "OPERATOR_CANCEL"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "CANCELLED"
+then = "NOTHING"
 child = "STAYS"
 not_in = { typescript = "an inline step has an async body" }
 

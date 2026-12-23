@@ -41,6 +41,7 @@ use crate::workflow_engine::lifecycle::{
     run_workflow_run_command, CommandAnswer, CommandIssuer, WorkflowRunCommand,
     WorkflowRunCommandAction,
 };
+use crate::workflow_engine::quarantine::UnreadableRecord;
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
 /// The output that the body returns after the command.

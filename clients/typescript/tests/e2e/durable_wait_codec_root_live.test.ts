@@ -6,7 +6,6 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
 import {
@@ -23,11 +22,10 @@ import {
 } from "../../horsies/src/index.ts";
 import type { AnyDurableRunRef } from "../../horsies/src/api/types.ts";
 import type { CodecContext, TaskRunId, ValueCodec } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
+import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 const TEST_TIMEOUT_MS = 120_000;
 
 /** Well above the time of the two workflow runs of the test on a loaded host. */
@@ -61,7 +59,6 @@ const CODEC_SOURCE = [
 
 const WORKER_SOURCE = [
   `import { ChangeOf, Definitions, Duration, Horsies, Retention, TaskRunId, defineDurableFunction, definePublishedValue, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-  `import { checkChildMode, serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};`,
   DEFINITIONS_SOURCE,
   CODEC_SOURCE,
   `const definitions = Definitions({`,
@@ -81,10 +78,6 @@ const WORKER_SOURCE = [
   `    }),`,
   `  ],`,
   `});`,
-  `const childMode = checkChildMode();`,
-  `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
-  `  process.exit(await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions, valueCodec: codec, noticeHandlers: undefined, childProcessStart: undefined, logs: undefined }));`,
-  `}`,
   `const created = Horsies.create(definitions, {`,
   `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
   `  valueCodec: codec,`,
@@ -169,10 +162,7 @@ async function runOfFirstStep(client: Horsies, run: AnyDurableRunRef): Promise<T
 }
 
 describe("a durable function that reads a value of a step of another workflow run through a value codec", () => {
-  // It fails for two causes in the core. A value of a task run comes with no root of its tree, so the client decodes it for
-  // the task run itself. And a task run of a step is not found by its id alone, so today each of the three calls answers
-  // `NOT_READ` with `RUN_NOT_FOUND_MAY_STILL_COMMIT`.
-  test.failing("the wait on the value, the wait on the end and the read decode it for the root of its own tree", async () => {
+  test("the wait on the value, the wait on the end and the read decode it for the root of its own tree", async () => {
     const directory = mkdtempSync(path.join(tmpdir(), "horsies-codec-root-"));
 
     try {

@@ -160,7 +160,7 @@ impl ReplyMembers {
     fn refused_as_dropped(&self) -> impl Iterator<Item = (usize, ChangeMemberRead)> + '_ {
         let dropped = ChangeMemberRefusal::RunDroppedByRetention;
         self.positions.iter().map(move |position| {
-            let refused = StoredChangeAnswer::Refused(dropped);
+            let refused = StoredChangeAnswer::Refused(dropped.clone());
             (*position, ChangeMemberRead::Answered(refused))
         })
     }

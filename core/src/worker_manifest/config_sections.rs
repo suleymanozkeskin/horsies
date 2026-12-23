@@ -16,9 +16,9 @@ use std::collections::BTreeMap;
 
 use crate::core::config::bounded::{BoundedU32, BoundedU64};
 use crate::core::config::worker_profile::{
-    checked_worker_profiles, input, ChildPreload, DrainTimeout, ExecutorThreadsSetting,
-    IsolatedSetting, MemoryLimitSetting, PoolSizeSetting, SharedAsyncSetting, SharedPool,
-    SharedRecycle, SharedThreadSetting, TaskLimitSetting, WorkerProfile,
+    checked_worker_profiles, input, DrainTimeout, ExecutorThreadsSetting, IsolatedSetting,
+    MemoryLimitSetting, PoolSizeSetting, SharedAsyncSetting, SharedPool, SharedRecycle,
+    SharedThreadSetting, TaskLimitSetting, WorkerProfile,
 };
 use crate::core::config::{
     AppConfig, ClusterCapSetting, CustomQueueConfig, PayloadPolicy, QueueMode, RecoveryConfig,
@@ -376,7 +376,6 @@ fn profile_manifest(profile: &WorkerProfile) -> wire::WorkerProfileManifest {
             claimed_per_worker: task_limit(profile.claim.claimed_per_worker),
         },
         drain_timeout_micros: drain_timeout_micros(profile.drain_timeout),
-        preload: preload(profile.preload),
         parent_cpu: profile.parent_cpu,
     }
 }
@@ -480,14 +479,6 @@ fn memory_limit(setting: MemoryLimitSetting) -> wire::MemoryLimit {
             bytes: wire::LimitBytes(bytes),
         },
         MemoryLimitSetting::NoMemoryLimit {} => wire::MemoryLimit::NoLimit,
-    }
-}
-
-fn preload(preload: ChildPreload) -> wire::Preload {
-    match preload {
-        ChildPreload::Library => wire::Preload::Library,
-        ChildPreload::App => wire::Preload::App,
-        ChildPreload::NoPreload => wire::Preload::NoPreload,
     }
 }
 

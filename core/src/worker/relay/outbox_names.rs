@@ -433,17 +433,16 @@ fn map_task_rerun_refusal(refusal: &TaskRerunRefusal, source_id: Uuid) -> CallRe
             code: DeployCode::RunValueUnreadable,
         },
         TaskRerunRefusal::SourceAbsent { reason, .. } => match reason {
-            TaskAbsenceReason::RunNotFound => CallRefusedAtApply::RunNotFound {
-                target_id: source_id,
-            },
-            TaskAbsenceReason::RunDroppedByRetention => CallRefusedAtApply::RunDroppedByRetention {
-                target_id: source_id,
-            },
-            TaskAbsenceReason::RunNotFoundMayStillCommit => {
-                CallRefusedAtApply::RunNotFoundMayStillCommit {
+            // The stored answer never changes, so it does not say that the
+            // run may still commit.
+            TaskAbsenceReason::RunNotFound | TaskAbsenceReason::RunNotFoundMayStillCommit => {
+                CallRefusedAtApply::RunNotFound {
                     target_id: source_id,
                 }
             }
+            TaskAbsenceReason::RunDroppedByRetention => CallRefusedAtApply::RunDroppedByRetention {
+                target_id: source_id,
+            },
         },
         TaskRerunRefusal::KeyConflict { .. }
         | TaskRerunRefusal::RunLimitFull { .. }
@@ -633,18 +632,15 @@ fn map_workflow_rerun_refusal(
             code: DeployCode::RunValueUnreadable,
         },
         WorkflowRerunRefusal::SourceAbsent(reason) => match reason {
-            crate::broker::workflow_reads::WorkflowAbsenceReason::RunNotFound => {
+            // As for the source of a task rerun.
+            crate::broker::workflow_reads::WorkflowAbsenceReason::RunNotFound
+            | crate::broker::workflow_reads::WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
                 CallRefusedAtApply::RunNotFound {
                     target_id: source_id,
                 }
             }
             crate::broker::workflow_reads::WorkflowAbsenceReason::RunDroppedByRetention => {
                 CallRefusedAtApply::RunDroppedByRetention {
-                    target_id: source_id,
-                }
-            }
-            crate::broker::workflow_reads::WorkflowAbsenceReason::RunNotFoundMayStillCommit => {
-                CallRefusedAtApply::RunNotFoundMayStillCommit {
                     target_id: source_id,
                 }
             }
@@ -766,6 +762,7 @@ mod pure_tests {
             role: CodecRole::Input,
             root: CodecRoot::HeldCall(Uuid::from_u128(1)),
             operation: CodecOperation::Decode,
+            crash: crate::core::value_codec::CodecCrash::Panicked,
         }
     }
 

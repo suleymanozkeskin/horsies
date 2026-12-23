@@ -198,7 +198,7 @@ macro_rules! send_holds_async {
 }
 
 macro_rules! async_program {
-    ($module:ident, $execution:expr, $holds:ident, $notify_stop:expr) => {
+    ($module:ident, $execution:expr, $holds:ident, { $($notify_option:tt)* }) => {
         pub mod $module {
             use super::*;
 
@@ -252,7 +252,7 @@ macro_rules! async_program {
                 type Error = NoError;
 
                 fn spec() -> TaskSpec<Self> {
-                    TaskSpec::new($execution, GATED_BODY_TIMEOUT).on_stop_request($notify_stop)
+                    TaskSpec::new($execution, GATED_BODY_TIMEOUT)$($notify_option)*
                 }
 
                 async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
@@ -358,14 +358,9 @@ async_program!(
     isolated,
     Execution::Isolated,
     yes,
-    OnStopRequest::LeaveToBody
+    { .on_stop_request(OnStopRequest::LeaveToBody) }
 );
-async_program!(
-    shared_async,
-    Execution::Shared,
-    no,
-    OnStopRequest::KillAfterGrace
-);
+async_program!(shared_async, Execution::Shared, no, {});
 
 pub mod shared_thread {
     use super::*;

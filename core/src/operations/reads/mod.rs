@@ -35,6 +35,7 @@ pub mod answers;
 pub mod attempts;
 mod context;
 mod convert;
+pub mod definition;
 pub mod history;
 mod history_events;
 pub mod hooks;
@@ -59,6 +60,7 @@ pub use answers::{
     WorkflowPublishedWaitAnswer, WorkflowWaitAnswer,
 };
 pub use attempts::ReadAttempts;
+pub use definition::{ReadWorkflowDefinition, WorkflowOfRun};
 pub use history::ReadHistory;
 pub use hooks::{ReadRunEndHooks, ReadStepEndHooks};
 pub use input::{ReadTaskInput, ReadWorkflowInput};

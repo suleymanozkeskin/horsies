@@ -31,9 +31,10 @@ use crate::broker::core_rows::{
     column, first_row, one_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::{hold_leaf_in, LeafPresence, WorkflowRunLocation};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
-use crate::workflow_engine::change_waiters::{TaskRunLocation, WatchedFact};
+use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::DurableBodyError;
 use crate::workflow_engine::quarantine::{DetailTarget, QuarantineDetail};
 use crate::workflow_engine::signals::target_run::{read_target_run_facts_in, RunRowLock};
@@ -198,36 +199,9 @@ pub(crate) fn not_observed(step_seq: i32, definition: ObservedDefinition<'_>) ->
     })
 }
 
-/// Checks the definition of the run that a change member watches. A target
-/// with no row is not checked: the member records its refusal (the run is not
-/// found, or gone), as a recorded read does.
-///
-/// Errors: as [`require_observed_in`].
-pub(crate) async fn require_observed_target_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    workflow_version_id: i32,
-    step_seq: i32,
-    watched: WatchedFact,
-    deadline: WorkDeadline,
-) -> Result<(), DurableBodyError> {
-    let name = match watched {
-        WatchedFact::WorkflowRun { run, .. } => workflow_name_of(tx, log, run, deadline).await?,
-        WatchedFact::TaskRun { run, .. } => task_name_of(tx, log, run, deadline).await?,
-    };
-    let TargetName::Found(name) = name else {
-        return Ok(());
-    };
-    let definition = match watched {
-        WatchedFact::WorkflowRun { .. } => ObservedDefinition::Workflow { name: &name },
-        WatchedFact::TaskRun { .. } => ObservedDefinition::Task { name: &name },
-    };
-    require_observed_in(tx, log, workflow_version_id, step_seq, definition, deadline).await
-}
-
 /// Checks the definition of the run that received a signal whose reply a
-/// change member waits for. A receiver with no row is not checked, as for
-/// [`require_observed_target_in`].
+/// change member waits for. A receiver with no row is not checked: the member
+/// records its refusal (the run is not found, or gone).
 ///
 /// Errors: as [`require_observed_in`].
 pub(crate) async fn require_observed_receiver_in(
@@ -238,51 +212,64 @@ pub(crate) async fn require_observed_receiver_in(
     receiver: WorkflowRunLocation,
     deadline: WorkDeadline,
 ) -> Result<(), DurableBodyError> {
-    let TargetName::Found(name) = workflow_name_of(tx, log, receiver, deadline).await? else {
+    let WatchedWorkflow::Found { name, .. } =
+        watched_workflow_in(tx, log, receiver, deadline).await?
+    else {
         return Ok(());
     };
     let definition = ObservedDefinition::Workflow { name: &name };
     require_observed_in(tx, log, workflow_version_id, step_seq, definition, deadline).await
 }
 
-/// The definition name of a target run, or its absence.
-enum TargetName {
-    Found(String),
+/// The definition of a workflow run that a ref names by its place.
+pub(crate) enum WatchedWorkflow {
+    Found { name: String, form: WorkflowForm },
     NoRow,
 }
 
-async fn workflow_name_of(
+/// The definition of a task run that a ref names by its place.
+pub(crate) enum WatchedTask {
+    Found { name: String },
+    NoRow,
+}
+
+/// Reads the workflow of the run `run`, with no row lock.
+pub(crate) async fn watched_workflow_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     run: WorkflowRunLocation,
     deadline: WorkDeadline,
-) -> Result<TargetName, BrokerError> {
+) -> Result<WatchedWorkflow, BrokerError> {
     let Some(leaves) = workflow_run_leaves_in(tx, log, run, deadline).await? else {
-        return Ok(TargetName::NoRow);
+        return Ok(WatchedWorkflow::NoRow);
     };
     let facts =
         read_target_run_facts_in(tx, log, &leaves, run, RunRowLock::NoRowLock, deadline).await?;
     Ok(match facts {
-        Some(facts) => TargetName::Found(facts.workflow_name),
-        None => TargetName::NoRow,
+        Some(facts) => WatchedWorkflow::Found {
+            name: facts.workflow_name,
+            form: facts.form,
+        },
+        None => WatchedWorkflow::NoRow,
     })
 }
 
-async fn task_name_of(
+/// Reads the task of the run `run`, with no row lock.
+pub(crate) async fn watched_task_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     run: TaskRunLocation,
     deadline: WorkDeadline,
-) -> Result<TargetName, BrokerError> {
+) -> Result<WatchedTask, BrokerError> {
     let class_id = run.retention_class_id;
     let classes = load_retention_classes_in(tx, log, &[class_id], deadline).await?;
     let Some(&meta) = classes.get(&class_id) else {
-        return Ok(TargetName::NoRow);
+        return Ok(WatchedTask::NoRow);
     };
     let leaf = retention_leaf_name("horsies_task_runs", run.task_run_id, class_id, meta)?;
     match hold_leaf_in(tx, log, &leaf, deadline).await? {
         LeafPresence::Present => {}
-        LeafPresence::Missing => return Ok(TargetName::NoRow),
+        LeafPresence::Missing => return Ok(WatchedTask::NoRow),
     }
     let sql = format!(
         "SELECT tn.name FROM horsies.{leaf} r JOIN horsies.horsies_task_names tn ON tn.task_name_id = r.task_name_id \
@@ -299,13 +286,15 @@ async fn task_name_of(
     )
     .await?;
     match first_row(rows) {
-        Some(row) => Ok(TargetName::Found(row.try_get("name").map_err(|cause| {
-            BrokerError::from(RowDecodeError::Column {
-                statement: "durable_observed_task_name",
-                column: "name",
-                cause,
-            })
-        })?)),
-        None => Ok(TargetName::NoRow),
+        Some(row) => Ok(WatchedTask::Found {
+            name: row.try_get("name").map_err(|cause| {
+                BrokerError::from(RowDecodeError::Column {
+                    statement: "durable_observed_task_name",
+                    column: "name",
+                    cause,
+                })
+            })?,
+        }),
+        None => Ok(WatchedTask::NoRow),
     }
 }

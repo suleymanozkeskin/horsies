@@ -43,7 +43,6 @@ use crate::worker::held_ends::{test_held_ends_on, ClaimGate, EndSubject};
 use crate::worker::liveness::{EndPathStop, EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::relay::relay_same_db_commands;
-use crate::workflow_engine::durable::recorded_calls::RecordedReply;
 use crate::workflow_engine::durable::waits::{
     ReceivedSignal, SignalArrival, WaitFirstAnswer, WaitMember, WaitUntil,
 };
@@ -587,7 +586,7 @@ fn faults_the_reply(
         Box::pin(async move {
             let signal = takes_the_ask(ctx).await?;
             proxy.arm(fault.rule());
-            let _replied = ctx.reply(&signal, REPLY).await?;
+            ctx.reply(&signal, REPLY).await?;
             Ok(DurableBodyResult::Completed(b"null".to_vec()))
         })
     }
@@ -597,8 +596,7 @@ fn faults_the_reply(
 fn replies_then_completes(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
         let signal = takes_the_ask(ctx).await?;
-        let replied = ctx.reply(&signal, REPLY).await?;
-        assert_eq!(replied, RecordedReply::Replied);
+        ctx.reply(&signal, REPLY).await?;
         Ok(DurableBodyResult::Completed(b"null".to_vec()))
     })
 }

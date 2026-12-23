@@ -434,13 +434,6 @@ lost_text!(
     MaybeRerun<R>
 );
 
-impl<W, R> MaybeSignaledOrStarted<W, R, LostReply<RepairBySameCall>> {
-    /// The text of the lost call, for a log line. The key makes the same call again the repair.
-    pub fn to_text(&self) -> String {
-        self.reason.to_string()
-    }
-}
-
 /// A task run ref whose values stay encoded.
 pub type EncodedTaskRunRef = TaskRunRef<EncodedValue, EncodedValue, EncodedError>;
 /// A durable-function run ref whose values stay encoded.
@@ -678,10 +671,10 @@ impl<R: crate::held_apply::HeldRun> HeldCall for DeferredRerun<R> {
     type ApplyOutcome = RerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
 }
 
-held_run_call!(DeferredRerunKeyed<R>, KeyedRerunOutcome<R, HeldRerunReason, OutcomeUnknowable>, rerun_keyed);
+held_run_call!(DeferredRerunKeyed<R>, KeyedRerunOutcome<R, HeldKeyedRerunReason, OutcomeUnknowable>, rerun_keyed);
 /// A held keyed rerun.
 impl<R: crate::held_apply::HeldRun> HeldCall for DeferredRerunKeyed<R> {
-    type ApplyOutcome = KeyedRerunOutcome<R, HeldRerunReason, OutcomeUnknowable>;
+    type ApplyOutcome = KeyedRerunOutcome<R, HeldKeyedRerunReason, OutcomeUnknowable>;
 }
 
 /// A held signal. `R`: the reply type of the signal.
@@ -737,7 +730,8 @@ pub enum EncodedWorkflowRunRef {
 }
 
 /// A run ref of any kind, with its values left encoded: a task run, a durable-function run or a graph run. The
-/// variant says which kind the run has.
+/// variant says which kind the run has. A field of an input or an output can have this type: the JSON form of a
+/// workflow run ref names its form.
 #[derive(Debug, Clone, PartialEq)]
 pub enum AnyRunRef {
     Task(EncodedTaskRunRef),

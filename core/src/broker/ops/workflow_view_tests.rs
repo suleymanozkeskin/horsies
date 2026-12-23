@@ -79,8 +79,7 @@ async fn order_rounds(
         match_key: SignalMatchKey::NoKey,
     });
     for round in 0..rounds {
-        let _published = ctx
-            .publish("stage", format!("\"round {round}\"").as_bytes())
+        ctx.publish("stage", format!("\"round {round}\"").as_bytes())
             .await?;
         let _answer = ctx
             .wait_first(
@@ -132,7 +131,7 @@ async fn two_stages_and_a_new_segment(
     ctx: &mut DurableContext,
 ) -> Result<DurableBodyResult, crate::workflow_engine::durable::DurableBodyError> {
     for stage in ["\"packed\"", "\"sent\""] {
-        let _published = ctx.publish("stage", stage.as_bytes()).await?;
+        ctx.publish("stage", stage.as_bytes()).await?;
     }
     ctx.new_segment(b"{}".to_vec(), None)
 }

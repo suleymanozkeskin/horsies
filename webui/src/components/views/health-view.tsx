@@ -7,9 +7,8 @@ import { useQuery } from '@tanstack/react-query';
 import { CircleCheck, CircleX } from 'lucide-react';
 
 import { Hint } from '@/components/ui/hint';
-import { ErrorState } from '@/components/views/error-state';
 import { FeedPanel } from '@/components/views/feed-panel';
-import { errorText } from '@/components/views/shared';
+import { ReadPart } from '@/components/views/read-states';
 import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
 import { cn } from '@/lib/utils';
 import { getHealth } from '@/services/api';
@@ -83,13 +82,15 @@ export function HealthView(): ReactNode {
           Health
           {failing > 0 && <span className="text-sm text-error">{failing} failing</span>}
         </h1>
-        {query.error !== null && <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />}
-        {query.isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
-        <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,15rem),1fr))] gap-3" aria-label="Health checks">
-          {checks.map(check => (
-            <Tile key={check.name} check={check} />
-          ))}
-        </ul>
+        <ReadPart query={query}>
+          {() => (
+            <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,15rem),1fr))] gap-3" aria-label="Health checks">
+              {checks.map(check => (
+                <Tile key={check.name} check={check} />
+              ))}
+            </ul>
+          )}
+        </ReadPart>
       </div>
       <FeedPanel />
     </div>

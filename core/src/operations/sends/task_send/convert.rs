@@ -118,7 +118,7 @@ impl RefusalOf for SendValidationError {
                 invalid(InvalidCallCode::NameInvalid, CallField::Task)
             }
             SendValidationError::InvalidQueueName { .. } => {
-                invalid(InvalidCallCode::QueueNameInvalid, CallField::Task)
+                invalid(InvalidCallCode::QueueNameInvalid, CallField::Queue)
             }
             SendValidationError::InvalidRetentionClassId { .. } => {
                 invalid(InvalidCallCode::CountOutOfRange, CallField::Retention)

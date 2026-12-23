@@ -138,7 +138,7 @@ pub(super) fn yields(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 /// A body that publishes `"one"` as `status`, then yields.
 pub(super) fn publishes_one(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
-        let _ = ctx.publish("status", b"\"one\"").await?;
+        ctx.publish("status", b"\"one\"").await?;
         Ok(DurableBodyResult::Yield)
     })
 }
@@ -146,8 +146,8 @@ pub(super) fn publishes_one(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 /// A body that publishes `"one"` and then `"two"` as `status`, then yields.
 pub(super) fn publishes_two(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
-        let _ = ctx.publish("status", b"\"one\"").await?;
-        let _ = ctx.publish("status", b"\"two\"").await?;
+        ctx.publish("status", b"\"one\"").await?;
+        ctx.publish("status", b"\"two\"").await?;
         Ok(DurableBodyResult::Yield)
     })
 }

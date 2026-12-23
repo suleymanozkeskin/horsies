@@ -630,7 +630,7 @@ async def test_l43_standby_clock_failover(tier2_env: Tier2FaultEnv) -> None:
         fault=f'Standby clock offset +{expected_offset_s}s + synchronous failover',
         invariant='Zero early stale recovery, zero double-fired schedules, leases hold',
         clients='Python',
-        precondition='Linux Docker host; PostgreSQL 16 synchronous primary+standby; libfaketime offset on the standby',
+        precondition='Linux Docker host; PostgreSQL synchronous primary+standby; libfaketime offset on the standby',
         verdict=dec.verdict,
         calibrated=(timing.name == 'default-bounds'),
         summary=f'{dec.verdict.value} ({dec.reason}): {dec.fault_proof or setup_error or post_fault_error or ""}',

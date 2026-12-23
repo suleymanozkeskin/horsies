@@ -71,6 +71,12 @@ const THROW_BOUNDARIES: readonly ThrowBoundary[] = [
       "throws the `CoreError` or `CoreDefect` that an addon call answered, after the defect rule.",
   },
   {
+    file: "engine/app.ts",
+    function: "loggedCodecCall",
+    reason:
+      "throws on to the core what the value codec of the app threw: the core records the refusal, and the log has the error itself.",
+  },
+  {
     file: "native/load.ts",
     function: "unreachable",
     reason:

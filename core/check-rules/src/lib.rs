@@ -213,8 +213,13 @@ mod tests {
         );
         assert_eq!(names("DECLARED_ERROR_IS_FINAL"), vec![Language::Python]);
         assert_eq!(names("NODE_INPUT_TYPE_MISMATCH"), vec![Language::Python]);
+        assert_eq!(names("TYPE_CANNOT_CROSS_WIRE"), vec![Language::Python]);
         assert_eq!(
             names("DURABLE_BODY_READS_CLOCK"),
+            vec![Language::Python, Language::TypeScript]
+        );
+        assert_eq!(
+            names("BODY_SCAN_BOUND_REACHED"),
             vec![Language::Python, Language::TypeScript, Language::Rust]
         );
     }

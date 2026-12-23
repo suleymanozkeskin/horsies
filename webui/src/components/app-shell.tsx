@@ -23,7 +23,9 @@ import { Capsule, CapsuleSeparator } from '@/components/ui/capsule';
 import { Hint } from '@/components/ui/hint';
 import { useFeedStream, type StreamState } from '@/hooks/use-feed-stream';
 import { useMeta } from '@/hooks/use-meta';
+import { useFleet } from '@/hooks/use-fleet';
 import { useQuarantines } from '@/hooks/use-quarantines';
+import { queueLoads } from '@/lib/queue-load';
 import { ApiError } from '@/lib/http';
 import {
   LEDGER_EMPTY_MESSAGE,
@@ -42,20 +44,33 @@ const NAV = [
   { to: '/health', label: 'Health' },
 ] as const;
 
-/** The number of quarantined runs on the tab of the workflows: each of them
- * waits for an operator. Nothing shows while there is none. */
+/** A number on a tab: things on its page that wait for an operator. */
+function TabCount({ count, color, title, label }: { count: string; color: string; title: string; label: string }): ReactNode {
+  return (
+    <span className="ml-2 inline-flex items-center gap-1 rounded-full border border-hairline-strong px-1.5 text-xs" title={title}>
+      <span className="size-1.5 rounded-full" style={{ background: color }} aria-hidden />
+      <span className="tabular-nums">{count}</span>
+      <span className="sr-only">{label}</span>
+    </span>
+  );
+}
+
+/** The quarantined runs. Nothing shows while there is none. */
 function QuarantineCount(): ReactNode {
   const { entries, hasMore } = useQuarantines(null);
-  if (entries.length === 0) {
-    return null;
-  }
   const count = `${entries.length}${hasMore ? '+' : ''}`;
-  return (
-    <span className="ml-2 inline-flex items-center gap-1 rounded-full border border-hairline-strong px-1.5 text-xs" title={`${count} runs are quarantined and wait for an operator.`}>
-      <span className="size-1.5 rounded-full" style={{ background: 'var(--error-dark)' }} aria-hidden />
-      <span className="tabular-nums">{count}</span>
-      <span className="sr-only">quarantined</span>
-    </span>
+  return entries.length === 0 ? null : (
+    <TabCount count={count} color="var(--error-dark)" title={`${count} runs are quarantined and wait for an operator.`} label="quarantined" />
+  );
+}
+
+/** The queues with work that no worker takes. Nothing shows while there is
+ * none, or while the reading failed: the Workers page says that. */
+export function UnservedCount(): ReactNode {
+  const { data } = useFleet();
+  const count = data === undefined ? 0 : queueLoads(data).filter(queue => queue.gaps.length > 0).length;
+  return count === 0 ? null : (
+    <TabCount count={String(count)} color="var(--error)" title={`No worker takes the work of ${count} ${count === 1 ? 'queue' : 'queues'}.`} label="unserved queues" />
   );
 }
 
@@ -152,6 +167,7 @@ function TopBar({ version }: { version: string }): ReactNode {
             >
               {item.label}
               {item.to === '/workflows' && <QuarantineCount />}
+              {item.to === '/workers' && <UnservedCount />}
             </Link>
           ))}
         </Capsule>

@@ -34,6 +34,20 @@ impl From<TestRuntimeReason> for CaseError {
     }
 }
 
+/// How the body of a case ended. A case can arm a crash point that its work never reaches, or replace one: the driver
+/// reports each point as armed and as fired. So the body gives each end as an `Err`: the runtime then writes such a
+/// point to standard error, and an `Ok` would end the case with a defect.
+enum CaseEnd {
+    Observed(Value),
+    Failed(CaseError),
+}
+
+impl From<TestRuntimeReason> for CaseEnd {
+    fn from(reason: TestRuntimeReason) -> CaseEnd {
+        CaseEnd::Failed(CaseError::from(reason))
+    }
+}
+
 fn not_observed(failure: Value) -> Value {
     json!({"not_observed": failure})
 }
@@ -53,26 +67,31 @@ pub async fn run_case(case: &Case) -> Result<Value, CaseError> {
     let ops = palette::ops(case.mode);
     let definitions = (ops.definitions)();
     let settings = TestSettings::new(url.clone());
-    let observation = TestRuntime::run(definitions, settings, async |runtime| {
-        let driven = match drive(case, &ops, runtime).await {
-            Ok(driven) => driven,
-            Err(failure) => {
-                let failure: DriveFailure = failure;
-                return Ok::<Value, CaseError>(not_observed(failure.json()));
+    let ended: Result<std::convert::Infallible, CaseEnd> =
+        TestRuntime::run(definitions, settings, async |runtime| {
+            let driven = match drive(case, &ops, runtime).await {
+                Ok(driven) => driven,
+                Err(failure) => {
+                    let failure: DriveFailure = failure;
+                    return Err(CaseEnd::Observed(not_observed(failure.json())));
+                }
+            };
+            match observe(case, runtime.app(), &ops, &url, &driven).await {
+                Ok(observation) => Err(CaseEnd::Observed(observation)),
+                Err(failure) => {
+                    let failure: ObserveFailure = failure;
+                    Err(CaseEnd::Observed(not_observed(json!({
+                        "kind": "observe_failure",
+                        "call": failure.call,
+                        "detail": failure.detail,
+                    }))))
+                }
             }
-        };
-        match observe(case, runtime.app(), &ops, &url, &driven).await {
-            Ok(observation) => Ok(observation),
-            Err(failure) => {
-                let failure: ObserveFailure = failure;
-                Ok(not_observed(json!({
-                    "kind": "observe_failure",
-                    "call": failure.call,
-                    "detail": failure.detail,
-                })))
-            }
-        }
-    })
-    .await?;
-    Ok(observation)
+        })
+        .await;
+    match ended {
+        Err(CaseEnd::Observed(observation)) => Ok(observation),
+        Err(CaseEnd::Failed(error)) => Err(error),
+        Ok(never) => match never {},
+    }
 }

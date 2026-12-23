@@ -37,7 +37,11 @@ class CrashPoint(Enum):
     AFTER_WAKE_UP_SLICE_COMMIT = "AFTER_WAKE_UP_SLICE_COMMIT"
     AFTER_FRONTIER_COMMIT = "AFTER_FRONTIER_COMMIT"
     """Just after the commit of newly ready graph nodes."""
+    AFTER_RECORDED_CALL_COMMIT = "AFTER_RECORDED_CALL_COMMIT"
+    """Just after a call of a durable body on another run (a send, a start, a signal, a command, a read) commits with its record."""
     BEFORE_DATABASE_STEP_COMMIT = "BEFORE_DATABASE_STEP_COMMIT"
+    AFTER_SEGMENT_COMMIT = "AFTER_SEGMENT_COMMIT"
+    """Just after a durable run moved to its next segment."""
     AFTER_QUARANTINE_COMMIT = "AFTER_QUARANTINE_COMMIT"
     AFTER_RUN_END_BEFORE_NOTICE = "AFTER_RUN_END_BEFORE_NOTICE"
     """After the commit of the end of a run, before the local telemetry notice."""
@@ -72,7 +76,10 @@ class TestRuntime:
     ) -> None: ...
     async def close(self) -> None:
         """Drops the test schema of the runtime and closes its database connections. `async with runtime:` closes it
-        at the end of the block."""
+        at the end of the block.
+
+        Raises `HorsiesDefect` when a fault that the test armed never happened, or when another armed fault replaced it
+        before it happened. A test that already failed keeps its own exception."""
         # The test runtime's close is a model call where a test runtime is a value (Python, TypeScript).
     @property
     def app(self) -> AsyncHorsies: ...

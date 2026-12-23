@@ -16,9 +16,6 @@
 //!   child of this spawner holds the pid.
 //! - It publishes each child's [`ExitState`] on a `watch` channel that the
 //!   core runtime reads.
-//! - On Linux it can serve spawns by fork from a preload process
-//!   ([`preload`]); the waits of that path are states of this loop, so a
-//!   reap or a kill is never held up by them.
 //! - A child gets on its fds 1 and 2 only the standard output and the
 //!   standard error that the worker had when the process loaded the core,
 //!   or `/dev/null` ([`standard_outputs`]).
@@ -36,7 +33,7 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::{mpsc, Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use tokio::sync::{oneshot, watch};
 
@@ -48,13 +45,10 @@ use standard_outputs::ChildOutputs;
 
 #[cfg(target_os = "linux")]
 mod oom_score;
-mod preload;
 mod standard_outputs;
 
 #[cfg(target_os = "linux")]
 use oom_score::OomScoreRaises;
-
-pub use preload::{PreloadMode, PreloadPlan, PreloadStart, PreloadUnsupported};
 
 /// The name of the spawner thread.
 const SPAWNER_THREAD_NAME: &str = "horsies-spawner";
@@ -197,18 +191,9 @@ enum Request {
         command: ChildCommand,
         reply: oneshot::Sender<Result<SpawnedChild, SpawnError>>,
     },
-    /// A spawn by `exec` alone, also while a preload process runs.
-    SpawnExec {
-        command: ChildCommand,
-        reply: oneshot::Sender<Result<SpawnedChild, SpawnError>>,
-    },
     Kill {
         child: ChildId,
         reply: oneshot::Sender<KillOutcome>,
-    },
-    StartPreload {
-        plan: Box<PreloadPlan>,
-        reply: oneshot::Sender<PreloadStart>,
     },
     Shutdown,
 }
@@ -372,16 +357,6 @@ impl SpawnerHandle {
         answer.await.unwrap_or(Err(SpawnError::SpawnerStopped))
     }
 
-    /// Start a child with `exec`, as [`SpawnerHandle::spawn`] does with no
-    /// preload process: never by a fork from the preload process, also
-    /// while one runs. The handler child starts this way: the preload
-    /// process holds the import of the task children.
-    pub async fn spawn_exec(&self, command: ChildCommand) -> Result<SpawnedChild, SpawnError> {
-        let (reply, answer) = oneshot::channel();
-        self.queue_spawn(Request::SpawnExec { command, reply })?;
-        answer.await.unwrap_or(Err(SpawnError::SpawnerStopped))
-    }
-
     /// Queue a spawn request and wake the spawner thread.
     ///
     /// Errors: [`SpawnError::SpawnerStopped`] after the stop;
@@ -397,32 +372,6 @@ impl SpawnerHandle {
         }
         self.shared.waker.wake();
         Ok(())
-    }
-
-    /// Start the preload process of `plan` and wait until it is ready or its
-    /// start ended (Python `SlotPool._start_preload`): at most
-    /// [`PRELOAD_READY_TIMEOUT`]. The spawner thread serves reaps and kills
-    /// meanwhile. After any answer but `Ready`, every spawn uses `exec`.
-    /// Call once per spawner, before the first spawn.
-    pub async fn start_preload(&self, plan: PreloadPlan) -> PreloadStart {
-        let (reply, answer) = oneshot::channel();
-        {
-            let mut queue = self.shared.lock();
-            match (queue.intake, queue.requests.len() >= MAX_QUEUED_REQUESTS) {
-                (Intake::ShuttingDown, _) => return PreloadStart::SpawnerStopped,
-                (Intake::Open, true) => {
-                    return PreloadStart::StartFailed {
-                        detail: SpawnError::QueueFull.to_string(),
-                    }
-                }
-                (Intake::Open, false) => queue.requests.push_back(Request::StartPreload {
-                    plan: Box::new(plan),
-                    reply,
-                }),
-            }
-        }
-        self.shared.waker.wake();
-        answer.await.unwrap_or(PreloadStart::SpawnerStopped)
     }
 
     /// Send `SIGKILL` to the session of `child`, so the subprocesses of its
@@ -575,7 +524,6 @@ struct SpawnerLoop {
     next_id: u64,
     worker_pid: u32,
     shutting_down: bool,
-    preload: preload::Preload,
     /// What each child gets on its fd 1 and fd 2.
     outputs: ChildOutputs,
     /// The OOM score raise of each child, and the log of its first failure.
@@ -592,7 +540,6 @@ impl SpawnerLoop {
             next_id: 1,
             worker_pid: std::process::id(),
             shutting_down: false,
-            preload: preload::Preload::default(),
             outputs,
             #[allow(clippy::default_constructed_unit_structs)]
             oom_scores: OomScoreRaises::default(),
@@ -600,8 +547,8 @@ impl SpawnerLoop {
     }
 
     /// Serve requests and reap children until a shutdown finds no child
-    /// left. Each pass waits for a request, an exit, input from the preload
-    /// process, the next deadline of the preload path, or [`IDLE_WAIT`].
+    /// left. Each pass waits for a request, an exit, or its bound
+    /// ([`wait_bound`]).
     fn run(mut self) {
         loop {
             self.serve_queued();
@@ -612,13 +559,11 @@ impl SpawnerLoop {
                 .children
                 .values()
                 .any(|child| matches!(child.watch, ChildWatch::Polled));
-            let timeout = wait_bound(any_polled, self.preload.deadline(), Instant::now());
-            let preload_socket = self.preload.socket_fd();
+            let timeout = wait_bound(any_polled);
             let wake = self.watch.wait(
                 self.children
                     .iter()
                     .map(|(id, child)| (id.pid, &child.watch)),
-                preload_socket,
                 timeout,
             );
             match wake {
@@ -628,9 +573,6 @@ impl SpawnerLoop {
                     }
                     for pid in wake.exited {
                         self.reap(pid, ExitReport::ByWatch);
-                    }
-                    if wake.extra_ready {
-                        self.read_preload();
                     }
                 }
                 Err(error) => {
@@ -643,34 +585,20 @@ impl SpawnerLoop {
                 }
             }
             self.reap_polled();
-            self.preload_tick(Instant::now());
         }
     }
 
-    /// Serve every queued request. While a fork request is in flight, spawn
-    /// requests go back to the front of the queue in their order: the
-    /// preload process serves one request at a time.
+    /// Serve every queued request, in order.
     fn serve_queued(&mut self) {
         let requests: Vec<Request> = self.shared.lock().requests.drain(..).collect();
-        let mut held: Vec<Request> = Vec::new();
         for request in requests {
-            match (request, self.preload.is_forking()) {
-                (spawn @ Request::Spawn { .. }, true) => held.push(spawn),
-                (request, _) => self.serve(request),
-            }
-        }
-        if !held.is_empty() {
-            let mut queue = self.shared.lock();
-            for request in held.into_iter().rev() {
-                queue.requests.push_front(request);
-            }
+            self.serve(request);
         }
     }
 
     fn serve(&mut self, request: Request) {
         match request {
-            Request::Spawn { command, reply } => self.spawn_or_fork(command, reply),
-            Request::SpawnExec { command, reply } => {
+            Request::Spawn { command, reply } => {
                 let result = self.spawn(&command);
                 self.answer_spawn(reply, result);
             }
@@ -678,11 +606,7 @@ impl SpawnerLoop {
                 // The requester may have gone away; the kill is sent anyway.
                 let _ = reply.send(self.kill(child));
             }
-            Request::StartPreload { plan, reply } => self.start_preload(*plan, reply),
-            Request::Shutdown => {
-                self.shutting_down = true;
-                self.stop_preload(Instant::now());
-            }
+            Request::Shutdown => self.shutting_down = true,
         }
     }
 
@@ -712,7 +636,6 @@ impl SpawnerLoop {
         let (pid, socket) = exec_child(
             command,
             self.worker_pid,
-            &[],
             &self.outputs,
             &mut self.oom_scores,
         )?;
@@ -730,6 +653,31 @@ impl SpawnerLoop {
             socket,
             exit,
         })
+    }
+
+    /// Register `pid` as a child of this spawner and open its exit watch.
+    /// The error of a watch that could not open is returned; the child is
+    /// polled then.
+    fn register(
+        &mut self,
+        pid: ProcessId,
+    ) -> (ChildId, watch::Receiver<ExitState>, Option<io::Error>) {
+        let (watch, watch_error) = self.watch.watch(pid);
+        let id = ChildId {
+            _serial: self.next_id,
+            pid,
+        };
+        self.next_id += 1;
+        let (exit_tx, exit_rx) = watch::channel(ExitState::Running);
+        self.children.insert(
+            id,
+            LiveChild {
+                watch,
+                exit: exit_tx,
+            },
+        );
+        self.by_pid.insert(pid, id);
+        (id, exit_rx, watch_error)
     }
 
     /// `SIGKILL` to the session of child `id`, by the live child that holds
@@ -795,16 +743,11 @@ impl SpawnerLoop {
 }
 
 /// The bound of one wait of the spawner loop: the poll interval when a
-/// child is polled, else [`IDLE_WAIT`], and never past the next deadline of
-/// the preload path. Pure.
-fn wait_bound(any_polled: bool, preload_deadline: Option<Instant>, now: Instant) -> Duration {
-    let base = match any_polled {
+/// child is polled, else [`IDLE_WAIT`]. Pure.
+const fn wait_bound(any_polled: bool) -> Duration {
+    match any_polled {
         true => POLLED_EXIT_INTERVAL,
         false => IDLE_WAIT,
-    };
-    match preload_deadline {
-        Some(deadline) => base.min(deadline.saturating_duration_since(now)),
-        None => base,
     }
 }
 
@@ -834,8 +777,7 @@ fn try_reap(pid: ProcessId) -> ReapAttempt {
 }
 
 /// `SIGKILL` to the session of an unreaped child. A child that has no
-/// session of its own yet (a forked child before its `setsid`) gets the
-/// signal on its pid.
+/// session of its own gets the signal on its pid.
 fn kill_session(pid: ProcessId) -> KillOutcome {
     // SAFETY: killpg sends a signal; it touches no memory of this process.
     let result = unsafe { libc::killpg(pid.as_pid_t(), libc::SIGKILL) };
@@ -916,13 +858,12 @@ fn above_standard_streams(end: UnixStream) -> io::Result<UnixStream> {
 /// Start the child: socket pair, then `exec`. The child gets the child end
 /// of the socket, `/dev/null` as its standard input, and `outputs` as its
 /// standard output and standard error. The arguments are the command's, the
-/// descriptor number of the child end, the worker pid, then `trailing`. Our
+/// descriptor number of the child end, then the worker pid. Our
 /// copy of the child end closes when this returns. `oom_scores` starts the
 /// process: on Linux the child raises its OOM score before `exec`.
 fn exec_child(
     command: &ChildCommand,
     worker_pid: u32,
-    trailing: &[&str],
     outputs: &ChildOutputs,
     oom_scores: &mut OomScoreRaises,
 ) -> Result<(ProcessId, UnixStream), SpawnError> {
@@ -945,7 +886,6 @@ fn exec_child(
         .args(&command.args)
         .arg(child_fd.to_string())
         .arg(worker_pid.to_string())
-        .args(trailing)
         .stdin(Stdio::null())
         .stdout(stdout)
         .stderr(stderr);
@@ -1050,8 +990,99 @@ pub async fn wait_for_exit(
 
 #[cfg(test)]
 mod tests {
+    use std::io::Read;
+    use std::os::unix::process::ExitStatusExt;
+
     use super::*;
-    use tokio::sync::watch;
+    use crate::worker::executor::supervisor::exit::ChildExit;
+
+    /// The longest wait of a test for a child's bytes or exit.
+    const TEST_WAIT: Duration = Duration::from_secs(20);
+    /// The bytes that a test child writes first on its socket.
+    const CHILD_MARK: &[u8; 6] = b"child_";
+
+    /// A child that writes [`CHILD_MARK`], runs `before_its_end`, and exits 8
+    /// at the EOF of its socket.
+    fn marked_child(before_its_end: &str) -> ChildCommand {
+        ChildCommand {
+            program: crate::test_support::SCRIPT_SHELL.into(),
+            args: vec![
+                "-c".into(),
+                format!(
+                    r#"printf child_ >&"$0"; {before_its_end} dd bs=1 count=1 <&"$0" >/dev/null 2>&1; exit 8"#
+                )
+                .into(),
+            ],
+        }
+    }
+
+    /// Read the mark of `child`, close the parent end of its socket, and
+    /// return its exit.
+    async fn read_mark_and_close(child: SpawnedChild) -> ChildExit {
+        let SpawnedChild {
+            mut socket,
+            mut exit,
+            ..
+        } = child;
+        socket.set_read_timeout(Some(TEST_WAIT)).unwrap();
+        let mut mark = [0_u8; 6];
+        socket.read_exact(&mut mark).unwrap();
+        assert_eq!(&mark, CHILD_MARK);
+        drop(socket);
+        wait_for_exit(&mut exit, TEST_WAIT).await
+    }
+
+    /// A child, with its parent-death signal set on Linux, survives the end
+    /// of a thread that is neither the spawner thread nor the main thread.
+    #[tokio::test]
+    async fn a_child_survives_the_end_of_another_thread() {
+        let spawner = Spawner::start().unwrap();
+        let child = spawner.handle().spawn(marked_child("")).await.unwrap();
+
+        std::thread::spawn(|| ()).join().unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        assert_eq!(*child.exit.borrow(), ExitState::Running);
+        assert_eq!(
+            read_mark_and_close(child).await,
+            ChildExit::Reaped(ReapedExit::ExitedWith(8))
+        );
+        assert_eq!(spawner.stop(TEST_WAIT), SpawnerStopReport::AllReaped);
+    }
+
+    /// One thread reaps children whose subprocesses exit at other times, and
+    /// no exit is lost or taken twice.
+    #[tokio::test]
+    async fn every_exit_is_reaped_once() {
+        let spawner = Spawner::start().unwrap();
+        let handle = spawner.handle();
+        let mut children = Vec::new();
+        for index in 0..4_u32 {
+            let subprocesses = format!("(sleep 0.{index}) & (sleep 0.{}) &", 4 - index);
+            children.push(handle.spawn(marked_child(&subprocesses)).await.unwrap());
+        }
+        for child in children {
+            assert_eq!(
+                read_mark_and_close(child).await,
+                ChildExit::Reaped(ReapedExit::ExitedWith(8))
+            );
+        }
+        assert_eq!(spawner.stop(TEST_WAIT), SpawnerStopReport::AllReaped);
+    }
+
+    /// The kill of a process that leads no session reaches it by its pid.
+    #[test]
+    fn a_child_that_leads_no_session_is_killed_by_its_pid() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exec sleep 60"])
+            .spawn()
+            .unwrap();
+        let pid = ProcessId::new(child.id()).unwrap();
+
+        assert_eq!(kill_session(pid), KillOutcome::Sent);
+
+        assert_eq!(child.wait().unwrap().signal(), Some(libc::SIGKILL));
+    }
 
     /// A spawner whose child count already reaches the limit answers a new
     /// spawn request with the closed `TooManyChildren` refusal, and starts no

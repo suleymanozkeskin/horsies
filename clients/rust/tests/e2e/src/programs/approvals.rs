@@ -420,11 +420,6 @@ pub fn signal_race_definition() -> horsies::DefinitionRef<RaceRef> {
     isolated::SignalRace::definition()
 }
 
-/// The expense graph as a definition a step read takes.
-pub fn expense_definition() -> horsies::DefinitionRef<ExpenseRef> {
-    isolated::ExpenseApproval::definition()
-}
-
 pub fn race_call(mode: Mode, input: RaceIn) -> GraphCall<RaceIn, RaceDone> {
     match mode {
         Mode::Isolated => isolated::race_call(input),

@@ -21,6 +21,7 @@ import { openPlatformPackage } from "#native/platform-open";
 
 import { describeThrown, platformPackageName } from "./addon-file.ts";
 import type { AddonOpen, NativePlatform } from "./addon-file.ts";
+import { BUILD_TEXT } from "./build_text.ts";
 import { impossibleValueDefect } from "./call/impossible-value.ts";
 
 /** The C library of a Linux process. `undetected`: the process report shows neither library. */
@@ -108,16 +109,41 @@ function loadFromPlatformPackage(): AddonLoad {
   }
 }
 
-/** The load outcome of opening the file of `source`. Pure. */
+/**
+ * The load outcome of opening the file of `source`. An addon of another build than the package is a failed load: it reads
+ * the calls of the package in another way, so a worker would take attempts and start no body. Effects: calls `buildText`
+ * of the addon, which gives a constant.
+ */
 export function loadedFrom(source: AddonSource, opened: AddonOpen): AddonLoad {
   switch (opened.kind) {
-    case "opened":
-      return { kind: "loaded", exports: opened.exports, source };
+    case "opened": {
+      const addonBuild = buildTextOf(opened.exports);
+
+      if (addonBuild === BUILD_TEXT) {
+        return { kind: "loaded", exports: opened.exports, source };
+      }
+
+      const found = addonBuild === undefined ? "no build text" : `the build ${JSON.stringify(addonBuild)}`;
+
+      return {
+        kind: "loadFailed",
+        source,
+        cause: `the addon has ${found}, and the package has the build ${JSON.stringify(BUILD_TEXT)}: install horsies and its platform package in one version, or build the addon from the same source`,
+      };
+    }
+
     case "openFailed":
       return { kind: "loadFailed", source, cause: opened.cause };
     default:
       return unreachable(opened);
   }
+}
+
+/** The build text of an addon; `undefined` for an addon from before the check, which gives none. */
+function buildTextOf(exports: object): string | undefined {
+  // SAFETY: every addon that has the member gives it as a function with this signature (`bridge/src/pure.rs`); an older
+  // addon does not have it.
+  return (exports as { readonly buildText?: () => string }).buildText?.();
 }
 
 /** The platform package of a host. Pure. */

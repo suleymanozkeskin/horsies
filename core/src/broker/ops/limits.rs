@@ -231,10 +231,18 @@ impl LimitRunsCursor {
     pub fn parse(text: &str) -> Result<Self, PageRequestError> {
         let wrapped = PageCursorText::parse(text)?;
         let mut reader = BinaryReader::new(&wrapped.0, TextFormKind::PageCursor);
-        if reader.read_u8()? != LIMIT_RUNS_CURSOR_VERSION {
+        let version = reader.read_u8()?;
+        if version == 0 {
             return Err(TextFormError::Malformed {
                 expected: TextFormKind::PageCursor,
-                reason: "limit run cursor version is not 1",
+                reason: "limit run cursor version must be >= 1",
+            }
+            .into());
+        }
+        if version > LIMIT_RUNS_CURSOR_VERSION {
+            return Err(TextFormError::NewerFormat {
+                expected: TextFormKind::PageCursor,
+                version,
             }
             .into());
         }

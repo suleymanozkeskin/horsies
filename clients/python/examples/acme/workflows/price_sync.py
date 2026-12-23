@@ -1,83 +1,53 @@
 # clients/python/examples/acme/workflows/price_sync.py
-"""The routine price sync — the same three tasks as `flash_sale`, opposite policy.
+"""The routine price sync: the tasks of `flash_sale` with a stricter rule.
 
-    publish_cdn     \\
-                     >-- warm_cache_edge     (join='all', no SuccessPolicy)
-    publish_origin  /
+    publish_cdn     --+
+                      +-- warm_cache_edge     (both)
+    publish_origin  --+
 
-Worth reading next to `flash_sale.py`, because the tasks are identical and the
-meaning is not. A flash sale is a marketing event: getting the price out to one
-target is a win, so it declares a `SuccessPolicy` with a case per target and
-joins on `any`. A routine sync is a consistency operation: a price that reached
-the CDN but not origin is a bug waiting to be reported, so it joins on `all`
-and has no success policy — any failure fails the run.
-
-Same tasks, same graph shape, different answer to "what does done mean".
+A price that reached the CDN and not the origin is a fault, so the warm-up
+waits for both publishes, and one failed publish ends the run without success.
 """
 
 from __future__ import annotations
 
-from typing import Any, Final
+from typing import Final
 
-from horsies import (
-    Horsies,
-    OnError,
-    TaskNode,
-    WorkflowDefinition,
-    WorkflowSpec,
-)
+import horsies
+from horsies import AllOf, Execution, GraphBuilder, GraphEnd
 
-from ..app import app
 from ..domain import CacheWarm
-from ..tasks.promotions import publish_cdn, publish_origin, warm_cache_edge
-
-
-class PriceSync(WorkflowDefinition[CacheWarm]):
-    """Publish one SKU's price to every target, then warm the edge."""
-
-    name = 'price_sync'
-    definition_key = 'acme.price_sync.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        campaign_id: str,
-        sku: str,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec[CacheWarm]:
-        """Build a fresh spec for one price sync."""
-        cdn = TaskNode(
-            function=publish_cdn,
-            kwargs={'campaign_id': campaign_id, 'sku': sku},
-            node_id='publish_cdn',
-        )
-        origin = TaskNode(
-            function=publish_origin,
-            kwargs={'campaign_id': campaign_id, 'sku': sku},
-            node_id='publish_origin',
-        )
-        warm = TaskNode(
-            function=warm_cache_edge,
-            kwargs={'campaign_id': campaign_id},
-            waits_for=[cdn, origin],
-            node_id='warm_cache_edge',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[cdn, origin, warm],
-            on_error=OnError.FAIL,
-            output=warm,
-        )
-
-
-_CHECK_CAMPAIGN: Final[str] = 'SYNC-CHECK'
-
-
-@app.check_workflow_builder(
-    cases=[{'campaign_id': _CHECK_CAMPAIGN, 'sku': 'ACME-SKU-0001'}],
+from ..tasks.promotions import (
+    CampaignInput,
+    PublishInput,
+    publish_cdn,
+    publish_origin,
+    warm_cache_edge,
 )
-def build_price_sync(*, campaign_id: str, sku: str) -> WorkflowSpec[CacheWarm]:
-    """Build the routine price-sync DAG."""
-    return PriceSync.build_with(app, campaign_id=campaign_id, sku=sku)
+from . import WORKFLOW_DEADLINE
+from .flash_sale import CampaignParams
+
+_CHECK_PARAMS: Final[CampaignParams] = CampaignParams(
+    campaign_id='SYNC-CHECK', sku='ACME-SKU-0001',
+)
+
+
+@horsies.graph(
+    'price_sync',
+    version=1,
+    execution=Execution.SHARED,
+    deadline=WORKFLOW_DEADLINE,
+    check_inputs=(_CHECK_PARAMS,),
+)
+def price_sync(g: GraphBuilder, params: CampaignParams) -> GraphEnd[CacheWarm]:
+    """Publish one price to each target, then warm the edge."""
+    publish = PublishInput(campaign_id=params.campaign_id, sku=params.sku)
+    cdn = g.task('publish_cdn', publish_cdn, publish)
+    origin = g.task('publish_origin', publish_origin, publish)
+    warm = g.task(
+        'warm_cache_edge',
+        warm_cache_edge,
+        CampaignInput(campaign_id=params.campaign_id),
+        waits_for=AllOf(cdn, origin),
+    )
+    return g.end(output=warm, completes_when=AllOf(warm))

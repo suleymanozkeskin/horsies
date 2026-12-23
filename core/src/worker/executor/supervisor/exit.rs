@@ -183,7 +183,6 @@ impl EndWithoutTask {
                 | ChildExitCode::BadArguments
                 | ChildExitCode::StoppedWithExecutorThreads
                 | ChildExitCode::BootFailed
-                | ChildExitCode::ReparentFailed
                 | ChildExitCode::ProtocolMismatch
                 | ChildExitCode::RunLeaseEnded
                 | ChildExitCode::EnginePanicked

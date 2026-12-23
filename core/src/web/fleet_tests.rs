@@ -383,6 +383,7 @@ async fn write_test_snapshot(
         children_memory_bytes: None,
         pid: 1234,
         cpu_millicores: None,
+        children_cpu_millicores: None,
         attempts_running: 0,
         attempts_claimed: 0,
         wake_ups_running: 0,

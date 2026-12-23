@@ -39,7 +39,8 @@ pub async fn describe(app: &Client, run: &TaskRunRef<String, (), horsies::NoErro
 | `app.input(&run)` | `Ok(input)`, typed from the run ref. |
 | `app.attempts(&task_run)` | `Ok(Vec<AttemptFacts>)`: `Open`, `ReleasedAtDrain` or `Ended`, with the end and exit facts. |
 | `app.steps(&workflow_run, PageRequest::first(n))` | `Ok(Page<StepFacts>)` of step facts: `Open`, `Ended`, `Skipped`, `Released`. |
-| `app.step(&workflow_run, step, Definition::definition())` | One step of a durable function by 1-based number, or one node of a graph by id. |
+| `app.step(&workflow_run, step, Definition::definition())` | One step of a durable function by 1-based number, or one node of a graph by id. A step of another definition, or of none, gives `InvalidCall` with the code `StepOfAnotherDefinition`. A send step and a start step run no definition: `app.steps` gives the run that they made. |
+| `app.step(&graph_run, node, SIGNAL)` | One signal wait node of a graph: `Ok(payload)`, or `NotCompleted` with `SignalWaitTimedOut`, `CancelledByWorkflowEnding` or `NodeSkipped`. |
 | `app.history(&workflow_run, PageRequest::first(n))` | The events of a workflow run with UTC times, in order. |
 | `app.end_hooks(&workflow_run)` | `EndHooksAnswer::Found(runs)` or `SubjectNotEnded`. |
 | `app.published(&run, VALUE)` | `PublishedAnswer::Published(value)` or `NotPublishedYet`. |
@@ -84,7 +85,7 @@ pub async fn list_not_completed(app: &Client) -> Result<Vec<RunSummary>, String>
 ```
 
 - Filters: `RunFilter::task_runs()` (open task runs), `workflow_runs()`, `quarantined()`, `not_completed_task_runs()`, `not_completed_workflow_runs()`, `live_task_runs()` (the task runs that a worker holds: claimed, running and cancelling), `children_of(&run)`, `steps_of(&run)` and `reruns_of(&run)`.
-- Narrow a filter with `.definition(Definition::definition())`, `.name("x")`, `.task_state(..)`, `.workflow_state(..)`, `.end(RunEndKind)`, `.reasons(&[..])` and `.before(timestamp)`. `.name("x")` matches every registered version of a definition; `.definition(..)` of a workflow matches one version.
+- Narrow a filter with `.definition(Definition::definition())`, `.name("x")`, `.task_state(..)`, `.workflow_state(..)`, `.end(RunEndKind)`, `.reasons(&[..])` and `.before(timestamp)`. `.name("x")` matches every registered version of a definition; `.definition(..)` of a workflow matches one version. A run is in a state or it ended: a filter with a state and an `end` is a defect (a panic).
 - `PageRequest::first(size)` and `PageRequest::after(cursor, size)`: size is 1 to 1,000. Page until `next_page` is `None`. A bounded scan can give a short or empty page while `next_page` is set (`RunPage::scan_limit_reached`): keep paging.
 - Completed task runs are not in the list: read them from the event feed. Pass `.before(..)` from `app.ops().database_time().await` to pin a snapshot while you page.
 - `RunSummary` is `RunSummary::Task(..)` or `RunSummary::Workflow(..)`; a `match` on it names both.

@@ -374,3 +374,20 @@ fn a_limit_member_role_other_than_holder_or_waiter_is_refused_and_never_a_waiter
     let no_time = member_standing_of(1, 7, None).expect_err("a holder with no time");
     assert!(no_time.contains("place 7"), "{no_time}");
 }
+
+#[test]
+fn a_cursor_of_a_newer_version_is_not_a_malformed_cursor() {
+    use crate::broker::repeat::PageCursorText;
+    use crate::catalog::InvalidCallCode;
+
+    let code_of = |version: u8| {
+        let text = PageCursorText(vec![version, 1, 0, 0])
+            .to_text()
+            .expect("text");
+        super::limits::LimitRunsCursor::parse(&text)
+            .expect_err("no cursor of this version")
+            .invalid_call_code()
+    };
+    assert_eq!(code_of(0), InvalidCallCode::TextFormMalformed);
+    assert_eq!(code_of(2), InvalidCallCode::TextFromNewerFormat);
+}

@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (62 variants) + PROCESS_LOSS_CODES (8 variants)
+// 1. BuiltInCode (63 variants) + PROCESS_LOSS_CODES (8 variants)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -64,6 +64,9 @@ pub enum BuiltInCode {
     /// The end of an inline step was not written, because a database call of
     /// its wake-up failed.
     InlineStepStoppedByDatabaseFailure,
+    /// The body of a database step went on after a refused call or a failed
+    /// statement of its transaction, so its writes could only roll back.
+    StepTransactionAborted,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
@@ -141,7 +144,7 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 ];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 62] = [
+    pub const ALL: [Self; 63] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -151,6 +154,7 @@ impl BuiltInCode {
         Self::TaskStuck,
         Self::InlineStepStoppedByWakeUpTimeLimit,
         Self::InlineStepStoppedByDatabaseFailure,
+        Self::StepTransactionAborted,
         Self::AttemptCrashedItsChildProcess,
         Self::AttemptLostWithSharedChildProcess,
         Self::AttemptLostWhenReusedChildProcessDied,
@@ -217,6 +221,7 @@ impl BuiltInCode {
             Self::TaskStuck => "TASK_STUCK",
             Self::InlineStepStoppedByWakeUpTimeLimit => "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
             Self::InlineStepStoppedByDatabaseFailure => "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
+            Self::StepTransactionAborted => "STEP_TRANSACTION_ABORTED",
             Self::AttemptCrashedItsChildProcess => "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
             Self::AttemptLostWithSharedChildProcess => "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
             Self::AttemptLostWhenReusedChildProcessDied => {
@@ -290,6 +295,7 @@ impl BuiltInCode {
             "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" => {
                 Some(Self::InlineStepStoppedByDatabaseFailure)
             }
+            "STEP_TRANSACTION_ABORTED" => Some(Self::StepTransactionAborted),
             "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" => Some(Self::AttemptCrashedItsChildProcess),
             "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" => {
                 Some(Self::AttemptLostWithSharedChildProcess)
@@ -951,7 +957,7 @@ impl TransientCode {
 impl_str_code_boilerplate!(TransientCode, "TransientCode");
 
 // ---------------------------------------------------------------------------
-// 7. DeployCode (70 variants)
+// 7. DeployCode (71 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of a deployment failure (retry after deployment change).
@@ -1029,10 +1035,11 @@ pub enum DeployCode {
     DatabaseServerVersionUnsupported,
     WakeUpRouteNotRegistered,
     TaskNotQueued,
+    DatabaseConnectionVariableRefused,
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 71] = [
+    pub const ALL: [Self; 72] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1104,6 +1111,7 @@ impl DeployCode {
         Self::DatabaseServerVersionUnsupported,
         Self::WakeUpRouteNotRegistered,
         Self::TaskNotQueued,
+        Self::DatabaseConnectionVariableRefused,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1187,6 +1195,7 @@ impl DeployCode {
             Self::DatabaseServerVersionUnsupported => "DATABASE_SERVER_VERSION_UNSUPPORTED",
             Self::WakeUpRouteNotRegistered => "WAKE_UP_ROUTE_NOT_REGISTERED",
             Self::TaskNotQueued => "TASK_NOT_QUEUED",
+            Self::DatabaseConnectionVariableRefused => "DATABASE_CONNECTION_VARIABLE_REFUSED",
         }
     }
 
@@ -1275,6 +1284,7 @@ impl DeployCode {
             "DATABASE_SERVER_VERSION_UNSUPPORTED" => Some(Self::DatabaseServerVersionUnsupported),
             "WAKE_UP_ROUTE_NOT_REGISTERED" => Some(Self::WakeUpRouteNotRegistered),
             "TASK_NOT_QUEUED" => Some(Self::TaskNotQueued),
+            "DATABASE_CONNECTION_VARIABLE_REFUSED" => Some(Self::DatabaseConnectionVariableRefused),
             _ => None,
         }
     }
@@ -1283,7 +1293,7 @@ impl DeployCode {
 impl_str_code_boilerplate!(DeployCode, "DeployCode");
 
 // ---------------------------------------------------------------------------
-// 8. InvalidCallCode (45 variants)
+// 8. InvalidCallCode (50 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of an invalid call rejected at the client boundary.
@@ -1339,10 +1349,11 @@ pub enum InvalidCallCode {
     CallStorageMismatch,
     InputNotJson,
     IdGenerationFailed,
+    TextHasNul,
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 49] = [
+    pub const ALL: [Self; 50] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -1392,6 +1403,7 @@ impl InvalidCallCode {
         Self::CallStorageMismatch,
         Self::InputNotJson,
         Self::IdGenerationFailed,
+        Self::TextHasNul,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1445,6 +1457,7 @@ impl InvalidCallCode {
             Self::CallStorageMismatch => "CALL_STORAGE_MISMATCH",
             Self::InputNotJson => "INPUT_NOT_JSON",
             Self::IdGenerationFailed => "ID_GENERATION_FAILED",
+            Self::TextHasNul => "TEXT_HAS_NUL",
         }
     }
 
@@ -1499,6 +1512,7 @@ impl InvalidCallCode {
             "CALL_STORAGE_MISMATCH" => Some(Self::CallStorageMismatch),
             "INPUT_NOT_JSON" => Some(Self::InputNotJson),
             "ID_GENERATION_FAILED" => Some(Self::IdGenerationFailed),
+            "TEXT_HAS_NUL" => Some(Self::TextHasNul),
             _ => None,
         }
     }
@@ -3521,15 +3535,15 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 62);
+        assert_eq!(BuiltInCode::ALL.len(), 63);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
         assert_eq!(QuarantineReason::ALL.len(), 18);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 71);
-        assert_eq!(InvalidCallCode::ALL.len(), 49);
+        assert_eq!(DeployCode::ALL.len(), 72);
+        assert_eq!(InvalidCallCode::ALL.len(), 50);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
@@ -3692,6 +3706,7 @@ mod tests {
         assert!(!BuiltInCode::SignalWaitTimedOut.is_retryable_by_policy());
         assert!(BuiltInCode::UnhandledException.is_retryable_by_policy());
         assert!(BuiltInCode::TaskTimeout.is_retryable_by_policy());
+        assert!(BuiltInCode::StepTransactionAborted.is_retryable_by_policy());
     }
 
     #[test]

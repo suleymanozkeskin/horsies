@@ -1,6 +1,6 @@
-//! Each field of a child frame and of a preload frame is checked: a frame
-//! whose metadata field is changed is refused as malformed, never read with a
-//! guessed value. Each form of a child frame round trips.
+//! Each field of a child frame is checked: a frame whose metadata field is
+//! changed is refused as malformed, never read with a guessed value. Each
+//! form of a child frame round trips.
 
 use std::num::NonZeroU64;
 
@@ -520,6 +520,7 @@ fn a_result_body_that_is_not_utf8_is_refused() {
 fn every_boot_cause_round_trips_with_any_detail() {
     let mut causes = vec![
         ReportedBootCause::AppLoadFailed,
+        ReportedBootCause::AnotherAppServed,
         ReportedBootCause::ChildPoolSetupFailed,
         ReportedBootCause::TaskLoopCreateFailed,
         ReportedBootCause::ThreadStartRefused,
@@ -697,22 +698,4 @@ fn a_number_that_is_not_finite_is_not_json() {
         ),
         "{decoded:?}"
     );
-}
-
-/// Python `TestPreloadFrames::test_bad_metadata_is_refused`.
-#[test]
-fn bad_preload_metadata_is_refused() {
-    for meta in [
-        "",
-        "{",
-        r#"{"kind":"unknown"}"#,
-        r#"{"kind":"child_forked"}"#,
-        r#"{"kind":"child_forked","pid":"1"}"#,
-        r#"{"kind":"fork_failed","reason":1}"#,
-    ] {
-        assert!(
-            decode_preload_frame(meta.as_bytes(), b"").is_err(),
-            "{meta:?}"
-        );
-    }
 }

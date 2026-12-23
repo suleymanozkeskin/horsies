@@ -574,6 +574,11 @@ class GraphBuilder:
 @final
 class RunEndHookInput[In, T, E]:
     """The input of a workflow-run end hook: the run, its input, and how it ended."""
+    @classmethod
+    def for_check(cls, *, input: In, end: ChildOutcome[T, E] | NotCompleted[EndJoinNotMet]) -> RunEndHookInput[In, T, E]:
+        """A sample for the `check_inputs` of a graph that a run end hook starts, for example
+        `RunEndHookInput[Order, int, Never].for_check(input=order, end=Completed(2))`. `run` is a ref with an id of zeros and no
+        workflow name. A sample is no input of a call."""
     @property
     def run(self) -> DurableRunRef[In, T, E] | GraphRunRef[In, T]: ...
     @property
@@ -587,6 +592,13 @@ class RunEndHookInput[In, T, E]:
 class StepEndHookInput[In, T, E]:
     """The input of a step end hook: the workflow run, the 1-based `step`, its input, and how it ended
     (`NotCompleted(ChildStepReleased)` when the parent ended and released the child run of the step)."""
+    @classmethod
+    def for_check(
+        cls, *, input: In, end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]
+    ) -> StepEndHookInput[In, T, E]:
+        """A sample for the `check_inputs` of a graph that a step end hook starts, for example
+        `StepEndHookInput[Order, int, Never].for_check(input=order, end=Completed(2))`: step 1 of a run with an id of zeros.
+        A sample is no input of a call."""
     @property
     def run(self) -> WorkflowRunId: ...
     @property

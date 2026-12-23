@@ -842,6 +842,7 @@ async fn durable_turn(
         wake_up_time_limit: context.remaining_wake_up_time(),
         phase: context.phase.clone(),
         cancel: context.cancel.clone(),
+        work_came: context.work_came.clone(),
         cancel_grace: turn.cancel_grace,
         notice_pump: Arc::clone(&turn.core.pools),
         hook_targets: Arc::clone(&turn.core.hook_targets),

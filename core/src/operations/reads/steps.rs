@@ -4,7 +4,9 @@
 //! steps of the page, and one more, in one snapshot: the cost of one page does not
 //! grow with the steps of the run.
 //! `step` reads one step and checks that it is a step of the definition that
-//! the ref names.
+//! the call names: the task or the workflow that the step runs, or the signal
+//! that a signal wait node waits for. Each other step is a step of no
+//! definition: its value is of another type than the caller reads.
 
 #![deny(
     clippy::too_many_lines,
@@ -16,8 +18,9 @@
 )]
 
 use crate::broker::workflow_reads::{
-    read_workflow_step, read_workflow_steps_in_range, StepRange, StepSelector,
-    WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepRecord, WorkflowStepsReadOutcome,
+    read_workflow_step, read_workflow_steps_in_range, StepDefinitionRead, StepFailureCode,
+    StepRange, StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepRecord,
+    WorkflowStepsReadOutcome,
 };
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
@@ -33,13 +36,14 @@ use crate::operations::reads::target::{
     check_workflow_definition, task_detail, workflow_detail, ExpectedDefinition, ExpectedForm,
     ExpectedWorkflow,
 };
+use crate::operations::wire::families::reads::codes::step_kind_text;
 use crate::operations::wire::families::reads::{StepAddress, StepDefinition};
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
 use crate::refusal::{
-    CallField, Failure, NameKind, NamedTarget, RefusalCode, RefusalKind, RunId, SubjectTarget,
-    TaskRunId, WorkflowRunId,
+    CallField, Failure, RefusalCode, RefusalKind, RegisteredName, RunId, SubjectTarget, TaskRunId,
+    WorkflowRunId,
 };
 
 /// `steps`: one page of the steps of a workflow run.
@@ -52,7 +56,8 @@ pub struct ReadSteps {
 }
 
 /// `step`: one step of a workflow run, by its address, as a step of
-/// `definition` (a task or a child workflow).
+/// `definition` (a task, a child workflow, or the signal of a signal wait
+/// node).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReadStep {
     pub run: WorkflowRunId,
@@ -97,13 +102,14 @@ async fn read_steps(on: &Connected, op: ReadSteps) -> Result<StepsPage, Failure>
         definition: &op.expected,
         form: op.form,
     };
-    check_workflow_definition(&ctx, call, op.run, expected).await?;
+    let located = check_workflow_definition(&ctx, call, op.run, expected).await?;
+    let class = located.map(|location| location.retention_class_id);
     let range = StepRange::After {
         after: window.after().unwrap_or(0),
         at_most: window.items_to_read(),
     };
     let (pool, log, run) = (ctx.pool(), ctx.log(), op.run.uuid());
-    let read = read_workflow_steps_in_range(pool, log, run, None, range, codec_of(on))
+    let read = read_workflow_steps_in_range(pool, log, run, class, range, codec_of(on))
         .await
         .map_err(|error| read_failure(call, error))?;
     match read {
@@ -158,68 +164,141 @@ fn step_value_present(record: &WorkflowStepRecord) -> Result<(), Failure> {
     }
 }
 
-/// Checks that the run of the step is a run of the definition that the ref
-/// names. A step with no run yet names no definition, so it passes.
-async fn check_step_definition(
-    on: &Connected,
-    ctx: &ReadContext,
-    record: &WorkflowStepRecord,
-    definition: &NamedTarget,
-) -> Result<(), Failure> {
-    let expected = ExpectedDefinition::Named(definition.name.clone());
-    let wrong_definition = |found: Failure| match found {
+/// The refusal of a step that is no step of the definition that the call
+/// names. Pure.
+fn step_of_another_definition(detail: &str) -> Failure {
+    invalid_call(
+        InvalidCallCode::StepOfAnotherDefinition,
+        CallField::Step,
+        detail,
+    )
+}
+
+/// `failure` of the read of the run of a step, as a failure of the read of the
+/// step: a run of another definition is a step of another definition. Pure.
+fn failure_of_the_run(failure: Failure) -> Failure {
+    match failure {
         Failure::Refused {
             kind: RefusalKind::RunOfAnotherDefinition { .. },
             detail,
             ..
-        } => invalid_call(
-            InvalidCallCode::StepOfAnotherDefinition,
-            CallField::Step,
-            detail.as_str(),
-        ),
+        } => step_of_another_definition(detail.as_str()),
         other @ (Failure::Refused { .. } | Failure::Defect(_)) => other,
-    };
-    match (
-        record.task_run_id,
-        record.child_workflow_run_id,
-        definition.kind,
-    ) {
-        (Some(task), None, NameKind::Task) => {
-            task_detail(on, ctx, CallName::Step, TaskRunId::new(task), &expected)
+    }
+}
+
+/// Checks that the step is a step of the definition that the call names.
+///
+/// The node of a graph run names its definition, also before the node runs. A
+/// step of a durable function that runs work is checked by the name of its
+/// run. A step whose work never started (its run limit or its depth refused
+/// it) has no run: only the kind of its definition is checked, and it has no
+/// value.
+///
+/// Errors: `STEP_OF_ANOTHER_DEFINITION`; the failure of the read of the run.
+async fn check_step_definition(
+    on: &Connected,
+    ctx: &ReadContext,
+    record: &WorkflowStepRecord,
+    named: &StepDefinition,
+) -> Result<(), Failure> {
+    match (&record.definition, named) {
+        (StepDefinitionRead::TaskNode { task: found }, StepDefinition::Task(name))
+        | (StepDefinitionRead::WorkflowNode { workflow: found }, StepDefinition::Workflow(name))
+        | (StepDefinitionRead::SignalNode { signal: found }, StepDefinition::Signal(name)) => {
+            node_definition_is(found, name)
+        }
+        (StepDefinitionRead::TaskStep, StepDefinition::Task(name)) => {
+            let Some(run) = record.task_run_id else {
+                return Ok(());
+            };
+            let expected = ExpectedDefinition::Named(name.clone());
+            task_detail(on, ctx, CallName::Step, TaskRunId::new(run), &expected)
                 .await
                 .map(drop)
-                .map_err(wrong_definition)
+                .map_err(failure_of_the_run)
         }
-        (None, Some(child), NameKind::Workflow) => workflow_detail(
-            on,
-            ctx,
-            CallName::Step,
-            WorkflowRunId::new(child),
-            // The name decides: a workflow name has one form.
-            ExpectedWorkflow {
+        (StepDefinitionRead::WorkflowStep, StepDefinition::Workflow(name)) => {
+            let Some(run) = record.child_workflow_run_id else {
+                return Ok(());
+            };
+            let expected = ExpectedDefinition::Named(name.clone());
+            let expected = ExpectedWorkflow {
                 definition: &expected,
+                // The name decides: a workflow name has one form.
                 form: ExpectedForm::Any,
-            },
+            };
+            workflow_detail(on, ctx, CallName::Step, WorkflowRunId::new(run), expected)
+                .await
+                .map(drop)
+                .map_err(failure_of_the_run)
+        }
+        (StepDefinitionRead::NoDefinition, _) => Err(step_with_no_definition(record)),
+        (
+            StepDefinitionRead::TaskNode { .. } | StepDefinitionRead::TaskStep,
+            StepDefinition::Workflow(_) | StepDefinition::Signal(_),
         )
-        .await
-        .map(drop)
-        .map_err(wrong_definition),
-        (None, None, _) => Ok(()),
-        (Some(_), Some(_), _)
         | (
-            Some(_),
-            None,
-            NameKind::Workflow | NameKind::Schedule | NameKind::Queue | NameKind::RunLimit,
+            StepDefinitionRead::WorkflowNode { .. } | StepDefinitionRead::WorkflowStep,
+            StepDefinition::Task(_) | StepDefinition::Signal(_),
         )
         | (
-            None,
-            Some(_),
-            NameKind::Task | NameKind::Schedule | NameKind::Queue | NameKind::RunLimit,
-        ) => Err(invalid_call(
-            InvalidCallCode::StepOfAnotherDefinition,
-            CallField::Step,
-            "the step is a step of another kind of definition than the ref names",
+            StepDefinitionRead::SignalNode { .. },
+            StepDefinition::Task(_) | StepDefinition::Workflow(_),
+        ) => Err(step_of_another_definition(
+            "the step is a step of another kind of definition than the call names",
         )),
+    }
+}
+
+/// The refusal of a step that runs no task and no workflow and waits for no
+/// signal. Its text names the kind of the step, the code of its failure when it
+/// failed (no typed read gives that code), and the call that gives its facts
+/// and its run. Pure.
+fn step_with_no_definition(record: &WorkflowStepRecord) -> Failure {
+    let kind = step_kind_text(record.kind);
+    let code = match &record.outcome {
+        Some(WorkflowStepOutcomeRead::Failed { code, .. }) => Some(code.as_str()),
+        Some(WorkflowStepOutcomeRead::SystemFailure { code, .. }) => Some(match code {
+            StepFailureCode::BuiltIn(code) => code.as_str(),
+            StepFailureCode::Workflow(cause) => cause.as_str(),
+        }),
+        Some(
+            WorkflowStepOutcomeRead::Succeeded { .. }
+            | WorkflowStepOutcomeRead::SignalConsumed { .. }
+            | WorkflowStepOutcomeRead::Cancelled { .. }
+            | WorkflowStepOutcomeRead::DeadlinePassed { .. }
+            | WorkflowStepOutcomeRead::EndJoinNotMet { .. }
+            | WorkflowStepOutcomeRead::EndJoinNotMetErased(_)
+            | WorkflowStepOutcomeRead::NodeSkipped { .. }
+            | WorkflowStepOutcomeRead::ChildStepReleased { .. },
+        )
+        | None => None,
+    };
+    let failed = match code {
+        Some(code) => format!("; it failed with {code}"),
+        None => String::new(),
+    };
+    let elsewhere = match record.task_run_id.or(record.target_workflow_run_id) {
+        Some(_) => "read the run of this step from `app.steps`",
+        None => "read the facts of this step from `app.steps`",
+    };
+    step_of_another_definition(&format!(
+        "the step is a {kind} and runs no task and no workflow{failed}; {elsewhere}"
+    ))
+}
+
+/// Checks that `found`, the task, the workflow or the signal of the node of a
+/// graph, is the one that the call names. Pure.
+///
+/// Errors: `STEP_OF_ANOTHER_DEFINITION` with both names.
+fn node_definition_is(found: &str, named: &RegisteredName) -> Result<(), Failure> {
+    match found == named.as_str() {
+        true => Ok(()),
+        false => Err(step_of_another_definition(&format!(
+            "the definition of the node is {found:?}, and the call names {:?}",
+            named.as_str()
+        ))),
     }
 }
 
@@ -230,21 +309,21 @@ async fn read_step(on: &Connected, op: ReadStep) -> Result<PublicWorkflowStep, F
         definition: &op.expected,
         form: op.form,
     };
-    check_workflow_definition(&ctx, call, op.run, expected).await?;
+    let located = check_workflow_definition(&ctx, call, op.run, expected).await?;
     let read = read_workflow_step(
         ctx.pool(),
         ctx.log(),
         op.run.uuid(),
         op.step.selector(),
-        None,
+        located.map(|location| location.retention_class_id),
         codec_of(on),
     )
     .await
     .map_err(|error| read_failure(call, error))?;
     match read {
         WorkflowStepReadOutcome::Found(record) => {
+            check_step_definition(on, &ctx, &record, &op.definition).await?;
             step_value_present(&record)?;
-            check_step_definition(on, &ctx, &record, op.definition.target()).await?;
             Ok(PublicWorkflowStep::from(&record))
         }
         WorkflowStepReadOutcome::StepNotRecordedYet => Err(Failure::refused(

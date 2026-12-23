@@ -280,7 +280,6 @@ def test_a_child_is_started_with_the_interpreter_of_the_parent_and_the_child_mod
             'program': sys.executable,
             'args': ['-X', 'dev', '-W', 'default', '-m', 'horsies.core.worker.child_main', '--app', 'package.module:app'],
         },
-        'preload': None,
         'log_level': 'INFO',
     }
     monkeypatch.delenv('HORSIES_APP_LOCATOR')

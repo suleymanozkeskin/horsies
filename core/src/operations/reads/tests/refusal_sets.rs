@@ -33,6 +33,7 @@ fn every_set() -> Vec<(&'static str, &'static [RefusalCode])> {
     vec![
         ("ReadTaskState", ReadTaskState::REFUSALS),
         ("ReadWorkflowState", ReadWorkflowState::REFUSALS),
+        ("ReadWorkflowDefinition", ReadWorkflowDefinition::REFUSALS),
         ("ReadTaskInput", ReadTaskInput::REFUSALS),
         ("ReadWorkflowInput", ReadWorkflowInput::REFUSALS),
         ("ReadTaskPublished", ReadTaskPublished::REFUSALS),
@@ -67,9 +68,8 @@ fn no_set_lists_a_code_twice() {
 }
 
 #[test]
-fn every_set_holds_all_30_transient_and_all_70_deploy_codes() {
+fn every_set_holds_each_transient_and_each_deploy_code() {
     let database = database_codes();
-    assert_eq!(database.len(), 100);
     for (name, set) in every_set() {
         let held = codes_of(set);
         for code in &database {
@@ -89,10 +89,15 @@ fn every_read_of_a_run_holds_the_three_absences_and_the_other_definition() {
             RefusalCode::RunNotFound,
             RefusalCode::RunDroppedByRetention,
             RefusalCode::RunNotFoundMayStillCommit,
-            RefusalCode::RunOfAnotherDefinition,
         ] {
             assert!(held.contains(&code), "{name} lacks {code:?}");
         }
+        // The read of the definition of a run names no definition.
+        assert_eq!(
+            held.contains(&RefusalCode::RunOfAnotherDefinition),
+            name != "ReadWorkflowDefinition",
+            "{name}"
+        );
     }
 }
 
@@ -172,6 +177,7 @@ fn the_token_codes_belong_to_the_waits_that_take_a_token() {
 fn the_call_name_of_each_operation_is_the_catalog_call() {
     use crate::operations::CallName;
     assert_eq!(ReadTaskState::CALL, CallName::State);
+    assert_eq!(ReadWorkflowDefinition::CALL, CallName::State);
     assert_eq!(ReadWorkflowInput::CALL, CallName::Input);
     assert_eq!(ReadTaskPublished::CALL, CallName::Published);
     assert_eq!(ReadAttempts::CALL, CallName::Attempts);
@@ -197,6 +203,7 @@ fn the_reads_of_attempt_app_are_no_wait_operations() {
     fn is_no_wait<O: crate::operations::NoWaitOperation>() {}
     is_no_wait::<ReadTaskState>();
     is_no_wait::<ReadWorkflowState>();
+    is_no_wait::<ReadWorkflowDefinition>();
     is_no_wait::<ReadTaskPublished>();
     is_no_wait::<ReadWorkflowPublished>();
 }

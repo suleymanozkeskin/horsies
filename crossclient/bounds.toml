@@ -164,6 +164,18 @@ uses = [
 ]
 
 [[bound]]
+name = "LOGGED_EXCEPTION_GROUP_LEVELS_MAXIMUM"
+value = 10
+unit = "levels"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The exception groups inside each other whose members the report of a raised body shows in the log. It is `max_group_depth` of `traceback.TracebackException` of the standard library, so the report is as deep as the traceback that Python prints. A deeper group is named with the count of its members."
+reason_source = "clients/python/horsies/core/exception_text.py (the comment of the constant)"
+uses = [
+  { language = "python", file = "clients/python/horsies/core/exception_text.py", name = "_MAX_GROUP_DEPTH", expr = "10" },
+]
+
+[[bound]]
 name = "DECLARED_TYPE_PARTS_MAXIMUM"
 value = 10000
 unit = "count"
@@ -378,53 +390,6 @@ status = "open"
 question = "How long the Python child waits for its host thread at shutdown. At the bound the child exits with the thread running (it is a daemon thread). No reason is written."
 uses = [
   { language = "python", file = "clients/python/horsies/core/worker/child_main.py", name = "_HOST_THREAD_JOIN_TIMEOUT_SECONDS", expr = "2.0" },
-]
-
-[[bound]]
-name = "PRELOAD_REPARENT_WAIT"
-value = 1
-unit = "seconds"
-kind = "TIMING"
-status = "open"
-question = "How long the preloaded Python child waits until its parent is the worker (the intermediate parent exits first). At the bound the child exits with `reparent_failed_exit_code`. No reason is written for 1 s; a loaded machine may need more."
-uses = [
-  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_REPARENT_WAIT_SECONDS", expr = "1.0" },
-]
-
-[[bound]]
-name = "PRELOAD_REPARENT_POLL"
-value = 0.002
-unit = "seconds"
-kind = "ENGINE_TUNING"
-status = "reasoned"
-reason = "The sleep between two checks of the parent pid while the child waits to be reparented. A shorter sleep shortens the wait by at most this time and costs a few more checks; the wait ends at `PRELOAD_REPARENT_WAIT`; chosen, no constraint, change freely."
-reason_source = "the loop in clients/python/horsies/core/worker/preload_main.py (the value changes only the delay of the loop)"
-uses = [
-  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_REPARENT_POLL_SECONDS", expr = "0.002" },
-]
-
-[[bound]]
-name = "PRELOAD_READ_CHUNK_BYTES"
-value = 4096
-unit = "bytes"
-kind = "ENGINE_TUNING"
-status = "reasoned"
-reason = "The size of one `recv` on the preload socket; the frame reader keeps the bytes until a frame is complete, so the size changes only the number of reads; chosen, no constraint, change freely."
-reason_source = "the frame read loop in clients/python/horsies/core/worker/preload_main.py (`push_bytes` after each `recv`)"
-uses = [
-  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_READ_CHUNK_BYTES", expr = "4096" },
-]
-
-[[bound]]
-name = "PRELOAD_PID_READ_BYTES"
-value = 32
-unit = "bytes"
-kind = "ENGINE_TUNING"
-status = "reasoned"
-reason = "The size of one read of the grandchild pid text from the pipe; the loop reads until end of data, so the size changes only the number of reads; chosen, no constraint, change freely."
-reason_source = "the read loop of `_fork_grandchild` in clients/python/horsies/core/worker/preload_main.py"
-uses = [
-  { language = "python", file = "clients/python/horsies/core/worker/preload_main.py", name = "_PID_READ_BYTES", expr = "32" },
 ]
 
 [[bound]]
@@ -782,6 +747,42 @@ uses = [
 ]
 
 [[bound]]
+name = "STORED_PATTERN_MAX_BYTES"
+value = 8192
+unit = "bytes"
+kind = "STORAGE"
+status = "reasoned"
+reason = "The longest stored form of a schedule pattern, its JSON text. Each cron expression of 255 bytes fits: the longest term for its size, a weekday range such as `3-3,`, has 70 bytes in the stored form, so the longest stored form has less than 5,000 bytes."
+reason_source = "core/baseline/0001_schema.sql (`horsies_schedule_definitions_shape`: `octet_length(pattern) BETWEEN 1 AND 8192`)"
+uses = [
+  { language = "core", file = "core/src/worker/scheduler/calculator.rs", name = "STORED_PATTERN_MAX_BYTES", expr = "8_192" },
+]
+
+[[bound]]
+name = "GRAPH_CHECK_INPUT_MAXIMUM"
+value = 100
+unit = "count"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The most check inputs of one graph version: the check runs the builder one time for each, so the bound limits the time of one check."
+reason_source = "spec/model/definitions.toml (`check_inputs`, 1..100)"
+uses = [
+  { language = "core", file = "core/src/check/inputs.rs", name = "GRAPH_CHECK_INPUT_MAXIMUM", expr = "100" },
+]
+
+[[bound]]
+name = "DEFINITION_LIST_MAXIMUM"
+value = 10000
+unit = "count"
+kind = "RESOURCE"
+status = "reasoned"
+reason = "The most entries of each list of `Definitions` (tasks, workflow versions, schedules)."
+reason_source = "spec/model/definitions.toml (`tasks`, `workflows`, `schedules`, 0..10,000)"
+uses = [
+  { language = "core", file = "core/src/check/inputs.rs", name = "DEFINITION_LIST_MAXIMUM", expr = "10_000" },
+]
+
+[[bound]]
 name = "MAX_WORKFLOW_VERSION"
 value = 32767
 unit = "version"
@@ -1072,8 +1073,8 @@ reason = "The position of each weekday of a closed enum, Monday 0 to Sunday 6 (`
 language = "python"
 file = "clients/python/horsies/_runs.py"
 scopes = ["WORKER_EXIT_CODE_NUMBERS"]
-values = [2, 3, 4, 5, 6, 64]
-reason = "The process exit codes of the worker, one number per code of the closed set `WorkerExitCode` (0 to 6, and 64 for a usage error, `EX_USAGE` of sysexits.h)."
+values = [2, 3, 4, 5, 6, 64, 70]
+reason = "The process exit codes of the worker, one number per code of the closed set `WorkerExitCode` (0 to 6, 64 for a usage error, `EX_USAGE` of sysexits.h, and 70 for a worker that a defect ended, `EX_SOFTWARE`)."
 
 [[structural]]
 language = "python"
@@ -1109,13 +1110,6 @@ file = "clients/python/horsies/core/codec.py"
 scopes = ["to_json_native", "_epoch_micros", "_decode_returned_outcome_envelope"]
 values = [86400, 1000000]
 reason = "Unit factors: seconds per day, microseconds per second."
-
-[[structural]]
-language = "python"
-file = "clients/python/horsies/core/codec.py"
-scopes = ["ValueCodecBridgeAdapter._build_context"]
-values = [3]
-reason = "The length of the prefix `sc_` or `hc_` of a codec root."
 
 [[structural]]
 language = "python"
@@ -1450,6 +1444,13 @@ file = "clients/typescript/horsies/src/tools/bin.ts"
 scopes = ["MODULE_IMPORT_FAILED_EXIT_STATUS", "USAGE_INVALID_EXIT_STATUS"]
 values = [6, 64]
 reason = "The process exit codes of the worker command before `serve`: 6 when the import of the module raised, and 64 for a command line called wrong (`EX_USAGE` of sysexits.h)."
+
+[[structural]]
+language = "typescript"
+file = "clients/typescript/horsies/src/tools/bin.ts"
+scopes = ["CHECK_CRASHED_EXIT_STATUS"]
+values = [70]
+reason = "The process exit code of a check that an error ended (`EX_SOFTWARE` of sysexits.h)."
 
 [[structural]]
 language = "typescript"
