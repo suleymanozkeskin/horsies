@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import importlib
 import itertools
 import json
@@ -108,10 +109,29 @@ class _OpenTelemetryNotInstalled:
     cause: str
 
 
-def _load_opentelemetry() -> tuple[ModuleType, ModuleType] | _OpenTelemetryNotInstalled:
-    """The modules `opentelemetry.trace` and `opentelemetry.propagate`, or `_OpenTelemetryNotInstalled`."""
+@dataclass(frozen=True, slots=True)
+class _OpenTelemetryModules:
+    """The modules of the OpenTelemetry API that a send reads."""
+
+    trace: ModuleType
+    propagate: ModuleType
+    metrics: ModuleType
+
+
+@functools.cache
+def _load_opentelemetry() -> _OpenTelemetryModules | _OpenTelemetryNotInstalled:
+    """The OpenTelemetry modules of this process, or `_OpenTelemetryNotInstalled`.
+
+    The first call of a process imports them, and each later call gets the same answer: Python does not keep a failed
+    import, so without this each send would search the import path again. An app build does not call it, so a process
+    that sends nothing loads no OpenTelemetry module.
+    """
     try:
-        return importlib.import_module('opentelemetry.trace'), importlib.import_module('opentelemetry.propagate')
+        return _OpenTelemetryModules(
+            trace=importlib.import_module('opentelemetry.trace'),
+            propagate=importlib.import_module('opentelemetry.propagate'),
+            metrics=importlib.import_module('opentelemetry.metrics'),
+        )
     except ImportError as error:
         return _OpenTelemetryNotInstalled(str(error))
 
@@ -125,13 +145,12 @@ def _active_trace() -> tuple[uuid.UUID, str] | None:
     loaded = _load_opentelemetry()
     if isinstance(loaded, _OpenTelemetryNotInstalled):
         return None
-    trace_api, propagate = loaded
-    span_context = trace_api.get_current_span().get_span_context()
+    span_context = loaded.trace.get_current_span().get_span_context()
     if not span_context.is_valid:
         return None
     carrier: dict[str, str] = {}
     try:
-        propagate.inject(carrier)
+        loaded.propagate.inject(carrier)
     except Exception as error:
         _report_propagator_failure(error)
         return None
@@ -221,8 +240,11 @@ class ProducerMetrics:
         _ = self._ensure_instruments()
 
     def _ensure_instruments(self) -> bool:
+        loaded = _load_opentelemetry()
+        if isinstance(loaded, _OpenTelemetryNotInstalled):
+            return False
         try:
-            metrics: Any = importlib.import_module('opentelemetry.metrics')
+            metrics: Any = loaded.metrics
             get_provider: Any = getattr(metrics, 'get_meter_provider', None)
             provider: object = get_provider() if callable(get_provider) else None
             if self._enabled and (provider is None or provider is self._provider):

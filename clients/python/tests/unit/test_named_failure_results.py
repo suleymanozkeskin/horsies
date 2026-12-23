@@ -6,10 +6,12 @@ import importlib
 import os
 import socket
 import subprocess
+from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType
 
 import pytest
+from opentelemetry import metrics, propagate, trace
 
 from horsies.core import docs_fetcher
 from horsies.core.worker import child_launch, child_main
@@ -18,8 +20,7 @@ from horsies.core.docs_fetcher import GitReady, GitUnavailable
 from horsies.core.docs_fetcher import _probe_git  # pyright: ignore[reportPrivateUsage]
 from horsies.core.worker.arguments import BadArguments
 from horsies.core.worker.child_entry import MODULE_KIND, SCRIPT_KIND, ChildStart
-# SAFETY: the tests pin the private result contracts of these functions; no public name exposes them
-from horsies.core.telemetry import _OpenTelemetryNotInstalled, _active_trace, _load_opentelemetry  # pyright: ignore[reportPrivateUsage]
+from horsies.core.telemetry import _OpenTelemetryModules, _OpenTelemetryNotInstalled, _active_trace, _load_opentelemetry  # pyright: ignore[reportPrivateUsage]  # SAFETY: the tests pin the private result contract; no public name exposes it
 # SAFETY: the tests pin the private result contracts of these functions; no public name exposes them
 from horsies.core.worker.child_launch import _read_child_words  # pyright: ignore[reportPrivateUsage]
 # SAFETY: the tests pin the private result contracts of these functions; no public name exposes them
@@ -150,6 +151,15 @@ def test_child_words_that_no_child_can_use_name_what_was_wrong(words: list[str])
 # --- telemetry: OpenTelemetry that cannot be imported
 
 
+@pytest.fixture
+def opentelemetry_not_looked_up() -> Iterator[None]:
+    """The process has not looked for OpenTelemetry yet, and the answer of the test does not stay after it."""
+    _load_opentelemetry.cache_clear()
+    yield
+    _load_opentelemetry.cache_clear()
+
+
+@pytest.mark.usefixtures('opentelemetry_not_looked_up')
 def test_load_opentelemetry_names_an_import_error(monkeypatch: pytest.MonkeyPatch) -> None:
     def cannot_import(name: str) -> ModuleType:
         raise ImportError(f'no module named {name}')
@@ -159,6 +169,7 @@ def test_load_opentelemetry_names_an_import_error(monkeypatch: pytest.MonkeyPatc
     assert _load_opentelemetry() == _OpenTelemetryNotInstalled('no module named opentelemetry.trace')
 
 
+@pytest.mark.usefixtures('opentelemetry_not_looked_up')
 def test_active_trace_is_none_when_opentelemetry_cannot_be_imported(monkeypatch: pytest.MonkeyPatch) -> None:
     def cannot_import(name: str) -> ModuleType:
         raise ImportError(f'no module named {name}')
@@ -168,11 +179,11 @@ def test_active_trace_is_none_when_opentelemetry_cannot_be_imported(monkeypatch:
     assert _active_trace() is None
 
 
-def test_load_opentelemetry_gives_the_trace_and_propagate_modules() -> None:
+@pytest.mark.usefixtures('opentelemetry_not_looked_up')
+def test_load_opentelemetry_gives_the_modules_that_a_send_reads() -> None:
     loaded = _load_opentelemetry()
 
-    assert not isinstance(loaded, _OpenTelemetryNotInstalled)
-    assert [module.__name__ for module in loaded] == ['opentelemetry.trace', 'opentelemetry.propagate']
+    assert loaded == _OpenTelemetryModules(trace=trace, propagate=propagate, metrics=metrics)
 
 
 # --- child_main: the best-effort write of the boot failure frame
