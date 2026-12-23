@@ -8,6 +8,7 @@ export type QueryTopic =
   | 'health'
   | 'limit-runs'
   | 'meta'
+  | 'names'
   | 'paused-queues'
   | 'quarantines'
   | 'recent-tasks'
@@ -79,6 +80,8 @@ export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
     // The feed has no event for a pause of a queue; the command that pauses it
     // reads the pauses again.
     case 'paused-queues':
+    // A name is registered when a worker starts with it, which is no event.
+    case 'names':
     case 'meta':
       return false;
   }

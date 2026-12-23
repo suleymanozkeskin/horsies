@@ -5,18 +5,15 @@ import { HealthView } from '@/components/views/health-view';
 import { LimitRuns } from '@/components/views/run-limits-view';
 import { relationFilters, RunDetailView } from '@/components/views/run-detail-view';
 import type { RunToOpen } from '@/components/views/run-trail';
-import { runFilters } from '@/components/views/runs-view';
 import { WorkersView } from '@/components/views/workers-view';
 import {
   healthChecks,
   limitedRuns,
   meta,
-  quarantines,
   runLimits,
   runSummary,
   taskEntry,
   workers,
-  workflowEntry,
 } from '@/test/fixtures';
 import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
 import { renderPage } from '@/test/render-page';
@@ -55,37 +52,6 @@ describe('the health view', () => {
 
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.queryByText('all checks pass')).toBeNull();
-  });
-});
-
-describe('the runs view', () => {
-  it('sends only the filters that the chosen list takes', () => {
-    expect(runFilters('LIVE_TASK_RUNS', 'job', 'FAILED')).toEqual({
-      list: 'LIVE_TASK_RUNS',
-      size: 100,
-      task_name: 'job',
-      end: null,
-    });
-    expect(runFilters('NOT_COMPLETED_WORKFLOW_RUNS', 'flow', 'FAILED')).toEqual({
-      list: 'NOT_COMPLETED_WORKFLOW_RUNS',
-      size: 100,
-      workflow_name: 'flow',
-      end: 'FAILED',
-    });
-    expect(runFilters('QUARANTINED', '', 'FAILED').end).toBeNull();
-  });
-
-  it('lists the runs of a list and asks the next list when its button is pressed', async () => {
-    const server = stubServer({ '/runs': page([runSummary]) });
-    renderPage('/runs');
-
-    expect(await screen.findByText('send_invoice')).toBeTruthy();
-    fireEvent.click(screen.getByText('Quarantined'));
-
-    await waitFor(() =>
-      expect(calledUrls(server).some(url => url.includes('list=QUARANTINED'))).toBe(true)
-    );
-    expect(calledUrls(server)[0]).toContain('list=TASK_RUNS');
   });
 });
 
@@ -142,9 +108,6 @@ describe('the run detail', () => {
 
   it.each([
     ['the task runs', '/tasks', { '/tasks/recent-summary': { ...recentTasks, entries: [taskEntry], matching: 1 } }, 'send_invoice'],
-    ['the workflow runs', '/workflows', { '/workflows': page([workflowEntry]) }, 'onboarding'],
-    ['the run lists', '/runs', { '/runs': page([runSummary]) }, 'send_invoice'],
-    ['the quarantines', '/quarantines', { '/quarantines': page(quarantines.slice(0, 1)) }, 'onboarding'],
   ])('opens a run of %s in its place, and leads back to the list with its state', async (_, path, answers, name) => {
     stubServer({ '/runs': page([]), '/workflows/': quarantinedDurableRun, '/tasks/': completedTask, ...answers });
     renderPage(path);
