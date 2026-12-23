@@ -40,6 +40,7 @@ use super::{
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{DeadlineCause, InvalidCallCode, QuarantineReason};
+use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::task::DeadlineScope;
@@ -102,6 +103,22 @@ async fn start_two(
         task_name: "work.echo".to_owned(),
         items: vec![item(b"1".to_vec(), None), item(input, deadline)],
         items_after: 0,
+    };
+    heard(ctx.start_steps(batch).await)
+}
+
+/// The first item of a list with one item more than a list may have.
+async fn start_a_part_of_too_many(ctx: DurableContextHandle) -> String {
+    let batch = DurableTaskBatch {
+        task_name: "work.echo".to_owned(),
+        items: vec![DurableTaskBatchItem {
+            plain_input: b"1".to_vec(),
+            priority_override: None,
+            limit_key_json: None,
+            end_hooks: Vec::new(),
+            deadline: None,
+        }],
+        items_after: WAIT_MEMBER_MAXIMUM,
     };
     heard(ctx.start_steps(batch).await)
 }
@@ -192,8 +209,8 @@ fn starts_with_a_deadline_of_zero_length() -> Vec<Refused> {
     ]
 }
 
-/// Calls that name what the segment or the workflow does not have, a list of steps
-/// with no item, and a reply over the limit of a stored value.
+/// Calls that name what the segment or the workflow does not have, lists of steps
+/// with too few or too many items, and a reply over the limit of a stored value.
 fn calls_on_what_is_not_there() -> Vec<Refused> {
     vec![
         Refused::new(
@@ -207,6 +224,11 @@ fn calls_on_what_is_not_there() -> Vec<Refused> {
                 };
                 Box::pin(async move { heard(ctx.start_steps(nothing).await) })
             },
+        ),
+        Refused::new(
+            ContextCallName::StartSteps,
+            InvalidCallCode::CountOutOfRange,
+            |ctx| Box::pin(start_a_part_of_too_many(ctx)),
         ),
         Refused::new(
             ContextCallName::StopSteps,

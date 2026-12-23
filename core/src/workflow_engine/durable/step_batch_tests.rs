@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use super::host_contract_tests::journal;
 use super::tests::DurableFixture;
+use super::waits::{WaitMember, WaitUntil};
 use super::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableHandle,
     DurableRunOptions, DurableTaskBatch, DurableTaskBatchItem, DurableTaskRequest,
@@ -422,4 +423,47 @@ async fn a_crash_between_two_groups_keeps_the_first_and_the_replay_starts_the_re
     let steps = journal(&fx, run).await;
     let numbers: Vec<i32> = steps.iter().map(|(step_seq, _, _)| *step_seq).collect();
     assert_eq!(numbers, [1, 2, 3, 4], "each item has one step");
+}
+
+/// The body of a run that starts a list of `count` items in calls of 1,000, and waits for
+/// all of them.
+async fn starts_and_waits_for_all(
+    ctx: &mut DurableContext,
+    count: usize,
+) -> Result<DurableBodyResult, DurableBodyError> {
+    let mut left = numbered(count);
+    let mut members = Vec::with_capacity(count);
+    while !left.is_empty() {
+        let later = left.split_off(left.len().min(1_000));
+        let steps = ctx.start_tasks(batch(left, later.len())).await?;
+        members.extend(steps.into_iter().map(WaitMember::Step));
+        left = later;
+    }
+    let _ended = ctx.wait_all(&members, &[], WaitUntil::NoTimeBound).await?;
+    Ok(DurableBodyResult::Completed(b"null".to_vec()))
+}
+
+/// The wait is a step too, so a segment of 10,000 steps has room for a list of 9,999 with
+/// its wait. After a list of 10,000 the wait has no room.
+#[tokio::test]
+async fn the_widest_segment_holds_a_list_of_9_999_steps_with_its_wait() {
+    for (count, has_room) in [(9_999, true), (10_000, false)] {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+        let outcome = turn(&fx, &begun, 10_000, move |ctx| {
+            Box::pin(starts_and_waits_for_all(ctx, count))
+        })
+        .await;
+        let suspends = matches!(outcome, DurableTurnOutcome::Suspend { .. });
+        let is_full = matches!(
+            outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::SegmentFull,
+                ..
+            }
+        );
+        assert_eq!((suspends, is_full), (has_room, !has_room), "{outcome:?}");
+        assert_eq!(journal(&fx, run).await.len(), 10_000, "{count} items");
+    }
 }
