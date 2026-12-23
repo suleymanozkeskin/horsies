@@ -124,6 +124,9 @@ export function stepSpans(step: Step, times: StepTimes | undefined, nowMs: numbe
   ];
 }
 
+/** The spans without the wait for other nodes: the time of the step itself. */
+export const workSpans = (spans: Span[]): Span[] => spans.filter(({ phase }) => phase !== 'before start');
+
 /** The turns of the code in time order, with the one that runs now. A turn that
  * was lost with its worker recorded no end of its own. */
 export function turnSpans(run: WorkflowRun, turns: WakeUpTurn[], isLost: (turn: WakeUpTurn) => boolean, nowMs: number): Span[] {
@@ -366,13 +369,18 @@ export function stepSubject(step: Step, taken: Map<number, Signal>, waitsFor: Ma
 
 // ---- the whole drawing ----
 
+/** The steps of the child runs that the reader opened, by the id of the run. */
+export type ChildTimes = ReadonlyMap<string, { detail: WorkflowDetail; timing: StepTiming }>;
+
 export interface TimelineRow {
+  /** The child run that the step belongs to. `null`: the run of the drawing. */
+  childRunId: string | null;
   step: Step;
   subject: string;
   attempts: number;
   spans: Span[];
-  /** From the record of the step to its end, or to the time of the drawing. */
-  wholeMs: number;
+  /** The time of the step itself. */
+  workMs: number;
   /** The signal that ended the wait. `null`: none did, or it arrived before
    * the start of the axis. */
   signal: Signal | null;
@@ -380,14 +388,15 @@ export interface TimelineRow {
 
 export interface Timeline {
   axis: TimeAxis;
-  /** The turns of the code. */
+  /** The turns of the code. Empty for a graph: it has no code of its own. */
   code: Span[];
   /** The published values. */
   publishes: Step[];
   /** The signals that no wait has taken. */
   keptSignals: Signal[];
   rows: TimelineRow[];
-  /** How many earlier steps have no row. */
+  /** How many steps have no row: the last nodes of a graph, the earlier steps
+   * of a durable function. */
   hiddenRows: number;
 }
 
@@ -408,32 +417,68 @@ function axisStart(detail: WorkflowDetail, segments: SegmentSpan[], rows: Timeli
   return rows.length > 0 ? firstRow : instantMs(detail.wake_ups[0]?.began_at ?? detail.run.started_at);
 }
 
-/** The timeline of a run at `nowMs`, with the newest `shown` steps. */
-export function runTimeline(detail: WorkflowDetail, timing: StepTiming, isLost: (turn: WakeUpTurn) => boolean, nowMs: number, shown: number): Timeline {
-  const { run, steps, signals, wake_ups: turns } = detail;
+/** One row for each step that takes time, in the order of the record. */
+function rowsOf(detail: WorkflowDetail, timing: StepTiming, childRunId: string | null, nowMs: number): TimelineRow[] {
   const names = new Map((detail.graph ?? []).map(node => [node.step_seq, node.node_id]));
-  const taken = takenSignals(signals);
+  const taken = takenSignals(detail.signals);
   const waitsFor = new Map(detail.open_waits.map(wait => [wait.step_seq, wait.signal_names]));
   const times = new Map(timing.steps.map(step => [step.step_seq, step]));
-  const drawn = steps.filter(step => !isInstant(step));
-  const rows = drawn.slice(-shown).map(step => ({
-    step,
-    subject: names.get(step.step_seq) ?? stepSubject(step, taken, waitsFor),
-    attempts: times.get(step.step_seq)?.attempts.length ?? 0,
-    spans: stepSpans(step, times.get(step.step_seq), nowMs),
-    wholeMs: (step.ended_at === null ? nowMs : instantMs(step.ended_at)) - instantMs(step.recorded_at),
-    signal: taken.get(step.step_seq) ?? null,
-  }));
-  const hiddenRows = drawn.length - rows.length;
-  const startMs = axisStart(detail, segmentSpans(run, turns, nowMs), rows, hiddenRows);
+  return detail.steps
+    .filter(step => names.has(step.step_seq) || !isInstant(step))
+    .map(step => {
+      const spans = stepSpans(step, times.get(step.step_seq), nowMs);
+      return {
+        childRunId,
+        step,
+        subject: names.get(step.step_seq) ?? stepSubject(step, taken, waitsFor),
+        attempts: times.get(step.step_seq)?.attempts.length ?? 0,
+        spans,
+        workMs: spansMs(workSpans(spans)),
+        signal: taken.get(step.step_seq) ?? null,
+      };
+    });
+}
+
+/** The rows of nodes in the order of their start; one that did not start is
+ * last. */
+function byStart(rows: TimelineRow[]): TimelineRow[] {
+  const startMs = ({ step }: TimelineRow): number => (step.started_at === null ? Number.MAX_VALUE : instantMs(step.started_at));
+  return [...rows].sort((a, b) => startMs(a) - startMs(b) || a.step.step_seq - b.step.step_seq);
+}
+
+/** Puts the steps of each opened child run under the row of its node. */
+const withChildRows = (rows: TimelineRow[], childTimes: ChildTimes, nowMs: number): TimelineRow[] =>
+  rows.flatMap(row => {
+    const runId = row.step.child_workflow_run_id;
+    const child = runId === null ? undefined : childTimes.get(runId);
+    return child === undefined ? [row] : [row, ...byStart(rowsOf(child.detail, child.timing, runId, nowMs))];
+  });
+
+/** The timeline of a run at `nowMs`, with at most `shown` of its own steps: the
+ * first nodes of a graph, the newest steps of a durable function. */
+export function runTimeline(
+  detail: WorkflowDetail,
+  timing: StepTiming,
+  childTimes: ChildTimes,
+  isLost: (turn: WakeUpTurn) => boolean,
+  nowMs: number,
+  shown: number
+): Timeline {
+  const { run, steps, signals, wake_ups: turns } = detail;
+  const isGraph = run.form === 'GRAPH';
+  const all = rowsOf(detail, timing, null, nowMs);
+  const own = isGraph ? byStart(all).slice(0, shown) : all.slice(-shown);
+  const rows = withChildRows(own, childTimes, nowMs);
+  const hiddenRows = all.length - own.length;
+  const startMs = isGraph ? instantMs(run.started_at) : axisStart(detail, segmentSpans(run, turns, nowMs), own, hiddenRows);
   const endMs = run.ended_at === null ? nowMs : instantMs(run.ended_at);
   const isInView = (at: string): boolean => instantMs(at) >= startMs;
-  const code = turnSpans(run, turns, isLost, nowMs).filter(({ toMs }) => toMs > startMs);
+  const code = isGraph ? [] : turnSpans(run, turns, isLost, nowMs).filter(({ toMs }) => toMs > startMs);
   return {
     axis: timeAxis(startMs, endMs, [...code, ...rows.flatMap(row => row.spans)]),
     code,
     publishes: steps.filter(step => step.kind === 'PUBLISHED_VALUE' && isInView(step.recorded_at)),
-    keptSignals: signals.filter(signal => signal.consumed_by_step_seq === null && isInView(signal.arrived_at)),
+    keptSignals: isGraph ? [] : signals.filter(signal => signal.consumed_by_step_seq === null && isInView(signal.arrived_at)),
     rows: rows.map(row => ({ ...row, signal: row.signal !== null && isInView(row.signal.arrived_at) ? row.signal : null })),
     hiddenRows,
   };

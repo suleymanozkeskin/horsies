@@ -1,7 +1,10 @@
+import { useState } from 'react';
+
 import { fireEvent, render, screen, within } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import { cardTime, cardWords, edgeKey, edgeState, foundNodes, RunGraph, wrapped } from '@/components/views/run-graph';
+import type { Span } from '@/lib/run-timeline';
 import type { GraphNode, Step } from '@/types/api';
 
 const START = '2026-12-12T10:00:00.000000Z';
@@ -106,45 +109,42 @@ describe('the search and the jumps', () => {
   });
 });
 
+/** The graph with a selection, as its page holds it. */
+function Selectable({ graph, steps, spansOf = new Map(), chain = [] }: { graph: GraphNode[]; steps: Step[]; spansOf?: ReadonlyMap<number, Span[]>; chain?: number[] }) {
+  const [selected, setSelected] = useState<number | null>(null);
+  return <RunGraph graph={graph} steps={steps} spansOf={spansOf} chain={chain} nowMs={NOW_MS} selected={selected} onSelect={setSelected} />;
+}
+
 describe('the drawing', () => {
-  const card = (name: RegExp): HTMLElement => screen.getByLabelText(name, { selector: 'a, [role=img]' });
+  const card = (name: RegExp): HTMLElement => screen.getByRole('button', { name });
+  const selected = (): string[] =>
+    screen.queryAllByRole('button', { pressed: true }).map(each => each.getAttribute('aria-label')!.split(':')[0]!);
 
-  it('has a card for each node, and a card with a run opens it', () => {
-    const onOpen = vi.fn();
-    render(<RunGraph graph={GRAPH} steps={STEPS} onOpen={onOpen} />);
-
+  it('has a card for each node, and a click selects it', () => {
+    render(<Selectable graph={GRAPH} steps={STEPS} />);
     expect(screen.getByText('4 nodes')).toBeTruthy();
+    expect(selected()).toEqual([]);
     fireEvent.click(card(/^pack: child workflow, started/));
-    expect(onOpen).toHaveBeenCalledWith({ kind: 'WORKFLOW_RUN', runId: 'wr_child', label: 'pack' });
-    fireEvent.click(card(/^load: task, failed, error NO_STOCK/));
-    expect(onOpen).toHaveBeenLastCalledWith({ kind: 'TASK_RUN', runId: 'tr_1', label: 'load' });
-    // A node with no run of its own is no link.
-    expect(card(/^gate: /).getAttribute('role')).toBe('img');
+    expect(selected()).toEqual(['pack']);
+    fireEvent.click(card(/^gate: /));
+    expect(selected()).toEqual(['gate']);
   });
 
   it('jumps from one failed node to the next', () => {
     const failedToo = [STEPS[0]!, STEPS[1]!, step(3, { node_id: 'ship', state: 'FAILED' }), STEPS[3]!];
-    render(<RunGraph graph={GRAPH} steps={failedToo} onOpen={vi.fn()} />);
-    const focused = (): string[] =>
-      screen
-        .getAllByLabelText(/^\w+: /, { selector: 'a, [role=img]' })
-        .filter(each => each.style.outline !== '')
-        .map(each => each.getAttribute('aria-label')!.split(':')[0]!);
-
-    expect(focused()).toEqual([]);
+    render(<Selectable graph={GRAPH} steps={failedToo} />);
     const next = screen.getByRole('button', { name: 'Next failed node' });
-    fireEvent.click(next);
-    expect(focused()).toEqual(['load']);
-    fireEvent.click(next);
-    expect(focused()).toEqual(['ship']);
-    fireEvent.click(next);
-    expect(focused()).toEqual(['load']);
+    const visited = [1, 2, 3].map(() => {
+      fireEvent.click(next);
+      return selected()[0];
+    });
+    expect(visited).toEqual(['load', 'ship', 'load']);
     fireEvent.click(screen.getByRole('button', { name: 'Previous failed node' }));
-    expect(focused()).toEqual(['ship']);
+    expect(selected()).toEqual(['ship']);
   });
 
   it('shows no failure count for a run with no failed node, and fades what a search does not find', () => {
-    render(<RunGraph graph={[node(1), node(2)]} steps={[step(1), step(2)]} onOpen={vi.fn()} />);
+    render(<Selectable graph={[node(1), node(2)]} steps={[step(1), step(2)]} />);
     expect(screen.queryByRole('button', { name: 'Next failed node' })).toBeNull();
 
     fireEvent.change(screen.getByRole('searchbox'), { target: { value: 'n2' } });
@@ -154,11 +154,19 @@ describe('the drawing', () => {
     expect(screen.getByText('no node has this name')).toBeTruthy();
   });
 
-  it('has a key entry for each state and each edge look', () => {
-    render(<RunGraph graph={GRAPH} steps={STEPS} onOpen={vi.fn()} />);
-    const key = within(screen.getByRole('list', { name: 'Key' }));
-    for (const label of ['pending', 'started', 'failed', 'skipped', 'needs success', 'accepts a failure', 'not met']) {
-      expect(key.getByText(label)).toBeTruthy();
-    }
+  it('says the error of a node, else its retries, else its task', () => {
+    const wait: Span = { phase: 'retry wait', fromMs: NOW_MS, toMs: NOW_MS + 1, isOpen: false };
+    render(<Selectable graph={GRAPH} steps={[...STEPS.slice(0, 2), step(3, { node_id: 'ship' })]} spansOf={new Map([[1, [wait]], [3, [wait]]])} />);
+    expect(card(/^load: /).textContent).toContain('NO_STOCK');
+    expect(card(/^ship: /).textContent).toContain('2 attempts');
+    expect(card(/^pack: /).textContent).toContain('charge');
+    expect(card(/^gate: /).textContent).toContain('signal wait');
+  });
+
+  it('has a key entry for each phase, for the longest chain and for each edge look', () => {
+    const running: Span = { phase: 'running', fromMs: NOW_MS, toMs: NOW_MS + 5, isOpen: false };
+    render(<Selectable graph={GRAPH} steps={STEPS} spansOf={new Map([[1, [running]]])} chain={[1, 2]} />);
+    const items = within(screen.getByRole('list', { name: 'Key' })).getAllByRole('listitem');
+    expect(items.map(item => item.textContent)).toEqual(['running', 'longest chain', 'needs success', 'accepts a failure', 'not met']);
   });
 });

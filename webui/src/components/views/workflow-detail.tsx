@@ -1,7 +1,7 @@
 // The detail of one workflow run: its facts, where its code stands, what
 // holds it, its steps and nodes, and the turns that ran it.
 
-import { lazy, Suspense, type ReactNode } from 'react';
+import { type ReactNode } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
 
@@ -10,10 +10,11 @@ import { NoteLine } from '@/components/ui/note-line';
 import { CommandButton } from '@/components/views/command-button';
 import { EndHooks } from '@/components/views/end-hooks';
 import { ErrorState } from '@/components/views/error-state';
-import { Drawing, SegmentBar, stepKey, StepStrip, type Segment } from '@/components/views/marks';
+import { Drawing, SegmentBar, type Segment } from '@/components/views/marks';
 import { OpenWaits } from '@/components/views/open-waits';
 import { PublishedValues } from '@/components/views/published-values';
 import { RunButton, type RunToOpen } from '@/components/views/run-trail';
+import { GraphPart } from '@/components/views/graph-part';
 import { RunTimeline } from '@/components/views/run-timeline';
 import { errorText, shortIdText, StateChip, type KeyItem } from '@/components/views/shared';
 import { Segments } from '@/components/views/segments';
@@ -31,9 +32,7 @@ import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
 import { commandWorkflow, getStepTiming, getWorkflow } from '@/services/api';
 import type {
-  GraphNode,
   SegmentFillWarning,
-  Step,
   WakeUpTurn,
   WorkflowCommand,
   WorkflowDetail,
@@ -377,30 +376,9 @@ function Commands({ run }: { run: WorkflowRun }): ReactNode {
 }
 
 /** The drawing library loads with the first graph, not with the page. */
-const RunGraph = lazy(() => import('@/components/views/run-graph').then(module => ({ default: module.RunGraph })));
 
 /** The steps of a run as a drawing: the graph of its nodes, or the strip of
  * its steps in the order of the record. */
-function StepDrawing({
-  steps,
-  graph,
-  onOpen,
-}: {
-  steps: Step[];
-  graph: GraphNode[] | null;
-  onOpen: (run: RunToOpen) => void;
-}): ReactNode {
-  return graph === null ? (
-    <Drawing legend={stepKey(steps)}>
-      <StepStrip steps={steps} onOpen={onOpen} />
-    </Drawing>
-  ) : (
-    <Suspense fallback={<p className="text-sm text-muted-foreground">Loading the graph…</p>}>
-      <RunGraph graph={graph} steps={steps} onOpen={onOpen} />
-    </Suspense>
-  );
-}
-
 /** How long the run took, or how long it goes on, and how much of that time
  * its code held a seat. */
 function RunTimes({ run, turns, turnsTruncated, nowMs }: { run: WorkflowRun; turns: WakeUpTurn[]; turnsTruncated: boolean; nowMs: number }): ReactNode {
@@ -445,7 +423,7 @@ function TimelinePart({ detail, nowMs, onOpen }: { detail: WorkflowDetail; nowMs
   return query.data === undefined ? (
     <p className="text-sm text-muted-foreground">Loading the times…</p>
   ) : (
-    <RunTimeline detail={detail} timing={query.data} nowMs={drawingNow(nowMs, detail, query.data)} onOpen={onOpen} />
+    <RunTimeline nodes={null} detail={detail} timing={query.data} nowMs={drawingNow(nowMs, detail, query.data)} onOpen={onOpen} />
   );
 }
 
@@ -529,12 +507,7 @@ export function WorkflowDetailBody({
       {graph === null ? (
         <TimelinePart detail={detail} nowMs={nowMs} onOpen={onOpen} />
       ) : (
-        hasSteps && (
-          <Part title="Nodes">
-            <StepDrawing steps={steps} graph={graph} onOpen={onOpen} />
-            <StepTable steps={steps} graph={graph} onOpen={onOpen} />
-          </Part>
-        )
+        hasSteps && <GraphPart key={run.workflow_run_id} detail={detail} graph={graph} nowMs={nowMs} onOpen={onOpen} />
       )}
       {end_hooks.length > 0 && (
         <Part title="End hooks">
@@ -544,8 +517,8 @@ export function WorkflowDetailBody({
       <Fold title="Facts">
         <Facts run={run} onOpen={onOpen} />
       </Fold>
-      {graph === null && steps.length > 0 && (
-        <Fold title="Steps in words">
+      {steps.length > 0 && (
+        <Fold title={graph === null ? 'Steps in words' : 'Nodes in words'}>
           <StepTable steps={steps} graph={graph} onOpen={onOpen} />
         </Fold>
       )}
