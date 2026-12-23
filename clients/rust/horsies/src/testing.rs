@@ -144,6 +144,8 @@ pub enum TestStep {
 
 /// A test runtime. It exists only inside [`TestRuntime::run`], which makes a fresh horsies schema, registers the
 /// definitions, runs the test body, and drops the schema after the body ends (also after an early `?`).
+///
+/// It starts no child process: a real crash, a kill at a timeout and a thread seat need a running worker.
 // The scope form; there is no close on drop (a drop cannot wait for I/O).
 pub struct TestRuntime {
     app: Client,
