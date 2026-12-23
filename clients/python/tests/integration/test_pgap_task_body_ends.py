@@ -266,18 +266,18 @@ async def _end_with_stored_input[In, T, E: horsies.Error](
 @pytest.mark.parametrize(
     ('stored_json', 'phrase'),
     [
-        pytest.param('{"count":"\\ud800"}', 'count', id='lone-surrogate-escape'),
-        pytest.param('{"count":1e9999}', 'count', id='number-outside-binary64'),
-        pytest.param('{"count":' + '[' * 301 + ']' * 301 + '}', 'count', id='nested-past-the-bound'),
+        pytest.param('{"count":"\\ud800"}', 'lone surrogate', id='lone-surrogate-escape'),
+        pytest.param('{"count":1e9999}', 'binary64', id='number-outside-binary64'),
+        pytest.param('{"count":' + '[' * 301 + ']' * 301 + '}', 'nested deeper than 300 levels', id='nested-past-the-bound'),
     ],
 )
-async def test_a_stored_input_that_the_codec_cannot_read_ends_the_run_as_stored_input_unreadable_and_the_body_does_not_run(
+async def test_a_stored_input_that_is_no_valid_json_ends_the_run_as_a_serialization_error_and_the_body_does_not_run(
     db_url: str, stored_json: str, phrase: str
 ) -> None:
     ended = await _end_with_stored_input(db_url, _strict_input, Strict(count=1), stored_json)
     failure = system_failure_text(ended)
-    assert failure.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE, failure
-    assert failure.detail.startswith('the stored input does not read as the input type: '), failure.detail
+    assert failure.code is horsies.BuiltInCode.WORKER_SERIALIZATION_ERROR, failure
+    assert failure.detail.startswith('stored input refused: '), failure.detail
     assert phrase in failure.detail, failure.detail
 
 

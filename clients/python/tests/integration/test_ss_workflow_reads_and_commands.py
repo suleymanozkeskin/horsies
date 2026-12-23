@@ -130,19 +130,21 @@ async def test_a_root_node_that_waits_in_its_queue_is_started_with_its_task_run_
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_the_step_of_a_task_node_names_a_task_run_and_never_a_child_workflow_run(db_url: str) -> None:
+async def test_the_step_of_a_child_node_names_a_workflow_run_and_the_step_of_a_sleep_names_no_run(db_url: str) -> None:
     runtime = await _open(db_url)
     async with runtime:
         assert isinstance(await runtime.app.queues.pause('ss2_hold', reason='hold the nodes'), horsies.Applied)
         run = await _idle_graph(runtime, _parent, Num(n=1))
         child_step = await node_of(runtime, run, 'child', _slow)
         child_ref = await _child_ref(runtime, run, _slow)
-        task_step = await node_of(runtime, child_ref, 'pause', _held)
+        steps_of_the_child = await runtime.app.steps(child_ref, page_size=10)
     assert isinstance(child_step.facts, horsies.StepOpen) and child_step.facts.kind is horsies.StepKind.CHILD
     assert isinstance(child_step.facts.run, horsies.StepHasRun)
     assert isinstance(child_step.facts.run.run, horsies.WorkflowRunId)
-    assert isinstance(task_step.facts, horsies.StepOpen) and task_step.facts.kind is horsies.StepKind.SLEEP
-    assert isinstance(task_step.facts.run, horsies.StepHasNoRun), task_step.facts
+    assert isinstance(steps_of_the_child, horsies.Found), steps_of_the_child
+    pause = steps_of_the_child.value.items[0]
+    assert isinstance(pause, horsies.StepOpen) and (pause.node, pause.kind) == ('pause', horsies.StepKind.SLEEP), pause
+    assert isinstance(pause.run, horsies.StepHasNoRun), pause
 
 
 # --- runs that do not exist --------------------------------------------------------------------------------------
