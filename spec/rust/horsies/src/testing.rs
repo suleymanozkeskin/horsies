@@ -37,7 +37,12 @@ pub enum CrashPoint {
     AfterWakeUpSliceCommit,
     /// After the step frontier of a workflow run commits.
     AfterFrontierCommit,
+    /// After a call of a durable body on another run (a send, a start, a signal, a command, a read) commits with its
+    /// record.
+    AfterRecordedCallCommit,
     BeforeDatabaseStepCommit,
+    /// After a durable run moved to its next segment (`ctx.new_segment`).
+    AfterSegmentCommit,
     AfterQuarantineCommit,
     /// After a run's end commits and before the local notice.
     AfterRunEndBeforeNotice,
@@ -109,6 +114,10 @@ impl TestRuntime {
     /// fails after a body that worked gives `Err(TestRuntimeReason.into())`; after a body that failed, the body's
     /// failure is the answer and the close failure is written to the test's standard error with its subject and
     /// cause (the test database is disposable).
+    ///
+    /// A fault that the body armed (`crash_at`, `lose_next_reply`, `lose_reply_until_give_up`) and that never happened,
+    /// or that another armed fault replaced before it happened, is a defect after a body that worked: the panic names
+    /// each fault. After a body that failed, the faults are one line on standard error.
     ///
     /// A body that panics does not close the runtime: its schema stays in the test database. A client that the body
     /// keeps (a clone of `app()`) past the end of the body is a defect at the close.

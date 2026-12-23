@@ -184,8 +184,9 @@ pub enum CommandRefusal {
     CommandOnOwnRun,
     /// No row of this command id, and the sweep may have deleted it.
     RequestRecordLostToRetention { deleted_below: DateTime<Utc> },
-    /// The run is a run of the graph `found`. A version move names a run of a
-    /// durable function: a started graph never changes version.
+    /// The run is a run of `found`: a version move named a run of a graph, and
+    /// a started graph never changes version, or the ref of a recorded command
+    /// names another definition or the other workflow form.
     RunOfAnotherDefinition { found: RegisteredName },
     /// A version move to a version that is not registered for the run's
     /// workflow (a deployment problem: retry after a worker registers it).

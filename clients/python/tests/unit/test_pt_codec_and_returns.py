@@ -42,6 +42,8 @@ def _core_attempt(end_path: str = 'ENTERED') -> SimpleNamespace:
     """The members of a core attempt that the runner reads. `end_path` is the answer of the core at the return of the body."""
     return SimpleNamespace(
         task_run_id=str(uuid.uuid4()),
+        task_name='body_end',
+        attempt=1,
         worker_id=None,
         origin=None,
         root_origin=None,

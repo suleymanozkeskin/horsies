@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import uuid
 from dataclasses import dataclass
 from datetime import timedelta
 
@@ -15,7 +14,6 @@ from horsies import (
     CheckProblemCode,
     Completed,
     Definitions,
-    DurableRunRef,
     EndHook,
     Execution,
     GraphBuilder,
@@ -24,12 +22,9 @@ from horsies import (
     Retention,
     Retry,
     RunEndHookInput,
-    RunEndKind,
     StepEndHookInput,
-    StepEndKind,
     TaskResult,
     WorkflowResult,
-    WorkflowRunId,
 )
 
 _DEADLINE = timedelta(minutes=5)
@@ -47,24 +42,11 @@ async def _charge(attempt: AsyncAttempt, order: _Order) -> TaskResult[int]:
     return horsies.Ok(len(order.id))
 
 
-_RUN_ID = WorkflowRunId(uuid.UUID('0192f6b0-0000-7000-8000-000000000001'))
-
 # How a run of `hooked_flow` ended, as the check input of the graph that its end hook starts.
-_ENDED_RUN: RunEndHookInput[_Order, int, object] = RunEndHookInput(
-    run=DurableRunRef[_Order, int, object](_RUN_ID, 'hooked_flow', 1, None),
-    input=_Order(id='o1'),
-    end=Completed(2),
-    end_kind=RunEndKind.COMPLETED,
-)
+_ENDED_RUN: RunEndHookInput[_Order, int, object] = RunEndHookInput[_Order, int, object].for_check(input=_Order(id='o1'), end=Completed(2))
 
 # How a step with the task `charge` ended, as the check input of the graph that its end hook starts.
-_ENDED_STEP: StepEndHookInput[_Order, int, object] = StepEndHookInput(
-    run=_RUN_ID,
-    step=1,
-    input=_Order(id='o1'),
-    end=Completed(2),
-    end_kind=StepEndKind.COMPLETED,
-)
+_ENDED_STEP: StepEndHookInput[_Order, int, object] = StepEndHookInput[_Order, int, object].for_check(input=_Order(id='o1'), end=Completed(2))
 
 
 def test_a_graph_that_an_end_hook_starts_is_built_on_its_check_input() -> None:

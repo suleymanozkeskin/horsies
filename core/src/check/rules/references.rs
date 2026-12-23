@@ -30,7 +30,7 @@ use crate::check::{BodyKind, CheckProblemCode, ProblemLocation};
 use crate::core::task::fn_trait::RegisteredTask;
 use crate::core::workflow::WorkflowVersionNumber;
 use crate::host::{AppCode, WorkflowCodeKey};
-use crate::refusal::RegisteredName;
+use crate::refusal::{RegisteredName, TextHasNul};
 
 /// The names that the definitions list.
 struct Listed<'a> {
@@ -673,8 +673,11 @@ pub(crate) fn implementation_problems(
 ) {
     for task in &defs.tasks {
         // A client registers no body under a name that the names rule
-        // refuses (`NAME_INVALID`), so such a task is not compared.
-        if !name_is_in_bounds(&task.name, REGISTRY_NAME_MAX_BYTES) {
+        // refuses (`NAME_INVALID`, `NAME_TEXT_INVALID`), so such a task is not
+        // compared.
+        if !name_is_in_bounds(&task.name, REGISTRY_NAME_MAX_BYTES)
+            || TextHasNul::check(&task.name).is_err()
+        {
             continue;
         }
         let has_body = match task.kind() {

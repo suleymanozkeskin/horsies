@@ -5,12 +5,12 @@ use serde_json::{json, Value};
 
 use super::calls::{CALL_TAG, CONTEXT_CALL_SCHEMAS};
 use super::members::{RunEndKindWire, TaskRunStateWire, WorkflowRunStateWire};
-use super::request_members::StepDatumWire;
+use super::request_members::{StepDatumWire, TraceWire};
 use super::requests::{ChildCall, PublishCall, SendCall, SignalOrStartCall, TaskStepCall};
 use super::scalars::ReadArguments;
 use super::CONTEXT_WIRE_META_MAXIMUM;
 use crate::catalog::{InvalidCallCode, RunEndKind, TaskRunStateCode, WorkflowRunState};
-use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
+use crate::core::defaults::{TRACE_CARRIER_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause, ValueArea};
 use crate::operations::wire::shape::{WireType, WireVariant};
 use crate::operations::wire::write::WireOut;
@@ -19,7 +19,7 @@ use crate::refusal::CallField;
 /// The bound of the metadata of a context call, as the schema derives it
 /// today. A changed bound of any call member changes it: this test then shows
 /// the new number.
-const PINNED_CONTEXT_WIRE_META_MAXIMUM: usize = 75_120_527;
+const PINNED_CONTEXT_WIRE_META_MAXIMUM: usize = 92_310_527;
 
 /// The most bytes of the metadata of a call of `schema` alone. Test only: it
 /// leaks one variant to give the shape its static slice.
@@ -286,6 +286,7 @@ fn a_recorded_task_cancel_with_a_nul_in_its_reason_is_refused_on_the_reason() {
             "task_run_id": uuid::Uuid::from_u128(1).to_string(),
             "retention": {"kind": "days", "days": 14},
         },
+        "expected": {"kind": "not_known"},
         "scope": "ONLY_IF_NOT_RUNNING",
         "reason": "import failed: \u{0}",
     });
@@ -434,12 +435,33 @@ fn a_priority_outside_one_to_one_hundred_of_a_child_run_is_refused() {
     );
 }
 
+/// The longest window of a key in a body is the longest one of an app call.
+#[test]
+fn a_key_window_of_a_recorded_call_has_the_bound_of_an_app_call() {
+    use crate::core::task::SendOnce;
+    use crate::operations::wire::context::request_members::OnceWire;
+    use crate::operations::wire::shape::JSON_INTEGER_MAXIMUM;
+
+    let read = |micros: i64| {
+        let keep = json!({"kind": "after_end", "micros": micros.to_string()});
+        read_record::<OnceWire>(&json!({"key": "k", "keep": keep}), &[])
+    };
+    let longest: SendOnce = read(JSON_INTEGER_MAXIMUM)
+        .expect("the longest window")
+        .into();
+    assert_eq!(
+        longest.keep_micros,
+        Some(JSON_INTEGER_MAXIMUM.unsigned_abs())
+    );
+    assert!(read(JSON_INTEGER_MAXIMUM + 1).is_err());
+}
+
 #[test]
 fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     use std::time::Duration;
 
     use crate::workflow_engine::durable::DurableChildRequest;
-    use crate::workflow_engine::start::WorkflowStartDeadline;
+    use crate::workflow_engine::start::ChildRunDeadline;
 
     let mut out = WireOut::new();
     let input = out.slot(b"{}");
@@ -454,7 +476,7 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     let req: DurableChildRequest = call.into();
     assert_eq!(
         req.deadline,
-        WorkflowStartDeadline::AfterDue(Duration::from_secs(45))
+        ChildRunDeadline::AfterDue(Duration::from_secs(45))
     );
 
     let mut out = WireOut::new();
@@ -469,7 +491,7 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     let call_none = read_record::<ChildCall>(&members_none, &out.into_values())
         .expect("no-deadline child call");
     let req_none: DurableChildRequest = call_none.into();
-    assert_eq!(req_none.deadline, WorkflowStartDeadline::NoDeadline);
+    assert_eq!(req_none.deadline, ChildRunDeadline::NoDeadline);
 
     let mut out = WireOut::new();
     let input = out.slot(b"{}");
@@ -482,7 +504,19 @@ fn a_child_call_reads_its_optional_deadline_into_a_durable_child_request() {
     let call_default =
         read_record::<ChildCall>(&members_default, &out.into_values()).expect("default child call");
     let req_default: DurableChildRequest = call_default.into();
-    assert_eq!(req_default.deadline, WorkflowStartDeadline::OfVersion);
+    assert_eq!(req_default.deadline, ChildRunDeadline::OfVersion);
+
+    // A child deadline names no instant.
+    let mut out = WireOut::new();
+    let input = out.slot(b"{}");
+    let members_at = json!({
+        "workflow_name": "child.flow",
+        "plain_input": input,
+        "when_parent_ends": "CANCEL",
+        "end_hooks": [],
+        "deadline": {"kind": "at", "instant": 1_000_000},
+    });
+    assert!(read_record::<ChildCall>(&members_at, &out.into_values()).is_err());
 }
 
 fn sample_public_workflow_state(
@@ -914,6 +948,31 @@ fn a_recorded_send_tells_the_options_that_its_call_names_from_the_ones_of_the_de
         options_of(|members| members["priority_override"] = json!(5)),
         (5, OptionSource::Caller, OptionSource::Caller)
     );
+}
+
+/// The trace member of a recorded send whose carrier has `bytes` bytes, as the
+/// core reads it.
+fn trace_of_a_recorded_send(bytes: usize) -> Option<TraceWire> {
+    let (mut members, out) = recorded_send(|_| Value::Null);
+    members["trace"] = json!({
+        "trace_id": uuid::Uuid::from_u128(7).to_string(),
+        "trace_carrier": "x".repeat(bytes),
+    });
+    let values = out.into_values();
+    let root = Reader::root(&members, ValueArea::new(&values));
+    SendCall::read_arguments(&root)
+        .expect("a trace refuses no send")
+        .trace
+        .0
+}
+
+/// A refused member of a recorded call that the body did not write ends the
+/// run in quarantine, so a carrier above its bound is left out.
+#[test]
+fn a_recorded_send_with_a_trace_carrier_above_its_bound_is_read_with_no_trace() {
+    let kept = trace_of_a_recorded_send(TRACE_CARRIER_MAXIMUM).expect("a carrier at the bound");
+    assert_eq!(kept.trace_carrier.as_str().len(), TRACE_CARRIER_MAXIMUM);
+    assert_eq!(trace_of_a_recorded_send(TRACE_CARRIER_MAXIMUM + 1), None);
 }
 
 #[test]

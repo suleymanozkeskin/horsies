@@ -18,6 +18,7 @@ mod public_state_answers;
 mod reads_of_a_task;
 mod reads_of_a_workflow;
 mod refusal_sets;
+mod signal_wait_nodes;
 mod support;
 mod task_values;
 mod typed_task_facts;

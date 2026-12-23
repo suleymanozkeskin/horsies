@@ -20,9 +20,9 @@ pub use crate::core::history::identity::keys::{
     whole_limit_key_digest,
 };
 pub use crate::core::value_codec::{
-    decode_stored_bytes, digest_plain_bytes, encode_stored_bytes, CodecContext, CodecOperation,
-    CodecRole, CodecRoot, NoValueCodec, ValueCodec, ValueCodecError, ValueErased,
-    KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM,
+    decode_stored_bytes, digest_plain_bytes, encode_stored_bytes, CodecContext, CodecCrash,
+    CodecOperation, CodecRaised, CodecRole, CodecRoot, NoValueCodec, ValueCodec, ValueCodecError,
+    ValueErased, KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM,
     MATCH_KEY_STORED_MAXIMUM, OUTPUT_CHUNK_BYTES_MAXIMUM, RECORDED_VALUE_MAXIMUM,
     STORED_VALUE_MAXIMUM, STORED_VALUE_WRAPPER_MARGIN, STORED_WRAPPER_MAXIMUM,
 };

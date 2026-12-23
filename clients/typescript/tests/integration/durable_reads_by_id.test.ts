@@ -1,6 +1,6 @@
 // The reads of a durable function on another run that it knows by an id alone (`TaskRunRef.ofId`, `DurableRunRef.ofId`), on
-// the test runtime. A recorded read names the definition of its run, and a ref made from an id has no name: the call raises
-// a defect with this cause, and the run is held in quarantine. The same read by a ref of the definition gives its answer.
+// the test runtime. The core reads the definition of the run from its row, so the read gives the same answer as the read by
+// a ref of the definition. A ref of another definition is told which definition the run has, and changes nothing.
 // Needs the addon (HORSIES_NATIVE_ADDON_PATH) and the test database (HORSIES_TEST_DATABASE_URL).
 
 import assert from "node:assert/strict";
@@ -23,7 +23,7 @@ import {
   implement,
   ok,
 } from "../../horsies/src/index.ts";
-import { assertDone, assertKind, assertOk, requireQuarantine } from "../support/outcomes.ts";
+import { assertDone, assertKind, assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
 /** The bound of a test that creates a test runtime on a fresh database (the default of bun is 5 s). */
@@ -123,13 +123,9 @@ const ANSWERS = {
   FLOW_PUBLISHED_CHANGE: "SEEN",
 } as const;
 
-/** The detail of the quarantine that a ref with no name gives. */
-const NO_TASK_NAME = "the durable function body raised: HorsiesDefect: ctx: core fact missing: a task run reference has no task name";
-const NO_WORKFLOW_NAME = "the durable function body raised: HorsiesDefect: ctx: core fact missing: a workflow run reference has no workflow name";
-
 describe("a durable function reads another run", () => {
   for (const read of READS) {
-    test(`${read}: a ref of the definition gives the answer, and a ref made from the id alone holds the run`, async () => {
+    test(`${read}: a ref made from the id alone gives the answer of a ref of the definition`, async () => {
       await withTempDatabase("reads_by_id", async (url) => {
         const rt = assertOk(await TestRuntime.create(DEFINITIONS, { url }));
 
@@ -139,19 +135,123 @@ describe("a durable function reads another run", () => {
 
           assertDone(await rt.runUntilIdle({ maxSteps: 50 }));
 
-          const [id, missing] = read.startsWith("TASK")
-            ? [sent.run.id.toText(), NO_TASK_NAME]
-            : [started.run.id.toText(), NO_WORKFLOW_NAME];
+          const id = read.startsWith("TASK") ? sent.run.id.toText() : started.run.id.toText();
+          const answers: string[] = [];
 
-          const byDefinition = assertOk(await rt.app.start(reader, { read, id, by: "DEFINITION" })).run;
-          const byId = assertOk(await rt.app.start(reader, { read, id, by: "ID" })).run;
+          for (const by of ["DEFINITION", "ID"] as const) {
+            const { run } = assertOk(await rt.app.start(reader, { read, id, by }));
+
+            assertDone(await rt.runUntilIdle({ maxSteps: 50 }));
+            answers.push(assertOk(await rt.app.wait(run, { maxWait: Duration.seconds(5) })));
+          }
+
+          assert.deepEqual(answers, [ANSWERS[read], ANSWERS[read]]);
+        } finally {
+          await rt.close();
+        }
+      });
+    }, TEST_TIMEOUT_MS);
+  }
+});
+
+const otherFlow = defineDurableFunction({
+  name: "by_id_other_flow",
+  version: 1,
+  input: h.none(),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.hours(1),
+  retention: RETENTION,
+});
+
+const MISTAKES = ["STATE", "STATE_CHANGE", "END", "PAUSE", "REQUEST_END", "UNKNOWN_VALUE"] as const;
+const UNKNOWN = definePublishedValue({ name: "by_id_unknown", value: h.int() });
+
+const mistaken = defineDurableFunction({
+  name: "by_id_mistaken",
+  version: 1,
+  input: h.object({ how: h.enumOf(MISTAKES), id: h.string() }),
+  output: h.string(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.hours(1),
+  retention: RETENTION,
+  waitsOn: [targetFlow, otherFlow],
+});
+
+const waitingFlow = defineDurableFunction({
+  name: "by_id_flow",
+  version: 1,
+  input: h.none(),
+  output: h.int(),
+  execution: "SHARED_ASYNC",
+  deadline: Duration.hours(1),
+  retention: RETENTION,
+  published: [STAGE],
+});
+
+/** The code of the reason that an answer gives, with the definition that the run has. */
+function reasonText(answer: {
+  readonly kind: string;
+  readonly reason?: { readonly kind: string; readonly found?: { readonly name: string } };
+}): string {
+  // The read of the kind is the look that a body owes to a failed outcome.
+  const { kind, reason } = answer;
+
+  return reason === undefined ? kind : [reason.kind, reason.found?.name ?? ""].join(" ").trim();
+}
+
+const MISTAKEN_DEFINITIONS = Definitions({
+  workflows: [
+    implement(waitingFlow, async (ctx) => {
+      await ctx.sleep(Duration.minutes(30));
+
+      return ok(1);
+    }),
+    implement(otherFlow, () => Promise.resolve(ok(1))),
+    implement(mistaken, async (ctx, input) => {
+      const run = otherFlow.ref(assertOk(WorkflowRunId.parse(input.id)));
+      const bound = { until: Duration.minutes(1) } as const;
+
+      switch (input.how) {
+        case "STATE":
+          return ok(reasonText(await ctx.state(run)));
+        case "STATE_CHANGE":
+          return ok(reasonText(assertKind(await ctx.waitFirst([ChangeOf.state(run)], bound), "FIRST").value));
+        case "END":
+          return ok(reasonText(assertKind(await ctx.waitFirst([ChangeOf.end(run)], bound), "FIRST").value));
+        case "PAUSE":
+          return ok(reasonText(await ctx.pause(run, { reason: "the wrong run" })));
+        case "REQUEST_END":
+          return ok(reasonText(await ctx.requestEnd(run, { window: Duration.minutes(1), reason: "the wrong run" })));
+        case "UNKNOWN_VALUE": {
+          const byId = DurableRunRef.ofId(run.id);
+
+          return ok(reasonText(assertKind(await ctx.waitFirst([ChangeOf.published(byId, UNKNOWN)], bound), "FIRST").value));
+        }
+      }
+    }),
+  ],
+});
+
+describe("a durable function names a run by a ref of another definition", () => {
+  for (const how of MISTAKES) {
+    test(`${how}: the call is refused, and the run goes on`, async () => {
+      await withTempDatabase("reads_by_id", async (url) => {
+        const rt = assertOk(await TestRuntime.create(MISTAKEN_DEFINITIONS, { url }));
+
+        try {
+          const watched = assertOk(await rt.app.start(waitingFlow, null)).run;
 
           assertDone(await rt.runUntilIdle({ maxSteps: 50 }));
 
-          const quarantine = requireQuarantine(assertOk(await rt.app.state(byId)));
+          const { run } = assertOk(await rt.app.start(mistaken, { how, id: watched.id.toText() }));
 
-          assert.equal(assertOk(await rt.app.wait(byDefinition, { maxWait: Duration.seconds(5) })), ANSWERS[read]);
-          assert.deepEqual([quarantine.reason, quarantine.detail], ["WORKFLOW_CODE_RAISED", missing]);
+          assertDone(await rt.runUntilIdle({ maxSteps: 50 }));
+
+          const answer = assertOk(await rt.app.wait(run, { maxWait: Duration.seconds(5) }));
+
+          assert.equal(answer, how === "UNKNOWN_VALUE" ? "INVALID_CALL" : "RUN_OF_ANOTHER_DEFINITION by_id_flow");
+          assert.equal(assertOk(await rt.app.state(watched)).state.kind, "OPEN");
         } finally {
           await rt.close();
         }

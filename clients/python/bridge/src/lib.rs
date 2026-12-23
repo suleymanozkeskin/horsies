@@ -16,8 +16,8 @@
 //!   forwarder thread (`logging`).
 //! - Every client operation crosses the boundary via wire calls (`client`,
 //!   `attempt`, `durable_context`, `test_runtime`).
-//! - Child processes serve through `serve_child_blocking` (`child`) and Linux
-//!   preload parents speak the preload frame protocol (`frames`).
+//! - Child processes serve through `serve_child_blocking` (`child`); one that
+//!   cannot load its app reports it with a `boot_failed` frame (`frames`).
 
 #![cfg_attr(not(test), deny(clippy::large_futures))]
 // The futures of `serve` nest deeply: the trait solver needs the same limit as the core to prove `Send` for them.
@@ -41,8 +41,6 @@ mod parse_definitions;
 mod process_core;
 mod pure;
 mod run_tasks;
-#[cfg(all(test, not(target_env = "musl")))]
-mod test_allocator;
 mod test_runtime;
 mod value_codec;
 mod web_handler;
@@ -56,12 +54,6 @@ use crate::process_core::{CoreStatus, PanicRule};
 #[cfg(target_env = "musl")]
 #[global_allocator]
 static GLOBAL_ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-/// The allocator of the test binary off musl: the system allocator, with a
-/// count of the heap bytes that each thread holds (`test_allocator`).
-#[cfg(all(test, not(target_env = "musl")))]
-#[global_allocator]
-static GLOBAL_ALLOCATOR: test_allocator::CountingAllocator = test_allocator::CountingAllocator;
 
 /// Current state of the core in this process (`not_started`, `running`,
 /// `stopped`, or `inherited`). Starts nothing.

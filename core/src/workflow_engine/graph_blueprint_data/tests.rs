@@ -491,7 +491,7 @@ fn task_and_child_node_deadlines_parse_and_validate() {
     };
     assert_eq!(
         child.deadline,
-        WorkflowStartDeadline::AfterDue(Duration::from_secs(60))
+        ChildRunDeadline::AfterDue(Duration::from_secs(60))
     );
     assert!(validate_graph_blueprint(&blueprint).is_ok());
 
@@ -519,5 +519,5 @@ fn task_and_child_node_deadlines_parse_and_validate() {
     let GraphNodeKind::ChildWorkflow(child_ver) = &parsed_defaults.nodes[3].kind else {
         panic!("node 3 must be a child");
     };
-    assert_eq!(child_ver.deadline, WorkflowStartDeadline::OfVersion);
+    assert_eq!(child_ver.deadline, ChildRunDeadline::OfVersion);
 }

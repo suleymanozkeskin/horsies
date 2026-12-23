@@ -45,7 +45,8 @@ from faults.tier2.tests.conftest import (
     Tier2FaultEnv,
 )
 
-WAL_UPSTREAM: Final = 'pg-wal:5432'
+WAL_FULL_SERVICE: Final = 'pg-wal'
+WAL_UPSTREAM: Final = f'{WAL_FULL_SERVICE}:5432'
 CLIENT_PROXIES: Final[tuple[str, ...]] = (
     'worker-pg',
     'worker-session-pg',
@@ -118,7 +119,7 @@ def _remove_file_on(env: Tier2FaultEnv, service: str, path: str) -> None:
 
 def _wal_free_kb(env: Tier2FaultEnv) -> int:
     rc, out = env.docker.exec_run(
-        'pg-wal',
+        WAL_FULL_SERVICE,
         ['sh', '-c', 'df --output=avail -k /pg_wal | tail -1'],
     )
     if rc != 0:
@@ -127,7 +128,7 @@ def _wal_free_kb(env: Tier2FaultEnv) -> int:
 
 
 def _remove_named_file(env: Tier2FaultEnv, path: str) -> None:
-    rc, out = env.docker.exec_run('pg-wal', ['rm', '-f', path])
+    rc, out = env.docker.exec_run(WAL_FULL_SERVICE, ['rm', '-f', path])
     if rc != 0:
         raise RuntimeError(f'rm -f {path} failed rc={rc}: {out!r}')
 
@@ -371,9 +372,7 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
         try:
             for svc in ('scheduler-l19', 'worker', 'reaper'):
                 await asyncio.to_thread(tier2_env.docker.ensure_stopped, svc)
-            pg_state = await asyncio.to_thread(tier2_env.docker.inspect, 'pg-wal')
-            if not pg_state.running:
-                raise RuntimeError('pg-wal container is not running; it must be started before the row')
+            await asyncio.to_thread(tier2_env.docker.start, WAL_FULL_SERVICE)
             await asyncio.to_thread(wait_postgres, wal_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
             await asyncio.to_thread(set_current_database_idle_timeout, wal_db_url)
             await asyncio.to_thread(_remove_named_file, tier2_env, BALLAST_PATH)
@@ -415,7 +414,7 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
 
             rc, out = await asyncio.to_thread(
                 tier2_env.docker.exec_run,
-                'pg-wal',
+                WAL_FULL_SERVICE,
                 [
                     'sh',
                     '-c',
@@ -639,7 +638,7 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
         fault='data directory tmpfs full under load',
         invariant='Sends return NotSent(DeployError(DATABASE_SERVER_DISK_FULL))',
         clients='Python',
-        precondition='Linux Docker host; PostgreSQL 16 with the data directory on a small tmpfs',
+        precondition='Linux Docker host; PostgreSQL with the data directory on a small tmpfs',
         verdict=sub_dec.verdict,
         calibrated=(timing.name == 'default-bounds'),
         summary=f'{sub_dec.verdict.value} ({sub_dec.reason}): {sub_dec.fault_proof or sub_obs.setup_failed or sub_obs.post_fault_error or ""}',
@@ -682,7 +681,7 @@ async def test_l13_wal_disk_full(tier2_env: Tier2FaultEnv) -> None:
         fault='pg_wal tmpfs full under load',
         invariant='Workers self-stop cleanly; sends return DeployError(DATABASE_SERVER_DISK_FULL); zero committed state lost after space restored',
         clients='Python',
-        precondition='Linux Docker host; PostgreSQL 16 with pg_wal on a small tmpfs and a write load',
+        precondition='Linux Docker host; PostgreSQL with pg_wal on a small tmpfs and a write load',
         verdict=dec.verdict,
         calibrated=(timing.name == 'default-bounds'),
         summary=f'{dec.verdict.value} ({dec.reason}): {dec.fault_proof or setup_error or post_fault_error or ""}',

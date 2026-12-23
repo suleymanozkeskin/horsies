@@ -23,7 +23,7 @@ from horsies._outcome_support import track_if_failed
 from horsies._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall
 from horsies._outcomes import NoStopRequest, StopRequested
-from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId
+from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId, workflow_form_of
 from horsies.core.declared_members import encode_as_declared
 from horsies.core.durable import (
     LENGTH_MICROSECONDS_MAXIMUM,
@@ -37,6 +37,8 @@ from horsies.core.durable import (
     encode_wait_all_member,
     encode_wait_first_member,
     encoded_or_defect,
+    forget_refused_start,
+    list_refused_start,
 )
 from horsies.core.events_conv import decode_origin_dict
 from horsies.core.exception_text import exception_message
@@ -156,7 +158,11 @@ def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
                         task_run_id=run.id._uuid,
                         retention=wc.CtxReadOtherRunReqTargetTaskRunRunRetentionNotKnown(),
                     ),
-                    task_name=run._task_name or '',
+                    expected=(
+                        wc.CtxReadOtherRunReqTargetTaskRunExpectedNotKnown()
+                        if run._task_name is None
+                        else wc.CtxReadOtherRunReqTargetTaskRunExpectedNamed(name=run._task_name)
+                    ),
                 ),
                 what=what,
             )
@@ -168,7 +174,14 @@ def _encode_read_other_target(run: AnyRunRef, what: Any) -> tuple[bytes, bytes]:
                     workflow_run_id=run.id._uuid,
                     retention=wc.CtxReadOtherRunReqTargetWorkflowRunRunRetentionNotKnown(),
                 ),
-                workflow_name=run._workflow_name or '',
+                expected=wc.CtxReadOtherRunReqTargetWorkflowRunExpected(
+                    definition=(
+                        wc.CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNotKnown()
+                        if run._workflow_name is None
+                        else wc.CtxReadOtherRunReqTargetWorkflowRunExpectedDefinitionNamed(name=run._workflow_name)
+                    ),
+                    form=workflow_form_of(run),
+                ),
             ),
             what=what,
         )
@@ -184,7 +197,36 @@ def _encode_cmd_wf(
                 workflow_run_id=run.id._uuid,
                 retention=wc.CtxCommandWorkflowRunReqTargetRetentionNotKnown(),
             ),
+            expected=wc.CtxCommandWorkflowRunReqExpected(
+                definition=(
+                    wc.CtxCommandWorkflowRunReqExpectedDefinitionNotKnown()
+                    if run._workflow_name is None
+                    else wc.CtxCommandWorkflowRunReqExpectedDefinitionNamed(name=run._workflow_name)
+                ),
+                form=workflow_form_of(run),
+            ),
             action=action,
+            reason=reason,
+        )
+    )
+
+
+def _encode_request_end(run: AnyDurableRunRef, window: timedelta, reason: str) -> tuple[bytes, bytes]:
+    return wc.encode_ctx_request_end(
+        wc.CtxRequestEndReq(
+            target=wc.CtxRequestEndReqTarget(
+                workflow_run_id=run.id._uuid,
+                retention=wc.CtxRequestEndReqTargetRetentionNotKnown(),
+            ),
+            expected=wc.CtxRequestEndReqExpected(
+                definition=(
+                    wc.CtxRequestEndReqExpectedDefinitionNotKnown()
+                    if run._workflow_name is None
+                    else wc.CtxRequestEndReqExpectedDefinitionNamed(name=run._workflow_name)
+                ),
+                form='DURABLE_FUNCTION',
+            ),
+            window=window,
             reason=reason,
         )
     )
@@ -583,6 +625,7 @@ class AsyncWorkflowContext:
                 child_workflow_run_id=child_id,
                 ok_type=workflow._ok_type,
                 error_map=workflow._error_map,
+                refused_start=list_refused_start(ans.refused, workflow._error_map),
             )
 
         return await self._eng._call_async(meta, values, decode, call=CallName.START)
@@ -920,6 +963,8 @@ class AsyncWorkflowContext:
         ]
         meta, values = wc.encode_ctx_stop_steps(wc.CtxStopStepsReq(handles=handles))
         await self._eng._call_async(meta, values, wc.decode_ctx_stop_steps_answer, call=CallName.CANCEL_RUN)
+        for stopped in pending:
+            forget_refused_start(stopped)
 
     async def sleep(self, until: timedelta | datetime) -> None:
         """Suspends with no worker seat until `until` (> 0, no maximum; `SLEEP_LONGER_THAN_DEADLINE`)."""
@@ -1049,6 +1094,11 @@ class AsyncWorkflowContext:
                         task_run_id=run.id._uuid,
                         retention=wc.CtxCancelTaskRunReqTargetRetentionNotKnown(),
                     ),
+                    expected=(
+                        wc.CtxCancelTaskRunReqExpectedNotKnown()
+                        if run._task_name is None
+                        else wc.CtxCancelTaskRunReqExpectedNamed(name=run._task_name)
+                    ),
                     scope=wire_scope,
                     reason=reason,
                 )
@@ -1140,16 +1190,7 @@ class AsyncWorkflowContext:
         refused = text_refusal(CallName.REQUEST_WORKFLOW_END, 'reason', reason)
         if refused is not None:
             return track_if_failed(NotApplied(cast('Any', refused)), CallName.REQUEST_WORKFLOW_END.value)
-        meta, values = wc.encode_ctx_request_end(
-            wc.CtxRequestEndReq(
-                target=wc.CtxRequestEndReqTarget(
-                    workflow_run_id=run.id._uuid,
-                    retention=wc.CtxRequestEndReqTargetRetentionNotKnown(),
-                ),
-                window=window,
-                reason=reason,
-            )
-        )
+        meta, values = _encode_request_end(run, window, reason)
         return await self._eng._call_async(
             meta,
             values,
@@ -1469,6 +1510,7 @@ class WorkflowContext:
                 child_workflow_run_id=child_id,
                 ok_type=workflow._ok_type,
                 error_map=workflow._error_map,
+                refused_start=list_refused_start(ans.refused, workflow._error_map),
             )
 
         return self._eng._call_blocking(meta, values, decode, call=CallName.START)
@@ -1712,31 +1754,56 @@ class WorkflowContext:
         )
 
     @overload
-    def wait_all[A, S = Never](self, a: WaitAllMember[A], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A] | S | TimeReached:
-        """Waits for 1 to 8 `Pending` or `ChangeOf` members; wakes early on `on_signal` or `until` (`until` is needed
-        with `on_signal` or a `ChangeOf` member). `TimeReached` comes only with `until`.
+    def wait_all[A](self, a: Pending[A], /) -> tuple[A]:
+        """Waits for 1 to 8 `Pending` or `ChangeOf` members. A call with only `Pending` members and no
+        `until` gives the tuple of the results. `on_signal` and a `ChangeOf` member need `until`. Only a call
+        with `until` can give `TimeReached` or a signal.
         """
 
     @overload
-    def wait_all[A, B, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B] | S | TimeReached: ...
+    def wait_all[A, S = Never](self, a: WaitAllMember[A], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A] | S | TimeReached: ...
 
     @overload
-    def wait_all[A, B, C, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B, C] | S | TimeReached: ...
+    def wait_all[A, B](self, a: Pending[A], b: Pending[B], /) -> tuple[A, B]: ...
 
     @overload
-    def wait_all[A, B, C, D, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B, C, D] | S | TimeReached: ...
+    def wait_all[A, B, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, B] | S | TimeReached: ...
 
     @overload
-    def wait_all[A, B, C, D, E, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B, C, D, E] | S | TimeReached: ...
+    def wait_all[A, B, C](self, a: Pending[A], b: Pending[B], c: Pending[C], /) -> tuple[A, B, C]: ...
 
     @overload
-    def wait_all[A, B, C, D, E, F, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], f: WaitAllMember[F], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B, C, D, E, F] | S | TimeReached: ...
+    def wait_all[A, B, C, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, B, C] | S | TimeReached: ...
 
     @overload
-    def wait_all[A, B, C, D, E, F, G, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B, C, D, E, F, G] | S | TimeReached: ...
+    def wait_all[A, B, C, D](self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], /) -> tuple[A, B, C, D]: ...
 
     @overload
-    def wait_all[A, B, C, D, E, F, G, H, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], h: WaitAllMember[H], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime | None=None) -> tuple[A, B, C, D, E, F, G, H] | S | TimeReached: ...
+    def wait_all[A, B, C, D, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, B, C, D] | S | TimeReached: ...
+
+    @overload
+    def wait_all[A, B, C, D, E](self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], /) -> tuple[A, B, C, D, E]: ...
+
+    @overload
+    def wait_all[A, B, C, D, E, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, B, C, D, E] | S | TimeReached: ...
+
+    @overload
+    def wait_all[A, B, C, D, E, F](self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], /) -> tuple[A, B, C, D, E, F]: ...
+
+    @overload
+    def wait_all[A, B, C, D, E, F, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], f: WaitAllMember[F], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, B, C, D, E, F] | S | TimeReached: ...
+
+    @overload
+    def wait_all[A, B, C, D, E, F, G](self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], g: Pending[G], /) -> tuple[A, B, C, D, E, F, G]: ...
+
+    @overload
+    def wait_all[A, B, C, D, E, F, G, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, B, C, D, E, F, G] | S | TimeReached: ...
+
+    @overload
+    def wait_all[A, B, C, D, E, F, G, H](self, a: Pending[A], b: Pending[B], c: Pending[C], d: Pending[D], e: Pending[E], f: Pending[F], g: Pending[G], h: Pending[H], /) -> tuple[A, B, C, D, E, F, G, H]: ...
+
+    @overload
+    def wait_all[A, B, C, D, E, F, G, H, S = Never](self, a: WaitAllMember[A], b: WaitAllMember[B], c: WaitAllMember[C], d: WaitAllMember[D], e: WaitAllMember[E], f: WaitAllMember[F], g: WaitAllMember[G], h: WaitAllMember[H], /, *, on_signal: Sequence[SignalArrival[S]] | None=None, until: timedelta | datetime) -> tuple[A, B, C, D, E, F, G, H] | S | TimeReached: ...
 
     def wait_all(
         self,
@@ -1744,8 +1811,9 @@ class WorkflowContext:
         on_signal: Sequence[SignalArrival[Any]] | None = None,
         until: timedelta | datetime | None = None,
     ) -> Any:
-        """Waits for 1 to 8 `Pending` or `ChangeOf` members; wakes early on `on_signal` or `until` (`until` is needed
-        with `on_signal` or a `ChangeOf` member). `TimeReached` comes only with `until`.
+        """Waits for 1 to 8 `Pending` or `ChangeOf` members. A call with only `Pending` members and no
+        `until` gives the tuple of the results. `on_signal` and a `ChangeOf` member need `until`. Only a call
+        with `until` can give `TimeReached` or a signal.
         """
         return self._wait_all(members, on_signal, until)
 
@@ -1780,6 +1848,8 @@ class WorkflowContext:
         ]
         meta, values = wc.encode_ctx_stop_steps(wc.CtxStopStepsReq(handles=handles))
         self._eng._call_blocking(meta, values, wc.decode_ctx_stop_steps_answer, call=CallName.CANCEL_RUN)
+        for stopped in pending:
+            forget_refused_start(stopped)
 
     def sleep(self, until: timedelta | datetime) -> None:
         """Suspends with no worker seat until `until` (> 0, no maximum; `SLEEP_LONGER_THAN_DEADLINE`)."""
@@ -1909,6 +1979,11 @@ class WorkflowContext:
                         task_run_id=run.id._uuid,
                         retention=wc.CtxCancelTaskRunReqTargetRetentionNotKnown(),
                     ),
+                    expected=(
+                        wc.CtxCancelTaskRunReqExpectedNotKnown()
+                        if run._task_name is None
+                        else wc.CtxCancelTaskRunReqExpectedNamed(name=run._task_name)
+                    ),
                     scope=wire_scope,
                     reason=reason,
                 )
@@ -2000,16 +2075,7 @@ class WorkflowContext:
         refused = text_refusal(CallName.REQUEST_WORKFLOW_END, 'reason', reason)
         if refused is not None:
             return track_if_failed(NotApplied(cast('Any', refused)), CallName.REQUEST_WORKFLOW_END.value)
-        meta, values = wc.encode_ctx_request_end(
-            wc.CtxRequestEndReq(
-                target=wc.CtxRequestEndReqTarget(
-                    workflow_run_id=run.id._uuid,
-                    retention=wc.CtxRequestEndReqTargetRetentionNotKnown(),
-                ),
-                window=window,
-                reason=reason,
-            )
-        )
+        meta, values = _encode_request_end(run, window, reason)
         return self._eng._call_blocking(
             meta,
             values,

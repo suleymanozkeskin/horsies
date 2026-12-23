@@ -12,6 +12,8 @@ from typing import Final
 
 import pytest
 
+import horsies
+from horsies._catalog.catalog import CheckProblemCode as CoreCheckProblemCode
 from tests.answer_record import NOTHING_OPEN, OutcomeKinds, RecordedAnswer, kinds_of, read_record, unread_choices
 from tests.json_values import JsonObject
 from tests.wire_answer_calls import CALLS
@@ -26,6 +28,9 @@ from tests.wire_answer_outcomes import (
     spec_id_of,
 )
 
+_NOT_FOR_PYTHON: Final = sorted({code.name for code in CoreCheckProblemCode} - {code.name for code in horsies.CheckProblemCode})
+"""The check codes of the core that the Python client does not have."""
+
 _NEVER_MADE: Final[Mapping[str, str]] = {
     r'\w+_in_caller .*runs = empty': 'a held call names its runs',
     r'\w+_in_caller .*<(deferred|held)>.call.verb = (task_send|task_send_batch|task_rerun|workflow_rerun)': (
@@ -39,9 +44,7 @@ _NEVER_MADE: Final[Mapping[str, str]] = {
     r'wait_workflow_run .*<ended>.detail.run.ended_at = absent': 'an ended run has its end time',
     r'read_steps? .*<signal_consumed>.payload = absent': 'a stored signal has its payload',
     r'check_live .*problems = empty': 'an answer of problems lists one or more',
-    r'set \d+ (BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND|PANIC_STRATEGY_IS_ABORT|SCHEDULE_OPTION_NOT_FOR_TARGET)': (
-        'only the check of another client gives this code'
-    ),
+    rf'set \d+ ({"|".join(_NOT_FOR_PYTHON)})': 'the check of another client gives this code, or no client can meet it',
 }
 """The choices of a shape that the core never makes, with the cause. Each pattern names whole choices."""
 

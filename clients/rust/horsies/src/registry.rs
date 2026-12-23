@@ -203,6 +203,8 @@ pub(crate) struct DurableFunctionSpecData {
     pub(crate) body_targets: Vec<WaitTargetData>,
     /// The tasks of `body_targets` that the body runs as inline steps.
     pub(crate) body_inline_tasks: Vec<&'static str>,
+    /// The tasks and workflows of the runs that the body starts outside itself.
+    pub(crate) body_sent_targets: Vec<WaitTargetData>,
     /// Whether the body can call a task that its call sites do not name.
     pub(crate) body_unnamed_tasks: crate::definitions::UnnamedTargets,
     /// Whether the body can call a child workflow that its call sites do not name.
@@ -221,6 +223,7 @@ impl DurableFunctionSpecData {
             .collect();
         self.body_targets = facts.step_targets();
         self.body_inline_tasks = facts.inline_targets().to_vec();
+        self.body_sent_targets = facts.sent_targets();
         self.body_unnamed_tasks = facts.unnamed_tasks();
         self.body_unnamed_children = facts.unnamed_children();
         self.body_read = facts.read();

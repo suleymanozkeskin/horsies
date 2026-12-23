@@ -99,6 +99,15 @@ def caller_site(*, skip: int = 1) -> SourceSite | None:
     return None if frame is None else _instruction_site(frame.f_code, frame.f_lasti, frame.f_lineno)
 
 
+def traceback_from_the_app(error: BaseException) -> types.TracebackType | None:
+    """The traceback of `error` from its first frame outside the `horsies` package, or all of it when it has no such
+    frame."""
+    step = error.__traceback__
+    while step is not None and _is_of_horsies(step.tb_frame):
+        step = step.tb_next
+    return error.__traceback__ if step is None else step
+
+
 def raise_site(error: BaseException) -> SourceSite | None:
     """The place in the code of the app where `error` came from: the innermost frame of its traceback outside the
     `horsies` package. `None` when the traceback has no such frame."""

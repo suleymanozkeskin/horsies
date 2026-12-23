@@ -15,7 +15,9 @@
 )]
 
 use crate::broker::migrations::SchemaInstallError;
-use crate::broker::process_listener::{CheckInterruption, ListenError, SessionCheckFailure};
+use crate::broker::process_listener::{
+    CheckInterruption, ListenError, ListenerPlanError, SessionCheckFailure,
+};
 use crate::catalog::{DeployCode, TransientCode};
 use crate::db::{ListenerStartFailure, SubscribeError};
 use crate::operations::CallSite;
@@ -80,8 +82,14 @@ impl RefusalOf for ListenError {
         let detail = self.to_string();
         match self {
             ListenError::NoSessionUrl => refused_after_the_check(),
-            ListenError::PlanRefused(_) => {
-                deploy(DeployCode::DatabaseConnectionSettingsUnreadable, &detail)
+            ListenError::PlanRefused(
+                ListenerPlanError::Environment(_)
+                | ListenerPlanError::Url(_)
+                | ListenerPlanError::Plan(_)
+                | ListenerPlanError::LoadCancelled,
+            ) => deploy(DeployCode::DatabaseConnectionSettingsUnreadable, &detail),
+            ListenError::PlanRefused(ListenerPlanError::LibpqVariable(_)) => {
+                deploy(DeployCode::DatabaseConnectionVariableRefused, &detail)
             }
             ListenError::Subscribe(refused) => refused.failure(site),
         }

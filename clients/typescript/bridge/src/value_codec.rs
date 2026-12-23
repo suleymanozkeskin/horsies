@@ -7,11 +7,11 @@ use std::sync::Arc;
 
 use horsies_core::check::CheckText;
 use horsies_core::host::{with_host_callback_mark, StoredValueTypeCheck, TypeMismatch};
-use horsies_core::values::{CodecContext, ValueCodec};
+use horsies_core::values::{CodecContext, CodecRaised, ValueCodec};
 use napi::bindgen_prelude::{BigInt, FnArgs, Function, Uint8Array};
 use napi_derive::napi;
 
-use crate::call::callback::JsCallback;
+use crate::call::callback::{CallbackFailure, JsCallback};
 
 /// Argument passed to JS for `ValueCodec.encode` or `ValueCodec.decode`.
 #[napi(object)]
@@ -57,7 +57,7 @@ impl ValueCodec for JsValueCodec {
                     Some(bytes) => bytes.to_vec(),
                     None => panic!("ValueCodec.encode must return Uint8Array"),
                 },
-                Err(failure) => panic!("ValueCodec.encode failed: {failure:?}"),
+                Err(failure) => codec_call_failed("encode", failure),
             }
         })
     }
@@ -77,9 +77,28 @@ impl ValueCodec for JsValueCodec {
                     }
                     ans.data.map(|b| b.to_vec())
                 }
-                Err(failure) => panic!("ValueCodec.decode failed: {failure:?}"),
+                Err(failure) => codec_call_failed("decode", failure),
             }
         })
+    }
+}
+
+/// Unwinds to the codec boundary of the core: with the name of the error that
+/// the codec threw (`CodecRaised`; the package has logged the error), or as a
+/// panic for a call that gave no answer.
+fn codec_call_failed(operation: &str, failure: CallbackFailure) -> ! {
+    match failure {
+        CallbackFailure::Threw { name, .. } => {
+            std::panic::resume_unwind(Box::new(CodecRaised { error_type: name }))
+        }
+        no_answer @ (CallbackFailure::NotRun { .. }
+        | CallbackFailure::NoAnswer { .. }
+        | CallbackFailure::Panicked { .. }
+        | CallbackFailure::AnswerRefused { .. }
+        | CallbackFailure::NodeApiRefused { .. }
+        | CallbackFailure::OnJavaScriptThread) => {
+            panic!("ValueCodec.{operation} failed: {no_answer:?}")
+        }
     }
 }
 

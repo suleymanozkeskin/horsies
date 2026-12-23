@@ -23,6 +23,19 @@ def _codes(result: horsies.Ok[horsies.CheckPassed] | horsies.Err[horsies.Invalid
     return [code for code, _subject, _detail in _problems(result)]
 
 
+def test_a_graph_has_1_to_100_check_inputs() -> None:
+    def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
+        a = g.task('a', _g_step, data)
+        return g.end(output=a, completes_when=AllOf(a))
+
+    sample = _StepIn(label='x', value=1)
+    many = (sample, *(sample for _ in range(100)))
+    # SAFETY: the type refuses an empty tuple; the test gives one to see the answer of the check
+    none = cast('tuple[_StepIn, *tuple[_StepIn, ...]]', ())
+    assert _codes(_check(_graph('ccc_no_check_input', build, none))) == ['VALUE_OUT_OF_BOUND']
+    assert _codes(_check(_graph('ccc_many_check_inputs', build, many))) == ['DEFINITION_LIST_ABOVE_MAXIMUM']
+
+
 def test_a_join_node_without_members_is_graph_join_without_members() -> None:
     def build(g: GraphBuilder, data: _StepIn) -> GraphEnd[int]:
         a = g.task('a', _g_step, data)

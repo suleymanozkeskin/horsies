@@ -149,7 +149,7 @@ pub enum RefusalCode {
     ValueCodecRefused,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     EndHookTargetMaximumReached,
-    /// `PGPASSWORD`, a TLS file, `~/.pgpass`, or the user name cannot be read. `create` parses the settings and reads no file; the files are read at the first connect, so this shows at the first call that needs the database. `detail` names the source.
+    /// `PGPASSWORD`, a TLS file, `~/.pgpass`, or the user name cannot be read. `create` parses the settings and reads none of these files; they are read at the first connect, so this shows at the first call that needs the database. `detail` names the source.
     DatabaseConnectionSettingsUnreadable,
     /// A run limit of the definitions differs from the run limit that the database stores under its name (reuse time, behavior when full, key field or scope). `detail` names the field.
     RunLimitDefinitionConflict,
@@ -238,6 +238,8 @@ pub enum RefusalCode {
     WakeUpRouteNotRegistered,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     TaskNotQueued,
+    /// A libpq variable of the process environment is set, libpq would apply it to a connection, and horsies does not apply it. `detail` names the variable and what to do.
+    DatabaseConnectionVariableRefused,
     /// Two workflow declarations have the same name. A workflow is declared once.
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     InputRefused,
@@ -337,6 +339,8 @@ pub enum RefusalCode {
     InputNotJson,
     /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
     IdGenerationFailed,
+    /// The code of an `InvalidCall` refusal: a call argument failed its boundary check.
+    TextHasNul,
     /// The code of a domain or recovery class of refusal.
     KeyConflict,
     /// The code of a domain or recovery class of refusal.
@@ -595,6 +599,9 @@ macro_rules! deploy_code_arms {
             DeployCode::DatabaseServerVersionUnsupported => Self::DatabaseServerVersionUnsupported,
             DeployCode::WakeUpRouteNotRegistered => Self::WakeUpRouteNotRegistered,
             DeployCode::TaskNotQueued => Self::TaskNotQueued,
+            DeployCode::DatabaseConnectionVariableRefused => {
+                Self::DatabaseConnectionVariableRefused
+            }
         }
     };
 }
@@ -659,6 +666,7 @@ impl From<InvalidCallCode> for RefusalCode {
             InvalidCallCode::CallStorageMismatch => Self::CallStorageMismatch,
             InvalidCallCode::InputNotJson => Self::InputNotJson,
             InvalidCallCode::IdGenerationFailed => Self::IdGenerationFailed,
+            InvalidCallCode::TextHasNul => Self::TextHasNul,
         }
     }
 }

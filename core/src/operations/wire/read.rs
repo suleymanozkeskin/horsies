@@ -365,6 +365,23 @@ impl<'a> Reader<'a> {
     /// lies outside the value area; a value failure
     /// (`ByteSizeOutOfRange`) when the bytes are above `max_bytes`.
     pub fn slot(&self, max_bytes: usize) -> Result<&'a [u8], ReadFailure> {
+        self.slot_within(max_bytes, InvalidCallCode::ByteSizeOutOfRange)
+    }
+
+    /// The bytes of a user value that this slot names, at most `max_bytes` of
+    /// them.
+    ///
+    /// Errors: as [`Reader::slot`], with `VALUE_TOO_LARGE` for bytes above
+    /// `max_bytes`: the code that a user value has at every bound.
+    pub fn value_slot(&self, max_bytes: usize) -> Result<&'a [u8], ReadFailure> {
+        self.slot_within(max_bytes, InvalidCallCode::ValueTooLarge)
+    }
+
+    fn slot_within(
+        &self,
+        max_bytes: usize,
+        above: InvalidCallCode,
+    ) -> Result<&'a [u8], ReadFailure> {
         self.only_members(&["offset", "length"])?;
         let offset = self.member("offset")?.index_number()?;
         let length = self.member("length")?.index_number()?;
@@ -374,7 +391,7 @@ impl<'a> Reader<'a> {
             .ok_or_else(|| self.shape(ShapeCause::SlotOutsideValueArea))?;
         match bytes.len() > max_bytes {
             true => Err(self.refuse(
-                InvalidCallCode::ByteSizeOutOfRange,
+                above,
                 format!("{} bytes are above the bound of {max_bytes}", bytes.len()),
             )),
             false => Ok(bytes),

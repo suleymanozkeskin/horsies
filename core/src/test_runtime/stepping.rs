@@ -519,6 +519,7 @@ impl Stepper<'_> {
             wake_up_time_limit: WAKE_UP_TIME_LIMIT,
             phase: crate::worker::executor::wake_up_host::WakeUpPhaseTracker::default(),
             cancel: tokio_util::sync::CancellationToken::new(),
+            work_came: crate::worker::executor::wake_up_host::WakeUpWorkBell::default(),
             cancel_grace: WAKE_UP_CANCEL_GRACE,
             notice_pump: Arc::clone(&self.worker.pools),
             hook_targets: Arc::new(HookTargetCache::new()),

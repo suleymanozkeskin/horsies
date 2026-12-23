@@ -125,6 +125,40 @@ async def child_ref(
     return inv.ref_of_definition(definition, made)
 
 
+@overload
+async def sent_ref[In, T, E](
+    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, number: int, definition: horsies.Task[In, T, E]
+) -> horsies.TaskRunRef[In, T, E]: ...
+
+
+@overload
+async def sent_ref[In, T, E](
+    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, number: int, definition: horsies.DurableFunction[In, T, E]
+) -> horsies.DurableRunRef[In, T, E]: ...
+
+
+@overload
+async def sent_ref[In, T](
+    app: horsies.AsyncHorsies, parent: horsies.AnyWorkflowRunRef, number: int, definition: horsies.Graph[In, T]
+) -> horsies.GraphRunRef[In, T]: ...
+
+
+async def sent_ref(
+    app: horsies.AsyncHorsies,
+    parent: horsies.AnyWorkflowRunRef,
+    number: int,
+    definition: Any,  # SAFETY: the overloads of sent_ref tie the definition kind to the returned ref; this implementation makes the ref of whichever definition kind the caller gave
+) -> horsies.AnyTaskRunRef | horsies.AnyWorkflowRunRef:
+    """The ref of the run that the send or the start step `number` of `parent` made, once the step is recorded. The
+    step runs no definition, so `app.step` refuses it: the list of the steps gives its run."""
+
+    async def read() -> horsies.StepFacts | None:
+        return next((facts for facts in await inv.steps(app, parent) if facts.number == number), None)
+
+    facts = await wait_until(read, bound=STEP_BOUND, what=f'step {number} of {parent.id}')
+    return inv.ref_of_definition(definition, inv.step_has_run(facts).run)
+
+
 async def wait_body_started(url: str, body: str, keys: set[str], *, what: str) -> None:
     """Wait until the body `body` has started for every key of `keys`."""
 

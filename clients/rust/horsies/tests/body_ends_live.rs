@@ -65,6 +65,9 @@ const TICK: Duration = Duration::from_millis(50);
 const SHORT_TIMEOUT: Duration = Duration::from_secs(1);
 /// The timeout of the other tasks.
 const LONG_TIMEOUT: Duration = Duration::from_secs(60);
+/// The timeout of the inline steps that only the cancel of their run stops: `check` wants it below the time limit of a
+/// wake-up.
+const LONG_STEP_TIMEOUT: Duration = Duration::from_secs(50);
 /// The time between the stop request of a body and its cancel.
 const GRACE: Duration = Duration::from_secs(3);
 /// How long a body goes on after its stop request or its cancel.
@@ -940,6 +943,78 @@ impl BlockingDurableFunction for BlockingInlineStepFlow {
     }
 }
 
+/// [`AsyncTask`] with a timeout that an inline step can have.
+struct LongStepTask;
+
+#[horsies::task]
+impl Task for LongStepTask {
+    const NAME: &'static str = "body_ends_long_step_task";
+    type Input = Job;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, LONG_STEP_TIMEOUT)
+            .cancel_grace(GRACE)
+            .retry(second_attempt())
+    }
+    async fn run(attempt: Attempt, job: Job) -> Result<String, AttemptStop<NoError>> {
+        play(&attempt, &job).await
+    }
+}
+
+/// [`ThreadTask`] with a timeout that an inline step can have.
+struct LongThreadStepTask;
+
+#[horsies::task]
+impl BlockingTask for LongThreadStepTask {
+    const NAME: &'static str = "body_ends_long_thread_step_task";
+    type Input = Job;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> BlockingTaskSpec<Self> {
+        BlockingTaskSpec::new(Execution::Shared, LONG_STEP_TIMEOUT).retry(second_attempt())
+    }
+    fn run(attempt: blocking::Attempt, job: Job) -> Result<String, AttemptStop<NoError>> {
+        play_blocking(&attempt, &job)
+    }
+}
+
+/// Runs [`LongStepTask`] as an inline step.
+struct LongInlineStepFlow;
+
+#[horsies::workflow]
+impl DurableFunction for LongInlineStepFlow {
+    const NAME: &'static str = "body_ends_long_inline_step_flow";
+    const VERSION: u16 = 1;
+    type Input = Job;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+    }
+    async fn run(ctx: WorkflowContext, job: Job) -> Result<String, RunStop<NoError>> {
+        Ok(ctx.run_inline_step(LongStepTask::inline_call(job)).await?)
+    }
+}
+
+/// Runs [`LongThreadStepTask`] as an inline step, on a thread seat.
+struct LongBlockingInlineStepFlow;
+
+#[horsies::workflow]
+impl BlockingDurableFunction for LongBlockingInlineStepFlow {
+    const NAME: &'static str = "body_ends_long_blocking_inline_step_flow";
+    const VERSION: u16 = 1;
+    type Input = Job;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> BlockingDurableFunctionSpec<Self> {
+        BlockingDurableFunctionSpec::new(Execution::Shared, RunDeadline::NoDeadline)
+    }
+    fn run(ctx: blocking::WorkflowContext, job: Job) -> Result<String, RunStop<NoError>> {
+        Ok(ctx.run_inline_step(LongThreadStepTask::inline_call(job))?)
+    }
+}
+
 /// The table that a database step writes its number into, one row for each attempt that commits.
 const MARKS: &str = "CREATE TABLE public.body_ends_marks (number int NOT NULL)";
 
@@ -1304,6 +1379,8 @@ fn definitions() -> Definitions {
         .blocking_task::<ShortThreadTask>()
         .task::<IsolatedTask>()
         .task::<ShortIsolatedTask>()
+        .task::<LongStepTask>()
+        .blocking_task::<LongThreadStepTask>()
         .task::<WaitsForTheLimit>()
         .task::<ReturnsAtOnce>()
         .task::<LimitedStep>()
@@ -1313,6 +1390,8 @@ fn definitions() -> Definitions {
         .database_step_task::<MarkingStep>()
         .durable_function::<InlineStepFlow>()
         .blocking_durable_function::<BlockingInlineStepFlow>()
+        .durable_function::<LongInlineStepFlow>()
+        .blocking_durable_function::<LongBlockingInlineStepFlow>()
         .durable_function::<DatabaseStepFlow>()
         .durable_function::<Sleeper>()
         .blocking_durable_function::<BlockingSleeper>()
@@ -1504,6 +1583,8 @@ enum Program {
     ShortIsolatedTask,
     InlineStepFlow,
     BlockingInlineStepFlow,
+    LongInlineStepFlow,
+    LongBlockingInlineStepFlow,
     DatabaseStepFlow,
     Sleeper,
     BlockingSleeper,
@@ -1534,7 +1615,11 @@ fn program_of(case: &Case) -> Result<Program, String> {
         (BodyOf::IsolatedTask, Stop::Timeout) => Ok(Program::ShortIsolatedTask),
         (BodyOf::InlineStep, Stop::Timeout) => Ok(Program::InlineStepFlow),
         (BodyOf::InlineStep, Stop::WakeUpTimeLimit) => Ok(Program::LimitedStepFlow),
+        (BodyOf::InlineStep, Stop::OperatorCancel) => Ok(Program::LongInlineStepFlow),
         (BodyOf::BlockingInlineStep, Stop::Timeout) => Ok(Program::BlockingInlineStepFlow),
+        (BodyOf::BlockingInlineStep, Stop::OperatorCancel) => {
+            Ok(Program::LongBlockingInlineStepFlow)
+        }
         (BodyOf::DatabaseStep, Stop::Timeout) => Ok(Program::DatabaseStepFlow),
         (BodyOf::DurableBody, Stop::Suspend) => Ok(Program::Sleeper),
         (BodyOf::DurableBody, Stop::WakeUpTimeLimit) => Ok(Program::PassesItsTimeLimit),
@@ -1605,6 +1690,10 @@ async fn begun(client: &Client, program: Program, job: &Job) -> Result<Run, Stri
         Program::InlineStepFlow => started(client, || InlineStepFlow::call(job())).await,
         Program::BlockingInlineStepFlow => {
             started(client, || BlockingInlineStepFlow::call(job())).await
+        }
+        Program::LongInlineStepFlow => started(client, || LongInlineStepFlow::call(job())).await,
+        Program::LongBlockingInlineStepFlow => {
+            started(client, || LongBlockingInlineStepFlow::call(job())).await
         }
         Program::DatabaseStepFlow => started(client, || DatabaseStepFlow::call(job())).await,
         Program::Sleeper => started(client, || Sleeper::call(job())).await,

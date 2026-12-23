@@ -6,10 +6,10 @@ use horsies_core::client::{
     AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
     DatabaseSettings, DatabaseStepConnectionsSetting, IsolatedProcessesSettings,
     LogFormat as CoreLogFormat, MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema,
-    ParentCpu as CoreParentCpu, PreloadSettings, ProcessExit, RecycleAboveMemory,
-    RecycleAfterCount, RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings,
-    SendsAndStarts, SessionConnection, SharedProcessSettings, SharedProcessesSettings,
-    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
+    ParentCpu as CoreParentCpu, ProcessExit, RecycleAboveMemory, RecycleAfterCount,
+    RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts,
+    SessionConnection, SharedProcessSettings, SharedProcessesSettings, TelemetrySettings,
+    WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::{PoolSize, core_database_url};
@@ -200,7 +200,6 @@ fn worker_settings(worker: &Worker, child: &ChildCommand) -> WorkerSettings {
     let launch = ChildLaunchSettings {
         command: child.clone(),
         program: ChildProgram::Host,
-        preload: PreloadSettings::NoPreload,
         log_level: WorkerLogLevel::Info,
     };
     let mut settings = WorkerSettings::with_defaults(worker.name.clone(), launch);

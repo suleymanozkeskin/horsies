@@ -803,13 +803,22 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         assert.ok(recordedValueSteps.length >= 1, `the refusal is a recorded value step: ${JSON.stringify(openRefSteps.items)}`);
         assert.ok(openRefSteps.items.some((step) => step.kind === "WAIT_FOR_ALL"), "the wait is a step");
 
-        // A recorded value step holds the refusal count; the client reads the value of a step as the output of the
-        // definition that the call names, so the steps with no value are read one by one here.
-        for (const step of openRefSteps.items.filter((item) => item.kind !== "RECORDED_VALUE")) {
-          const one = assertOk(await rt.app.step(openRefStarted.run, step.number, tinyTask));
-          assert.equal(one.facts.number, step.number);
-          assert.equal(one.facts.kind, step.kind);
-          assert.equal(one.facts.text, step.text);
+        // Only a step of the task reads back as one: the recorded value and the wait are steps of no definition.
+        for (const step of openRefSteps.items) {
+          const one = await rt.app.step(openRefStarted.run, step.number, tinyTask);
+
+          if (step.kind !== "TASK") {
+            const refused = assertKind(one, "NOT_READ").reason;
+
+            assert.ok(refused.kind === "INVALID_CALL" && refused.code === "STEP_OF_ANOTHER_DEFINITION", JSON.stringify(refused));
+            continue;
+          }
+
+          const { facts } = assertOk(one);
+
+          assert.equal(facts.number, step.number);
+          assert.equal(facts.kind, step.kind);
+          assert.equal(facts.text, step.text);
         }
 
         // 2) Declared workflow error
@@ -1576,9 +1585,6 @@ describe("durable functions, graphs (blueprint v2), value codec, and TestRuntime
         path.resolve(import.meta.dirname, "../../horsies/src/index.ts"),
       ).href;
 
-      const childHostUrl = pathToFileURL(
-        path.resolve(import.meta.dirname, "../../horsies/src/engine/child_host.ts"),
-      ).href;
 
       const scriptSource = `
 import {
@@ -1596,7 +1602,6 @@ import {
   implement,
   ok,
 } from ${JSON.stringify(horsiesIndexUrl)};
-import { serveChildProcess } from ${JSON.stringify(childHostUrl)};
 
 const MAGIC = new Uint8Array([0x48, 0x53, 0x58, 0x01]);
 const XOR_KEY = 0x5a;
@@ -1679,18 +1684,6 @@ const defs = Definitions({
     }),
   ],
 });
-
-const childFlagAt = process.argv.indexOf("--horsies-child");
-const rawArgs = childFlagAt === -1 ? [] : process.argv.slice(childFlagAt + 1);
-if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(rawArgs[1] ?? "")) {
-  const code = await serveChildProcess({
-    socketFd: Number.parseInt(rawArgs[0]!, 10),
-    workerPid: Number.parseInt(rawArgs[1]!, 10),
-    definitions: defs,
-    valueCodec: xorCodec,
-  });
-  process.exit(code);
-}
 
 const dbUrl = process.env["HORSIES_CODEC_DB_URL"] ?? "";
 const created = Horsies.create(defs, {

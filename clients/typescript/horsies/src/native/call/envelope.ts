@@ -18,7 +18,7 @@ import {
 import type { CoreDefect, PanicRule, StateAfter } from "../../thrown-errors.ts";
 import { raiseDefect } from "./defect.ts";
 import { unreachable } from "./never.ts";
-import { thrownFacts } from "./thrown-facts.ts";
+import { thrownFacts } from "../../thrown-facts.ts";
 
 /** Why an addon call threw, with the facts of the cause. */
 export type NativeThrown =

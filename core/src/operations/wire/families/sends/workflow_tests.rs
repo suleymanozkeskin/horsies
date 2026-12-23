@@ -226,6 +226,7 @@ async fn a_keyed_wire_start_is_the_run_that_the_workflow_key_read_answers() {
     let (found, _) = answered(call(&client, "workflow_run_for_key", args, &[]).await);
     assert_eq!(found["kind"], "found");
     assert_eq!(found["is_forever"], false);
+    assert_eq!(found["version"], 1);
     assert_eq!(run_of(&found), run_of(&started["answer"]["item"]));
 }
 

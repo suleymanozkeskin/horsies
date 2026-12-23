@@ -124,6 +124,7 @@ pub const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::DatabaseServerVersionUnsupported,
     RefusalCode::WakeUpRouteNotRegistered,
     RefusalCode::TaskNotQueued,
+    RefusalCode::DatabaseConnectionVariableRefused,
 ];
 
 /// The codes of the class `InvalidCall`.
@@ -177,6 +178,7 @@ pub const INVALID_CALL_CODES: &[RefusalCode] = &[
     RefusalCode::CallStorageMismatch,
     RefusalCode::InputNotJson,
     RefusalCode::IdGenerationFailed,
+    RefusalCode::TextHasNul,
 ];
 
 /// The number of codes in the parts of a union.

@@ -194,8 +194,14 @@ def by_the_clock(reports: pathlib.Path, operation: str, units: int, kind: Kind) 
         case Kind.NOTICE_DRAIN:
             return rounds + transactions(reports, operation, units, Kind.FEED_ORDER)
         case (
-            Kind.ATTEMPT_BEGIN | Kind.ATTEMPT_END | Kind.WAKE_UP_BEGIN | Kind.ENGINE_COMMIT | Kind.STOP_CHECK
-            | Kind.SIGNAL_READ | Kind.SINGLE_READ | Kind.FEED_ORDER
+            Kind.ATTEMPT_BEGIN
+            | Kind.ATTEMPT_END
+            | Kind.WAKE_UP_BEGIN
+            | Kind.ENGINE_COMMIT
+            | Kind.STOP_CHECK
+            | Kind.SIGNAL_READ
+            | Kind.SINGLE_READ
+            | Kind.FEED_ORDER
         ):
             return 0
 

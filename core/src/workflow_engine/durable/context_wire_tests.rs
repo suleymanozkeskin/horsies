@@ -427,6 +427,7 @@ fn reply_kinds_body(kinds: Arc<ReplyKinds>) -> impl DurableBody {
                     "workflow_run_id": ctx.workflow_run_id(),
                     "retention": {"kind": "days", "days": 14},
                 },
+                "expected": {"definition": {"kind": "not_known"}, "form": "DURABLE_FUNCTION"},
                 "window": 0,
                 "reason": "the end",
             });
@@ -1282,7 +1283,10 @@ fn read_published_wire_call(target_run: Uuid, value_name: &str) -> WireCall {
                 "workflow_run_id": target_run,
                 "retention": {"kind": "days", "days": 14},
             },
-            "workflow_name": "dur.parent",
+            "expected": {
+                "definition": {"kind": "named", "name": "dur.parent"},
+                "form": "DURABLE_FUNCTION",
+            },
         },
         "what": {
             "kind": "published_value",

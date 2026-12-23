@@ -59,6 +59,16 @@ class CaseNotObserved:
     times: CaseTimes
 
 
+async def _close(runtime: horsies.TestRuntime) -> None:
+    """Closes the runtime of a case. A case can arm a crash point that its work never reaches, or replace one: the driver
+    reports each point as armed and as fired, so the defect of the close about it is no failure of the case."""
+    try:
+        await runtime.close()
+    except horsies.HorsiesDefect as defect:
+        if 'armed a fault that never happened' not in defect.cause:
+            raise
+
+
 async def run_case(case: Case) -> CaseObserved | CaseNotObserved:
     """Runs `case` in a fresh database. The process variable `DATABASE_URL` names that database while the case runs."""
     pal = palette(case.mode)
@@ -91,7 +101,7 @@ async def run_case(case: Case) -> CaseObserved | CaseNotObserved:
                 )
         finally:
             closing = time.monotonic()
-            await runtime.close()
+            await _close(runtime)
         closed_at = time.monotonic()
         times = CaseTimes(created_at - started, driven_at - created_at, observed_at - driven_at, closed_at - closing)
         return CaseObserved(observation, driven, times)

@@ -83,6 +83,9 @@ impl RefusalOf for ProcessConnectError {
             ProcessConnectError::ConnectionSettingsUnreadable { .. } => {
                 deploy(DeployCode::DatabaseConnectionSettingsUnreadable, &detail)
             }
+            ProcessConnectError::ConnectionVariableRefused { .. } => {
+                deploy(DeployCode::DatabaseConnectionVariableRefused, &detail)
+            }
             ProcessConnectError::SettingsRefusedAfterCheck(_) => defect(
                 DefectCause::ContractBroken {
                     what: ContractDefect::SettingsRefusedAfterCheck,

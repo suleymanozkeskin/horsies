@@ -45,8 +45,12 @@ const stepImpl = implement(stepTask, async () => ok(1));
 
 type Build = (g: GraphBuilder) => GraphEnd<number>;
 
+interface CheckInput {
+  readonly id: string;
+}
+
 /** The codes of `check` for one graph built by `build`, in their order. */
-function codesOf(name: string, build: Build): readonly string[] {
+function codesOf(name: string, build: Build, checkInputs: readonly [CheckInput, ...CheckInput[]] = [{ id: "x" }]): readonly string[] {
   const graph = defineGraph({
     name,
     version: 1,
@@ -59,7 +63,7 @@ function codesOf(name: string, build: Build): readonly string[] {
   });
 
   const result = check(
-    Definitions({ tasks: [stepImpl], workflows: [implement(graph, { checkInputs: [{ id: "x" }], build })] }),
+    Definitions({ tasks: [stepImpl], workflows: [implement(graph, { checkInputs, build })] }),
   );
 
   assert.equal(result.kind, "ERR", JSON.stringify(result));
@@ -72,6 +76,22 @@ const noMembers = [] as unknown as JoinMembers;
 const second = Duration.seconds(1);
 
 describe("check names each blueprint mistake with its own code", () => {
+  it("a graph has 1 to 100 check inputs", () => {
+    const build: Build = (g) => {
+      const a = g.task("a", stepTask, { id: "a", upstream: undefined });
+
+      return g.end({ output: a, completesWhen: AllOf([a]) });
+    };
+
+    const input: CheckInput = { id: "x" };
+    const none: [CheckInput, ...CheckInput[]] = [input];
+
+    // The type refuses an empty list: a program without types gives one.
+    none.length = 0;
+    assert.deepEqual(codesOf("ccc_no_check_input", build, none), ["VALUE_OUT_OF_BOUND"]);
+    assert.deepEqual(codesOf("ccc_many_check_inputs", build, [input, ...Array.from({ length: 100 }, () => input)]), ["DEFINITION_LIST_ABOVE_MAXIMUM"]);
+  });
+
   it("a graph whose data is above the 64 MiB that the core reads is GRAPH_TOO_LARGE", () => {
     // Nine node inputs, each one below the stored value limit of 8 MiB.
     const id = "x".repeat(8_000_000);
@@ -195,8 +215,8 @@ describe("check answers for a number that the blueprint cannot hold", () => {
     });
 
   it("a node deadline below zero has the code of a node deadline of zero", () => {
-    assert.deepEqual(deadlineCodes(Duration.seconds(0)), ["VALUE_OUT_OF_BOUND"]);
-    assert.deepEqual(deadlineCodes(Duration.seconds(-5)), ["VALUE_OUT_OF_BOUND"]);
+    assert.deepEqual(deadlineCodes(Duration.seconds(0)), ["DURATION_NOT_ABOVE_ZERO"]);
+    assert.deepEqual(deadlineCodes(Duration.seconds(-5)), ["DURATION_NOT_ABOVE_ZERO"]);
   });
 
   it("the deadline of a node hook below zero has the code of a deadline of zero", () => {

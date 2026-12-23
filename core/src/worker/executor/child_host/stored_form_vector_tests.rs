@@ -6,6 +6,7 @@
 //! `run::refusal_end`.
 
 use super::run::{build_task_input, error_end_under, refusal_end, result_end};
+use crate::core::codec::user_value::{MAX_STORED_INPUT_VALUE_DEPTH, MAX_VALUE_JSON_DEPTH};
 use crate::core::task::error::{OperationalCode, TaskError};
 use crate::core::task::fn_trait::RawTaskResult;
 use crate::core::task::result::{read_task_result_text, TaskResultText};
@@ -202,6 +203,33 @@ fn the_child_host_passes_each_stored_input_text_byte_for_byte() {
             panic!("{}: the child host refused: {refused:?}", vector.name)
         });
         assert_eq!(passed, vector.text.as_bytes(), "{}", vector.name);
+    }
+}
+
+/// The outcome of a graph node holds a user value of the most levels inside an
+/// object of the engine. An input value past the levels of both is refused, and
+/// so is a key of the engine inside the outcome.
+#[test]
+fn an_input_value_has_room_for_the_object_of_a_node_outcome() {
+    let outcome_of = |value: &str| format!(r#"{{"outcome":{{"kind":"ok","value":{value}}}}}"#);
+    let lists = |levels: usize| format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+
+    let of_the_most_levels = outcome_of(&lists(MAX_VALUE_JSON_DEPTH));
+    assert_eq!(
+        build_task_input(&of_the_most_levels).expect("the outcome of a user value passes"),
+        of_the_most_levels.as_bytes()
+    );
+
+    // The outcome object is one of the levels of the input value.
+    let at_the_bound = outcome_of(&lists(MAX_STORED_INPUT_VALUE_DEPTH - 1));
+    assert!(build_task_input(&at_the_bound).is_ok());
+    let refused = [
+        outcome_of(&lists(MAX_STORED_INPUT_VALUE_DEPTH)),
+        outcome_of(r#"{"__h_x":1}"#),
+    ];
+    for text in refused {
+        let error = build_task_input(&text).expect_err("the input value is refused");
+        assert_eq!(error.error_code.to_string(), "WORKER_SERIALIZATION_ERROR");
     }
 }
 

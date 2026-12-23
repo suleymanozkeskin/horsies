@@ -162,6 +162,7 @@ The exit code of `horsies worker`:
 | 5 | `SELF_STOPPED_BY_LIVENESS`. The liveness watchdog stopped the worker. |
 | 6 | `MODULE_IMPORT_FAILED`. Importing the app raised. |
 | 64 | `USAGE_INVALID`. The command line is wrong. |
+| 70 | `WORKER_DEFECT`. A defect ended the worker. The same command may succeed later. |
 
 The exit code of `horsies check`:
 
@@ -173,12 +174,13 @@ The exit code of `horsies check`:
 | 3 | A transient error. The same command may succeed later. |
 | 5 | Importing the app raised. |
 | 64 | The command line is wrong. |
+| 70 | An exception stopped the check. |
 
 See [CLI Reference](/horsies/cli/) for the output of each exit code.
 
 ## Run It from Your Own Program
 
-`app.serve()` runs the same worker from a program that you start yourself. Each child process runs the command line of the program again (`sys.orig_argv`). A program that cannot run again is refused with `WORKER_ENTRY_NOT_RERUNNABLE` before any child starts. Examples are an interactive interpreter, `-c`, a script from standard input and a missing script path.
+`app.serve()` runs the same worker from a program that you start yourself. Each child process runs the command line of the program again (`sys.orig_argv`). A program that cannot run again is refused with `WORKER_ENTRY_NOT_RERUNNABLE` before any child starts. Examples are an interactive interpreter, `-c`, a script from standard input and a missing script path. Serve one app in one program: a child takes no run when it reaches the `serve` of another app. See [The Files of a Running Worker](/horsies/workers/worker-architecture/#the-files-of-a-running-worker).
 
 A cancel of `await app.serve()` is a stop request: the worker drains, and the cancel goes on after the worker stopped. When the program closes the app while the worker drains, the calls of the running attempts go on, because the worker has connections of its own.
 
@@ -191,6 +193,8 @@ Send `SIGTERM` or `SIGINT` to the process. A supervisor must give the worker mor
 ```text
 worker stopped (STOP_SIGNAL) at 2026-12-18T13:08:47.871180+00:00
 ```
+
+A program can also cancel `await app.serve()`, for example with `asyncio.timeout` or when another task of its task group fails. The worker then drains as after `SIGTERM`. The cancel is raised only after the worker stopped, so no running attempt is cut by the end of the program. The wait for the running work ends after `shutdown_wait_limit`. A second cancel does not end the drain.
 
 ## Next Steps
 

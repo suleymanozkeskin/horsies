@@ -207,7 +207,7 @@ describe("a failure in the transaction of a database step", () => {
       });
     });
 
-    test(`${first}: a step that returns a value ends as a failure of its body, and nothing of it is stored`, async () => {
+    test(`${first}: a step that returns a value ends with STEP_TRANSACTION_ABORTED, and nothing of it is stored`, async () => {
       await withRuntime(async (rt, pg) => {
         const { run } = assertKind(await rt.app.start(flow, { first, after: "RETURN" }), "STARTED");
 
@@ -215,7 +215,7 @@ describe("a failure in the transaction of a database step", () => {
 
         const ended = assertKind(await rt.app.wait(run, { maxWait: Duration.seconds(5) }), "COMPLETED");
 
-        assert.deepEqual(ended.value, ["NOT_COMPLETED", "UNHANDLED_EXCEPTION"]);
+        assert.deepEqual(ended.value, ["NOT_COMPLETED", "STEP_TRANSACTION_ABORTED"]);
         assert.deepEqual(await storedOf(pg), { rows: [], runs: 0 });
       });
     });

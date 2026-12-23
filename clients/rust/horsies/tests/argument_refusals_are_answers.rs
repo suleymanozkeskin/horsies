@@ -175,9 +175,7 @@ impl CallerConnection for NoConnection {
     }
 }
 
-/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test]
-#[should_panic(expected = "Step: the core answered COUNT_OUT_OF_RANGE")]
 async fn a_step_number_outside_its_range_is_refused_by_the_step_read() {
     for number in [0_u32, 3_000_000_000] {
         let client = client();
@@ -191,9 +189,7 @@ async fn a_step_number_outside_its_range_is_refused_by_the_step_read() {
     }
 }
 
-/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test]
-#[should_panic(expected = "EndHooks: the core answered COUNT_OUT_OF_RANGE")]
 async fn a_step_number_outside_its_range_is_refused_by_the_read_of_its_end_hooks() {
     let client = client();
     let answer = answered(async move {
@@ -205,9 +201,7 @@ async fn a_step_number_outside_its_range_is_refused_by_the_read_of_its_end_hooks
     refused_with(answer, "CountOutOfRange");
 }
 
-/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test]
-#[should_panic(expected = "Step: the core answered TEXT_SIZE_OUT_OF_RANGE")]
 async fn a_node_id_above_its_bound_is_refused_by_the_step_read() {
     let client = client();
     let answer = answered(async move {
@@ -223,9 +217,7 @@ async fn a_node_id_above_its_bound_is_refused_by_the_step_read() {
     refused_with(answer, "TextSizeOutOfRange");
 }
 
-/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test]
-#[should_panic(expected = "WaitOutput: the core answered COUNT_OUT_OF_RANGE")]
 async fn an_output_position_outside_its_range_is_refused_by_the_output_wait() {
     let positions = [
         OutputPosition {
@@ -284,9 +276,7 @@ async fn a_feed_reader_name_that_is_no_name_is_refused_by_the_unregister_and_the
     refused_with(answer, "NameInvalid");
 }
 
-/// Expected failure: the reasons of the call do not list this refusal, so the client raises a defect.
 #[tokio::test]
-#[should_panic(expected = "SignalOrStart: the core answered TIME_NOT_WHOLE_MICROSECONDS")]
 async fn a_delay_with_nanoseconds_is_refused_by_signal_or_start() {
     let client = client();
     let begins = Utc
@@ -383,9 +373,7 @@ impl TextMapPropagator for LongBaggage {
     }
 }
 
-/// Expected failure: a trace carrier above its bound refuses the send, and the reasons of the call do not list it.
 #[tokio::test]
-#[should_panic(expected = "Send: the core answered TEXT_SIZE_OUT_OF_RANGE")]
 async fn a_send_inside_a_span_with_a_long_baggage_answers() {
     opentelemetry::global::set_text_map_propagator(LongBaggage);
     let span = SpanContext::new(

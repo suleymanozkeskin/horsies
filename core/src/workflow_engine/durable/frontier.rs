@@ -19,7 +19,7 @@
 use crate::workflow_engine::durable::invalid_call::{
     step_input_not_encoded, InvalidDurableCall, StepHandleArgument,
 };
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -50,9 +50,8 @@ use crate::catalog::{
 };
 use crate::catalog::{WorkflowOrigin, WorkflowRunState, WorkflowStateChangeCause};
 use crate::core::defaults::{
-    DEFAULT_STORED_VALUE_LIMIT_BYTES, FRONTIER_TARGETS_MAXIMUM, LOCK_NS_LIMIT_KEY,
-    LOCK_NS_WORKFLOW_RUN, MAX_STEPS_PER_SEGMENT_MAXIMUM, STOP_STEPS_MAXIMUM,
-    WORKFLOW_TREE_DEPTH_MAXIMUM,
+    DEFAULT_STORED_VALUE_LIMIT_BYTES, FRONTIER_TARGETS_MAXIMUM, LOCK_NS_WORKFLOW_RUN,
+    MAX_STEPS_PER_SEGMENT_MAXIMUM, STOP_STEPS_MAXIMUM, WORKFLOW_TREE_DEPTH_MAXIMUM,
 };
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::fingerprint::workflow_request_digest;
@@ -73,7 +72,7 @@ use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::child_host::{WakeUpBodyScope, WakeUpTime};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::{
-    PhaseGuard, SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker,
+    PhaseGuard, SuspendLinger, WakeUpBodyDecision, WakeUpPhaseTracker, WakeUpWorkBell,
 };
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
 use crate::workflow_engine::child_cascade::{
@@ -103,6 +102,7 @@ use crate::workflow_engine::durable::replay::{
     RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch,
     StoredSignal, PATCH_MARKER_PAYLOAD, SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
 };
+use crate::workflow_engine::durable::run_stop_watch::RunStopWatch;
 use crate::workflow_engine::durable::segments::{
     commit_new_segment, NewSegmentError, NewSegmentRequest, SegmentTransitionOutcome,
 };
@@ -117,7 +117,9 @@ use crate::workflow_engine::durable::step_ends::{write_step_ends_in, StepEnd};
 use crate::workflow_engine::durable::step_hooks::{
     open_steps_with_work, read_step_hook_plan_in, steps_ended_since,
 };
-use crate::workflow_engine::durable::step_hooks::{resolve_step_end_hooks, StepCall};
+use crate::workflow_engine::durable::step_hooks::{
+    read_declared_step_hook_plan_in, resolve_step_end_hooks, StepCall,
+};
 use crate::workflow_engine::durable::steps_between_attempts::{
     end_step_between_attempts_in, EndByWakeUp, StepBetweenAttempts,
 };
@@ -131,12 +133,12 @@ use crate::workflow_engine::durable::waits::{
 };
 use crate::workflow_engine::durable::{
     lookup_engine_error_code_id_in, lookup_error_code_id_in, persist_durable_publish_in_tx,
-    refuse_undeclarable_end_code, stored_error_code_of, DeferredCallCause, DurableBodyError,
-    DurableBodyResult, DurableHandle, DurablePublishOutcome, DurablePublishWrite,
+    refuse_undeclarable_end_code, stored_error_code_of, ChildRefusal, ChildStart,
+    DeferredCallCause, DurableBodyError, DurableBodyResult, DurableHandle, DurablePublishWrite,
     DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
     DurableStepState, DurableSuspendReason, DurableSuspendSignal, DurableTurnOutcome,
-    HeldRunNotActive, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING, ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
-    ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
+    HeldRunNotActive, StartedChild, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
+    ERROR_CODE_STOPPED_BY_WORKFLOW_CODE, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
 };
 use crate::workflow_engine::engine_clock::{
     read_clock_and_stored_value_limit_in, READ_ENGINE_CLOCK,
@@ -147,11 +149,12 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::model::{DeclaredEndHooks, HookRun};
+use crate::workflow_engine::hooks::refused_step::{RefusedStart, RefusedStepInput};
 use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, StoredHookInput};
 use crate::workflow_engine::hooks::run_end::{
     end_workflow_run_in, EndLimitLocks, EndingWakeUp, WorkflowRunEnd, WorkflowRunEndWrite,
 };
-use crate::workflow_engine::hooks::steps::{lock_limit_key_pairs_in, StepHookPlan};
+use crate::workflow_engine::hooks::steps::{lock_limit_key_pairs_in, EndedSteps, StepHookPlan};
 use crate::workflow_engine::hooks::target_ids::HookTargetCache;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, ScopeKey, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
@@ -159,7 +162,7 @@ use crate::workflow_engine::quarantine::{
     QuarantineWrite, StepCallKind, StepDefinitionMiss, UnreadableRecord, WakeUpFence,
 };
 use crate::workflow_engine::run_ending::{ending_command_policy, EndingFacts, EnterEndingAnswer};
-use crate::workflow_engine::start::WorkflowStartDeadline;
+use crate::workflow_engine::start::ChildRunDeadline;
 use crate::workflow_engine::start_statement::broken_run_deadline;
 use crate::workflow_engine::step_events::{
     record_durable_step_change_in, record_step_changes_in, step_change_has_own_event,
@@ -206,21 +209,6 @@ static LOCK_WORKFLOW_RUN_EXCL: TypedStatement = TypedStatement::new(
     "durable_frontier_lock_workflow_run_excl",
     "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
     &[ParameterType::Int4, ParameterType::Uuid],
-);
-
-static LOCK_LIMIT_KEYS_EXCL_ASC: TypedStatement = TypedStatement::new(
-    "durable_frontier_lock_limit_keys_excl_asc",
-    "SELECT pg_advisory_xact_lock($1, k) \
-     FROM ( \
-         SELECT DISTINCT horsies.horsies_run_limit_lock_key(lim_id, key_digest) AS k \
-         FROM unnest($2::int4[], $3::uuid[]) AS u(lim_id, key_digest) \
-         ORDER BY 1 \
-     ) s",
-    &[
-        ParameterType::Int4,
-        ParameterType::Int4Array,
-        ParameterType::UuidArray,
-    ],
 );
 
 static LOAD_VERSION_META: TypedStatement = TypedStatement::new(
@@ -697,6 +685,8 @@ pub struct DurableRunOptions {
     pub(crate) phase: WakeUpPhaseTracker,
     /// Cancellation token fired on wake-up time limit or parent cancel.
     pub cancel: CancellationToken,
+    /// Rings when work came for the run while its body runs.
+    pub work_came: WakeUpWorkBell,
     /// The cancel grace of the wake-up policy: the time that the work which the
     /// body left has to end.
     pub cancel_grace: Duration,
@@ -735,6 +725,7 @@ impl DurableRunOptions {
             wake_up_time_limit: Duration::from_secs(30),
             phase: WakeUpPhaseTracker::default(),
             cancel: CancellationToken::new(),
+            work_came: WakeUpWorkBell::default(),
             cancel_grace: Duration::from_micros(
                 crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS,
             ),
@@ -805,9 +796,9 @@ pub struct DurableChildRequest {
     /// as target ids with the step row.
     pub end_hooks: Vec<HookTargetSpec>,
     /// The run deadline override of the child workflow run, resolved at its due
-    /// time; `WorkflowStartDeadline::OfVersion` takes the child version's run
+    /// time; `ChildRunDeadline::OfVersion` takes the child version's run
     /// deadline. Not part of the call's identity.
-    pub deadline: WorkflowStartDeadline,
+    pub deadline: ChildRunDeadline,
 }
 
 impl DurableChildRequest {
@@ -820,7 +811,7 @@ impl DurableChildRequest {
             when_parent_ends: ChildAtParentEnd::Cancel,
             limit_key_json: None,
             end_hooks: Vec::new(),
-            deadline: WorkflowStartDeadline::OfVersion,
+            deadline: ChildRunDeadline::OfVersion,
         }
     }
 }
@@ -1144,9 +1135,11 @@ impl LeafNames {
 // ---------------------------------------------------------------------------
 
 /// The end of a task step that failed at its start, so it has no task run.
-struct TaskStepEndedAtStart {
+struct TaskStepEndedAtStart<'a> {
     step_seq: i32,
     input_digest: Uuid,
+    /// The input of the step in its stored form, for its end hooks.
+    stored_input: &'a [u8],
     /// The database time of the start, which is the end too.
     ended_at: DateTime<Utc>,
     ended_rank: i32,
@@ -1297,6 +1290,7 @@ pub struct DurableContext {
     pub(super) phase: WakeUpPhaseTracker,
     pub(super) wake_up_deadline: Instant,
     pub(super) cancel: CancellationToken,
+    pub(super) work_came: WakeUpWorkBell,
     /// The scope of the body: it holds the work of the body, of its calls and of
     /// its inline steps.
     pub(super) work: Arc<WakeUpBodyScope>,
@@ -1527,6 +1521,8 @@ impl DurableContext {
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunStep, &req.end_hooks)
             .await?;
+        // A refused start starts them, and the commit owes their notices then.
+        let starts_hooks = end_hooks != DeclaredEndHooks::NoHooks;
         let task_run_id = mint_step_task_run_id(
             self.root_workflow_run_id,
             self.wake_up.workflow_run_id(),
@@ -1582,6 +1578,7 @@ impl DurableContext {
                     let ended = TaskStepEndedAtStart {
                         step_seq,
                         input_digest,
+                        stored_input: &encoded_input,
                         ended_at: db_now,
                         ended_rank: run.next_ended_rank,
                         code: DeadlineCause::DeadlinePassedBeforeAttempt.as_str(),
@@ -1591,10 +1588,10 @@ impl DurableContext {
                         ),
                     };
                     let recorded =
-                        self.fail_task_step_at_start_in(&mut tx, ended, meta, deadline);
+                        self.fail_task_step_at_start_in(&mut tx, ended, meta, &end_hooks, deadline);
                     // Boxed: the future of each task step does not grow by a rare end.
                     let (step_row, outcome_row) = Box::pin(recorded).await?;
-                    return Ok((step_row, Some(outcome_row), false));
+                    return Ok((step_row, Some(outcome_row), starts_hooks));
                 }
                 Err(NoTimeToBegin::LengthGivesNoLaterTime { due_at }) => {
                     return Err(DurableBodyError::InvalidCall(
@@ -1618,18 +1615,12 @@ impl DurableContext {
                     req.limit_key_json.as_ref(),
                 )?;
                 limit_key_digest = Some(digest);
-                let _ = query_in(
-                    &mut tx,
-                    self.log,
-                    &LOCK_LIMIT_KEYS_EXCL_ASC
-                        .bind()
-                        .value(&LOCK_NS_LIMIT_KEY)
-                        .value(&vec![lim_id])
-                        .value(&vec![digest])
-                        .finish(),
-                    deadline,
-                )
-                .await?;
+                let hook_plan = self
+                    .refusal_hook_plan_in(&mut tx, step_seq, &end_hooks, deadline)
+                    .await?;
+                let mut limit_keys = vec![(lim_id, digest)];
+                limit_keys.extend(hook_plan.iter().flat_map(StepHookPlan::limit_keys));
+                lock_limit_key_pairs_in(&mut tx, self.log, &limit_keys, deadline).await?;
                 let arr_rows = query_in(
                     &mut tx,
                     self.log,
@@ -1687,9 +1678,18 @@ impl DurableContext {
                             &meta_bytes,
                             err_id,
                             &env,
+                            &end_hooks,
                             deadline,
                         )
                         .await?;
+                        let refusal = RefusedStart {
+                            input: RefusedStepInput::Stored(&encoded_input),
+                            error: &env,
+                        };
+                        let step = (step_seq, refusal);
+                        let plan = hook_plan.as_ref();
+                        self.start_refusal_hooks_in(&mut tx, step, plan, db_now, deadline)
+                            .await?;
                         return Ok((
                             RecordedStepRow {
                                 step_seq,
@@ -1718,7 +1718,7 @@ impl DurableContext {
                                 envelope: Some(env),
                                 signal: None,
                             }),
-                            false,
+                            starts_hooks,
                         ));
                     }
                     other => {
@@ -2110,6 +2110,8 @@ impl DurableContext {
         let end_hooks = self
             .step_end_hooks(step_seq, StepCallKind::RunChild, &req.end_hooks)
             .await?;
+        // A refused start starts them, and the commit owes their notices then.
+        let starts_hooks = end_hooks != DeclaredEndHooks::NoHooks;
         let meta =
             DurableStepMetadata::for_child(&req.workflow_name, req.version, req.when_parent_ends);
         let meta_bytes = meta.encode();
@@ -2136,6 +2138,9 @@ impl DurableContext {
 
             // Enforce max child depth <= WORKFLOW_TREE_DEPTH_MAXIMUM (32).
             if child_depth > WORKFLOW_TREE_DEPTH_MAXIMUM as i16 {
+                let hook_plan = self
+                    .locked_refusal_hook_plan_in(&mut tx, step_seq, &end_hooks, deadline)
+                    .await?;
                 let code = BuiltInCode::ChildDepthLimitReached.as_str();
                 let err_id =
                     lookup_engine_error_code_id_in(&mut tx, self.log, code, deadline).await?;
@@ -2157,9 +2162,18 @@ impl DurableContext {
                     &meta_bytes,
                     err_id,
                     &env,
+                    &end_hooks,
                     deadline,
                 )
                 .await?;
+                let refusal = RefusedStart {
+                    input: RefusedStepInput::Stored(&encoded_input),
+                    error: &env,
+                };
+                let step = (step_seq, refusal);
+                let plan = hook_plan.as_ref();
+                self.start_refusal_hooks_in(&mut tx, step, plan, db_now, deadline)
+                    .await?;
                 return Ok((
                     RecordedStepRow {
                         step_seq,
@@ -2188,7 +2202,7 @@ impl DurableContext {
                         envelope: Some(env),
                         signal: None,
                     }),
-                    false,
+                    starts_hooks,
                 ));
             }
 
@@ -2289,18 +2303,12 @@ impl DurableContext {
                     req.limit_key_json.as_ref(),
                 )?;
                 limit_key_digest = Some(digest);
-                let _ = query_in(
-                    &mut tx,
-                    self.log,
-                    &LOCK_LIMIT_KEYS_EXCL_ASC
-                        .bind()
-                        .value(&LOCK_NS_LIMIT_KEY)
-                        .value(&vec![lim_id])
-                        .value(&vec![digest])
-                        .finish(),
-                    deadline,
-                )
-                .await?;
+                let hook_plan = self
+                    .refusal_hook_plan_in(&mut tx, step_seq, &end_hooks, deadline)
+                    .await?;
+                let mut limit_keys = vec![(lim_id, digest)];
+                limit_keys.extend(hook_plan.iter().flat_map(StepHookPlan::limit_keys));
+                lock_limit_key_pairs_in(&mut tx, self.log, &limit_keys, deadline).await?;
                 let arr_rows = query_in(
                     &mut tx,
                     self.log,
@@ -2358,9 +2366,18 @@ impl DurableContext {
                             &meta_bytes,
                             err_id,
                             &env,
+                            &end_hooks,
                             deadline,
                         )
                         .await?;
+                        let refusal = RefusedStart {
+                            input: RefusedStepInput::Stored(&encoded_input),
+                            error: &env,
+                        };
+                        let step = (step_seq, refusal);
+                        let plan = hook_plan.as_ref();
+                        self.start_refusal_hooks_in(&mut tx, step, plan, db_now, deadline)
+                            .await?;
                         return Ok((
                             RecordedStepRow {
                                 step_seq,
@@ -2389,7 +2406,7 @@ impl DurableContext {
                                 envelope: Some(env),
                                 signal: None,
                             }),
-                            false,
+                            starts_hooks,
                         ));
                     }
                     other => {
@@ -2646,6 +2663,51 @@ impl DurableContext {
             task_run_id: None,
             child_workflow_run_id: Some(child),
         })
+    }
+
+    /// The child of `handle` as its start left it, from the record of its step:
+    /// each replay gives the same answer.
+    ///
+    /// Errors: the outcome of the step does not read, or a step with no run has
+    /// an outcome that is no failure.
+    pub(crate) fn child_as_started(
+        &self,
+        handle: DurableHandle,
+    ) -> Result<StartedChild, DurableBodyError> {
+        let step_seq = handle.step_seq;
+        let refused = self
+            .cursor
+            .step(step_seq)
+            .is_some_and(|step| step.child_workflow_run_id.is_none());
+        if !refused {
+            return Ok(StartedChild {
+                handle,
+                start: ChildStart::Began,
+            });
+        }
+        match self.recorded_step_outcome(step_seq)? {
+            DurableStepOutcome::Failed {
+                error_code,
+                error_message,
+                ended_at,
+                ..
+            } => Ok(StartedChild {
+                handle,
+                start: ChildStart::Refused(ChildRefusal {
+                    error_code,
+                    error_message,
+                    ended_at,
+                }),
+            }),
+            other @ (DurableStepOutcome::Succeeded(_)
+            | DurableStepOutcome::Cancelled { .. }
+            | DurableStepOutcome::Released { .. }) => Err(DurableBodyError::Quarantine(
+                QuarantineDetail::record_unreadable(
+                    UnreadableRecord::StepOutcome,
+                    &format!("child step {step_seq} has no run and the outcome {other:?}"),
+                ),
+            )),
+        }
     }
 
     /// Whether the run accepted a stop (a cancel or fail command in its inbox,
@@ -3697,11 +3759,14 @@ impl DurableContext {
     /// Publishes a named value (`kind = 8`) into
     /// `horsies_workflow_run_published_values` and emits change notices,
     /// replaying cleanly on subsequent wake-ups.
+    ///
+    /// Errors: a value name that the workflow does not register; a value above
+    /// the stored value limit. No step records such a call.
     pub async fn publish(
         &mut self,
         name: &str,
         plain_value: &[u8],
-    ) -> Result<DurablePublishOutcome, DurableBodyError> {
+    ) -> Result<(), DurableBodyError> {
         let input_digest =
             compute_durable_input_digest(DurableStepKind::PublishedValue, name, plain_value);
         let op = DurableReplayOp::Publish {
@@ -3710,16 +3775,16 @@ impl DurableContext {
         };
         let step_seq = match self.advance_with_input(&op, plain_value).await? {
             ReplayDecision::Replayed(row) => {
-                if row.state == DurableStepState::Failed {
-                    return Ok(DurablePublishOutcome::ValueTooLarge {
-                        step_seq: row.step_seq,
-                        stored_bytes: plain_value.len(),
-                        limit_bytes: self.stored_value_limit,
-                    });
+                if row.state == DurableStepState::Succeeded {
+                    return Ok(());
                 }
-                return Ok(DurablePublishOutcome::Published {
-                    step_seq: row.step_seq,
-                });
+                let (step_seq, state) = (row.step_seq, row.state);
+                return Err(DurableBodyError::Quarantine(
+                    QuarantineDetail::record_unreadable(
+                        UnreadableRecord::RecordedCall,
+                        &format!("publish step {step_seq} is recorded as {state:?}"),
+                    ),
+                ));
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
@@ -3737,8 +3802,11 @@ impl DurableContext {
         );
 
         let result = async {
-            let run = self.lock_and_fence_resolving_in_tx(&mut tx, deadline).await?;
-            let (db_now, _) = read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
+            let run = self
+                .lock_and_fence_resolving_in_tx(&mut tx, deadline)
+                .await?;
+            let (db_now, _) =
+                read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
             let rank = run.next_ended_rank;
             let write = DurablePublishWrite {
                 workflow_run_id: self.wake_up.workflow_run_id(),
@@ -3760,7 +3828,7 @@ impl DurableContext {
                 now: db_now,
                 codec: self.codec.as_ref(),
             };
-            let Some((pub_out, envelope, noticed)) =
+            let Some(envelope) =
                 persist_durable_publish_in_tx(&mut tx, self.log, &write, deadline).await?
             else {
                 return Err(DurableBodyError::InvalidCall(
@@ -3770,56 +3838,38 @@ impl DurableContext {
                     },
                 ));
             };
-            let is_failed = match pub_out {
-                DurablePublishOutcome::Published { .. } => false,
-                DurablePublishOutcome::ValueTooLarge { .. } => true,
-            };
-            let upd_sql = if is_failed {
-                format!(
-                    "UPDATE horsies.{} SET failed_steps = failed_steps + 1, next_ended_rank = next_ended_rank + 1 \
-                     WHERE id = $1 AND retention_class_id = $2",
-                    self.leaves.run_leaf
-                )
-            } else {
-                format!(
-                    "UPDATE horsies.{} SET next_ended_rank = next_ended_rank + 1 \
-                     WHERE id = $1 AND retention_class_id = $2",
-                    self.leaves.run_leaf
-                )
-            };
+            let upd_sql = format!(
+                "UPDATE horsies.{} SET next_ended_rank = next_ended_rank + 1 \
+                 WHERE id = $1 AND retention_class_id = $2",
+                self.leaves.run_leaf
+            );
             execute_unnamed_in(
                 &mut tx,
                 self.log,
                 "durable_publish_update_run",
                 &upd_sql,
                 &[ParameterType::Uuid, ParameterType::Int2],
-                &[&self.wake_up.workflow_run_id(), &self.wake_up.retention_class_id()],
+                &[
+                    &self.wake_up.workflow_run_id(),
+                    &self.wake_up.retention_class_id(),
+                ],
                 deadline,
             )
             .await?;
 
-            Ok((pub_out, envelope, noticed, db_now, rank, is_failed))
+            Ok((envelope, db_now, rank))
         }
         .await;
 
         match result {
-            Ok((pub_out, envelope, noticed, db_now, rank, is_failed)) => {
+            Ok((envelope, db_now, rank)) => {
                 tx.commit(deadline).await.map_err(BrokerError::from)?;
-                if noticed {
-                    self.note_owed_notices();
-                }
+                self.note_owed_notices();
                 self.next_ended_rank += 1;
-                if is_failed {
-                    self.failed_steps += 1;
-                }
                 let step_row = RecordedStepRow {
                     step_seq,
                     kind: DurableStepKind::PublishedValue,
-                    state: if is_failed {
-                        DurableStepState::Failed
-                    } else {
-                        DurableStepState::Succeeded
-                    },
+                    state: DurableStepState::Succeeded,
                     segment: self.cursor.segment(),
                     task_run_id: None,
                     child_workflow_run_id: None,
@@ -3837,18 +3887,14 @@ impl DurableContext {
                 };
                 let out_row = RecordedStepOutcomeRow {
                     step_seq,
-                    outcome_kind: if is_failed { 2 } else { 1 },
+                    outcome_kind: 1,
                     error_code_id: None,
-                    error_code: if is_failed {
-                        Some(ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH.to_owned())
-                    } else {
-                        None
-                    },
+                    error_code: None,
                     envelope: Some(envelope),
                     signal: None,
                 };
                 self.cursor.register_persisted_step(step_row, Some(out_row));
-                Ok(pub_out)
+                Ok(())
             }
             Err(err) => {
                 let _ = roll_back(tx, deadline).await;
@@ -3952,6 +3998,13 @@ impl DurableContext {
             phase: &self.phase,
             deadline: self.wake_up_deadline,
             cancel: &self.cancel,
+            run_stop: RunStopWatch {
+                pool: &self.pool,
+                log: self.log,
+                run: self.wake_up.location(),
+                wake_up_generation: claim.begun.claim_generation,
+                work_came: &self.work_came,
+            },
             work: &self.work,
         };
         let out = execute_inline_step(
@@ -4125,6 +4178,17 @@ impl DurableContext {
             }
             InlineStepOutcome::ReleasedAtWorkerStop { step_seq } => {
                 Err(DurableBodyError::WakeUpTimeLimit { step_seq })
+            }
+            // The next wake-up, due at once, applies the stop of the run.
+            InlineStepOutcome::CancelledByRunStop {
+                step_seq,
+                ended_rank,
+            } => {
+                self.close_open_step(open_before_this_call);
+                self.next_ended_rank = ended_rank + 1;
+                let signal = stop_pending_signal(step_seq, self.wake_up.generation());
+                self.cursor.arm_suspend(signal.clone());
+                Err(DurableBodyError::Suspend(signal))
             }
             InlineStepOutcome::LostClaim => Err(DurableBodyError::LostClaim),
             InlineStepOutcome::RunAbsent => Err(DurableBodyError::RunAbsent),
@@ -4835,6 +4899,72 @@ impl DurableContext {
         }
     }
 
+    /// The plan of the end hooks `hooks` of the step `step_seq`, for a start
+    /// that the transaction can refuse; `None` for a step with no hook. Reads
+    /// only: the caller takes the limit key locks of the plan with its own, in
+    /// one ascending order, before its first in-flight write.
+    async fn refusal_hook_plan_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        step_seq: i32,
+        hooks: &DeclaredEndHooks,
+        deadline: WorkDeadline,
+    ) -> Result<Option<StepHookPlan>, BrokerError> {
+        match hooks {
+            DeclaredEndHooks::NoHooks => Ok(None),
+            DeclaredEndHooks::Listed(_) => {
+                let run = self.wake_up.location();
+                let declared = (step_seq, hooks);
+                read_declared_step_hook_plan_in(tx, self.log, run, declared, deadline)
+                    .await
+                    .map(Some)
+            }
+        }
+    }
+
+    /// [`Self::refusal_hook_plan_in`] with the limit key locks of the plan, for
+    /// a transaction that holds no other limit key lock.
+    async fn locked_refusal_hook_plan_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        step_seq: i32,
+        hooks: &DeclaredEndHooks,
+        deadline: WorkDeadline,
+    ) -> Result<Option<StepHookPlan>, BrokerError> {
+        let plan = self
+            .refusal_hook_plan_in(tx, step_seq, hooks, deadline)
+            .await?;
+        if let Some(plan) = &plan {
+            plan.lock_limit_keys_in(tx, self.log, deadline).await?;
+        }
+        Ok(plan)
+    }
+
+    /// Starts the end hooks of the step `step_seq`, which `tx` wrote as failed
+    /// at its start: they run for each end of the step. Each hook run stores
+    /// `refusal`, because the step has no task run and no child run to read.
+    async fn start_refusal_hooks_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        (step_seq, refusal): (i32, RefusedStart<'_>),
+        plan: Option<&StepHookPlan>,
+        now: DateTime<Utc>,
+        deadline: WorkDeadline,
+    ) -> Result<(), BrokerError> {
+        if let Some(plan) = plan {
+            let steps = EndedSteps {
+                ended: &[step_seq],
+                refused: &BTreeMap::from([(step_seq, refusal)]),
+            };
+            let _reports = plan
+                .start_for_ended_and_refused_in(tx, self.log, steps, now, deadline)
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Writes a step that failed at its start, with the targets of its end
+    /// hooks. The caller starts the hooks ([`Self::start_refusal_hooks_in`]).
     #[allow(clippy::too_many_arguments)]
     async fn insert_failed_step_in_tx(
         &self,
@@ -4849,17 +4979,20 @@ impl DurableContext {
         meta_bytes: &[u8],
         error_code_id: i32,
         envelope: &[u8],
+        hooks: &DeclaredEndHooks,
         deadline: WorkDeadline,
     ) -> Result<(), BrokerError> {
         let ins_step_sql = format!(
             "INSERT INTO horsies.{} ( \
                  workflow_run_id, task_run_id, child_workflow_run_id, input_digest, \
                  started_at, ended_at, recorded_at, step_seq, ended_rank, segment, \
-                 span_id, kind, state, retention_class_id, static_input, wake_up_span_id \
+                 span_id, kind, state, retention_class_id, static_input, wake_up_span_id, \
+                 hook_target_ids \
              ) VALUES ( \
                  $1, $2, $3, $4, \
                  $5, $5, $5, $6, $7, $8, \
-                 horsies.horsies_step_span_id($1, $6), $9, 5::smallint, $10, $11, horsies.horsies_active_wake_up_span_id($1, $10) \
+                 horsies.horsies_step_span_id($1, $6), $9, 5::smallint, $10, $11, \
+                 horsies.horsies_active_wake_up_span_id($1, $10), $12 \
              )",
             self.leaves.steps_leaf
         );
@@ -4880,6 +5013,7 @@ impl DurableContext {
                 ParameterType::Int2,
                 ParameterType::Int2,
                 ParameterType::Bytea,
+                ParameterType::Int4Array,
             ],
             &[
                 &self.wake_up.workflow_run_id(),
@@ -4893,6 +5027,7 @@ impl DurableContext {
                 &kind.to_db_code(),
                 &self.wake_up.retention_class_id(),
                 &meta_bytes,
+                &hooks.stored_ids(),
             ],
             deadline,
         )
@@ -4975,10 +5110,14 @@ impl DurableContext {
     async fn fail_task_step_at_start_in(
         &self,
         tx: &mut Transaction<'_>,
-        ended: TaskStepEndedAtStart,
+        ended: TaskStepEndedAtStart<'_>,
         metadata: DurableStepMetadata,
+        hooks: &DeclaredEndHooks,
         deadline: WorkDeadline,
     ) -> Result<(RecordedStepRow, RecordedStepOutcomeRow), BrokerError> {
+        let hook_plan = self
+            .locked_refusal_hook_plan_in(tx, ended.step_seq, hooks, deadline)
+            .await?;
         let error_code_id =
             lookup_engine_error_code_id_in(tx, self.log, ended.code, deadline).await?;
         let envelope = encode_step_error_envelope(ended.code, Some(&ended.message), None);
@@ -4994,9 +5133,17 @@ impl DurableContext {
             &metadata.encode(),
             error_code_id,
             &envelope,
+            hooks,
             deadline,
         )
         .await?;
+        let refusal = RefusedStart {
+            input: RefusedStepInput::Stored(ended.stored_input),
+            error: &envelope,
+        };
+        let step = (ended.step_seq, refusal);
+        self.start_refusal_hooks_in(tx, step, hook_plan.as_ref(), ended.ended_at, deadline)
+            .await?;
         let step = RecordedStepRow {
             step_seq: ended.step_seq,
             kind: DurableStepKind::QueuedTask,
@@ -5225,6 +5372,7 @@ impl DurableContext {
                         &meta_bytes,
                         err_id,
                         &env,
+                        &DeclaredEndHooks::NoHooks,
                         deadline,
                     )
                     .await?;
@@ -5958,6 +6106,7 @@ where
         phase: options.phase.clone(),
         wake_up_deadline,
         cancel: options.cancel.clone(),
+        work_came: options.work_came.clone(),
         work: Arc::clone(work),
         notice_pump: Arc::clone(&options.notice_pump),
         hook_targets: Arc::clone(&options.hook_targets),
@@ -7331,10 +7480,10 @@ async fn durable_run_input(
         schedule_name: run.schedule_name.as_deref(),
     };
     match owner.input_form()? {
-        StoredInputForm::SubjectReference => {
+        StoredInputForm::HookSubject => {
             let stored = StoredHookInput {
                 hook_run: HookRun::Workflow(run.id),
-                reference: &run.input,
+                stored: &run.input,
             };
             let text = resolve_end_hook_input_text(pool, log, stored, Some(codec)).await?;
             Ok(match text {

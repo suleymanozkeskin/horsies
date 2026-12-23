@@ -140,6 +140,21 @@ def test_two_error_classes_with_one_code_give_error_code_repeated_at_check_and_c
     assert horsies.CheckProblemCode.ERROR_CODE_REPEATED in created
 
 
+def test_two_definitions_with_one_error_code_each_are_no_problem() -> None:
+    @horsies.task('py6_first_error', execution=Execution.SHARED, timeout=5 * SEC, cancel_grace=SEC, retry=Retry.none(), retention=RET)
+    async def first_error(attempt: horsies.AsyncAttempt, value: int) -> TaskResult[int, _FirstSameCode]:
+        _ = attempt
+        return Ok(value)
+
+    @horsies.task('py6_second_error', execution=Execution.SHARED, timeout=5 * SEC, cancel_grace=SEC, retry=Retry.none(), retention=RET)
+    async def second_error(attempt: horsies.AsyncAttempt, value: int) -> TaskResult[int, _SecondSameCode]:
+        _ = attempt
+        return Ok(value)
+
+    assert isinstance(horsies.check(horsies.Definitions(tasks=(first_error, second_error))), horsies.Ok)
+    assert isinstance(_create(horsies.Definitions(tasks=(first_error, second_error))), horsies.Ok)
+
+
 def test_two_run_limits_with_one_name_give_run_limit_name_repeated_at_check_and_create() -> None:
     first = horsies.RunLimit('py6_same_limit', initial_max_open=1, when_full=horsies.WhenFull.REFUSE)
     second = horsies.RunLimit('py6_same_limit', initial_max_open=2, when_full=horsies.WhenFull.WAIT)

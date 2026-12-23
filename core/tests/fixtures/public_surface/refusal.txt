@@ -47,6 +47,7 @@ use StoredWhat
 use SubjectTarget
 use TRUNCATION_MARK
 use TaskRunId
+use TextHasNul
 use UnclassifiedSqlState
 use WirePath
 use WorkflowRunId

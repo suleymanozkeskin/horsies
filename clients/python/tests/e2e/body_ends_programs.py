@@ -514,6 +514,50 @@ def runs_a_blocking_inline_step(ctx: horsies.WorkflowContext, work: Work) -> hor
     return _result_of(ctx.run_inline_step(shared_thread_past_its_timeout, work))
 
 
+@horsies.task(
+    'be_inline_with_time_and_a_short_grace',
+    execution=horsies.Execution.SHARED,
+    timeout=NO_TIMEOUT_IN_SIGHT,
+    cancel_grace=SHORT_GRACE,
+    retry=RETRIES,
+    retention=WEEK,
+)
+async def inline_with_time_and_a_short_grace(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+    return await _attempt_of_a_task(attempt, work)
+
+
+@horsies.task(
+    'be_inline_on_a_thread_with_time',
+    execution=horsies.Execution.SHARED,
+    timeout=NO_TIMEOUT_IN_SIGHT,
+    retry=RETRIES,
+    retention=WEEK,
+)
+def inline_on_a_thread_with_time(attempt: horsies.Attempt, work: Work) -> horsies.TaskResult[int]:
+    return _attempt_on_a_thread(attempt, work)
+
+
+@horsies.durable_function(
+    'be_runs_an_inline_step_with_time', version=1, execution=horsies.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
+)
+async def runs_an_inline_step_with_time(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+    """Only the cancel of the run stops the step."""
+    if work.does is Does.GOES_ON_FOR_A_TIME:
+        return _result_of(await ctx.run_inline_step(inline_with_time_and_a_short_grace, work))
+    return _result_of(await ctx.run_inline_step(shared_async_with_time_and_a_long_grace, work))
+
+
+@horsies.durable_function(
+    'be_runs_a_blocking_inline_step_with_time',
+    version=1,
+    execution=horsies.Execution.SHARED,
+    deadline=RUN_DEADLINE,
+    retention=WEEK,
+)
+def runs_a_blocking_inline_step_with_time(ctx: horsies.WorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
+    return _result_of(ctx.run_inline_step(inline_on_a_thread_with_time, work))
+
+
 @horsies.durable_function(
     'be_runs_a_database_step', version=1, execution=horsies.Execution.SHARED, deadline=RUN_DEADLINE, retention=WEEK
 )
@@ -831,12 +875,15 @@ _ISOLATED: Final[dict[tuple[Stop, Does], TaskProgram]] = {
 _INLINE_STEP: Final[dict[tuple[Stop, Does], DurableProgram]] = {
     (Stop.TIMEOUT, Does.STOPS_AT_THE_REQUEST): runs_an_inline_step,
     (Stop.TIMEOUT, Does.GOES_ON_FOR_A_TIME): runs_an_inline_step,
+    (Stop.OPERATOR_CANCEL, Does.STOPS_AT_THE_REQUEST): runs_an_inline_step_with_time,
+    (Stop.OPERATOR_CANCEL, Does.GOES_ON_FOR_A_TIME): runs_an_inline_step_with_time,
     (Stop.NOTHING, Does.LEAVES_WORK): suspends_after_an_inline_step,
     (Stop.WAKE_UP_TIME_LIMIT, Does.GOES_ON_FOR_A_TIME): runs_an_inline_step_past_the_time_limit,
     (Stop.WAKE_UP_TIME_LIMIT, Does.NEVER_ENDS): runs_an_inline_step_past_the_time_limit,
 }
 _BLOCKING_INLINE_STEP: Final[dict[tuple[Stop, Does], DurableProgram]] = {
     (Stop.TIMEOUT, Does.GOES_ON_FOR_A_TIME): runs_a_blocking_inline_step,
+    (Stop.OPERATOR_CANCEL, Does.GOES_ON_FOR_A_TIME): runs_a_blocking_inline_step_with_time,
 }
 _DATABASE_STEP: Final[dict[tuple[Stop, Does], DurableProgram]] = {
     (Stop.TIMEOUT, Does.GOES_ON_FOR_A_TIME): runs_a_database_step,
@@ -966,6 +1013,8 @@ def definitions_of(crew: Crew) -> horsies.Definitions:
                     shared_async_in_its_grace,
                     shared_async_with_time_and_a_short_grace,
                     shared_async_with_time_and_a_long_grace,
+                    inline_with_time_and_a_short_grace,
+                    inline_on_a_thread_with_time,
                     quick,
                     counts_the_bodies,
                     shared_thread_past_its_timeout,
@@ -980,8 +1029,10 @@ def definitions_of(crew: Crew) -> horsies.Definitions:
                 ),
                 workflows=(
                     runs_an_inline_step,
+                    runs_an_inline_step_with_time,
                     suspends_after_an_inline_step,
                     runs_a_blocking_inline_step,
+                    runs_a_blocking_inline_step_with_time,
                     runs_a_database_step,
                     durable_body,
                     suspends_while_a_call_runs_in_a_thread,

@@ -18,7 +18,8 @@ use crate::broker::output_chunks::{AppendOutputOutcome, OutputChunkError, Output
 use crate::broker::published_values::{PublishTaskValueOutcome, PublishedValueError};
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::core::value_codec::{
-    CodecOperation, CodecRole, CodecRoot, ValueCodecError, ValueErased, STORED_VALUE_MAXIMUM,
+    CodecCrash, CodecOperation, CodecRole, CodecRoot, ValueCodecError, ValueErased,
+    STORED_VALUE_MAXIMUM,
 };
 use crate::operations::attempts::convert::{output_answer, publish_answer};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
@@ -142,6 +143,7 @@ fn a_failed_codec_of_a_chunk_is_a_deploy_refusal_of_the_codec() {
         role: CodecRole::OutputChunk,
         root: CodecRoot::task_run(Uuid::nil()),
         operation: CodecOperation::Encode,
+        crash: CodecCrash::Panicked,
     });
     assert_eq!(
         refused_kind(error.failure(&SITE)),

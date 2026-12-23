@@ -82,10 +82,6 @@ pub enum WorkerError {
     #[error("worker child start failed: {0}")]
     SpawnerStart(String),
 
-    /// The preload process of an `app` preload profile refused or did not report ready.
-    #[error("worker child start failed: the preload parent refused: {reason}")]
-    PreloadRefused { reason: String },
-
     /// A `child_process_start` hook failed in a child at the start. Never retried.
     #[error("{CHILD_HOOK_FAILURE_MESSAGE}")]
     ChildHookFailed,
@@ -130,7 +126,6 @@ impl WorkerError {
             Self::StartTimedOut { .. } | Self::CoverageGateBusy { .. } => true,
             Self::PlacementRefused(_)
             | Self::SpawnerStart(_)
-            | Self::PreloadRefused { .. }
             | Self::ChildHookFailed
             | Self::ChildrenStartFailed(_)
             | Self::PoolFailed(_)

@@ -161,7 +161,7 @@ const limitedChildBody = implement(limitedChild, {
 const refusedParent = defineDurableFunction({
   name: "sr_refused_parent",
   version: 1,
-  input: h.object({ mode: h.enumOf(["TASK", "CHILD"]) }),
+  input: h.object({ mode: h.enumOf(["TASK", "CHILD", "CHILD_NO_WAIT", "CHILD_WAIT", "CHILD_STOP"]) }),
   output: h.object({ n: h.int() }),
   execution: "SHARED_ASYNC",
   queue: WF_QUEUE,
@@ -178,6 +178,24 @@ const refusedParentBody = implement(refusedParent, async (ctx, input) => {
     case "CHILD":
       ignore(await ctx.runChild(limitedChild, { n: 1 }));
       break;
+    case "CHILD_NO_WAIT":
+      await ctx.startChild(limitedChild, { n: 1 }, { whenParentEnds: "CANCEL" });
+      break;
+    case "CHILD_WAIT": {
+      const child = await ctx.startChild(limitedChild, { n: 1 }, { whenParentEnds: "CANCEL" });
+
+      const [refused] = await ctx.waitAll([child]);
+
+      ignore(refused);
+      break;
+    }
+
+    case "CHILD_STOP": {
+      const child = await ctx.startChild(limitedChild, { n: 1 }, { whenParentEnds: "CANCEL" });
+
+      await ctx.stopSteps([child]);
+      break;
+    }
   }
 
   return ok({ n: 0 });
@@ -396,6 +414,31 @@ describe("the run of a step read, on real runs", () => {
       }
     });
   });
+
+  for (const mode of ["CHILD_NO_WAIT", "CHILD_WAIT", "CHILD_STOP"] as const) {
+    test(`${mode}: a refused child that the parent never waits for is a failed outcome that nobody looked at`, async () => {
+      await withTempDatabase("step_run_child_no_wait", async (dbUrl) => {
+        const rt = assertOk(await TestRuntime.create(REFUSAL_DEFINITIONS, { url: dbUrl }));
+
+        try {
+          assertDone(await rt.app.start(limitedChild, { n: 0 }));
+          const started = assertOk(await rt.app.start(refusedParent, { mode }));
+
+          assertOk(await rt.runUntilIdle({ maxSteps: 500 }));
+          const end = await rt.app.wait(started.run, { maxWait: Duration.seconds(5) });
+
+          if (mode === "CHILD_NO_WAIT") {
+            assert.ok(end.kind === "NOT_COMPLETED" && end.reason.kind === "SYSTEM_FAILURE");
+            assert.equal(end.reason.code, "UNHANDLED_FAILED_OUTCOME");
+          } else {
+            assert.equal(end.kind, "COMPLETED");
+          }
+        } finally {
+          await rt.close();
+        }
+      });
+    });
+  }
 
   test("a child step that a full run limit refused (the child is a graph) is ended without a run", async () => {
     await withTempDatabase("step_run_child_refused", async (dbUrl) => {

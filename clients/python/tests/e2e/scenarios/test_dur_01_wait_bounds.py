@@ -16,7 +16,7 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_for_workers, wait_until
 from tests.e2e.scenarios.helpers_a import STEP_BOUND
-from tests.e2e.scenarios.helpers_f import change_times, child_ref, start_workflow, wait_end
+from tests.e2e.scenarios.helpers_f import change_times, sent_ref, start_workflow, wait_end
 from tests.e2e.scenarios.helpers_g import database_time
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import Label
@@ -124,7 +124,7 @@ async def test_dur_01_waits_for_events_outside_the_run_return_at_their_until_bou
         assert inv.events_of(end_request_events, horsies.EndRequestedEvent) == [], end_request_events
         stand = await app.step(desks[Awaited.END_REQUEST], 1, prog.stand)
         assert isinstance(stand, horsies.Found) and isinstance(stand.value.facts, horsies.StepOpen), stand
-        courier = await child_ref(app, desks[Awaited.PUBLISHED_VALUE], 1, prog.courier)
+        courier = await sent_ref(app, desks[Awaited.PUBLISHED_VALUE], 1, prog.courier)
         assert await app.published(courier, POSITION) == horsies.NotPublishedYet()
 
         # The second waits get their events; the courier goes on, so that no run stays open.

@@ -223,6 +223,11 @@ impl<'a> Fields<'a> {
         }
     }
 
+    /// The names of the fields, for an object whose names are data.
+    pub(super) fn keys(&self) -> impl Iterator<Item = &'a str> {
+        self.map.keys().map(String::as_str)
+    }
+
     /// Refuse every field outside `allowed`.
     pub(super) fn only(&self, allowed: &[&str]) -> Result<(), MalformedFrame> {
         match self.map.keys().find(|key| !allowed.contains(&key.as_str())) {

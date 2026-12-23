@@ -806,7 +806,7 @@ fn build_child_request<S: crate::definitions::StartCall>(
         },
         limit_key_json,
         end_hooks: end_hooks_of(name, hooks)?,
-        deadline: crate::wire::workflow_start_deadline_of(name, parts.options.deadline)?,
+        deadline: crate::wire::child_run_deadline_of(name, parts.options.deadline)?,
     })
 }
 
@@ -1308,7 +1308,8 @@ mod tests {
         assert_eq!(defect.subject, "ctx.PUBLISH");
         assert_eq!(
             defect.cause,
-            "VALUE_TOO_LARGE (value): the published value of 9 bytes is above the limit of 4 bytes"
+            "VALUE_TOO_LARGE (value): VALUE_TOO_LARGE_TO_PUBLISH: the published value of 9 bytes is above \
+             the limit of 4 bytes"
         );
     }
 

@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { describe, test } from "bun:test";
 
 import {
@@ -25,11 +24,10 @@ import {
   type TaskRunRef,
   type WorkerFacts,
 } from "../../horsies/src/index.ts";
-import { endedWithin, HORSIES_INDEX_URL, spawnWorker, TS_ROOT, untilLive } from "../support/cli_worker.ts";
+import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive } from "../support/cli_worker.ts";
 import { assertKind } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
 
-const CHILD_HOST_URL = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 const TEST_TIMEOUT_MS = 180_000;
 const PROFILE_VAR = "HORSIES_LIFECYCLE_PROFILE";
 const POLL_MS = 50;
@@ -84,7 +82,6 @@ const SENDER_DEFS = Definitions({
 function workerSource(): string {
   return [
     `import { Cap, Definitions, Duration, Horsies, Queue, Retention, Retry, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-    `import { checkChildMode, serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};`,
     `const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));`,
     `const secondsIn = h.object({ seconds: h.float() });`,
     `const high = Queue("lv_high", { priority: 1, cap: Cap.atMost(2) });`,
@@ -95,11 +92,6 @@ function workerSource(): string {
     `const slowNormal = defineTask({ name: "lv_slow_on_normal_queue", input: secondsIn, output: h.int(), ...isolated, queue: normal });`,
     `const slowBody = async (_attempt, input) => { await sleep(input.seconds * 1000); return ok(process.pid); };`,
     `const definitions = Definitions({ tasks: [implement(shortIsolated, slowBody), implement(slowHigh, slowBody), implement(slowNormal, slowBody)] });`,
-    `const childMode = checkChildMode();`,
-    `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
-    `  const code = await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions });`,
-    `  process.exit(code);`,
-    `}`,
     `const profile = process.env[${JSON.stringify(PROFILE_VAR)}] ?? "one";`,
     `let worker;`,
     `switch (profile) {`,

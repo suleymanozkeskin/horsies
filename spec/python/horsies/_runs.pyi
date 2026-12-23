@@ -9,6 +9,7 @@ from typing import Final, Literal, final
 
 from ._codes import (
     ChildEndCancel, ChildEndDeadline, ChildEndFailure, NodeEndCancel, NodeEndDeadline, NodeEndFailure, ParseInvalid,
+    SignalWaitEndCancel, SignalWaitEndFailure,
 )
 from ._definitions import ExecutionKind, WhenFull
 from ._outcomes import Completed, Err, NotCompleted, Ok, SubjectNotEnded
@@ -667,6 +668,10 @@ type DurableFunctionStepReadEnd = (
 """The ends of a durable-function child that `app.step` reads (the codes of the profile `child_end`)."""
 type GraphStepReadEnd = DurableFunctionStepReadEnd | NotCompleted[EndJoinNotMet]
 """The ends of a child graph that `app.step` reads (the codes of the profile `child_end`)."""
+type SignalWaitStepReadEnd = (
+    NotCompleted[SystemFailure[SignalWaitEndFailure]] | NotCompleted[Cancelled[SignalWaitEndCancel]] | NotCompleted[NodeSkipped]
+)
+"""The ends of a signal wait node that `app.step` reads (the codes of the profile `signal_wait_end`)."""
 
 @final
 class StepState[T, E, End = TaskStepReadEnd]:
@@ -955,7 +960,7 @@ class RegisteredWorkflow:
     versions: tuple[RegisteredVersion, ...]
 
 class WorkerExitCode(Enum):
-    """Process exit status of `horsies worker` (numeric exit codes 0 through 6, and 64)."""
+    """Process exit status of `horsies worker` (numeric exit codes 0 through 6, 64 and 70)."""
     STOPPED = "STOPPED"
     """Exit code 0: clean stop after signal or drain request."""
     CONFIG_INVALID = "CONFIG_INVALID"
@@ -972,6 +977,8 @@ class WorkerExitCode(Enum):
     """Exit code 6: importing the module of the app raised."""
     USAGE_INVALID = "USAGE_INVALID"
     """Exit code 64: the command line was called wrong (EX_USAGE of sysexits.h)."""
+    WORKER_DEFECT = "WORKER_DEFECT"
+    """Exit code 70: a defect ended the worker (EX_SOFTWARE of sysexits.h). A restart can repair it."""
 
 # --- Events (for `app.history`, `app.feed`, and `ops.on_notice`)
 

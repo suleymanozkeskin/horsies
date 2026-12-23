@@ -16,6 +16,8 @@ import {
   type Attempt,
   type AttemptFacts,
   type CallerConnection,
+  type DurableRunRef,
+  type GraphRunRef,
   type KeyedRun,
   type OnStopRequest,
   type Quarantine,
@@ -303,3 +305,14 @@ export const retryNamesUnhandledMaybe = Retry.fixed({
   // @ts-expect-error NEG v10-29: a retry policy never names UNHANDLED_MAYBE_OUTCOME; the forgotten Maybe may be unkeyed, and a retry could write twice.
   on: ["UNHANDLED_MAYBE_OUTCOME"],
 });
+
+export async function signalWaitReadOnADurableRun(app: Horsies, run: DurableRunRef<unknown, unknown, never>): Promise<void> {
+  // @ts-expect-error NEG v10-33: only a graph has signal wait nodes; a step read of a durable-function run takes no signal.
+  void (await app.step(run, 1, Ping));
+}
+
+/** Positive control of v10-33: a signal wait node is read with the signal that it waits for. */
+export async function signalWaitRead(app: Horsies, run: GraphRunRef<unknown, unknown>): Promise<number | undefined> {
+  const read = await app.step(run, "ping", Ping);
+  return read.kind === "FOUND" && read.value.outcome?.kind === "COMPLETED" ? read.value.outcome.value.at : undefined;
+}

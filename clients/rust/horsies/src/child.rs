@@ -10,7 +10,7 @@
 use horsies_core::host::{
     AppCode, AppCodeParts, BodyScopeSource, ChildApp, ChildArgs, ChildHostFacts, ChildLogSetup,
     ChildMode, ChildStartHook, EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerSpanSource,
-    HostCoreWatch, child_mode, run_child_host,
+    HostCoreWatch, ServedApp, child_mode, run_child_host,
 };
 use horsies_core::process_exit::ProcessExit;
 
@@ -64,8 +64,13 @@ pub(crate) fn detect_child_mode(registry: &Registry, config: &Config) -> Option<
 }
 
 /// Runs the child host on a thread of its own (outside any runtime of the caller) with the
-/// registered notice handlers and ends the process with its exit status.
-pub(crate) fn serve_child(pending: PendingChild, handlers: EventHandlerSet) -> ! {
+/// registered notice handlers and ends the process with its exit status. `served_app` is the app that
+/// the client of this program serves: a child of another app takes no work.
+pub(crate) fn serve_child(
+    pending: PendingChild,
+    handlers: EventHandlerSet,
+    served_app: ServedApp,
+) -> ! {
     let app = ChildApp {
         code: AppCode::new(pending.parts),
         host: ChildHostFacts {
@@ -80,6 +85,7 @@ pub(crate) fn serve_child(pending: PendingChild, handlers: EventHandlerSet) -> !
             event_loop: EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core: HostCoreWatch::NoHostCore,
+            served_app,
         },
     };
     let args = pending.args;

@@ -7,6 +7,7 @@ import { ok } from "../../horsies/src/engine/results.ts";
 import { h } from "../../horsies/src/engine/schema.ts";
 import { Duration } from "../../horsies/src/engine/units.ts";
 import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
+import type { NativeCoreClient } from "../../horsies/src/engine/bridge.ts";
 import { serveChildProcess } from "../../horsies/src/engine/child_host.ts";
 
 requireDevAddon();
@@ -17,15 +18,35 @@ const CLOSED_DESCRIPTOR = 987;
 /** A pid that is never the parent of a test process. */
 const NOT_THE_PARENT = 1;
 
+/** A database that no case reaches: no call of a case connects. */
+const UNUSED_DATABASE_URL = "postgresql://horsies@127.0.0.1:1/none";
+
 /** How long the `backstop` case blocks its JavaScript thread: past the backstop of the host thread. */
 const BLOCK_PAST_BACKSTOP_MS = 6_000;
 
+/** The client of the app of a case: its worker serves nothing, because each case ends before the init frame. */
+function clientOfTheCase(definitions: ReturnType<typeof Definitions>): NativeCoreClient {
+  const created = Horsies.create(definitions, { database: { url: UNUSED_DATABASE_URL } });
+
+  if (created.kind !== "OK") {
+    throw new Error(`create gave ${JSON.stringify(created.error.problems)}`);
+  }
+
+  // `Horsies.create` defines `_client`, not enumerable, on every app that it returns.
+  const client: NativeCoreClient = Reflect.get(created.value, "_client");
+
+  return client;
+}
+
 async function served(socketFd: number, workerPid: number, flushBoundMs?: number): Promise<string> {
   try {
+    const definitions = Definitions({});
+
     const code = await serveChildProcess({
       socketFd,
       workerPid,
-      definitions: Definitions({}),
+      client: clientOfTheCase(definitions),
+      definitions,
       valueCodec: undefined,
       noticeHandlers: undefined,
       childProcessStart: undefined,
@@ -48,9 +69,6 @@ function block(milliseconds: number): void {
 }
 
 const PANIC_TEXT = "planned forwarder panic of a task child rule case";
-
-/** A database that no case reaches: the stopped core refuses the call before a connection. */
-const UNUSED_DATABASE_URL = "postgresql://horsies@127.0.0.1:1/none";
 
 type ProbeAddon = {
   setPanicRule(rule: string): unknown;

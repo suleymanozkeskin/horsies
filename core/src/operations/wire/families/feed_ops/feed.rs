@@ -23,9 +23,7 @@ use crate::core::defaults::{
     FEED_PAGE_EVENTS_MAXIMUM, FEED_READER_MIN_LAG_SECS, TEXT_FORM_MAX_FEED_POSITION,
 };
 use crate::events::{encode_event, AnyEvent, FeedNotice};
-use crate::feed::reader::{
-    FeedMaxLag, FeedMaxLagError, FeedReaderName, FeedReaderNameError, READER_NAME_MAX_BYTES,
-};
+use crate::feed::reader::{FeedMaxLag, FeedMaxLagError, FeedReaderName, READER_NAME_MAX_BYTES};
 use crate::operations::feed::{
     FeedEventRead, FeedReadAnswer, FeedReaderRegistered, FeedReaderRemoved, FeedStartAt, ReadFeed,
     ReadFeedPosition, RegisterFeedReader, UnregisterFeedReader,
@@ -48,14 +46,11 @@ impl WireShape for FeedReaderName {
 }
 
 impl ReadWire for FeedReaderName {
-    /// Errors: `TEXT_SIZE_OUT_OF_RANGE` for an empty name or a name above
-    /// [`READER_NAME_MAX_BYTES`] bytes.
+    /// Errors: `NAME_INVALID` for an empty name or a name above
+    /// [`READER_NAME_MAX_BYTES`] bytes; `TEXT_HAS_NUL` for a NUL character.
     fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        FeedReaderName::parse(from.text()?).map_err(|error| match error {
-            FeedReaderNameError::Empty | FeedReaderNameError::TooLong { .. } => {
-                from.refuse(InvalidCallCode::TextSizeOutOfRange, error.to_string())
-            }
-        })
+        FeedReaderName::parse(from.text()?)
+            .map_err(|refused| from.refuse(refused.invalid_call(), refused.to_string()))
     }
 }
 

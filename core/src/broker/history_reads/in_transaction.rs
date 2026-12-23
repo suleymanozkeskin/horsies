@@ -574,10 +574,10 @@ async fn input_of_row_in(
             let input = decode_value_with_codec(read.codec, &stored, context.role, root)?;
             (input, root)
         }
-        StoredInputForm::SubjectReference => {
+        StoredInputForm::HookSubject => {
             let stored = StoredHookInput {
                 hook_run: HookRun::Task(task_run_id),
-                reference: &stored,
+                stored: &stored,
             };
             let input = hook_input_in(tx, log, stored, read.codec, deadline).await?;
             (input, read.codec_root_override.unwrap_or(tree_root))

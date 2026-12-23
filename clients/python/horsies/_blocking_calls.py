@@ -785,8 +785,8 @@ class Horsies(NoWaitApp):
         refuse_sends_and_starts: bool = False,
         give_up_after: timedelta | None = None,
     ) -> Ok[Horsies] | Err[InvalidConfig]:
-        """Checks the configuration and the definitions. It opens no connection, and it reads no file but the source of
-        the bodies (the settings are parsed).
+        """Checks the configuration and the definitions. It reads the source files that declare the
+        definitions, and no database (the settings are parsed).
         `give_up_after`: 5 s by default; zero is one try, with no repeat. `refuse_sends_and_starts=True` refuses every
         call that makes a run
         (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy.
@@ -1152,10 +1152,16 @@ class Horsies(NoWaitApp):
     @overload
     def step[In, T](self, run: GraphRunRef[object, object], step: str, definition: Graph[In, T]) -> NodeReadOutcome[StepState[T, Never, GraphStepReadEnd]]: ...
 
+    @overload
+    def step[S: Signal[Never]](self, run: GraphRunRef[object, object], step: str, definition: type[S]) -> NodeReadOutcome[StepState[S, Never, SignalWaitStepReadEnd]]:
+        """One signal wait node of a graph run, by the signal that it waits for: `Completed` holds the payload."""
+
     def step(self, run: AnyWorkflowRunRef, step: str | int, definition: Any) -> Any:
         """One step of a durable-function run by its 1-based number (at most 2,147,483,647).
 
         One node of a graph run by its node id.
+
+        One signal wait node of a graph run, by the signal that it waits for: `Completed` holds the payload.
         """
         meta, values = build_step_call(run, step, definition)
         answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
@@ -1317,7 +1323,8 @@ class Horsies(NoWaitApp):
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
                 `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`. A worker whose own command line no child can run again (an
                 interactive interpreter, `-c`, a script from standard input, a missing script path): `InvalidCall`
-                `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts."""
+                `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts. A cancelled `serve` stops the
+                worker as a stop signal does, waits for its end, and then raises the cancel."""
         from horsies._app import decode_serve_outcome
         from horsies._outcomes import Err as _Err
         from horsies.core.worker.child_entry import enter_serve_blocking, the_one_serve_of_this_process
@@ -2095,9 +2102,9 @@ class Ops:
 
     def list_runs(self, filter: RunFilter, *, page_size: int, after: PageCursor | None=None) -> ListRunsOutcome:
         """Runs that match `filter` (`page_size` 1 to 1,000)."""
-        meta, values = build_list_runs_call(filter, page_size=page_size, after=after)
-        answered, ans_meta, ans_values = self._core.run_wire_blocking(meta, values)
-        return decode_list_runs_reply(answered, ans_meta, ans_values)
+        return _run_sync(
+            self._core, build_list_runs_call(filter, page_size=page_size, after=after), NotRead, decode_list_runs_reply
+        )
 
     def health(self) -> HealthOutcome:
         meta, values = wo.encode_read_health(wo.ReadHealthReq())

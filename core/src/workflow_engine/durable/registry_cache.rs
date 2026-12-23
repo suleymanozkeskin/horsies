@@ -21,10 +21,12 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
 
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
+use crate::broker::core_rows::{
+    checkout_batch, column, first_row, query_in, query_on, StatementLog,
+};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{RetentionFamily, RetentionKind};
-use crate::db::{CorePool, ParameterType, TypedStatement};
+use crate::db::{CorePool, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::operations::wire::families::sends::values::{RetentionDays, RetentionWire};
 
 static LOOKUP_PERIOD_CLASS: TypedStatement = TypedStatement::new(
@@ -106,6 +108,14 @@ impl ValueNameOwner {
     pub(crate) fn name(&self) -> &str {
         match self {
             Self::Task(name) | Self::Workflow(name) => name,
+        }
+    }
+
+    /// The statement that finds the id of a value name of this definition.
+    fn lookup(&self) -> &'static TypedStatement {
+        match self {
+            Self::Task(_) => &LOOKUP_TASK_VALUE_NAME,
+            Self::Workflow(_) => &LOOKUP_WORKFLOW_VALUE_NAME,
         }
     }
 }
@@ -325,33 +335,22 @@ impl DurableRegistryCache {
         Ok(Some(wire_of(retention_class_id, kind)?))
     }
 
-    /// Resolves `(owner, name)` to its `value_name_id`, checking the cache
-    /// first and querying PostgreSQL on a cache miss. Returns `None` when the
-    /// definition does not register that published value name.
-    pub(crate) async fn resolve_value_name_id(
+    /// Resolves `(owner, name)` to its `value_name_id`: from the cache, else
+    /// with a read in `tx`, so that the caller needs no second connection.
+    /// `None`: the definition does not register that published value name.
+    pub(crate) async fn resolve_value_name_id_in(
         &self,
-        pool: &CorePool,
+        tx: &mut Transaction<'_>,
         log: StatementLog,
         owner: &ValueNameOwner,
         name: &str,
+        deadline: WorkDeadline,
     ) -> Result<Option<i32>, BrokerError> {
-        let key = (owner.clone(), name.to_owned());
-        if let Some(id) = self
-            .value_names
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .get(&key)
-            .copied()
-        {
+        if let Some(id) = self.known_value_name_id(owner, name) {
             return Ok(Some(id));
         }
         self.db_lookups.fetch_add(1, Ordering::AcqRel);
-        let statement = match owner {
-            ValueNameOwner::Task(_) => &LOOKUP_TASK_VALUE_NAME,
-            ValueNameOwner::Workflow(_) => &LOOKUP_WORKFLOW_VALUE_NAME,
-        };
-        let deadline = pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(pool, statement, deadline).await?;
+        let statement = owner.lookup();
         let owner_text = owner.name().to_owned();
         let name_text = name.to_owned();
         let bound = statement
@@ -359,7 +358,26 @@ impl DurableRegistryCache {
             .value(&owner_text)
             .value(&name_text)
             .finish();
-        let rows = query_on(&mut conn, log, &bound, deadline).await?;
+        let rows = query_in(tx, log, &bound, deadline).await?;
+        self.remember_value_name(statement, rows, owner, name)
+    }
+
+    fn known_value_name_id(&self, owner: &ValueNameOwner, name: &str) -> Option<i32> {
+        self.value_names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&(owner.clone(), name.to_owned()))
+            .copied()
+    }
+
+    /// The id in the first of `rows`, which the cache keeps from here on.
+    fn remember_value_name(
+        &self,
+        statement: &'static TypedStatement,
+        rows: Vec<Row>,
+        owner: &ValueNameOwner,
+        name: &str,
+    ) -> Result<Option<i32>, BrokerError> {
         let Some(row) = first_row(rows) else {
             return Ok(None);
         };
@@ -368,7 +386,7 @@ impl DurableRegistryCache {
             .value_names
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .insert(key, id);
+            .insert((owner.clone(), name.to_owned()), id);
         Ok(Some(id))
     }
 }

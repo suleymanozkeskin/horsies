@@ -15,16 +15,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use serde_json::json;
 use uuid::Uuid;
 
 use super::tests::{
     app_call, definitions, end_outcome, idle, runtime_on, send_args, send_echo, start_flow,
-    workflow_state, ECHO, FOREIGN_WRITE_FLOW, PANIC_FLOW, STOP_FLOW, STOP_FLOW_FIRST_STEP_RECORDED,
-    STOP_FLOW_GO_ON, TASK_FLOW, WRITE_FLOW,
+    workflow_state, ECHO, FOREIGN_WRITE_FLOW, PANIC_FLOW, RECORDED_CALL_FLOW, SEGMENT_FLOW,
+    STOP_FLOW, STOP_FLOW_FIRST_STEP_RECORDED, STOP_FLOW_GO_ON, TASK_FLOW, WRITE_FLOW,
 };
 use super::*;
 use crate::catalog::WorkflowRunState;
-use crate::operations::wire::test_support::refused;
+use crate::operations::wire::families::sends::test_support::{run_of, whole, workflow_item};
+use crate::operations::wire::test_support::{answered, refused};
 use crate::test_support::TestDatabase;
 
 /// What a crash point is tested with.
@@ -39,6 +41,10 @@ enum Scenario {
     DurableFlow,
     /// A durable function with a database step.
     DatabaseStep,
+    /// A durable function that calls another run.
+    RecordedCall,
+    /// A durable function that ends in its second segment.
+    TwoSegments,
     /// A durable function whose body raises: its run is quarantined.
     Quarantine,
 }
@@ -67,6 +73,8 @@ fn scenario_of(point: CrashPoint) -> Scenario {
         | CrashPoint::AfterFrontierCommit
         | CrashPoint::AfterRunEndBeforeNotice => Scenario::DurableFlow,
         CrashPoint::BeforeDatabaseStepCommit => Scenario::DatabaseStep,
+        CrashPoint::AfterRecordedCallCommit => Scenario::RecordedCall,
+        CrashPoint::AfterSegmentCommit => Scenario::TwoSegments,
         CrashPoint::AfterQuarantineCommit => Scenario::Quarantine,
     }
 }
@@ -126,10 +134,15 @@ async fn crashed_send(runtime: &TestRuntime, database: &TestDatabase) -> Uuid {
         .get(0)
 }
 
-async fn assert_flow_point(point: CrashPoint, flow: &str) {
+async fn assert_flow_point(point: CrashPoint, flow: &str, input: &[u8]) {
     let database = TestDatabase::create_empty().await;
     let runtime = runtime_on(&database).await;
-    let run = start_flow(&runtime, flow).await;
+    let args = json!({
+        "workflow": { "name": flow, "version": 1, "form": { "kind": "durable_function" } },
+        "item": workflow_item(whole(input)),
+    });
+    let (answer, _) = answered(app_call(&runtime, "start_workflow", args, input).await);
+    let run = run_of(&answer["answer"]["item"]);
     runtime.crash_at(point);
     idle(&runtime).await;
     assert_eq!(runtime.crash_armed(), None, "{point:?} fired");
@@ -162,8 +175,10 @@ async fn assert_point(point: CrashPoint) {
     match scenario_of(point) {
         Scenario::Send => assert_attempt_point(point, COMPLETED).await,
         Scenario::Attempt { expected } => assert_attempt_point(point, expected).await,
-        Scenario::DurableFlow => assert_flow_point(point, TASK_FLOW).await,
-        Scenario::DatabaseStep => assert_flow_point(point, WRITE_FLOW).await,
+        Scenario::DurableFlow => assert_flow_point(point, TASK_FLOW, b"{}").await,
+        Scenario::DatabaseStep => assert_flow_point(point, WRITE_FLOW, b"{}").await,
+        Scenario::RecordedCall => assert_flow_point(point, RECORDED_CALL_FLOW, b"{}").await,
+        Scenario::TwoSegments => assert_flow_point(point, SEGMENT_FLOW, b"1").await,
         Scenario::Quarantine => assert_quarantine_point(point).await,
     }
 }
@@ -173,7 +188,12 @@ async fn assert_point(point: CrashPoint) {
 /// the body end with the crash, and the flow completes after the recovery.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_crash_in_a_call_that_a_foreign_task_of_the_body_made_ends_the_pass_as_a_crash() {
-    assert_flow_point(CrashPoint::BeforeDatabaseStepCommit, FOREIGN_WRITE_FLOW).await;
+    assert_flow_point(
+        CrashPoint::BeforeDatabaseStepCommit,
+        FOREIGN_WRITE_FLOW,
+        b"{}",
+    )
+    .await;
 }
 
 /// A child process that dies takes back nothing that its body did: the body of the
@@ -267,6 +287,14 @@ crash_point_test!(
     CrashPoint::BeforeDatabaseStepCommit
 );
 crash_point_test!(
+    a_crash_after_a_recorded_call_commit_keeps_its_answer_and_the_flow_completes,
+    CrashPoint::AfterRecordedCallCommit
+);
+crash_point_test!(
+    a_crash_after_the_segment_commit_goes_on_in_the_next_segment_and_the_flow_completes,
+    CrashPoint::AfterSegmentCommit
+);
+crash_point_test!(
     a_crash_after_the_quarantine_commit_leaves_the_run_quarantined,
     CrashPoint::AfterQuarantineCommit
 );
@@ -328,12 +356,12 @@ async fn a_run_whose_child_processes_die_is_quarantined_at_the_crash_limit_of_th
     runtime.close().await.expect("close");
 }
 
-/// Every crash point has a scenario, and the scenarios name 15 points.
+/// Every crash point has a scenario, and the scenarios name 17 points.
 #[test]
-fn every_crash_point_has_a_scenario_and_the_list_names_fifteen() {
-    assert_eq!(CrashPoint::ALL.len(), 15);
+fn every_crash_point_has_a_scenario_and_the_list_names_seventeen() {
+    assert_eq!(CrashPoint::ALL.len(), 17);
     let distinct: std::collections::HashSet<_> = CrashPoint::ALL.iter().copied().collect();
-    assert_eq!(distinct.len(), 15);
+    assert_eq!(distinct.len(), 17);
     for point in CrashPoint::ALL {
         let _scenario = scenario_of(point);
     }
