@@ -689,7 +689,7 @@ describe("CMP-05 an escaping exception keeps open steps and children until a lat
             const step = await attemptsOfStep(label);
 
             // guarantee: D34p
-            assert.equal(step.facts.state, "OPEN", `open step of the quarantined run: ${label}: ${JSON.stringify(step.facts)}`);
+            assert.equal(step.facts.state, "STARTED", `open step of the quarantined run: ${label}: ${JSON.stringify(step.facts)}`);
             const task = await app.state(step.ref);
 
             // guarantee: D34p
