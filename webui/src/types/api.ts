@@ -703,6 +703,8 @@ export interface LimitLoad {
   name: string;
   /** Its task runs whose time is drawn. */
   runs: number;
+  /** Its workflow runs that were open in the drawn time. */
+  workflow_runs: number;
   /** From the due time of a run to its latest claim. */
   wait: { kind: 'NO_CLAIM' } | { kind: 'MEASURED'; p50_ms: number; p99_ms: number };
   points: LimitLoadPoint[];
