@@ -11,6 +11,7 @@ from typing import Final, assert_never
 
 from faults.tier1.app.config import (
     BEAT_RETRY_MAX_DELAY_MS,
+    CALLER_WORK_BOUND_MS,
     CANCEL_GRACE_MS,
     CANCEL_REQUEST_BOUND_MS,
     END_SEND_FIRST_WAIT_MS,
@@ -115,9 +116,9 @@ DEADLINE_BELOW_RTT_OBSERVE_EXTRA_S: Final = 1.1
 L27_END_TASK_COUNT: Final = 2
 L27_PRODUCER_SEND_COUNT: Final = 3
 L27_PRODUCER_POOL_TIMEOUT_S: Final = 1
-# `CALLER_WORK_BOUND` of `core/src/broker/pools.rs`: the bound of the reply to one statement of a caller. The pool timeout
-# bounds only the wait for a connection.
-L27_PRODUCER_STATEMENT_BOUND_S: Final = 30.0
+# The bound of the reply to one statement of a caller. The pool timeout bounds only the wait for a
+# connection.
+L27_PRODUCER_STATEMENT_BOUND_S: Final = CALLER_WORK_BOUND_MS / 1_000.0
 L27_PROBE_ENQUEUE_DELAY_S: Final = 3_600
 L27_WAITER_POLL_S: Final = 0.05
 L27_WAITER_CHECKOUT_ALLOWANCE_S: Final = 0.35
@@ -136,6 +137,7 @@ L26_CANCEL_GRACE_S: Final = CANCEL_GRACE_MS / 1_000.0
 L26_CANCELLED_WRITE_END_S: Final = WORST_END_AFTER_DEADLINE_MS / 1_000.0
 L26_FINALIZING_MARKER_BOUND_S: Final = FINALIZING_MARKER_BOUND_MS / 1_000.0
 L26_FINALIZING_MARKER_END_S: Final = FINALIZING_MARKER_END_MS / 1_000.0
+L26_PROBE_STATEMENT_BOUND_S: Final = CALLER_WORK_BOUND_MS / 1_000.0
 L26_PROBE_TIMEOUT_MIN_S: Final = 1
 L26_PROBE_TIMEOUT_CAP_S: Final = 5
 L26_STMT_LOWER_SLACK_S: Final = 0.25
@@ -1969,9 +1971,10 @@ def decide_l27_standby_lost_verdict(obs: L27StandbyLostObservation) -> Tier2Verd
 L28_CANCEL_REQUEST_BOUND_S: Final = CANCEL_REQUEST_BOUND_MS / 1_000.0
 L28_CANCEL_GRACE_S: Final = CANCEL_GRACE_MS / 1_000.0
 L28_CANCELLED_WRITE_END_S: Final = WORST_END_AFTER_DEADLINE_MS / 1_000.0
-# Producer send deadline P (pool_timeout_seconds) per profile.
-L28_FAST_SEND_DEADLINE_S: Final = 2
-L28_DEFAULT_SEND_DEADLINE_S: Final = 5
+# The deadline P of one send, the same in every profile.
+L28_SEND_DEADLINE_S: Final = CALLER_WORK_BOUND_MS / 1_000.0
+# The wait of a send for its connection. It is shorter than P, so P stays the bound of the core.
+L28_ACQUIRE_TIMEOUT_S: Final = 2
 # Named timing margins around P and P + CANCEL_GRACE / P + WORST_END_AFTER_DEADLINE.
 L28_TIMING_LOWER_SLACK_S: Final = 0.25
 L28_PEERED_UPPER_MARGIN_S: Final = 1.0
@@ -2108,9 +2111,9 @@ def classify_l28_send_outcome(outcome: object) -> L28SendErrorClassification:
 
 @dataclass(frozen=True, slots=True)
 class L28CancelBounds:
-    """Profile-derived timing bounds for L28 peered (57014) vs unpeered (OutcomeUnknown) cancel."""
+    """Timing bounds for L28 peered (57014) vs unpeered (OutcomeUnknown) cancel."""
 
-    send_deadline_s: int
+    send_deadline_s: float
     cancel_request_bound_s: float
     cancel_grace_s: float
     cancelled_write_end_s: float
@@ -2120,11 +2123,9 @@ class L28CancelBounds:
     unpeered_upper_s: float
 
 
-def derive_l28_cancel_bounds(timing: ProfileTiming) -> L28CancelBounds:
+def derive_l28_cancel_bounds() -> L28CancelBounds:
     """Derive L28 peered and unpeered statement-cancel timing bounds strictly from named constants. Pure."""
-    send_deadline_s = (
-        L28_FAST_SEND_DEADLINE_S if timing.name == 'fast' else L28_DEFAULT_SEND_DEADLINE_S
-    )
+    send_deadline_s = L28_SEND_DEADLINE_S
     peered_lower_s = round(max(0.0, send_deadline_s - L28_TIMING_LOWER_SLACK_S), 3)
     peered_upper_s = round(send_deadline_s + L28_CANCEL_GRACE_S - L28_PEERED_UPPER_MARGIN_S, 3)
     unpeered_lower_s = round(send_deadline_s + L28_CANCEL_GRACE_S - L28_TIMING_LOWER_SLACK_S, 3)
@@ -2250,7 +2251,7 @@ def decide_l28_peered_verdict(obs: L28PeeredObservation) -> Tier2VerdictDecision
             )
 
     proof = (
-        f'P={obs.bounds.send_deadline_s}s, peered=('
+        f'P={obs.bounds.send_deadline_s:g}s, peered=('
         f'reused_warm_conn={obs.blocked_send_new_connections == 0},'
         f'cancel_peer2={obs.cancel_packets_routed_to_peer2},'
         f'cleared_locked={obs.lock_waiter_cleared_while_locked},'
@@ -2342,7 +2343,7 @@ def decide_l28_unpeered_verdict(obs: L28UnpeeredObservation) -> Tier2VerdictDeci
             )
 
     proof = (
-        f'P={obs.bounds.send_deadline_s}s, unpeered=('
+        f'P={obs.bounds.send_deadline_s:g}s, unpeered=('
         f'reused_warm_conn={obs.blocked_send_new_connections == 0},'
         f'cancel_peer2={obs.cancel_packets_routed_to_peer2},'
         f'persisted_locked={obs.lock_waiter_persisted_after_cancel},'
@@ -3846,12 +3847,13 @@ class L26FrozenPrimaryBounds:
 def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryBounds:
     """Derive L26 statement-termination, discard-separation, and outage bounds. Pure.
 
-    ``probe_pool_timeout_s`` (``P``) follows ``timing.runner_heartbeat_interval_ms // 1000``
-    clamped to ``[L26_PROBE_TIMEOUT_MIN_S, L26_PROBE_TIMEOUT_CAP_S]`` (1 s on ``fast``,
-    5 s on ``default-bounds``): tracking ``I`` keeps the probe deadline aligned with the
-    profile's statement-deadline scale while capping at 5 s so both sequential frozen-primary
-    probes (deadline + ``E``, then pre-repoint discard check near ``P``) finish comfortably
-    inside the failover window.
+    The statement of Probe 1 ends at ``L26_PROBE_STATEMENT_BOUND_S`` (30 s, the time of one unit
+    of work for a caller), plus the cancel request and its grace.
+
+    ``probe_pool_timeout_s`` (``P``) bounds only the wait for a connection, so it bounds the
+    reconnect of Probe 2. It follows ``timing.runner_heartbeat_interval_ms // 1000`` clamped to
+    ``[L26_PROBE_TIMEOUT_MIN_S, L26_PROBE_TIMEOUT_CAP_S]`` (1 s on ``fast``, 5 s on
+    ``default-bounds``). The producer proxy moves to the new primary after both probes.
 
     Held-end sample window, measured from the pause on the runner's monotonic clock:
     - ``held_ends_due_after_gates_s`` = ``FINALIZING_MARKER_END`` (20 s: the longest finalizing
@@ -3875,12 +3877,12 @@ def derive_l26_frozen_primary_bounds(timing: ProfileTiming) -> L26FrozenPrimaryB
         L26_PROBE_TIMEOUT_CAP_S,
         max(L26_PROBE_TIMEOUT_MIN_S, timing.runner_heartbeat_interval_ms // 1_000),
     )
-    stmt_min_elapsed_s = round(probe_pool_timeout_s - L26_STMT_LOWER_SLACK_S, 3)
+    stmt_min_elapsed_s = round(L26_PROBE_STATEMENT_BOUND_S - L26_STMT_LOWER_SLACK_S, 3)
     stmt_max_elapsed_s = round(
-        probe_pool_timeout_s + L26_CANCELLED_WRITE_END_S + L26_STMT_UPPER_SLACK_S,
+        L26_PROBE_STATEMENT_BOUND_S + L26_CANCELLED_WRITE_END_S + L26_STMT_UPPER_SLACK_S,
         3,
     )
-    discard_probe_min_elapsed_s = stmt_min_elapsed_s
+    discard_probe_min_elapsed_s = round(probe_pool_timeout_s - L26_STMT_LOWER_SLACK_S, 3)
     discard_probe_max_elapsed_s = round(
         probe_pool_timeout_s + L26_CANCEL_GRACE_S - L26_DISCARD_PROBE_GRACE_MARGIN_S,
         3,

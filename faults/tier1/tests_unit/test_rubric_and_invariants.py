@@ -9107,6 +9107,38 @@ def test_l1_refuse_and_l17_prove_on_every_profile() -> None:
             assert 'profile=default-bounds' not in entry['requires'], entry['id']
 
 
+def test_lost_attempt_end_span_follows_the_core() -> None:
+    """A lost attempt ends one settle span (beat interval + child kill wait) after the death span."""
+    from faults.tier1.app.config import load_profile_timing
+
+    liveness_rs = (
+        Path(__file__).resolve().parents[3] / 'core' / 'src' / 'worker' / 'liveness.rs'
+    ).read_text(encoding='utf-8')
+    assert 'self.beat_interval.saturating_add(self.child_kill_wait)' in liveness_rs
+
+    # The profile sets self_stop_after to 150 s and liveness_margin to 10 s, so its death span is
+    # not the one of the default settings of a worker (185 s).
+    default = load_profile_timing('default-bounds')
+    assert default.death_span_s == 195.0
+    assert default.settle_span_ms == 35_000
+    assert default.lost_attempt_end_span_s == 230.0
+
+
+def test_caller_work_bound_pinned_to_core() -> None:
+    """Pin CALLER_WORK_BOUND_MS against core/src/broker/pools.rs."""
+    from faults.tier1.app.config import CALLER_WORK_BOUND_MS
+
+    pools_rs = (
+        Path(__file__).resolve().parents[3] / 'core' / 'src' / 'broker' / 'pools.rs'
+    ).read_text(encoding='utf-8')
+    bound_match = re.search(
+        r'const CALLER_WORK_BOUND:\s*Duration\s*=\s*Duration::from_secs\((\d+)\)',
+        pools_rs,
+    )
+    assert bound_match is not None, 'CALLER_WORK_BOUND not found in core/src/broker/pools.rs'
+    assert int(bound_match.group(1)) * 1_000 == CALLER_WORK_BOUND_MS
+
+
 def test_finalizing_marker_bound_pinned_to_core() -> None:
     """Pin FINALIZING_MARKER_BOUND_MS / FINALIZING_MARKER_END_MS against core/src/db/deadline.rs."""
     from faults.tier1.app.config import (

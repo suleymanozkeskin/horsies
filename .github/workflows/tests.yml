@@ -702,15 +702,29 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: worker start
-            tests: "worker::from_manifest::"
+          # A walk repeats a worker run for each statement of it, six runs at a
+          # time, each with child processes: one walk at a time on a runner.
+          # The third part takes every walk that the first two do not name.
+          - part: walk of every call
+            threads: 1
+            tests: "site_walk::a_function_with_every_call"
+          - part: walks of refusals
+            threads: 1
+            tests: "site_walk::a_refused_statement"
+          - part: the other walks
+            threads: 1
+            tests: "site_walk:: --skip site_walk::a_function_with_every_call --skip site_walk::a_refused_statement"
           - part: worker
-            tests: "worker:: --skip worker::from_manifest::"
+            threads: 4
+            tests: "worker:: --skip site_walk::"
           - part: workflow engine
+            threads: 4
             tests: "workflow_engine:: --skip worker::"
           - part: broker and SQL
+            threads: 4
             tests: "broker:: sql_tests:: --skip worker:: --skip workflow_engine::"
           - part: the other modules
+            threads: 4
             tests: "--skip worker:: --skip workflow_engine:: --skip broker:: --skip sql_tests::"
     name: core-tests (${{ matrix.part }})
     permissions:
@@ -772,7 +786,7 @@ jobs:
       - name: Test the core
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: cargo test -p horsies-core --features web,metrics-endpoint --lib -- --test-threads 4 ${{ matrix.tests }}
+        run: cargo test -p horsies-core --features web,metrics-endpoint --lib -- --test-threads ${{ matrix.threads }} ${{ matrix.tests }}
 
   # horsies-codegen renders the catalog modules under clients/python/horsies/_catalog/
   # and the stubs clients/python/horsies/_core.pyi from horsies-core; the rendered
@@ -1076,7 +1090,7 @@ jobs:
           unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
 
       - name: Run fault runner and harness unit tests
-        run: uv run --no-sync python -m pytest -c clients/python/pyproject.toml --rootdir . faults/tests_unit/ faults/tier1/tests_unit/ -v --tb=short
+        run: uv run --no-sync python -m pytest -c clients/python/pyproject.toml --rootdir . faults/tests_unit/ faults/tier1/tests_unit/ faults/tier2/tests_unit/ -v --tb=short
 
       - name: Add swap for the compile of the core tests
         run: .github/scripts/add-swap.sh

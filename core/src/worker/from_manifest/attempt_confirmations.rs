@@ -116,10 +116,11 @@ pub(super) fn dispatch_attempt_confirmation(
         begin: begin_on_ready(paths.clone(), confirmation.clone(), Arc::clone(&cell)),
     };
     read.hold.renew_lease_from(Instant::now());
-    let (watch, receipt) = watched_placement(serving.held_ends);
+    let subject = EndSubject::TaskRun(confirmation.read.claimed.task_run_id);
+    let (watch, receipt) = watched_placement(serving.held_ends, subject);
     let submitted = serving.children.submit_confirmation_watched(run, watch);
     serving.settle_tasks.spawn(
-        EndSubject::TaskRun(confirmation.read.claimed.task_run_id),
+        subject,
         settle_confirmation(paths, confirmation, cell, submitted, receipt),
     );
 }
