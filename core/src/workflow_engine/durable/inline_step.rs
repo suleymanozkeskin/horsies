@@ -3504,7 +3504,8 @@ mod attempt_timeout_tests {
     use crate::core::task::TaskAttempt;
     use crate::events::{AttemptNumber, MaxRetries};
     use crate::worker::executor::child_host::{
-        enter_end_path, run_cancel_signal, EndPathEntry, InlineAttemptScope, RunStopRequest,
+        enter_end_path, run_cancel_signal, CancelCause, EndPathEntry, InlineAttemptScope,
+        RunStopRequest,
     };
     use crate::worker::executor::protocol::STUCK_REPORT_DELAY;
 

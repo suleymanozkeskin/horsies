@@ -14,8 +14,8 @@ use uuid::Uuid;
 
 use super::{
     assert_nothing_left, assert_stopped_clean, confirmation_worker, ended_workflow_run,
-    lose_a_wake_up_in_a_reused_child, session_core_pool_for_test_url, Children, CorePool,
-    StatementLog, TestDatabase, TestDir, WorkflowRunState,
+    lose_a_wake_up, lose_a_wake_up_in_a_reused_child, session_core_pool_for_test_url, Children,
+    CorePool, StatementLog, TestDatabase, TestDir, UseBeforeTheLoss, WorkflowRunState,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::EndingTaskPolicy;
@@ -83,20 +83,19 @@ async fn a_cancel_ends_a_run_that_waits_for_an_isolated_child_on_a_worker_with_n
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancel_ends_a_run_that_crashed_a_fresh_child_on_a_worker_with_no_isolated_child() {
     let database = TestDatabase::create_empty().await;
-    let pids = TestDir::new();
-    let worker = confirmation_worker(&database, &pids, &ONE_SHARED_CHILD);
-    let class = workflow_class(&database).await;
     let pool = session_core_pool_for_test_url(database.url(), 2);
-    let loss = SeatEndCode::CrashedAloneInFreshChildProcess;
-    let run = run_waiting_for_an_isolated_child(&database, &pool, class, loss).await;
-
+    let (run, class) = lose_a_wake_up(&database, &pool, UseBeforeTheLoss::Nothing).await;
     cancel(&pool, class, run).await;
+    let pids = TestDir::new();
+
+    let worker = confirmation_worker(&database, &pids, &ONE_SHARED_CHILD);
 
     let detail = ended_workflow_run(&pool, run).await;
     assert_eq!(detail.run.state, WorkflowRunState::Cancelled);
     pool.close();
     let stopped = worker.stop().await;
     assert_stopped_clean(&stopped);
-    let _children = assert_nothing_left(pids.path(), &database).await;
+    let children = assert_nothing_left(pids.path(), &database).await;
+    assert_eq!(children, 1, "the shared child ended the run");
     database.drop().await;
 }

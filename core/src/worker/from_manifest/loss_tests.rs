@@ -25,6 +25,7 @@ use super::exit_tests::{count_of, recorded_pids, send_tasks, until_count};
 #[cfg(feature = "metrics-endpoint")]
 use super::metrics_scrape::free_port;
 use super::metrics_scrape::get;
+use super::own_stop_served_tests::until_serving;
 use super::serve_tests::{assert_stopped_clean, RunningWorker};
 use super::test_child::loss_bodies::{
     ABORT_ONCE_STEP_FLOW, BLOCKING_STEP_FLOW, BLOCKING_TASK, INLINE_ABORT_ONCE_FLOW,
@@ -2253,12 +2254,30 @@ async fn a_task_retry_behind_more_worker_losses_than_the_probe_bound_runs_on_a_f
     database.drop().await;
 }
 
-/// On a first worker whose only child is shared async: a leaf run uses the
-/// child once, then a crash-once run is lost in that reused child (seat end
-/// 16). No later child of that worker becomes ready, so the worker stops with
-/// the confirmation not begun, and the run waits on its `ISOLATED` route.
-/// Returns the run and the retention class of the workflows.
+/// What the shared child ran before the wake-up that kills it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UseBeforeTheLoss {
+    /// Nothing: the wake-up crashed alone in a fresh child (seat end 15).
+    Nothing,
+    /// A leaf run: the wake-up is lost in a reused child (seat end 16).
+    OneRun,
+}
+
+/// [`lose_a_wake_up`] in a child that ran a leaf run before.
 async fn lose_a_wake_up_in_a_reused_child(database: &TestDatabase, pool: &CorePool) -> (Uuid, i16) {
+    lose_a_wake_up(database, pool, UseBeforeTheLoss::OneRun).await
+}
+
+/// On a first worker whose only child is shared async: a crash-once run kills
+/// that child, after the use `before`. No later child of that worker becomes
+/// ready, so the worker stops with the confirmation not begun, and the run
+/// waits on its `ISOLATED` route. Returns the run and the retention class of
+/// the workflows.
+async fn lose_a_wake_up(
+    database: &TestDatabase,
+    pool: &CorePool,
+    before: UseBeforeTheLoss,
+) -> (Uuid, i16) {
     let pids = TestDir::new();
     let shared_only = Children {
         isolated: 0,
@@ -2267,14 +2286,22 @@ async fn lose_a_wake_up_in_a_reused_child(database: &TestDatabase, pool: &CorePo
     };
     let first = confirmation_worker(database, &pids, &shared_only);
     let class = workflow_class(database).await;
-    use_a_child_once(pool, class).await;
+    let lost = match before {
+        UseBeforeTheLoss::Nothing => {
+            until_serving(database).await;
+            vec![SeatEndCode::CrashedAloneInFreshChildProcess]
+        }
+        UseBeforeTheLoss::OneRun => {
+            use_a_child_once(pool, class).await;
+            vec![SeatEndCode::LostInReusedChildProcess]
+        }
+    };
     hold_the_later_boots(pids.path());
     let flags = TestDir::new();
     let flag = flags.file("crash-once");
     std::fs::write(&flag, b"").expect("write the crash flag");
     let input = json!({ "crash_flag": flag }).to_string();
     let run = start_when_open(pool, CRASH_ONCE_FLOW, class, input.as_bytes()).await;
-    let lost = vec![SeatEndCode::LostInReusedChildProcess];
     until("the loss of the wake-up is recorded", END_WAIT, || async {
         entry_and_records(database, run).await.1 == lost
     })
