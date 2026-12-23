@@ -198,6 +198,7 @@ from faults.tier2.harness.wire_tap import (
     parse_startup_application_name,
     parse_wire_tap_events,
 )
+from faults.tier2.tests import test_l49_failover_under_load as failover_rows
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 ShortMutation = Callable[[L49ShortFailoverObservation], L49ShortFailoverObservation]
@@ -1885,7 +1886,8 @@ def test_samples_parent_memory_only_in_the_worker_parent() -> None:
 
 def test_l49_worker_services_start_the_sampler() -> None:
     compose_text = (REPO_ROOT / 'faults' / 'tier2' / 'compose.yaml').read_text(encoding='utf-8')
-    assert compose_text.count(f'{L49_PARENT_MEMORY_SAMPLER_ENV}: "1"') == L49_WORKER_COUNT
+    # The workers of the three rows that measure the parent memory, and the one worker of the above-budget row.
+    assert compose_text.count(f'{L49_PARENT_MEMORY_SAMPLER_ENV}: "1"') == L49_WORKER_COUNT + 1
     assert l49_parent_memory_log_name('abc123') == 'l49_parent_memory_abc123.jsonl'
 
 
@@ -2552,3 +2554,28 @@ def test_past_span_self_stop_window_and_verdict_both_profiles() -> None:
             ),
         ),
     ).verdict is Verdict.RED
+
+
+def _held_nothing_snapshot() -> L49WorkerMetricsSnapshot:
+    return parse_l49_worker_metrics('')
+
+
+def test_the_first_scrape_waits_for_the_endpoint_of_a_started_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    answers = iter([
+        failover_rows._ScrapeFailed(cause='ConnectionRefusedError: refused'),
+        failover_rows._ScrapeFailed(cause='TimeoutError: timed out'),
+        _held_nothing_snapshot(),
+    ])
+    monkeypatch.setattr(failover_rows, '_read_worker_metrics', lambda _svc: next(answers))
+    monkeypatch.setattr(failover_rows, 'SAMPLE_POLL_S', 0.0)
+
+    assert asyncio.run(failover_rows._baseline_metrics('worker-l49-2')) == _held_nothing_snapshot()
+
+
+def test_a_worker_that_answers_no_scrape_is_a_failed_setup_with_its_cause(monkeypatch: pytest.MonkeyPatch) -> None:
+    refused = failover_rows._ScrapeFailed(cause='ConnectionRefusedError: refused')
+    monkeypatch.setattr(failover_rows, '_read_worker_metrics', lambda _svc: refused)
+    monkeypatch.setattr(failover_rows, 'WORKER_READY_TIMEOUT_S', 0.0)
+
+    with pytest.raises(failover_rows._PreFaultSetupError, match='worker-l49-2 gave no /metrics answer .*ConnectionRefusedError: refused'):
+        asyncio.run(failover_rows._baseline_metrics('worker-l49-2'))

@@ -250,7 +250,7 @@ static INSERT_RUNS_WAKE_UPS_AND_FEED: TypedStatement = TypedStatement::new(
 
 /// Owes the notice with the channel `$1[i]` and the payload `$2[i]` for each
 /// `i`, in this order, and counts them.
-static OWE_START_NOTICES: TypedStatement = TypedStatement::new(
+pub(crate) static OWE_START_NOTICES: TypedStatement = TypedStatement::new(
     "wf_start_owe_notices",
     "WITH owed AS MATERIALIZED ( \
          SELECT horsies.horsies_owe_notice(n.channel, n.payload) \

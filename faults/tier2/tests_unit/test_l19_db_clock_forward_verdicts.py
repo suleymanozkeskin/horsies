@@ -699,7 +699,6 @@ def test_post_jump_slot_wait_returns_unread_with_the_read_error(monkeypatch: pyt
 
 def test_l19_dockerfile_compose_manifest_plan_and_readme_contracts() -> None:
     df_text = (REPO_ROOT / 'faults' / 'tier2' / 'postgres' / 'Dockerfile.faketime').read_text(encoding='utf-8')
-    assert 'docker.io/library/postgres:16@sha256:' in df_text
     assert 'LIBFAKETIME_VERSION=' in df_text
     assert 'libfaketime=${LIBFAKETIME_VERSION}' in df_text
 

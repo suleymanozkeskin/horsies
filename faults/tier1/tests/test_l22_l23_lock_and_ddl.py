@@ -458,6 +458,8 @@ async def _run_l22_lock_subcase(
                 cur.execute('SELECT pg_backend_pid()')
                 pid_row = cur.fetchone()
                 locker_pid = int(pid_row[0]) if pid_row is not None else 0
+                # The fault databases end a transaction that is idle; this one holds its lock idle for the whole fault.
+                cur.execute('SET LOCAL idle_in_transaction_session_timeout = 0')
                 cur.execute(f'SET LOCAL lock_timeout = {L22_LOCKER_ACQUIRE_TIMEOUT_MS}')
                 cur.execute(f'LOCK TABLE {BEAT_TABLE_NAME} IN ACCESS EXCLUSIVE MODE')
         except psycopg.errors.LockNotAvailable as exc:

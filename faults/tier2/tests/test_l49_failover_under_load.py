@@ -202,15 +202,19 @@ L49_WORKER_SERVICES: Final[tuple[str, ...]] = (
     'worker-l49-3',
     'worker-l49-4',
 )
+# The one worker of ``L49-above-budget``: it also serves the ``ISOLATED`` payload task, with one seat for each end.
+L49_ABOVE_BUDGET_SERVICE: Final = 'worker-l49-above-budget'
+L49_ALL_WORKER_SERVICES: Final[tuple[str, ...]] = (*L49_WORKER_SERVICES, L49_ABOVE_BUDGET_SERVICE)
 # The application_name of each worker's database URL in faults/tier2/compose.yaml.
 L49_WORKER_APPLICATION_NAMES: Final[dict[str, str]] = {
     'worker-l49-1': 'fault_l49_w1',
     'worker-l49-2': 'fault_l49_w2',
     'worker-l49-3': 'fault_l49_w3',
     'worker-l49-4': 'fault_l49_w4',
+    L49_ABOVE_BUDGET_SERVICE: 'fault_l49_above_budget',
 }
 L49_WORKER_METRICS_URLS: Final[dict[str, str]] = {
-    svc: f'http://{svc}:9100' for svc in L49_WORKER_SERVICES
+    svc: f'http://{svc}:9100' for svc in L49_ALL_WORKER_SERVICES
 }
 L49_INFRA_SERVICES: Final[tuple[str, ...]] = ('pgbouncer-l49', 'l49-wire-tap')
 L49_WIRE_TAP_CONTROL_URL: Final = 'http://l49-wire-tap:16433'
@@ -316,13 +320,43 @@ def _pool_read_diag(read: PgBouncerPoolStats | PgBouncerPoolAbsent | str) -> dic
             return {'read_error': error}
 
 
-def _scrape_worker_metrics(svc: str) -> L49WorkerMetricsSnapshot | None:
-    """One scrape of a worker's ``/metrics``; ``None`` is a failed scrape."""
+@dataclass(frozen=True, slots=True)
+class _ScrapeFailed:
+    """A scrape of a worker's ``/metrics`` that gave no snapshot, and its cause."""
+
+    cause: str
+
+
+def _read_worker_metrics(svc: str) -> L49WorkerMetricsSnapshot | _ScrapeFailed:
+    """One scrape of a worker's ``/metrics``."""
     client = WorkerMetricsClient(L49_WORKER_METRICS_URLS[svc], timeout_s=METRICS_TIMEOUT_S)
     try:
         return parse_l49_worker_metrics(client.get_metrics_text())
-    except _SCRAPE_ERRORS:
-        return None
+    except _SCRAPE_ERRORS as exc:
+        return _ScrapeFailed(cause=f'{type(exc).__name__}: {exc}')
+
+
+def _scrape_worker_metrics(svc: str) -> L49WorkerMetricsSnapshot | None:
+    """One sample of a worker's ``/metrics``; ``None`` is a failed scrape, which the sampling loops only count."""
+    match _read_worker_metrics(svc):
+        case L49WorkerMetricsSnapshot() as snapshot:
+            return snapshot
+        case _ScrapeFailed():
+            return None
+
+
+async def _baseline_metrics(svc: str) -> L49WorkerMetricsSnapshot:
+    """The first ``/metrics`` answer of a started worker, within ``WORKER_READY_TIMEOUT_S``. A worker that gives none is
+    a failed setup, with the cause of its last scrape."""
+    deadline = time.monotonic() + WORKER_READY_TIMEOUT_S
+    while True:
+        match await asyncio.to_thread(_read_worker_metrics, svc):
+            case L49WorkerMetricsSnapshot() as snapshot:
+                return snapshot
+            case _ScrapeFailed(cause=cause):
+                if time.monotonic() >= deadline:
+                    raise _PreFaultSetupError(f'{svc} gave no /metrics answer within {WORKER_READY_TIMEOUT_S} s: {cause}')
+        await asyncio.sleep(SAMPLE_POLL_S)
 
 
 async def _sample_workers() -> list[tuple[str, L49WorkerMetricsSnapshot | None]]:
@@ -625,7 +659,7 @@ async def _keep_l49_logs(tier2_env: Tier2FaultEnv, row_id: str, since_epoch: int
     the sub-case, and the parent memory log of each worker, to the report's ``logs`` folder (kept
     as job artifacts). Returns the failed reads."""
     errors: list[str] = []
-    for svc in (*L49_WORKER_SERVICES, *L49_INFRA_SERVICES):
+    for svc in (*L49_ALL_WORKER_SERVICES, *L49_INFRA_SERVICES):
         try:
             text = await asyncio.to_thread(
                 tier2_env.docker.diagnostic_logs,
@@ -671,7 +705,7 @@ async def _start_l49_stack(
 
     The parent memory logs of earlier sub-cases are removed before the workers start.
     """
-    for svc in (*L49_WORKER_SERVICES, *L49_INFRA_SERVICES, 'worker', 'reaper'):
+    for svc in (*L49_ALL_WORKER_SERVICES, *L49_INFRA_SERVICES, 'worker', 'reaper'):
         await asyncio.to_thread(tier2_env.docker.ensure_stopped, svc)
 
     tier2_env.reset_fault_state()
@@ -731,10 +765,7 @@ async def _start_l49_stack(
 
     baselines: dict[str, L49WorkerMetricsSnapshot] = {}
     for svc in L49_WORKER_SERVICES:
-        snap = await asyncio.to_thread(_scrape_worker_metrics, svc)
-        if snap is None:
-            raise _PreFaultSetupError(f'Failed to scrape baseline metrics for {svc}')
-        baselines[svc] = snap
+        baselines[svc] = await _baseline_metrics(svc)
 
     return prod_app, fault_l49_echo, fault_l49_payload, worker_states, baselines
 
@@ -824,7 +855,7 @@ async def _cleanup_l49_stack(
             await prod_app.close()
         except CLEANUP_OPERATIONAL_ERRORS as exc:
             errs.append(f'close prod_app: {type(exc).__name__}: {exc}')
-    for svc in (*L49_WORKER_SERVICES, *L49_INFRA_SERVICES, 'reaper'):
+    for svc in (*L49_ALL_WORKER_SERVICES, *L49_INFRA_SERVICES, 'reaper'):
         try:
             await asyncio.to_thread(
                 tier2_env.stop_service_recorded,
@@ -1228,7 +1259,7 @@ async def _run_short_failover_variant(
         ),
         clients='Python',
         precondition=(
-            'Synchronous PG16 primary+standby, PgBouncer v1.24.1 transaction mode (default_pool_size 44), '
+            'Synchronous PostgreSQL primary+standby, PgBouncer v1.24.1 transaction mode (default_pool_size 44), '
             f'4 workers x 16 seats, worker memory limit {memory_limit_bytes} bytes'
         ),
         verdict=decision.verdict,
@@ -1339,7 +1370,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
     recovery_recorded_count = 0
     sends_above_per_end_on_wire = 0
     reaper_alive = False
-    target_svc = 'worker-l49-1'
+    target_svc = L49_ABOVE_BUDGET_SERVICE
     target_app_name = L49_WORKER_APPLICATION_NAMES[target_svc]
 
     try:
@@ -1368,6 +1399,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
                 session_db_url=None,
                 pgbouncer_transaction_mode=False,
                 with_worker=False,
+                above_budget=True,
             )
             await wait_worker_state_published(
                 prod_app,
@@ -1386,8 +1418,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
             )
             pre_timeline = primary_snap.timeline_id
 
-            baseline_snap = await asyncio.to_thread(_scrape_worker_metrics, target_svc)
-            baseline_refused = baseline_snap.unheld_ends_total if baseline_snap is not None else 0
+            baseline_refused = (await _baseline_metrics(target_svc)).unheld_ends_total
 
             staged: list[tuple[UUID, str, str]] = []
             for idx in range(core_bounds.ends_to_exceed):
@@ -1450,7 +1481,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
         )
 
         # Repoint reaper + producer immediately so the peer reaper stays alive on the promoted
-        # standby while worker-l49-1 remains cut on worker-pg.
+        # standby while the target worker remains cut on worker-pg.
         prod_rep = await asyncio.to_thread(
             tier2_env.repoint_proxies,
             REAPER_AND_PROD_PROXIES,
@@ -1464,7 +1495,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
             _write_gate_payload(tier2_env, run_id, gate_name, str(core_bounds.per_end_payload_bytes))
             await asyncio.sleep(1.0)
 
-        # Poll /metrics rapidly and inspect container state until worker-l49-1 exits 5.
+        # Poll /metrics rapidly and inspect container state until the target worker exits 5.
         peak_held_ends_seen = 0
         peak_held_bytes_seen = 0
         exit_deadline = time.monotonic() + max(60.0, timing.self_stop_after_s + 30.0)
@@ -1598,7 +1629,7 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
         ),
         clients='Python',
         precondition=(
-            f'Synchronous PG16 primary+standby, PgBouncer transaction mode, worker-l49-1 with '
+            f'Synchronous PostgreSQL primary+standby, PgBouncer transaction mode, {target_svc} with '
             f'{core_bounds.ends_to_exceed} ISOLATED seats, stored_value_limit={core_bounds.stored_value_maximum}B, '
             f'memory limit {memory_limit_bytes} bytes'
         ),
@@ -1933,7 +1964,7 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
         ),
         clients='Python',
         precondition=(
-            'Synchronous PG16 primary+standby, PgBouncer transaction mode, 4 workers x 8 held ends, '
+            'Synchronous PostgreSQL primary+standby, PgBouncer transaction mode, 4 workers x 8 held ends, '
             f'worker memory limit {memory_limit_bytes} bytes'
         ),
         verdict=decision.verdict,
