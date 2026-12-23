@@ -15,7 +15,7 @@ import type { TaskEntry } from '@/types/api';
 
 function TaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
   const [liveOnly, setLiveOnly] = useState(false);
-  const pages = usePages<TaskEntry>('tasks', { live_only: liveOnly, size: 50 }, listTasks);
+  const pages = usePages<TaskEntry>(['tasks'], { live_only: liveOnly, size: 50 }, listTasks, run => run.state !== 'ENDED');
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Task runs">{pages.entries.length} loaded</PageHeader>

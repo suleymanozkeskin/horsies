@@ -299,3 +299,16 @@ export const ACTIONS_DISABLED_REASONS = [
   'SCHEMA_INCOMPATIBLE',
 ] as const;
 export type ActionsDisabledReason = (typeof ACTIONS_DISABLED_REASONS)[number];
+
+export const FEED_EVENT_KINDS = [
+  'TASK_RUN_SENT',
+  'TASK_RUN_ENDED',
+  'ATTEMPT_SUPERSEDED',
+  'WORKFLOW_RUN_STARTED',
+  'SIGNAL_RECEIVED',
+  'WAKE_UP_ENDED',
+  'WORKFLOW_RUN_EVENT',
+  'CHILD_PROCESS_INCIDENT',
+  'SCHEDULE_FIRE_REFUSED',
+] as const;
+export type FeedEventKind = (typeof FEED_EVENT_KINDS)[number];
