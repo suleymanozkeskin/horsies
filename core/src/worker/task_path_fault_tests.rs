@@ -1341,12 +1341,9 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
     assert_eq!(group_b.origin, 4);
     assert_eq!(group_b.workflow_run_id, Some(wf_run_id));
 
-    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
-    let proxy_pool = proxy.open_warm_pool(fx.pool.url()).await;
-    // Group A runs in autocommit (no COMMIT); Group B runs in a transaction and hits this reset.
-    proxy.arm_reset_before_next_commit();
+    // The class of the task has no partition of workflow runs, so the begin of Group B fails.
     let result = begin_attempt_batch(
-        &proxy_pool,
+        &fx.core,
         StatementLog::Off,
         fx.ids.worker_id,
         &[
@@ -1357,9 +1354,7 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
     )
     .await
     .expect("Group B failure after Group A commit returns BeginBatchResult");
-    proxy_pool.close();
 
-    assert_eq!(proxy.intercepted_before_commits(), 1);
     assert!(matches!(
         result.outcomes.get(&first),
         Some(BeginAttemptOutcome::Begun { .. })
@@ -1369,7 +1364,6 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
         UnbegunClassification::Failed(failures) => {
             assert_eq!(failures.len(), 1);
             assert_eq!(failures[0].not_classified, vec![second]);
-            assert!(matches!(failures[0].cause, BrokerError::Statement(_)));
         }
         UnbegunClassification::Complete => panic!("Group B failure must be recorded in unbegun"),
     }

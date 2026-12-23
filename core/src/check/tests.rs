@@ -99,7 +99,7 @@ fn every_problem_code_has_one_location_kind_and_the_kinds_split_the_catalog() {
     assert_eq!(count(K::Definition), 71);
     assert_eq!(count(K::Body), 25);
     assert_eq!(count(K::Node), 21);
-    assert_eq!(count(K::Configuration), 19);
+    assert_eq!(count(K::Configuration), 21);
     assert_eq!(count(K::DefinitionsList), 4);
     assert_eq!(count(K::Import), 1);
     assert_eq!(count(K::RemovedFromThisBuild), 4);
@@ -210,10 +210,10 @@ fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     let all = CheckProblemCode::VARIANTS;
     assert_eq!(all.len(), 156);
     let count = |origin: CheckOrigin| all.iter().filter(|code| code.origin() == origin).count();
-    assert_eq!(count(CheckOrigin::CoreStatic), 86);
+    assert_eq!(count(CheckOrigin::CoreStatic), 87);
     assert_eq!(count(CheckOrigin::Client), 36);
-    // 27 live codes of the first design and the 5 codes of the live check that were added.
-    assert_eq!(count(CheckOrigin::Live), 32);
+    // 27 live codes of the first design and the 6 codes of the live check that were added.
+    assert_eq!(count(CheckOrigin::Live), 33);
     assert_eq!(
         count(CheckOrigin::CoreStatic) + count(CheckOrigin::Client) + count(CheckOrigin::Live),
         all.len()

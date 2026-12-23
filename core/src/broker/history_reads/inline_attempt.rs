@@ -169,8 +169,8 @@ struct InlineAttemptLeaves {
 
 /// The live facts of the step `$2` of the workflow run `$1`, the last
 /// superseded attempt of its task run `$4`, the worker of the wake-up that
-/// began the live attempt while that wake-up holds its claim, and whether the
-/// task run ended.
+/// began the live attempt while that wake-up holds its claim, whether the task
+/// run ended, and whether the step is open (state 3, started).
 fn inline_attempt_sql(leaves: &InlineAttemptLeaves) -> String {
     format!(
         "SELECT s.inline_attempt_claimed_at, s.inline_attempt_began_at, \
@@ -180,7 +180,8 @@ fn inline_attempt_sql(leaves: &InlineAttemptLeaves) -> String {
                 EXISTS ( \
                     SELECT 1 FROM horsies.{ends} e \
                     WHERE e.task_run_id = $4 AND e.retention_class_id = $3 \
-                ) AS ended \
+                ) AS ended, \
+                s.state = 3 AS step_is_open \
          FROM horsies.{steps} s \
          LEFT JOIN LATERAL ( \
              SELECT l.attempt, l.retry_due_at FROM horsies.{superseded} l \
@@ -305,6 +306,10 @@ fn inline_attempt_of(task_run_id: Uuid, row: &Row) -> Result<InlineLook, BrokerE
                     worker_id,
                 },
             }))
+        }
+        // The step ended, and its task run shows no end: the purge deleted the run.
+        None if !decode_col::<bool>(row, INLINE_ATTEMPT_STATEMENT, "step_is_open")? => {
+            Err(no_attempt_of(task_run_id, "its step has ended").into())
         }
         None => Ok(InlineLook::Attempt(InlineAttempt {
             attempt,
