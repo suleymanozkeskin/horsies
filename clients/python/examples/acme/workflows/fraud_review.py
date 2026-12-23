@@ -1,79 +1,119 @@
 # clients/python/examples/acme/workflows/fraud_review.py
-"""Reconcile first, refund only if a person says so.
+"""The fraud review: a durable function that guards a refund.
 
-    reconcile_payments -> refund_payment          (OnError.PAUSE)
+    reconcile_payments
+        completed       -> refund_payment
+        declared error  -> wait for `RefundDecision`
+                             refund      -> refund_payment
+                             refuse      -> ends with `RefundRefused`
+                             no decision -> ends with `RefundDecisionExpired`
 
-The second `OnError.PAUSE` workflow, and deliberately a different reason from
-`returns_review`. There the pause is a judgement about a physical item; here it
-is a guard on an irreversible money movement. If reconciliation cannot be
-completed, the run must not proceed to refund on its own — it stops, and
-someone decides.
+A refund moves money. When the reconciliation returns an error, a person
+decides, and no money moves without that decision.
 
-That is the useful property of PAUSE over FAIL: a failed run is over, while a
-paused run is still holding its place in the graph, with everything upstream
-intact and one instruction away from continuing.
+`reconcile_payments` has one declared error, `StoreUnavailable`. So a run waits
+only when the reconciliation cannot read the database.
 """
 
 from __future__ import annotations
 
-from typing import Any, Final
+from dataclasses import dataclass
+from enum import Enum
 
+import horsies
 from horsies import (
-    Horsies,
-    OnError,
-    TaskNode,
-    WorkflowDefinition,
-    WorkflowSpec,
+    Completed,
+    Err,
+    Execution,
+    First,
+    NotCompleted,
+    Ok,
+    Signal,
+    SignalReceived,
+    TimeReached,
+    WorkflowContext,
+    WorkflowResult,
 )
 
-from ..app import app
-from ..domain import PaymentRefund
-from ..tasks.payments import reconcile_payments, refund_payment
+from .. import tuning
+from ..domain import (
+    FraudReviewError,
+    OrderNotFound,
+    PaymentRefund,
+    RefundDecisionExpired,
+    RefundRefused,
+    StoreUnavailable,
+)
+from ..tasks.payments import (
+    PaymentInput,
+    ReconcilePaymentsInput,
+    reconcile_payments,
+    refund_payment,
+)
+from . import REVIEW_STAGE, WORKFLOW_DEADLINE, ReviewStage
 
 
-class FraudReview(WorkflowDefinition[PaymentRefund]):
-    """Check the books, then refund a disputed order — with a human gate."""
-
-    name = 'fraud_review'
-    definition_key = 'acme.fraud_review.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        order_id: str,
-        amount_cents: int,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec[PaymentRefund]:
-        """Build a fresh spec for one disputed order."""
-        reconcile = TaskNode(
-            function=reconcile_payments,
-            kwargs={'window': f'dispute-{order_id}'},
-            node_id='reconcile_payments',
-        )
-        refund = TaskNode(
-            function=refund_payment,
-            kwargs={'order_id': order_id, 'amount_cents': amount_cents},
-            waits_for=[reconcile],
-            node_id='refund_payment',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[reconcile, refund],
-            on_error=OnError.PAUSE,
-            output=refund,
-        )
+@dataclass(frozen=True)
+class DisputeParams:
+    order_id: str
+    amount_cents: int
 
 
-_CHECK_ORDER: Final[str] = 'ACME-CHECK-0001'
+class RefundChoice(Enum):
+    """What a person does with a disputed order."""
+
+    REFUND = 'refund'
+    REFUSE = 'refuse'
 
 
-@app.check_workflow_builder(cases=[{'order_id': _CHECK_ORDER, 'amount_cents': 4_900}])
-def build_fraud_review(
-    *,
-    order_id: str,
-    amount_cents: int,
-) -> WorkflowSpec[PaymentRefund]:
-    """Build the fraud-review DAG."""
-    return FraudReview.build_with(app, order_id=order_id, amount_cents=amount_cents)
+@horsies.signal('refund_decision', buffer_limit=1)
+@dataclass(frozen=True)
+class RefundDecision(Signal):
+    """The decision about one refund. A run takes one."""
+
+    choice: RefundChoice
+
+
+@horsies.durable_function(
+    'fraud_review',
+    version=1,
+    execution=Execution.SHARED,
+    deadline=WORKFLOW_DEADLINE,
+    signals=(RefundDecision,),
+    published=(REVIEW_STAGE,),
+)
+def fraud_review(
+    ctx: WorkflowContext,
+    params: DisputeParams,
+) -> WorkflowResult[PaymentRefund, FraudReviewError]:
+    """Check the payments, then refund the disputed order."""
+    order_id = params.order_id
+    window = ReconcilePaymentsInput(window=f'dispute-{order_id}')
+    match ctx.run_step(reconcile_payments, window):
+        case Completed():
+            pass
+        case NotCompleted() as failure:
+            return failure
+        case StoreUnavailable():
+            ctx.publish(REVIEW_STAGE, ReviewStage.WAITING_FOR_PERSON)
+            match ctx.wait_first(
+                RefundDecision.arrival(), until=tuning.HUMAN_DECISION_TIMEOUT,
+            ):
+                case First(SignalReceived(payload=RefundDecision(choice=choice))):
+                    ctx.publish(REVIEW_STAGE, ReviewStage.DECIDED)
+                    match choice:
+                        case RefundChoice.REFUND:
+                            pass
+                        case RefundChoice.REFUSE:
+                            return Err(RefundRefused(order_id=order_id))
+                case TimeReached():
+                    return Err(RefundDecisionExpired(order_id=order_id))
+
+    payment = PaymentInput(order_id=order_id, amount_cents=params.amount_cents)
+    match ctx.run_step(refund_payment, payment):
+        case Completed(refund):
+            return Ok(refund)
+        case NotCompleted() as failure:
+            return failure
+        case OrderNotFound() | StoreUnavailable() as declared:
+            return Err(declared)

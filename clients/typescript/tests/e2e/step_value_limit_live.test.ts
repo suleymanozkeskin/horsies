@@ -48,7 +48,7 @@ function workerSource({ declaredLimitBytes, inputLength, times }: LimitCase): st
   return `
 import { Definitions, Duration, Horsies, Retention, defineDatabaseStepTask, defineDurableFunction, defineTask, h, implement, ok } from ${JSON.stringify(HORSIES_INDEX_URL)};
 
-const text = { input: h.string(), output: h.string(), timeout: Duration.seconds(60) };
+const text = { input: h.string(), output: h.string(), timeout: Duration.seconds(30) };
 const repeated = (input) => ok(input.repeat(${String(times)}));
 const queued = defineTask({ ...text, name: "step_limit_queued", execution: "SHARED_ASYNC", retention: Retention.days(1) });
 const inline = defineTask({ ...text, name: "step_limit_inline", execution: "SHARED_ASYNC", retention: Retention.days(1) });

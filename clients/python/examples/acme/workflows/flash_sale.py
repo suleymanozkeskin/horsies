@@ -1,105 +1,63 @@
 # clients/python/examples/acme/workflows/flash_sale.py
-"""A sale that succeeds if *either* publish target accepts it.
+"""A sale that succeeds if one publish target accepts it.
 
-    publish_cdn     ---\\
-                        >-- warm_cache_edge      (join='any')
-    publish_origin  ---/
-    prewarm_search  (in no success case)
+    publish_cdn     --+
+                      +-- warm_cache_edge      (any of the two)
+    publish_origin  --+
+    prewarm_search  (the end waits for it to finish, in any state)
 
-Two mechanisms are on show.
-
-`SuccessPolicy` decides what "succeeded" means. Two `SuccessCase`s, one per
-publish target: the sale is COMPLETED when either lands, even though the other
-failed. No case requires `prewarm_search`, so its failure changes nothing — it
-fails about half the time and the result stays the same. It is listed as
-`optional` to record that intent; the field has no runtime effect. When *both*
-publishes fail, no case is satisfied and the workflow fails with
-`RUN_SUCCESS_CASE_NOT_MET`, which is a different and more informative
-outcome than "a task failed".
-
-`join='any'` decides when to move. `warm_cache_edge` fires on the first publish
-to complete rather than waiting for both, because there is no reason to hold a
-cache warm-up for a target that may never answer.
+`warm_cache_edge` starts when the first publish completed. The run completes
+when the warm-up completed and `prewarm_search` ended, so a failed search
+rebuild changes nothing. When both publishes fail, the warm-up is skipped and
+the run ends `NotCompleted(EndJoinNotMet)`.
 """
 
 from __future__ import annotations
 
-from typing import Any, Final
+from dataclasses import dataclass
+from typing import Final
 
-from horsies import (
-    Horsies,
-    OnError,
-    SuccessCase,
-    SuccessPolicy,
-    TaskNode,
-    WorkflowDefinition,
-    WorkflowSpec,
-)
+import horsies
+from horsies import AllOf, AnyOf, Execution, GraphBuilder, GraphEnd
 
-from ..app import app
 from ..domain import CacheWarm
-from ..tasks.promotions import prewarm_search, publish_cdn, publish_origin, warm_cache_edge
-
-
-class FlashSale(WorkflowDefinition[CacheWarm]):
-    """Publish a flash sale to two targets and warm the edge behind it."""
-
-    name = 'flash_sale'
-    definition_key = 'acme.flash_sale.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        campaign_id: str,
-        sku: str,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec[CacheWarm]:
-        """Build a fresh spec for one campaign."""
-        cdn = TaskNode(
-            function=publish_cdn,
-            kwargs={'campaign_id': campaign_id, 'sku': sku},
-            node_id='publish_cdn',
-        )
-        origin = TaskNode(
-            function=publish_origin,
-            kwargs={'campaign_id': campaign_id, 'sku': sku},
-            node_id='publish_origin',
-        )
-        search = TaskNode(
-            function=prewarm_search,
-            kwargs={'campaign_id': campaign_id},
-            node_id='prewarm_search',
-        )
-        warm = TaskNode(
-            function=warm_cache_edge,
-            kwargs={'campaign_id': campaign_id},
-            waits_for=[cdn, origin],
-            join='any',
-            node_id='warm_cache_edge',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[cdn, origin, search, warm],
-            on_error=OnError.FAIL,
-            output=warm,
-            success_policy=SuccessPolicy(
-                cases=[
-                    SuccessCase(required=[cdn]),
-                    SuccessCase(required=[origin]),
-                ],
-                optional=[search],
-            ),
-        )
-
-
-_CHECK_CAMPAIGN: Final[str] = 'FLASH-CHECK'
-
-
-@app.check_workflow_builder(
-    cases=[{'campaign_id': _CHECK_CAMPAIGN, 'sku': 'ACME-SKU-0001'}],
+from ..tasks.promotions import (
+    CampaignInput,
+    PublishInput,
+    prewarm_search,
+    publish_cdn,
+    publish_origin,
+    warm_cache_edge,
 )
-def build_flash_sale(*, campaign_id: str, sku: str) -> WorkflowSpec[CacheWarm]:
-    """Build the flash-sale DAG for one campaign."""
-    return FlashSale.build_with(app, campaign_id=campaign_id, sku=sku)
+from . import WORKFLOW_DEADLINE
+
+
+@dataclass(frozen=True)
+class CampaignParams:
+    campaign_id: str
+    sku: str
+
+
+_CHECK_PARAMS: Final[CampaignParams] = CampaignParams(
+    campaign_id='FLASH-CHECK', sku='ACME-SKU-0001',
+)
+
+
+@horsies.graph(
+    'flash_sale',
+    version=1,
+    execution=Execution.SHARED,
+    deadline=WORKFLOW_DEADLINE,
+    check_inputs=(_CHECK_PARAMS,),
+)
+def flash_sale(g: GraphBuilder, params: CampaignParams) -> GraphEnd[CacheWarm]:
+    """Publish a sale to two targets and warm the edge."""
+    publish = PublishInput(campaign_id=params.campaign_id, sku=params.sku)
+    cdn = g.task('publish_cdn', publish_cdn, publish)
+    origin = g.task('publish_origin', publish_origin, publish)
+    campaign = CampaignInput(campaign_id=params.campaign_id)
+    search = g.task('prewarm_search', prewarm_search, campaign)
+    warm = g.task(
+        'warm_cache_edge', warm_cache_edge, campaign, waits_for=AnyOf(cdn, origin),
+    )
+    return g.end(output=warm, completes_when=AllOf(warm, search.ended()))

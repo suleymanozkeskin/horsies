@@ -141,10 +141,9 @@ export function loadedFrom(source: AddonSource, opened: AddonOpen): AddonLoad {
 
 /** The build text of an addon; `undefined` for an addon from before the check, which gives none. */
 function buildTextOf(exports: object): string | undefined {
-  const read: unknown = Reflect.get(exports, "buildText");
-  const text: unknown = typeof read === "function" ? Reflect.apply(read, undefined, []) : undefined;
-
-  return typeof text === "string" ? text : undefined;
+  // SAFETY: every addon that has the member gives it as a function with this signature (`bridge/src/pure.rs`); an older
+  // addon does not have it.
+  return (exports as { readonly buildText?: () => string }).buildText?.();
 }
 
 /** The platform package of a host. Pure. */
