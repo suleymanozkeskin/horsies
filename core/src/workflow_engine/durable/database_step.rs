@@ -139,6 +139,7 @@ use crate::test_runtime::{crash_site, CrashPoint};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
 use crate::workflow_engine::args_merge::encode_step_error_envelope;
+use crate::workflow_engine::durable::context_database::NoPendingEnd;
 use crate::workflow_engine::durable::run_stop_watch::RunStopWatch;
 use crate::workflow_engine::durable::step_definitions::{ListedTask, STEP_TASK};
 use crate::workflow_engine::durable::step_hooks::{
@@ -950,6 +951,7 @@ enum AttemptOpening {
 /// (the call's refusal).
 pub(crate) async fn execute_database_step<F>(
     call: &DatabaseStepCall<'_>,
+    _written: NoPendingEnd,
     mut body: F,
 ) -> Result<DatabaseStepOutcome, DurableBodyError>
 where

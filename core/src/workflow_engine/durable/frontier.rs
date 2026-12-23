@@ -16,10 +16,11 @@
 //! - Active-segment step loading queries `WHERE step_seq > $segment_first_seq`
 //!   so replay cost is strictly `O(segment)`.
 
-use crate::workflow_engine::durable::context_database::{ContextDatabase, PoolUse};
+use crate::workflow_engine::durable::context_database::{ContextDatabase, PoolUse, RunWrite};
 use crate::workflow_engine::durable::invalid_call::{
     step_input_not_encoded, InvalidDurableCall, StepHandleArgument,
 };
+pub(super) use pending_end::PendingStepEnd;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
@@ -187,6 +188,11 @@ mod inbox_slice;
 mod kept_front;
 #[cfg(test)]
 mod kept_front_turn_tests;
+mod pending_end;
+#[cfg(test)]
+mod pending_end_call_tests;
+#[cfg(test)]
+mod pending_end_tests;
 mod phase1;
 #[cfg(test)]
 mod work_after_stop_tests;
@@ -196,8 +202,8 @@ use deferred_call::end_wake_up_of_deferred_call;
 use drain::drive_ending_drain;
 pub(crate) use kept_front::KeptFront;
 use phase1::{
-    phase1_reconcile_in_tx, start_phase1_step_hooks_in, AfterPhase1, BodyJournal, Phase1Input,
-    Phase1Output, Phase1Result,
+    phase1_reconcile_in_tx, start_phase1_step_hooks_in, AfterPhase1, BodyJournal, EndCanWait,
+    Phase1Input, Phase1Output, Phase1Result,
 };
 mod step_task;
 mod task_stops;
@@ -1329,7 +1335,9 @@ impl DurableContext {
     /// connection from.
     pub(crate) fn step_pool(&self) -> Arc<CorePool> {
         match &self.step_pool {
-            StepPool::SameAsWakeUp => Arc::clone(self.database.pool_for(PoolUse::DatabaseStep)),
+            StepPool::SameAsWakeUp => {
+                Arc::clone(self.database.pool_for(PoolUse::DatabaseStepTarget))
+            }
             StepPool::Separate { pool } => Arc::clone(pool),
         }
     }
@@ -1537,12 +1545,9 @@ impl DurableContext {
         let deadline = self.database.work_deadline();
         let mut conn = self
             .database
-            .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
+            .for_a_transaction_that_writes_the_pending_end(&LOCK_WORKFLOW_RUN_EXCL, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         tx.watch_spans(
             self.wake_up.workflow_run_id(),
             self.wake_up.retention_class_id(),
@@ -1924,7 +1929,7 @@ impl DurableContext {
                 Ok(handle)
             }
             Err(err) => {
-                let _ = roll_back(tx, deadline).await;
+                let _ = tx.roll_back(deadline).await;
                 Err(self.with_its_suspend_armed(err))
             }
         }
@@ -2128,10 +2133,7 @@ impl DurableContext {
             .database
             .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         tx.watch_spans(
             self.wake_up.workflow_run_id(),
             self.wake_up.retention_class_id(),
@@ -2639,7 +2641,7 @@ impl DurableContext {
                 Ok(handle)
             }
             Err(err) => {
-                let _ = roll_back(tx, deadline).await;
+                let _ = tx.roll_back(deadline).await;
                 Err(self.with_its_suspend_armed(err))
             }
         }
@@ -2784,10 +2786,7 @@ impl DurableContext {
             .database
             .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         tx.watch_spans(
             self.wake_up.workflow_run_id(),
             self.wake_up.retention_class_id(),
@@ -3018,7 +3017,7 @@ impl DurableContext {
                 }
             }
             Err(err) => {
-                let _ = roll_back(tx, deadline).await;
+                let _ = tx.roll_back(deadline).await;
                 Err(err)
             }
         }
@@ -3075,10 +3074,7 @@ impl DurableContext {
             .database
             .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         tx.watch_spans(
             self.wake_up.workflow_run_id(),
             self.wake_up.retention_class_id(),
@@ -3480,9 +3476,10 @@ impl DurableContext {
                     self.note_owed_notices();
                 }
                 if !cascades.is_empty() {
+                    let written = self.database.without_a_pending_end().await?;
                     Box::pin(deliver_child_cascades(
                         self.database.pool_for(PoolUse::ChildCascade),
-                        conn.after_commit_for(PoolUse::ChildCascade),
+                        conn.after_commit_for(PoolUse::ChildCascade, written),
                         self.log,
                         self.leaves.parent_run(self.wake_up.begun()),
                         &cascades,
@@ -3521,7 +3518,7 @@ impl DurableContext {
                 }
             }
             Err(err) => {
-                let _ = roll_back(tx, deadline).await;
+                let _ = tx.roll_back(deadline).await;
                 Err(err)
             }
         }
@@ -3807,10 +3804,7 @@ impl DurableContext {
             .database
             .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         tx.watch_spans(
             self.wake_up.workflow_run_id(),
             self.wake_up.retention_class_id(),
@@ -3912,7 +3906,7 @@ impl DurableContext {
                 Ok(())
             }
             Err(err) => {
-                let _ = roll_back(tx, deadline).await;
+                let _ = tx.roll_back(deadline).await;
                 Err(err)
             }
         }
@@ -4009,6 +4003,7 @@ impl DurableContext {
             end_hooks,
         };
 
+        let written = self.database.without_a_pending_end().await?;
         let wake_up = WakeUpOfInlineStep {
             phase: &self.phase,
             deadline: self.wake_up_deadline,
@@ -4023,11 +4018,12 @@ impl DurableContext {
             work: &self.work,
         };
         let out = execute_inline_step(
-            self.database.pool_for(PoolUse::InlineStep),
+            self.database.pool_to_write(RunWrite::InlineStep).await?,
             self.log,
             self.codec.as_ref(),
             &req,
             &wake_up,
+            written,
             body,
         )
         .await?;
@@ -4286,6 +4282,7 @@ impl DurableContext {
             }
             StepPool::Separate { .. } => None,
         };
+        let written = self.database.without_a_pending_end().await?;
         let call = DatabaseStepCall {
             target,
             log: self.log,
@@ -4304,7 +4301,7 @@ impl DurableContext {
                 work_came: &self.work_came,
             },
         };
-        let out = execute_database_step(&call, body).await?;
+        let out = execute_database_step(&call, written, body).await?;
         // The core committed the attempt's transaction (or rolled it back): a
         // drain sends the relay notices that its commit owes, as a watched
         // caller commit does.
@@ -4827,14 +4824,11 @@ impl DurableContext {
             .database
             .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         let checked = self
             .lock_and_fence_new_step_in_tx(&mut tx, stop, deadline)
             .await;
-        let released = roll_back(tx, deadline).await;
+        let released = tx.roll_back(deadline).await;
         checked?;
         released?;
         Ok(())
@@ -5243,10 +5237,7 @@ impl DurableContext {
             .database
             .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         tx.watch_spans(
             self.wake_up.workflow_run_id(),
             self.wake_up.retention_class_id(),
@@ -5483,7 +5474,7 @@ impl DurableContext {
                 Ok(outcome)
             }
             Err(err) => {
-                let _ = roll_back(tx, deadline).await;
+                let _ = tx.roll_back(deadline).await;
                 Err(err)
             }
         }
@@ -5704,6 +5695,28 @@ where
     Ok(report)
 }
 
+/// Whether the turn of `options` may let the end of the awaited step wait. The first turn
+/// of a wake-up always writes: it finds what happened while no wake-up held the run. Pure.
+fn end_can_wait(options: &DurableRunOptions) -> EndCanWait {
+    match (options.linger, options.steps_recorded_before) {
+        (LingerWindow::OpenUntil(_), 1..) => EndCanWait::Yes,
+        (LingerWindow::OpenUntil(_), _) | (LingerWindow::Closed, _) => EndCanWait::No,
+    }
+}
+
+/// Writes the pending end of a turn that ends before its body runs.
+///
+/// Errors: as [`PendingStepEnd::write`].
+async fn write_end_before_the_body(
+    pending: Option<Arc<PendingStepEnd>>,
+    pool: &CorePool,
+) -> Result<(), BrokerError> {
+    match pending {
+        Some(pending) => pending.write(pool).await,
+        None => Ok(()),
+    }
+}
+
 /// When the end of a wake-up is written, beside the work that its body left. An
 /// end after which the same work can start again waits for that work. An end that
 /// the body gives its run does not: work that does not stop never holds back a
@@ -5900,7 +5913,7 @@ where
     // Phase 1: atomic reconciliation of inbox, due timers, stop_steps, and lost inline attempts.
     // Its first statement reads the claim of the wake-up, before any lock.
     let mut early_look: Option<EarlyLook> = None;
-    let (wake_up_claimed_at, phase1) = loop {
+    let (wake_up_claimed_at, phase1, pending_end) = loop {
         let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
@@ -5938,6 +5951,7 @@ where
         }
         let look = early_look.take().unwrap_or_default();
         let input = Phase1Input {
+            end_can_wait: end_can_wait(options),
             log,
             leaves: &leaves,
             task_runs_leaf: &task_runs_leaf,
@@ -5954,8 +5968,22 @@ where
                     let _ = roll_back(tx, deadline).await;
                     return Err(err);
                 }
-                tx.commit(deadline).await.map_err(BrokerError::from)?;
-                break (claimed_at, p1);
+                let unwritten = match &p1 {
+                    Phase1Result::Ready(out) => out.unwritten_end,
+                    Phase1Result::LostClaim | Phase1Result::RunAbsent => None,
+                };
+                let Some(unwritten) = unwritten else {
+                    tx.commit(deadline).await.map_err(BrokerError::from)?;
+                    break (claimed_at, p1, None);
+                };
+                roll_back(tx, deadline).await?;
+                let pending = PendingStepEnd {
+                    log,
+                    leaves: leaves.clone(),
+                    begun: begun.clone(),
+                    unwritten,
+                };
+                break (claimed_at, p1, Some(Arc::new(pending)));
             }
             Err(err) => {
                 let _ = roll_back(tx, deadline).await;
@@ -5977,6 +6005,7 @@ where
         open_with_work: _,
         ended_through,
         reconciled_at: _,
+        unwritten_end: _,
     } = match phase1 {
         Phase1Result::Ready(out) => *out,
         Phase1Result::LostClaim => {
@@ -6037,6 +6066,7 @@ where
     } = match after {
         AfterPhase1::RunsTheBody(journal) => journal,
         AfterPhase1::Ends(end) => {
+            write_end_before_the_body(pending_end, &pool).await?;
             let turn = TurnAfterPhase1 {
                 pool: &pool,
                 log,
@@ -6058,6 +6088,7 @@ where
     let decoded_input = match durable_run_input(&pool, log, &run, options.codec.as_ref()).await? {
         DurableRunInput::Decoded(bytes) => bytes,
         DurableRunInput::CodecFailed(cause) => {
+            write_end_before_the_body(pending_end, &pool).await?;
             tracing::warn!(
                 workflow_run_id = %begun.workflow_run_id,
                 wake_up_generation = begun.claim_generation,
@@ -6077,6 +6108,7 @@ where
             });
         }
         DurableRunInput::Unreadable(err) => {
+            write_end_before_the_body(pending_end, &pool).await?;
             let detail = QuarantineDetail::record_unreadable(
                 UnreadableRecord::RunInput,
                 &format!("failed to decode durable run input: {err}"),
@@ -6131,7 +6163,7 @@ where
     cursor.set_cancelled_step_causes(cancelled_step_causes);
 
     let context = DurableContext {
-        database: ContextDatabase::new(Arc::clone(&pool)),
+        database: ContextDatabase::new(Arc::clone(&pool), pending_end),
         step_pool: options.step_pool.clone(),
         log,
         codec: Arc::clone(&options.codec),
@@ -6197,6 +6229,13 @@ where
 
     let total_steps_recorded =
         phase1_steps_recorded.saturating_add(ctx.cursor.new_steps_recorded());
+
+    // What follows writes the end of the turn, or tests the inbox: the pending end of
+    // the awaited step comes before it. A database failure ends the engine without it,
+    // and the next wake-up finds the item in the inbox.
+    if !matches!(&body_res, Err(DurableBodyError::Broker(_))) {
+        ctx.database.write_pending_end().await?;
+    }
 
     // Phase 3: settle the wake-up turn based on body result.
     match body_res {
@@ -7026,7 +7065,7 @@ pub(in crate::workflow_engine::durable) async fn settle_run_not_active(
     match state {
         HeldRunNotActive::Paused => {
             let released = yield_wake_up(
-                ctx.database.pool_for(PoolUse::EndOfWakeUp),
+                ctx.database.pool_to_write(RunWrite::EndOfWakeUp).await?,
                 ctx.log,
                 &YieldWakeUpRequest {
                     workflow_run_id: begun.workflow_run_id,
@@ -7052,7 +7091,7 @@ pub(in crate::workflow_engine::durable) async fn settle_run_not_active(
             }
             let steps: Vec<RecordedStepRow> = ctx.cursor.steps().cloned().collect();
             drive_ending_drain(
-                ctx.database.pool_for(PoolUse::EndOfWakeUp),
+                ctx.database.pool_to_write(RunWrite::EndOfWakeUp).await?,
                 ctx.log,
                 &ctx.leaves,
                 begun,

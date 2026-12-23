@@ -58,6 +58,11 @@ pub(crate) struct StepHookPlan {
 }
 
 impl StepHookPlan {
+    /// Whether no step of the plan has a hook. Pure.
+    pub(crate) fn has_no_hooks(&self) -> bool {
+        self.lists.is_empty()
+    }
+
     /// Reads the targets of `lists` (step number to its hook list; steps with
     /// no hook are not in it). Reads only.
     pub(crate) async fn read_in(
