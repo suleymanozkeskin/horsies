@@ -29,11 +29,12 @@ from horsies import (
 from .definitions import DEFINITIONS
 from .settings import DATABASE
 
-# Six isolated children for the tasks of one order, and one shared child with
-# thread seats for the other tasks and for the workflow wake-ups.
+# Twelve isolated children for the tasks of the orders: steady places an order
+# every 4 to 8 s, and each one needs about 30 s of isolated work. One shared
+# child with thread seats runs the other tasks and the workflow wake-ups.
 WORKER: Final[Worker] = Worker(
     'acme',
-    isolated=IsolatedProcesses(count=6),
+    isolated=IsolatedProcesses(count=12),
     shared_thread=SharedThreadProcesses(
         count=1,
         seats_per_process=32,

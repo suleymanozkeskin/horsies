@@ -251,7 +251,7 @@ queue across all workers.
 
 ## Worker
 
-The worker `acme` in `acme/app.py` runs 6 isolated child processes and 1 shared
+The worker `acme` in `acme/app.py` runs 12 isolated child processes and 1 shared
 child process with 32 thread seats. The tasks that write the rows of one order
 run isolated, and so do the stocktake and `flaky_export`. The other tasks run on
 the thread seats.
