@@ -20,7 +20,7 @@ import { cn } from '@/lib/utils';
 import { listLimitRuns } from '@/services/api';
 import type { BusiestKeys, BusyKey, LimitedRun } from '@/types/api';
 
-const FREE: KeyItem = { label: 'free', color: 'var(--hairline-strong)', style: 'outline', hint: 'Places that the next run can take.' };
+const FREE: KeyItem = { label: 'free', color: 'var(--muted-foreground)', style: 'outline', hint: 'Places that the next run can take.' };
 const OLDEST: KeyItem = { label: 'oldest wait', color: 'var(--muted-foreground)', hint: 'How long the first run in line has waited.' };
 
 /** Layout tuning: with more places than this, a key shows counts, not cells. */

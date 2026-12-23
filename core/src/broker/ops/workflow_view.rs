@@ -35,6 +35,7 @@ use crate::core::value_codec::CodecRoot;
 use crate::db::{
     CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::workflow_engine::durable::{DurableStepKind, DurableStepMetadata};
 use crate::workflow_engine::hooks::outcomes::{read_run_hook_outcomes_in, RunHook};
 use crate::workflow_engine::signals::{workflow_run_leaves_in, SignalDelivery, WorkflowRunLeaves};
 
@@ -86,6 +87,9 @@ pub(crate) struct StepFacts {
     /// The task of its task run, or the workflow of the run that it started
     /// or signalled. `None`: the step has no run of its own.
     pub name: Option<String>,
+    /// The name of the value that a publish step published. `None`: another
+    /// kind of step.
+    pub published_name: Option<String>,
     /// The segment of a durable function that recorded it. `None`: a graph.
     pub segment: Option<i32>,
     /// The span of the wake-up that recorded it.
@@ -299,6 +303,8 @@ impl ViewedRun<'_> {
                     s.segment, s.wake_up_span_id, \
                     coalesce(s.wait_member_step_seqs, '{{}}'::integer[]) AS wait_members, \
                     coalesce(task.name, other.name) AS name, \
+                    CASE WHEN s.kind = {publish} AND s.segment IS NOT NULL \
+                         THEN s.static_input END AS publish_metadata, \
                     child.state AS child_state, child.open_steps AS child_open_steps, \
                     child.next_ended_rank - 1 AS child_ended_steps, \
                     child.failed_steps AS child_failed_steps \
@@ -326,6 +332,7 @@ impl ViewedRun<'_> {
              ORDER BY s.step_seq",
             steps = self.leaves.steps,
             outcomes = self.leaves.outcomes,
+            publish = DurableStepKind::PublishedValue.to_db_code(),
         );
         let rows = query_unnamed_in(
             tx,
@@ -416,6 +423,7 @@ fn step_of_row(row: &Row) -> Result<StepFacts, WorkflowReadError> {
         state: WorkflowStepState::from_db_code(state)
             .ok_or_else(|| shape(VIEW_STEPS, format!("unknown step state {state}")))?,
         name: value(row, VIEW_STEPS, "name")?,
+        published_name: published_name_of_row(row)?,
         segment: value(row, VIEW_STEPS, "segment")?,
         wake_up_span_id: value(row, VIEW_STEPS, "wake_up_span_id")?,
         wait_members: value(row, VIEW_STEPS, "wait_members")?,
@@ -429,6 +437,22 @@ fn step_of_row(row: &Row) -> Result<StepFacts, WorkflowReadError> {
         remaining_dependencies: value(row, VIEW_STEPS, "remaining_dependencies")?,
         error_code: value(row, VIEW_STEPS, "error_code")?,
     })
+}
+
+/// The name of the value that a publish step published, from the metadata that
+/// the step stores with its call. Any other step has none.
+fn published_name_of_row(row: &Row) -> Result<Option<String>, WorkflowReadError> {
+    let Some(stored) = value::<Option<Vec<u8>>>(row, VIEW_STEPS, "publish_metadata")? else {
+        return Ok(None);
+    };
+    DurableStepMetadata::decode(&stored)
+        .map(|metadata| Some(metadata.target_name))
+        .ok_or_else(|| {
+            shape(
+                VIEW_STEPS,
+                "a publish step has unreadable metadata".to_owned(),
+            )
+        })
 }
 
 /// The child run of a step row: its columns are all null when the step has no

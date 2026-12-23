@@ -4,6 +4,7 @@ import { apiGet, type QueryParams } from '@/lib/http';
 import type {
   BusiestKeys,
   DataSchedule,
+  Fleet,
   Health,
   LimitLoadAnswer,
   LimitRunsPage,
@@ -11,12 +12,12 @@ import type {
   RunPage,
   Meta,
   Page,
-  PausedQueue,
   Quarantine,
   RunLimit,
   TaskDetail,
   NameList,
   RecentTasks,
+  ScheduleFire,
   StepTiming,
   TaskEntry,
   WorkerFactsRead,
@@ -59,8 +60,8 @@ export const listRunLimits = (params: QueryParams): Promise<Page<RunLimit>> =>
 export const listSchedules = (params: QueryParams): Promise<Page<DataSchedule>> =>
   apiGet<Page<DataSchedule>>('/schedules', params);
 
-export const listPausedQueues = (): Promise<PausedQueue[]> =>
-  apiGet<PausedQueue[]>('/queues');
+/** What the whole cluster does now: one reading for all viewers. */
+export const getFleet = (): Promise<Fleet> => apiGet<Fleet>('/fleet');
 
 export const listWorkers = (params: QueryParams): Promise<WorkerFactsRead> =>
   apiGet<WorkerFactsRead>('/workers', params);
@@ -109,12 +110,19 @@ export const commandWorkflow = (
   reason: string
 ): Promise<CommandAnswer> => apiPost<CommandAnswer>(`/workflows/${encodeURIComponent(id)}/commands/${name}`, { reason, ...fields });
 
+/** The fires of a schedule since a time, the newest first. */
+export const listScheduleFires = (name: string, params: QueryParams): Promise<Page<ScheduleFire>> =>
+  apiGet<Page<ScheduleFire>>(`/schedules/${encodeURIComponent(name)}/fires`, params);
+
 export const commandSchedule = (
   name: string,
   command: 'pause' | 'resume',
   reason: string
 ): Promise<CommandAnswer> =>
   apiPost<CommandAnswer>(`/schedules/${encodeURIComponent(name)}/${command}`, { reason });
+
+export const commandQueue = (name: string, command: 'pause' | 'resume', reason: string): Promise<CommandAnswer> =>
+  apiPost<CommandAnswer>(`/queues/${encodeURIComponent(name)}/${command}`, { reason });
 
 export const drainWorker = (workerId: number, reason: string): Promise<CommandAnswer> =>
   apiPost<CommandAnswer>(`/workers/${workerId}/drain`, { reason });
