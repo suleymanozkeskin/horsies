@@ -218,40 +218,9 @@ members = [
   "UNHANDLED_FAILED_OUTCOME",
   "FAILED_OUTCOME_RETURNED",
   "UNHANDLED_MAYBE_OUTCOME",
-  "TASK_EXCEPTION",
-  "WORKER_CRASHED",
-  "DATABASE_ERROR",
   "WORKER_RESOLUTION_ERROR",
   "WORKER_SERIALIZATION_ERROR",
-  "RESULT_DESERIALIZATION_ERROR",
-  "RUN_ENQUEUE_FAILED",
-  "CHILD_GRAPH_LOAD_FAILED",
-  "RUN_RECOVERY_LIMIT_REACHED",
-  "CHILD_GRAPH_DEPTH_LIMIT_REACHED",
-  "TASK_BLOCKED_LOOP",
-  "RUN_START_INCOMPLETE",
-  "START_REFUSED",
-  "GRAPH_CONTEXT_MISSING_ID",
-  "NODE_NOT_IN_CONTEXT",
-  "NO_TYPE_AVAILABLE",
-  "WAIT_TIMEOUT",
-  "TASK_NOT_FOUND",
-  "RUN_NOT_FOUND",
-  "NODE_NOT_FOUND",
-  "RESULT_NOT_AVAILABLE",
-  "RESULT_NOT_READY",
-  "ASYNC_CONTEXT",
-  "INVALID_INPUT",
-  "WAIT_INSIDE_TASK",
-  "UNKNOWN_CUSTOM_CODE",
   "TASK_CANCELLED",
-  "TASK_EXPIRED",
-  "RUN_EXPIRED",
-  "RUN_FAILED",
-  "RUN_CANCELLED",
-  "CHILD_RUN_FAILED",
-  "RUN_SUCCESS_CASE_NOT_MET",
-  "RUN_OUTPUT_SKIPPED",
   "VALUE_TOO_LARGE_TO_RECORD",
   "VALUE_TOO_LARGE_TO_PUBLISH",
 ]
@@ -857,30 +826,17 @@ codes = ["FAILED_OUTCOME_RETURNED"]
 [family.b_task_family_operational]
 catalog = "BuiltInCode"
 source = "core/src/core/task/error.rs OperationalCode: a task end carries any code of this family"
-codes = [
-"UNHANDLED_EXCEPTION", "TASK_EXCEPTION", "WORKER_CRASHED", "DATABASE_ERROR", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "RESULT_DESERIALIZATION_ERROR", "RUN_ENQUEUE_FAILED", "CHILD_GRAPH_LOAD_FAILED", "RUN_RECOVERY_LIMIT_REACHED", "CHILD_GRAPH_DEPTH_LIMIT_REACHED", "TASK_BLOCKED_LOOP", "NEIGHBOUR_BLOCKED_LOOP", "RUN_START_INCOMPLETE", "START_REFUSED"
-]
+codes = ["UNHANDLED_EXCEPTION", "WORKER_RESOLUTION_ERROR", "WORKER_SERIALIZATION_ERROR", "NEIGHBOUR_BLOCKED_LOOP"]
 
 [family.b_task_family_contract]
 catalog = "BuiltInCode"
 source = "core/src/core/task/error.rs ContractCode: a task end carries any code of this family"
-codes = [
-"RETURN_TYPE_MISMATCH", "GRAPH_CONTEXT_MISSING_ID", "NODE_NOT_IN_CONTEXT", "NO_TYPE_AVAILABLE"
-]
-
-[family.b_task_family_retrieval]
-catalog = "BuiltInCode"
-source = "core/src/core/task/error.rs RetrievalCode: a task end carries any code of this family"
-codes = [
-"WAIT_TIMEOUT", "TASK_NOT_FOUND", "RUN_NOT_FOUND", "NODE_NOT_FOUND", "RESULT_NOT_AVAILABLE", "RESULT_NOT_READY", "ASYNC_CONTEXT", "INVALID_INPUT", "WAIT_INSIDE_TASK", "UNKNOWN_CUSTOM_CODE"
-]
+codes = ["RETURN_TYPE_MISMATCH"]
 
 [family.b_task_family_outcome]
 catalog = "BuiltInCode"
 source = "core/src/core/task/error.rs OutcomeCode: a task end carries any code of this family"
-codes = [
-"TASK_CANCELLED", "TASK_EXPIRED", "TASK_TIMEOUT", "RUN_EXPIRED", "RUN_FAILED", "RUN_CANCELLED", "CHILD_RUN_FAILED", "RUN_SUCCESS_CASE_NOT_MET", "RUN_OUTPUT_SKIPPED"
-]
+codes = ["TASK_CANCELLED", "TASK_TIMEOUT"]
 
 [family.b_durable_step_limit]
 catalog = "BuiltInCode"
@@ -1405,12 +1361,12 @@ InvalidCall = ["i_value"]
 
 # The run-end codes of NotCompleted, per kind of run.
 [profile.task_run_end]
-SystemFailure = ["b_task_end", "b_task_family_operational", "b_task_family_contract", "b_task_family_retrieval", "b_task_family_outcome", "b_durable_step_limit", "b_attempt_cancelled"]
+SystemFailure = ["b_task_end", "b_task_family_operational", "b_task_family_contract", "b_task_family_outcome", "b_durable_step_limit", "b_attempt_cancelled"]
 Cancelled = ["c_task"]
 DeadlinePassed = ["l_task"]
 
 [profile.step_end]
-SystemFailure = ["b_task_end", "b_task_family_operational", "b_task_family_contract", "b_task_family_retrieval", "b_task_family_outcome", "b_durable_step_limit", "b_attempt_cancelled", "b_step_start"]
+SystemFailure = ["b_task_end", "b_task_family_operational", "b_task_family_contract", "b_task_family_outcome", "b_durable_step_limit", "b_attempt_cancelled", "b_step_start"]
 Cancelled = ["c_task"]
 DeadlinePassed = ["l_task"]
 
@@ -1425,7 +1381,7 @@ Cancelled = ["c_workflow"]
 DeadlinePassed = ["l_workflow"]
 
 [profile.node_end]
-SystemFailure = ["b_task_end", "b_task_family_operational", "b_task_family_contract", "b_task_family_retrieval", "b_task_family_outcome", "b_durable_step_limit", "b_attempt_cancelled", "b_workflow_end", "w_failure", "b_step_start", "b_child_start", "b_signal_wait_node"]
+SystemFailure = ["b_task_end", "b_task_family_operational", "b_task_family_contract", "b_task_family_outcome", "b_durable_step_limit", "b_attempt_cancelled", "b_workflow_end", "w_failure", "b_step_start", "b_child_start", "b_signal_wait_node"]
 Cancelled = ["c_task", "c_workflow"]
 DeadlinePassed = ["l_task", "l_workflow"]
 

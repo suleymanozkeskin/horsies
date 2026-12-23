@@ -211,7 +211,8 @@ pub struct FlakyExportInput {
 }
 
 /// Write one export. `chaos` sends these while an operator restarts the
-/// worker: a run that the restart ends is retried as `WORKER_CRASHED`.
+/// worker: a run that the restart ends is retried by its
+/// process loss codes.
 pub struct FlakyExport;
 
 #[horsies::task]

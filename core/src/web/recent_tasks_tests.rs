@@ -91,7 +91,7 @@ fn window() -> Vec<RecentTaskRun> {
         waiting(5, false),
         running(4),
         declined,
-        failed(2, "WORKER_CRASHED", 9),
+        failed(2, "WORKER_RESOLUTION_ERROR", 9),
         ended(1, RunEndKind::Completed, 1),
     ]
 }
@@ -152,7 +152,10 @@ fn every_run_counts_under_its_state_or_its_end() {
         .map(|error| (error.code.as_str(), error.family))
         .collect();
     assert_eq!(families[0], ("CARD_DECLINED", ErrorFamily::Declared));
-    assert_eq!(families[1], ("WORKER_CRASHED", ErrorFamily::Operational));
+    assert_eq!(
+        families[1],
+        ("WORKER_RESOLUTION_ERROR", ErrorFamily::Operational)
+    );
 }
 
 /// A group leaves its own filter out: the other statuses stay in the counts of

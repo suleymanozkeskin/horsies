@@ -95,7 +95,7 @@ The names in this table are the names of the Python client. The names of the oth
 
 ### Codes of a Retry Policy
 
-Check each code in a retry policy. `BuiltInCode` still holds codes of 0.8.2 that 0.9.0 never writes, and `horsies check` accepts them. Such a code never starts a retry.
+Check each code in a retry policy. `BuiltInCode` holds only the codes that 0.9.0 writes, so a type checker reports a name of 0.8.2 that is gone.
 
 | 0.8.2 | 0.9.0 |
 |-------|-------|
@@ -104,6 +104,27 @@ Check each code in a retry policy. `BuiltInCode` still holds codes of 0.8.2 that
 | `TASK_BLOCKED_LOOP` | `TASK_BLOCKED_EVENT_LOOP` |
 | `TASK_EXCEPTION` | `UNHANDLED_EXCEPTION` |
 | `UNHANDLED_EXCEPTION`, `RETURN_TYPE_MISMATCH` | The same names |
+
+### Codes That Are Not Failure Codes Any More
+
+These codes of 0.8.2 are not in `BuiltInCode`. A retry policy cannot name them. A program that compared a result with one of them matches the outcome or the reason of the right column.
+
+| 0.8.2 | 0.9.0 |
+|-------|-------|
+| `WAIT_TIMEOUT`, `RESULT_NOT_READY` | The outcome `StillOpen` of a wait |
+| `TASK_NOT_FOUND`, `WORKFLOW_NOT_FOUND` | The reason `RunNotFound`, `RunNotFoundMayStillCommit` or `RunDroppedByRetention` |
+| `NODE_NOT_FOUND` | The reason `StepNotInGraph` |
+| `DATABASE_ERROR` | The reason `TransientError` or `DeployError` of the call, with its own code |
+| `RESULT_DESERIALIZATION_ERROR` | The reason `DeployError` with the code `RUN_VALUE_UNREADABLE` |
+| `UNKNOWN_CUSTOM_CODE` | The reason `DeployError` with the code `RUN_ERROR_CODE_UNKNOWN` |
+| `INVALID_INPUT` | The reason `InvalidCall`, with its own code |
+| `TASK_EXPIRED`, `WORKFLOW_EXPIRED` | The run end `DeadlinePassed`, with a `DeadlineCause` |
+| `WORKFLOW_CANCELLED` | The run end `Cancelled`, with a `CancelCause` |
+| `WORKFLOW_FAILED`, `SUB_WORKFLOW_FAILED` | The outcome `NotCompleted`, with the reason of the failed run |
+| `WORKFLOW_SUCCESS_CASE_NOT_MET` | The run end `EndJoinNotMet` of a graph |
+| `SUBWORKFLOW_DEPTH_LIMIT_REACHED` | `CHILD_DEPTH_LIMIT_REACHED` |
+| `WORKFLOW_OUTPUT_SKIPPED` | No 0.9.0 form. `create` refuses a graph whose end does not require its output node (`OUTPUT_NODE_NOT_REQUIRED_BY_END_JOIN`). |
+| `WORKFLOW_ENQUEUE_FAILED`, `SUBWORKFLOW_LOAD_FAILED`, `WORKFLOW_RECOVERY_LIMIT_REACHED`, `WORKFLOW_START_INCOMPLETE`, `WORKFLOW_CONTEXT_MISSING_ID`, `NODE_NOT_IN_CONTEXT`, `NO_TYPE_AVAILABLE`, `RESULT_NOT_AVAILABLE`, `ASYNC_CONTEXT`, `WAIT_INSIDE_TASK` | No 0.9.0 form |
 
 The [Errors Reference](/horsies/tasks/errors/#failure-codes-builtincode) lists every code. See [Retry Policy](/horsies/tasks/retry-policy/).
 

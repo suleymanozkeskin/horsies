@@ -170,7 +170,7 @@ mod tests {
         impl BlockingTaskFn for FailingTask {
             fn execute(&self, _args: &[u8]) -> RawTaskResult {
                 RawTaskResult::Err(TaskError::built_in(
-                    OperationalCode::TaskException,
+                    OperationalCode::UnhandledException,
                     "something broke",
                 ))
             }

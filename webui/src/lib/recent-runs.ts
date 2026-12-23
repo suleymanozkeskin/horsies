@@ -131,9 +131,8 @@ export const FAMILY_WORDS: Record<ErrorFamily, { label: string; hint: string }> 
   DECLARED: { label: 'declared', hint: 'The task returned an error that the app declares.' },
   OPERATIONAL: { label: 'operational', hint: 'Code raised, a worker or a child process died, or the database failed.' },
   CONTRACT: { label: 'contract', hint: 'A value of the task or of its call does not fit the definition.' },
-  RETRIEVAL: { label: 'retrieval', hint: 'A read of another run gave no result.' },
   OUTCOME: { label: 'outcome', hint: 'The run was cancelled, timed out, passed its deadline, or a run below it failed.' },
-  OTHER: { label: 'other', hint: 'A code of horsies outside the four families.' },
+  OTHER: { label: 'other', hint: 'A code of horsies outside the three families.' },
 };
 
 export function familyColor(family: ErrorFamily): string {
@@ -144,8 +143,6 @@ export function familyColor(family: ErrorFamily): string {
       return 'var(--error)';
     case 'CONTRACT':
       return 'var(--warning-dark)';
-    case 'RETRIEVAL':
-      return 'var(--info)';
     case 'OUTCOME':
       return 'var(--cancelled)';
     case 'OTHER':

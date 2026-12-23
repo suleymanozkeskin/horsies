@@ -11,7 +11,6 @@ from horsies._codes import BuiltInCode, NodeEndFailure, StepEndFailure, TaskRunE
 CODES_OF_THE_TASK_FAMILIES = (
     BuiltInCode.WORKER_RESOLUTION_ERROR,
     BuiltInCode.WORKER_SERIALIZATION_ERROR,
-    BuiltInCode.TASK_EXCEPTION,
     BuiltInCode.TASK_CANCELLED,
     BuiltInCode.VALUE_TOO_LARGE_TO_RECORD,
     BuiltInCode.VALUE_TOO_LARGE_TO_PUBLISH,

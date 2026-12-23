@@ -54,15 +54,7 @@ A run ends in one of four kinds: `COMPLETED`, `FAILED`, `CANCELLED` and `DEADLIN
 | `VALUE_TOO_LARGE_TO_RECORD` | A durable step value is over the size limit of a stored value. |
 | `VALUE_TOO_LARGE_TO_PUBLISH` | A value published by a durable function is over the stored size limit. It stands in the detail of the held run; no step records the publish. |
 
-`BuiltInCode` also holds the codes of 0.8 that 0.9.0 never writes. `horsies check` accepts them in a retry policy, but no attempt ends with one, so they never start a retry. A retry policy that names one of these three codes needs the new code:
-
-| Code of 0.8 | Codes of 0.9.0 |
-|-------------|----------------|
-| `WORKER_CRASHED` | `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` and the codes of `PROCESS_LOSS_CODES` |
-| `TASK_EXCEPTION` | `UNHANDLED_EXCEPTION` |
-| `TASK_BLOCKED_LOOP` | `TASK_BLOCKED_EVENT_LOOP` |
-
-- The other codes of 0.8 in `BuiltInCode`: `DATABASE_ERROR`, `RESULT_DESERIALIZATION_ERROR`, `RUN_ENQUEUE_FAILED`, `CHILD_GRAPH_LOAD_FAILED`, `RUN_RECOVERY_LIMIT_REACHED`, `CHILD_GRAPH_DEPTH_LIMIT_REACHED`, `RUN_START_INCOMPLETE`, `START_REFUSED`, `GRAPH_CONTEXT_MISSING_ID`, `NODE_NOT_IN_CONTEXT`, `NO_TYPE_AVAILABLE`, `WAIT_TIMEOUT`, `TASK_NOT_FOUND`, `RUN_NOT_FOUND`, `NODE_NOT_FOUND`, `RESULT_NOT_AVAILABLE`, `RESULT_NOT_READY`, `ASYNC_CONTEXT`, `INVALID_INPUT`, `WAIT_INSIDE_TASK`, `UNKNOWN_CUSTOM_CODE`, `TASK_EXPIRED`, `RUN_EXPIRED`, `RUN_FAILED`, `RUN_CANCELLED`, `CHILD_RUN_FAILED`, `RUN_SUCCESS_CASE_NOT_MET`, `RUN_OUTPUT_SKIPPED`.
+The codes of 0.8 that 0.9.0 does not write are not in `BuiltInCode`. The [migration page](/horsies/migrations/migration-to-0-9-0/#codes-of-a-retry-policy) maps each of them to the code of 0.9.0.
 
 `PROCESS_LOSS_CODES` lists the codes that the attempt itself did not cause: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. See [Retry Policy](/horsies/typescript/tasks/retry-policy/).
 

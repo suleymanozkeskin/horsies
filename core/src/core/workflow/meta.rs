@@ -11,8 +11,6 @@ use uuid::Uuid;
 /// (e.g., for logging, metrics, or external correlation) but does not
 /// need access to upstream task results.
 ///
-/// For full result access, use [`WorkflowContext`] via `workflow_context_from`.
-///
 /// # Example
 ///
 /// ```rust
@@ -33,9 +31,7 @@ pub struct WorkflowMetadata {
     /// UUID of the workflow instance.
     pub workflow_id: Uuid,
 
-    /// Index of the current node within the workflow. The serde form names it `task_index`, as the
-    /// `workflow_context` field of [`super::context::WorkflowContext`]; the stored metadata payload
-    /// ([`super::context::WORKFLOW_META_KWARG`]) names it `node_index`.
+    /// Index of the current node within the workflow. The serde form names it `task_index`.
     #[serde(rename = "task_index")]
     pub node_index: i32,
 
@@ -50,18 +46,6 @@ impl WorkflowMetadata {
             workflow_id,
             node_index,
             task_name,
-        }
-    }
-
-    /// Extract metadata from a [`WorkflowContext`](super::context::WorkflowContext).
-    ///
-    /// This is useful when you have a full context but only need the metadata
-    /// fields (e.g., for passing to a function that only needs identification).
-    pub fn from_context(ctx: &super::context::WorkflowContext) -> Self {
-        Self {
-            workflow_id: ctx.workflow_id,
-            node_index: ctx.node_index,
-            task_name: ctx.task_name.clone(),
         }
     }
 }
@@ -84,21 +68,5 @@ mod tests {
         let json = serde_json::to_string(&meta).unwrap();
         let back: WorkflowMetadata = serde_json::from_str(&json).unwrap();
         assert_eq!(back, meta);
-    }
-
-    #[test]
-    fn meta_from_context() {
-        use std::collections::HashMap;
-        let ctx = super::super::context::WorkflowContext::new(
-            Uuid::nil(),
-            7,
-            "analyze".to_owned(),
-            HashMap::new(),
-            HashMap::new(),
-        );
-        let meta = WorkflowMetadata::from_context(&ctx);
-        assert_eq!(meta.workflow_id, Uuid::nil());
-        assert_eq!(meta.node_index, 7);
-        assert_eq!(meta.task_name, "analyze");
     }
 }

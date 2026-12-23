@@ -14,7 +14,7 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::catalog::CodeEnum;
-use crate::core::task::error::{ContractCode, OperationalCode, OutcomeCode, RetrievalCode};
+use crate::core::task::error::{ContractCode, OperationalCode, OutcomeCode};
 
 /// Error returned when parsing a closed catalog code from an unknown string.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (63 variants) + PROCESS_LOSS_CODES (8 variants)
+// 1. BuiltInCode (32 variants) + PROCESS_LOSS_CODES (8 variants)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -92,40 +92,9 @@ pub enum BuiltInCode {
     /// never names it: the forgotten call may be unkeyed, and a repeat could
     /// write twice.
     UnhandledMaybeOutcome,
-    TaskException,
-    WorkerCrashed,
-    DatabaseError,
     WorkerResolutionError,
     WorkerSerializationError,
-    ResultDeserializationError,
-    RunEnqueueFailed,
-    ChildGraphLoadFailed,
-    RunRecoveryLimitReached,
-    ChildGraphDepthLimitReached,
-    TaskBlockedLoop,
-    RunStartIncomplete,
-    StartRefused,
-    GraphContextMissingId,
-    NodeNotInContext,
-    NoTypeAvailable,
-    WaitTimeout,
-    TaskNotFound,
-    RunNotFound,
-    NodeNotFound,
-    ResultNotAvailable,
-    ResultNotReady,
-    AsyncContext,
-    InvalidInput,
-    WaitInsideTask,
-    UnknownCustomCode,
     TaskCancelled,
-    TaskExpired,
-    RunExpired,
-    RunFailed,
-    RunCancelled,
-    ChildRunFailed,
-    RunSuccessCaseNotMet,
-    RunOutputSkipped,
     ValueTooLargeToRecord,
     ValueTooLargeToPublish,
 }
@@ -144,7 +113,7 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 ];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 63] = [
+    pub const ALL: [Self; 32] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -172,40 +141,9 @@ impl BuiltInCode {
         Self::UnhandledFailedOutcome,
         Self::FailedOutcomeReturned,
         Self::UnhandledMaybeOutcome,
-        Self::TaskException,
-        Self::WorkerCrashed,
-        Self::DatabaseError,
         Self::WorkerResolutionError,
         Self::WorkerSerializationError,
-        Self::ResultDeserializationError,
-        Self::RunEnqueueFailed,
-        Self::ChildGraphLoadFailed,
-        Self::RunRecoveryLimitReached,
-        Self::ChildGraphDepthLimitReached,
-        Self::TaskBlockedLoop,
-        Self::RunStartIncomplete,
-        Self::StartRefused,
-        Self::GraphContextMissingId,
-        Self::NodeNotInContext,
-        Self::NoTypeAvailable,
-        Self::WaitTimeout,
-        Self::TaskNotFound,
-        Self::RunNotFound,
-        Self::NodeNotFound,
-        Self::ResultNotAvailable,
-        Self::ResultNotReady,
-        Self::AsyncContext,
-        Self::InvalidInput,
-        Self::WaitInsideTask,
-        Self::UnknownCustomCode,
         Self::TaskCancelled,
-        Self::TaskExpired,
-        Self::RunExpired,
-        Self::RunFailed,
-        Self::RunCancelled,
-        Self::ChildRunFailed,
-        Self::RunSuccessCaseNotMet,
-        Self::RunOutputSkipped,
         Self::ValueTooLargeToRecord,
         Self::ValueTooLargeToPublish,
     ];
@@ -241,40 +179,9 @@ impl BuiltInCode {
             Self::UnhandledFailedOutcome => "UNHANDLED_FAILED_OUTCOME",
             Self::FailedOutcomeReturned => "FAILED_OUTCOME_RETURNED",
             Self::UnhandledMaybeOutcome => "UNHANDLED_MAYBE_OUTCOME",
-            Self::TaskException => "TASK_EXCEPTION",
-            Self::WorkerCrashed => "WORKER_CRASHED",
-            Self::DatabaseError => "DATABASE_ERROR",
             Self::WorkerResolutionError => "WORKER_RESOLUTION_ERROR",
             Self::WorkerSerializationError => "WORKER_SERIALIZATION_ERROR",
-            Self::ResultDeserializationError => "RESULT_DESERIALIZATION_ERROR",
-            Self::RunEnqueueFailed => "RUN_ENQUEUE_FAILED",
-            Self::ChildGraphLoadFailed => "CHILD_GRAPH_LOAD_FAILED",
-            Self::RunRecoveryLimitReached => "RUN_RECOVERY_LIMIT_REACHED",
-            Self::ChildGraphDepthLimitReached => "CHILD_GRAPH_DEPTH_LIMIT_REACHED",
-            Self::TaskBlockedLoop => "TASK_BLOCKED_LOOP",
-            Self::RunStartIncomplete => "RUN_START_INCOMPLETE",
-            Self::StartRefused => "START_REFUSED",
-            Self::GraphContextMissingId => "GRAPH_CONTEXT_MISSING_ID",
-            Self::NodeNotInContext => "NODE_NOT_IN_CONTEXT",
-            Self::NoTypeAvailable => "NO_TYPE_AVAILABLE",
-            Self::WaitTimeout => "WAIT_TIMEOUT",
-            Self::TaskNotFound => "TASK_NOT_FOUND",
-            Self::RunNotFound => "RUN_NOT_FOUND",
-            Self::NodeNotFound => "NODE_NOT_FOUND",
-            Self::ResultNotAvailable => "RESULT_NOT_AVAILABLE",
-            Self::ResultNotReady => "RESULT_NOT_READY",
-            Self::AsyncContext => "ASYNC_CONTEXT",
-            Self::InvalidInput => "INVALID_INPUT",
-            Self::WaitInsideTask => "WAIT_INSIDE_TASK",
-            Self::UnknownCustomCode => "UNKNOWN_CUSTOM_CODE",
             Self::TaskCancelled => "TASK_CANCELLED",
-            Self::TaskExpired => "TASK_EXPIRED",
-            Self::RunExpired => "RUN_EXPIRED",
-            Self::RunFailed => "RUN_FAILED",
-            Self::RunCancelled => "RUN_CANCELLED",
-            Self::ChildRunFailed => "CHILD_RUN_FAILED",
-            Self::RunSuccessCaseNotMet => "RUN_SUCCESS_CASE_NOT_MET",
-            Self::RunOutputSkipped => "RUN_OUTPUT_SKIPPED",
             Self::ValueTooLargeToRecord => "VALUE_TOO_LARGE_TO_RECORD",
             Self::ValueTooLargeToPublish => "VALUE_TOO_LARGE_TO_PUBLISH",
         }
@@ -317,40 +224,9 @@ impl BuiltInCode {
             "UNHANDLED_FAILED_OUTCOME" => Some(Self::UnhandledFailedOutcome),
             "FAILED_OUTCOME_RETURNED" => Some(Self::FailedOutcomeReturned),
             "UNHANDLED_MAYBE_OUTCOME" => Some(Self::UnhandledMaybeOutcome),
-            "TASK_EXCEPTION" => Some(Self::TaskException),
-            "WORKER_CRASHED" => Some(Self::WorkerCrashed),
-            "DATABASE_ERROR" => Some(Self::DatabaseError),
             "WORKER_RESOLUTION_ERROR" => Some(Self::WorkerResolutionError),
             "WORKER_SERIALIZATION_ERROR" => Some(Self::WorkerSerializationError),
-            "RESULT_DESERIALIZATION_ERROR" => Some(Self::ResultDeserializationError),
-            "RUN_ENQUEUE_FAILED" => Some(Self::RunEnqueueFailed),
-            "CHILD_GRAPH_LOAD_FAILED" => Some(Self::ChildGraphLoadFailed),
-            "RUN_RECOVERY_LIMIT_REACHED" => Some(Self::RunRecoveryLimitReached),
-            "CHILD_GRAPH_DEPTH_LIMIT_REACHED" => Some(Self::ChildGraphDepthLimitReached),
-            "TASK_BLOCKED_LOOP" => Some(Self::TaskBlockedLoop),
-            "RUN_START_INCOMPLETE" => Some(Self::RunStartIncomplete),
-            "START_REFUSED" => Some(Self::StartRefused),
-            "GRAPH_CONTEXT_MISSING_ID" => Some(Self::GraphContextMissingId),
-            "NODE_NOT_IN_CONTEXT" => Some(Self::NodeNotInContext),
-            "NO_TYPE_AVAILABLE" => Some(Self::NoTypeAvailable),
-            "WAIT_TIMEOUT" => Some(Self::WaitTimeout),
-            "TASK_NOT_FOUND" => Some(Self::TaskNotFound),
-            "RUN_NOT_FOUND" => Some(Self::RunNotFound),
-            "NODE_NOT_FOUND" => Some(Self::NodeNotFound),
-            "RESULT_NOT_AVAILABLE" => Some(Self::ResultNotAvailable),
-            "RESULT_NOT_READY" => Some(Self::ResultNotReady),
-            "ASYNC_CONTEXT" => Some(Self::AsyncContext),
-            "INVALID_INPUT" => Some(Self::InvalidInput),
-            "WAIT_INSIDE_TASK" => Some(Self::WaitInsideTask),
-            "UNKNOWN_CUSTOM_CODE" => Some(Self::UnknownCustomCode),
             "TASK_CANCELLED" => Some(Self::TaskCancelled),
-            "TASK_EXPIRED" => Some(Self::TaskExpired),
-            "RUN_EXPIRED" => Some(Self::RunExpired),
-            "RUN_FAILED" => Some(Self::RunFailed),
-            "RUN_CANCELLED" => Some(Self::RunCancelled),
-            "CHILD_RUN_FAILED" => Some(Self::ChildRunFailed),
-            "RUN_SUCCESS_CASE_NOT_MET" => Some(Self::RunSuccessCaseNotMet),
-            "RUN_OUTPUT_SKIPPED" => Some(Self::RunOutputSkipped),
             "VALUE_TOO_LARGE_TO_RECORD" => Some(Self::ValueTooLargeToRecord),
             "VALUE_TOO_LARGE_TO_PUBLISH" => Some(Self::ValueTooLargeToPublish),
             _ => None,
@@ -523,7 +399,6 @@ pub const TASK_CANCELLED_CODE: &str = "TASK_CANCELLED";
 const ENGINE_WRITTEN_CODES_BOUND: usize = BuiltInCode::ALL.len()
     + OperationalCode::ALL.len()
     + ContractCode::ALL.len()
-    + RetrievalCode::ALL.len()
     + OutcomeCode::ALL.len()
     + CancelCause::ALL.len()
     + DeadlineCause::ALL.len()
@@ -540,8 +415,8 @@ const DURABLE_STEP_ERROR_CODES: [&str; 2] = [
 
 /// Every error code that the engine itself writes in `horsies_error_codes`
 /// references: the built-in codes of attempts, steps and losses
-/// ([`BuiltInCode`]), the four families of built-in task codes
-/// ([`OperationalCode`], [`ContractCode`], [`RetrievalCode`], [`OutcomeCode`]:
+/// ([`BuiltInCode`]), the three families of built-in task codes
+/// ([`OperationalCode`], [`ContractCode`], [`OutcomeCode`]:
 /// a task end carries any of them), the cancel causes ([`CancelCause`]), the
 /// deadline causes ([`DeadlineCause`]), the workflow failure causes
 /// ([`WorkflowFailureCause`]), the codes of a durable step over the size
@@ -554,7 +429,6 @@ pub fn engine_written_error_codes() -> Vec<&'static str> {
         .map(|code| code.as_str())
         .chain(OperationalCode::ALL.iter().map(|code| code.wire_value()))
         .chain(ContractCode::ALL.iter().map(|code| code.wire_value()))
-        .chain(RetrievalCode::ALL.iter().map(|code| code.wire_value()))
         .chain(OutcomeCode::ALL.iter().map(|code| code.wire_value()))
         .chain(CancelCause::ALL.iter().map(|cause| cause.as_str()))
         .chain(DeadlineCause::ALL.iter().map(|cause| cause.as_str()))
@@ -3535,7 +3409,7 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 63);
+        assert_eq!(BuiltInCode::ALL.len(), 32);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
@@ -3899,12 +3773,11 @@ mod tests {
     /// codes (a task returns one, and the worker writes `OperationalCode`
     /// codes itself), so each one is registered.
     #[test]
-    fn the_engine_written_codes_name_each_code_of_the_four_built_in_task_code_families() {
+    fn the_engine_written_codes_name_each_code_of_the_built_in_task_code_families() {
         let codes = engine_written_error_codes();
         let mut family_codes: Vec<&'static str> = Vec::new();
         family_codes.extend(OperationalCode::ALL.iter().map(|code| code.wire_value()));
         family_codes.extend(ContractCode::ALL.iter().map(|code| code.wire_value()));
-        family_codes.extend(RetrievalCode::ALL.iter().map(|code| code.wire_value()));
         family_codes.extend(OutcomeCode::ALL.iter().map(|code| code.wire_value()));
         for code in family_codes {
             assert!(codes.contains(&code), "{code} is not registered");

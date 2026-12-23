@@ -84,7 +84,6 @@ export type ErrorFamily =
   | 'DECLARED'
   | 'OPERATIONAL'
   | 'CONTRACT'
-  | 'RETRIEVAL'
   | 'OUTCOME'
   | 'OTHER';
 

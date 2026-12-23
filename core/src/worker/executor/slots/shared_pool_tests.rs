@@ -457,7 +457,7 @@ async fn a_stuck_async_run_ends_at_its_timeout_and_retries_isolated() {
 }
 
 /// Python `test_shared_async_tasks.py`: a blocked loop kills the child at
-/// once; the run that held it fails with `TASK_BLOCKED_LOOP`.
+/// once; the run that held it fails with `TASK_BLOCKED_EVENT_LOOP`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_blocked_loop_kills_the_child_and_names_its_holder() {
     let blocked = ChildFrame::LoopBlocked(LoopBlockedFrame {

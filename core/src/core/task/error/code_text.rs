@@ -349,9 +349,7 @@ fn is_upper_snake_case(code: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::super::{
-        ContractCode, CustomCode, OperationalCode, OutcomeCode, RetrievalCode, TaskErrorCode,
-    };
+    use super::super::{ContractCode, CustomCode, OperationalCode, OutcomeCode, TaskErrorCode};
     use super::*;
     use crate::catalog::CodeEnum;
 
@@ -453,7 +451,6 @@ mod tests {
         let values = [
             OperationalCode::CATALOG.members,
             ContractCode::CATALOG.members,
-            RetrievalCode::CATALOG.members,
             OutcomeCode::CATALOG.members,
         ]
         .into_iter()
