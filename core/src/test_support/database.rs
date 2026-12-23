@@ -221,16 +221,27 @@ pub(crate) fn proxied_url(url: &str, proxy_addr: SocketAddr) -> String {
 /// Gives every registered worker of the database at `url` the death span
 /// `span`, for a test whose reaper judges after a short time.
 pub(crate) async fn set_death_spans(url: &str, span: std::time::Duration) {
+    let change = "UPDATE horsies.horsies_workers \
+                  SET death_span = $1::bigint * interval '1 microsecond'";
+    set_a_span_of_every_worker(url, change, span).await;
+}
+
+/// Gives every registered worker of the database at `url` the settle span
+/// `span`, for a test whose reaper settles begun work after a short time.
+pub(crate) async fn set_settle_spans(url: &str, span: std::time::Duration) {
+    let change = "UPDATE horsies.horsies_workers \
+                  SET settle_span = $1::bigint * interval '1 microsecond'";
+    set_a_span_of_every_worker(url, change, span).await;
+}
+
+/// Runs `change` with `span` in microseconds.
+async fn set_a_span_of_every_worker(url: &str, change: &str, span: std::time::Duration) {
     let micros = i64::try_from(span.as_micros()).expect("a short span");
     let changed = connect(url)
         .await
-        .execute(
-            "UPDATE horsies.horsies_workers \
-             SET death_span = $1::bigint * interval '1 microsecond'",
-            &[&micros],
-        )
+        .execute(change, &[&micros])
         .await
-        .expect("set the death spans");
+        .expect("set the spans");
     assert!(changed > 0, "a worker is registered");
 }
 
