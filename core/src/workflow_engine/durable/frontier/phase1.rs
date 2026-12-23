@@ -26,6 +26,7 @@
 use super::after_phase1::EndAfterPhase1;
 use super::cancel_causes::causes_of_cancelled_steps_in;
 use super::inbox_slice::{InboxRest, InboxSlice, WaitInbox};
+use super::kept_front::{ended_through, KeptFront};
 use super::*;
 use crate::catalog::{CancelCause, DeadlineCause};
 use crate::db::Row;
@@ -82,6 +83,8 @@ pub(super) struct Phase1Output {
     /// hooks; the hooks of those that phase 1 ended start before its commit.
     pub(super) step_hooks: StepHookPlan,
     pub(super) open_with_work: BTreeSet<i32>,
+    /// The last step before the first one that was open when phase 1 read the steps.
+    pub(super) ended_through: i32,
     /// The time that phase 1 read under the run lock: the time of every row of
     /// its transaction, the started hooks too.
     pub(super) reconciled_at: DateTime<Utc>,
@@ -96,6 +99,8 @@ pub(super) struct Phase1Input<'a> {
     pub(super) begun: &'a BegunWakeUp,
     /// What the wake-up read for the open wait before this transaction.
     pub(super) look: &'a EarlyLook,
+    /// The ended steps that an earlier turn of the wake-up read.
+    pub(super) kept_front: &'a KeptFront,
     pub(super) deadline: WorkDeadline,
 }
 
@@ -106,6 +111,7 @@ struct Phase1Context<'a> {
     leaves: &'a LeafNames,
     begun: &'a BegunWakeUp,
     look: &'a EarlyLook,
+    kept_front: &'a KeptFront,
     deadline: WorkDeadline,
     db_now: DateTime<Utc>,
 }
@@ -142,6 +148,7 @@ struct Phase1Loaded {
     db_now: DateTime<Utc>,
     step_hooks: StepHookPlan,
     open_with_work: BTreeSet<i32>,
+    ended_through: i32,
 }
 
 /// The load of phase 1: its facts, or the end of phase 1.
@@ -188,6 +195,7 @@ pub(super) async fn phase1_reconcile_in_tx(
         leaves: input.leaves,
         begun: input.begun,
         look: input.look,
+        kept_front: input.kept_front,
         deadline: input.deadline,
         db_now: loaded.db_now,
     };
@@ -360,6 +368,7 @@ async fn load_phase1(
     };
     let (steps, open_with_work, step_hooks) =
         load_steps_and_hook_plan(tx, input, &run, own_location).await?;
+    let ended_through = ended_through(run.segment_first_seq, &steps);
     Ok(Phase1Load::Loaded(Box::new(Phase1Loaded {
         state: Phase1State {
             run,
@@ -377,6 +386,7 @@ async fn load_phase1(
         db_now,
         step_hooks,
         open_with_work,
+        ended_through,
     })))
 }
 
@@ -393,20 +403,23 @@ async fn load_steps_and_hook_plan(
         log,
         leaves,
         begun,
+        kept_front,
         deadline,
         ..
     } = *input;
-    // Load ONLY active-segment steps (`step_seq > segment_first_seq`) -> O(segment)!
-    let steps = load_active_segment_steps_in(
+    // Only the steps of the active segment, and of these only the ones after the ended
+    // front that an earlier turn of this wake-up read.
+    let later = load_active_segment_steps_in(
         tx,
         log,
         &leaves.steps_leaf,
         begun.workflow_run_id,
         begun.retention_class_id,
-        run.segment_first_seq,
+        kept_front.through(run.segment_first_seq),
         deadline,
     )
     .await?;
+    let steps = kept_front.steps_with(run.segment_first_seq, later);
     let open_with_work = open_steps_with_work(&steps);
     let step_hooks = read_step_hook_plan_in(
         tx,
@@ -510,16 +523,18 @@ async fn read_body_journal_in(
         workflow_run_id: cx.begun.workflow_run_id,
         retention_class_id: cx.begun.retention_class_id,
     };
-    let outcomes = load_active_segment_outcomes_in(
+    let first_seq = state.run.segment_first_seq;
+    let later = load_active_segment_outcomes_in(
         tx,
         cx.log,
         cx.leaves,
         run.workflow_run_id,
         run.retention_class_id,
-        state.run.segment_first_seq,
+        cx.kept_front.through(first_seq),
         cx.deadline,
     )
     .await?;
+    let outcomes = cx.kept_front.outcomes_with(first_seq, later);
     let cancelled_step_causes =
         causes_of_cancelled_steps_in(tx, cx.log, run, &state.steps, cx.deadline).await?;
     Ok(BodyJournal {
@@ -536,6 +551,7 @@ fn output_of(cx: &Phase1Context<'_>, loaded: Phase1Loaded, after: AfterPhase1) -
         stored_value_limit,
         step_hooks,
         open_with_work,
+        ended_through,
         ..
     } = loaded;
     Phase1Result::Ready(Box::new(Phase1Output {
@@ -549,6 +565,7 @@ fn output_of(cx: &Phase1Context<'_>, loaded: Phase1Loaded, after: AfterPhase1) -
         phase1_steps_recorded: state.phase1_steps_recorded,
         step_hooks,
         open_with_work,
+        ended_through,
         reconciled_at: cx.db_now,
     }))
 }

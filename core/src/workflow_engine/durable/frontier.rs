@@ -174,6 +174,9 @@ mod deferred_call;
 mod drain;
 pub(crate) mod dry_replay;
 mod inbox_slice;
+mod kept_front;
+#[cfg(test)]
+mod kept_front_turn_tests;
 mod phase1;
 #[cfg(test)]
 mod work_after_stop_tests;
@@ -181,6 +184,7 @@ use after_phase1::{end_after_phase1, TurnAfterPhase1};
 pub(crate) use cancel_causes::{cancel_causes_of_steps_in, CancelledStep};
 use deferred_call::end_wake_up_of_deferred_call;
 use drain::drive_ending_drain;
+pub(crate) use kept_front::KeptFront;
 use phase1::{
     phase1_reconcile_in_tx, start_phase1_step_hooks_in, AfterPhase1, BodyJournal, Phase1Input,
     Phase1Output, Phase1Result,
@@ -709,6 +713,9 @@ pub struct DurableRunOptions {
     pub steps_recorded_before: i32,
     /// Where the engine tells that the run has its end.
     pub(crate) run_end: RunEndNote,
+    /// The ended steps that the earlier turns of this wake-up read, shared by all
+    /// its turns.
+    pub(crate) kept_front: KeptFront,
 }
 
 #[cfg(test)]
@@ -732,6 +739,7 @@ impl DurableRunOptions {
             linger: LingerWindow::Closed,
             steps_recorded_before: 0,
             run_end: RunEndNote::default(),
+            kept_front: KeptFront::default(),
         }
     }
 }
@@ -5643,6 +5651,7 @@ where
                 sup_leaf: &sup_leaf,
                 begun,
                 look: &look,
+                kept_front: &options.kept_front,
                 deadline,
             },
         )
@@ -5674,6 +5683,7 @@ where
         phase1_steps_recorded,
         step_hooks: _,
         open_with_work: _,
+        ended_through,
         reconciled_at: _,
     } = match phase1 {
         Phase1Result::Ready(out) => *out,
@@ -5786,6 +5796,15 @@ where
         }
     };
 
+    match options.linger {
+        // Another turn of this wake-up can come.
+        LingerWindow::OpenUntil(_) => {
+            options
+                .kept_front
+                .keep(run.segment_first_seq, ended_through, &steps, &outcomes);
+        }
+        LingerWindow::Closed => {}
+    }
     let max_cap = options
         .max_steps_per_segment
         .clamp(1, MAX_STEPS_PER_SEGMENT_MAXIMUM as i32);
@@ -7169,7 +7188,7 @@ async fn load_active_segment_steps_in(
     steps_leaf: &str,
     workflow_run_id: Uuid,
     retention_class_id: i16,
-    segment_first_seq: i32,
+    after_seq: i32,
     deadline: WorkDeadline,
 ) -> Result<Vec<RecordedStepRow>, BrokerError> {
     let sql = format!(
@@ -7196,7 +7215,7 @@ async fn load_active_segment_steps_in(
             ParameterType::Int2,
             ParameterType::Int4,
         ],
-        &[&workflow_run_id, &retention_class_id, &segment_first_seq],
+        &[&workflow_run_id, &retention_class_id, &after_seq],
         deadline,
     )
     .await
@@ -7333,7 +7352,7 @@ async fn load_active_segment_outcomes_in(
     leaves: &LeafNames,
     workflow_run_id: Uuid,
     retention_class_id: i16,
-    segment_first_seq: i32,
+    after_seq: i32,
     deadline: WorkDeadline,
 ) -> Result<Vec<RecordedStepOutcomeRow>, BrokerError> {
     let (outcomes_leaf, signals_leaf) = (&leaves.outcomes_leaf, &leaves.signals_leaf);
@@ -7363,7 +7382,7 @@ async fn load_active_segment_outcomes_in(
             ParameterType::Int2,
             ParameterType::Int4,
         ],
-        &[&workflow_run_id, &retention_class_id, &segment_first_seq],
+        &[&workflow_run_id, &retention_class_id, &after_seq],
         deadline,
     )
     .await

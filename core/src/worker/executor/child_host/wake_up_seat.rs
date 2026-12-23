@@ -92,7 +92,7 @@ use crate::worker::executor::wake_up_host::{
 use crate::workflow_engine::durable::database_step_app_database;
 use crate::workflow_engine::durable::{
     drive_hosted_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome,
-    DurableWakeUpReport, RunEndNote, StepPool,
+    DurableWakeUpReport, KeptFront, RunEndNote, StepPool,
 };
 use crate::workflow_engine::engine_failure::{
     end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd, StoppedEngine,
@@ -596,6 +596,7 @@ pub(super) async fn run_wake_up_turn(
         crash_limit: frame.wake_up_crash_limit,
         cancel_grace: hosted.policy.cancel_grace,
         last: last.clone(),
+        kept_front: KeptFront::default(),
     };
     let factory = |context: WakeUpTurnContext| engine_turn(turn.clone(), context);
     match WakeUpHost::run_turn(&hosted, &committer, control, factory).await {
@@ -797,6 +798,8 @@ struct WakeUpTurn {
     /// code of the wake-up left has to end.
     cancel_grace: Duration,
     last: LastTransaction,
+    /// The ended steps that the turns of this wake-up read.
+    kept_front: KeptFront,
 }
 
 /// Runs the engine of the wake-up's form for one run of its body.
@@ -838,6 +841,7 @@ async fn durable_turn(
         linger: context.linger,
         steps_recorded_before: context.steps_recorded_before,
         run_end: RunEndNote::default(),
+        kept_front: turn.kept_front.clone(),
     };
     let report = drive_hosted_wake_up(
         Arc::clone(&turn.core.pool),
