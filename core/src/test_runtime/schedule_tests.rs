@@ -19,7 +19,6 @@ use uuid::Uuid;
 use super::tests::{app_call, definitions, end_outcome, idle, runtime_with, ECHO};
 use super::*;
 use crate::broker::registries::{RunLimitBinding, RunLimitScope, RunLimitWhenFull};
-use crate::broker::schedules::ScheduleRefusalCause;
 use crate::check::{
     DeclaredCodeSchedule, DeclaredNumber, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
     DeclaredRunLimit, DeclaredScheduleTarget, DeclaredTargetRetention, DeclaredTaskPlacement,
@@ -192,18 +191,17 @@ async fn fires_of_a_pause_from_noon(pause: Duration) -> (usize, Vec<i16>) {
 }
 
 /// A worker closes a day at night. A fire time that passed in a pause fires on its
-/// day, and it is refused after it.
+/// day, and also after it: the fire opens the day again.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_fire_time_that_passed_in_a_pause_fires_on_its_day_and_not_after_it() {
+async fn a_fire_time_that_passed_in_a_pause_fires_on_its_day_and_after_it() {
     assert_eq!(
         fires_of_a_pause_from_noon(9 * ONE_HOUR).await,
         (1, Vec::new()),
         "resumed at 21:00 of the same day"
     );
-    let closed = ScheduleRefusalCause::IdRangeClosed.to_db_code();
     assert_eq!(
         fires_of_a_pause_from_noon(20 * ONE_HOUR).await,
-        (0, vec![closed]),
+        (1, Vec::new()),
         "resumed at 08:00 of the next day"
     );
 }

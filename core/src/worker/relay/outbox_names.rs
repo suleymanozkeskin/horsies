@@ -40,8 +40,8 @@ use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::{read_workflow_run_definition, WorkflowReadOutcome};
 use crate::catalog::DeployCode;
 use crate::core::history::enqueue::{
-    encode_send_options_fingerprint, PrepareSendConfig, PreparedOnceKey, PreparedTaskSend,
-    PreparedTaskSendBatch, SendValidationError, TaskSendItem,
+    encode_send_options_fingerprint, OptionSource, PrepareSendConfig, PreparedOnceKey,
+    PreparedTaskSend, PreparedTaskSendBatch, SendValidationError, TaskSendItem,
 };
 use crate::core::history::identity::fingerprint::task_request_digest;
 use crate::core::history::reads::{TaskAbsenceReason, TaskReadOutcome};
@@ -56,7 +56,6 @@ use crate::core::value_codec::{
     STORED_VALUE_MAXIMUM,
 };
 use crate::db::{CorePool, Transaction, TypedStatement, WorkDeadline};
-use crate::operations::wire::families::sends::resolve::{read_rerun_limit_in, RerunLimitError};
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 use crate::refusal::convert::RefusalOf;
 use crate::workflow_engine::start::{
@@ -203,8 +202,10 @@ fn resolve_task_item(
         task_name: item.task_name.clone(),
         queue_override: item.queue_override.clone(),
         priority,
+        priority_source: OptionSource::of(item.priority.is_some()),
         max_attempts,
         retention_class_id,
+        retention_source: OptionSource::of(item.retention.kind().is_some()),
         plain_input: Vec::new(),
         due: item.due,
         deadline: item.deadline,
@@ -267,6 +268,7 @@ fn resolve_start_item(
         version: Some(item.version),
         priority_override: item.priority_override,
         retention_class_id,
+        retention_source: OptionSource::of(item.retention.kind().is_some()),
         plain_input: plain,
         due: item.due,
         deadline: item.deadline,
@@ -453,16 +455,6 @@ fn map_task_rerun_refusal(refusal: &TaskRerunRefusal, source_id: Uuid) -> CallRe
     }
 }
 
-/// What a failed read of the run limit of the source does to the rerun. Pure.
-fn map_rerun_limit_error(error: RerunLimitError) -> ResolveError {
-    match error {
-        RerunLimitError::Broker(broker) => ResolveError::Database(broker),
-        other @ (RerunLimitError::NotRegistered { .. }
-        | RerunLimitError::SourceKeyMissing
-        | RerunLimitError::Scope(_)) => rerun_refusal_by_code(other),
-    }
-}
-
 /// Refuses the rerun `command` when its source is a run of another task than
 /// the ref of the call named (`None`: a ref made from an id names no task). An
 /// absent source is no refusal here: the read of the source gives the reason.
@@ -516,12 +508,10 @@ async fn check_rerun_workflow(
 }
 
 async fn resolve_task_rerun(
-    tx: &mut Transaction<'_>,
     pool: &CorePool,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
     command: &OutboxTaskRerun,
-    deadline: WorkDeadline,
 ) -> Result<TaskRerunCommandPayload, ResolveError> {
     check_rerun_task(pool, log, command).await?;
     let once = match &command.key {
@@ -554,13 +544,6 @@ async fn resolve_task_rerun(
         request.retention_class_id = retention_class_of_rerun(pool, log, run, Some(end.outcome))
             .await
             .map_err(map_task_rerun_error)?;
-    }
-    // The new run holds the run limit of its source, as a direct rerun does.
-    if let RerunSourceSnapshot::Ended { run, .. } = &snapshot {
-        request.declared_run_limit =
-            read_rerun_limit_in(tx, log, deadline, run.run_limit_id, run.limit_key_digest)
-                .await
-                .map_err(map_rerun_limit_error)?;
     }
     let outcome = prepare_task_rerun_from_source(&request, snapshot, &config)
         .map_err(map_task_rerun_error)?;
@@ -704,7 +687,7 @@ pub(super) async fn resolve_outbox_call(
         }
         CallerCommandKind::TaskRerun => {
             let command = decode_outbox_task_rerun(payload).map_err(|_| malformed())?;
-            let resolved = resolve_task_rerun(tx, pool, log, codec, &command, deadline).await?;
+            let resolved = resolve_task_rerun(pool, log, codec, &command).await?;
             Ok(ResolvedOutbox::TaskRerun(resolved))
         }
         CallerCommandKind::WorkflowStart => {
@@ -910,28 +893,6 @@ mod pure_tests {
                 expected,
                 "{text}"
             );
-        }
-    }
-
-    #[test]
-    fn a_failed_read_of_the_run_limit_of_a_source_leaves_the_rerun_queued() {
-        let table = [
-            (
-                RerunLimitError::Broker(lost_connection()),
-                CallEnd::DatabaseFailed,
-            ),
-            (
-                RerunLimitError::NotRegistered { run_limit_id: 4 },
-                deploy_refusal(DeployCode::RunLimitNotRegistered),
-            ),
-            (
-                RerunLimitError::SourceKeyMissing,
-                deploy_refusal(DeployCode::RunValueUnreadable),
-            ),
-        ];
-        for (error, expected) in table {
-            let text = error.to_string();
-            assert_eq!(end_of(map_rerun_limit_error(error)), expected, "{text}");
         }
     }
 }

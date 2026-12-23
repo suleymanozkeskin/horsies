@@ -2051,8 +2051,8 @@ class _World:
         """The ending of a graph reaches a task node that has not ended. The attempts before `at` stay. The first later
         attempt (if there is one) did one of three things. On the test runtime its stepping order decides: the cancel comes
         first and the attempt never begins. A live engine has no order between a wake-up and an attempt, so the attempt may
-        also have begun and ended by itself before the cancel reached it, or the cancel may have reached it while it ran (the
-        stop is cooperative: its body may have applied its effect). The engine's pick is the number of attempts that began
+        also have begun before the cancel reached it. The ending lets such an attempt finish. Only the cancel of an ended
+        ancestor can stop it (the stop is cooperative: its body may have applied its effect). The engine's pick is the number of attempts that began
         (`ending_attempts:<path>`) and, when one began after `at`, how it ended (`ending_end:<path>`). Only an attempt that is due
         in the window of the ending can be in that race; an attempt due in a later window (a retry after a delay) cannot have
         begun, and no retry starts after an ending (G4): a retry that the attempt would have made is cancelled. When an ended
@@ -2075,7 +2075,8 @@ class _World:
         else:
             first = later[0]
             step.attempts = [*kept, first]
-            ended = self.pick(f'ending_end:{step.work.path}', frozenset({'ran_to_end', 'stopped'}))
+            ends = frozenset({'ran_to_end', 'stopped'}) if self.ancestor_ended(run) else frozenset({'ran_to_end'})
+            ended = self.pick(f'ending_end:{step.work.path}', ends)
             match ended:
                 case 'ran_to_end':
                     step.natural_view = step.view = _view_of(first) if first is final else ViewCancelled('parent_ended')
@@ -2383,14 +2384,16 @@ class _World:
                 raise ModelRefusal(path, 'extra body starts were given for a task run that the model did not start')
 
     def loss_may_follow_body(self, step: _Step) -> bool:
-        """Whether a lost attempt of `step` may have run its body before the loss (design 3.5). `AFTER_BEGIN_COMMIT` and
-        `CHILD_PROCESS_DIES_IN_BODY` lose the attempt before its body ran; `BEFORE_END_COMMIT` loses a queued attempt after its
-        body; a wake-up loss takes an inline step whose body ran in that wake-up. The case's faults decide: a lost
+        """Whether a lost attempt of `step` may have run its body before the loss (design 3.5). `AFTER_BEGIN_COMMIT` loses the
+        attempt before its body ran; `BEFORE_END_COMMIT` loses a queued attempt after its body.
+        `CHILD_PROCESS_DIES_IN_BODY` lets the body run to its end in the test runtime, and a live worker kills the child
+        before the effect; a wake-up loss takes an inline step whose body ran in that wake-up. The case's faults decide: a lost
         attempt that no fault of the case can explain after a body gives no effect."""
         points = {fault.point for fault in self.case.faults}
         match step.kind:
             case 'queued':
-                return 'BEFORE_END_COMMIT' in points
+                body_ran_and_child_died = self.case.runtime == 'test_runtime' and 'CHILD_PROCESS_DIES_IN_BODY' in points
+                return 'BEFORE_END_COMMIT' in points or body_ran_and_child_died
             case 'inline':
                 return bool(points & WAKE_UP_LOSS_POINTS)
             case 'database':

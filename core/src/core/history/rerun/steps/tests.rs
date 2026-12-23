@@ -12,11 +12,14 @@
 )]
 
 use super::*;
+use crate::broker::enqueue_task::SendTaskError;
+use crate::core::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
 use crate::core::history::identity::keys::{
     creating_run_limit_key_digest, no_creating_run_limit_key_digest,
 };
-use crate::core::history::rerun::tests::{sample_end, sample_run};
+use crate::core::history::rerun::tests::{sample_definition, sample_end, sample_run};
 use crate::core::task::TaskRunOrigin;
+use crate::workflow_engine::limit_keying::RegisteredRunLimit;
 
 fn ended_source(decoded_input: Option<DecodedValue>) -> RerunSourceSnapshot {
     let run = sample_run(TaskRunOrigin::Send, None);
@@ -25,6 +28,7 @@ fn ended_source(decoded_input: Option<DecodedValue>) -> RerunSourceSnapshot {
         run: Box::new(run),
         end: Box::new(end),
         decoded_input,
+        definition: sample_definition(None),
     }
 }
 
@@ -33,7 +37,9 @@ fn request_for(source: &RerunSourceSnapshot) -> TaskRerunRequest {
         RerunSourceSnapshot::Ended { run, .. } => {
             TaskRerunRequest::new(run.task_run_id, 1, "rerun under test")
         }
-        RerunSourceSnapshot::Live { .. } | RerunSourceSnapshot::Absent { .. } => {
+        RerunSourceSnapshot::Live { .. }
+        | RerunSourceSnapshot::Absent { .. }
+        | RerunSourceSnapshot::Completed { .. } => {
             panic!("the tests build ended sources only")
         }
     }
@@ -95,70 +101,128 @@ fn a_priority_outside_its_range_is_refused() {
     }
 }
 
+const LIMIT_ID: i32 = 7;
+
+/// The run limit `l` that the task registers now, as `keying` says.
+fn registered(keying: RunLimitKeying) -> RegisteredRunLimit {
+    RegisteredRunLimit {
+        run_limit_id: LIMIT_ID,
+        limit_name: "l".to_owned(),
+        keying,
+    }
+}
+
+fn keyed_by_tenant() -> RegisteredRunLimit {
+    registered(RunLimitKeying::InputField {
+        key_field: "tenant".to_owned(),
+    })
+}
+
+/// The run limit that a source holds: its id and its key.
+#[derive(Clone, Copy)]
+struct HeldLimit {
+    id: i32,
+    key: Option<Uuid>,
+}
+
+const TENANT_ACME: &[u8] = br#"{"tenant":"acme"}"#;
+
+/// The run limit of the rerun of a source with the input [`TENANT_ACME`] that
+/// holds `held`, when its task registers `registered` now.
 fn ready_limit(
-    request: &TaskRerunRequest,
-    source_key: Option<Uuid>,
+    registered: Option<RegisteredRunLimit>,
+    held: Option<HeldLimit>,
+    input_override: Option<&[u8]>,
 ) -> Result<Option<DeclaredRunLimitBinding>, TaskRerunError> {
     let mut run = sample_run(TaskRunOrigin::Send, None);
-    run.limit_key_digest = source_key;
+    run.run_limit_id = held.map(|held| held.id);
+    run.limit_key_digest = held.and_then(|held| held.key);
     let end = sample_end(&run, RunEndKind::Failed);
+    let mut request = TaskRerunRequest::new(run.task_run_id, 1, "rerun under test");
+    request.input_override = input_override.map(<[u8]>::to_vec);
     let source = RerunSourceSnapshot::Ended {
         run: Box::new(run),
         end: Box::new(end),
-        decoded_input: Some(DecodedValue::Decoded(b"{}".to_vec())),
+        decoded_input: Some(DecodedValue::Decoded(TENANT_ACME.to_vec())),
+        definition: sample_definition(registered),
     };
-    match prepare_task_rerun_from_source(request, source, &PrepareSendConfig::default())? {
+    match prepare_task_rerun_from_source(&request, source, &PrepareSendConfig::default())? {
         PrepareTaskRerunOutcome::Ready(prepared) => Ok(prepared.send.declared_run_limit),
         PrepareTaskRerunOutcome::Refused(refusal) => panic!("the rerun was refused: {refusal:?}"),
     }
 }
 
-fn request_with(limit: DeclaredRunLimitBinding) -> TaskRerunRequest {
-    let mut request = TaskRerunRequest::new(Uuid::nil(), 1, "rerun under test");
-    request.declared_run_limit = Some(limit);
-    request
-}
-
 #[test]
-fn an_input_field_limit_of_a_rerun_keeps_the_key_of_the_source_run() {
-    let source_key = Uuid::from_u128(0x1234);
-    let request = request_with(DeclaredRunLimitBinding::input_field(
-        "l",
-        "tenant",
-        b"\"acme\"",
-    ));
-    let limit = ready_limit(&request, Some(source_key))
+fn a_rerun_under_the_input_field_limit_of_its_source_keeps_the_key_of_the_source() {
+    let key = Uuid::from_u128(0x1234);
+    let held = HeldLimit {
+        id: LIMIT_ID,
+        key: Some(key),
+    };
+    let limit = ready_limit(Some(keyed_by_tenant()), Some(held), None)
         .expect("a ready rerun")
         .expect("a limit");
-    assert_eq!(limit.limit_key_digest, source_key);
-    assert_eq!(
-        limit.keying,
-        RunLimitKeying::InputField {
-            key_field: "tenant".to_owned()
-        }
-    );
+    assert_eq!(limit.limit_key_digest, key);
+    assert_eq!(limit.keying, keyed_by_tenant().keying);
     assert_eq!(limit.limit_name, "l");
 }
 
 #[test]
-fn an_input_field_limit_of_a_rerun_with_a_new_input_keeps_the_key_that_the_request_carries() {
-    let carried = DeclaredRunLimitBinding::input_field("l", "tenant", b"\"other\"");
-    let mut request = request_with(carried.clone());
-    request.input_override = Some(b"{\"tenant\":\"other\"}".to_vec());
-    let limit = ready_limit(&request, Some(Uuid::from_u128(0x1234)))
-        .expect("a ready rerun")
-        .expect("a limit");
-    assert_eq!(limit, carried);
+fn a_rerun_under_a_limit_that_its_source_did_not_hold_takes_the_key_from_the_input() {
+    let another = HeldLimit {
+        id: LIMIT_ID + 1,
+        key: Some(Uuid::from_u128(0x1234)),
+    };
+    for held in [None, Some(another)] {
+        assert_eq!(
+            ready_limit(Some(keyed_by_tenant()), held, None).expect("a ready rerun"),
+            Some(DeclaredRunLimitBinding::input_field(
+                "l",
+                "tenant",
+                br#""acme""#
+            ))
+        );
+    }
 }
 
 #[test]
-fn an_input_field_limit_of_a_rerun_whose_source_holds_no_key_is_a_corrupt_command_record() {
-    let request = request_with(DeclaredRunLimitBinding::input_field(
-        "l",
-        "tenant",
-        b"\"acme\"",
-    ));
-    match ready_limit(&request, None) {
+fn a_rerun_with_a_new_input_takes_the_key_from_the_new_input() {
+    let held = HeldLimit {
+        id: LIMIT_ID,
+        key: Some(Uuid::from_u128(0x1234)),
+    };
+    let input: &[u8] = br#"{"tenant":"other"}"#;
+    assert_eq!(
+        ready_limit(Some(keyed_by_tenant()), Some(held), Some(input)).expect("a ready rerun"),
+        Some(DeclaredRunLimitBinding::input_field(
+            "l",
+            "tenant",
+            br#""other""#
+        ))
+    );
+}
+
+#[test]
+fn a_rerun_whose_input_has_no_key_for_the_limit_of_now_is_refused_with_its_task() {
+    let inputs: [&[u8]; 3] = [br#"{}"#, br#"{"tenant":null}"#, b"3"];
+    for input in inputs {
+        match ready_limit(Some(keyed_by_tenant()), None, Some(input)) {
+            Err(TaskRerunError::Send(SendTaskError::RunLimitOfDefinitionDiffers {
+                task_name,
+                ..
+            })) => assert_eq!(task_name, "plain_task"),
+            other => panic!("expected RunLimitOfDefinitionDiffers, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn a_source_that_holds_an_input_field_limit_and_no_key_is_a_corrupt_command_record() {
+    let held = HeldLimit {
+        id: LIMIT_ID,
+        key: None,
+    };
+    match ready_limit(Some(keyed_by_tenant()), Some(held), None) {
         Err(TaskRerunError::CorruptCommandRecord { reason }) => {
             assert!(reason.contains("`l`"), "{reason}");
         }
@@ -168,28 +232,40 @@ fn an_input_field_limit_of_a_rerun_whose_source_holds_no_key_is_a_corrupt_comman
 
 #[test]
 fn a_per_creating_run_limit_of_a_rerun_counts_the_issuer_of_the_rerun_which_is_no_run() {
-    let creator = Uuid::from_u128(0x77);
-    let request = request_with(DeclaredRunLimitBinding::creating_run("l", Some(creator)));
-    let limit = ready_limit(&request, Some(creating_run_limit_key_digest(creator)))
-        .expect("a ready rerun")
-        .expect("a limit");
+    let held = HeldLimit {
+        id: LIMIT_ID,
+        key: Some(creating_run_limit_key_digest(Uuid::from_u128(0x77))),
+    };
+    let limit = ready_limit(
+        Some(registered(RunLimitKeying::CreatingRun)),
+        Some(held),
+        None,
+    )
+    .expect("a ready rerun")
+    .expect("a limit");
     assert_eq!(limit.limit_key_digest, no_creating_run_limit_key_digest());
     assert_eq!(limit.keying, RunLimitKeying::CreatingRun);
 }
 
 #[test]
-fn a_whole_limit_of_a_rerun_keeps_its_one_key() {
-    let request = request_with(DeclaredRunLimitBinding::whole("l"));
-    let limit = ready_limit(&request, Some(Uuid::from_u128(0x5)))
-        .expect("a ready rerun")
-        .expect("a limit");
-    assert_eq!(limit, DeclaredRunLimitBinding::whole("l"));
+fn a_whole_limit_of_a_rerun_has_its_one_key() {
+    let limit = ready_limit(Some(registered(RunLimitKeying::WholeLimit)), None, None);
+    assert_eq!(
+        limit.expect("a ready rerun"),
+        Some(DeclaredRunLimitBinding::whole("l"))
+    );
 }
 
 #[test]
-fn a_rerun_with_no_declared_limit_has_none() {
-    let request = TaskRerunRequest::new(Uuid::nil(), 1, "rerun under test");
-    assert_eq!(ready_limit(&request, None).expect("a ready rerun"), None);
+fn a_rerun_of_a_task_that_registers_no_limit_now_has_none() {
+    let held = HeldLimit {
+        id: LIMIT_ID,
+        key: Some(Uuid::from_u128(0x5)),
+    };
+    assert_eq!(
+        ready_limit(None, Some(held), None).expect("a ready rerun"),
+        None
+    );
 }
 
 fn prepared_with(

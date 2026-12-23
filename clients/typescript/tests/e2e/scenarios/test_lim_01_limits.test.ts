@@ -104,7 +104,7 @@ async function placesHeld(app: H.Horsies): Promise<readonly H.RunSummary[]> {
 
 async function waitSuspendedWaiting(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<void> {
   // The orchestrating durable waits for its Resume signal: a WAIT_FOR_FIRST step is open and its last wake-up ended
-  // SUSPENDED.
+  // RE_ARMED: the wait has a time.
   await harness.waitUntil(
     async () => {
       const waiting = (await invariants.steps(app, run)).some(
@@ -116,7 +116,7 @@ async function waitSuspendedWaiting(app: H.Horsies, run: invariants.AnyWorkflowR
       const wakeUps = invariants.eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT");
       const last = wakeUps[wakeUps.length - 1];
 
-      return waiting && last !== undefined && last.endedHow === "SUSPENDED" ? true : undefined;
+      return waiting && last !== undefined && last.endedHow === "RE_ARMED" ? true : undefined;
     },
     { bound: STEP_BOUND, what: "the orchestrating run suspended at its Resume wait" },
   );

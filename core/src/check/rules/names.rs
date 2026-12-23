@@ -189,8 +189,8 @@ fn schedule_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             &schedule.site,
         );
         // The pattern rule of `parse` reports a text the core cannot parse; this rule
-        // judges the stored form of a pattern that parsed. It is longer than the
-        // declared text, and the registration refuses the same form.
+        // judges the stored form of a pattern that parsed. The registration refuses
+        // the same form.
         if let Ok(pattern) =
             crate::worker::scheduler::calculator::parse_schedule_pattern(&schedule.pattern_text)
         {

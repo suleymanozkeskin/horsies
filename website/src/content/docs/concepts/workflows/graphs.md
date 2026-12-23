@@ -408,7 +408,7 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 | `g.task(id, task, input, waits_for=, deadline=, publish_as=, end_hooks=)` | Runs a task. With no `waits_for` the node is ready at once. |
 | `g.child(id, workflow, input, waits_for=, deadline=, end_hooks=)` | Runs a durable function or a graph as a child run. See [Child Workflows](/horsies/concepts/workflows/subworkflows/). |
 | `g.signal_wait(id, SignalClass, until=, match_key=, waits_for=)` | Waits for a signal. If `until` passes first, the node fails with `SIGNAL_WAIT_TIMED_OUT`. |
-| `g.sleep(id, until, waits_for=)` | Waits for a length of time from the moment it is ready, or for a time. |
+| `g.sleep(id, until, waits_for=)` | Waits for a length of time from the moment it is ready, or for a time. A sleep that becomes ready while the run is paused starts at the resume, so its length counts from the resume. |
 | `g.join(id, join)` | Holds a join as a node, so that several later nodes can wait for it. |
 
 ## Joins

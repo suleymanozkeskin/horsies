@@ -46,6 +46,9 @@ _NEVER_MADE: Final[Mapping[str, str]] = {
     ),
     r'reply answer = already_replied': 'a second reply is a defect of the body',
     r'wait_all answer<all_ended>.members = empty': 'a wait has a member',
+    r'.*codec_root = (held_call|schedule)': (
+        'an output and a published value have the root of a task run or of a workflow run'
+    ),
 }
 """The choices of a shape that the core never makes, or that no call answers, with the cause. Each pattern names whole
 choices."""

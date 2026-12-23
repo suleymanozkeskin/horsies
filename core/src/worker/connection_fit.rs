@@ -17,6 +17,9 @@
 //! longer than the life of a child: they come on top of the count. The fit
 //! never refuses a boot.
 //!
+//! The isolated child that a worker with shared children only starts while work
+//! must run alone is not in the count: it comes on top of it too.
+//!
 //! The relay connections of each separate app database are counted per app
 //! database (`app_database_relays`) and compared per server (`servers`):
 //! with the worker's own connections when the app database is on the server

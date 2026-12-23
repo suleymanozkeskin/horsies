@@ -1016,8 +1016,7 @@ async fn inline_caller_tx_rerun_rolls_back_and_limited_inline_rerun_takes_no_lim
         .await
         .unwrap();
 
-    let mut req_lim = TaskRerunRequest::new(src_limited, fx.period_14d_class, "limited inline");
-    req_lim.declared_run_limit = Some(declared_limit.clone());
+    let req_lim = TaskRerunRequest::new(src_limited, fx.period_14d_class, "limited inline");
 
     let mut caller_conn = checkout_batch(&fx.core, &tag, deadline).await.unwrap();
     let mut caller_tx = caller_conn

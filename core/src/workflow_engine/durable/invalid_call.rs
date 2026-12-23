@@ -20,6 +20,7 @@ use crate::core::defaults::{STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::core::task::error::ErrorCodeTextRefusal;
 use crate::core::value_codec::ValueCodecError;
 use crate::refusal::CallField;
+use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError};
 use crate::workflow_engine::lifecycle::CommandValidationError;
 use crate::workflow_engine::signals::{EndRequestValidationError, SignalValidationError};
 
@@ -66,15 +67,9 @@ pub enum InvalidDurableCall {
     /// The input of a step or a child is above the stored value limit.
     #[error("the step input of {actual} bytes is above the limit of {limit} bytes")]
     StepInputTooLarge { actual: usize, limit: usize },
-    /// The value codec refused the input of a step or a child.
-    #[error("the value codec refused the step input: {detail}")]
-    StepInputRefusedByCodec { detail: String },
     /// The value of a reply is above the stored value limit.
     #[error("the reply value of {actual} bytes is above the limit of {limit} bytes")]
     ReplyValueTooLarge { actual: usize, limit: usize },
-    /// The value codec refused the value of a reply.
-    #[error("the value codec refused the reply value: {detail}")]
-    ReplyValueRefusedByCodec { detail: String },
     /// The deadline of a step is not after the due time of the step.
     #[error("the step deadline is not after its due time {due_at}")]
     StepDeadlineNotAfterDueTime { due_at: DateTime<Utc> },
@@ -154,15 +149,6 @@ pub enum InvalidDurableCall {
 }
 
 impl InvalidDurableCall {
-    /// Whether the value codec refused a value: it can encode the value later.
-    /// Pure.
-    pub const fn is_codec_refusal(&self) -> bool {
-        matches!(
-            self,
-            Self::StepInputRefusedByCodec { .. } | Self::ReplyValueRefusedByCodec { .. }
-        )
-    }
-
     /// The text of the cause, which ends with its code. Pure.
     pub fn text_with_code(&self) -> String {
         if matches!(self, Self::WireValueRefused { .. }) {
@@ -173,10 +159,6 @@ impl InvalidDurableCall {
     }
 
     /// The code and the argument of the cause. Pure.
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one arm for each cause: a data table, with no logic to split"
-    )]
     pub fn coded_argument(&self) -> CodedArgument {
         let coded = |code, field| CodedArgument { code, field };
         match self {
@@ -187,17 +169,11 @@ impl InvalidDurableCall {
             Self::StepInputTooLarge { .. } => {
                 coded(InvalidCallCode::ValueTooLarge, CallField::Input)
             }
-            Self::StepInputRefusedByCodec { .. } => {
-                coded(InvalidCallCode::InputRefused, CallField::Input)
-            }
             Self::ReplyValueTooLarge { .. } => {
                 coded(InvalidCallCode::ValueTooLarge, CallField::Value)
             }
             Self::PublishedValueTooLarge { .. } => {
                 coded(InvalidCallCode::ValueTooLarge, CallField::Value)
-            }
-            Self::ReplyValueRefusedByCodec { .. } => {
-                coded(InvalidCallCode::PayloadRefused, CallField::Value)
             }
             Self::StepDeadlineNotAfterDueTime { .. } => coded(
                 InvalidCallCode::DeadlineNotAfterDueTime,
@@ -255,41 +231,52 @@ impl InvalidDurableCall {
             }
         }
     }
+}
 
-    /// The cause of a step or child input that the stored value rules refuse.
-    /// Pure.
-    pub fn of_step_input(error: &ValueCodecError) -> Self {
-        match error {
-            ValueCodecError::StoredSizeExceeded { actual, limit, .. } => Self::StepInputTooLarge {
-                actual: *actual,
-                limit: *limit,
-            },
-            other @ (ValueCodecError::KeyTextTooLong { .. }
-            | ValueCodecError::RecordedValueTooLarge { .. }
-            | ValueCodecError::CodecPanicked { .. }
-            | ValueCodecError::CodecMissingForEncodedValue { .. }
-            | ValueCodecError::MalformedHeader { .. }
-            | ValueCodecError::Erased(_)) => Self::StepInputRefusedByCodec {
-                detail: other.to_string(),
-            },
+/// The end of the call of step `step_seq` whose step or child input was not
+/// encoded for storage. A failure of the codec defers the call; an input over
+/// the stored value limit is a refusal of the call. Pure.
+///
+/// Panics (a defect, with the step and the cause): as [`end_of_value_not_encoded`].
+pub(super) fn step_input_not_encoded(step_seq: i32, error: &ValueCodecError) -> DurableBodyError {
+    end_of_value_not_encoded(step_seq, error, |actual, limit| {
+        InvalidDurableCall::StepInputTooLarge { actual, limit }
+    })
+}
+
+/// The end of the call of step `step_seq` whose reply value was not encoded
+/// for storage, as [`step_input_not_encoded`]. Pure.
+pub(super) fn reply_value_not_encoded(step_seq: i32, error: &ValueCodecError) -> DurableBodyError {
+    end_of_value_not_encoded(step_seq, error, |actual, limit| {
+        InvalidDurableCall::ReplyValueTooLarge { actual, limit }
+    })
+}
+
+/// The end of a call whose value was not encoded, with `too_large` as the
+/// refusal of a value over the stored value limit. Pure.
+///
+/// Panics (a defect, with the step and the cause): a cause that only a decode,
+/// a key text or a recorded value has. An encode of an input or a reply gives
+/// none of them.
+fn end_of_value_not_encoded(
+    step_seq: i32,
+    error: &ValueCodecError,
+    too_large: fn(usize, usize) -> InvalidDurableCall,
+) -> DurableBodyError {
+    match error {
+        ValueCodecError::StoredSizeExceeded { actual, limit, .. } => {
+            DurableBodyError::InvalidCall(too_large(*actual, *limit))
         }
-    }
-
-    /// The cause of a reply value that the stored value rules refuse. Pure.
-    pub fn of_reply_value(error: &ValueCodecError) -> Self {
-        match error {
-            ValueCodecError::StoredSizeExceeded { actual, limit, .. } => Self::ReplyValueTooLarge {
-                actual: *actual,
-                limit: *limit,
-            },
-            other @ (ValueCodecError::KeyTextTooLong { .. }
-            | ValueCodecError::RecordedValueTooLarge { .. }
-            | ValueCodecError::CodecPanicked { .. }
-            | ValueCodecError::CodecMissingForEncodedValue { .. }
-            | ValueCodecError::MalformedHeader { .. }
-            | ValueCodecError::Erased(_)) => Self::ReplyValueRefusedByCodec {
-                detail: other.to_string(),
-            },
+        ValueCodecError::CodecPanicked { .. } => DurableBodyError::CallDeferred {
+            step_seq,
+            cause: DeferredCallCause::ValueCodecRefused,
+        },
+        ValueCodecError::KeyTextTooLong { .. }
+        | ValueCodecError::RecordedValueTooLarge { .. }
+        | ValueCodecError::CodecMissingForEncodedValue { .. }
+        | ValueCodecError::MalformedHeader { .. }
+        | ValueCodecError::Erased(_) => {
+            panic!("step {step_seq}: the encode of its value gave a cause of another operation: {error}")
         }
     }
 }
@@ -346,7 +333,7 @@ fn cancel_code(refusal: &TaskRunCancelValidationError) -> CodedArgument {
 mod tests {
     use super::*;
     use crate::core::task::error::ErrorCodeTextRefusal;
-    use crate::core::value_codec::CodecRole;
+    use crate::core::value_codec::{CodecOperation, CodecRole, CodecRoot};
 
     fn coded(code: InvalidCallCode, field: CallField) -> CodedArgument {
         CodedArgument { code, field }
@@ -371,23 +358,11 @@ mod tests {
                 coded(InvalidCallCode::ValueTooLarge, CallField::Input),
             ),
             (
-                InvalidDurableCall::StepInputRefusedByCodec {
-                    detail: String::new(),
-                },
-                coded(InvalidCallCode::InputRefused, CallField::Input),
-            ),
-            (
                 InvalidDurableCall::ReplyValueTooLarge {
                     actual: 2,
                     limit: 1,
                 },
                 coded(InvalidCallCode::ValueTooLarge, CallField::Value),
-            ),
-            (
-                InvalidDurableCall::ReplyValueRefusedByCodec {
-                    detail: String::new(),
-                },
-                coded(InvalidCallCode::PayloadRefused, CallField::Value),
             ),
             (
                 InvalidDurableCall::StepDeadlineNotAfterDueTime {
@@ -541,34 +516,52 @@ mod tests {
     }
 
     #[test]
-    fn a_step_input_over_its_limit_and_one_that_the_codec_refuses_are_two_causes() {
+    fn a_value_over_its_limit_is_refused_and_one_that_the_codec_fails_on_defers_the_call() {
         let over = ValueCodecError::StoredSizeExceeded {
             role: CodecRole::Input,
             actual: 9,
             limit: 4,
         };
         assert_eq!(
-            InvalidDurableCall::of_step_input(&over),
+            refused_cause(step_input_not_encoded(3, &over)),
             InvalidDurableCall::StepInputTooLarge {
                 actual: 9,
                 limit: 4
             }
         );
         assert_eq!(
-            InvalidDurableCall::of_reply_value(&over),
+            refused_cause(reply_value_not_encoded(3, &over)),
             InvalidDurableCall::ReplyValueTooLarge {
                 actual: 9,
                 limit: 4
             }
         );
-        let refused = ValueCodecError::MalformedHeader { header: None };
-        assert!(matches!(
-            InvalidDurableCall::of_step_input(&refused),
-            InvalidDurableCall::StepInputRefusedByCodec { .. }
-        ));
-        assert!(matches!(
-            InvalidDurableCall::of_reply_value(&refused),
-            InvalidDurableCall::ReplyValueRefusedByCodec { .. }
-        ));
+        let failed = ValueCodecError::CodecPanicked {
+            role: CodecRole::Input,
+            root: CodecRoot::workflow_run(uuid::Uuid::from_u128(1)),
+            operation: CodecOperation::Encode,
+        };
+        for end in [
+            step_input_not_encoded(3, &failed),
+            reply_value_not_encoded(3, &failed),
+        ] {
+            assert!(
+                matches!(
+                    end,
+                    DurableBodyError::CallDeferred {
+                        step_seq: 3,
+                        cause: DeferredCallCause::ValueCodecRefused,
+                    }
+                ),
+                "{end:?}"
+            );
+        }
+    }
+
+    fn refused_cause(end: DurableBodyError) -> InvalidDurableCall {
+        let DurableBodyError::InvalidCall(cause) = end else {
+            panic!("the call must be refused, got {end:?}");
+        };
+        cause
     }
 }

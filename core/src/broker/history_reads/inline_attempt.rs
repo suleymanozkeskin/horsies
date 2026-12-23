@@ -5,7 +5,8 @@
 //! facts (`inline_attempt_*`); the superseded attempts hold the earlier
 //! attempts. Between an attempt that a retry superseded and the next attempt,
 //! the step holds no live facts, and the last superseded attempt holds the
-//! time of the next attempt.
+//! time of the next attempt. An attempt that a worker gave back at its stop
+//! leaves no facts at all: the next wake-up of the workflow run runs it.
 //!
 //! One statement reads these parts ([`inline_attempt_sql`]), so they fit each
 //! other also in a `READ COMMITTED` transaction. It also tells whether the run
@@ -50,6 +51,9 @@ pub(super) enum InlinePhase {
     /// A retry superseded the last attempt; the next attempt is due at
     /// `due_at`.
     WaitingForRetry { due_at: DateTime<Utc> },
+    /// A worker that stopped gave the first attempt back. The next wake-up of
+    /// the workflow run begins it again.
+    GivenBack,
 }
 
 /// The live attempt of an inline step task run.
@@ -93,6 +97,14 @@ impl InlineAttempt {
             InlinePhase::WaitingForRetry { due_at } => {
                 (AttemptQueueState::Waiting, due_at, None, None, None, None)
             }
+            InlinePhase::GivenBack => (
+                AttemptQueueState::Waiting,
+                run_due_at,
+                None,
+                None,
+                None,
+                None,
+            ),
         };
         LiveAttemptFacts {
             state,
@@ -101,7 +113,7 @@ impl InlineAttempt {
             attempt: self.attempt,
             claims: match self.phase {
                 InlinePhase::Running { .. } => 1,
-                InlinePhase::WaitingForRetry { .. } => 0,
+                InlinePhase::WaitingForRetry { .. } | InlinePhase::GivenBack => 0,
             },
             suspect_count: 0,
             due_at,
@@ -142,7 +154,8 @@ impl InlineAttempt {
             InlinePhase::Running {
                 worker_id: None, ..
             }
-            | InlinePhase::WaitingForRetry { .. } => None,
+            | InlinePhase::WaitingForRetry { .. }
+            | InlinePhase::GivenBack => None,
         }
     }
 }
@@ -156,8 +169,8 @@ struct InlineAttemptLeaves {
 
 /// The live facts of the step `$2` of the workflow run `$1`, the last
 /// superseded attempt of its task run `$4`, the worker of the wake-up that
-/// began the live attempt while that wake-up holds its claim, and whether the
-/// task run ended.
+/// began the live attempt while that wake-up holds its claim, whether the task
+/// run ended, and whether the step is open (state 3, started).
 fn inline_attempt_sql(leaves: &InlineAttemptLeaves) -> String {
     format!(
         "SELECT s.inline_attempt_claimed_at, s.inline_attempt_began_at, \
@@ -167,7 +180,8 @@ fn inline_attempt_sql(leaves: &InlineAttemptLeaves) -> String {
                 EXISTS ( \
                     SELECT 1 FROM horsies.{ends} e \
                     WHERE e.task_run_id = $4 AND e.retention_class_id = $3 \
-                ) AS ended \
+                ) AS ended, \
+                s.state = 3 AS step_is_open \
          FROM horsies.{steps} s \
          LEFT JOIN LATERAL ( \
              SELECT l.attempt, l.retry_due_at FROM horsies.{superseded} l \
@@ -293,15 +307,16 @@ fn inline_attempt_of(task_run_id: Uuid, row: &Row) -> Result<InlineLook, BrokerE
                 },
             }))
         }
-        None => match retry_due_at {
-            Some(due_at) => Ok(InlineLook::Attempt(InlineAttempt {
-                attempt,
-                phase: InlinePhase::WaitingForRetry { due_at },
-            })),
-            None => {
-                let reason = "its step holds no live attempt and no attempt that waits for a retry";
-                Err(no_attempt_of(task_run_id, reason).into())
-            }
-        },
+        // The step ended, and its task run shows no end: the purge deleted the run.
+        None if !decode_col::<bool>(row, INLINE_ATTEMPT_STATEMENT, "step_is_open")? => {
+            Err(no_attempt_of(task_run_id, "its step has ended").into())
+        }
+        None => Ok(InlineLook::Attempt(InlineAttempt {
+            attempt,
+            phase: match retry_due_at {
+                Some(due_at) => InlinePhase::WaitingForRetry { due_at },
+                None => InlinePhase::GivenBack,
+            },
+        })),
     }
 }

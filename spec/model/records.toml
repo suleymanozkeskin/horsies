@@ -257,6 +257,10 @@ fields = ["code", "severity", "subject", "detail", "location"]
 types = { subject = "CheckSubject", location = "ProblemLocation" }
 meaning = "One problem or finding of create, check or ops.check_live. `remedy` is the suggested fix of the problem, derived from `code` (the remedy text of that code in the check catalog); it is not a stored field."
 
+[record.ShortSample]
+fields = ["values_of", "judged", "wanted", "rows_read"]
+meaning = "A sample of stored values that the live check could not fill: it stopped the read of the table at its time bound, before the oldest row. It judged the newest values only. `values_of` names a task, a workflow version, a step, or the value codec; `judged` of `wanted` values were judged, after `rows_read` rows of the table."
+
 [enum.DefaultedOption]
 members = ["QUEUE", "RETRY", "RETENTION", "CANCEL_GRACE"]
 meaning = "An option of a definition that has a default. `check` lists a definition as using the default of an option when the value of the option is the default value: the default queue (name `default`, priority 50, no cap), no retry (at most one attempt), the default retention of the definitions, and the default cancel grace (5 s). A task has all four (a database step task only the retry, a blocking shared task or an isolated task that leaves the stop to its body no cancel grace); a workflow version has the queue of its wake-ups and the retention."

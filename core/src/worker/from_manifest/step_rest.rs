@@ -36,6 +36,10 @@ pub(super) enum ClaimTurn {
     AttemptsOf(ExecutionMode),
     /// The attempts of every served mode, ahead of the free seats.
     AttemptsAhead,
+    /// The look at the isolated routes of a worker whose isolated child starts on
+    /// demand ([`super::on_demand`]). It claims nothing, and the step itself
+    /// knows when a look is due, so no doorbell chooses it.
+    LookForIsolatedWork,
 }
 
 /// The claim turns that one claim step runs.
@@ -178,7 +182,10 @@ impl StepRest {
                     rung.note_wake_up_of(budget);
                 }
                 (
-                    ClaimTurn::AttemptsOf(_) | ClaimTurn::WakeUpsOf(_) | ClaimTurn::AttemptsAhead,
+                    ClaimTurn::AttemptsOf(_)
+                    | ClaimTurn::WakeUpsOf(_)
+                    | ClaimTurn::AttemptsAhead
+                    | ClaimTurn::LookForIsolatedWork,
                     _,
                 ) => {}
             }
@@ -366,6 +373,24 @@ mod tests {
         assert!(!rung.attempt_rang(ASYNC));
         assert!(rung.wake_up_rang(ASYNC));
         assert!(!rung.wake_up_rang(ISOLATED));
+    }
+
+    /// The next look at the isolated routes of a worker with shared children only
+    /// ends the wait in time. It is no claim turn: it chooses none and rings for none.
+    #[test]
+    fn a_look_for_isolated_work_ends_the_wait_and_chooses_no_claim_turn() {
+        let base = Instant::now();
+        let mut rest = drained(base);
+        rest.note(ClaimTurn::LookForIsolatedWork, due_in(base, 2));
+        assert_eq!(rest.wait_end(), base + Duration::from_secs(2));
+
+        let look_time = base + Duration::from_secs(2);
+        let mut rung = RungTurns::default();
+        rest.ring_those_due_by(look_time, &mut rung);
+        assert_eq!(rest.choose(&BUDGETS, &rung, look_time), turns([]));
+
+        rest.note(ClaimTurn::LookForIsolatedWork, LeftInRoutes::NotRead);
+        assert!(rest.needs_a_seat(), "work waits for the place of a seat");
     }
 
     #[test]

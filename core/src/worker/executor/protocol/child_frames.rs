@@ -542,6 +542,16 @@ pub struct WakeUpEndNotWrittenFrame {
     pub detail: FailureDetail,
 }
 
+/// The child has no code of the workflow version that a wake-up names: nothing
+/// of the wake-up ran, and the child serves on. The worker gives the wake-up
+/// back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WakeUpCodeMissingFrame {
+    pub dispatch: Option<DispatchNumber>,
+    pub workflow_run_id: Uuid,
+    pub claim_generation: i64,
+}
+
 /// A workflow wake-up turn did not stop within cancel grace after its time limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeUpStuckFrame {
@@ -593,6 +603,9 @@ pub enum ChildFrame {
     /// A workflow wake-up turn ended and its last transaction was not
     /// committed: the worker writes it.
     WakeUpEndNotWritten(WakeUpEndNotWrittenFrame),
+    /// The child has no code of the workflow version of a wake-up, and ran
+    /// nothing of it.
+    WakeUpCodeMissing(WakeUpCodeMissingFrame),
     /// A workflow wake-up turn remained stuck after cancel grace.
     WakeUpStuck(WakeUpStuckFrame),
     /// A call of the body of a task attempt: the parent runs it and answers
@@ -748,6 +761,11 @@ enum ChildWire<'a> {
         ended_how: i16,
         steps_recorded: i32,
         detail: &'a str,
+    },
+    WakeUpCodeMissing {
+        dispatch: Option<u64>,
+        workflow_run_id: Uuid,
+        claim_generation: i64,
     },
     WakeUpStuck {
         dispatch: Option<u64>,
@@ -1174,6 +1192,14 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
             },
             NO_BODY,
         ),
+        ChildFrame::WakeUpCodeMissing(missing) => pack(
+            &ChildWire::WakeUpCodeMissing {
+                dispatch: missing.dispatch.map(DispatchNumber::get),
+                workflow_run_id: missing.workflow_run_id,
+                claim_generation: missing.claim_generation,
+            },
+            NO_BODY,
+        ),
         ChildFrame::WakeUpStuck(stuck) => pack(
             &ChildWire::WakeUpStuck {
                 dispatch: stuck.dispatch.map(DispatchNumber::get),
@@ -1244,6 +1270,9 @@ pub fn decode_child_frame(meta: &[u8], body: Vec<u8>) -> Result<ChildFrame, Chil
         "wake_up_ended" => ChildFrame::WakeUpEnded(decode_wake_up_ended(&fields, &body)?),
         "wake_up_end_not_written" => {
             ChildFrame::WakeUpEndNotWritten(decode_wake_up_end_not_written(&fields, &body)?)
+        }
+        "wake_up_code_missing" => {
+            ChildFrame::WakeUpCodeMissing(decode_wake_up_code_missing(&fields, &body)?)
         }
         "wake_up_stuck" => ChildFrame::WakeUpStuck(decode_wake_up_stuck(&fields, &body)?),
         "attempt_call" => ChildFrame::AttemptCall(decode_attempt_call(&fields, body)?),
@@ -1834,6 +1863,19 @@ fn decode_wake_up_end_not_written(
         ended_how,
         steps_recorded: fields.non_negative_i32("steps_recorded")?,
         detail: fields.bounded_text("detail")?,
+    })
+}
+
+fn decode_wake_up_code_missing(
+    fields: &Fields<'_>,
+    body: &[u8],
+) -> Result<WakeUpCodeMissingFrame, MalformedFrame> {
+    fields.only(&["kind", "dispatch", "workflow_run_id", "claim_generation"])?;
+    no_body("wake_up_code_missing", body)?;
+    Ok(WakeUpCodeMissingFrame {
+        dispatch: fields.optional_dispatch("dispatch")?,
+        workflow_run_id: fields.task_id("workflow_run_id")?,
+        claim_generation: fields.positive_i64("claim_generation")?,
     })
 }
 

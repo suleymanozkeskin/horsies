@@ -56,10 +56,12 @@ INSERT INTO horsies_task_names (task_name_id, options_id, registered_by, run_lim
     run_limit_scope, name, retention_class_id) VALUES (501, 1, 1, 101, 1, 1, 1, 1, 'r.task_a', 1), (502, 1, 1, 102, 1, 1, 1, 1, 'r.task_b', 1),
     (503, 1, 1, NULL, 1, 1, 1, NULL, 'r.task_free', 1);
 $f$;
+-- a version that worker 1 serves: the cycle check follows the edges of served versions
 CREATE FUNCTION r_version(p_id int, p_workflow int, p_limit int, p_scope int) RETURNS void LANGUAGE sql AS $f$
 INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_limit_id, wake_up_queue_id, wake_up_priority,
     version, execution_mode, run_limit_scope, hook_target_ids, run_deadline_kind, registered_at, retention_class_id)
     VALUES (p_id, p_workflow, p_limit, 2, 50, 1, 1, p_scope, NULL, 2, horsies_now(), 3);
+INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) VALUES (p_id, 1);
 $f$;
 -- a kind 1 edge to a workflow names lowest_target_version: the newest version of the target at the
 -- registration of the edge's version (1 when the target has no version); every other edge names NULL

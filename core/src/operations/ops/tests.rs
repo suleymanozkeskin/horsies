@@ -111,7 +111,7 @@ async fn a_page_of_runs_holds_no_fact_that_exists_only_in_the_database() {
 }
 
 #[tokio::test]
-async fn the_health_report_holds_its_seven_checks() {
+async fn the_health_report_holds_each_check_once() {
     let fx = TaskSendFixture::new().await;
     let on = app_on(fx.pool.url()).await;
     let watch = Arc::new(FeedSequencerWatch::new());
@@ -123,7 +123,7 @@ async fn the_health_report_holds_its_seven_checks() {
     )
     .await
     .expect("the report reads");
-    assert_eq!(report.checks.len(), 7);
+    assert_eq!(report.checks.len(), 8);
 }
 
 #[tokio::test]

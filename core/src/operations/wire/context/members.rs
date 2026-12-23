@@ -55,8 +55,8 @@ pub type ErrorCodeText = Text<DECLARED_ERROR_CODE_MAX_BYTES>;
 pub type MessageText = Text<ERROR_MESSAGE_MAXIMUM>;
 /// The match key of a signal.
 pub type MatchKeyText = Text<MATCH_KEY_PLAIN_MAXIMUM>;
-/// The reason of a command or an end request.
-pub type ReasonText = Text<OPERATOR_REASON_MAXIMUM>;
+/// The reason of an end request that a run took: the call that sent it checked it.
+pub type TakenReasonText = Text<OPERATOR_REASON_MAXIMUM>;
 /// An `i64` of the core that can pass `2^53 - 1`: decimal text.
 pub type LongText = Decimal<{ i64::MIN }, { i64::MAX }>;
 /// A value in its stored form (wrapped by the value codec): raw bytes that
@@ -459,7 +459,7 @@ context_record! {
         requested_at: DateTime<Utc>,
         window_ends_at: DateTime<Utc>,
         command_id: Uuid,
-        reason: ReasonText,
+        reason: TakenReasonText,
     }
 }
 

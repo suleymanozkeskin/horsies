@@ -19,12 +19,13 @@ use crate::broker::outbox::RunDefinition;
 use crate::broker::registries::WorkflowForm;
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, DEDUP_KEY_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, MAX_ATTEMPTS_MAX,
-    MAX_ATTEMPTS_MIN, OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_DEFERRED_CALL,
+    MAX_ATTEMPTS_MIN, QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_DEFERRED_CALL,
 };
 use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
 use crate::core::workflow::definition::{
     MAX_WAKE_UP_PRIORITY, MAX_WORKFLOW_VERSION, MIN_WAKE_UP_PRIORITY, MIN_WORKFLOW_VERSION,
 };
+use crate::operations::commands::OperatorReason;
 use crate::operations::sends::keyed::{TaskRunForKey, WorkflowRunForKey};
 use crate::operations::wire::families::sends::values::{
     DueWire, OnceWire, PayloadWire, RetentionWire, RunLimitWire, TaskDeadlineWire, TraceWire,
@@ -55,8 +56,6 @@ pub type TaskPriority = Int<TASK_PRIORITY_HIGHEST, TASK_PRIORITY_LOWEST>;
 pub type WakeUpPriority = Int<{ MIN_WAKE_UP_PRIORITY as i64 }, { MAX_WAKE_UP_PRIORITY as i64 }>;
 /// The version of a workflow.
 pub type WorkflowVersion = Int<{ MIN_WORKFLOW_VERSION as i64 }, { MAX_WORKFLOW_VERSION as i64 }>;
-/// The operator reason of a rerun.
-pub type ReasonText = Text<OPERATOR_REASON_MAXIMUM>;
 
 /// The task of a send: v9 `task`. The queue, the priority and the attempts
 /// that a call does not name are the ones that the registry holds for the task.
@@ -224,7 +223,7 @@ wire_request!(StartWorkflowBatchRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RerunTaskRunRequest {
     pub source: TaskRunId,
-    pub reason: ReasonText,
+    pub reason: OperatorReason,
     pub key: Option<OnceWire>,
     pub trace: Option<TraceWire>,
     pub run: Option<TaskRunId>,
@@ -237,7 +236,7 @@ pub struct RerunTaskRunRequest {
 
 wire_request!(RerunTaskRunRequest {
     source: TaskRunId => CallField::Source,
-    reason: ReasonText => CallField::Reason,
+    reason: OperatorReason => CallField::Reason,
     key: Option<OnceWire> => CallField::Key,
     trace: Option<TraceWire> => CallField::Reason,
     run: Option<TaskRunId> => CallField::Run,
@@ -250,7 +249,7 @@ wire_request!(RerunTaskRunRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RerunWorkflowRunRequest {
     pub source: WorkflowRunId,
-    pub reason: ReasonText,
+    pub reason: OperatorReason,
     pub key: Option<OnceWire>,
     pub trace: Option<TraceWire>,
     pub run: Option<WorkflowRunId>,
@@ -267,7 +266,7 @@ pub struct RerunWorkflowRunRequest {
 
 wire_request!(RerunWorkflowRunRequest {
     source: WorkflowRunId => CallField::Source,
-    reason: ReasonText => CallField::Reason,
+    reason: OperatorReason => CallField::Reason,
     key: Option<OnceWire> => CallField::Key,
     trace: Option<TraceWire> => CallField::Reason,
     run: Option<WorkflowRunId> => CallField::Run,

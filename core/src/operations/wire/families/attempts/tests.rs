@@ -164,7 +164,7 @@ async fn an_output_chunk_crosses_as_raw_bytes_that_no_json_parser_reads_and_is_s
     let reply = attempt
         .call(
             "write_output",
-            json!({"run": attempt.run_json(), "seq": 1, "chunk": slot_of(chunk.len())}),
+            json!({"run": attempt.run_json(), "chunk": slot_of(chunk.len())}),
             &chunk,
         )
         .await;
@@ -181,7 +181,7 @@ async fn an_output_chunk_of_65537_bytes_is_refused_on_chunk_as_a_byte_size() {
     let reply = attempt
         .call(
             "write_output",
-            json!({"run": attempt.run_json(), "seq": 1, "chunk": slot_of(chunk.len())}),
+            json!({"run": attempt.run_json(), "chunk": slot_of(chunk.len())}),
             &chunk,
         )
         .await;

@@ -302,7 +302,7 @@ core/src/core/config/worker_profile.rs	MAX_SEATS_PER_SHARED_THREAD_CHILD	u32	256
 core/src/core/config/worker_profile.rs	MAX_SHARED_ASYNC_CHILDREN	u32	1024	no
 core/src/core/config/worker_profile.rs	MAX_SHARED_THREAD_CHILDREN	u32	1024	no
 core/src/core/config/worker_profile.rs	MAX_TASK_LIMIT	u32	2_147_483_647	no
-core/src/core/config/worker_profile.rs	PROFILE_NAME_MAX_LENGTH	usize	64	no
+core/src/core/config/worker_profile.rs	PROFILE_NAME_MAX_BYTES	usize	255	no
 core/src/core/config/worker_profile/input.rs	NO_OPEN_CONNECTIONS	u32	0	no
 core/src/core/defaults.rs	APP_DEFINITIONS_LIST_MAXIMUM	usize	10_000	no
 core/src/core/defaults.rs	APP_OUTBOX_RELAY_CONNECTIONS	u32	1	no
@@ -607,7 +607,6 @@ core/src/operations/reads/paging.rs	CURSOR_VERSION	u8	1	no
 core/src/operations/reads/paging.rs	HISTORY_CURSOR_TAG	u8	7	no
 core/src/operations/reads/task_wait.rs	OUTPUT_RETRY_PAUSE	Duration	Duration::from_millis(100)	no
 core/src/operations/wire/context/scalars.rs	FLOAT_TEXT_MAXIMUM	usize	32	no
-core/src/operations/wire/families/attempts/values.rs	OUTPUT_SEQ_MAXIMUM	i64	i32::MAX as i64	no
 core/src/operations/wire/families/attempts/values.rs	RETENTION_CLASS_MAXIMUM	i64	i16::MAX as i64	no
 core/src/operations/wire/families/commands/schedules.rs	SKIPPED_MAXIMUM	i64	u32::MAX as i64	no
 core/src/operations/wire/families/commands/values.rs	CATCH_UP_MAXIMUM	i64	i32::MAX as i64	no
@@ -668,7 +667,6 @@ core/src/telemetry/fleet.rs	FLEET_READ_INTERVAL	Duration	Duration::from_secs(15)
 core/src/telemetry/hierarchy.rs	SPAN_EVENT_MAXIMUM	usize	128	no
 core/src/telemetry/hierarchy.rs	SPAN_QUEUE_CAPACITY	usize	1_024	no
 core/src/telemetry/listen.rs	MAX_LISTEN_HOST_BYTES	usize	253	no
-core/src/telemetry/otlp.rs	ISOLATED_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
 core/src/telemetry/otlp.rs	STOP_FLUSH_BOUND	Duration	Duration::from_secs(2)	no
 core/src/telemetry/registry.rs	MAX_LABELS_PER_METRIC	usize	5	no
 core/src/telemetry/registry.rs	MAX_SERIES_PER_METRIC	usize	10_000	no
@@ -902,6 +900,7 @@ core/src/worker/from_manifest/site_walk/sites.rs	SITES_PER_PAIR	u32	3	no
 core/src/worker/from_manifest/snapshots.rs	PINNED_READ_INTERVAL	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/test_child.rs	BOOT_FAILURE_EXIT_CODE	i32	3	no
 core/src/worker/from_manifest/test_child.rs	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
+core/src/worker/from_manifest/test_child.rs	HELD_BOOT_BOUND	Duration	Duration::from_secs(120)	no
 core/src/worker/from_manifest/test_child.rs	STEP_INPUT	&[u8]	br#"{"n":1}"#	no
 core/src/worker/from_manifest/test_child/app_relay_bodies.rs	DELAY_MICROS	i64	3_600_000_000	no
 core/src/worker/from_manifest/test_child/lingering_wait_bodies.rs	SIGNAL_WAIT	Duration	Duration::from_secs(3_600)	no
@@ -913,6 +912,8 @@ core/src/worker/from_manifest/test_child/parity_app.rs	SIGNAL_WAIT	Duration	Dura
 core/src/worker/from_manifest/test_child/walk_bodies.rs	ONE_HOUR	Duration	Duration::from_secs(3_600)	no
 core/src/worker/from_manifest/test_child/walk_bodies.rs	PAUSE_PAST_THE_STOP	&[u8]	br#"{"micros":60000000}"#	no
 core/src/worker/from_manifest/test_child/walk_bodies.rs	SHORT_SLEEP	Duration	Duration::from_millis(300)	no
+core/src/worker/locked_runs.rs	FIRST_DELAY	Duration	Duration::from_secs(1)	no
+core/src/worker/locked_runs.rs	LONGEST_DELAY	Duration	Duration::from_secs(30)	no
 core/src/worker/metrics_endpoint/serve.rs	PROBE_CONTENT_TYPE	&str	"text/plain; charset=utf-8"	no
 core/src/worker/probation.rs	MAX_IDS_PER_INCIDENT_GROUP	usize	64	no
 core/src/worker/probation.rs	MAX_INCIDENT_SUSPECTS	usize	1_000	no
@@ -938,6 +939,7 @@ core/src/worker/scheduler/calculator.rs	MAX_CRON_SCAN_DAYS	i64	146097	no
 core/src/worker/scheduler/calculator.rs	MONTHLY_SCAN_MONTHS	u32	24	no
 core/src/worker/scheduler/calculator.rs	SCHEDULE_TIMEZONE_MAX_BYTES	usize	64	no
 core/src/worker/scheduler/calculator.rs	WEEKLY_SCAN_DAYS	i64	15	no
+core/src/worker/scheduler/crontab_text.rs	EVERY_STEP	&str	"*/1"	no
 core/src/worker/scheduler/service.rs	DEFAULT_MAX_SCHEDULES_PER_TICK	usize	500	no
 core/src/worker/scheduler/service.rs	MAX_CHECK_INTERVAL_SECONDS	u32	60	no
 core/src/worker/scheduler/service.rs	MIN_CHECK_INTERVAL_SECONDS	u32	1	no

@@ -310,7 +310,7 @@ pub(super) fn wake_up_context(
         false,
         NoticeForwarding::NotForwarded,
         StepConnections::NoneOfTheirOwn,
-        AttemptAppFacts::of_worker_parent(BuildFacts::of_test()),
+        AttemptAppFacts::of_worker(BuildFacts::of_test()),
     )
     .expect("the settings of the child pool are good");
     let (left, _no_task_runs) = mpsc::unbounded_channel();

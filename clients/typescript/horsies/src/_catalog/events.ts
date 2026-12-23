@@ -77,7 +77,8 @@ export type FireRefusalNotice =
   | "VALUE_OVER_REGISTERED_LIMIT"
   | "FIRE_TIME_TAKEN_BY_ANOTHER_RUN"
   | "LIMIT_KEY_INVALID"
-  | "STORED_INPUT_UNREADABLE";
+  | "STORED_INPUT_UNREADABLE"
+  | "TARGET_IS_NOT_A_QUEUED_TASK";
 
 export interface OptionalStepAbsent {
   readonly tag: "Absent";
@@ -1120,6 +1121,8 @@ const VALUES_QUARANTINE_REASON: ReadonlyArray<QuarantineReason> = Object.freeze(
   "DURABLE_SUSPEND_SWALLOWED",
   "STEP_START_DEPLOYMENT_PROBLEM",
   "DATABASE_STATEMENT_REFUSED",
+  "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL",
+  "NEW_SEGMENT_CHANGES_RUN_LIMIT",
 ]);
 
 function readQuarantineReason(value: EventWireValue | undefined): FieldResult<QuarantineReason> {
@@ -1341,6 +1344,7 @@ const VALUES_FIRE_REFUSAL_NOTICE: ReadonlyArray<FireRefusalNotice> = Object.free
   "FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
   "LIMIT_KEY_INVALID",
   "STORED_INPUT_UNREADABLE",
+  "TARGET_IS_NOT_A_QUEUED_TASK",
 ]);
 
 function readFireRefusalNotice(value: EventWireValue | undefined): FieldResult<FireRefusalNotice> {

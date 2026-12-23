@@ -128,12 +128,12 @@ async fn script(input: &[u8]) -> RawTaskResult {
     let handle = current_attempt().expect("the body has an attempt in scope");
     let run = json!({"id": task_id.to_string(), "retention_class": class});
     let outcome = async {
-        for (seq, chunk) in [(1, FIRST_CHUNK), (2, SECOND_CHUNK)] {
+        for chunk in [FIRST_CHUNK, SECOND_CHUNK] {
             make(
                 &handle,
                 call(
                     "write_output",
-                    &json!({"run": run, "seq": seq, "chunk": slot(0, chunk.len())}),
+                    &json!({"run": run, "chunk": slot(0, chunk.len())}),
                     chunk,
                 ),
             )

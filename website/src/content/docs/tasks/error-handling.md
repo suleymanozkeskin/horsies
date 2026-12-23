@@ -276,7 +276,7 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 
 ## Stop Requests
 
-`attempt.stop_request()` gives `StopRequested`, with its `cause` and `requested_at`, or `NoStopRequest`. A body that sees a request cleans up and returns the `StopRequested` value. The first request of an attempt stays, with one exception: a cancel, a timeout or a lost claim that comes after `WORKER_DRAINING` replaces it, and the next read gives the new cause. The attempt of an inline step gets a request at its own timeout only. The cause decides the end:
+`attempt.stop_request()` gives `StopRequested`, with its `cause` and `requested_at`, or `NoStopRequest`. A body that sees a request cleans up and returns the `StopRequested` value. The first request of an attempt stays, with one exception: a cancel, a timeout or a lost claim that comes after `WORKER_DRAINING` replaces it, and the next read gives the new cause. The attempt of an inline step gets a request at its own timeout and at the drain of its worker only. The cause decides the end:
 
 | `StopCause` | Who asks | End |
 |-------------|----------|-----|
@@ -286,7 +286,7 @@ A body can call `attempt.app.send`, `start`, `signal` and the reads. Each call g
 | `STOPPED_BY_WORKFLOW_CODE` | The durable body stopped the step with `ctx.stop_steps`. | Cancelled, `STOPPED_BY_WORKFLOW_CODE` |
 | `TIMEOUT_PASSED` | The attempt passed its `timeout`. | Failed, `TASK_TIMEOUT` |
 | `WAKE_UP_TIME_LIMIT` | The wake-up that runs the inline step passed its time limit. | Failed, `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` |
-| `WORKER_DRAINING` | The worker drains. | No end: the attempt is released |
+| `WORKER_DRAINING` | The worker drains. | No end: the attempt is released. The step of a durable function runs again in the next wake-up of its run |
 | `CLAIM_LOST` | The attempt lost its claim. | No end by this attempt: its writes are refused |
 
 - After a cancel, a timeout or a lost claim, horsies drops every value that the body returns.

@@ -24,7 +24,7 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
-use std::num::NonZeroU16;
+use std::num::{NonZeroU16, NonZeroU32};
 use std::time::Duration;
 
 use super::sections::{
@@ -49,17 +49,23 @@ use super::{
 };
 use crate::broker::registries::{ClusterSettingsDeclaration, QueueDeclaration, MAX_PRIORITY};
 use crate::client::worker_settings::{
-    ChildLaunchSettings, ChildProcessStartSettings, IsolatedProcessesSettings, PreloadImports,
-    PreloadSettings, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, SchedulerSettings,
-    SharedProcessSettings, SharedProcessesSettings, WorkerSettings, WorkflowPolicySettings,
+    ChildLaunchSettings, ChildProcessStartSettings, DatabaseStepConnectionsSetting,
+    IsolatedProcessesSettings, PreloadImports, PreloadSettings, RecycleAboveMemory,
+    RecycleAfterCount, RecycleSettings, SchedulerSettings, SharedProcessSettings,
+    SharedProcessesSettings, WorkerSettings, WorkflowPolicySettings,
 };
 use crate::client::{
     DatabaseSettings, MetricsPort, OtlpEndpoint, SessionConnection, TelemetrySettings,
 };
 use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::bounded::{BoundedU32, BoundedU64};
-use crate::core::config::child_sizing::DEFAULT_ISOLATED_POOL_CONNECTIONS;
-use crate::core::config::worker_profile::{ParentCpu, ProfileRequest, MAX_MEMORY_LIMIT_BYTES};
+use crate::core::config::child_sizing::{
+    shared_async_pool_connections, shared_thread_pool_connections,
+    DEFAULT_ISOLATED_POOL_CONNECTIONS,
+};
+use crate::core::config::worker_profile::{
+    ParentCpu, PoolConnectionCount, ProfileRequest, MAX_MEMORY_LIMIT_BYTES,
+};
 use crate::core::config::{PayloadPolicy, PostgresConfig, RecoveryConfig, RetentionConfig};
 use crate::core::defaults::MAX_CLAIM_RENEW_AGE_MICROS;
 use crate::core::history::identity::key_horizon::{KeyHorizon, KEY_HORIZON_MIN_MICROS};
@@ -274,6 +280,8 @@ pub(crate) struct WorkerSettingRefused {
 /// with the parts of the definitions that it reads: the queues (a worker
 /// serves every queue of its app) and the cluster settings.
 pub(crate) struct WorkerManifestParts<'a> {
+    /// The shared modes with a workflow version that runs database steps.
+    pub(crate) database_steps: DatabaseStepModes,
     pub(crate) worker: &'a WorkerSettings,
     /// The queues of the definitions, after the check of their numbers.
     pub(crate) queues: &'a [QueueDeclaration],
@@ -284,6 +292,46 @@ pub(crate) struct WorkerManifestParts<'a> {
     pub(crate) scheduler: &'a SchedulerSettings,
     pub(crate) telemetry: &'a TelemetrySettings,
     pub(crate) cluster: &'a ClusterSettingsDeclaration,
+}
+
+/// Whether a workflow version of one shared mode lists a database step task.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum DatabaseStepUse {
+    RunsDatabaseSteps,
+    RunsNone,
+}
+
+/// The database steps of the definitions, for each shared mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct DatabaseStepModes {
+    pub(crate) shared_async: DatabaseStepUse,
+    pub(crate) shared_thread: DatabaseStepUse,
+    /// The pool size of the database settings: the most connections for database
+    /// steps that a child process takes from the definitions.
+    pub(crate) database_pool_size: u32,
+}
+
+/// The connections for database steps of each child process of a mode: the ones
+/// that `setting` names, or `wake_up_pool`, the size of the pool of the
+/// wake-ups, when the definitions run database steps on the mode. Pure.
+const fn step_connections_of(
+    setting: DatabaseStepConnectionsSetting,
+    steps: DatabaseStepUse,
+    wake_up_pool: u32,
+) -> u32 {
+    match (setting, steps) {
+        (DatabaseStepConnectionsSetting::PerProcess(connections), _) => connections,
+        (DatabaseStepConnectionsSetting::FromDefinitions, DatabaseStepUse::RunsDatabaseSteps) => {
+            wake_up_pool
+        }
+        (DatabaseStepConnectionsSetting::FromDefinitions, DatabaseStepUse::RunsNone) => 0,
+    }
+}
+
+/// The size of the pool of the wake-ups of a child process with `seats` seats,
+/// by the rule `rule` of its mode; 0 for a refused seat count of 0. Pure.
+fn wake_up_pool_of(seats: u32, rule: fn(NonZeroU32) -> PoolConnectionCount) -> u32 {
+    NonZeroU32::new(seats).map_or(0, |seats| rule(seats).get())
 }
 
 /// The refusal of `field` for a value outside `minimum..=maximum`. Pure.
@@ -488,11 +536,12 @@ fn isolated_of(
     }
 }
 
-/// The recycle, the drain time and the database step connections of shared
-/// child processes, common to both shared modes, with every refusal in
+/// The recycle, the drain time and the database step connections
+/// `step_connections` of shared child processes, common to both shared modes, with every refusal in
 /// `refusals`. Pure.
 fn shared_parts(
     settings: &SharedProcessSettings,
+    step_connections: u32,
     field: fn(ProcessSettingField) -> WorkerSettingField,
     refusals: &mut Vec<WorkerSettingRefused>,
 ) -> Option<(
@@ -525,7 +574,7 @@ fn shared_parts(
     );
     let connections = take(
         bounded(
-            u64::from(settings.database_step_connections),
+            u64::from(step_connections),
             field(ProcessSettingField::DatabaseStepConnections),
         ),
         refusals,
@@ -544,13 +593,20 @@ fn shared_parts(
 /// `refusals`. Pure.
 fn shared_async_of(
     settings: SharedProcessesSettings,
+    steps: DatabaseStepModes,
     refusals: &mut Vec<WorkerSettingRefused>,
 ) -> Option<SharedAsync> {
     let field = WorkerSettingField::SharedAsync;
     let SharedProcessesSettings::Processes(processes) = settings else {
         return Some(SharedAsync::NoChildren);
     };
-    let parts = shared_parts(&processes, field, refusals);
+    let step_connections = step_connections_of(
+        processes.database_step_connections,
+        steps.shared_async,
+        wake_up_pool_of(processes.seats_per_process, shared_async_pool_connections)
+            .min(steps.database_pool_size),
+    );
+    let parts = shared_parts(&processes, step_connections, field, refusals);
     let count = take(
         bounded(
             u64::from(processes.count),
@@ -581,13 +637,20 @@ fn shared_async_of(
 /// `refusals`. Pure.
 fn shared_thread_of(
     settings: SharedProcessesSettings,
+    steps: DatabaseStepModes,
     refusals: &mut Vec<WorkerSettingRefused>,
 ) -> Option<SharedThread> {
     let field = WorkerSettingField::SharedThread;
     let SharedProcessesSettings::Processes(processes) = settings else {
         return Some(SharedThread::NoChildren);
     };
-    let parts = shared_parts(&processes, field, refusals);
+    let step_connections = step_connections_of(
+        processes.database_step_connections,
+        steps.shared_thread,
+        wake_up_pool_of(processes.seats_per_process, shared_thread_pool_connections)
+            .min(steps.database_pool_size),
+    );
+    let parts = shared_parts(&processes, step_connections, field, refusals);
     let count = take(
         bounded(
             u64::from(processes.count),
@@ -617,6 +680,7 @@ fn shared_thread_of(
 /// `refusals`. Pure.
 fn profile_of(
     worker: &WorkerSettings,
+    steps: DatabaseStepModes,
     refusals: &mut Vec<WorkerSettingRefused>,
 ) -> Option<WorkerProfileManifest> {
     let drain_field = WorkerSettingField::ShutdownWaitLimit;
@@ -628,8 +692,8 @@ fn profile_of(
         refusals,
     );
     let isolated = isolated_of(worker.isolated, refusals);
-    let shared_async = shared_async_of(worker.shared_async, refusals);
-    let shared_thread = shared_thread_of(worker.shared_thread, refusals);
+    let shared_async = shared_async_of(worker.shared_async, steps, refusals);
+    let shared_thread = shared_thread_of(worker.shared_thread, steps, refusals);
     let preload = match &worker.launch.preload {
         PreloadSettings::NoPreload => Preload::NoPreload,
         PreloadSettings::Preload { imports, .. } => match imports {
@@ -1183,11 +1247,13 @@ pub(crate) struct WorkerSections {
 impl WorkerSections {
     /// Every section of `worker`. `definitions` is the queues and the
     /// cluster settings of the definitions after their parse, or none when
-    /// the parse refused them. Pure.
+    /// the parse refused them; `steps` is the database steps of the
+    /// definitions. Pure.
     pub(crate) fn of(
         worker: &WorkerSettings,
         scheduler: &SchedulerSettings,
         definitions: Option<(&[QueueDeclaration], &ClusterSettingsDeclaration)>,
+        steps: DatabaseStepModes,
     ) -> Self {
         let (claim, retention) = match definitions {
             None => {
@@ -1234,7 +1300,7 @@ impl WorkerSections {
             }
         }
         let mut profile_refusals = Vec::new();
-        let profile = match profile_of(worker, &mut profile_refusals) {
+        let profile = match profile_of(worker, steps, &mut profile_refusals) {
             Some(profile) => Ok(profile),
             None => Err(profile_refusals),
         };
@@ -1303,7 +1369,7 @@ impl WorkerManifest {
     ) -> Result<WorkerManifest, WorkerSettingRefused> {
         let worker = parts.worker;
         let mut profile_refusals = Vec::new();
-        let profile = profile_of(worker, &mut profile_refusals)
+        let profile = profile_of(worker, parts.database_steps, &mut profile_refusals)
             .ok_or_else(|| first_refusal(profile_refusals))?;
         let mut recovery_refusals = Vec::new();
         let recovery = recovery_of(worker, &mut recovery_refusals)

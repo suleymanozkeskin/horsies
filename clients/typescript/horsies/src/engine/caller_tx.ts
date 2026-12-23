@@ -48,7 +48,6 @@ import type {
   DefinitionsInternal,
   DurableFunctionDefinitionInternal,
   GraphDefinitionInternal,
-  RetentionInternal,
   SignalDefinitionInternal,
   TaskDefinitionInternal,
 } from "./definitions.ts";
@@ -255,7 +254,7 @@ function workflowRefOfRerun<I, O, E>(source: WorkflowRunRef<I, O, E>, id: Workfl
   );
 }
 
-function encodeRetention(ret: Retention | RetentionInternal | undefined): SendTaskInCallerReqCallItemRetention | null {
+function encodeRetention(ret: Retention | undefined): SendTaskInCallerReqCallItemRetention | null {
   if (ret === undefined) {
     return null;
   }
@@ -1089,10 +1088,6 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     return this.#database.kind === "app";
   }
 
-  #retentionOf(own: Retention | undefined, definition: RetentionInternal | undefined): Retention | RetentionInternal | undefined {
-    return own ?? definition;
-  }
-
   #buildSendItem<I, O, E>(
     def: TaskDefinitionInternal<I, O, E>,
     input: I,
@@ -1110,16 +1105,11 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
       return runLimit;
     }
 
-    // SAFETY: a caller bypassing the public signature may pass a database step task, whose `kind` is "DATABASE_STEP_TASK".
-    const isDatabaseStep = (def as { readonly kind?: string }).kind === "DATABASE_STEP_TASK";
-
     return schemaOk({
       input: encodedInput.value,
       priority: options?.priority ?? null,
       queue: options?.queue?.name ?? null,
-      retention: isDatabaseStep && options?.retention === undefined
-        ? null
-        : encodeRetention(this.#retentionOf(options?.retention, def._retention)),
+      retention: encodeRetention(options?.retention),
       due: encodeDue(options?.delay),
       deadline: encodeTaskDeadline(options?.deadline),
       key: encodeOnce(options?.key),
@@ -1149,7 +1139,7 @@ class HorsiesCallerTransaction<Conn extends CallerConnection> {
     return schemaOk({
       input: encodedInput.value,
       priority: options?.priority ?? null,
-      retention: encodeRetention(this.#retentionOf(options?.retention, def._retention)),
+      retention: encodeRetention(options?.retention),
       due: encodeDue(options?.delay),
       deadline: encodeWorkflowDeadline(options?.deadline),
       key: encodeOnce(options?.key),

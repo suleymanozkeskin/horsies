@@ -66,7 +66,7 @@ async function parkedInWait(app: H.Horsies, run: invariants.AnyWorkflowRunRef, c
   }
 
   return events.slice(opened).some(
-    (entry) => entry.event.kind === "WAKE_UP_ENDED_EVENT" && entry.event.endedHow === "SUSPENDED",
+    (entry) => entry.event.kind === "WAKE_UP_ENDED_EVENT" && entry.event.endedHow === "RE_ARMED",
   );
 }
 

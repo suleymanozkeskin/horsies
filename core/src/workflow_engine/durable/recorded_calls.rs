@@ -19,7 +19,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
+use crate::workflow_engine::durable::invalid_call::{reply_value_not_encoded, InvalidDurableCall};
 use std::cmp::Ordering;
 use std::time::Duration;
 
@@ -78,7 +78,7 @@ mod read;
 mod send_start;
 mod signal_or_start;
 
-use send_start::{deployment_code_of, deployment_quarantine};
+use send_start::{deployment_cause_end, deployment_code_of};
 
 pub use command::{RecordedTaskRunCancel, RecordedWorkflowCommand};
 pub use read::{
@@ -933,8 +933,8 @@ fn signal_digest_parts(
 /// The end of a recorded call of the kind `call` whose signal the send path
 /// did not answer: nothing of the call is recorded. A deployment cause (a
 /// value that the codec does not encode, settings that are not registered)
-/// quarantines the run, as a recorded send or start does; a failure of the
-/// database or a defect ends the wake-up.
+/// ends as [`deployment_cause_end`] says, as for a recorded send or start; a
+/// failure of the database or a defect ends the wake-up.
 fn signal_send_failure(
     step_seq: i32,
     call: StepCallKind,
@@ -944,7 +944,7 @@ fn signal_send_failure(
         SignalSendError::Broker(broker) => DurableBodyError::Broker(broker),
         SignalSendError::OutcomeUnknown { source, .. } => BrokerError::from(source).into(),
         deployment @ (SignalSendError::NotEncodable(_)
-        | SignalSendError::ClusterSettingsNotRegistered) => deployment_quarantine(
+        | SignalSendError::ClusterSettingsNotRegistered) => deployment_cause_end(
             step_seq,
             call,
             deployment_code_of(
@@ -1013,7 +1013,7 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => return self.replayed_reply(&row),
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        let stored_value = self.stored_reply_value(plain_value)?;
+        let stored_value = self.stored_reply_value(step_seq, plain_value)?;
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
@@ -1070,11 +1070,15 @@ impl DurableContext {
         Ok(RecordedReply::Replied)
     }
 
-    /// The reply value `plain_value` as the record stores it.
+    /// The reply value `plain_value` of the step `step_seq` as the record stores it.
     ///
     /// Errors: the call is refused when the value does not encode or is above the
     /// stored value limit.
-    fn stored_reply_value(&self, plain_value: &[u8]) -> Result<Vec<u8>, DurableBodyError> {
+    fn stored_reply_value(
+        &self,
+        step_seq: i32,
+        plain_value: &[u8],
+    ) -> Result<Vec<u8>, DurableBodyError> {
         encode_stored_bytes(
             Some(self.codec.as_ref()),
             plain_value,
@@ -1084,7 +1088,7 @@ impl DurableContext {
             },
             Some(self.stored_value_limit),
         )
-        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_reply_value(&err)))
+        .map_err(|err| reply_value_not_encoded(step_seq, &err))
     }
 
     /// The answer of a replayed reply step. A completed step is the reply:

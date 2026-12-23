@@ -21,6 +21,7 @@
     clippy::unused_result_ok
 )]
 
+use super::call_time::fix_start;
 use super::run_ranges::{run_of_start, RangeNotOpen};
 use super::{
     take_back_apply, InnerTxApplyResult, RelayError, RELEASE_SAVEPOINT_RELAY_APPLY,
@@ -66,10 +67,10 @@ pub(super) async fn apply_held_workflow_command(
     payload: &[u8],
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
-    let Ok((command, origin)) = decode_held_workflow_payload(kind, payload) else {
+    let Ok((mut command, origin)) = decode_held_workflow_payload(kind, payload) else {
         return refused(&CallRefusedAtApply::PayloadMalformed);
     };
-    apply_held_workflow_items(tx, log, kind, command.items(), origin, deadline).await
+    apply_held_workflow_items(tx, log, kind, command.items_mut(), origin, deadline).await
 }
 
 /// Applies prepared workflow start items of `kind` (the decoded held command,
@@ -78,10 +79,11 @@ pub(super) async fn apply_held_workflow_items(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     kind: HeldWorkflowKind,
-    items: &[crate::workflow_engine::start::PreparedWorkflowStart],
+    items: &mut [crate::workflow_engine::start::PreparedWorkflowStart],
     origin: HeldCallOrigin,
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
+    items.iter_mut().for_each(fix_start);
     log.log_script(&SAVEPOINT_RELAY_APPLY);
     tx.run_script(&SAVEPOINT_RELAY_APPLY, deadline)
         .await
@@ -133,10 +135,10 @@ pub(super) async fn apply_held_workflow_rerun(
     payload: &[u8],
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
-    let Ok((command, origin)) = decode_workflow_rerun_payload(payload) else {
+    let Ok((mut command, origin)) = decode_workflow_rerun_payload(payload) else {
         return refused(&CallRefusedAtApply::PayloadMalformed);
     };
-    apply_workflow_rerun_command(tx, log, &command, origin, None, deadline).await
+    apply_workflow_rerun_command(tx, log, &mut command, origin, None, deadline).await
 }
 
 /// Applies one prepared workflow rerun command (the decoded held command, or
@@ -144,11 +146,12 @@ pub(super) async fn apply_held_workflow_rerun(
 pub(super) async fn apply_workflow_rerun_command(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    command: &crate::broker::outbox::WorkflowRerunCommand,
+    command: &mut crate::broker::outbox::WorkflowRerunCommand,
     origin: HeldCallOrigin,
     source_form: Option<WorkflowForm>,
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
+    fix_start(&mut command.start);
     let lineage = origin.rerun_start_lineage(
         command.source.workflow_run_id,
         command.rerun_root_workflow_run_id,

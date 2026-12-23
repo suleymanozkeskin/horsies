@@ -312,8 +312,8 @@ pub enum ConnectionAge {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum LoopWork {
     /// The pool serves a handle without a worker parent (a producer, a tool,
-    /// a child): its statements are bounded by `checkout_wait` (the declared
-    /// `pool_timeout_seconds`) and are caller work.
+    /// a child): its statements have the caller bound of the pool and are
+    /// caller work.
     NoLoops,
     /// The pool serves a worker parent, whose loops prove liveness once per
     /// worker beat interval.
@@ -338,14 +338,14 @@ pub struct PoolPlan {
 /// The declared values that the deadlines of a pool come from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PoolDeadlines {
-    /// The declared `pool_timeout_seconds` of the pool.
-    pub(crate) checkout_wait: Duration,
+    /// The bound of a unit of work for a caller, its checkout included.
+    pub(crate) caller_unit: Duration,
     pub(crate) loop_work: LoopWork,
 }
 
 impl PoolDeadlines {
     fn caller_work_deadline(&self) -> WorkDeadline {
-        WorkDeadline::caller_work(self.checkout_wait)
+        WorkDeadline::caller_work(self.caller_unit)
     }
 
     fn worker_parent_work_deadline(&self) -> WorkDeadline {
@@ -358,7 +358,7 @@ impl PoolDeadlines {
     }
     fn worker_parent_work_deadline_within(&self, budget_left: Duration) -> WorkDeadline {
         match self.loop_work {
-            LoopWork::NoLoops => WorkDeadline::caller_work(self.checkout_wait.min(budget_left)),
+            LoopWork::NoLoops => WorkDeadline::caller_work(self.caller_unit.min(budget_left)),
             LoopWork::WorkerParent { beat_interval } => {
                 WorkDeadline::worker_parent_work(beat_interval.min(budget_left))
             }
@@ -367,7 +367,7 @@ impl PoolDeadlines {
 
     fn worker_parent_work_bound(&self) -> Duration {
         match self.loop_work {
-            LoopWork::NoLoops => self.checkout_wait,
+            LoopWork::NoLoops => self.caller_unit,
             LoopWork::WorkerParent { beat_interval } => beat_interval,
         }
     }
@@ -383,14 +383,14 @@ impl PoolDeadlines {
 
     fn end_write_bound(&self) -> Duration {
         match self.loop_work {
-            LoopWork::NoLoops => self.checkout_wait,
+            LoopWork::NoLoops => self.caller_unit,
             LoopWork::WorkerParent { beat_interval } => beat_interval,
         }
     }
 
     fn end_write_deadline_within(&self, span_left: Duration) -> WorkDeadline {
         match self.loop_work {
-            LoopWork::NoLoops => WorkDeadline::caller_work(self.checkout_wait.min(span_left)),
+            LoopWork::NoLoops => WorkDeadline::caller_work(self.caller_unit.min(span_left)),
             LoopWork::WorkerParent { beat_interval } => {
                 WorkDeadline::end_write(beat_interval, span_left)
             }
@@ -901,7 +901,7 @@ impl CorePool {
         CorePool {
             pool,
             deadlines: PoolDeadlines {
-                checkout_wait: plan.checkout_wait,
+                caller_unit: plan.checkout_wait,
                 loop_work: LoopWork::NoLoops,
             },
             plan,
@@ -928,11 +928,12 @@ impl CorePool {
         self
     }
 
-    /// The pool with the bound `unit` for each unit of work after its
-    /// checkout, for a pool whose checkout may wait for longer than a unit
-    /// ([`PoolPlan::checkout_wait`]). Builds nothing: no unit has started yet.
+    /// The pool with the bound `unit` for each unit of work for a caller. A
+    /// new pool has its longest checkout wait ([`PoolPlan::checkout_wait`]) as
+    /// that bound. The wait for a connection keeps its own bound. Builds
+    /// nothing: no unit has started yet.
     pub(crate) fn with_unit_bound(mut self, unit: Duration) -> CorePool {
-        self.deadlines.checkout_wait = unit;
+        self.deadlines.caller_unit = unit;
         self
     }
 
@@ -972,10 +973,15 @@ impl CorePool {
         self.deadlines.caller_work_deadline()
     }
 
-    /// The bound of [`CorePool::caller_work_deadline`]: the declared
-    /// `pool_timeout_seconds`.
+    /// The bound of [`CorePool::caller_work_deadline`].
     pub(crate) fn caller_work_bound(&self) -> Duration {
-        self.deadlines.checkout_wait
+        self.deadlines.caller_unit
+    }
+
+    /// The longest wait of a checkout for a free connection: the declared
+    /// `pool_timeout_seconds`.
+    pub(crate) fn checkout_wait_bound(&self) -> Duration {
+        self.plan.checkout_wait
     }
 
     /// The deadline of a unit of the worker parent that starts now, before
@@ -988,7 +994,7 @@ impl CorePool {
 
     /// The deadline of one send of the durable end path that starts now,
     /// before its checkout: the shorter of `span_left` and one runner
-    /// heartbeat interval on a worker pool (or `pool_timeout_seconds` on a
+    /// heartbeat interval on a worker pool (or the caller bound on a
     /// pool without worker loops, [`LoopWork::NoLoops`]).
     pub(crate) fn end_write_deadline_within(&self, span_left: Duration) -> WorkDeadline {
         self.deadlines.end_write_deadline_within(span_left)
@@ -997,7 +1003,7 @@ impl CorePool {
     /// The deadline of the creation of one partition that starts now, before
     /// its checkout: `lock_steps` lock waits of `lock_wait` each, then the work
     /// of a unit of the worker parent on a worker pool, or
-    /// `pool_timeout_seconds` on a pool without worker loops.
+    /// the caller bound on a pool without worker loops.
     pub(crate) fn leaf_creation_deadline(
         &self,
         lock_wait: Duration,
@@ -2284,18 +2290,18 @@ mod eviction_tests;
 mod tests {
     use super::*;
 
-    const POOL_TIMEOUT: Duration = Duration::from_secs(30);
+    const CALLER_UNIT: Duration = Duration::from_secs(30);
     const RUNNER_INTERVAL: Duration = Duration::from_secs(2);
 
     fn plan_with(loop_work: LoopWork) -> PoolDeadlines {
         PoolDeadlines {
-            checkout_wait: POOL_TIMEOUT,
+            caller_unit: CALLER_UNIT,
             loop_work,
         }
     }
 
     #[test]
-    fn a_pool_without_worker_loops_gives_every_unit_the_pool_timeout() {
+    fn a_pool_without_worker_loops_gives_every_unit_the_caller_bound() {
         use super::super::deadline::DeadlineClass;
 
         let plan = plan_with(LoopWork::NoLoops);
@@ -2305,9 +2311,9 @@ mod tests {
             plan.end_write_deadline(),
         ] {
             assert_eq!(deadline.class(), DeadlineClass::CallerWork);
-            assert_eq!(deadline.bound(), POOL_TIMEOUT);
+            assert_eq!(deadline.bound(), CALLER_UNIT);
         }
-        assert_eq!(plan.worker_parent_work_bound(), POOL_TIMEOUT);
+        assert_eq!(plan.worker_parent_work_bound(), CALLER_UNIT);
     }
 
     #[test]
@@ -2326,12 +2332,12 @@ mod tests {
         assert_eq!(end.bound(), RUNNER_INTERVAL);
         let caller = plan.caller_work_deadline();
         assert_eq!(caller.class(), DeadlineClass::CallerWork);
-        assert_eq!(caller.bound(), POOL_TIMEOUT);
+        assert_eq!(caller.bound(), CALLER_UNIT);
     }
 
     /// One send of an end write has the runner interval, or the time left in
     /// its span when that is shorter; a pool without worker loops cuts its
-    /// pool timeout to the span left.
+    /// caller bound to the span left.
     #[test]
     fn an_end_write_send_is_bounded_by_the_span_left() {
         use super::super::deadline::DeadlineClass;
@@ -2356,12 +2362,12 @@ mod tests {
             no_loops.end_write_bound(),
             no_loops.end_write_deadline().bound()
         );
-        let cut = no_loops.end_write_deadline_within(POOL_TIMEOUT / 2);
+        let cut = no_loops.end_write_deadline_within(CALLER_UNIT / 2);
         assert_eq!(cut.class(), DeadlineClass::CallerWork);
-        assert_eq!(cut.bound(), POOL_TIMEOUT / 2);
+        assert_eq!(cut.bound(), CALLER_UNIT / 2);
         assert_eq!(
-            no_loops.end_write_deadline_within(POOL_TIMEOUT * 2).bound(),
-            POOL_TIMEOUT
+            no_loops.end_write_deadline_within(CALLER_UNIT * 2).bound(),
+            CALLER_UNIT
         );
     }
 
@@ -2386,14 +2392,14 @@ mod tests {
         );
 
         let no_loops = plan_with(LoopWork::NoLoops);
-        let cut = no_loops.worker_parent_work_deadline_within(POOL_TIMEOUT / 2);
+        let cut = no_loops.worker_parent_work_deadline_within(CALLER_UNIT / 2);
         assert_eq!(cut.class(), DeadlineClass::CallerWork);
-        assert_eq!(cut.bound(), POOL_TIMEOUT / 2);
+        assert_eq!(cut.bound(), CALLER_UNIT / 2);
         assert_eq!(
             no_loops
-                .worker_parent_work_deadline_within(POOL_TIMEOUT * 2)
+                .worker_parent_work_deadline_within(CALLER_UNIT * 2)
                 .bound(),
-            POOL_TIMEOUT
+            CALLER_UNIT
         );
     }
 
@@ -2407,7 +2413,7 @@ mod tests {
         let lock_wait = Duration::from_secs(2);
         let lock_steps = NonZeroU32::new(4).expect("non-zero");
         for (loop_work, work) in [
-            (LoopWork::NoLoops, POOL_TIMEOUT),
+            (LoopWork::NoLoops, CALLER_UNIT),
             (
                 LoopWork::WorkerParent {
                     beat_interval: RUNNER_INTERVAL,

@@ -1242,7 +1242,7 @@ function decodeReturnedOutcomeEnvelope(raw: unknown, depth = 1): SchemaResult<Re
 }
 
 function errorDataNotStoredText(code: string): string {
-  return `the data of the error '${code}' is not stored: it was over the stored value limit, or a version of the definition that declares no data wrote the error`;
+  return `the data of the error '${code}' is not stored: a version of the definition that declares no data wrote the error`;
 }
 
 /**

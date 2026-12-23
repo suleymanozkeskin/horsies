@@ -16,7 +16,9 @@
 //! - Active-segment step loading queries `WHERE step_seq > $segment_first_seq`
 //!   so replay cost is strictly `O(segment)`.
 
-use crate::workflow_engine::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
+use crate::workflow_engine::durable::invalid_call::{
+    step_input_not_encoded, InvalidDurableCall, StepHandleArgument,
+};
 use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::pin::Pin;
@@ -39,7 +41,9 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::HookTargetSpec;
 use crate::broker::registries::WorkflowRunDeadline;
-use crate::broker::terminalization::{end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem};
+use crate::broker::terminalization::{
+    end_task_runs_in_tx, EndBatchOptions, EndTaskRunItem, ErrorDataOverLimit,
+};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{
     AttemptEndedBy, BuiltInCode, DeadlineCause, EndingTaskPolicy, QuarantineReason,
@@ -127,11 +131,11 @@ use crate::workflow_engine::durable::waits::{
 };
 use crate::workflow_engine::durable::{
     lookup_engine_error_code_id_in, lookup_error_code_id_in, persist_durable_publish_in_tx,
-    refuse_undeclarable_end_code, stored_error_code_of, DurableBodyError, DurableBodyResult,
-    DurableHandle, DurablePublishOutcome, DurablePublishWrite, DurableRecordSubtype,
-    DurableStepKind, DurableStepMetadata, DurableStepOutcome, DurableStepState,
-    DurableSuspendReason, DurableSuspendSignal, DurableTurnOutcome, HeldRunNotActive,
-    ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING, ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
+    refuse_undeclarable_end_code, stored_error_code_of, DeferredCallCause, DurableBodyError,
+    DurableBodyResult, DurableHandle, DurablePublishOutcome, DurablePublishWrite,
+    DurableRecordSubtype, DurableStepKind, DurableStepMetadata, DurableStepOutcome,
+    DurableStepState, DurableSuspendReason, DurableSuspendSignal, DurableTurnOutcome,
+    HeldRunNotActive, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING, ERROR_CODE_STOPPED_BY_WORKFLOW_CODE,
     ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH, ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
 };
 use crate::workflow_engine::engine_clock::{
@@ -141,6 +145,7 @@ use crate::workflow_engine::engine_failure::StoppedEngine;
 use crate::workflow_engine::graph_runtime::{
     mint_child_workflow_run_id, mint_step_task_run_id, ChildAtParentEnd, GraphTimerTarget,
 };
+use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
 use crate::workflow_engine::hooks::model::{DeclaredEndHooks, HookRun};
 use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, StoredHookInput};
 use crate::workflow_engine::hooks::run_end::{
@@ -497,7 +502,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              wake_up_state, wake_up_crash_count, wake_up_suspect_count, wake_up_placement, \
              build_stage, origin, hook_index, fired_by, ending_task_policy, ending_cause, \
              retention_class_id, input, result_or_error, key_text, quarantine_detail, trace_carrier, \
-             state_change_seq \
+             state_change_seq, start_priority \
          ) VALUES ( \
              $1, $2, $3, $4, NULL, \
              $5, NULL, NULL, \
@@ -512,7 +517,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
              1::smallint, NULL, NULL, NULL, $13, $14, \
              1::smallint, 0::smallint, 0::smallint, 1::smallint, \
              $15, 3::smallint, NULL, NULL, NULL, NULL, \
-             $16, $17, NULL, NULL, NULL, horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND r.retention_class_id = $16), horsies.horsies_step_span_id($3, $9)), 1 \
+             $16, $17, NULL, NULL, NULL, horsies.horsies_span_carrier((SELECT r.run_trace_id FROM horsies.horsies_workflow_runs r WHERE r.id = $3 AND r.retention_class_id = $16), horsies.horsies_step_span_id($3, $9)), 1, $19 \
          ) \
          ON CONFLICT (id, retention_class_id) DO NOTHING \
          RETURNING id, parent_workflow_run_id, origin, form, workflow_version_id, started_at, parent_step_seq \
@@ -553,6 +558,7 @@ static INSERT_CHILD_WORKFLOW_RUN_WITH_FEED: TypedStatement = TypedStatement::new
         ParameterType::Int2,        // $16 retention_class_id
         ParameterType::Bytea,       // $17 input
         ParameterType::Timestamptz, // $18 deadline (the version's run deadline)
+        ParameterType::Int2,        // $19 start_priority
     ],
 );
 
@@ -995,6 +1001,7 @@ pub(super) struct DurableRunRow {
     pub(super) workflow_version_id: i32,
     pub(super) pending_version_id: Option<i32>,
     pub(super) state: i16,
+    pub(super) pause_reason: Option<i16>,
     pub(super) intended_end: Option<i16>,
     pub(super) ending_task_policy: Option<i16>,
     pub(super) depth: i16,
@@ -1006,6 +1013,8 @@ pub(super) struct DurableRunRow {
     pub(super) next_ended_rank: i32,
     pub(super) segment: i32,
     pub(super) segment_first_seq: i32,
+    /// The step limit of the segment; none while its body did not run.
+    pub(super) segment_step_limit: Option<i16>,
     pub(super) wake_up_state: i16,
     pub(super) wake_up_worker_id: Option<i32>,
     pub(super) wake_up_generation: Option<i64>,
@@ -1506,8 +1515,7 @@ impl DurableContext {
         let encoded_input = match encoded {
             Ok(encoded) => encoded,
             Err(err) => {
-                let refused =
-                    DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err));
+                let refused = step_input_not_encoded(step_seq, &err);
                 return Err(self.refusal_on_an_active_run(refused).await);
             }
         };
@@ -2084,8 +2092,7 @@ impl DurableContext {
         let encoded_input = match encoded {
             Ok(encoded) => encoded,
             Err(err) => {
-                let refused =
-                    DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err));
+                let refused = step_input_not_encoded(step_seq, &err);
                 return Err(self.refusal_on_an_active_run(refused).await);
             }
         };
@@ -2386,12 +2393,7 @@ impl DurableContext {
                 }
             }
 
-            let req_digest = workflow_request_digest(
-                &req.workflow_name,
-                child_version_num,
-                &req.plain_input,
-                &[],
-            );
+            let req_digest = workflow_request_digest(&req.workflow_name, &req.plain_input, &[]);
             let (child_seg, child_first_seq, child_build_stage): (
                 Option<i32>,
                 Option<i32>,
@@ -2445,6 +2447,7 @@ impl DurableContext {
                     .value(&self.wake_up.retention_class_id())
                     .value(&encoded_input)
                     .value(&resolved_deadline)
+                    .value(&req.priority_override)
                     .finish(),
                 deadline,
             )
@@ -4116,6 +4119,9 @@ impl DurableContext {
                 self.cursor.arm_suspend_before_inline_retry(signal.clone());
                 Err(DurableBodyError::Suspend(signal))
             }
+            InlineStepOutcome::ReleasedAtWorkerStop { step_seq } => {
+                Err(DurableBodyError::WakeUpTimeLimit { step_seq })
+            }
             InlineStepOutcome::LostClaim => Err(DurableBodyError::LostClaim),
             InlineStepOutcome::RunAbsent => Err(DurableBodyError::RunAbsent),
         }
@@ -4638,8 +4644,7 @@ impl DurableContext {
         let encoded_input = match encoded {
             Ok(encoded) => encoded,
             Err(err) => {
-                let refused =
-                    DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err));
+                let refused = step_input_not_encoded(step_seq, &err);
                 return Err(self.refusal_on_an_active_run(refused).await);
             }
         };
@@ -5649,6 +5654,7 @@ where
                 sup_leaf: &sup_leaf,
                 begun,
                 look: &look,
+                declared_step_limit: declared_step_limit(options.max_steps_per_segment),
                 kept_front: &options.kept_front,
                 deadline,
             },
@@ -5762,8 +5768,27 @@ where
 
     // Decode active-segment input bytes through ValueCodec.
     let decoded_input = match durable_run_input(&pool, log, &run, options.codec.as_ref()).await? {
-        Ok(bytes) => bytes,
-        Err(err) => {
+        DurableRunInput::Decoded(bytes) => bytes,
+        DurableRunInput::CodecFailed(cause) => {
+            tracing::warn!(
+                workflow_run_id = %begun.workflow_run_id,
+                wake_up_generation = begun.claim_generation,
+                error = %cause,
+                "the input of a durable run did not decode ({cause})"
+            );
+            return Ok(DurableWakeUpReport {
+                outcome: end_wake_up_of_deferred_call(
+                    &pool,
+                    log,
+                    begun,
+                    DeferredCallCause::ValueCodecRefused,
+                    phase1_steps_recorded,
+                )
+                .await?,
+                segment: loaded_segment,
+            });
+        }
+        DurableRunInput::Unreadable(err) => {
             let detail = QuarantineDetail::record_unreadable(
                 UnreadableRecord::RunInput,
                 &format!("failed to decode durable run input: {err}"),
@@ -5803,16 +5828,18 @@ where
         }
         LingerWindow::Closed => {}
     }
-    let max_cap = options
-        .max_steps_per_segment
-        .clamp(1, MAX_STEPS_PER_SEGMENT_MAXIMUM as i32);
     let mut cursor = ReplayCursor::new(
         run.segment,
         run.segment_first_seq,
-        Some(max_cap),
+        Some(i32::from(declared_step_limit(
+            options.max_steps_per_segment,
+        ))),
         steps,
         outcomes,
     );
+    if let Some(stored) = run.segment_step_limit {
+        cursor.keep_stored_step_limit(i32::from(stored));
+    }
     cursor.set_cancelled_step_causes(cancelled_step_causes);
 
     let context = DurableContext {
@@ -6174,15 +6201,15 @@ where
                             },
                             segment: loaded_segment,
                         }),
-                        Ok(SegmentTransitionOutcome::QuarantinedVersionNotRegistered {
-                            ..
-                        }) => Ok(DurableWakeUpReport {
-                            outcome: DurableTurnOutcome::Quarantined {
-                                reason: QuarantineReason::NewSegmentVersionNotRegistered,
-                                steps_recorded: total_steps_recorded,
-                            },
-                            segment: loaded_segment,
-                        }),
+                        Ok(SegmentTransitionOutcome::Quarantined { reason }) => {
+                            Ok(DurableWakeUpReport {
+                                outcome: DurableTurnOutcome::Quarantined {
+                                    reason,
+                                    steps_recorded: total_steps_recorded,
+                                },
+                                segment: loaded_segment,
+                            })
+                        }
                         Ok(SegmentTransitionOutcome::LostClaim) => Ok(DurableWakeUpReport {
                             outcome: DurableTurnOutcome::LostClaim,
                             segment: loaded_segment,
@@ -6355,13 +6382,31 @@ struct DeclaredEndError<'a> {
     data_plain: Option<&'a [u8]>,
 }
 
+/// The size of the error data `plain` of the run when it is above its stored value limit
+/// once the codec encoded it. Calls the codec.
+fn error_data_over_limit(ctx: &DurableContext, plain: &[u8]) -> Option<ErrorDataOverLimit> {
+    let context = CodecContext {
+        root: CodecRoot::workflow_run(ctx.root_workflow_run_id),
+        role: CodecRole::ErrorData,
+    };
+    let limit = Some(ctx.stored_value_limit);
+    match encode_stored_bytes(Some(ctx.codec.as_ref()), plain, &context, limit) {
+        Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
+            Some(ErrorDataOverLimit {
+                actual_bytes: actual,
+                limit_bytes: limit,
+            })
+        }
+        Ok(_) | Err(_) => None,
+    }
+}
+
 /// The stored form of the end that a body returned: its result, or its failure with the
-/// code, the message and the error data. `None`: the end has no value. Error data above
-/// the stored value limit is left out, as the end of a task run leaves it out
-/// (`broker::terminalization`). Calls the codec; writes nothing.
+/// code, the message and the error data. `None`: the end has no value. The caller
+/// replaced a value above the stored value limit with the failure `RESULT_TOO_LARGE`.
+/// Calls the codec; writes nothing.
 ///
-/// Errors: the quarantine of a run whose value the codec does not encode for another cause
-/// than its size.
+/// Errors: the quarantine of a run whose value the codec does not encode.
 fn stored_end_of_return(
     ctx: &DurableContext,
     intended_end: i16,
@@ -6396,11 +6441,10 @@ fn stored_end_of_return(
     else {
         return Ok(None);
     };
-    let data_stored = match data_plain.map(|plain| encode(plain, CodecRole::ErrorData)) {
-        None | Some(Err(ValueCodecError::StoredSizeExceeded { .. })) => None,
-        Some(Ok(stored)) => Some(stored),
-        Some(Err(cause)) => return Err(refused("the error data", cause)),
-    };
+    let data_stored = data_plain
+        .map(|plain| encode(plain, CodecRole::ErrorData))
+        .transpose()
+        .map_err(|cause| refused("the error data", cause))?;
     Ok(Some(encode_step_error_envelope(
         code,
         message,
@@ -6425,6 +6469,19 @@ async fn settle_durable_terminal_return(
     steps_recorded: i32,
     notice_pump: Option<&Arc<OpenPools>>,
 ) -> Result<DurableTurnOutcome, BrokerError> {
+    // Error data above the limit ends the run as a result above the limit does.
+    let too_large = error_spec.and_then(|error| {
+        let over = error_data_over_limit(ctx, error.data_plain?)?;
+        Some(over.message_of(error.code))
+    });
+    let error_spec = match &too_large {
+        Some(message) => Some(DeclaredEndError {
+            code: BuiltInCode::ResultTooLarge.as_str(),
+            message: Some(message.as_str()),
+            data_plain: None,
+        }),
+        None => error_spec,
+    };
     let stored_end = stored_end_of_return(ctx, intended_end, plain_output, error_spec);
     if stored_end.is_err() {
         // The refused value quarantines the run, and a quarantine waits for the rounds.
@@ -6987,10 +7044,10 @@ pub(super) async fn load_durable_run_row_in(
     let sql = format!(
         "SELECT \
              id, root_workflow_run_id, parent_workflow_run_id, \
-             workflow_version_id, pending_version_id, state, \
+             workflow_version_id, pending_version_id, state, pause_reason, \
              intended_end, ending_task_policy, depth, origin, \
              open_steps, failed_steps, next_ended_rank, \
-             segment, segment_first_seq, \
+             segment, segment_first_seq, segment_step_limit, \
              wake_up_state, wake_up_worker_id, wake_up_generation, \
              wake_up_placement, run_limit_id, limit_key_digest, \
              input, result_or_error, end_window_ends_at, trace_id, trace_carrier, \
@@ -7043,6 +7100,7 @@ pub(super) async fn load_durable_run_row_in(
         workflow_version_id: get_col(row, LOAD_DURABLE_RUN_ROW, "workflow_version_id")?,
         pending_version_id: get_col(row, LOAD_DURABLE_RUN_ROW, "pending_version_id")?,
         state,
+        pause_reason: get_col(row, LOAD_DURABLE_RUN_ROW, "pause_reason")?,
         intended_end: get_col(row, LOAD_DURABLE_RUN_ROW, "intended_end")?,
         ending_task_policy: get_col(row, LOAD_DURABLE_RUN_ROW, "ending_task_policy")?,
         depth: get_col(row, LOAD_DURABLE_RUN_ROW, "depth")?,
@@ -7051,6 +7109,7 @@ pub(super) async fn load_durable_run_row_in(
         next_ended_rank: get_col(row, LOAD_DURABLE_RUN_ROW, "next_ended_rank")?,
         segment,
         segment_first_seq,
+        segment_step_limit: get_col(row, LOAD_DURABLE_RUN_ROW, "segment_step_limit")?,
         wake_up_state: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_state")?,
         wake_up_worker_id: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_worker_id")?,
         wake_up_generation: get_col(row, LOAD_DURABLE_RUN_ROW, "wake_up_generation")?,
@@ -7065,6 +7124,14 @@ pub(super) async fn load_durable_run_row_in(
         schedule_name: get_col(row, LOAD_DURABLE_RUN_ROW, "schedule_name")?,
         lineage: RunLineage::of_row(row, LOAD_DURABLE_RUN_ROW)?,
     }))
+}
+
+/// The step limit of a segment that the build declares, in the range of its
+/// column. Pure.
+fn declared_step_limit(max_steps_per_segment: i32) -> i16 {
+    let limit = max_steps_per_segment.clamp(1, MAX_STEPS_PER_SEGMENT_MAXIMUM as i32);
+    i16::try_from(limit)
+        .unwrap_or_else(|_| unreachable!("the largest step limit of a segment fits a smallint"))
 }
 
 /// The origin and the state code of the row of `workflow_run_id`: the state is
@@ -7140,19 +7207,30 @@ pub(super) async fn load_child_run_row_in(
         result_or_error: get_col(row, LOAD_CHILD_RUN_ROW, "result_or_error")?,
     }))
 }
+/// What the read of the input of a run gave.
+enum DurableRunInput {
+    /// The plain JSON of the input.
+    Decoded(Vec<u8>),
+    /// The codec of this worker failed or is not configured. The stored input
+    /// says nothing about it: a worker whose codec works can read it.
+    CodecFailed(ValueCodecError),
+    /// The stored input does not read, with any codec.
+    Unreadable(String),
+}
 
 /// The input that the body of `run` receives: the stored input decoded with
 /// `codec` under its context (a scheduled run's first segment: its schedule's
 /// synthetic root); for a hook workflow run (origin 6), the end hook input
 /// text that its stored reference resolves to, in a snapshot of its own (each
-/// wake-up resolves it again). Errors: a failed statement (outer); a value
-/// that cannot be read, with its cause (inner).
+/// wake-up resolves it again).
+///
+/// Errors: a failed statement.
 async fn durable_run_input(
     pool: &CorePool,
     log: StatementLog,
     run: &DurableRunRow,
     codec: &dyn ValueCodec,
-) -> Result<Result<Vec<u8>, String>, BrokerError> {
+) -> Result<DurableRunInput, BrokerError> {
     let owner = StoredInputOwner {
         workflow_run_id: run.id,
         root_workflow_run_id: run.root_workflow_run_id,
@@ -7167,12 +7245,28 @@ async fn durable_run_input(
                 reference: &run.input,
             };
             let text = resolve_end_hook_input_text(pool, log, stored, Some(codec)).await?;
-            Ok(text.map_err(|cause| cause.to_string()))
+            Ok(match text {
+                Ok(plain) => DurableRunInput::Decoded(plain),
+                Err(EndHookInputTextError::ValueNotDecoded { cause, .. })
+                    if cause.is_failure_of_the_codec() =>
+                {
+                    DurableRunInput::CodecFailed(cause)
+                }
+                Err(
+                    cause @ (EndHookInputTextError::ValueNotDecoded { .. }
+                    | EndHookInputTextError::ValueErased { .. }),
+                ) => DurableRunInput::Unreadable(cause.to_string()),
+            })
         }
-        StoredInputForm::Value(context) => {
-            Ok(decode_stored_bytes(Some(codec), &run.input, &context)
-                .map_err(|cause| cause.to_string()))
-        }
+        StoredInputForm::Value(context) => Ok(
+            match decode_stored_bytes(Some(codec), &run.input, &context) {
+                Ok(plain) => DurableRunInput::Decoded(plain),
+                Err(cause) if cause.is_failure_of_the_codec() => {
+                    DurableRunInput::CodecFailed(cause)
+                }
+                Err(cause) => DurableRunInput::Unreadable(cause.to_string()),
+            },
+        ),
     }
 }
 

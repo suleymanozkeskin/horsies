@@ -143,7 +143,7 @@ input of a graph whose input has a `NodeValue` field, and in a test that calls a
 ## Graph Signals, Sleeps and Joins
 
 - `g.signal_wait(id, SIGNAL.arrival(), until)` waits for the next signal of that name in the run, or for `until`. A graph signal has no reply type (`Signal<P, Infallible>`). A graph cannot wait for the end request.
-- `g.sleep(id, until)` suspends the node until a duration passes or an instant arrives.
+- `g.sleep(id, until)` suspends the node until a duration passes or an instant arrives. A sleep that becomes ready while the run is paused starts at the resume, so its length counts from the resume.
 - `g.join(id, join)` names a reusable join as a node. The node runs no work; it completes when the join holds.
 - `g.publish_as(&node, VALUE)` publishes the output of a node as the named published value `VALUE`, a `PublishedValue<T>` of the value type `T` of the node.
 

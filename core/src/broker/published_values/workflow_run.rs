@@ -319,7 +319,7 @@ fn published_of_row(
 /// payload, or the output of a task or a child step. Pure.
 ///
 /// Errors: a kind outside its CHECK, or one that publishes no value.
-pub(super) fn stored_role(step: &str, kind_code: i16) -> Result<CodecRole, ContractBreach> {
+pub(crate) fn stored_role(step: &str, kind_code: i16) -> Result<CodecRole, ContractBreach> {
     let Some(kind) = DurableStepKind::from_db_code(kind_code) else {
         return Err(ContractBreach::outside_its_set(step, "kind", kind_code));
     };

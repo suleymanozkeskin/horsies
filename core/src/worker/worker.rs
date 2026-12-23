@@ -54,6 +54,7 @@ use crate::worker::finalize_batch::{
 use crate::worker::held_claims::HeldClaims;
 use crate::worker::held_ends::{ClaimGate, HeldEnds};
 use crate::worker::liveness::EndPathStop;
+use crate::worker::locked_runs::LockedRuns;
 use crate::worker::own_stop::{write_own_stop, OwnStopWrite};
 use crate::worker::probation::{
     classify_child_exit_with_wake_ups, record_child_process_incident, ChildExitTrigger,
@@ -74,8 +75,8 @@ use crate::worker::worker_state::{
     write_worker_state_snapshot, WorkerStateError, WorkerStateSnapshot,
 };
 use crate::workflow_engine::wake_up::{
-    reconcile_worker_claimed_wake_ups, release_unreached_wake_up, ReconciledWorkerWakeUps,
-    WakeUpPolicy, WakeUpReleaseOutcome,
+    give_back_unbegun_wake_up, reconcile_worker_claimed_wake_ups, release_unreached_wake_up,
+    ReconciledWorkerWakeUps, WakeUpPolicy, WakeUpReleaseOutcome,
 };
 
 /// How many renewals of a held claim fit in its claim lease.
@@ -473,11 +474,16 @@ pub enum WorkerCoordinatorError {
 /// Cohesive 0.9.0 worker parent coordinator wiring claim -> parent batch begin
 /// -> the one settle of a child exit -> unified 64-item end batch -> recovery.
 mod attempt_confirmations;
+mod isolated_routes;
 mod unsettled_attempts;
 mod wake_up_ends;
+mod withdrawn_versions;
 
 pub use attempt_confirmations::{AttemptConfirmationBegin, ConfirmationBeginError};
+pub(crate) use isolated_routes::WaitingIsolatedRoute;
 pub use wake_up_ends::KeptWakeUpBegin;
+pub(crate) use withdrawn_versions::VersionWithdrawn;
+use withdrawn_versions::WithdrawnVersions;
 
 /// Records that errors after committed wake-up claims, begins or end
 /// writes left claimed entries to reconcile at the start of a claim pass,
@@ -565,6 +571,9 @@ pub struct WorkerCoordinator {
     isolated_routes: HashMap<i16, i32>,
     registered_bodies: RegisteredTaskBodies,
     wake_up_routes: Vec<WakeUpClaimRouteInput>,
+    /// The workflow versions whose code a child of this worker does not have:
+    /// the worker claims no wake-up of them any more.
+    withdrawn_versions: WithdrawnVersions,
     registered_workflow_versions: RegisteredWorkflowVersions,
     segment_limits: HashMap<(String, i16), crate::broker::registries::SegmentStepLimit>,
     wake_up_policy: Option<WakeUpPolicy>,
@@ -585,6 +594,9 @@ pub struct WorkerCoordinator {
     /// The errors after committed wake-up claims, begins or end writes that
     /// the next claim pass reconciles.
     wake_up_reconcile: WakeUpReconcile,
+    /// The runs whose claimed wake-ups this worker gave back because another
+    /// session holds them.
+    locked_runs: LockedRuns,
     pass_memory: Mutex<ReaperPassMemory>,
     reaper_options: ReaperPassOptions,
 }
@@ -634,6 +646,7 @@ impl WorkerCoordinator {
             isolated_routes: config.isolated_routes,
             registered_bodies: config.registered_bodies,
             wake_up_routes: config.wake_up_routes,
+            withdrawn_versions: WithdrawnVersions::default(),
             registered_workflow_versions: config.registered_workflow_versions,
             segment_limits: config.segment_limits,
             wake_up_policy: config.wake_up_policy,
@@ -648,6 +661,7 @@ impl WorkerCoordinator {
             learned_skips: Mutex::new(LearnedSkips::new()),
             live_wake_ups: config.live_wake_ups,
             wake_up_reconcile: WakeUpReconcile::default(),
+            locked_runs: LockedRuns::default(),
             pass_memory: Mutex::new(ReaperPassMemory::new()),
             reaper_options: config.reaper_options,
         }
@@ -1185,6 +1199,7 @@ impl WorkerCoordinator {
             .wake_up_routes
             .iter()
             .filter(|route| modes.contains(&route.execution_mode))
+            .filter(|route| !self.withdrawn_versions.holds(route.workflow_version_id))
             .cloned()
             .collect();
         let Some(free_seats_nz) = NonZeroUsize::new(free_seats) else {
@@ -1221,6 +1236,14 @@ impl WorkerCoordinator {
         .inspect_err(|_| {
             self.note_wake_up_claim_reconcile_needed();
         })?;
+        if pass.left_claimed {
+            self.note_wake_up_claim_reconcile_needed();
+        }
+        for begun in &pass.ready_to_dispatch {
+            self.locked_runs.began(begun.workflow_run_id);
+        }
+        self.give_back_wake_ups_behind_a_lock(&pass.behind_a_lock)
+            .await;
 
         Ok(WorkerWakeUpClaimTurn {
             ready_to_dispatch: pass.ready_to_dispatch,
@@ -1233,6 +1256,39 @@ impl WorkerCoordinator {
             cut_at_stop: pass.cut_at_stop,
             left: pass.left,
         })
+    }
+
+    /// Gives back the claimed wake-ups `claimed`, whose runs another session
+    /// holds: each is due again after the delay of its run ([`LockedRuns`]). A
+    /// claim that is not given back stays claimed until its claim lease ends; no
+    /// reconcile waits for the lock of its run.
+    async fn give_back_wake_ups_behind_a_lock(&self, claimed: &[ClaimedWakeUp]) {
+        for entry in claimed {
+            let (run, generation) = (entry.workflow_run_id, entry.claim_generation);
+            let delay = self.locked_runs.delay_of(run, StdInstant::now());
+            let (pool, log, worker_id) = (&self.main_pool, self.log, self.worker_id);
+            let given =
+                give_back_unbegun_wake_up(pool, log, run, worker_id, generation, delay).await;
+            match given {
+                Ok(answer) => tracing::warn!(
+                    workflow_run_id = %run,
+                    wake_up_generation = generation,
+                    ?answer,
+                    "another session holds workflow run {run}, so its wake-up did not begin; it \
+                     is due again in {delay:?}"
+                ),
+                Err(error) => tracing::warn!(
+                    workflow_run_id = %run,
+                    wake_up_generation = generation,
+                    %error,
+                    "another session holds workflow run {run}, and the claim of its wake-up was \
+                     not given back ({error}); it waits for the end of the claim lease"
+                ),
+            }
+        }
+        if !claimed.is_empty() {
+            self.poke_owed_notices();
+        }
     }
 
     /// Releases the begun wake-up `wake_up` that no child took: back to
@@ -1927,7 +1983,6 @@ mod tests {
             &AppendOutputChunkRequest {
                 fence: fence0,
                 retention_class_id: fx.period_14d_class,
-                seq: 1,
                 data: b"step-1-log".to_vec(),
                 codec_root: CodecRoot::task_run(fence0.task_run_id),
             },

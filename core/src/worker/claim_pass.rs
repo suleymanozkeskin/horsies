@@ -88,6 +88,8 @@ use crate::workflow_engine::wake_up::{
 #[cfg(test)]
 mod broken_row_tests;
 #[cfg(test)]
+mod locked_run_tests;
+#[cfg(test)]
 mod tests;
 
 /// Delay applied when releasing an attempt whose task body is absent, whose
@@ -142,6 +144,13 @@ impl RegisteredTaskBodies {
         Self {
             by_id: ids.into_iter().collect(),
         }
+    }
+
+    /// The tasks that the worker has a body for, in id order. Pure.
+    pub fn task_name_ids(&self) -> Vec<i32> {
+        let mut ids: Vec<i32> = self.by_id.keys().copied().collect();
+        ids.sort_unstable();
+        ids
     }
 
     /// Where the attempts of the task `task_name_id` that wait on a route of
@@ -1872,6 +1881,12 @@ pub struct WakeUpClaimPassOutcome {
     /// The claimed entries that the pass did not begin because the worker
     /// stops: the worker releases each.
     pub unbegun: Vec<ClaimedWakeUp>,
+    /// The claimed entries whose begin waited for the lock of the run until the
+    /// bound of the begin: the worker gives each back.
+    pub behind_a_lock: Vec<ClaimedWakeUp>,
+    /// A begin failed after others began: it and the entries after it stay
+    /// claimed, and the worker reconciles them.
+    pub left_claimed: bool,
     pub released_unserved_version_ids: Vec<i32>,
     pub reconciled_without_dispatch: usize,
     /// The claims whose begin left nothing to run and nothing that is due again
@@ -1902,10 +1917,15 @@ pub struct WakeUpClaimPassOutcome {
 /// breach is logged. Once the stop is requested, the pass begins no entry any
 /// more, and the entries claimed and not begun are in `unbegun`.
 ///
+/// An entry whose run another session holds goes to `behind_a_lock`, and the
+/// pass goes on with the next one.
+///
 /// Errors: the claim, the probe, a release or a begin failed
-/// ([`BrokerError`]); the entries claimed and not yet begun stay claimed by
-/// the worker. The worker reconciles them at the start of its next claim
-/// pass, after a listener reconnect, or the reaper releases them.
+/// ([`BrokerError`]) and the pass began nothing; the entries claimed and not yet
+/// begun stay claimed by the worker. The worker reconciles them at the start of
+/// its next claim pass, after a listener reconnect, or the reaper releases them.
+/// After such a failure of a later entry the pass gives what it began, with
+/// `left_claimed`.
 pub async fn run_wake_up_claim_and_begin_pass(
     pool: &CorePool,
     log: StatementLog,
@@ -1968,11 +1988,34 @@ pub async fn run_wake_up_claim_and_begin_pass(
             outcome.unbegun.extend(entries);
             break;
         }
-        begins
+        let begun = begins
             .begin_claimed(entry, &mut unserved_seen, &mut outcome)
-            .await?;
+            .await;
+        match begun {
+            Ok(()) => {}
+            Err(error) if outcome.holds_nothing_for_the_worker() => return Err(error),
+            Err(error) => {
+                tracing::warn!(
+                    %error,
+                    "a claimed wake-up did not begin ({error}); the worker runs the wake-ups \
+                     that began before it, and reconciles the others"
+                );
+                outcome.left_claimed = true;
+                break;
+            }
+        }
     }
     Ok(outcome)
+}
+
+impl WakeUpClaimPassOutcome {
+    /// Whether an error can take the place of this outcome: the worker has
+    /// nothing to run and nothing to give back. Pure.
+    fn holds_nothing_for_the_worker(&self) -> bool {
+        self.ready_to_dispatch.is_empty()
+            && self.confirmations.is_empty()
+            && self.behind_a_lock.is_empty()
+    }
 }
 
 /// What the begins of one wake-up claim pass share.
@@ -1990,8 +2033,9 @@ impl WakeUpBegins<'_> {
     /// Begins the claimed `entry` into `outcome`: a fresh-process
     /// confirmation of a served version is kept not begun; an entry of a
     /// version that this worker does not serve is released unhosted; a
-    /// begun one is ready to dispatch; every other answer of the begin is
-    /// counted as reconciled without dispatch.
+    /// begun one is ready to dispatch; one whose run another session holds goes
+    /// to the entries behind a lock; every other answer of the begin is counted
+    /// as reconciled without dispatch.
     ///
     /// Errors: a release or the begin failed ([`BrokerError`]).
     async fn begin_claimed(
@@ -2044,7 +2088,15 @@ impl WakeUpBegins<'_> {
                 crash_limit: self.crash_limit,
             },
         )
-        .await?;
+        .await;
+        let begin_res = match begin_res {
+            Ok(answer) => answer,
+            Err(error) if error.waited_in_the_server() => {
+                outcome.behind_a_lock.push(entry);
+                return Ok(());
+            }
+            Err(error) => return Err(error),
+        };
         crash_site(CrashPoint::AfterWakeUpBeginCommit);
         self.note_begin(entry, begin_res, unserved_seen, outcome);
         Ok(())

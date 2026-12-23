@@ -59,7 +59,7 @@ def wait_step_number(consumed: int) -> int:
 
 
 async def parked_in_wait(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, consumed: int) -> bool:
-    """The run took `consumed` replies, opened its next wait, and its wake-up then ended SUSPENDED: it holds no seat."""
+    """The run took `consumed` replies, opened its next wait, and its wake-up then ended RE_ARMED: it holds no seat."""
     number = wait_step_number(consumed)
     events = [event for _, event in await inv.history(app, run)]
     opened = [
@@ -69,7 +69,7 @@ async def parked_in_wait(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunR
     if not opened:
         return False
     return any(
-        isinstance(event, horsies.WakeUpEndedEvent) and event.ended_how is horsies.WakeUpEndCode.SUSPENDED
+        isinstance(event, horsies.WakeUpEndedEvent) and event.ended_how is horsies.WakeUpEndCode.RE_ARMED
         for event in events[opened[0] :]
     )
 

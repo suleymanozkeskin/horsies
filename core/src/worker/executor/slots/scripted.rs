@@ -1342,7 +1342,10 @@ fn board_lines(board: &PoolBoard) -> Vec<String> {
             SlotPhase::Serving { pid, .. } | SlotPhase::Closing { pid, .. } => {
                 lines.push(format!("    {}", process_line(pid.as_pid_t())));
             }
-            SlotPhase::Booting | SlotPhase::Retiring | SlotPhase::Down(_) => {}
+            SlotPhase::NoChildNeeded
+            | SlotPhase::Booting
+            | SlotPhase::Retiring
+            | SlotPhase::Down(_) => {}
         }
         match board.draining_child(index) {
             DrainingChild::Closing { pid, runs } => lines.push(format!(
@@ -1448,7 +1451,10 @@ fn stat_fields(stat: &str) -> String {
 pub(super) fn serving_pid(board: &PoolBoard, index: usize) -> Option<ProcessId> {
     match board.phase(index) {
         SlotPhase::Serving { pid, .. } | SlotPhase::Closing { pid, .. } => Some(pid),
-        SlotPhase::Booting | SlotPhase::Retiring | SlotPhase::Down(_) => None,
+        SlotPhase::NoChildNeeded
+        | SlotPhase::Booting
+        | SlotPhase::Retiring
+        | SlotPhase::Down(_) => None,
     }
 }
 

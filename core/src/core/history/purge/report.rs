@@ -160,6 +160,26 @@ pub struct PurgePassReport {
 }
 
 impl PurgePassReport {
+    /// Whether the pass stopped at the bound of a range, so more of its ended runs
+    /// can wait. Each pass goes on behind the last run that it handled, so passes
+    /// that follow each other at once come to the end of the range. Pure.
+    pub fn stopped_at_a_bound(&self) -> bool {
+        self.ranges.iter().any(|outcome| match outcome {
+            RangePurgeOutcome::Purged(purged) => match purged.end {
+                PurgeEnd::BoundSpent => true,
+                PurgeEnd::CandidatesExhausted
+                | PurgeEnd::RangeLockHeldByAnotherSession
+                | PurgeEnd::RangeLeftPurgeStates => false,
+            },
+            RangePurgeOutcome::SealLockHeldByAnotherSession { .. }
+            | RangePurgeOutcome::ClosedWithoutLiveWork { .. }
+            | RangePurgeOutcome::NoLongerEligible { .. }
+            | RangePurgeOutcome::LeafNotAttached { .. }
+            | RangePurgeOutcome::IndexBuildWaitedForOlderTransactions { .. }
+            | RangePurgeOutcome::IndexWorkHeldByAnotherWorker { .. } => false,
+        })
+    }
+
     /// The sum of the counts of every purged range of the pass. Pure.
     pub fn totals(&self) -> PurgedCounts {
         self.ranges

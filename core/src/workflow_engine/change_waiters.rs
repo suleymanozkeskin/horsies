@@ -41,7 +41,9 @@ use crate::broker::core_rows::{
     checkout_reserved, column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::history_reads::read_stored_task_run_state_in_tx;
+use crate::broker::history_reads::{read_stored_task_run_state_in_tx, tree_root_in};
+use crate::broker::published_values::stored_role;
+use crate::broker::value_tree_root::TaskRunTreeFacts;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, hold_leaf_in, read_stored_workflow_run_state_in_tx, LeafPresence,
     StepFailureCode, WorkflowAbsenceReason, WorkflowRunLocation,
@@ -51,6 +53,7 @@ use crate::catalog::{
 };
 use crate::core::defaults::{CHANGE_NOTICE_BATCH, CHANGE_WAITER_BATCH};
 use crate::core::lifecycle::MAX_TASK_ATTEMPTS;
+use crate::core::value_codec::{CodecRole, CodecRoot};
 use crate::db::{
     CorePool, IsolationLevel, ParameterBinder, ParameterType, Row, Transaction, TypedStatement,
     WorkDeadline,
@@ -281,6 +284,8 @@ pub enum ObservedFact {
         /// The registered name id of the value: the other part of the token of the member's next wait.
         value_name_id: i32,
         stored_value: Vec<u8>,
+        /// The role that `stored_value` was encoded under: the kind of the step that published it decides it.
+        codec_role: CodecRole,
         codec_root: Uuid,
     },
     TaskEnded {
@@ -291,12 +296,17 @@ pub enum ObservedFact {
         /// Held exactly when `outcome` is `Failed`.
         failure: Option<TaskEndFailure>,
         stored_result: Option<Vec<u8>>,
+        /// The codec root of `stored_result` and of the error data: the root of the tree of the task run, which can be
+        /// another run.
+        codec_root: CodecRoot,
     },
     TaskPublished {
         publish_count: i32,
         /// The registered name id of the value: the other part of the token of the member's next wait.
         value_name_id: i32,
         stored_value: Vec<u8>,
+        /// The root of the tree of the task run, which can be another run.
+        codec_root: CodecRoot,
     },
 }
 
@@ -593,10 +603,13 @@ fn workflow_fact_sql(leaves: &WorkflowRunLeaves) -> String {
     format!(
         "SELECT w.state, w.state_change_seq, w.root_workflow_run_id, w.ended_at, w.result_or_error, \
                 pv.step_seq AS published_step, pv.publish_count AS published_count, \
+                ps.kind AS published_kind, \
                 coalesce(o.envelope, sg.payload) AS published_value \
          FROM horsies.{runs} w \
          LEFT JOIN horsies.{published} pv \
            ON pv.workflow_run_id = w.id AND pv.value_name_id = $3 AND pv.retention_class_id = $2 \
+         LEFT JOIN horsies.{steps} ps \
+           ON ps.workflow_run_id = w.id AND ps.step_seq = pv.step_seq AND ps.retention_class_id = $2 \
          LEFT JOIN horsies.{outcomes} o \
            ON o.workflow_run_id = w.id AND o.step_seq = pv.step_seq AND o.retention_class_id = $2 \
          LEFT JOIN horsies.{signals} sg \
@@ -604,6 +617,7 @@ fn workflow_fact_sql(leaves: &WorkflowRunLeaves) -> String {
          WHERE w.id = $1 AND w.retention_class_id = $2",
         runs = leaves.run,
         published = leaves.published,
+        steps = leaves.steps,
         outcomes = leaves.outcomes,
         signals = leaves.signals,
     )
@@ -624,9 +638,10 @@ struct PublishedFact {
     step_seq: i32,
     publish_count: i32,
     stored_value: Vec<u8>,
+    codec_role: CodecRole,
 }
 
-fn decode_workflow_fact(row: &Row) -> Result<WorkflowFactRow, RowDecodeError> {
+fn decode_workflow_fact(row: &Row) -> Result<WorkflowFactRow, BrokerError> {
     let state_code: i16 = value(row, WORKFLOW_FACT, "state")?;
     let state = WorkflowRunState::from_db_code(state_code).ok_or_else(|| {
         shape(
@@ -636,19 +651,24 @@ fn decode_workflow_fact(row: &Row) -> Result<WorkflowFactRow, RowDecodeError> {
     })?;
     let step: Option<i32> = value(row, WORKFLOW_FACT, "published_step")?;
     let count: Option<i32> = value(row, WORKFLOW_FACT, "published_count")?;
+    let kind: Option<i16> = value(row, WORKFLOW_FACT, "published_kind")?;
     let stored: Option<Vec<u8>> = value(row, WORKFLOW_FACT, "published_value")?;
-    let published = match (step, count, stored) {
-        (Some(step_seq), Some(publish_count), Some(stored_value)) => Some(PublishedFact {
-            step_seq,
-            publish_count,
-            stored_value,
-        }),
-        (None, _, _) => None,
-        (Some(step_seq), _, _) => {
+    let published = match (step, count, kind, stored) {
+        (Some(step_seq), Some(publish_count), Some(kind), Some(stored_value)) => {
+            Some(PublishedFact {
+                step_seq,
+                publish_count,
+                stored_value,
+                codec_role: stored_role(&format!("the published step {step_seq}"), kind)?,
+            })
+        }
+        (None, _, _, _) => None,
+        (Some(step_seq), _, _, _) => {
             return Err(shape(
                 WORKFLOW_FACT,
-                format!("published step {step_seq} has no count or no value"),
-            ));
+                format!("published step {step_seq} has no count, no kind or no value"),
+            )
+            .into());
         }
     };
     Ok(WorkflowFactRow {
@@ -765,6 +785,7 @@ fn compare_workflow_fact(
                         publish_count: published.publish_count,
                         value_name_id,
                         stored_value: published.stored_value.clone(),
+                        codec_role: published.codec_role,
                         codec_root: row.root,
                     })
                 }
@@ -800,7 +821,7 @@ fn task_fact_sql(leaves: &TaskRunLeaves) -> String {
         "WITH entry AS ( \
              SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE \
          ) \
-         SELECT r.invocation, \
+         SELECT r.invocation, r.workflow_run_id, r.rerun_root_task_run_id, r.step_seq, \
                 EXISTS (SELECT 1 FROM entry) AS held, \
                 EXISTS ( \
                     SELECT 1 FROM horsies.horsies_attempt_queue q WHERE q.task_run_id = $1 \
@@ -831,10 +852,19 @@ enum TaskTarget {
     RunsInsideWakeUp,
     /// The run has not ended, and its entry is held `FOR SHARE`: up to the end
     /// of the transaction it does not end and publishes no value.
-    LiveAndHeld,
+    LiveAndHeld(TaskRunTreeFacts),
     /// The run ended: its row of [`task_fact_sql`], with its end and its
     /// published value.
-    Ended(Row),
+    Ended(TaskRunTreeFacts, Row),
+}
+
+/// The columns of the row of a task run that decide its codec root.
+fn tree_facts_of_row(row: &Row) -> Result<TaskRunTreeFacts, RowDecodeError> {
+    Ok(TaskRunTreeFacts {
+        workflow_run_id: value(row, TASK_FACT, "workflow_run_id")?,
+        rerun_root_task_run_id: value(row, TASK_FACT, "rerun_root_task_run_id")?,
+        step_seq: value(row, TASK_FACT, "step_seq")?,
+    })
 }
 
 /// Reads the task run of `location` with its end and the published value
@@ -890,7 +920,7 @@ async fn find_task_target_in(
         let held: bool = value(&row, TASK_FACT, "held")?;
         let seen: bool = value(&row, TASK_FACT, "seen")?;
         match (held, seen) {
-            (true, _) => return Ok(TaskTarget::LiveAndHeld),
+            (true, _) => return Ok(TaskTarget::LiveAndHeld(tree_facts_of_row(&row)?)),
             (false, false) => return ended_target(row, location),
             (false, true) => {}
         }
@@ -908,7 +938,7 @@ async fn find_task_target_in(
 /// ([`BrokerError::ReadContract`]). Pure.
 fn ended_target(row: Row, location: TaskRunLocation) -> Result<TaskTarget, BrokerError> {
     match value::<Option<i16>>(&row, TASK_FACT, "outcome")? {
-        Some(_) => Ok(TaskTarget::Ended(row)),
+        Some(_) => Ok(TaskTarget::Ended(tree_facts_of_row(&row)?, row)),
         None => Err(ContractBreach::fact_missing(
             format!("task run {}", location.task_run_id),
             "attempt entry and no end",
@@ -979,20 +1009,67 @@ async fn read_task_fact(
                 ChangeMemberRefusal::WaitTargetRunsInsideWakeUp,
             ))
         }
-        (TaskTarget::LiveAndHeld, TaskRunFact::End) => {
+        (TaskTarget::LiveAndHeld(_), TaskRunFact::End) => {
             Ok(MemberFactRead::Unchanged(SeenToken::NotSeenYet))
         }
-        (TaskTarget::LiveAndHeld, TaskRunFact::PublishedValue { value_name_id }) => {
+        (TaskTarget::LiveAndHeld(facts), TaskRunFact::PublishedValue { value_name_id }) => {
             let published =
                 read_task_published_in(tx, log, &leaves, location, value_name_id, deadline).await?;
-            Ok(compare_task_published(published, value_name_id, token))
+            let run = TaskRunInTree {
+                location,
+                meta: leaves.meta,
+                facts,
+            };
+            answer_task_published_in(tx, log, &run, published, value_name_id, token, deadline).await
         }
-        (TaskTarget::Ended(row), TaskRunFact::End) => {
-            read_task_end(tx, log, &leaves, location, &row, deadline).await
+        (TaskTarget::Ended(facts, row), TaskRunFact::End) => {
+            let run = TaskRunInTree {
+                location,
+                meta: leaves.meta,
+                facts,
+            };
+            read_task_end(tx, log, &run, &row, deadline).await
         }
-        (TaskTarget::Ended(row), TaskRunFact::PublishedValue { value_name_id }) => Ok(
-            compare_task_published(published_of_row(&row)?, value_name_id, token),
-        ),
+        (TaskTarget::Ended(facts, row), TaskRunFact::PublishedValue { value_name_id }) => {
+            let run = TaskRunInTree {
+                location,
+                meta: leaves.meta,
+                facts,
+            };
+            let published = published_of_row(&row)?;
+            answer_task_published_in(tx, log, &run, published, value_name_id, token, deadline).await
+        }
+    }
+}
+
+/// A task run with the facts that decide the codec root of its values.
+struct TaskRunInTree {
+    location: TaskRunLocation,
+    meta: RetentionClassMeta,
+    facts: TaskRunTreeFacts,
+}
+
+impl TaskRunInTree {
+    /// The codec root of the values of the task run. It costs a statement only for a
+    /// run that a workflow run owns.
+    ///
+    /// Errors: as [`tree_root_in`].
+    async fn codec_root_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        deadline: WorkDeadline,
+    ) -> Result<CodecRoot, BrokerError> {
+        tree_root_in(
+            tx,
+            log,
+            self.location.task_run_id,
+            self.location.retention_class_id,
+            self.meta,
+            self.facts,
+            deadline,
+        )
+        .await
     }
 }
 
@@ -1042,11 +1119,11 @@ fn task_end_causes(
 async fn read_task_end(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    leaves: &TaskRunLeaves,
-    location: TaskRunLocation,
+    run: &TaskRunInTree,
     row: &Row,
     deadline: WorkDeadline,
 ) -> Result<MemberFactRead, BrokerError> {
+    let location = run.location;
     let outcome = TaskEndOutcome::from_db_code(value(row, TASK_FACT, "outcome")?)?;
     let ended_at: DateTime<Utc> = value(row, TASK_FACT, "ended_at")?;
     let ended_by_raw: i16 = value(row, TASK_FACT, "ended_by")?;
@@ -1055,19 +1132,23 @@ async fn read_task_end(
     let error_code: Option<String> = value(row, TASK_FACT, "error_code")?;
     let (cancel_cause, deadline_cause) = task_end_causes(outcome, ended_by, error_code.as_deref())?;
     let origin: i16 = value(row, TASK_FACT, "origin")?;
-    let (failure, stored_result) = match (outcome, origin) {
+    let (failure, stored_result, codec_root) = match (outcome, origin) {
         (TaskEndOutcome::Failed, _) | (TaskEndOutcome::Completed, STEP_ORIGIN) => {
             let Some(stored) =
-                read_stored_task_run_state_in_tx(tx, log, location, leaves.meta, deadline).await?
+                read_stored_task_run_state_in_tx(tx, log, location, run.meta, deadline).await?
             else {
                 let absent_id = (location.task_run_id, location.retention_class_id);
                 return absent_member(tx, log, absent_id, LeafPresence::Present, deadline).await;
             };
-            values_of_stored_end(outcome, stored)?
+            let codec_root = stored.value_codec_root;
+            let (failure, stored_result) = values_of_stored_end(outcome, stored)?;
+            (failure, stored_result, codec_root)
         }
-        (TaskEndOutcome::Completed | TaskEndOutcome::Cancelled | TaskEndOutcome::Expired, _) => {
-            (None, value(row, TASK_FACT, "result")?)
-        }
+        (TaskEndOutcome::Completed | TaskEndOutcome::Cancelled | TaskEndOutcome::Expired, _) => (
+            None,
+            value(row, TASK_FACT, "result")?,
+            run.codec_root_in(tx, log, deadline).await?,
+        ),
     };
     Ok(MemberFactRead::Changed(StoredObservedFact::TaskEnded {
         outcome,
@@ -1076,6 +1157,7 @@ async fn read_task_end(
         deadline_cause,
         failure,
         stored_result,
+        codec_root,
     }))
 }
 
@@ -1188,17 +1270,23 @@ fn published_of_row(row: &Row) -> Result<Option<TaskPublishedValue>, RowDecodeEr
 }
 
 /// The published value of a task run against the token of the member: changed
-/// when it was published more times than the member saw. Pure.
-fn compare_task_published(
+/// when it was published more times than the member saw.
+///
+/// Errors: as [`TaskRunInTree::codec_root_in`].
+async fn answer_task_published_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &TaskRunInTree,
     published: Option<TaskPublishedValue>,
     value_name_id: i32,
     token: SeenToken,
-) -> MemberFactRead {
+    deadline: WorkDeadline,
+) -> Result<MemberFactRead, BrokerError> {
     let seen_count = match token {
         SeenToken::PublishCount(count) => count,
         SeenToken::NotSeenYet | SeenToken::StateChangeSeq(_) => 0,
     };
-    match published {
+    Ok(match published {
         Some(TaskPublishedValue {
             publish_count,
             stored_value,
@@ -1207,10 +1295,11 @@ fn compare_task_published(
                 publish_count,
                 value_name_id,
                 stored_value,
+                codec_root: run.codec_root_in(tx, log, deadline).await?,
             })
         }
         Some(_) | None => MemberFactRead::Unchanged(SeenToken::PublishCount(seen_count)),
-    }
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1821,6 +1910,7 @@ mod pure_tests {
             step_seq,
             publish_count,
             stored_value: b"v".to_vec(),
+            codec_role: CodecRole::PublishedValue,
         }
     }
 

@@ -535,10 +535,8 @@ BEGIN
     PERFORM bench_plan(p_phase, 'the fire locks its state row and reads its firing state (state primary key)', 'horsies_schedule_state_pkey',
         $q$SELECT firing_state, next_fire_at, skipped_since_fire FROM horsies_schedule_state WHERE schedule_name_id = $1
            FOR UPDATE$q$);
-    -- the source reads of horsies_limit_wait_cycle: the newest version of
-    -- each workflow and every served version (no open-run seed, no hook closure, no join to the live workers)
-    PERFORM bench_plan(p_phase, 'the cycle check sources: the newest version of each workflow (the registry; recorded, not checked)', '',
-        $q$SELECT DISTINCT ON (workflow_id) workflow_version_id FROM horsies_workflow_versions ORDER BY workflow_id, version DESC$q$);
+    -- the source read of horsies_limit_wait_cycle: every served version (no open-run seed, no hook closure, no join to
+    -- the live workers)
     PERFORM bench_plan(p_phase, 'the cycle check sources: every served version (a few pages; recorded, not checked)', '',
         $q$SELECT workflow_version_id FROM horsies_worker_workflow_versions$q$);
     PERFORM bench_plan(p_phase, 'the reaper deletes the served versions of a reaped worker (a few pages; recorded, not checked)', '',

@@ -2049,7 +2049,6 @@ async fn wait_task_run_output_streams_ordered_chunks_and_end_holding_zero_pooled
             &AppendOutputChunkRequest {
                 fence,
                 retention_class_id: class_id,
-                seq: 1,
                 data: b"chunk-one".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
             },
@@ -2063,7 +2062,6 @@ async fn wait_task_run_output_streams_ordered_chunks_and_end_holding_zero_pooled
             &AppendOutputEndRequest {
                 fence,
                 retention_class_id: class_id,
-                seq: 2,
             },
         )
         .await

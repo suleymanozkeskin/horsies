@@ -39,7 +39,8 @@ use crate::workflow_engine::start::PreparedWorkflowStart;
 /// Inserts the runs, their wake-up entries and their feed event, in one
 /// statement: a caller that drops the call (a timeout) and then commits its
 /// transaction stores all of them or none of them, never a run that no worker
-/// wakes up. The parameters `$32` to `$44` are the ones of the wake-up entries.
+/// wakes up. The parameters `$32` to `$44` are the ones of the wake-up entries,
+/// and `$45` is the last one of the runs.
 static INSERT_RUNS_WAKE_UPS_AND_FEED: TypedStatement = TypedStatement::new(
     "wf_start_insert_runs_wake_ups_and_feed",
     "WITH inserted AS ( \
@@ -59,7 +60,8 @@ static INSERT_RUNS_WAKE_UPS_AND_FEED: TypedStatement = TypedStatement::new(
              pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, \
              wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, \
              origin, hook_index, fired_by, ending_task_policy, ending_cause, retention_class_id, input, \
-             result_or_error, key_text, quarantine_detail, trace_carrier, state_change_seq \
+             result_or_error, key_text, quarantine_detail, trace_carrier, state_change_seq, \
+             start_priority \
          ) \
          SELECT \
              u.id, u.id, NULL, u.request_digest, u.key_digest, \
@@ -82,7 +84,7 @@ static INSERT_RUNS_WAKE_UPS_AND_FEED: TypedStatement = TypedStatement::new(
              0::smallint, 0::smallint, 1::smallint, \
              CASE WHEN u.form = 1 THEN 2::smallint ELSE NULL END, \
              u.origin, NULL, u.fired_by, NULL, NULL, u.retention_class_id, u.input, \
-             NULL, u.key_text, NULL, u.trace_carrier, 1 \
+             NULL, u.key_text, NULL, u.trace_carrier, 1, u.start_priority \
          FROM ( \
              SELECT \
              r.id, \
@@ -110,7 +112,8 @@ static INSERT_RUNS_WAKE_UPS_AND_FEED: TypedStatement = TypedStatement::new(
              CASE WHEN r.nulls & 8192 = 0 THEN r.fire_command_id END AS fire_command_id, \
              CASE WHEN r.nulls & 16384 = 0 THEN r.skipped_before END AS skipped_before, \
              r.answer_due_at, r.answer_route_id, r.answer_limit_kind, \
-             r.answer_limit_wait_seq, r.answer_limit_arrives_at \
+             r.answer_limit_wait_seq, r.answer_limit_arrives_at, \
+             CASE WHEN r.nulls & 32768 = 0 THEN r.start_priority END AS start_priority \
              FROM unnest( \
                  $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], \
                  $6::timestamptz[], $7::timestamptz[], $8::timestamptz[], \
@@ -118,7 +121,8 @@ static INSERT_RUNS_WAKE_UPS_AND_FEED: TypedStatement = TypedStatement::new(
                  $13::bytea[], $14::bytea[], $15::text[], \
                  $16::smallint[], $17::uuid[], $18::integer[], $19::uuid[], $20::uuid[], \
                  $21::integer[], $22::smallint[], $23::uuid[], $24::integer[], $26::integer[], \
-                 $27::timestamptz[], $28::integer[], $29::smallint[], $30::bigint[], $31::timestamptz[] \
+                 $27::timestamptz[], $28::integer[], $29::smallint[], $30::bigint[], $31::timestamptz[], \
+                 $45::smallint[] \
              ) AS r( \
                  id, request_digest, key_digest, limit_key_digest, trace_id, \
                  started_at, due_at, deadline, \
@@ -128,7 +132,7 @@ static INSERT_RUNS_WAKE_UPS_AND_FEED: TypedStatement = TypedStatement::new(
                  rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
                  schedule_name_id, fired_by, fire_command_id, skipped_before, nulls, \
                  answer_due_at, answer_route_id, answer_limit_kind, \
-                 answer_limit_wait_seq, answer_limit_arrives_at \
+                 answer_limit_wait_seq, answer_limit_arrives_at, start_priority \
              ) \
          ) AS u \
          ORDER BY u.id \
@@ -240,6 +244,7 @@ static INSERT_RUNS_WAKE_UPS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,
         ParameterType::Int2Array,
         ParameterType::Int4Array,
+        ParameterType::Int2Array,
     ],
 );
 
@@ -307,6 +312,7 @@ struct RunRow {
     fired_by: Option<i16>,
     fire_command_id: Option<Uuid>,
     skipped_before: Option<i32>,
+    start_priority: Option<i16>,
     answer_due_at: DateTime<Utc>,
     answer_route_id: i32,
     answer_limit_kind: i16,
@@ -334,6 +340,7 @@ impl RunRow {
             self.fired_by.is_none(),
             self.fire_command_id.is_none(),
             self.skipped_before.is_none(),
+            self.start_priority.is_none(),
         ];
         nulls
             .iter()
@@ -390,6 +397,7 @@ fn run_row(
         fired_by,
         fire_command_id,
         skipped_before,
+        start_priority: item.priority_override,
         answer_due_at: row.entry_due_at,
         answer_route_id: meta.route_id,
         answer_limit_kind,
@@ -621,6 +629,12 @@ pub(super) fn insert_statement(
         .collect();
     let mut values = run_values(&run_rows, lineage.fire_time());
     values.extend(wake_up_values(items, resolved, rows));
+    values.push(StatementValue::Int2Array(
+        run_rows
+            .iter()
+            .map(|row| row.start_priority.unwrap_or(0))
+            .collect(),
+    ));
     CallerStatement::with_shape(
         &INSERT_RUNS_WAKE_UPS_AND_FEED,
         values,

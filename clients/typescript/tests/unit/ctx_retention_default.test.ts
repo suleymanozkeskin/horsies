@@ -1,7 +1,7 @@
 // A run ref that names no retention (a run known by its id only) is sent with the default retention of `Definitions`
 // (7 days), not with another number. The same rule holds in the Python client. A new run of a durable context
-// (`ctx.send`, `ctx.start`, `ctx.signalOrStart`) carries the retention of its definition when the definition names
-// one, and no retention otherwise: the core resolves the retention class of the registered definition.
+// (`ctx.send`, `ctx.start`, `ctx.signalOrStart`) carries no retention: the core resolves the retention class of the
+// registered definition.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -134,13 +134,13 @@ describe("the retention of a new run of a durable context", () => {
     }
   });
 
-  it("a send of a definition with a retention carries the retention of the definition", async () => {
+  it("a send names no retention of its own: the core reads the one of the definition", async () => {
     const { ctx, calls } = await captureCalls();
 
     const sent = await ctx.send(keptTask, { tag: "a" });
 
     assert.equal(sent.kind, "NOT_SENT");
     assert.deepEqual(calls.map((call) => call["call"]), ["send"]);
-    assert.deepEqual(retentionOf(calls[0] ?? {}), { kind: "days", days: 30 });
+    assert.equal(retentionOf(calls[0] ?? {}), undefined);
   });
 });
