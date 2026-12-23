@@ -839,7 +839,7 @@ async fn wake_ups_of_the_class(harness: &GraphTestHarness) -> (WaitingCount, Str
     use crate::telemetry::fleet::{render_fleet, FleetErrors};
 
     let reading = read_fleet(&harness.pool).await;
-    let (_class, waiting) = answered(&reading.wake_up_backlog)
+    let (_class, work) = answered(&reading.wake_up_backlog)
         .due
         .iter()
         .find(|(class, _)| {
@@ -851,7 +851,7 @@ async fn wake_ups_of_the_class(harness: &GraphTestHarness) -> (WaitingCount, Str
         .lines()
         .filter(|line| line.starts_with("horsies_fleet_unserved_classes{"))
         .collect();
-    (*waiting, unserved)
+    (work.count(), unserved)
 }
 
 /// A run that sleeps keeps its entry in the wake-up queue until its time. The
