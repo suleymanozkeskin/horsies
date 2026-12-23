@@ -1376,20 +1376,20 @@ async fn the_worker_stop_cuts_a_reap_that_waits_for_a_held_entry() {
     let stop = CancellationToken::new();
     let mut memory = ReaperPassMemory::new();
     let options = ReaperPassOptions::default();
-    let pass = run_worker_steps_alone(
-        ReaperPassContext {
-            main_pool: &pool,
-            session_pool: &pool,
-            log: StatementLog::Off,
-            self_worker_id: None,
-            release_hook: &releaser,
-            relay_inputs: ReaperRelayInputs { codec: None },
-            stop: &stop,
-        },
-        &mut memory,
-        Instant::now(),
-        &options,
-    );
+    let context = ReaperPassContext {
+        main_pool: &pool,
+        session_pool: &pool,
+        log: StatementLog::Off,
+        self_worker_id: None,
+        release_hook: &releaser,
+        relay_inputs: ReaperRelayInputs { codec: None },
+        stop: &stop,
+    };
+    // The pass that finds the worker dead leaves its wake-up; the pass after the
+    // settle span releases it.
+    let _first = run_worker_steps_alone(context, &mut memory, Instant::now(), &options).await;
+    let after_the_settle_span = Instant::now() + TEST_SETTLE_SPAN + Duration::from_secs(1);
+    let pass = run_worker_steps_alone(context, &mut memory, after_the_settle_span, &options);
 
     let (report, ()) = tokio::join!(tokio::time::timeout(CUT_PASS_LIMIT, pass), async {
         until_a_session_waits_for_a_lock(&client).await;
