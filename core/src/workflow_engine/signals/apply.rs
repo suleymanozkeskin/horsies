@@ -14,6 +14,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, first_row, query_in, query_on, query_unnamed_in, RowDecodeError, StatementLog,
 };
@@ -42,14 +43,26 @@ use crate::workflow_engine::signals::{
     SignalSendError, SignalSender,
 };
 
-/// The provisional sequence of the signal being sent: it is matched last.
+/// The provisional sequence of the signal being sent: it is matched last. The
+/// signal has no inbox item yet, so it comes after every item of the inbox too.
 const NEW_SIGNAL_SEQ: i64 = i64::MAX;
 
 static LOOKUP_SIGNAL_NAME: TypedStatement = TypedStatement::new(
     "signals_lookup_signal_name",
-    "SELECT signal_name_id, buffer_limit FROM horsies.horsies_signal_names \
-     WHERE workflow_id = $1 AND name = $2",
-    &[ParameterType::Int4, ParameterType::Text],
+    "SELECT n.signal_name_id, n.buffer_limit, \
+            EXISTS ( \
+                SELECT 1 FROM horsies.horsies_workflow_versions v \
+                WHERE v.workflow_version_id IN ($3, $4) \
+                  AND n.signal_name_id = ANY (v.signal_name_ids) \
+            ) AS is_accepted \
+     FROM horsies.horsies_signal_names n \
+     WHERE n.workflow_id = $1 AND n.name = $2",
+    &[
+        ParameterType::Int4,
+        ParameterType::Text,
+        ParameterType::Int4,
+        ParameterType::Int4,
+    ],
 );
 
 static INSERT_SIGNAL_INBOX_ITEM: TypedStatement = TypedStatement::new(
@@ -109,6 +122,10 @@ pub(crate) enum SignalApplyOutcome {
 struct DeclaredSignalName {
     signal_name_id: i32,
     buffer_limit: u32,
+    /// Whether the version of the run, or the version that a pending move
+    /// names, accepts the signal. Another version of the workflow can declare a
+    /// name that no wait of the run takes.
+    is_accepted: bool,
 }
 
 /// The stored forms of a signal's values and its arrival time.
@@ -118,27 +135,29 @@ struct EncodedSignal {
     arrived_at: DateTime<Utc>,
 }
 
-/// The refusal of a signal that names another workflow than `found_name`, the
-/// stored workflow of the run `workflow_run_id`. Pure.
-///
-/// Errors: a stored workflow name that is no registered name is a broken
-/// contract of the history read.
-fn other_definition_refusal(
-    workflow_run_id: Uuid,
-    found_name: &str,
-) -> Result<SignalRefusal, BrokerError> {
-    let found = RegisteredName::new(found_name.to_owned()).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!(
-            "the stored workflow name of run {workflow_run_id} is no registered name: {cause}"
-        ))
-    })?;
-    Ok(SignalRefusal::RunOfAnotherDefinition { found })
-}
-
 /// The target of a locked send, read under its lock.
 struct LockedTarget {
     leaves: WorkflowRunLeaves,
     facts: TargetRunFacts,
+}
+
+/// The count of buffered signals that the row of a signal stores: only a buffered
+/// signal has one. Pure.
+///
+/// Errors: a count that the column does not hold.
+fn stored_buffered_count(
+    delivery: SignalDelivery,
+    buffered: u32,
+) -> Result<Option<i16>, BrokerError> {
+    match delivery {
+        SignalDelivery::Delivered => Ok(None),
+        SignalDelivery::Buffered => i16::try_from(buffered).map(Some).map_err(|_| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: "signals_insert_signal_with_feed",
+                reason: format!("buffered signal count {buffered} does not fit smallint"),
+            })
+        }),
+    }
 }
 
 /// Applies one prepared signal. The caller holds the target's lock X and owns
@@ -157,24 +176,26 @@ pub(crate) async fn apply_signal_locked_in_tx(
     };
     if let Some(expected) = &prepared.expected_workflow_name {
         if *expected != target.facts.workflow_name {
-            return Ok(SignalApplyOutcome::Refused(other_definition_refusal(
-                prepared.target.workflow_run_id,
-                &target.facts.workflow_name,
-            )?));
+            let found: RegisteredName = target
+                .facts
+                .definition_name(prepared.target.workflow_run_id)?;
+            return Ok(SignalApplyOutcome::Refused(
+                SignalRefusal::RunOfAnotherDefinition { found },
+            ));
         }
     }
-    let name =
-        lookup_signal_name(tx, log, target.facts.workflow_id, &prepared.name, deadline).await?;
+    let name = lookup_signal_name(tx, log, &target.facts, &prepared.name, deadline).await?;
     if let Some(stored) = probe_dedup_row(tx, log, &target.leaves, prepared, deadline).await? {
         return Ok(SignalApplyOutcome::DedupRowFound {
             stored,
             signal_name_id: name.map(|declared| declared.signal_name_id),
         });
     }
-    if let Some(refusal) = refusal_by_state(target.facts.state, target.facts.ended_at)? {
+    let run = prepared.target.workflow_run_id;
+    if let Some(refusal) = refusal_by_state(run, target.facts.state, target.facts.ended_at)? {
         return Ok(SignalApplyOutcome::Refused(refusal));
     }
-    let Some(name) = name else {
+    let Some(name) = name.filter(|declared| declared.is_accepted) else {
         return Ok(SignalApplyOutcome::Refused(SignalRefusal::NotDeclared));
     };
     let encoded = match encode_signal(tx, log, codec, prepared, &target.facts, deadline).await? {
@@ -186,20 +207,11 @@ pub(crate) async fn apply_signal_locked_in_tx(
             Ok(decided) => decided,
             Err(refusal) => return Ok(SignalApplyOutcome::Refused(refusal)),
         };
-    let buffered_count = match delivery {
-        SignalDelivery::Buffered => Some(i16::try_from(buffered).map_err(|_| {
-            BrokerError::RowDecode(RowDecodeError::Shape {
-                statement: "signals_insert_signal_with_feed",
-                reason: format!("buffered signal count {buffered} does not fit smallint"),
-            })
-        })?),
-        SignalDelivery::Delivered => None,
-    };
     let row = NewSignalRow {
         prepared,
         signal_name_id: name.signal_name_id,
         delivery,
-        buffered_count,
+        buffered_count: stored_buffered_count(delivery, buffered)?,
         encoded: &encoded,
         end_window: target.facts.end_window,
     };
@@ -244,13 +256,15 @@ async fn read_locked_target(
     }
 }
 
-/// The refusal of a send that the run's state gives (no dedup row was found).
+/// The refusal of a send that the state of the run `workflow_run_id` gives (no
+/// dedup row was found). Pure.
 ///
 /// Errors: an ended run that stores no end time is a broken row.
 fn refusal_by_state(
+    workflow_run_id: Uuid,
     state: WorkflowRunState,
     ended_at: Option<DateTime<Utc>>,
-) -> Result<Option<SignalRefusal>, SignalSendError> {
+) -> Result<Option<SignalRefusal>, ContractBreach> {
     let refusal = match state {
         // A paused or quarantined run accepts signals: its waits resolve after
         // a resume or an unblock.
@@ -266,9 +280,10 @@ fn refusal_by_state(
         | WorkflowRunState::Cancelled
         | WorkflowRunState::Expired => {
             let (Some(end), Some(ended_at)) = (state.end_kind(), ended_at) else {
-                return Err(SignalSendError::Broker(BrokerError::HistoryReadContract(
-                    format!("a workflow run in the ended state {state:?} stores no end time"),
-                )));
+                return Err(ContractBreach::fact_missing(
+                    format!("workflow run {workflow_run_id} in the ended state {state:?}"),
+                    "end time",
+                ));
             };
             Some(SignalRefusal::RunEnded { end, ended_at })
         }
@@ -279,7 +294,7 @@ fn refusal_by_state(
 async fn lookup_signal_name(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    workflow_id: i32,
+    run: &TargetRunFacts,
     name: &SignalNameKind,
     deadline: WorkDeadline,
 ) -> Result<Option<DeclaredSignalName>, SignalSendError> {
@@ -289,8 +304,10 @@ async fn lookup_signal_name(
     };
     let statement = LOOKUP_SIGNAL_NAME
         .bind()
-        .value(&workflow_id)
+        .value(&run.workflow_id)
         .value(&text)
+        .value(&run.workflow_version_id)
+        .value(&run.wake_version_id)
         .finish();
     let rows = query_in(tx, log, &statement, deadline).await?;
     let Some(row) = first_row(rows) else {
@@ -303,10 +320,14 @@ async fn lookup_signal_name(
             "buffer_limit",
             column::<i32>(&row, &LOOKUP_SIGNAL_NAME, "buffer_limit")?,
         )?,
+        is_accepted: column(&row, &LOOKUP_SIGNAL_NAME, "is_accepted")?,
     }))
 }
 
-async fn probe_dedup_row(
+/// The stored signal with the dedup digest of `prepared` in its target run,
+/// whose leaves are `leaves`. `None`: the run holds no such signal. Reads
+/// only, in every state of the run.
+pub(super) async fn probe_dedup_row(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     leaves: &WorkflowRunLeaves,

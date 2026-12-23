@@ -8,10 +8,13 @@ import * as H from "../../../horsies/src/index.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import {
+  POLL_MS,
   STEP_BOUND,
   durationMs,
+  monotonicMs,
   openApp,
   parseProcessTable,
+  sleepMs,
   waitUntil,
 } from "./harness.ts";
 import { microsOf, type Micros } from "./time.ts";
@@ -137,6 +140,33 @@ export function openGateFor(url: string, gate: string): Promise<void> {
   return ledger.openGate(url, gate);
 }
 
+/** The status of `run` once it is open with `code`; a run that is not so when `bound` ends gives the status that it has
+ * then, for the assertion of the caller. */
+export async function taskStatusWithin(
+  app: H.Horsies,
+  run: invariants.AnyTaskRunRef,
+  code: H.TaskRunStateCode,
+  options: { readonly bound: H.Duration },
+): Promise<H.TaskRunStatus> {
+  const deadline = monotonicMs() + durationMs(options.bound);
+
+  for (;;) {
+    const found = await app.state(run);
+
+    if (found.kind !== "FOUND") {
+      throw new Error(`state of ${run.id.toText()}: ${JSON.stringify(found)}`);
+    }
+
+    const status = found.value.state;
+
+    if ((status.kind === "OPEN" && status.code === code) || monotonicMs() >= deadline) {
+      return status;
+    }
+
+    await sleepMs(POLL_MS);
+  }
+}
+
 export async function openStepOfKind(app: H.Horsies, run: invariants.AnyWorkflowRunRef, kind: H.StepKind): Promise<boolean> {
   return (await invariants.steps(app, run)).some(
     (step) => (step.state === "PENDING" || step.state === "READY" || step.state === "STARTED") && step.kind === kind,
@@ -155,11 +185,14 @@ export async function waitForOpenStep(
   );
 }
 
+/** The ends of a wake-up whose run waits: for an event only, or also for a time. */
+export const WAITING_WAKE_UP_ENDS: ReadonlySet<string> = new Set(["SUSPENDED", "RE_ARMED"]);
+
 export async function lastWakeUpSuspended(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<boolean> {
   const wakeUps = invariants.eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT");
   const last = wakeUps[wakeUps.length - 1];
 
-  return last !== undefined && last.endedHow === "SUSPENDED" && await invariants.openWakeUpCount(app) === 0;
+  return last !== undefined && WAITING_WAKE_UP_ENDS.has(last.endedHow) && await invariants.openWakeUpCount(app) === 0;
 }
 
 export async function suspendedInStepOfKind(

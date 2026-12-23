@@ -1,4 +1,4 @@
-"""Each drain clock of a child process on the wire reads as its own `DrainClock`; a clock that the wire does not name is a defect."""
+"""Each drain clock of a child process on the wire reads as its own `DrainClock`; a clock that the wire does not name fails loudly."""
 
 from __future__ import annotations
 
@@ -28,9 +28,9 @@ def test_a_running_drain_clock_reads_with_its_start_and_its_deadline() -> None:
     assert _drain_clock(wire) == horsies.DrainClockRunning(started_at=_STARTED, deadline=_DEADLINE)
 
 
-def test_a_drain_clock_that_the_wire_does_not_name_is_a_defect() -> None:
+def test_a_drain_clock_that_the_wire_does_not_name_fails_loudly() -> None:
     unknown: Any = object()
-    with pytest.raises(horsies.HorsiesDefect):
+    with pytest.raises(AssertionError):
         _drain_clock(unknown)
 
 

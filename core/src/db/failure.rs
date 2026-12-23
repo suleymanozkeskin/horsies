@@ -20,6 +20,7 @@ use tokio_postgres::error::{DbError, Severity, SqlState};
 use super::pool::PoolRole;
 use super::url::MaskedUrl;
 use crate::catalog::{DeployCode, TransientCode};
+use crate::core::history::rerun::SqlStateOf;
 use crate::process_runtime::ProcessRuntimeRefusal;
 
 /// SQLSTATE classes whose errors may clear without a change by the user:
@@ -36,8 +37,9 @@ pub(crate) const INTERNAL_ERROR_SQLSTATE: &str = "XX000";
 
 /// The SQLSTATE of a statement that the server refuses because its
 /// transaction is aborted (`in_failed_sql_transaction`). Only a transaction
-/// that the caller owns reaches it: the core's own transactions end at their
-/// first failed statement.
+/// whose statements a caller writes reaches it: the transaction of the
+/// caller, and the transaction of a database step. Every other transaction of
+/// the core ends at its first failed statement.
 pub(crate) const IN_FAILED_SQL_TRANSACTION: &str = "25P02";
 
 /// The SQLSTATEs of a permanent class that a server answers for its own
@@ -580,6 +582,20 @@ impl StatementFailure {
         )
     }
 
+    /// Whether the server said that the statement waited: it answered
+    /// `query_canceled` after the bound of the statement, or gave up its wait
+    /// for a lock (`55P03`). The server works, and the statement did not end.
+    /// Pure.
+    pub fn waited_in_the_server(&self) -> bool {
+        match self {
+            StatementFailure::StatementRefused { cause, .. } => match cause {
+                RefusalCause::CancelledAfterBound { .. } => true,
+                RefusalCause::Server(error) => *error.code() == SqlState::LOCK_NOT_AVAILABLE,
+            },
+            StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
+        }
+    }
+
     /// Whether the server refused the statement because it names a function
     /// or a table that the database does not have (SQLSTATE `42883` or
     /// `42P01`), or names it in a schema that the database does not have
@@ -591,6 +607,20 @@ impl StatementFailure {
             }
             StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
         }
+    }
+
+    /// Whether the statement was not sent because the deadline of its unit of
+    /// work had passed before it: the steps before it used up the time. (A
+    /// checkout that found no free connection waited for a time above zero.)
+    /// Pure.
+    pub fn deadline_had_passed(&self) -> bool {
+        matches!(
+            self,
+            StatementFailure::NotSent {
+                cause: NotSentCause::Checkout(CheckoutFailure::TimedOut { waited, .. }),
+                ..
+            } if waited.is_zero()
+        )
     }
 }
 
@@ -615,10 +645,46 @@ pub enum NotSentCause {
     /// transaction); nothing more runs on it. Check out another connection.
     #[error("the connection was discarded after an earlier failure; check out another one")]
     ConnectionDiscarded,
-    /// A statement of the transaction failed, so the transaction can only roll
-    /// back. Nothing of it committed.
-    #[error("the transaction is aborted: statement `{failed_statement}` failed in it")]
-    TransactionAborted { failed_statement: &'static str },
+    /// The transaction can only roll back. Nothing of it committed.
+    #[error("the transaction is aborted: {by}")]
+    TransactionAborted { by: AbortedBy },
+}
+
+/// What made a transaction able only to roll back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AbortedBy {
+    /// The server refused the statement `name` of the transaction, with the
+    /// SQLSTATE `state`.
+    Statement {
+        name: &'static str,
+        state: SqlStateOf,
+    },
+    /// A call of horsies in the transaction was refused, so the writes of the
+    /// transaction must not commit without the call.
+    RefusedCall,
+}
+
+impl fmt::Display for AbortedBy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Statement {
+                name,
+                state: SqlStateOf::Database(code),
+            } => write!(
+                f,
+                "the server refused its statement `{name}` with the SQLSTATE {code}"
+            ),
+            Self::Statement {
+                name,
+                state:
+                    SqlStateOf::DatabaseCodeAbsent
+                    | SqlStateOf::DatabaseCodeMalformed
+                    | SqlStateOf::ConnectionLost
+                    | SqlStateOf::NotADatabaseError,
+            } => write!(f, "the server refused its statement `{name}`"),
+            Self::RefusedCall => f.write_str("a call of horsies was refused in it"),
+        }
+    }
 }
 
 impl NotSentCause {

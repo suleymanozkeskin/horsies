@@ -96,10 +96,10 @@ fn every_problem_code_has_one_location_kind_and_the_kinds_split_the_catalog() {
             .filter(|code| code.location_kind() == kind)
             .count()
     };
-    assert_eq!(count(K::Definition), 69);
+    assert_eq!(count(K::Definition), 71);
     assert_eq!(count(K::Body), 25);
     assert_eq!(count(K::Node), 21);
-    assert_eq!(count(K::Configuration), 19);
+    assert_eq!(count(K::Configuration), 21);
     assert_eq!(count(K::DefinitionsList), 4);
     assert_eq!(count(K::Import), 1);
     assert_eq!(count(K::RemovedFromThisBuild), 4);
@@ -188,8 +188,8 @@ fn the_four_sibling_codes_are_members_with_a_core_origin() {
 #[test]
 fn the_nesting_walk_depth_is_the_depth_that_a_run_can_reach() {
     assert_eq!(
-        i64::from(CHILD_NESTING_WALK_DEPTH_MAXIMUM),
-        i64::from(crate::workflow_engine::start::MAX_SUBWORKFLOW_DEPTH)
+        CHILD_NESTING_WALK_DEPTH_MAXIMUM,
+        u32::from(crate::core::defaults::WORKFLOW_TREE_DEPTH_MAXIMUM)
     );
 }
 
@@ -208,12 +208,12 @@ fn the_codes_with_a_host_language_fact_are_client_rules() {
 fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     use crate::catalog::CodeEnum;
     let all = CheckProblemCode::VARIANTS;
-    assert_eq!(all.len(), 152);
+    assert_eq!(all.len(), 156);
     let count = |origin: CheckOrigin| all.iter().filter(|code| code.origin() == origin).count();
-    assert_eq!(count(CheckOrigin::CoreStatic), 86);
-    assert_eq!(count(CheckOrigin::Client), 35);
-    // 27 live codes of the first design and the 4 codes of the live check that were added.
-    assert_eq!(count(CheckOrigin::Live), 31);
+    assert_eq!(count(CheckOrigin::CoreStatic), 87);
+    assert_eq!(count(CheckOrigin::Client), 36);
+    // 27 live codes of the first design and the 6 codes of the live check that were added.
+    assert_eq!(count(CheckOrigin::Live), 33);
     assert_eq!(
         count(CheckOrigin::CoreStatic) + count(CheckOrigin::Client) + count(CheckOrigin::Live),
         all.len()
@@ -221,7 +221,7 @@ fn every_code_has_exactly_one_origin_and_the_origins_split_the_catalog() {
     let mut wire: Vec<&str> = all.iter().map(|code| CodeEnum::wire_value(code)).collect();
     wire.sort_unstable();
     wire.dedup();
-    assert_eq!(wire.len(), 152);
+    assert_eq!(wire.len(), 156);
 }
 
 fn host_problem(code: CheckProblemCode, subject: &str) -> CheckProblem {

@@ -44,6 +44,7 @@ export const STEPS = [
   "too_large",
   "drops_refusal",
   "returns_refusal",
+  "drops_maybe",
   "exhausts",
   "blocked_by_deadline",
 ] as const;
@@ -156,6 +157,9 @@ export function program(mode: Mode): Program {
   const blockedRetry = Retry.fixed({ maxAttempts: 2, delay: BLOCKED_RETRY_DELAY, on: [Late] });
   const otherRetry = Retry.fixed({ maxAttempts: 2, delay: RETRY_DELAY, on: [Flaky] });
 
+  // `too_large` also names RESULT_TOO_LARGE: the worker must not retry a result over the size limit.
+  const tooLargeRetry = Retry.fixed({ maxAttempts: 2, delay: RETRY_DELAY, on: [Flaky, "RESULT_TOO_LARGE"] });
+
   const stepIn = h.object({ name: h.string() });
   const stepOut = h.object({ name: h.string() });
 
@@ -227,12 +231,22 @@ export function program(mode: Mode): Program {
     errors: [Flaky],
     execution,
     timeout: BODY_TIMEOUT,
-    retry: otherRetry,
+    retry: tooLargeRetry,
     retention: RETENTION,
   });
 
   const dropsRefusal = defineTask({
     name: "dur06_drops_refusal",
+    input: stepIn,
+    output: stepOut,
+    execution,
+    timeout: BODY_TIMEOUT,
+    retry: Retry.none(),
+    retention: RETENTION,
+  });
+
+  const dropsMaybe = defineTask({
+    name: "dur06_drops_maybe",
     input: stepIn,
     output: stepOut,
     execution,
@@ -328,6 +342,14 @@ export function program(mode: Mode): Program {
     return ok({ name: value.name });
   });
 
+  const dropsMaybeBody = implement(dropsMaybe, async (attempt, value) => {
+    await start(attempt, value);
+    // eslint-disable-next-line horsies/no-dropped-result -- the body drops the outcome on purpose (UNHANDLED_MAYBE_OUTCOME)
+    void (await attempt.app.send(noop, { name: "noop" }));
+
+    return ok({ name: value.name });
+  });
+
   const returnsRefusalBody = implement(returnsRefusal, async (attempt, value) => {
     await start(attempt, value);
     const refused = await attempt.app.send(noop, { name: "noop" }, { priority: INVALID_PRIORITY });
@@ -407,6 +429,11 @@ export function program(mode: Mode): Program {
           break;
         }
 
+        case "drops_maybe": {
+          ends.push(describe(await ctx.runStep(dropsMaybe, input)));
+          break;
+        }
+
         case "returns_refusal": {
           ends.push(describe(await ctx.runStep(returnsRefusal, input) as unknown as StepOutcomeSummary));
           break;
@@ -445,6 +472,7 @@ export function program(mode: Mode): Program {
       tooLargeBody,
       dropsRefusalBody,
       returnsRefusalBody,
+      dropsMaybeBody,
       exhaustsBody,
       blockedBody,
     ],
@@ -460,6 +488,7 @@ export function program(mode: Mode): Program {
     too_large: tooLarge,
     drops_refusal: dropsRefusal,
     returns_refusal: returnsRefusal,
+    drops_maybe: dropsMaybe,
     exhausts,
     blocked_by_deadline: blocked,
   };

@@ -41,6 +41,12 @@ class Boundary:
 
 BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     Boundary(
+        '_app.py',
+        'end_of_serve',
+        'raises the `asyncio.CancelledError` of the caller again, after the worker drained: a cancelled coroutine ends '
+        'cancelled.',
+    ),
+    Boundary(
         'core/durable.py',
         '_handle_unanswered',
         'raises `_HorsiesSuspend`: it unwinds the durable body of the user at a wait that the core has not answered '
@@ -48,9 +54,19 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     ),
     Boundary(
         'core/durable.py',
-        '_decoded_or_unreadable',
+        '_unreadable',
         'raises `_UnreadableRecord`: it unwinds the durable body to the wrapper, which reports the unreadable recorded '
         'value through the wake-up end as RECORD_UNREADABLE. A value cannot return through the frames of user code.',
+    ),
+    Boundary(
+        'core/durable.py',
+        'DurableContextEngine._require_readable_records',
+        'raises the kept `_UnreadableRecord` again: a body that took the signal of the record ends at its next call.',
+    ),
+    Boundary(
+        'core/durable.py',
+        'DurableContextEngine.reading',
+        'a bare `raise` forwards the `_UnreadableRecord` that the engine kept.',
     ),
     Boundary(
         'core/codec.py',
@@ -70,7 +86,8 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     Boundary(
         'core/caller_tx.py',
         'make_async_driver_runner._run',
-        'a bare `raise` forwards `KeyboardInterrupt` and `SystemExit`: they stop the process, not a statement.',
+        'a bare `raise` forwards `KeyboardInterrupt` and `SystemExit`: they stop the process, not a statement. It '
+        'forwards the cancel of the caller too: the caller leaves the call.',
     ),
     Boundary(
         'core/caller_tx.py',
@@ -105,10 +122,21 @@ BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     ),
     Boundary(
         'core/docs_fetcher.py',
+        '_refuse_entries_of_others',
+        'raises `DocsFetchError`: get-docs may not write to the output folder; `get_docs_command` prints it. '
+        'OPEN: the fetcher returns no result yet.',
+    ),
+    Boundary(
+        'core/docs_fetcher.py',
         '_assemble_output',
         'raises `DocsFetchError`: the fetcher of `horsies get-docs` ends a failed git, network or copy step with it; '
         '`fetch_docs` catches it to fall back from git to the tarball and `get_docs_command` prints it. '
         'OPEN: the fetcher returns no result yet.',
+    ),
+    Boundary(
+        'core/docs_fetcher.py',
+        '_move_back',
+        'raises the `OSError` of the failed move with the place of the old copy; `get_docs_command` prints it.',
     ),
     Boundary(
         'core/worker/preload_main.py',
@@ -173,11 +201,26 @@ class _RaiseCollector(ast.NodeVisitor):
         self.generic_visit(node)
 
 
+def _imported_factory_names(tree: ast.Module) -> frozenset[str]:
+    """The names that a module imports from another library module and that are factories of a defect there."""
+    names: set[str] = set()
+    for node in ast.walk(tree):
+        match node:
+            case ast.ImportFrom(module=str(source), names=imported, level=0) if source.startswith('horsies.'):
+                path = LIBRARY_ROOT.joinpath(*source.split('.')[1:]).with_suffix('.py')
+                if path.is_file():
+                    factories = _factory_names(ast.parse(path.read_text()))
+                    names.update(alias.asname or alias.name for alias in imported if alias.name in factories)
+            case _:
+                pass
+    return frozenset(names)
+
+
 def collect_raise_sites(path: Path, module: str) -> tuple[list[RaiseSite], frozenset[str]]:
     tree = ast.parse(path.read_text())
     collector = _RaiseCollector(module)
     collector.visit(tree)
-    return collector.sites, _factory_names(tree)
+    return collector.sites, _factory_names(tree) | _imported_factory_names(tree)
 
 
 def library_violations(boundaries: tuple[Boundary, ...] = BOUNDARY_RAISES) -> list[RaiseSite]:
@@ -251,3 +294,14 @@ def test_a_factory_that_returns_a_defect_is_allowed(tmp_path: Path) -> None:
 @pytest.mark.parametrize('boundary', BOUNDARY_RAISES, ids=lambda b: f'{b.module}::{b.function}')
 def test_each_boundary_states_its_reason(boundary: Boundary) -> None:
     assert len(boundary.reason) > 20
+
+
+def test_a_factory_of_another_library_module_raises_a_defect_and_another_import_does_not(tmp_path: Path) -> None:
+    code = tmp_path / 'code.py'
+    code.write_text(
+        'from horsies.core.wire_sends import repaired_of_other_call, decode_send_batch_reply\n'
+        'def f() -> None:\n    raise repaired_of_other_call("send", None)\n'
+        'def g() -> None:\n    raise decode_send_batch_reply()\n'
+    )
+    sites, factories = collect_raise_sites(code, 'code.py')
+    assert [s.raised for s in sites if s.raised not in factories] == ['decode_send_batch_reply']

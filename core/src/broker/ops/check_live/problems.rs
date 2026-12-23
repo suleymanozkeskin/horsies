@@ -13,7 +13,9 @@
     clippy::unused_result_ok
 )]
 
-use super::{LiveFinding, RegistryConflict, SynchronousReplicationGap, TaskReference};
+use super::{
+    LiveFinding, RegistryConflict, StoredValueReader, SynchronousReplicationGap, TaskReference,
+};
 use crate::check::declared::{DeclaredDefinitions, DeclaredNumber};
 use crate::check::{
     CheckProblem, CheckProblemCode, CheckSeverity, LiveCheckProblems, NoSourceCause, ProblemList,
@@ -61,6 +63,12 @@ impl<'a> LiveSites<'a> {
         self.definitions
             .and_then(|defs| defs.task(name))
             .map_or_else(Self::not_captured, |task| task.site.location())
+    }
+
+    fn workflow(&self, name: &str) -> ProblemLocation {
+        self.definitions
+            .and_then(|defs| defs.workflow(name))
+            .map_or_else(Self::not_captured, |workflow| workflow.site.location())
     }
 
     fn version(&self, workflow: &str, version: i16) -> ProblemLocation {
@@ -139,7 +147,8 @@ fn advice(
     CheckProblem::new(code, CheckSeverity::Finding, subject, detail, location)
 }
 
-fn owner_subject(owner: &StoredValueOwner) -> String {
+/// The owner of a stored value, as the subject of a problem names it. Pure.
+pub(super) fn owner_subject(owner: &StoredValueOwner) -> String {
     match owner {
         StoredValueOwner::TaskOutcome(name) => format!("task {}", name.as_str()),
         StoredValueOwner::WorkflowOutcome { name, version } => {
@@ -201,6 +210,19 @@ fn conflict_problem(conflict: &RegistryConflict, sites: &LiveSites<'_>) -> Check
             schedule,
             "the name belongs to a schedule that an operator made",
             sites.schedule(schedule),
+        ),
+        RegistryConflict::WorkflowForm {
+            workflow,
+            stored,
+            declared,
+        } => problem(
+            CheckProblemCode::WorkflowFormConflict,
+            &format!("workflow {workflow}"),
+            &format!(
+                "`form`: stored {stored:?}, declared {declared:?}; every version keeps the stored \
+                 form, so give the workflow of the other form a new name"
+            ),
+            sites.workflow(workflow),
         ),
         RegistryConflict::VersionDefinition {
             workflow,
@@ -464,16 +486,31 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             detail,
             sites.app_database(database.as_str()),
         ),
+        LiveFinding::AppOutboxOfAnotherInstallation { database, detail } => problem(
+            CheckProblemCode::AppDatabaseOutboxOfAnotherInstallation,
+            database.as_str(),
+            detail,
+            sites.app_database(database.as_str()),
+        ),
         LiveFinding::StoredOutcomeTypeChanged {
             owner,
             run_id,
+            reader,
             detail,
-        } => problem(
-            CheckProblemCode::StoredOutcomeTypeChanged,
-            &owner_subject(owner),
-            &format!("run {run_id}: {}", detail.as_str()),
-            owner_location(owner, sites),
-        ),
+        } => {
+            // A run that is open is quarantined on the value. When no run reads
+            // it any more, the deploy stops nothing.
+            let of_severity = match reader {
+                StoredValueReader::OpenRun => problem,
+                StoredValueReader::NoOpenRun => advice,
+            };
+            of_severity(
+                CheckProblemCode::StoredOutcomeTypeChanged,
+                &owner_subject(owner),
+                &format!("run {run_id}: {}", detail.as_str()),
+                owner_location(owner, sites),
+            )
+        }
         LiveFinding::ScheduleStoredInputDoesNotFit { schedule, detail } => problem(
             CheckProblemCode::ScheduleStoredInputDoesNotFit,
             schedule,

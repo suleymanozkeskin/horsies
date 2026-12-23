@@ -156,6 +156,9 @@ export function program(mode: Mode, build: number): Program {
     throw new Error(`loan ${value.loanId}: disburse ended ${JSON.stringify(done)}`);
   };
 
+  /** Whether the run has the second check. Only the patched build asks: only its definition declares the patch. */
+  const hasFraudCheck = async (ctx: WorkflowContext): Promise<boolean> => build === PATCHED_BUILD && (await ctx.patchApplies(FRAUD_PATCH));
+
   const loanApplication = defineDurableFunction({
     name: "ver01_loan_application",
     version: 1,
@@ -179,7 +182,7 @@ export function program(mode: Mode, build: number): Program {
       throw new Error(`loan ${value.loanId}: credit check ended ${JSON.stringify(credit)}`);
     }
 
-    if (build === PATCHED_BUILD && await ctx.patchApplies(FRAUD_PATCH)) {
+    if (await hasFraudCheck(ctx)) {
       const fraud = await ctx.runStep(check, { loanId: value.loanId, kind: FRAUD });
 
       if (fraud.kind === "NOT_COMPLETED") {

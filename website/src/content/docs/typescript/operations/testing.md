@@ -173,13 +173,15 @@ The test proves five behaviours in one run:
 | `loseReplyUntilGiveUp(call)` | The next call of that name commits and the reply of every try is lost until the bound of `giveUpAfter` passes. The app sees the `MAYBE_...` outcome with a `LostReply`. |
 | `loseWorker()` | The worker of this process dies with its claims. The next step recovers as a new worker would. |
 
-The crash points are: `AFTER_SEND_COMMIT`, `AFTER_CLAIM_COMMIT`, `AFTER_BEGIN_COMMIT`, `CHILD_PROCESS_DIES_IN_BODY`, `BEFORE_END_COMMIT`, `AFTER_END_COMMIT`, `AFTER_WAKE_UP_CLAIM_COMMIT`, `AFTER_WAKE_UP_BEGIN_COMMIT`, `BEFORE_WAKE_UP_SLICE_COMMIT`, `AFTER_WAKE_UP_SLICE_COMMIT`, `AFTER_FRONTIER_COMMIT`, `BEFORE_DATABASE_STEP_COMMIT`, `AFTER_QUARANTINE_COMMIT` and `AFTER_RUN_END_BEFORE_NOTICE`.
+A jump over more than one due time is an outage of the fleet: nothing ran between, and the next step sees every time as passed. A jump of three hours over a wait of one hour and a run deadline of two hours ends the run by its deadline. To see each time answered in its turn, move the clock in parts and run the due items after each part.
+
+The crash points are: `AFTER_SEND_COMMIT`, `AFTER_CLAIM_COMMIT`, `AFTER_BEGIN_COMMIT`, `CHILD_PROCESS_DIES_IN_BODY`, `BEFORE_END_COMMIT`, `AFTER_END_COMMIT`, `AFTER_WAKE_UP_CLAIM_COMMIT`, `AFTER_WAKE_UP_BEGIN_COMMIT`, `CHILD_PROCESS_DIES_IN_WAKE_UP`, `BEFORE_WAKE_UP_SLICE_COMMIT`, `AFTER_WAKE_UP_SLICE_COMMIT`, `AFTER_FRONTIER_COMMIT`, `BEFORE_DATABASE_STEP_COMMIT`, `AFTER_QUARANTINE_COMMIT` and `AFTER_RUN_END_BEFORE_NOTICE`.
 
 `loseNextReply` names a call such as `"SEND"`, `"START"` or `"SIGNAL"`. The calls `SERVE`, `CREATE`, `CHECK`, `PARSE` and `TEST_RUNTIME` have no reply to lose. Naming one is a defect.
 
 ## What a Test Run Covers
 
-- A test runtime runs bodies in the process of the test, not in a child process. Use a live worker for the proof of a child process crash or of an execution mode. See [Execution Modes](/horsies/typescript/workers/thread-seats/).
+- A test runtime runs bodies in the process of the test, not in a child process. A body has the timeout, the stop request and the cancel grace that a worker gives it, and these times pass in real time, not on the test clock. `CHILD_PROCESS_DIES_IN_BODY` lets the body run to its end, then ends the attempt as if its child process had died. The effects of the body stay, and a retry makes them again. `CHILD_PROCESS_DIES_IN_WAKE_UP` lets the child process of a wake-up die before the wake-up commits its end. The wake-up runs again, and the run is quarantined at the wake-up crash limit of the runtime. Use a live worker for the proof of a child process crash or of an execution mode. See [Execution Modes](/horsies/typescript/workers/thread-seats/).
 - A graph and a durable function run through their real engine. `clock.advance` is the way to pass a sleep, a deadline or a retry delay.
 - A test that sleeps for real time is a bug. Move the clock instead.
 

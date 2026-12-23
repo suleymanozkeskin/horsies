@@ -1,4 +1,4 @@
-//! The repeat probe of a signal.
+//! The repeat probe of a signal, and of a signal-or-start.
 //!
 //! A signal is idempotent by its request id and its dedup digest: the send
 //! finds a row with the same dedup digest, and a row of the same request id is
@@ -6,8 +6,9 @@
 //! answers the first copy when the first call committed, and applies the exact
 //! request now when it did not. A signal has no id window that closes (its row
 //! lives in the receiving run's leaf), so no repeat of a signal answers that
-//! the first call did not commit or that it is unknowable: a run that retention
-//! dropped is the refusal `RunDroppedByRetention` of the send.
+//! the first call did not commit. Retention drops the row with the run: the
+//! probe then ends with `RunDroppedByRetention`, which says nothing about the
+//! first call.
 
 #![deny(
     clippy::too_many_lines,
@@ -25,7 +26,7 @@ use crate::broker::pools::OpenPools;
 use crate::core::value_codec::ValueCodec;
 use crate::db::CorePool;
 use crate::workflow_engine::signals::{
-    send_signal, signal_or_start, PreparedSignal, PreparedSignalOrStart, SignalOrStartAnswer,
+    send_signal, signal_or_start_again, PreparedSignal, PreparedSignalOrStart, SignalOrStartAnswer,
     SignalOrStartError, SignalSendAnswer, SignalSendError,
 };
 use crate::workflow_engine::start_statement::StartMode;
@@ -61,22 +62,31 @@ pub async fn repeat_signal(
 /// What a repeat of a signal-or-start found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SignalOrStartRepaired {
-    /// `true`: the first call had committed (the key names the new run of the
-    /// call, and its signal was found by its request id). `false`: this
-    /// repeat applied the call now, or the key belongs to another run.
+    /// `true`: the first call had committed, and its signal was found by its
+    /// request id, in the new run of the call or in the run of the key.
+    /// `false`: this repeat applied the call now, or the run of the key holds
+    /// the signal of another request with the same dedup key.
     pub first_call_committed: bool,
     pub answer: SignalOrStartAnswer,
 }
 
 /// Repeats `prepared` after an `OutcomeUnknown` failure of its first call.
 ///
-/// The probes are the new run id and the key: a first call that committed left
-/// the key naming the new run, so the call signals that run by the request id
-/// of the first signal and finds its row (`AlreadyApplied`); a first call that
-/// did not commit leaves the key free, so the exact request applies now. The
-/// repeat skips the clock skew check of the new run id, which exists already.
-/// A first copy whose run has ended inside its key window answers as the
-/// refusal of the key's run, as a call at that time would.
+/// The probe is the signal row with the request id of the call: a first call
+/// that started a run wrote it in the new run, and a first call that signaled
+/// the open run of the key wrote it in that run. The row answers
+/// `AlreadyApplied` in every state of its run: an ending or ended run, and a
+/// key that names a later run, say nothing about the first call. With no row
+/// the exact request applies now, or the key's run refuses it. The repeat
+/// skips the clock skew check of the new run id, which exists already.
+///
+/// The copies of one `prepared` value and of its clones share the run that they
+/// signaled, so the repeat inside one call finds it also when that run ended and
+/// the key moved to a later run.
+///
+/// Limit: the first call of another value (a call that was read from its text)
+/// is not found then, because no stored fact names the run that it signaled.
+/// The repeat then acts on the later run.
 ///
 /// Errors: [`SignalOrStartError`] as the call.
 pub async fn repeat_signal_or_start(
@@ -88,7 +98,7 @@ pub async fn repeat_signal_or_start(
 ) -> Result<SignalOrStartRepaired, SignalOrStartError> {
     let mut as_repeat = prepared.clone();
     as_repeat.start_mode = StartMode::Repeat;
-    let answer = signal_or_start(pool, log, notice_pump, codec, &as_repeat).await?;
+    let answer = signal_or_start_again(pool, log, notice_pump, codec, &as_repeat).await?;
     Ok(SignalOrStartRepaired {
         first_call_committed: signal_or_start_first_call_committed(&answer),
         answer,

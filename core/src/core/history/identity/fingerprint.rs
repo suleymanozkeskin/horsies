@@ -123,18 +123,19 @@ pub fn task_rerun_request_digest(
 /// Compute the 128-bit domain-separated request digest (`Uuid`) for a workflow
 /// start request strictly over plain canonical bytes before any
 /// [`crate::ValueCodec`] encoding.
+///
+/// The version is not a part of the request: it is the one of the definition
+/// that the caller has, and the same start after a deploy of a new version is
+/// the same start.
 pub fn workflow_request_digest(
     workflow_name: &str,
-    version: i16,
     plain_input_bytes: &[u8],
     options_fingerprint: &[u8],
 ) -> Uuid {
-    let version_bytes = version.to_be_bytes();
     digest_plain_bytes(
         DOMAIN_WORKFLOW_REQUEST_DIGEST,
         &[
             workflow_name.as_bytes(),
-            &version_bytes,
             plain_input_bytes,
             options_fingerprint,
         ],
@@ -424,11 +425,9 @@ mod tests {
             task_request_digest("ab", b"c", b"d"),
             task_request_digest("a", b"bc", b"d")
         );
-        // Workflow request digest separates domain and version.
-        let wf_v1 = workflow_request_digest("orders.charge", 1, br#"{"amt":10}"#, b"opt1");
-        let wf_v2 = workflow_request_digest("orders.charge", 2, br#"{"amt":10}"#, b"opt1");
-        assert_ne!(wf_v1, base);
-        assert_ne!(wf_v1, wf_v2);
+        // The request digest of a workflow start has its own domain.
+        let start = workflow_request_digest("orders.charge", br#"{"amt":10}"#, b"opt1");
+        assert_ne!(start, base);
 
         // Schedule codec roots and request digests are deterministic and domain-separated.
         let root_a = schedule_codec_root("nightly");

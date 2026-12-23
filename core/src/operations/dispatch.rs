@@ -16,6 +16,7 @@
 
 use crate::catalog::{CodeEnum, DeployCode, TransientCode};
 use crate::client::{AnyAnswer, Connected, CrashOr, FaultSeam, LostReplyArm};
+use crate::operations::repair::beside_earlier_call;
 use crate::operations::{CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair};
 use crate::refusal::{
     CallerStatementCause, ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure,
@@ -260,7 +261,9 @@ pub(crate) fn first_copy_of_a_clock_behind<A>(
 /// apply runs; a crash recovers the runtime and answers the lost reply form of
 /// the operation; a success with a lost reply armed for the call answers the
 /// lost reply form; a refusal gets the subject of the call and must be one of
-/// `O::REFUSALS`. Writes nothing itself. A defect panics with a
+/// `O::REFUSALS`; a fault of the database that stopped a repeat before it
+/// looked for its lost call answers that the outcome of that call is unknown
+/// ([`beside_earlier_call`]). Writes nothing itself. A defect panics with a
 /// [`HorsiesDefect`] payload; the process never returns it.
 pub(crate) async fn dispatch<O: CoreOperation>(
     on: &Connected,
@@ -273,6 +276,7 @@ pub(crate) async fn dispatch<O: CoreOperation>(
         target: op.target(),
     };
     let repair = op.lost_reply();
+    let earlier = op.earlier_call();
     let lost_kind = lost_reply_kind(&repair);
     let applied = first_copy_of_a_clock_behind(
         apply_under_seam(on, op, mode, faults).await,
@@ -290,4 +294,5 @@ pub(crate) async fn dispatch<O: CoreOperation>(
         O::PROGRESS_WRITE_ANSWER,
     )
     .await
+    .map_err(|refusal| beside_earlier_call(refusal, &earlier))
 }

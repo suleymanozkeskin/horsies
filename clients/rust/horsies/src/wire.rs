@@ -3,7 +3,7 @@
 //!
 //! This module is the one place where the client fills the request types of the core (`Int`, `Text`, `UserJson`,
 //! the wire values). A change of how the core makes its scalars changes the helpers at the top of this file and
-//! nothing else. Every value is checked by the core in `ClientCore::build`, which reads the request back: a value
+//! nothing else. Every value is checked by the core in `ClientCore::run_request`, which reads the request back: a value
 //! outside its bound is an `InvalidCall`, never a panic.
 
 use std::any::Any;
@@ -28,6 +28,7 @@ use horsies_core::refusal::RegisteredName;
 
 use crate::definitions::{Deadline, Once, RunDeadline, SignalCall, StartCall, TaskCall, Value};
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject};
+use crate::refusal_map::RefusedBatch;
 use crate::registry::{Bound, CallSpecs, KeyFn, RunLimitData, ScopeData};
 use crate::runs::{TaskRunId, WorkflowRunId};
 
@@ -571,17 +572,14 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
     let entry = specs.task(call.task_name());
     let options = call.options();
     let input = input_member(name_of_call, call.encoded_input())?;
-    let (retention, run_limit) = match entry {
-        Some(entry) => (
-            options.retention.or_else(|| entry.retention.explicit()),
-            run_limit_wire_of(
-                name_of_call,
-                "task",
-                entry.run_limit.as_ref(),
-                call.input() as &dyn Any,
-            )?,
-        ),
-        None => (options.retention, None),
+    let run_limit = match entry {
+        Some(entry) => run_limit_wire_of(
+            name_of_call,
+            "task",
+            entry.run_limit.as_ref(),
+            call.input() as &dyn Any,
+        )?,
+        None => None,
     };
     let priority: Option<TaskPriority> = options
         .priority
@@ -591,7 +589,8 @@ pub(crate) fn task_target_and_item<In: 'static, T, E>(
         .queue
         .map(|queue| text(name_of_call, "queue", queue.name()))
         .transpose()?;
-    let retention = retention
+    let retention = options
+        .retention
         .map(|retention| retention_wire(name_of_call, retention))
         .transpose()?;
     let target = TaskTarget {
@@ -631,42 +630,54 @@ pub(crate) fn send_task_request<In: 'static, T, E>(
     })
 }
 
+/// The refusal of the item `index` of a batch, from 0, for the check `cause`.
+fn refused_item(index: usize, cause: InvalidCall) -> RefusedBatch {
+    RefusedBatch::Item {
+        item: crate::link::narrowed("batch item", index),
+        cause,
+    }
+}
+
 /// The request of the core for the send of a batch of `calls`, each with its key. Every item is a call of the task of
 /// the first one.
+///
+/// Errors: the item that fails a check and its check, or the refusal of the whole batch.
 pub(crate) fn send_task_batch_request<In: 'static, T, E>(
     specs: &CallSpecs,
     calls: &[(&TaskCall<In, T, E>, Option<&Once>)],
-) -> Result<SendTaskBatchRequest, InvalidCall> {
+) -> Result<SendTaskBatchRequest, RefusedBatch> {
     let call_name = CallName::SendBatch;
     let mut target = None;
     let mut items = Vec::with_capacity(calls.len());
-    for (call, key) in calls {
+    for (index, (call, key)) in calls.iter().enumerate() {
         if let Some(first) = calls.first()
             && first.0.task_name() != call.task_name()
         {
-            return Err(invalid_call(
+            return Err(RefusedBatch::Whole(invalid_call(
                 call_name,
                 InvalidCallCode::BatchItemOfAnotherDefinition,
                 "items",
                 "every item of a batch is a call of one task",
-            ));
+            )));
         }
-        let (item_target, item) = task_target_and_item(specs, call, *key, call_name)?;
+        let (item_target, item) = task_target_and_item(specs, call, *key, call_name)
+            .map_err(|cause| refused_item(index, cause))?;
         target.get_or_insert(item_target);
         items.push(item);
     }
     match target {
         Some(task) => Ok(SendTaskBatchRequest {
             task,
-            trace: crate::trace_context::send_trace(call_name, "input")?,
-            items: self::items(call_name, "items", items)?,
+            trace: crate::trace_context::send_trace(call_name, "input")
+                .map_err(RefusedBatch::Whole)?,
+            items: self::items(call_name, "items", items).map_err(RefusedBatch::Whole)?,
         }),
-        None => Err(invalid_call(
+        None => Err(RefusedBatch::Whole(invalid_call(
             call_name,
             InvalidCallCode::BatchEmpty,
             "items",
             "a batch holds 1 to 1,000 items",
-        )),
+        ))),
     }
 }
 
@@ -681,24 +692,22 @@ pub(crate) fn workflow_target_and_item<S: StartCall>(
     let entry = specs.workflow(parts.name, parts.version);
     let options = parts.options;
     let input = input_member(name_of_call, parts.encoded_input)?;
-    let (retention, run_limit) = match entry {
-        Some(entry) => (
-            options.retention.or_else(|| entry.retention.explicit()),
-            run_limit_wire_of(
-                name_of_call,
-                "workflow",
-                entry.run_limit.as_ref(),
-                parts.input,
-            )?,
-        ),
-        None => (options.retention, None),
+    let run_limit = match entry {
+        Some(entry) => run_limit_wire_of(
+            name_of_call,
+            "workflow",
+            entry.run_limit.as_ref(),
+            parts.input,
+        )?,
+        None => None,
     };
     let priority: Option<WakeUpPriority> = options
         .priority
         .map(|priority| int(name_of_call, "priority", i64::from(priority)))
         .transpose()?;
     let version: WorkflowVersion = int(name_of_call, "version", i64::from(parts.version))?;
-    let retention = retention
+    let retention = options
+        .retention
         .map(|retention| retention_wire(name_of_call, retention))
         .transpose()?;
     let target = WorkflowTarget {
@@ -739,41 +748,45 @@ pub(crate) fn start_workflow_request<S: StartCall>(
 
 /// The request of the core for the start of a batch of `calls`, each with its key. Every item is a call of the
 /// workflow version of the first one.
+///
+/// Errors: the item that fails a check and its check, or the refusal of the whole batch.
 pub(crate) fn start_workflow_batch_request<S: StartCall>(
     specs: &CallSpecs,
     calls: &[(&S, Option<&Once>)],
-) -> Result<StartWorkflowBatchRequest, InvalidCall> {
+) -> Result<StartWorkflowBatchRequest, RefusedBatch> {
     let call_name = CallName::StartBatch;
     let mut target = None;
     let mut items = Vec::with_capacity(calls.len());
-    for (call, key) in calls {
+    for (index, (call, key)) in calls.iter().enumerate() {
         if let Some(first) = calls.first() {
             let (first_parts, parts) = (first.0.start_parts(), call.start_parts());
             if first_parts.name != parts.name || first_parts.version != parts.version {
-                return Err(invalid_call(
+                return Err(RefusedBatch::Whole(invalid_call(
                     call_name,
                     InvalidCallCode::BatchItemOfAnotherDefinition,
                     "items",
                     "every item of a batch is a call of one workflow version",
-                ));
+                )));
             }
         }
-        let (item_target, item) = workflow_target_and_item(specs, *call, *key, call_name)?;
+        let (item_target, item) = workflow_target_and_item(specs, *call, *key, call_name)
+            .map_err(|cause| refused_item(index, cause))?;
         target.get_or_insert(item_target);
         items.push(item);
     }
     match target {
         Some(workflow) => Ok(StartWorkflowBatchRequest {
             workflow,
-            trace: crate::trace_context::send_trace(call_name, "input")?,
-            items: self::items(call_name, "items", items)?,
+            trace: crate::trace_context::send_trace(call_name, "input")
+                .map_err(RefusedBatch::Whole)?,
+            items: self::items(call_name, "items", items).map_err(RefusedBatch::Whole)?,
         }),
-        None => Err(invalid_call(
+        None => Err(RefusedBatch::Whole(invalid_call(
             call_name,
             InvalidCallCode::BatchEmpty,
             "items",
             "a batch holds 1 to 1,000 items",
-        )),
+        ))),
     }
 }
 
@@ -783,15 +796,9 @@ pub(crate) fn signal_wire<P: Value, R, K>(
     signal: SignalCall<P, R, K>,
 ) -> Result<SignalWire, InvalidCall> {
     let (name, payload, match_key, dedup_key) = signal.parts();
-    let payload_text = serde_json::to_string(&payload).map_err(|cause| {
-        invalid_call(
-            call,
-            InvalidCallCode::PayloadRefused,
-            "signal",
-            cause.to_string(),
-        )
-    })?;
-    let payload = PayloadWire::new(payload_text).map_err(|refused| {
+    let payload_text = crate::json_values::json_text_of(&payload)
+        .map_err(|cause| invalid_call(call, InvalidCallCode::PayloadRefused, "signal", cause))?;
+    let payload = PayloadWire::new(payload_text.get().to_owned()).map_err(|refused| {
         invalid_call(
             call,
             crate::link::invalid_call_code_of_core(refused.invalid_call()),
@@ -859,7 +866,7 @@ pub(crate) fn rerun_task_request(
     task: Option<&str>,
 ) -> Result<RerunTaskRunRequest, InvalidCall> {
     let call = CallName::Rerun;
-    let reason = text(call, "reason", reason)?;
+    let reason = operator_reason(call, reason)?;
     let key = key.map(|key| once_wire(call, key)).transpose()?;
     let task = task
         .map(|name| registered_name(call, "task", name))
@@ -883,7 +890,7 @@ pub(crate) fn rerun_workflow_request(
     form: Option<horsies_core::definitions::WorkflowForm>,
 ) -> Result<RerunWorkflowRunRequest, InvalidCall> {
     let call = CallName::Rerun;
-    let reason = text(call, "reason", reason)?;
+    let reason = operator_reason(call, reason)?;
     let key = key.map(|key| once_wire(call, key)).transpose()?;
     let workflow = match workflow {
         None => None,
@@ -918,6 +925,28 @@ mod tests {
         match refused {
             Err(invalid) => invalid.code,
             Ok(accepted) => panic!("the value was accepted: {accepted:?}"),
+        }
+    }
+
+    /// The code of a refusal of a whole batch.
+    fn batch_code_of<A: std::fmt::Debug>(refused: Result<A, RefusedBatch>) -> InvalidCallCode {
+        match refused {
+            Err(RefusedBatch::Whole(invalid)) => invalid.code,
+            other @ (Err(RefusedBatch::Item { .. }) | Ok(_)) => {
+                panic!("the whole batch is refused: {other:?}")
+            }
+        }
+    }
+
+    /// The item, the code and the field of a refusal of one item of a batch.
+    fn item_refusal_of<A: std::fmt::Debug>(
+        refused: Result<A, RefusedBatch>,
+    ) -> (u32, InvalidCallCode, String) {
+        match refused {
+            Err(RefusedBatch::Item { item, cause }) => (item, cause.code, cause.field),
+            other @ (Err(RefusedBatch::Whole(_)) | Ok(_)) => {
+                panic!("one item is refused: {other:?}")
+            }
         }
     }
 
@@ -1064,7 +1093,6 @@ mod tests {
         CallSpecs {
             tasks: vec![TaskCallSpec {
                 name: "charge",
-                retention: crate::registry::DeclaredRetention::Set(Retention::days(14)),
                 run_limit: Some(crate::registry::RunLimitData {
                     name: "gateway",
                     initial_max_open: 2,
@@ -1072,10 +1100,8 @@ mod tests {
                     place_reuse_delay: None,
                     scope: ScopeData::WholeLimit,
                 }),
-                max_attempts: 1,
                 timeout: Duration::from_secs(30),
                 stored_options: None,
-                queue_priority: 50,
                 queue_name: "default",
             }],
             database_steps: Vec::new(),
@@ -1083,7 +1109,6 @@ mod tests {
                 name: "order",
                 version: 2,
                 deadline: Some(Duration::from_secs(120)),
-                retention: crate::registry::DeclaredRetention::Set(Retention::days(30)),
                 run_limit: None,
             }],
             stored_value_limit: crate::registry::StoredValueLimit::Bytes(1 << 20),
@@ -1091,10 +1116,10 @@ mod tests {
     }
 
     #[test]
-    fn a_task_send_takes_the_retention_and_limit_of_its_definition() {
+    fn a_task_send_takes_the_limit_of_its_definition_and_names_no_option_that_its_call_left_out() {
         let (target, item) = task_target_and_item(&specs(), &charge(), None, CALL).expect("built");
         assert_eq!(target.name.as_str(), "charge");
-        assert!(matches!(item.retention, Some(RetentionWire::Days(_))));
+        assert!(item.retention.is_none());
         assert!(matches!(item.run_limit, Some(RunLimitWire::Whole { .. })));
         assert!(
             item.priority.is_none()
@@ -1134,18 +1159,6 @@ mod tests {
     }
 
     #[test]
-    fn a_task_send_with_no_retention_set_on_definition_or_call_sends_none() {
-        let mut s = specs();
-        s.tasks[0].retention = crate::registry::DeclaredRetention::Default(Retention::days(14));
-        let (_, item) = task_target_and_item(&s, &charge(), None, CALL).expect("built");
-        assert!(item.retention.is_none());
-        let (_, item) =
-            task_target_and_item(&s, &charge().retention(Retention::forever()), None, CALL)
-                .expect("built");
-        assert!(matches!(item.retention, Some(RetentionWire::Forever)));
-    }
-
-    #[test]
     fn a_task_send_refuses_a_priority_outside_its_range_and_an_input_that_does_not_encode() {
         let refused = task_target_and_item(&specs(), &charge().priority(101), None, CALL);
         assert_eq!(
@@ -1168,7 +1181,7 @@ mod tests {
         let mixed = [(&charge(), None), (&other, None)];
         let refused = send_task_batch_request(&specs(), &mixed);
         assert_eq!(
-            code_of(refused),
+            batch_code_of(refused),
             InvalidCallCode::BatchItemOfAnotherDefinition
         );
         let empty: [(
@@ -1176,9 +1189,21 @@ mod tests {
             Option<&Once>,
         ); 0] = [];
         assert_eq!(
-            code_of(send_task_batch_request(&specs(), &empty)),
+            batch_code_of(send_task_batch_request(&specs(), &empty)),
             InvalidCallCode::BatchEmpty
         );
+    }
+
+    #[test]
+    fn a_batch_names_the_item_that_fails_a_check_and_its_argument() {
+        let of_priority = (1, InvalidCallCode::CountOutOfRange, "priority".to_owned());
+        let task = charge().priority(101);
+        let refused = send_task_batch_request(&specs(), &[(&charge(), None), (&task, None)]);
+        assert_eq!(item_refusal_of(refused), of_priority);
+        let start = order_call().priority(101);
+        let refused =
+            start_workflow_batch_request(&specs(), &[(&order_call(), None), (&start, None)]);
+        assert_eq!(item_refusal_of(refused), of_priority);
     }
 
     fn order_call() -> DurableFunctionCall<Payment, (), crate::definitions::NoError> {
@@ -1199,10 +1224,7 @@ mod tests {
             request.item.deadline.0,
             WorkflowStartDeadline::OfVersion
         ));
-        assert!(matches!(
-            request.item.retention,
-            Some(RetentionWire::Days(_))
-        ));
+        assert!(request.item.retention.is_none());
         let chosen = order_call()
             .deadline(RunDeadline::After(Duration::from_secs(10)))
             .priority(3);
@@ -1243,7 +1265,7 @@ mod tests {
         );
         let refused = start_workflow_batch_request(&specs(), &[(&first, None), (&other, None)]);
         assert_eq!(
-            code_of(refused),
+            batch_code_of(refused),
             InvalidCallCode::BatchItemOfAnotherDefinition
         );
         let empty: [(
@@ -1251,7 +1273,7 @@ mod tests {
             Option<&Once>,
         ); 0] = [];
         assert_eq!(
-            code_of(start_workflow_batch_request(&specs(), &empty)),
+            batch_code_of(start_workflow_batch_request(&specs(), &empty)),
             InvalidCallCode::BatchEmpty
         );
     }

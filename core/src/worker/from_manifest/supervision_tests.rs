@@ -1,7 +1,8 @@
 //! The supervision of the service loops of a worker built by `run_worker`,
 //! on PostgreSQL 18.2 with a scripted child (a real process): a loop that
-//! panics stops the worker with that loop named, for each loop; a stop of
-//! the worker is no death. A unit of work that a loop runs on its own task
+//! panics stops the worker with that loop named, for each loop, and so does
+//! a task that settles an end and panics, with its run named; a stop of the
+//! worker is no death. A unit of work that a loop runs on its own task
 //! does not run under the stack of the loop, and its panic is the loop's.
 
 #![deny(
@@ -96,6 +97,41 @@ async fn a_loop_that_panics_stops_the_worker_with_that_loop_named() {
         assert_nothing_left(Path::new(&pid_file), &[&database]).await;
         database.drop().await;
     }
+}
+
+/// The task that settles the end of a dispatched attempt panics. The worker
+/// stops with the end settlement named, and the cause names the run: a live
+/// worker that lost the task would keep its run begun, and no recovery pass
+/// takes a run that a live worker holds.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_that_settles_an_end_and_panics_stops_the_worker_with_its_run_named() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), 7);
+    let worker = RunningWorker::start_with_fault(
+        parsed(&worker_document_on(database.url(), &command)),
+        definitions(),
+        LoopFault::panicking_in(ServiceLoop::EndSettlement),
+    );
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let run = send_when_open(&pool, class, b"{}").await;
+    pool.close();
+
+    let end = worker.end_by_itself().await;
+
+    let WorkerRunEnd::ServiceLoopDied { death, stopped } = end else {
+        panic!("the worker ends with the death of the settle task: {end:?}");
+    };
+    assert_eq!(death.service, ServiceLoop::EndSettlement);
+    let ServiceLoopCause::Panicked(text) = &death.cause else {
+        panic!("the cause is the panic: {death:?}");
+    };
+    assert!(text.contains(&run.to_string()), "{text}");
+    assert_eq!(stopped.children.report, PoolStopReport::Drained);
+    assert_nothing_left(Path::new(&pid_file), &[&database]).await;
+    database.drop().await;
 }
 
 /// A stop of the worker ends every loop with no death: the end is
@@ -252,11 +288,13 @@ fn the_linger_wake_router_runs_on_its_own_task_under_the_stack_of_its_loop() {
 /// [`every_service_loop_runs_its_work_outside_the_task_of_the_serve`]: the
 /// worker of that test has no separate app database (no outbox relay) and
 /// holds no command (no held command pass).
-const LOOPS_THAT_RUN_A_UNIT_AT_ONCE: [ServiceLoop; 8] = [
+const LOOPS_THAT_RUN_A_UNIT_AT_ONCE: [ServiceLoop; 10] = [
     ServiceLoop::ClaimLoop,
     ServiceLoop::RecoveryTurns,
+    ServiceLoop::PurgeTurns,
     ServiceLoop::ClaimRenewal,
     ServiceLoop::RegistryRefresh,
+    ServiceLoop::WaitingRunWakes,
     ServiceLoop::Scheduler,
     ServiceLoop::WorkerStateSnapshots,
     ServiceLoop::FeedSequencer,

@@ -15,6 +15,7 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, query_on};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RetentionFamily;
@@ -216,13 +217,17 @@ pub(super) async fn resolve_retention_wire(
         .await?
     {
         Some(wire) => Ok(wire),
-        None => Err(BrokerError::HistoryReadContract(format!(
-            "retention class id {retention_class_id} is missing from horsies_retention_classes"
-        ))
-        .into()),
+        None => {
+            let run = "the run that the answer names";
+            Err(ContractBreach::class_not_registered(run, retention_class_id).into())
+        }
     }
 }
 
+/// The registered id of the published value `name` of a wait member.
+///
+/// Errors: [`InvalidDurableCall::PublishedValueNotDeclared`] for a name that
+/// `owner` does not register.
 async fn resolve_value_name_id(
     context: &DurableContext,
     owner: &ValueNameOwner,
@@ -289,36 +294,23 @@ async fn resolve_read_other_run(
     context: &DurableContext,
     call: ReadOtherRunCall,
 ) -> Result<ContextCall, DurableBodyError> {
-    let (target, owner) = match call.target {
+    let target = match call.target {
         ReadTargetWire::WorkflowRun { run, workflow_name } => {
-            let resolved = resolve_run_location(context, run, StepCallKind::ReadOtherRun).await?;
-            let owner = ValueNameOwner::Workflow(workflow_name.0.clone());
-            (
-                RecordedReadTargetRequest::WorkflowRun {
-                    run: resolved,
-                    workflow_name: workflow_name.0,
-                },
-                owner,
-            )
+            RecordedReadTargetRequest::WorkflowRun {
+                run: resolve_run_location(context, run, StepCallKind::ReadOtherRun).await?,
+                workflow_name: workflow_name.0,
+            }
         }
-        ReadTargetWire::TaskRun { run, task_name } => {
-            let resolved = resolve_task_location(context, run, StepCallKind::ReadOtherRun).await?;
-            let owner = ValueNameOwner::Task(task_name.0.clone());
-            (
-                RecordedReadTargetRequest::TaskRun {
-                    run: resolved,
-                    task_name: task_name.0,
-                },
-                owner,
-            )
-        }
+        ReadTargetWire::TaskRun { run, task_name } => RecordedReadTargetRequest::TaskRun {
+            run: resolve_task_location(context, run, StepCallKind::ReadOtherRun).await?,
+            task_name: task_name.0,
+        },
     };
     let what = match call.what {
         ReadWhatWire::State {} => RecordedReadWhat::State,
-        ReadWhatWire::PublishedValue { value_name } => {
-            let value_name_id = resolve_value_name_id(context, &owner, &value_name.0).await?;
-            RecordedReadWhat::PublishedValue { value_name_id }
-        }
+        ReadWhatWire::PublishedValue { value_name } => RecordedReadWhat::PublishedValue {
+            value_name: value_name.0,
+        },
     };
     Ok(ContextCall::ReadOtherRun { target, what })
 }
@@ -480,18 +472,18 @@ pub(crate) async fn resolve_wire_call(
         WireContextCall::RequestEnd(c) => Ok(ContextCall::RequestEnd {
             target: resolve_run_location(context, c.target, StepCallKind::RequestEnd).await?,
             window: c.window.0,
-            reason: c.reason.0,
+            reason: c.reason.into_string(),
         }),
         WireContextCall::CommandWorkflowRun(c) => Ok(ContextCall::CommandWorkflowRun {
             target: resolve_run_location(context, c.target, StepCallKind::CommandWorkflowRun)
                 .await?,
             action: c.action.into(),
-            reason: c.reason.0,
+            reason: c.reason.into_string(),
         }),
         WireContextCall::CancelTaskRun(c) => Ok(ContextCall::CancelTaskRun {
             target: resolve_task_location(context, c.target, StepCallKind::CancelTaskRun).await?,
             scope: c.scope.into(),
-            reason: c.reason.0,
+            reason: c.reason.into_string(),
         }),
         WireContextCall::ReadOtherRun(c) => resolve_read_other_run(context, c).await,
         WireContextCall::WaitFirst(c) => resolve_wait_first(context, c).await,

@@ -11,6 +11,7 @@
 )]
 
 use chrono::{DateTime, Utc};
+use horsies_core::check::BuilderAnswer;
 use horsies_core::client::ClientFamily;
 use horsies_core::client::{
     check_call_guards, CallForm, ConnectInputs, GuardFacts, HostLoopOnThread, PoolProfile,
@@ -18,8 +19,8 @@ use horsies_core::client::{
 use horsies_core::definitions::{
     fire_times_between, parse_schedule_pattern, FireTimesError, WorkflowForm,
 };
-use horsies_core::host::parse_graph_blueprint_data as core_parse_graph_blueprint_data;
 use horsies_core::operations::caller::{DeferredCallRecord, RunDefinition};
+use horsies_core::operations::reads::{ChangeSeen, ChangeToken};
 use horsies_core::ops_cli::{
     reset_installation, InstallationId, InstallationReset, ResetAfterFailure,
     ResetInstallationError,
@@ -153,6 +154,50 @@ pub fn parse_change_token(text: &str) -> PyResult<String> {
         .map_err(|e| text_form_err(&e))
 }
 
+/// What a change token saw: its run, the kind of its fact (`"STATE"` or `"PUBLISHED"`) and the count of that fact.
+#[pyfunction]
+pub fn read_change_token(text: &str) -> PyResult<(Uuid, &'static str, i32)> {
+    let parsed = ChangeTokenText::parse(text).map_err(|e| text_form_err(&e))?;
+    let token = ChangeToken::from_bytes(&parsed.0)
+        .map_err(|refused| PyValueError::new_err(format!("TEXT_FORM_MALFORMED|{refused}")))?;
+    Ok(match token.seen() {
+        ChangeSeen::StateChangeSeq(seq) => (token.workflow_run_id(), "STATE", seq),
+        ChangeSeen::Published { publish_count, .. } => {
+            (token.workflow_run_id(), "PUBLISHED", publish_count)
+        }
+    })
+}
+
+/// The token of a state wait that saw the state change `state_change_seq` of the run.
+#[pyfunction]
+pub fn format_state_change_token(workflow_run_id: Uuid, state_change_seq: i32) -> PyResult<String> {
+    change_token_text(ChangeToken::of_state_change_seq(
+        workflow_run_id,
+        state_change_seq,
+    ))
+}
+
+/// The token of a published value wait that saw the publish `publish_count` of the value `value_name_id` of the run (a
+/// workflow run or a task run).
+#[pyfunction]
+pub fn format_published_change_token(
+    run_id: Uuid,
+    value_name_id: i32,
+    publish_count: i32,
+) -> PyResult<String> {
+    change_token_text(ChangeToken::of_published(
+        run_id,
+        value_name_id,
+        publish_count,
+    ))
+}
+
+fn change_token_text(token: ChangeToken) -> PyResult<String> {
+    ChangeTokenText(token.to_bytes().to_vec())
+        .to_text()
+        .map_err(|e| text_form_err(&e))
+}
+
 #[pyfunction]
 pub fn parse_page_cursor(text: &str) -> PyResult<String> {
     PageCursorText::parse(text)
@@ -283,11 +328,17 @@ pub fn schedule_fire_times(
     Ok(times.into_iter().map(|t| t.timestamp_micros()).collect())
 }
 
+/// Refuses the graph blueprint data `text` when one of its fields does not fit
+/// the form. A text above the bound of the core passes: the check refuses it
+/// with `GRAPH_TOO_LARGE`.
+///
+/// Errors: `ValueError` with the path of the field.
 #[pyfunction]
 pub fn parse_graph_blueprint_data(text: &str) -> PyResult<()> {
-    core_parse_graph_blueprint_data(text)
-        .map(|_| ())
-        .map_err(|err| PyValueError::new_err(err.to_string()))
+    match BuilderAnswer::of_data(text) {
+        Ok(BuilderAnswer::Graph(_) | BuilderAnswer::DataTooLong { .. }) => Ok(()),
+        Err(refused) => Err(PyValueError::new_err(refused.to_string())),
+    }
 }
 
 struct PyResetOutcome(Result<InstallationReset, ResetInstallationError>);
@@ -401,6 +452,9 @@ pub fn add_pure(module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(parse_feed_position, module)?)?;
     module.add_function(wrap_pyfunction!(format_feed_position, module)?)?;
     module.add_function(wrap_pyfunction!(parse_change_token, module)?)?;
+    module.add_function(wrap_pyfunction!(read_change_token, module)?)?;
+    module.add_function(wrap_pyfunction!(format_state_change_token, module)?)?;
+    module.add_function(wrap_pyfunction!(format_published_change_token, module)?)?;
     module.add_function(wrap_pyfunction!(parse_page_cursor, module)?)?;
     module.add_function(wrap_pyfunction!(parse_deferred_call, module)?)?;
     module.add_function(wrap_pyfunction!(lost_call_subtag, module)?)?;

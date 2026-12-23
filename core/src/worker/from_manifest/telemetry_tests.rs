@@ -12,16 +12,21 @@
     clippy::unused_result_ok
 )]
 
+use std::net::Ipv4Addr;
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::json;
+use tokio::net::TcpStream;
 
 use super::metrics_scrape::{free_port, get};
-use super::serve_tests::{RunningWorker, ANSWER};
+use super::serve_tests::{send_owed_notices, RunningWorker, ANSWER};
+use super::test_child::{core_test_child_command, hold_the_later_boots, recorded_child_pids};
 use super::tests::{
-    definitions, parsed, registered_class, send_when_open, until, worker_document_on, BOOT_WAIT,
-    END_WAIT, TASK_NAME,
+    definitions, ended_run, parsed, registered_class, send_when_open, until, worker_document_on,
+    BOOT_WAIT, END_WAIT, TASK_NAME,
 };
+use super::wake_up_seat_tests::counter_total;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::test_support::TestDatabase;
@@ -29,6 +34,9 @@ use crate::worker::executor::slots::scripted::{child_answering_every_run, TestDi
 use crate::worker::worker_state::{
     read_latest_worker_states, HandlerChildSnapshotState, TelemetryState,
 };
+
+/// The longest that the probes may take to show the stop of a worker.
+const ANSWER_BOUND: Duration = Duration::from_secs(5);
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_served_worker_writes_its_snapshot_serves_its_metrics_and_counts_its_attempt() {
@@ -105,6 +113,136 @@ async fn a_served_worker_writes_its_snapshot_serves_its_metrics_and_counts_its_a
     assert!(text.contains("horsies_retention_pinned_ranges 0"), "{text}");
     pool.close();
 
+    let _stopped = worker.stop().await;
+    database.drop().await;
+}
+
+/// The start of a worker can take minutes. A liveness probe that got no answer
+/// would kill the worker, so the endpoint answers before the children are up.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_probes_answer_while_the_children_of_the_worker_start() {
+    let database = TestDatabase::create_empty().await;
+    let pid_directory = TestDir::new();
+    hold_the_later_boots(pid_directory.path());
+    let command = core_test_child_command(pid_directory.path());
+    let port = free_port();
+    let mut document = worker_document_on(database.url(), &command);
+    document["metrics_endpoint"] =
+        json!({"kind": "LISTEN_ADDRESS", "host": "127.0.0.1", "port": port});
+    let worker = RunningWorker::start(parsed(&document), definitions());
+    until("the first child boots", BOOT_WAIT, || async {
+        !recorded_child_pids(pid_directory.path()).is_empty()
+    })
+    .await;
+
+    let (head, body) = get(port, "/livez").await;
+    assert!(head.starts_with("http/1.1 200 "), "{head}");
+    assert_eq!(body, "live: the worker starts\n");
+    let (head, body) = get(port, "/readyz").await;
+    assert!(head.starts_with("http/1.1 503 "), "{head}");
+    assert_eq!(body, "not ready: the worker starts\n");
+    let (head, text) = get(port, "/metrics").await;
+    assert!(head.starts_with("http/1.1 200 "), "{head}");
+    assert!(text.contains("horsies_worker_info{"), "{text}");
+
+    worker.request_stop();
+    let _ended = worker.end_by_itself().await;
+    let refused = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).await;
+    assert!(refused.is_err(), "the endpoint ended with the worker");
+    database.drop().await;
+}
+
+/// The claim passes of the worker at `port` that gave the result `result`.
+async fn claim_passes(port: u16, result: &str) -> i64 {
+    let name = format!("horsies_worker_claim_passes_total{{result=\"{result}\"}}");
+    counter_total(port, &name).await
+}
+
+/// The first claim takes the one due attempt and has a seat to spare, so it saw
+/// the end of the due entries: no second claim follows. The end of the attempt
+/// leaves no entry, so its freed seat starts no claim either. At most one empty
+/// pass belongs to the safety poll.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_with_seats_to_spare_claims_once_for_one_send() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
+    let port = free_port();
+    let mut document = worker_document_on(database.url(), &command);
+    document["metrics_endpoint"] =
+        json!({"kind": "LISTEN_ADDRESS", "host": "127.0.0.1", "port": port});
+    document["profiles"]["one_isolated"]["isolated"]["count"] = json!(2);
+    let worker = RunningWorker::start(parsed(&document), definitions());
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let warm = send_when_open(&pool, class, br#"{"n":0}"#).await;
+    send_owed_notices(&database).await;
+    let _warm = ended_run(&pool, warm).await;
+    until("the endpoint serves", BOOT_WAIT, || async {
+        claim_passes(port, "claimed").await > 0
+    })
+    .await;
+    // The claims for the first send and its end are over.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let (claimed, empty) = (
+        claim_passes(port, "claimed").await,
+        claim_passes(port, "empty").await,
+    );
+
+    let second = send_when_open(&pool, class, br#"{"n":1}"#).await;
+    send_owed_notices(&database).await;
+    let _second = ended_run(&pool, second).await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(claim_passes(port, "claimed").await - claimed, 1);
+    let more_empty = claim_passes(port, "empty").await - empty;
+    assert!(
+        more_empty <= 1,
+        "{more_empty} empty claim passes for one send"
+    );
+    pool.close();
+    let _stopped = worker.stop().await;
+    database.drop().await;
+}
+
+/// A stopping worker whose last snapshot waits for a lock: it is live and not
+/// ready from its stop signal on, not only once every loop ended.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stopping_worker_is_not_ready_while_one_of_its_loops_still_runs() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
+    let port = free_port();
+    let mut document = worker_document_on(database.url(), &command);
+    document["metrics_endpoint"] =
+        json!({"kind": "LISTEN_ADDRESS", "host": "127.0.0.1", "port": port});
+    let worker = RunningWorker::start(parsed(&document), definitions());
+    let _class = registered_class(&database).await;
+    until("the worker is ready", BOOT_WAIT, || async {
+        TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+            .await
+            .is_ok()
+            && get(port, "/readyz").await.1 == "ready\n"
+    })
+    .await;
+    let holder = database.connect().await;
+    holder
+        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_worker_states IN EXCLUSIVE MODE")
+        .await
+        .expect("lock the snapshots");
+
+    worker.request_stop();
+
+    until("the stopping worker is not ready", ANSWER_BOUND, || async {
+        get(port, "/readyz").await.1 == "not ready: the worker stops\n"
+    })
+    .await;
+    assert_eq!(get(port, "/livez").await.1, "live: the worker stops\n");
+    holder
+        .batch_execute("ROLLBACK")
+        .await
+        .expect("release the snapshots");
     let _stopped = worker.stop().await;
     database.drop().await;
 }

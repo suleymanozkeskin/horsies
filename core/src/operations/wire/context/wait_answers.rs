@@ -16,10 +16,11 @@ use uuid::Uuid;
 
 use crate::catalog::{CancelCause, DeadlineCause};
 use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
+use crate::core::value_codec::{CodecRole, CodecRoot};
 use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::operations::wire::context::members::{
-    AbsenceWire, ChangeRefusalWire, EndRequestedWire, ErrorCodeText, LongText, MessageText,
-    NameText, ReadRefusalWire, ReceivedSignalWire, ReplyNotComingWire, RunEndKindWire,
+    name_text_of, AbsenceWire, ChangeRefusalWire, EndRequestedWire, ErrorCodeText, LongText,
+    MessageText, NameText, ReadRefusalWire, ReceivedSignalWire, ReplyNotComingWire, RunEndKindWire,
     StepOutcomeWire, StoredAnswerWire, StoredBytes, TaskEndOutcomeWire, WorkflowRunStateWire,
 };
 use crate::operations::wire::context::scalars::{Count, Int32, Small};
@@ -63,7 +64,7 @@ impl From<EndRequestAnswer> for EndRequestAnswerWire {
 context_union! {
     /// Why the target refused an end request.
     pub enum EndRequestRefusalWire, tag "kind" {
-        GraphRunRefusesEndRequest = "graph_run_refuses_end_request" {},
+        RunOfAnotherDefinition = "run_of_another_definition" { found: NameText },
         NotAllowedInState = "not_allowed_in_state" { state: WorkflowRunStateWire },
         RunAlreadyEnded = "run_already_ended" {
             state: WorkflowRunStateWire,
@@ -79,7 +80,9 @@ context_union! {
 impl From<EndRequestRefusal> for EndRequestRefusalWire {
     fn from(refusal: EndRequestRefusal) -> Self {
         match refusal {
-            EndRequestRefusal::GraphRunRefusesEndRequest => Self::GraphRunRefusesEndRequest {},
+            EndRequestRefusal::RunOfAnotherDefinition { found } => Self::RunOfAnotherDefinition {
+                found: name_text_of(&found),
+            },
             EndRequestRefusal::NotAllowedInState { state } => Self::NotAllowedInState {
                 state: state.into(),
             },
@@ -167,7 +170,7 @@ context_union! {
         RequestRecordLostToRetention = "request_record_lost_to_retention" {
             deleted_below: DateTime<Utc>,
         },
-        VersionMoveOfGraphRun = "version_move_of_graph_run" {},
+        RunOfAnotherDefinition = "run_of_another_definition" { found: NameText },
         VersionNotRegistered = "version_not_registered" { version: Small },
         VersionMoveChangesRunLimit = "version_move_changes_run_limit" { version: Small },
         VersionMoveDropsBufferedSignal = "version_move_drops_buffered_signal" {
@@ -197,7 +200,9 @@ impl From<CommandRefusal> for CommandRefusalWire {
             CommandRefusal::RequestRecordLostToRetention { deleted_below } => {
                 Self::RequestRecordLostToRetention { deleted_below }
             }
-            CommandRefusal::VersionMoveOfGraphRun => Self::VersionMoveOfGraphRun {},
+            CommandRefusal::RunOfAnotherDefinition { found } => Self::RunOfAnotherDefinition {
+                found: name_text_of(&found),
+            },
             CommandRefusal::VersionNotRegistered { version } => Self::VersionNotRegistered {
                 version: Small(version),
             },
@@ -281,16 +286,23 @@ impl From<RecordedTaskRunCancel> for RecordedCancelWire {
 context_union! {
     /// The recorded answer of a read of another run. State reads cross as the
     /// full public state (`PublicWorkflowRunState`, `PublicTaskRunState`); a
-    /// published value stays in its stored form next to its codec root.
+    /// published value stays in its stored form next to its codec root. The kind
+    /// of the step that published a value of a workflow run decides its codec
+    /// role; a task run publishes under one role.
     pub enum RecordedReadWire, tag "kind" {
         WorkflowState = "workflow_state" { state: Box<PublicWorkflowRunState> },
         TaskState = "task_state" { state: Box<PublicTaskRunState> },
         WorkflowPublished = "workflow_published" {
             step_seq: Int32,
             stored_value: StoredBytes,
+            codec_role: Code<CodecRole>,
             codec_root: Uuid,
         },
-        TaskPublished = "task_published" { publish_count: Int32, stored_value: StoredBytes },
+        TaskPublished = "task_published" {
+            publish_count: Int32,
+            stored_value: StoredBytes,
+            codec_root: CodecRoot,
+        },
         NotPublished = "not_published" {},
         Refused = "refused" { refusal: ReadRefusalWire },
     }
@@ -304,18 +316,22 @@ impl From<RecordedRead> for RecordedReadWire {
             RecordedRead::WorkflowPublished {
                 step_seq,
                 stored_value,
+                codec_role,
                 codec_root,
             } => Self::WorkflowPublished {
                 step_seq: Int32(step_seq),
                 stored_value: RawBytes(stored_value),
+                codec_role: Code(codec_role),
                 codec_root,
             },
             RecordedRead::TaskPublished {
                 publish_count,
                 stored_value,
+                codec_root,
             } => Self::TaskPublished {
                 publish_count: Int32(publish_count),
                 stored_value: RawBytes(stored_value),
+                codec_root,
             },
             RecordedRead::NotPublished => Self::NotPublished {},
             RecordedRead::Refused(refusal) => Self::Refused {
@@ -349,6 +365,7 @@ context_union! {
             publish_count: Int32,
             value_name_id: Int32,
             stored_value: StoredBytes,
+            codec_role: Code<CodecRole>,
             codec_root: Uuid,
         },
         TaskEnded = "task_ended" {
@@ -358,8 +375,14 @@ context_union! {
             deadline_cause: Option<Code<DeadlineCause>>,
             failure: Option<TaskEndFailureWire>,
             stored_result: Option<StoredBytes>,
+            codec_root: CodecRoot,
         },
-        TaskPublished = "task_published" { publish_count: Int32, value_name_id: Int32, stored_value: StoredBytes },
+        TaskPublished = "task_published" {
+            publish_count: Int32,
+            value_name_id: Int32,
+            stored_value: StoredBytes,
+            codec_root: CodecRoot,
+        },
     }
 }
 
@@ -447,12 +470,14 @@ impl From<ObservedFact> for ObservedFactWire {
                 publish_count,
                 value_name_id,
                 stored_value,
+                codec_role,
                 codec_root,
             } => Self::WorkflowPublished {
                 step_seq: Int32(step_seq),
                 publish_count: Int32(publish_count),
                 value_name_id: Int32(value_name_id),
                 stored_value: RawBytes(stored_value),
+                codec_role: Code(codec_role),
                 codec_root,
             },
             ObservedFact::TaskEnded {
@@ -462,6 +487,7 @@ impl From<ObservedFact> for ObservedFactWire {
                 deadline_cause,
                 failure,
                 stored_result,
+                codec_root,
             } => Self::TaskEnded {
                 outcome: outcome.into(),
                 ended_at,
@@ -469,15 +495,18 @@ impl From<ObservedFact> for ObservedFactWire {
                 deadline_cause: deadline_cause.map(Code),
                 failure: failure.map(Into::into),
                 stored_result: stored_result.map(RawBytes),
+                codec_root,
             },
             ObservedFact::TaskPublished {
                 publish_count,
                 value_name_id,
                 stored_value,
+                codec_root,
             } => Self::TaskPublished {
                 publish_count: Int32(publish_count),
                 value_name_id: Int32(value_name_id),
                 stored_value: RawBytes(stored_value),
+                codec_root,
             },
         }
     }
@@ -494,6 +523,7 @@ context_union! {
             receiver_end: WorkflowRunStateWire,
         },
         ReplySignalNotFound = "reply_signal_not_found" {},
+        EndedValueTooLarge = "ended_value_too_large" { end: RunEndKindWire },
     }
 }
 
@@ -519,6 +549,9 @@ impl From<ChangeAnswer> for ChangeAnswerWire {
                 receiver_end: receiver_end.into(),
             },
             ChangeAnswer::ReplySignalNotFound => Self::ReplySignalNotFound {},
+            ChangeAnswer::EndedValueTooLarge { end } => {
+                Self::EndedValueTooLarge { end: end.into() }
+            }
         }
     }
 }

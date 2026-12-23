@@ -22,19 +22,24 @@ use std::pin::Pin;
 use std::sync::Arc;
 
 use crate::broker::client_family::ClientFamily;
-use crate::client::connect_stage::ClientShared;
-use crate::client::{Connected, FaultSeam, IdClock};
+use crate::client::client_core::{admitted_subject, check_open};
+use crate::client::connect_stage::StageCell;
+use crate::client::{Connected, FaultSeam};
 use crate::operations::wire::families::attempts::app::run_app_here;
 use crate::operations::wire::families::attempts::relayed::read_reply;
 use crate::operations::wire::families::attempts::run_attempt_wire;
-use crate::operations::wire::operation::AttemptAppOperation;
+use crate::operations::wire::operation::{
+    AttemptAppOperation, BuildCaller, BuildContext, BuildFacts,
+};
 use crate::operations::wire::run::wire_call_of;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::{
-    dispatch, AttemptOwnOperation, CallCopy, CallMode, CallOrigin, CoreOperation, RelayedCall,
+    dispatch, AttemptOwnOperation, CallCopy, CallMode, CallName, CallOrigin, CoreOperation,
+    RelayedCall,
 };
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal,
+    RefusalSubject, SubjectTarget,
 };
 
 /// What the link to the worker parent gave for one call.
@@ -42,6 +47,9 @@ use crate::refusal::{
 pub enum RelayOutcome {
     /// The parent ran the call: its answer or the refusal of the operation.
     Reply(WireReply),
+    /// The metadata and the values of this call do not fit one frame. Nothing
+    /// was sent, and the parent does not know of the call.
+    DoesNotFitAFrame(WireCall),
     /// The parent could not run the call and logged why.
     ParentDefect,
     /// The link ended before the reply came: the process is ending.
@@ -72,42 +80,93 @@ impl RelayLink {
     }
 }
 
-/// What an attempt reads of the client that serves its worker, to build the
-/// operations of `attempt.app` (a send, a start, a state read, a command): the
-/// checked inputs of the client (its definitions and registry names) and its
-/// id clock.
+/// What an attempt reads of the client that serves its worker, to admit and
+/// build the operations of `attempt.app` (a send, a start, a state read, a
+/// command): a closed list of facts.
+///
+/// The worker takes them from its client. A child that runs a wake-up holds no
+/// client: it takes them from its init frame, for the inline steps of the
+/// wake-up.
 #[derive(Clone)]
 pub struct AttemptAppFacts {
-    shared: Arc<ClientShared>,
-    ids: IdClock,
+    /// What the builds of the operations read.
+    build: BuildFacts,
+    /// The connections that the calls run on.
+    connections: AttemptConnections,
+}
+
+/// Whose connections the `attempt.app` calls of an attempt use.
+#[derive(Clone)]
+enum AttemptConnections {
+    /// Those of the client of a test runtime, at this stage: a call after its
+    /// close is a defect.
+    OfTestClient(Arc<StageCell>),
+    /// Those of the worker, which it opens itself and keeps until its drain
+    /// ended. A close of the client that serves the worker changes nothing for
+    /// its running attempts.
+    OfWorker,
 }
 
 impl AttemptAppFacts {
-    /// The facts of the client whose checked inputs `shared` holds.
-    pub(crate) fn new(shared: Arc<ClientShared>, ids: IdClock) -> Self {
-        Self { shared, ids }
+    /// The facts `build` of the client of a test runtime whose stage is `stage`.
+    pub(crate) fn of_test_client(build: BuildFacts, stage: Arc<StageCell>) -> Self {
+        Self {
+            build,
+            connections: AttemptConnections::OfTestClient(stage),
+        }
     }
 
-    /// The checked inputs and the id clock of the client.
-    pub(crate) fn wire_facts(&self) -> (&crate::check::CheckedClient, IdClock) {
-        (&self.shared.checked, self.ids)
+    /// The facts `build` of the client that serves the worker of the attempt, in
+    /// the worker itself and in its children.
+    pub(crate) fn of_worker(build: BuildFacts) -> Self {
+        Self {
+            build,
+            connections: AttemptConnections::OfWorker,
+        }
+    }
+
+    /// What the builds of the operations read.
+    pub(crate) fn build_facts(&self) -> BuildFacts {
+        self.build
+    }
+
+    /// What the build of a call reads that an attempt makes on `connected`
+    /// under the claim `origin`.
+    pub(crate) fn build_context<'a>(
+        &self,
+        origin: CallOrigin,
+        connected: &'a Connected,
+    ) -> BuildContext<'a> {
+        BuildContext {
+            connected,
+            facts: self.build,
+            caller: BuildCaller::Attempt { origin },
+        }
     }
 
     /// The subject of the call `call` for an attempt, after the check that
-    /// the client is open and the check of turned-off sends and starts of the
-    /// client.
+    /// the connections of a test runtime are open and the check of turned-off sends and starts.
+    ///
+    /// The guards of a client
+    /// ([`check_call_guards`](crate::client::check_call_guards)) do not apply:
+    /// they stop the use of a client in a task child, and an attempt uses no
+    /// client of its process.
     ///
     /// Errors: the refusal `SENDS_AND_STARTS_TURNED_OFF` of a creating call.
     pub(crate) fn admitted_subject(
         &self,
-        call: crate::operations::CallName,
-        target: crate::refusal::SubjectTarget,
-    ) -> Result<crate::refusal::RefusalSubject, Refusal> {
-        crate::client::client_core::admitted_subject(&self.shared, call, target)
+        call: CallName,
+        target: SubjectTarget,
+    ) -> Result<RefusalSubject, Refusal> {
+        match &self.connections {
+            AttemptConnections::OfTestClient(stage) => check_open(stage, call),
+            AttemptConnections::OfWorker => {}
+        }
+        admitted_subject(self.build.sends_and_starts, call, target)
     }
 }
 
-/// Which client builds the `attempt.app` operations of an attempt.
+/// Whether a client serves the worker of an attempt, and so its `attempt.app`.
 #[derive(Clone)]
 pub enum AttemptApp {
     /// A client serves the worker of the attempt: its `attempt.app` calls
@@ -146,6 +205,14 @@ pub enum HeldFence {
     InWorkerParent,
 }
 
+/// The parts of an attempt that runs its operations in this process.
+pub(crate) struct AttemptHere<'a> {
+    /// The claim that the body runs under: the origin of each of its calls.
+    pub(crate) origin: CallOrigin,
+    pub(crate) connected: &'a Arc<Connected>,
+    pub(crate) app: &'a AttemptApp,
+}
+
 /// The attempt of a running body: its fence and its transport.
 #[derive(Clone)]
 pub struct AttemptHandle {
@@ -170,9 +237,8 @@ impl AttemptHandle {
         }
     }
 
-    /// This attempt with the client that builds its `attempt.app`
-    /// operations. A relayed attempt serves none in its own process: the
-    /// worker parent holds the client.
+    /// This attempt with `app` for its `attempt.app` operations. A relayed
+    /// attempt builds none in its own process: the worker parent does.
     pub fn serving_app(self, app: AttemptApp) -> AttemptHandle {
         match self.transport {
             AttemptTransport::Direct {
@@ -232,7 +298,7 @@ impl AttemptHandle {
             AttemptTransport::Direct { .. } => self.run_here(op).await,
             AttemptTransport::Relay(link) => {
                 let RelayedCall { call, read } = op.relayed_call();
-                read(relayed_reply(link, call).await)
+                read(relayed_reply(link, call, ClientFamily::Rust).await)
             }
         }
     }
@@ -240,8 +306,8 @@ impl AttemptHandle {
     /// Runs the operation `O` of `attempt.app` (a send, a start, a published
     /// read, a command) from its typed request, as this attempt.
     ///
-    /// A direct attempt builds the operation from `request` with the client
-    /// of the attempt, and runs it with the origin of the attempt. An attempt
+    /// A direct attempt builds the operation from `request` with its
+    /// [`AttemptApp`], and runs it with the origin of the attempt. An attempt
     /// that runs in a task child writes the request, relays it, and reads
     /// the typed answer, or the refusal, of the worker parent.
     ///
@@ -254,7 +320,8 @@ impl AttemptHandle {
         match &self.transport {
             AttemptTransport::Direct { .. } => run_app_here::<O>(self, request).await,
             AttemptTransport::Relay(link) => {
-                let reply = relayed_reply(link, wire_call_of::<O>(&request)).await;
+                let call = wire_call_of::<O>(&request);
+                let reply = relayed_reply(link, call, ClientFamily::Rust).await;
                 read_reply::<O::Answer>(reply)
             }
         }
@@ -283,11 +350,20 @@ impl AttemptHandle {
         }
     }
 
-    /// The connection of an attempt that runs in this process, and the client
-    /// that builds its `attempt.app` operations.
-    pub(crate) fn here(&self) -> (Arc<Connected>, &AttemptApp) {
+    /// The parts of this attempt, which runs in this process. A relayed
+    /// attempt is a defect here.
+    pub(crate) fn here(&self) -> AttemptHere<'_> {
         match &self.transport {
-            AttemptTransport::Direct { connected, app, .. } => (Arc::clone(connected), app),
+            AttemptTransport::Direct {
+                fence,
+                connected,
+                app,
+                ..
+            } => AttemptHere {
+                origin: *fence,
+                connected,
+                app,
+            },
             AttemptTransport::Relay(_) => raise_relay_defect(ContractDefect::RelayedAttemptRanHere),
         }
     }
@@ -298,20 +374,25 @@ impl AttemptHandle {
     /// payload.
     ///
     /// On a relayed attempt the parent reads and runs the call, so `family`
-    /// is the family of the parent: the call carries it in neither frame.
+    /// is the family of the parent: the call carries it in neither frame. A
+    /// call that does not fit a frame is refused here, for `family` too.
     pub async fn run_wire(&self, call: WireCall, family: ClientFamily) -> WireReply {
         match &self.transport {
             AttemptTransport::Direct { .. } => run_attempt_wire(call, self, family).await,
-            AttemptTransport::Relay(link) => relayed_reply(link, call).await,
+            AttemptTransport::Relay(link) => relayed_reply(link, call, family).await,
         }
     }
 }
 
-/// The reply of the worker parent to `call`. A call that the parent could not
-/// run, and a link that ended, are defects.
-async fn relayed_reply(link: &RelayLink, call: WireCall) -> WireReply {
+/// The reply to `call`: the one of the worker parent, or the refusal for the
+/// client family `family` of a call that does not fit a frame. A call that the
+/// parent could not run, and a link that ended, are defects.
+async fn relayed_reply(link: &RelayLink, call: WireCall, family: ClientFamily) -> WireReply {
     match link.calls.call(call).await {
         RelayOutcome::Reply(reply) => reply,
+        RelayOutcome::DoesNotFitAFrame(call) => {
+            crate::operations::wire::families::attempts::refuse_large_call(&call, family)
+        }
         RelayOutcome::ParentDefect => raise_relay_defect(ContractDefect::RelayedCallFailedInParent),
         RelayOutcome::LinkEnded => raise_relay_defect(ContractDefect::RelayLinkEnded),
     }

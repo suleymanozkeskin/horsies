@@ -54,14 +54,14 @@ fn stored_code_sizes() -> Vec<EnumSize> {
 const PINNED_SIZES: &[(i64, &[EnumSize])] = &[(
     1,
     &[
-        // 61: the 25 codes of the head of train 4 (the three DEADLINE_PASSED_* codes are deadline causes only;
-        // their texts are still written, as `horsies_error_codes` stores the text) and the 36 codes that the core
-        // writes since the open items (the first chain version is unreleased, so no migration).
-        ("BuiltInCode", 61),
-        ("QuarantineReason", 15),
+        // The three DEADLINE_PASSED_* codes are deadline causes only; their texts are still written, as
+        // `horsies_error_codes` stores the text. The first chain version is unreleased, so a new code needs no
+        // migration.
+        ("BuiltInCode", 62),
+        ("QuarantineReason", 18),
         ("RunEndKind", 4),
         ("AttemptEndedBy", 8),
-        ("SeatEndCode", 25),
+        ("SeatEndCode", 27),
         ("ChildProcessExitKind", 5),
         ("WorkflowRunState", 10),
         ("PauseReason", 3),

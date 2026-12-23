@@ -34,11 +34,13 @@
 //!   statement for each leaf of the owners.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::fmt::Display;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, query_unnamed_in,
     query_unnamed_on, roll_back, RowDecodeError, StatementLog,
@@ -63,19 +65,25 @@ use crate::db::{
 };
 
 mod fresh_rule_walk;
+mod left;
 mod lineage;
 mod replaced_wake_ups;
 mod take;
 mod take_sql;
 #[cfg(test)]
 mod tests;
+mod waiting_isolated;
 
 pub use fresh_rule_walk::FRESH_RULE_PROBE_DEPTH;
 use fresh_rule_walk::{walk_back, FreshRuleWalk, OlderRows};
+pub use left::{LeftInRoutes, NextDue};
+#[cfg(test)]
+pub(crate) use replaced_wake_ups::tests::{break_the_wake_up_record, run_lost_in_a_reused_child};
 pub use replaced_wake_ups::{read_replaced_wake_ups, ReplacedWakeUpKey, ReplacedWakeUpRead};
 pub(crate) use take::claim_attempts;
 pub use take::claim_wake_ups;
-pub(crate) use take::has_due_unclaimed_attempt;
+pub(crate) use take::{has_due_unclaimed_attempt, has_due_unclaimed_wake_up};
+pub(crate) use waiting_isolated::{waiting_isolated_route, IsolatedRoutes};
 
 /// Maximum skipped task name ids forwarded in one claim statement.
 pub const MAX_SKIPPED_TASK_NAME_IDS: usize = MONITORING_LIST_CAP;
@@ -254,7 +262,7 @@ static END_BEGIN_RUN_ENDING: TypedStatement = TypedStatement::new(
          p_retention_class_id => $2, \
          p_ended_by => 4::smallint, \
          p_outcome => 3::smallint, \
-         p_error_code => 'CANCELLED_BY_RUN' \
+         p_error_code => 'CANCELLED_BY_WORKFLOW_ENDING' \
      )",
     &[ParameterType::Uuid, ParameterType::Int2],
 );
@@ -275,12 +283,38 @@ static CALL_RELEASE_ATTEMPT: TypedStatement = TypedStatement::new(
     ],
 );
 
+static CALL_RELEASE_ATTEMPT_TO_ISOLATED_ROUTE: TypedStatement = TypedStatement::new(
+    "claims_release_attempt_to_isolated_route",
+    "SELECT horsies.horsies_release_attempt_to_isolated_route($1, $2, $3) AS outcome",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Int8,
+    ],
+);
+
 static CALL_RELEASE_BEGUN_ATTEMPT: TypedStatement = TypedStatement::new(
     "claims_release_begun_attempt",
     "SELECT horsies.horsies_release_begun_attempt($1, $2, $3) AS outcome",
     &[
         ParameterType::Uuid,
         ParameterType::Int4,
+        ParameterType::Int8,
+    ],
+);
+
+static CALL_RELEASE_UNREACHED_ATTEMPT: TypedStatement = TypedStatement::new(
+    "claims_release_unreached_attempt",
+    "SELECT horsies.horsies_release_unreached_attempt( \
+         $1, \
+         $2, \
+         $3, \
+         CASE WHEN $4::bigint IS NULL THEN NULL ELSE ($4::bigint * interval '1 microsecond') END \
+     ) AS outcome",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Int8,
         ParameterType::Int8,
     ],
 );
@@ -432,6 +466,7 @@ pub struct ClaimAttemptsOutcome {
     pub worker_live: bool,
     pub cluster_permits_exhausted: bool,
     pub exhausted_queue_ids: Vec<i16>,
+    pub left: LeftInRoutes,
 }
 
 /// One registered wake-up claim route eligible for a wake-up claim pass.
@@ -488,6 +523,7 @@ pub struct ClaimWakeUpsOutcome {
     pub worker_live: bool,
     pub cluster_permits_exhausted: bool,
     pub exhausted_queue_ids: Vec<i16>,
+    pub left: LeftInRoutes,
 }
 
 /// Retention class partition geometry loaded from `horsies_retention_classes`.
@@ -567,98 +603,93 @@ impl ReplacedAttempt {
     /// The replaced attempts of the claimed attempt `attempt` of
     /// `task_run_id`, from the rows that the probe of its superseded
     /// attempt rows read, newest first: their attempts and their seat ends
-    /// (`None`: no row).
+    /// (`None`: no row). Pure.
     ///
-    /// # Panics
-    ///
-    /// When the stored facts break their invariants, a defect: an attempt
-    /// after the first with a missing superseded row of an attempt before it
-    /// (every retry writes that row in the end that wrote the retry), a row
-    /// for attempt 1, or a seat end outside its CHECK.
+    /// Errors: an attempt after the first with a missing superseded row of an
+    /// attempt before it (every retry writes that row in the end that wrote
+    /// the retry), a row for attempt 1, or a seat end outside its CHECK.
     fn of_probe(
         task_run_id: Uuid,
         attempt: i16,
         attempts: Option<Vec<i16>>,
         seat_ends: Option<Vec<i16>>,
-    ) -> Self {
-        let rows = probed_rows(task_run_id, attempts, seat_ends);
+    ) -> Result<Self, ContractBreach> {
+        let rows = probed_rows(task_run_id, attempts, seat_ends)?;
         match (attempt, rows) {
-            (1, None) => Self::FirstAttempt,
-            (1, Some(rows)) => panic!(
-                "attempt 1 of task run {task_run_id} reads superseded attempt rows {rows:?}, \
-                 which no attempt before it can have"
-            ),
+            (1, None) => Ok(Self::FirstAttempt),
+            (1, Some(rows)) => Err(ContractBreach::impossible(
+                attempt_of(task_run_id, attempt),
+                format!("it is the first and reads the superseded attempt rows {rows:?}"),
+            )),
             (_, rows) => {
                 let seat_ends =
-                    contiguous_seat_ends(task_run_id, attempt, rows.unwrap_or_default());
+                    contiguous_seat_ends(task_run_id, attempt, rows.unwrap_or_default())?;
                 let older = match attempt - 1 > FRESH_RULE_PROBE_DEPTH {
                     true => OlderRows::MayRemain,
                     false => OlderRows::NoneLeft,
                 };
-                match walk_back(&seat_ends, older) {
+                Ok(match walk_back(&seat_ends, older) {
                     FreshRuleWalk::Decided { seat_end } => Self::Ended { seat_end },
                     FreshRuleWalk::OnlyWorkerLosses => Self::OnlyWorkerLosses,
                     FreshRuleWalk::BoundReached => Self::ProbeBoundReached,
-                }
+                })
             }
         }
     }
 }
 
+/// The attempt `attempt` of `task_run_id` as the subject of a breach. Pure.
+fn attempt_of(task_run_id: Uuid, attempt: i16) -> String {
+    format!("attempt {attempt} of task run {task_run_id}")
+}
+
 /// The rows of the probe of `task_run_id`: each attempt with its stored
-/// seat end, newest first (`None`: no row).
+/// seat end, newest first (`None`: no row). Pure.
 ///
-/// # Panics
-///
-/// When the two aggregates of one probe disagree, a defect of the probe
-/// statement: both come from the same rows.
+/// Errors: the two aggregates of one probe disagree, and both come from the
+/// same rows.
 fn probed_rows(
     task_run_id: Uuid,
     attempts: Option<Vec<i16>>,
     seat_ends: Option<Vec<i16>>,
-) -> Option<Vec<(i16, i16)>> {
+) -> Result<Option<Vec<(i16, i16)>>, ContractBreach> {
     match (attempts, seat_ends) {
-        (None, None) => None,
+        (None, None) => Ok(None),
         (Some(attempts), Some(seat_ends)) if attempts.len() == seat_ends.len() => {
-            Some(attempts.into_iter().zip(seat_ends).collect())
+            Ok(Some(attempts.into_iter().zip(seat_ends).collect()))
         }
-        (attempts, seat_ends) => panic!(
-            "the probe of the superseded attempts of task run {task_run_id} gave attempts \
-             {attempts:?} and seat ends {seat_ends:?}, which come from the same rows"
-        ),
+        (attempts, seat_ends) => Err(ContractBreach::impossible(
+            format!("the probe of the superseded attempts of task run {task_run_id}"),
+            format!("it answered the attempts {attempts:?} with the seat ends {seat_ends:?}"),
+        )),
     }
 }
 
 /// The seat ends of `rows`, the superseded attempts before the claimed
-/// attempt `attempt` of `task_run_id`, newest first.
+/// attempt `attempt` of `task_run_id`, newest first. Pure.
 ///
-/// # Panics
-///
-/// When `rows` are not exactly the attempts `attempt − 1` down to the
-/// bound of the probe (a missing row), or a seat end is outside its CHECK:
-/// defects of the stored facts.
+/// Errors: `rows` are not exactly the attempts `attempt − 1` down to the
+/// bound of the probe (a missing row), or a seat end is outside its CHECK.
 fn contiguous_seat_ends(
     task_run_id: Uuid,
     attempt: i16,
     rows: Vec<(i16, i16)>,
-) -> Vec<SeatEndCode> {
+) -> Result<Vec<SeatEndCode>, ContractBreach> {
     let reach = (attempt - 1).min(FRESH_RULE_PROBE_DEPTH);
     let expected: Vec<i16> = (attempt - reach..attempt).rev().collect();
     let read: Vec<i16> = rows.iter().map(|(before, _)| *before).collect();
     if read != expected {
-        panic!(
-            "attempt {attempt} of task run {task_run_id} reads superseded attempt rows of \
-             attempts {read:?}, not {expected:?}: the end that wrote each retry wrote the row of \
-             the attempt before it"
-        );
+        return Err(ContractBreach::impossible(
+            attempt_of(task_run_id, attempt),
+            format!("it reads superseded attempt rows of attempts {read:?}, not {expected:?}"),
+        ));
     }
     rows.into_iter()
-        .map(|(before, code)| match SeatEndCode::from_db_code(code) {
-            Some(seat_end) => seat_end,
-            None => panic!(
-                "the superseded attempt {before} of task run {task_run_id} has seat end {code}, \
-                 outside its CHECK"
-            ),
+        .map(|(before, code)| {
+            SeatEndCode::from_db_code(code).ok_or_else(|| {
+                let superseded = format!("superseded {}", attempt_of(task_run_id, before));
+                ContractBreach::outside_its_set(superseded, "seat end", code)
+            })
         })
         .collect()
 }
@@ -716,6 +747,33 @@ pub struct BeginAttemptItem {
 }
 
 impl BeginAttemptItem {
+    /// The partition geometry of the retention class of the task run, from the
+    /// classes that the begin loaded. Pure.
+    ///
+    /// Errors: the class has no registry row.
+    fn registered_class(
+        &self,
+        class_meta: &HashMap<i16, RetentionClassMeta>,
+    ) -> Result<RetentionClassMeta, ContractBreach> {
+        registered_class(
+            class_meta,
+            self.retention_class_id,
+            format_args!("task run {}", self.task_run_id),
+        )
+    }
+
+    /// The workflow run that owns this step attempt. Pure.
+    ///
+    /// Errors: the item names none.
+    fn owner_of_step(&self) -> Result<Uuid, ContractBreach> {
+        self.workflow_run_id.ok_or_else(|| {
+            ContractBreach::fact_missing(
+                format!("the step task run {}", self.task_run_id),
+                "workflow run",
+            )
+        })
+    }
+
     /// Builds a [`BeginAttemptItem`] from a [`ClaimedAttempt`] and optional `deadline_scope`.
     pub fn from_claimed(claimed: &ClaimedAttempt, deadline_scope: Option<i16>) -> Self {
         Self {
@@ -912,13 +970,22 @@ pub enum UnbegunClassification {
     /// One or more groups did not finish (either Group A's classification of
     /// unbegun attempts failed after its update committed, or Group B failed
     /// after Group A committed). Every attempt listed in these failures has no
-    /// outcome and stays claimed and not begun: its claim expires as a claim
-    /// that never began, which spends no attempt. The attempts that began stay
-    /// in `outcomes`.
+    /// outcome, and its entry is claimed or begun: the failed transaction can
+    /// have committed when its reply was lost. The same begin sent again
+    /// tells. The attempts that began stay in `outcomes`.
     Failed(Vec<UnbegunClassificationFailure>),
 }
 
 impl UnbegunClassification {
+    /// The failures of the batch; none when every attempt has an outcome.
+    /// Pure.
+    pub fn into_failures(self) -> Vec<UnbegunClassificationFailure> {
+        match self {
+            Self::Complete => Vec::new(),
+            Self::Failed(failures) => failures,
+        }
+    }
+
     fn push_failure(&mut self, failure: UnbegunClassificationFailure) {
         match self {
             Self::Complete => *self = Self::Failed(vec![failure]),
@@ -953,7 +1020,7 @@ impl GroupBegun {
     }
 }
 
-/// Outcome of [`release_attempt`].
+/// Outcome of [`release_attempt`] and of [`release_attempt_to_isolated_route`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReleaseAttemptOutcome {
     Released,
@@ -975,6 +1042,30 @@ pub enum ReleaseBegunAttemptOutcome {
     /// neither begun nor stop requested.
     SourceStateConflict,
     /// The row is owned by another worker or generation.
+    LostClaim,
+    /// No row of the task run: it ended.
+    TaskAbsent,
+}
+
+/// When an attempt that [`release_unreached_attempt`] released is due again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseDue {
+    /// At its due time, as before its claim: any worker may claim it at once.
+    AtOnce,
+    /// Not before this time after the release (above zero).
+    After(Duration),
+}
+
+/// Outcome of [`release_unreached_attempt`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReleaseUnreachedAttemptOutcome {
+    /// The attempt went back to waiting (`state = 1`): the same attempt number,
+    /// no row that says that it began.
+    Released,
+    /// A stop request reached the begun attempt (`state = 5`): it stays, and
+    /// its end is owed with the stopper's cause.
+    StopRequested,
+    /// The row is owned by another worker or generation, or by none.
     LostClaim,
     /// No row of the task run: it ended.
     TaskAbsent,
@@ -1009,20 +1100,34 @@ pub(crate) fn retention_leaf_name(
     meta: RetentionClassMeta,
 ) -> Result<String, BrokerError> {
     let ident = match meta {
-        RetentionClassMeta::Forever => class_partition_name(table, retention_class_id)
-            .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?,
+        RetentionClassMeta::Forever => class_partition_name(table, retention_class_id)?,
         RetentionClassMeta::Period { leaf_days } => {
             let birth = uuid_time_birth_at(id).ok_or_else(|| {
-                BrokerError::HistoryReadContract(format!(
-                    "id {id} is neither a UUIDv7 nor an engine UUIDv8 timestamped id"
-                ))
+                ContractBreach::does_not_decode(
+                    format!("the id {id} of a row of {table}"),
+                    "it is neither a UUIDv7 nor an engine UUIDv8, so it has no birth time",
+                )
             })?;
             let (lower_date, _) = aligned_range_for_date(birth.date_naive(), leaf_days);
-            period_leaf_name(table, retention_class_id, lower_date)
-                .map_err(|err| BrokerError::HistoryReadContract(err.to_string()))?
+            period_leaf_name(table, retention_class_id, lower_date)?
         }
     };
     Ok(ident.as_str().to_owned())
+}
+
+/// The partition geometry of the retention class `retention_class_id`, which
+/// `subject` names, from the classes that a read loaded. Pure.
+///
+/// Errors: the class has no registry row.
+pub(crate) fn registered_class(
+    class_meta: &HashMap<i16, RetentionClassMeta>,
+    retention_class_id: i16,
+    subject: impl Display,
+) -> Result<RetentionClassMeta, ContractBreach> {
+    class_meta
+        .get(&retention_class_id)
+        .copied()
+        .ok_or_else(|| ContractBreach::class_not_registered(subject, retention_class_id))
 }
 
 pub(crate) fn is_undefined_table(failure: &StatementFailure) -> bool {
@@ -1156,15 +1261,22 @@ pub(crate) fn retention_meta_of(
     }
 }
 
-fn duration_to_micros_i64(duration: Duration, label: &'static str) -> Result<i64, BrokerError> {
+/// The microseconds of the `label` (a lease or a delay) as an `int8`. Pure.
+///
+/// Errors: the time is zero, or its microseconds do not fit an `int8`.
+fn duration_to_micros_i64(duration: Duration, label: &'static str) -> Result<i64, ContractBreach> {
     let micros = duration.as_micros();
     if micros == 0 {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "{label} must be greater than zero"
-        )));
+        return Err(ContractBreach::impossible(
+            format!("the {label}"),
+            "it is zero",
+        ));
     }
     i64::try_from(micros).map_err(|_| {
-        BrokerError::HistoryReadContract(format!("{label} overflows PostgreSQL int8 microseconds"))
+        ContractBreach::does_not_encode(
+            format!("the {label}"),
+            format!("{micros} microseconds do not fit an int8"),
+        )
     })
 }
 
@@ -1199,10 +1311,9 @@ async fn commit_or_error(tx: Transaction<'_>, deadline: WorkDeadline) -> Result<
 /// `horsies_task_runs`: the coverage pass creates and drops the task fact
 /// tables of one period together.
 ///
-/// # Panics
-///
-/// As [`ReplacedAttempt`] when the stored superseded attempt rows break
-/// their invariants (a defect).
+/// Errors: a failed statement; a row of one key, or its superseded attempt rows,
+/// that break their contract ([`BrokerError::ReadContract`]). One broken row
+/// refuses the read of every key of the call.
 pub(crate) async fn read_task_run_inputs(
     pool: &CorePool,
     log: StatementLog,
@@ -1267,11 +1378,11 @@ fn input_keys_by_leaf(
     let mut by_leaf: BTreeMap<InputLeaf, Vec<TaskRunInputKey>> = BTreeMap::new();
     for key in keys {
         let class = key.retention_class_id;
-        let meta = class_meta.get(&class).copied().ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "retention_class_id {class} not registered in horsies_retention_classes"
-            ))
-        })?;
+        let meta = registered_class(
+            class_meta,
+            class,
+            format_args!("task run {}", key.task_run_id),
+        )?;
         let leaf = InputLeaf {
             retention_class_id: class,
             task_runs: retention_leaf_name("horsies_task_runs", key.task_run_id, class, meta)?,
@@ -1447,10 +1558,11 @@ async fn tell_missing_leaf(
 ) -> Result<(), BrokerError> {
     let plain = input_read_sql(leaf, false);
     match run_input_read(conn, log, leaf, &plain, ids, attempts, deadline).await {
-        Ok(_) => Err(BrokerError::HistoryReadContract(format!(
-            "task runs of {} name an owning workflow run, and its leaf {} does not exist",
-            leaf.task_runs, leaf.workflow_runs
-        ))),
+        Ok(_) => Err(ContractBreach::partition_missing(
+            format!("a workflow run that owns a task run of {}", leaf.task_runs),
+            &leaf.workflow_runs,
+        )
+        .into()),
         Err(failure) if is_undefined_table(&failure) => {
             outcome_missing_leaf(outcome, ids, leaf);
             Ok(())
@@ -1465,12 +1577,10 @@ fn outcome_missing_leaf(outcome: &mut TaskRunInputReadOutcome, ids: &[Uuid], lea
     }
 }
 
-/// One row of the pre-begin read.
+/// One row of the pre-begin read. Pure.
 ///
-/// # Panics
-///
-/// As [`ReplacedAttempt`] when the probed superseded attempt rows break
-/// their invariants (a defect).
+/// Errors: a column that does not decode; a row or probed superseded attempt
+/// rows that break their contract ([`BrokerError::ReadContract`]).
 fn decode_task_run_input_row(
     row: &crate::db::Row,
 ) -> Result<(TaskRunInputRow, lineage::PendingRoot), BrokerError> {
@@ -1481,9 +1591,11 @@ fn decode_task_run_input_row(
     let owner_root = match (workflow_run_id, owner_root_read) {
         (Some(_), Some(root)) => Some(root),
         (Some(owner), None) => {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "task run {task_run_id} names workflow run {owner}, whose root was not read"
-            )));
+            return Err(ContractBreach::fact_missing(
+                format!("task run {task_run_id}"),
+                format!("root in the row of its workflow run {owner}"),
+            )
+            .into());
         }
         (None, _) => None,
     };
@@ -1507,7 +1619,7 @@ fn decode_task_run_input_row(
             attempt,
             replaced_attempts,
             replaced_seat_ends,
-        ),
+        )?,
         retention_class_id: decode_unnamed_col(row, "retention_class_id")?,
         input: decode_unnamed_col(row, "input")?,
         options_id: decode_unnamed_col(row, "options_id")?,
@@ -1586,21 +1698,8 @@ async fn probe_workflow_states_in(
 ) -> Result<HashMap<Uuid, WorkflowStateProbe>, BrokerError> {
     let mut by_leaf: BTreeMap<(i16, String), BTreeSet<Uuid>> = BTreeMap::new();
     for item in items {
-        let Some(wf_id) = item.workflow_run_id else {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "Group B (origin 4) item {} is missing workflow_run_id",
-                item.task_run_id
-            )));
-        };
-        let meta = class_meta
-            .get(&item.retention_class_id)
-            .copied()
-            .ok_or_else(|| {
-                BrokerError::HistoryReadContract(format!(
-                    "retention_class_id {} not registered in horsies_retention_classes",
-                    item.retention_class_id
-                ))
-            })?;
+        let wf_id = item.owner_of_step()?;
+        let meta = item.registered_class(class_meta)?;
         let leaf_name = retention_leaf_name(
             "horsies_workflow_runs",
             wf_id,
@@ -1672,15 +1771,7 @@ async fn probe_ended_task_run_in(
     class_meta: &HashMap<i16, RetentionClassMeta>,
     deadline: WorkDeadline,
 ) -> Result<BeginAttemptOutcome, BrokerError> {
-    let meta = class_meta
-        .get(&item.retention_class_id)
-        .copied()
-        .ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "retention_class_id {} not registered in horsies_retention_classes",
-                item.retention_class_id
-            ))
-        })?;
+    let meta = item.registered_class(class_meta)?;
     let leaf_name = retention_leaf_name(
         "horsies_task_run_ends",
         item.task_run_id,
@@ -1923,15 +2014,7 @@ async fn classify_unbegun(
 
         // Case 5: Deadline passed (`deadline <= horsies_clock_timestamp()`).
         if live.deadline.is_some_and(|dl| dl <= live.db_clock) {
-            let ends_meta = class_meta
-                .get(&item.retention_class_id)
-                .copied()
-                .ok_or_else(|| {
-                    BrokerError::HistoryReadContract(format!(
-                        "retention_class_id {} not registered",
-                        item.retention_class_id
-                    ))
-                })?;
+            let ends_meta = item.registered_class(class_meta)?;
             let ends_leaf = retention_leaf_name(
                 "horsies_task_run_ends",
                 item.task_run_id,
@@ -2012,15 +2095,7 @@ async fn classify_unbegun(
                     }
                 }
                 WorkflowStateProbe::State(4 | 5 | 7 | 8 | 9 | 10) => {
-                    let ends_meta = class_meta
-                        .get(&item.retention_class_id)
-                        .copied()
-                        .ok_or_else(|| {
-                            BrokerError::HistoryReadContract(format!(
-                                "retention_class_id {} not registered",
-                                item.retention_class_id
-                            ))
-                        })?;
+                    let ends_meta = item.registered_class(class_meta)?;
                     let ends_leaf = retention_leaf_name(
                         "horsies_task_run_ends",
                         item.task_run_id,
@@ -2344,14 +2419,7 @@ async fn lock_before_update(
         let wf_ids = group
             .items
             .iter()
-            .map(|item| {
-                item.workflow_run_id.ok_or_else(|| {
-                    BrokerError::HistoryReadContract(format!(
-                        "Group B (origin 4) item {} is missing workflow_run_id",
-                        item.task_run_id
-                    ))
-                })
-            })
+            .map(|item| item.owner_of_step())
             .collect::<Result<Vec<_>, _>>()?;
         let lock_wf = LOCK_WORKFLOW_RUNS_SHARED
             .bind()
@@ -2444,22 +2512,16 @@ async fn update_group_b_in(
     let mut by_leaf: BTreeMap<(i16, String), Vec<&BeginAttemptItem>> = BTreeMap::new();
     for item in group.items {
         let class = item.retention_class_id;
-        let meta = class_meta.get(&class).copied().ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "retention_class_id {class} not registered in horsies_retention_classes"
-            ))
-        })?;
-        let owner = item.workflow_run_id.ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "Group B (origin 4) item {} is missing workflow_run_id",
-                item.task_run_id
-            ))
-        })?;
+        let meta = item.registered_class(class_meta)?;
+        let owner = item.owner_of_step()?;
         let leaf = retention_leaf_name("horsies_workflow_runs", owner, class, meta)?;
         by_leaf.entry((class, leaf)).or_default().push(item);
     }
     for ((class, leaf), mut update_items) in by_leaf {
         update_items.sort_by_key(|item| item.task_run_id);
+        let Some(first) = update_items.first().map(|item| item.task_run_id) else {
+            continue;
+        };
         let (ids, generations, clears) = update_values(&update_items);
         let sql = begin_update_steps_sql(&leaf);
         let result = query_unnamed_in(
@@ -2481,10 +2543,8 @@ async fn update_group_b_in(
         let rows = match result {
             Ok(rows) => rows,
             Err(failure) if is_undefined_table(&failure) => {
-                let first = update_items.first().map(|item| item.task_run_id);
-                return Err(BrokerError::HistoryReadContract(format!(
-                    "claimed step attempts (first: {first:?}) name owning workflow runs, and their leaf {leaf} does not exist"
-                )));
+                let owner = format!("the workflow run of the claimed step task run {first}");
+                return Err(ContractBreach::partition_missing(owner, &leaf).into());
             }
             Err(failure) => return Err(BrokerError::from(failure)),
         };
@@ -2632,19 +2692,64 @@ pub(crate) async fn release_attempt_without_drain(
         .value(&delay_us)
         .finish();
     let rows = query_on(&mut conn, log, &stmt, deadline).await?;
-    let row = one_row(rows, &CALL_RELEASE_ATTEMPT)?;
-    let status: String = column(&row, &CALL_RELEASE_ATTEMPT, "outcome")?;
+    release_attempt_outcome_of(&CALL_RELEASE_ATTEMPT, rows)
+}
+
+/// The outcome that `rows`, the answer of the release statement `statement` of
+/// a claimed attempt, names.
+fn release_attempt_outcome_of(
+    statement: &'static TypedStatement,
+    rows: Vec<crate::db::Row>,
+) -> Result<ReleaseAttemptOutcome, BrokerError> {
+    let row = one_row(rows, statement)?;
+    let status: String = column(&row, statement, "outcome")?;
     match status.as_str() {
         "RELEASED" => Ok(ReleaseAttemptOutcome::Released),
         "SOURCE_STATE_CONFLICT" => Ok(ReleaseAttemptOutcome::SourceStateConflict),
         "LOST_CLAIM" => Ok(ReleaseAttemptOutcome::LostClaim),
         "TASK_ABSENT" => Ok(ReleaseAttemptOutcome::TaskAbsent),
         other => Err(RowDecodeError::Shape {
-            statement: CALL_RELEASE_ATTEMPT.name(),
+            statement: statement.name(),
             reason: format!("unexpected horsies_release_attempt outcome {other:?}"),
         }
         .into()),
     }
+}
+
+/// Releases a claimed-not-begun (`state = 2`) attempt back to waiting
+/// (`state = 1`) on the `ISOLATED` route of its queue, via
+/// `horsies_release_attempt_to_isolated_route`: for a worker whose body of the
+/// task does not run on the seats of the route that it claimed. The attempt
+/// number, the due time and the priority stay; the permits return and the wake
+/// notice of the new route is owed (drained after the commit on `Released`).
+///
+/// Errors: [`BrokerError`] when the statement fails or its answer is not one
+/// of the listed outcomes. The statement is one autocommit transaction: after
+/// a lost reply it may have committed, and the same release sent again answers
+/// `LostClaim` then.
+pub(crate) async fn release_attempt_to_isolated_route(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    worker_id: i32,
+    claim_generation: i64,
+    drain: NoticeDrain<'_>,
+) -> Result<ReleaseAttemptOutcome, BrokerError> {
+    let statement = &CALL_RELEASE_ATTEMPT_TO_ISOLATED_ROUTE;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, statement, deadline).await?;
+    let bound = statement
+        .bind()
+        .value(&task_run_id)
+        .value(&worker_id)
+        .value(&claim_generation)
+        .finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let outcome = release_attempt_outcome_of(statement, rows)?;
+    if outcome == ReleaseAttemptOutcome::Released {
+        drain.after_commit();
+    }
+    Ok(outcome)
 }
 
 /// Releases a begun (`state = 3`) attempt back to waiting (`state = 1`) via
@@ -2693,6 +2798,67 @@ pub async fn release_begun_attempt(
         }
     };
     if outcome == ReleaseBegunAttemptOutcome::Released {
+        drain.after_commit();
+    }
+    Ok(outcome)
+}
+
+/// Releases an attempt that no child process took back to waiting
+/// (`state = 1`) via `horsies_release_unreached_attempt`: a claimed one
+/// (`state = 2`) or one that the worker parent began (`state = 3`), whichever
+/// the row has. Effects: the permits return, a route wake notice is owed
+/// (drained after the commit on `Released`), the deadline before the first
+/// attempt applies again unless a drain released this attempt before (its body
+/// started then), and the attempt is due as `due` says. No row says that the
+/// attempt began.
+///
+/// The caller knows that no body of the attempt started: the fence of this
+/// release does not tell a begun attempt that runs from one that reached no
+/// child.
+///
+/// Errors: [`BrokerError`] when the statement fails or its answer is not one
+/// of the listed outcomes. The statement is one autocommit transaction: after
+/// a lost reply it may have committed, and the same release sent again answers
+/// `LostClaim` then.
+pub async fn release_unreached_attempt(
+    pool: &CorePool,
+    log: StatementLog,
+    task_run_id: Uuid,
+    worker_id: i32,
+    claim_generation: i64,
+    due: ReleaseDue,
+    drain: NoticeDrain<'_>,
+) -> Result<ReleaseUnreachedAttemptOutcome, BrokerError> {
+    let delay_us: Option<i64> = match due {
+        ReleaseDue::AtOnce => None,
+        ReleaseDue::After(delay) => Some(duration_to_micros_i64(delay, "release delay")?),
+    };
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &CALL_RELEASE_UNREACHED_ATTEMPT, deadline).await?;
+    let stmt = CALL_RELEASE_UNREACHED_ATTEMPT
+        .bind()
+        .value(&task_run_id)
+        .value(&worker_id)
+        .value(&claim_generation)
+        .value(&delay_us)
+        .finish();
+    let rows = query_on(&mut conn, log, &stmt, deadline).await?;
+    let row = one_row(rows, &CALL_RELEASE_UNREACHED_ATTEMPT)?;
+    let status: String = column(&row, &CALL_RELEASE_UNREACHED_ATTEMPT, "outcome")?;
+    let outcome = match status.as_str() {
+        "RELEASED" => ReleaseUnreachedAttemptOutcome::Released,
+        "STOP_REQUESTED" => ReleaseUnreachedAttemptOutcome::StopRequested,
+        "LOST_CLAIM" => ReleaseUnreachedAttemptOutcome::LostClaim,
+        "TASK_ABSENT" => ReleaseUnreachedAttemptOutcome::TaskAbsent,
+        other => {
+            return Err(RowDecodeError::Shape {
+                statement: CALL_RELEASE_UNREACHED_ATTEMPT.name(),
+                reason: format!("unexpected horsies_release_unreached_attempt outcome {other:?}"),
+            }
+            .into())
+        }
+    };
+    if outcome == ReleaseUnreachedAttemptOutcome::Released {
         drain.after_commit();
     }
     Ok(outcome)

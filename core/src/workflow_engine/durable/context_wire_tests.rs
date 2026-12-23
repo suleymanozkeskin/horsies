@@ -19,11 +19,12 @@ use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::database_step::DatabaseStepTx;
+use super::host_contract_tests::or_pend;
 use super::tests::DurableFixture;
 use super::waits::{WaitMember, WaitUntil};
 use super::{
-    run_hosted_wake_up, DurableBodyResult, DurableRunOptions, DurableSleepRequest,
-    DurableTaskRequest, DurableTurnOutcome, DurableWakeUpReport,
+    run_hosted_wake_up, DurableBodyResult, DurableRunOptions, DurableSleepRequest, DurableStepKind,
+    DurableStepState, DurableTaskRequest, DurableTurnOutcome, DurableWakeUpReport,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::catalog::{CodeEnum, InvalidCallCode, QuarantineReason};
@@ -38,11 +39,12 @@ use crate::refusal::{DefectCauseCode, RegisteredName};
 use crate::worker::executor::child_host::ChildStartHook;
 use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::graph_runtime::GraphTimerTarget;
+use crate::workflow_engine::signals::EndRequestValidationError;
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
 const ECHO_TASK: &str = "work.echo";
 const DATABASE_TASK: &str = "work.db";
-const SLEEP_MICROS: i64 = 60_000_000;
+pub(super) const SLEEP_MICROS: i64 = 60_000_000;
 const WAIT_UNTIL_MICROS: i64 = 3_600_000_000;
 const WAKE_UP_WAIT: Duration = Duration::from_secs(30);
 
@@ -143,7 +145,7 @@ async fn ask(ctx: &DurableContextHandle, call: WireCall) -> Option<Value> {
     }
 }
 
-fn app_with_database_steps(
+pub(super) fn app_with_database_steps(
     steps: BTreeMap<RegisteredName, Arc<dyn DatabaseStepBody>>,
 ) -> Arc<AppCode> {
     Arc::new(AppCode::new(AppCodeParts {
@@ -156,7 +158,7 @@ fn app_with_database_steps(
     }))
 }
 
-async fn run_with(
+pub(super) async fn run_with(
     fx: &DurableFixture,
     code: &Arc<AppCode>,
     body: &dyn DurableBody,
@@ -168,11 +170,7 @@ async fn run_with(
         StatementLog::Off,
         &begun,
         &options,
-        HostedCode {
-            code: Arc::clone(code),
-            database_app: super::database_step_app_database(),
-            ids: crate::client::IdClock::Wall,
-        },
+        HostedCode::of_test(Arc::clone(code)),
         body,
     );
     tokio::time::timeout(WAKE_UP_WAIT, run)
@@ -197,7 +195,8 @@ async fn journal(fx: &DurableFixture, run: Uuid) -> Vec<(i32, i16, i16)> {
         .collect()
 }
 
-async fn advance_past_the_sleep(fx: &DurableFixture) {
+/// Moves the test clock past the end of [`SLEEP_MICROS`].
+pub(super) async fn advance_past_the_sleep(fx: &DurableFixture) {
     let _row = fx
         .db
         .client()
@@ -413,32 +412,25 @@ impl ReplyKinds {
     }
 }
 
-/// A body whose calls give each reply kind: an answer, two failures (a count
-/// under and over the bound of `stop_steps`), a defect (a call while another
-/// runs), a suspend and a stop.
+/// A body whose calls give the reply kinds that a wake-up can go through: an
+/// answer, the refusal of an end request with no window (an answer of that
+/// call, so the body goes on), a suspend and a stop.
 fn reply_kinds_body(kinds: Arc<ReplyKinds>) -> impl DurableBody {
     move |ctx: DurableContextHandle| -> DurableBodyFuture {
         let kinds = Arc::clone(&kinds);
         Box::pin(async move {
             let now = || plain_call(&json!({"call": "now"}));
             kinds.note(heard(ctx.dispatch_wire_bytes(now()).await));
-            let none = json!({"call": "stop_steps", "handles": []});
-            kinds.note(heard(ctx.dispatch_wire_bytes(plain_call(&none)).await));
-            let handle = json!({
-                "step_seq": 1,
-                "kind": "QUEUED_TASK",
-                "task_run_id": null,
-                "child_workflow_run_id": null,
+            let no_window = json!({
+                "call": "request_end",
+                "target": {
+                    "workflow_run_id": ctx.workflow_run_id(),
+                    "retention": {"kind": "days", "days": 14},
+                },
+                "window": 0,
+                "reason": "the end",
             });
-            let many = json!({"call": "stop_steps", "handles": vec![handle; 1_001]});
-            kinds.note(heard(ctx.dispatch_wire_bytes(plain_call(&many)).await));
-            let new_id = plain_call(&json!({"call": "new_id"}));
-            let (first, second) = tokio::join!(
-                ctx.dispatch_wire_bytes(now()),
-                ctx.dispatch_wire_bytes(new_id)
-            );
-            kinds.note(heard(first));
-            kinds.note(heard(second));
+            kinds.note(heard(ctx.dispatch_wire_bytes(plain_call(&no_window)).await));
             let run_echo = {
                 let mut bytes = CallBytes::new();
                 let input = bytes.slot(b"1");
@@ -461,9 +453,9 @@ fn unanswered(heard: &Heard) -> &Value {
     }
 }
 
-/// Each reply kind crosses the wire: an answer, a failure with its class and
-/// the engine's own text (the same check as the typed method, under and over
-/// the bound), a defect with its cause code, a suspend, and a stop.
+/// The reply kinds of a wake-up cross the wire: an answer, a failure with its
+/// class and the engine's own text (the same check as the typed method), a
+/// suspend, and a stop.
 #[tokio::test]
 async fn each_reply_kind_crosses_the_wire_with_its_record() {
     let fx = DurableFixture::new().await;
@@ -472,36 +464,21 @@ async fn each_reply_kind_crosses_the_wire_with_its_record() {
     let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
     let report = run_with(&fx, &code, &reply_kinds_body(Arc::clone(&kinds))).await;
     let seen = kinds.heard.lock().expect("lock").clone();
-    assert_eq!(seen.len(), 7, "{seen:?}");
+    assert_eq!(seen.len(), 4, "{seen:?}");
     assert!(
         matches!(&seen[0], Heard::Answer(Value::Number(_))),
         "{seen:?}"
     );
-    for (at, count) in [(1, "got 0"), (2, "got 1001")] {
-        let record = unanswered(&seen[at]);
-        assert_eq!(record["reply"], "failed");
-        assert_eq!(record["error"]["class"], "invalid_call");
-        let detail = record["error"]["detail"].as_str().expect("a detail");
-        assert!(
-            detail.contains("1..=1000") && detail.contains(count),
-            "{detail}"
-        );
-    }
-    let defect_code = DefectCauseCode::DurableContextCallWhileAnotherRuns.wire_value();
-    let pair = [&seen[3], &seen[4]];
-    let defects: Vec<&&Heard> = pair
-        .iter()
-        .filter(|heard| matches!(heard, Heard::Unanswered(record) if record["cause_code"] == defect_code))
-        .collect();
+    let refused = unanswered(&seen[1]);
+    assert_eq!(refused["reply"], "failed", "{refused}");
+    assert_eq!(refused["error"]["class"], "invalid_call", "{refused}");
     assert_eq!(
-        defects.len(),
-        1,
-        "one call of the pair meets the latch: {pair:?}"
+        refused["error"]["detail"],
+        EndRequestValidationError::WindowNotPositive.to_string(),
+        "{refused}"
     );
-    assert_eq!(unanswered(defects[0])["reply"], "defect");
-    assert!(pair.iter().any(|heard| matches!(heard, Heard::Answer(_))));
-    assert_eq!(unanswered(&seen[5])["reply"], "suspended");
-    assert_eq!(unanswered(&seen[6])["reply"], "stopped");
+    assert_eq!(unanswered(&seen[2])["reply"], "suspended");
+    assert_eq!(unanswered(&seen[3])["reply"], "stopped");
     assert!(
         matches!(
             report.outcome,
@@ -515,23 +492,64 @@ async fn each_reply_kind_crosses_the_wire_with_its_record() {
     );
 }
 
-/// The bad calls of the shape and slot test, each with the text that its
-/// record holds.
-fn bad_calls() -> Vec<(WireCall, &'static str)> {
+/// A call that comes while another call runs crosses the wire as a defect with
+/// its cause code, and the call that runs answers. The run quarantines, also
+/// when the body handles the defect and returns a value.
+#[tokio::test]
+async fn a_call_while_another_runs_crosses_the_wire_as_a_defect_and_quarantines_the_run() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let kinds = Arc::new(ReplyKinds::default());
+    let body = {
+        let kinds = Arc::clone(&kinds);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let kinds = Arc::clone(&kinds);
+            Box::pin(async move {
+                let (first, second) = tokio::join!(
+                    ctx.dispatch_wire_bytes(plain_call(&json!({"call": "now"}))),
+                    ctx.dispatch_wire_bytes(plain_call(&json!({"call": "new_id"})))
+                );
+                kinds.note(heard(first));
+                kinds.note(heard(second));
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+    let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
+    let report = run_with(&fx, &code, &body).await;
+    let pair = kinds.heard.lock().expect("lock").clone();
+    let defect_code = DefectCauseCode::DurableContextCallWhileAnotherRuns.wire_value();
+    let defects: Vec<&Heard> = pair
+        .iter()
+        .filter(|heard| matches!(heard, Heard::Unanswered(record) if record["cause_code"] == defect_code))
+        .collect();
+    assert_eq!(
+        defects.len(),
+        1,
+        "one call of the pair meets the latch: {pair:?}"
+    );
+    assert_eq!(unanswered(defects[0])["reply"], "defect");
+    assert!(pair.iter().any(|heard| matches!(heard, Heard::Answer(_))));
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::WorkflowCodeRaised,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+}
+
+/// The calls that no generated encoder writes, each with the end of the cause
+/// that its record holds.
+fn calls_of_a_broken_client() -> Vec<(WireCall, &'static str)> {
     let mut outside = CallBytes::new();
     let _three = outside.slot(b"\"s\"");
     let outside_call = outside.call(&json!({
         "call": "publish", "name": "status", "plain_value": {"offset": 0, "length": 99},
-    }));
-    let mut not_json = CallBytes::new();
-    let broken = not_json.slot(b"{not json");
-    let not_json_call =
-        not_json.call(&json!({"call": "publish", "name": "status", "plain_value": broken}));
-    let mut long_name = CallBytes::new();
-    let input = long_name.slot(b"1");
-    let long_name_call = long_name.call(&json!({
-        "call": "run_step", "task_name": "t".repeat(256), "plain_input": input,
-        "end_hooks": [],
     }));
     let finish = json!({
         "call": "record_finish", "slot": 7, "computed": {"kind": "raised", "error_type": "E", "message": "m"},
@@ -541,7 +559,6 @@ fn bad_calls() -> Vec<(WireCall, &'static str)> {
             outside_call,
             "meta.plain_value (the slot lies outside the value area)",
         ),
-        (not_json_call, "meta.plain_value"),
         (
             plain_call(&json!({"call": "now", "colour": "red"})),
             "meta.colour (the shape has no such member)",
@@ -554,7 +571,6 @@ fn bad_calls() -> Vec<(WireCall, &'static str)> {
             plain_call(&json!({"call": "patch_applies"})),
             "meta.patch_id (a required member is missing)",
         ),
-        (long_name_call, "meta.task_name"),
         (
             WireCall {
                 meta: b"{not json".to_vec(),
@@ -569,28 +585,31 @@ fn bad_calls() -> Vec<(WireCall, &'static str)> {
     ]
 }
 
+/// A body that makes `calls` one after the other, hides their failures and
+/// completes. `replies` gets what each call gave in each wake-up.
+fn makes_the_wire_calls(calls: Vec<WireCall>, replies: Arc<Mutex<Vec<Heard>>>) -> impl DurableBody {
+    move |ctx: DurableContextHandle| -> DurableBodyFuture {
+        let (calls, replies) = (calls.clone(), Arc::clone(&replies));
+        Box::pin(async move {
+            for call in calls {
+                let reply = heard(ctx.dispatch_wire_bytes(call).await);
+                replies.lock().expect("lock").push(reply);
+            }
+            Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+        })
+    }
+}
+
 /// A slot outside the value area, a member that the call lacks or misses, an
 /// unknown call, metadata that is not JSON and a slot that no begin holds are
-/// defects with their path; a user value that is not JSON and a name over its
-/// bound are failures `invalid_call`. None of them records a step.
+/// defects of the client library with their path. None of them records a step.
 #[tokio::test]
 async fn a_bad_slot_and_a_shape_error_answer_their_records_and_record_nothing() {
     let fx = DurableFixture::new().await;
     let run = fx.start_parent(b"{}").await;
-    let seen: Arc<Mutex<Vec<(Heard, &'static str)>>> = Arc::default();
-    let body = {
-        let seen = Arc::clone(&seen);
-        move |ctx: DurableContextHandle| -> DurableBodyFuture {
-            let seen = Arc::clone(&seen);
-            Box::pin(async move {
-                for (call, text) in bad_calls() {
-                    let reply = heard(ctx.dispatch_wire_bytes(call).await);
-                    seen.lock().expect("lock").push((reply, text));
-                }
-                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
-            })
-        }
-    };
+    let (calls, texts): (Vec<WireCall>, Vec<&str>) = calls_of_a_broken_client().into_iter().unzip();
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let body = makes_the_wire_calls(calls, Arc::clone(&replies));
     let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
     let report = run_with(&fx, &code, &body).await;
     assert!(
@@ -598,35 +617,130 @@ async fn a_bad_slot_and_a_shape_error_answer_their_records_and_record_nothing() 
         "{:?}",
         report.outcome
     );
-    let seen = seen.lock().expect("lock").clone();
-    let failures = [
-        (1, InvalidCallCode::InputNotJson.as_str()),
-        (5, InvalidCallCode::TextSizeOutOfRange.as_str()),
-    ];
-    for (at, (reply, text)) in seen.iter().enumerate() {
+    let replies = replies.lock().expect("lock").clone();
+    assert_eq!(replies.len(), texts.len());
+    for (reply, text) in replies.iter().zip(texts) {
         let record = unanswered(reply);
-        match failures.iter().find(|(index, _)| *index == at) {
-            Some((_, code)) => {
-                assert_eq!(record["reply"], "failed", "{record}");
-                let detail = record["error"]["detail"].as_str().expect("a detail");
-                assert!(
-                    detail.starts_with(text) && detail.contains(code),
-                    "{detail}"
-                );
-            }
-            None => {
-                assert_eq!(record["reply"], "defect", "{record}");
-                assert_eq!(
-                    record["cause_code"],
-                    DefectCauseCode::CallShapeRefused.wire_value()
-                );
-                let cause = record["cause"].as_str().expect("a cause");
-                assert!(cause.ends_with(text), "{cause}");
-            }
-        }
+        assert_eq!(record["reply"], "defect", "{record}");
+        assert_eq!(
+            record["cause_code"],
+            DefectCauseCode::CallShapeRefused.wire_value()
+        );
+        let cause = record["cause"].as_str().expect("a cause");
+        assert!(cause.ends_with(text), "{cause}");
     }
-    assert_eq!(seen.len(), 8);
     assert!(journal(&fx, run).await.is_empty());
+}
+
+/// A user value that is not JSON and a name over its bound, in calls whose type
+/// has no outcome for a refusal: each with the start of the text and the code of
+/// its refusal.
+fn calls_with_a_refused_value() -> Vec<(WireCall, &'static str, InvalidCallCode)> {
+    let mut not_json = CallBytes::new();
+    let broken = not_json.slot(b"{not json");
+    let publish =
+        not_json.call(&json!({"call": "publish", "name": "status", "plain_value": broken}));
+    let mut long_name = CallBytes::new();
+    let input = long_name.slot(b"1");
+    let run_step = long_name.call(&json!({
+        "call": "run_step", "task_name": "t".repeat(256), "plain_input": input,
+        "end_hooks": [],
+    }));
+    vec![
+        (
+            publish,
+            "ctx.publish is refused: meta.plain_value",
+            InvalidCallCode::InputNotJson,
+        ),
+        (
+            run_step,
+            "ctx.run_step is refused: meta.task_name",
+            InvalidCallCode::TextSizeOutOfRange,
+        ),
+    ]
+}
+
+/// The body hides the refusal of a value that the core reads from the wire of
+/// the call, and calls again. The run is quarantined with the refused call: the
+/// later call gets the refusal again and records nothing.
+#[tokio::test]
+async fn a_hidden_refusal_of_a_wire_value_quarantines_the_run_with_the_call() {
+    let fx = DurableFixture::new().await;
+    let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
+    for (call, refused, refusal_code) in calls_with_a_refused_value() {
+        let run = fx.start_parent(b"{}").await;
+        let replies = Arc::new(Mutex::new(Vec::new()));
+        let later = plain_call(&json!({"call": "now"}));
+        let body = makes_the_wire_calls(vec![call, later], Arc::clone(&replies));
+        let report = run_with(&fx, &code, &body).await;
+        assert!(
+            matches!(
+                report.outcome,
+                DurableTurnOutcome::Quarantined {
+                    reason: QuarantineReason::WorkflowCodeRaised,
+                    ..
+                }
+            ),
+            "{:?}",
+            report.outcome
+        );
+        let replies = replies.lock().expect("lock").clone();
+        assert_eq!(unanswered(&replies[0])["reply"], "failed", "{replies:?}");
+        assert_eq!(
+            replies[0], replies[1],
+            "the later call gets the refusal again"
+        );
+        let detail = fx.quarantine_text(run).await;
+        assert!(
+            detail.contains(refused) && detail.contains(refusal_code.as_str()),
+            "{detail}"
+        );
+        assert!(journal(&fx, run).await.is_empty());
+    }
+}
+
+/// The type of `signal` has the outcome `InvalidCall`: the refusal of a value
+/// that the core reads from the wire is an answer, and the body goes on.
+#[tokio::test]
+async fn a_refused_wire_value_of_a_signal_is_an_answer_and_the_run_completes() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let mut bytes = CallBytes::new();
+    let payload = bytes.slot(b"1");
+    let signal = bytes.call(&json!({
+        "call": "signal",
+        "target": {
+            "workflow_run_id": run,
+            "retention": {"kind": "days", "days": 14},
+        },
+        "expected_workflow_name": "dur.parent",
+        "signal_name": "s".repeat(256),
+        "payload": payload,
+        "match_key": {"kind": "no_key"},
+        "dedup": {"kind": "by_request_id"},
+        "request_id": crate::core::history::identity::uuid7::mint_task_id()
+            .expect("mint request id"),
+    }));
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let later = plain_call(&json!({"call": "now"}));
+    let body = makes_the_wire_calls(vec![signal, later], Arc::clone(&replies));
+    let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
+    let report = run_with(&fx, &code, &body).await;
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    let replies = replies.lock().expect("lock").clone();
+    let refused = unanswered(&replies[0]);
+    assert_eq!(refused["error"]["class"], "invalid_call", "{refused}");
+    assert_eq!(
+        refused["error"]["code"],
+        InvalidCallCode::TextSizeOutOfRange.as_str(),
+        "{refused}"
+    );
+    assert!(matches!(replies[1], Heard::Answer(_)), "{:?}", replies[1]);
+    assert_eq!(journal(&fx, run).await.len(), 1, "the time, and no signal");
 }
 
 /// What the host of the statement step heard.
@@ -832,9 +946,55 @@ fn carry_of(answer: &Value) -> Vec<u8> {
     serde_json::from_value(answer["carry"]["bytes"].clone()).expect("the carry bytes")
 }
 
+/// A synchronous read while a call runs gives the latch failure on the wire, as
+/// the typed read gives it. The run quarantines, also when the body handles the
+/// failure and returns a value.
+#[tokio::test]
+async fn a_synchronous_read_while_a_call_runs_gives_the_latch_failure_on_the_wire() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let reads = Arc::new(SyncReads::default());
+    let body = {
+        let reads = Arc::clone(&reads);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let reads = Arc::clone(&reads);
+            Box::pin(async move {
+                let now = plain_call(&json!({"call": "now"}));
+                let (_now, during) = tokio::join!(ctx.dispatch_wire_bytes(now), async {
+                    ctx.segment_steps_left_wire()
+                });
+                reads.heard.lock().expect("lock").push(heard(during));
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+    let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
+    let report = run_with(&fx, &code, &body).await;
+    let heard = reads.heard.lock().expect("lock").clone();
+    let during = unanswered(&heard[0]);
+    assert_eq!(
+        (during["reply"].clone(), during["error"]["class"].clone()),
+        (json!("failed"), json!("quarantine"))
+    );
+    assert_eq!(
+        during["error"]["reason"],
+        QuarantineReason::WorkflowCodeRaised.as_str()
+    );
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::WorkflowCodeRaised,
+                ..
+            }
+        ),
+        "{:?}",
+        report.outcome
+    );
+}
+
 /// The synchronous reads cross the wire with no call of the set: the steps
-/// left, a read while a call runs (the latch failure, as the typed read gives
-/// it), and `new_segment`, whose answer is the body result that the host
+/// left, and `new_segment`, whose answer is the body result that the host
 /// returns.
 #[tokio::test]
 async fn the_synchronous_reads_answer_on_the_wire_and_a_new_segment_ends_the_wake_up() {
@@ -848,11 +1008,6 @@ async fn the_synchronous_reads_answer_on_the_wire_and_a_new_segment_ends_the_wak
             Box::pin(async move {
                 let note = |reply: WireReply| reads.heard.lock().expect("lock").push(heard(reply));
                 note(ctx.segment_steps_left_wire());
-                let now = plain_call(&json!({"call": "now"}));
-                let (_now, during) = tokio::join!(ctx.dispatch_wire_bytes(now), async {
-                    ctx.segment_steps_left_wire()
-                });
-                note(during);
                 let mut bytes = CallBytes::new();
                 let carry = bytes.slot(b"{\"n\":2}");
                 let reply = ctx.new_segment_wire(&bytes.call(&json!({
@@ -881,17 +1036,8 @@ async fn the_synchronous_reads_answer_on_the_wire_and_a_new_segment_ends_the_wak
         panic!("the steps left answer, got {:?}", heard[0]);
     };
     assert!(left.as_u64().expect("a count") > 0);
-    let during = unanswered(&heard[1]);
-    assert_eq!(
-        (during["reply"].clone(), during["error"]["class"].clone()),
-        (json!("failed"), json!("quarantine"))
-    );
-    assert_eq!(
-        during["error"]["reason"],
-        QuarantineReason::WorkflowCodeRaised.as_str()
-    );
-    let Heard::Answer(result) = &heard[2] else {
-        panic!("new_segment answers, got {:?}", heard[2]);
+    let Heard::Answer(result) = &heard[1] else {
+        panic!("new_segment answers, got {:?}", heard[1]);
     };
     assert_eq!(result["kind"], "new_segment");
     assert_eq!(carry_of(result), b"{\"n\":2}".to_vec());
@@ -973,11 +1119,7 @@ async fn run_with_options(
         StatementLog::Off,
         &begun,
         options,
-        HostedCode {
-            code: Arc::clone(code),
-            database_app: super::database_step_app_database(),
-            ids: crate::client::IdClock::Wall,
-        },
+        HostedCode::of_test(Arc::clone(code)),
         body,
     );
     tokio::time::timeout(WAKE_UP_WAIT, run)
@@ -1078,6 +1220,59 @@ async fn wire_send_resolves_named_retention_class_from_cache_and_refuses_unknown
     assert_eq!(journal(&fx, run).await.len(), 2);
 }
 
+/// A replayed call whose retention class is no longer registered: the
+/// quarantine names the step of that call, not the step after the journal.
+#[tokio::test]
+async fn an_unknown_retention_class_in_a_replay_names_the_step_of_its_call() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
+    let sends_three = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            for _send in 0..3 {
+                let sent = ask(&ctx, send_echo_wire_call(14)).await;
+                assert!(sent.is_some(), "a send answers");
+            }
+            Ok(DurableBodyResult::Yield)
+        })
+    };
+    let recorded = run_with(&fx, &code, &sends_three).await;
+    assert!(
+        matches!(recorded.outcome, DurableTurnOutcome::Yield { .. }),
+        "{:?}",
+        recorded.outcome
+    );
+
+    let second_reply: Arc<Mutex<Option<Heard>>> = Arc::default();
+    let changes_the_second = {
+        let second_reply = Arc::clone(&second_reply);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let second_reply = Arc::clone(&second_reply);
+            Box::pin(async move {
+                let first = ask(&ctx, send_echo_wire_call(14)).await;
+                assert!(first.is_some(), "the first send replays");
+                let reply = heard(ctx.dispatch_wire_bytes(send_echo_wire_call(365)).await);
+                *second_reply.lock().expect("lock") = Some(reply);
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+    let _quarantined = run_with(&fx, &code, &changes_the_second).await;
+    let reply = second_reply
+        .lock()
+        .expect("lock")
+        .take()
+        .expect("the body ran");
+    assert_unknown_retention_refused(&reply);
+    let detail = unanswered(&reply)["error"]["detail"].clone();
+    assert!(
+        detail
+            .as_str()
+            .is_some_and(|text| text.contains("step 2 (send)")),
+        "{detail}"
+    );
+}
+
 fn read_published_wire_call(target_run: Uuid, value_name: &str) -> WireCall {
     plain_call(&json!({
         "call": "read_other_run",
@@ -1127,8 +1322,8 @@ async fn seed_published_parent_run(fx: &DurableFixture, code: &Arc<AppCode>) -> 
 /// A durable body calling `read_other_run` with a named published value and
 /// named retention class resolves both from the registry cache, reads the
 /// published value, reuses the cache on repeat reads, and refuses an
-/// undeclared published value name with `PUBLISHED_VALUE_NOT_DECLARED` without
-/// writing a journal step.
+/// undeclared published value name with `PUBLISHED_VALUE_NOT_DECLARED`. The
+/// journal records the refusal.
 #[tokio::test]
 async fn wire_read_other_run_resolves_published_value_name_and_refuses_unknown() {
     let fx = DurableFixture::new().await;
@@ -1190,10 +1385,86 @@ async fn wire_read_other_run_resolves_published_value_name_and_refuses_unknown()
         "{refused}"
     );
     assert_eq!(refused["error"]["field"], "published", "{refused}");
+    let recorded = journal(&fx, reader_run).await;
+    let read = DurableStepKind::RecordedRead.to_db_code();
+    let succeeded = DurableStepState::Succeeded.to_db_code();
+    let failed = DurableStepState::Failed.to_db_code();
     assert_eq!(
-        journal(&fx, reader_run).await.len(),
-        2,
-        "unknown published value writes no journal step"
+        recorded,
+        [
+            (1, read, succeeded),
+            (2, read, succeeded),
+            (3, read, failed)
+        ]
+    );
+}
+
+/// Registers the published value `name` of `dur.parent`, as the start of a
+/// worker with a new build does.
+async fn declare_published_value(fx: &DurableFixture, name: &str) {
+    let declared = fx
+        .db
+        .client()
+        .execute(
+            "INSERT INTO horsies.horsies_value_names \
+                (value_name_id, workflow_id, task_name_id, owner_kind, name) \
+             SELECT (SELECT max(value_name_id) + 1 FROM horsies.horsies_value_names), \
+                workflow_id, NULL::int, 2::smallint, $1::text \
+             FROM horsies.horsies_workflows WHERE name = 'dur.parent'",
+            &[&name],
+        )
+        .await
+        .expect("declare the published value");
+    assert_eq!(declared, 1);
+}
+
+/// The body reads a published value of a name that no build registers, handles
+/// the refusal and sleeps. A deploy registers the name before the replay. The
+/// journal holds the refusal, so the replay gives it again and the run
+/// completes.
+#[tokio::test]
+async fn a_refused_read_of_an_undeclared_value_is_the_same_after_a_deploy_that_declares_it() {
+    let fx = DurableFixture::new().await;
+    let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
+    let target_run = seed_published_parent_run(&fx, &code).await;
+    let reader_run = fx.start_parent(b"{}").await;
+    let replies = Arc::new(Mutex::new(Vec::new()));
+    let body = {
+        let replies = Arc::clone(&replies);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let replies = Arc::clone(&replies);
+            Box::pin(async move {
+                let read = read_published_wire_call(target_run, "stage");
+                let reply = heard(ctx.dispatch_wire_bytes(read).await);
+                replies.lock().expect("lock").push(reply);
+                let _time = ctx.now().await?;
+                let minute = Duration::from_micros(SLEEP_MICROS.unsigned_abs());
+                or_pend(ctx.sleep(DurableSleepRequest::after(minute)).await).await?;
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+    let first = run_with(&fx, &code, &body).await;
+    assert!(
+        matches!(first.outcome, DurableTurnOutcome::Suspend { .. }),
+        "{:?}",
+        first.outcome
+    );
+    declare_published_value(&fx, "stage").await;
+    advance_past_the_sleep(&fx).await;
+    let second = run_with(&fx, &code, &body).await;
+    assert!(
+        matches!(second.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}: {}",
+        second.outcome,
+        fx.quarantine_text(reader_run).await
+    );
+    let replies = replies.lock().expect("lock").clone();
+    assert_eq!(replies.len(), 2);
+    assert_eq!(replies[0], replies[1], "the replay gives the same refusal");
+    assert_eq!(
+        unanswered(&replies[0])["error"]["code"],
+        InvalidCallCode::PublishedValueNotDeclared.as_str()
     );
 }
 

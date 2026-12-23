@@ -5,14 +5,16 @@
 //!
 //! - [`ProcessExit::Standard`]: `std::process::exit`. The exit handlers of
 //!   the process run: the C `atexit` handlers and the flush of Rust's
-//!   standard output. A Rust binary and the Python bridge.
+//!   standard output. A Rust binary.
 //! - [`ProcessExit::Immediate`]: the drain of [`ExitDrain`], bounded by
 //!   [`EXIT_DRAIN_BOUND`], then `libc::_exit`. No exit handler runs. A host
 //!   whose runtime runs code on its main thread while a core thread ends the
 //!   process: the exit handlers of such a runtime can crash while that code
 //!   runs, and the process then ends by a signal in place of its code
 //!   (Python's child ends with `os._exit` after a flush of its output for
-//!   the same reason).
+//!   the same reason). The Python and the TypeScript worker use it with a
+//!   host drain: the record that names the cause of the exit reaches the log
+//!   first.
 //! - [`exit_after_within`]: an exit that must come within a short time
 //!   whatever the host's streams do (the run lease of a child): the last
 //!   words of the process, bounded, then `libc::_exit`, with no drain and no
@@ -186,6 +188,31 @@ fn exit_at_once(code: i32) -> ! {
     unsafe { libc::_exit(code) }
 }
 
+/// The C library has no memory for one more exit handler. Nothing is
+/// registered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the C library has no memory for one more exit handler")]
+pub struct ExitHandlerRefused;
+
+/// Run `handler` when the process ends through its exit handlers: `main`
+/// returned or panicked, or a thread called `std::process::exit`
+/// ([`ProcessExit::Standard`] does). It does not run at an end by a signal,
+/// by `abort` or by `libc::_exit` ([`ProcessExit::Immediate`] uses it).
+///
+/// The handler runs on the thread that ends the process while the other
+/// threads still run, so it must wait for no lock that one of them can hold.
+/// A panic in it aborts the process.
+///
+/// Errors: [`ExitHandlerRefused`].
+pub fn run_at_exit(handler: extern "C" fn()) -> Result<(), ExitHandlerRefused> {
+    // SAFETY: `atexit` takes a plain function with no argument, and a
+    // function of the program stays in memory until the process ends.
+    match unsafe { libc::atexit(handler) } {
+        0 => Ok(()),
+        _no_memory => Err(ExitHandlerRefused),
+    }
+}
+
 impl ExitDrain {
     /// Run the host's drain, then flush Rust's standard output and standard
     /// error, so text that the host drain wrote through them with no final
@@ -295,6 +322,18 @@ mod tests {
     const PROBE_CODE: i32 = 71;
     /// The line that the host drain of the probe writes.
     const DRAIN_LINE: &str = "the host drain ran";
+    /// The line that the exit handler of the probe writes.
+    const HANDLER_LINE: &str = "the exit handler ran";
+
+    extern "C" fn writing_exit_handler() {
+        let _written = writeln!(std::io::stdout(), "{HANDLER_LINE}");
+    }
+
+    /// `exit`, in a process that registered [`writing_exit_handler`].
+    fn with_exit_handler(exit: ProcessExit) -> ProcessExit {
+        run_at_exit(writing_exit_handler).expect("the C library has memory for a handler");
+        exit
+    }
 
     /// The body of the probe process: the main thread spins, and a second
     /// thread ends the process with the exit of the probe variable.
@@ -313,6 +352,10 @@ mod tests {
             }))),
             Some("immediate-hung-drain") => {
                 ProcessExit::Immediate(ExitDrain::WithHost(Arc::new(|| thread::sleep(HUNG_DRAIN))))
+            }
+            Some("standard-with-handler") => with_exit_handler(ProcessExit::Standard),
+            Some("immediate-with-handler") => {
+                with_exit_handler(ProcessExit::Immediate(ExitDrain::OutputOnly))
             }
             other => panic!("unknown probe form {other:?}"),
         };
@@ -375,6 +418,21 @@ mod tests {
     fn a_standard_exit_ends_the_process_with_its_code() {
         let (code, _stdout, _ran) = run_probe("standard");
         assert_eq!(code, Some(PROBE_CODE));
+    }
+
+    /// A registered handler runs one time at a standard exit, and not at an
+    /// immediate one.
+    #[test]
+    fn an_exit_handler_runs_at_a_standard_exit_only() {
+        for (form, runs) in [("standard-with-handler", 1), ("immediate-with-handler", 0)] {
+            let (code, stdout, _ran) = run_probe(form);
+            assert_eq!(code, Some(PROBE_CODE), "{form}");
+            assert_eq!(
+                stdout.matches(HANDLER_LINE).count(),
+                runs,
+                "{form}: {stdout}"
+            );
+        }
     }
 
     /// The first claim of the exit is the first exit; every later claim

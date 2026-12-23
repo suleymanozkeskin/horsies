@@ -1,5 +1,6 @@
 // Scenario DUR-02 (durable): ledger posting through inline steps and database steps, with a worker killed inside an
-// inline step without retry, inside an inline step that retries a loss, and inside an open database-step transaction.
+// inline step without retry, inside an inline step that retries a loss, and inside an open database-step transaction; a
+// child process killed inside an inline step; and a connection that breaks inside an open database-step transaction.
 //
 // The tests are faithful tests of the scenario; a failure that a client or the shared core causes is kept as
 // test.failing with its cause named.
@@ -14,7 +15,10 @@ import * as helpersH from "./helpers_h.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
-import { MODES } from "./programs/common.ts";
+import { passDatabaseTime } from "./helpers_g.ts";
+import { endSession, endWaitingSession, whileWritesWait } from "./lost_sessions.ts";
+import { killChild } from "./mix.ts";
+import { MODES, WAKE_UP_CRASH_LIMIT } from "./programs/common.ts";
 import * as lp from "./programs/ledger_posting.ts";
 
 const ENTRY = "p1";
@@ -130,6 +134,55 @@ function checkAttemptTiming(attempt: H.AttemptEnded, subject: string): void {
     attempt.beganAt !== undefined && attempt.beganAt.getTime() <= attempt.end.endedAt.getTime(),
     `${subject}: attempt ${String(attempt.number)} ended before it began: ${JSON.stringify(attempt)}`,
   );
+}
+
+/** How an ended attempt says that it ended: its built-in code, and the exit of its child process. */
+interface EndFacts {
+  readonly endedHow: H.BuiltInCode | undefined;
+  readonly exitKind: H.ChildProcessExitKind | undefined;
+  readonly exitValue: number | undefined;
+}
+
+/** The end facts of a body that returned a value or a declared error: no built-in code, and its process did not exit. */
+const BODY_ENDED: EndFacts = { endedHow: undefined, exitKind: undefined, exitValue: undefined };
+
+/** The end facts of an attempt whose worker died: no process was left to see how the child process ended. */
+const LOST_WITH_WORKER: EndFacts = { endedHow: "ATTEMPT_LOST_WITH_WORKER", exitKind: undefined, exitValue: undefined };
+
+/** The number of the signal that the test sends to a child process. */
+const SIGKILL_NUMBER = 9;
+
+function endFacts(facts: readonly H.AttemptFacts[], subject: string): EndFacts[] {
+  return facts.map((attempt, index) => {
+    const { endedHow, exitKind, exitValue } = ended(facts, index, `${subject} ${String(attempt.number)}`);
+
+    return { endedHow, exitKind, exitValue };
+  });
+}
+
+/** The wake-ups of the run that were running when the attempt began (they never overlap: one at the most). */
+function wakeUpsAround(attempt: H.AttemptEnded, wakeUps: readonly H.WakeUpEndedEvent[]): H.WakeUpEndedEvent[] {
+  const beganAt = attempt.beganAt?.getTime();
+
+  return wakeUps.filter(
+    (wakeUp) => beganAt !== undefined && wakeUp.beganAt.getTime() <= beganAt && beganAt <= wakeUp.endedAt.getTime(),
+  );
+}
+
+/** The starts of the step body transfer that hold its transaction open: `count`, or fewer after `STEP_BOUND`. */
+async function transferTries(url: string, transferId: string, count: number): Promise<ledger.BodyStart[]> {
+  const read = async (): Promise<ledger.BodyStart[]> =>
+    (await ledger.bodyStarts(url, lp.TRANSFER_OPEN)).filter((start) => start.key === transferId);
+
+  const deadline = harness.monotonicMs() + harness.durationMs(harness.STEP_BOUND);
+  let starts = await read();
+
+  while (starts.length < count && harness.monotonicMs() < deadline) {
+    await harness.sleepMs(harness.POLL_MS);
+    starts = await read();
+  }
+
+  return starts;
 }
 
 describe("DUR-02 ledger posting through inline steps and database steps", () => {
@@ -354,11 +407,11 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           assert.ok(
             fxWakeUps.some(
               (event) =>
-                event.endedHow === "SUSPENDED"
+                event.endedHow === "RE_ARMED"
                 && fx0.end.endedAt.getTime() <= event.endedAt.getTime()
                 && event.endedAt.getTime() <= fx1.claimedAt.getTime(),
             ),
-            `quote_fx first wake-up did not end SUSPENDED between its two attempts: ${JSON.stringify(fxWakeUps)}`,
+            `quote_fx first wake-up did not end RE_ARMED between its two attempts: ${JSON.stringify(fxWakeUps)}`,
           );
 
           const limits = factsOf("check_limits");
@@ -400,6 +453,25 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           const lostStamps = invariants.checkLostThenRetried(factsOf("stamp"), { worker: idW2, subject: "stamp" });
 
           assert.equal(lostStamps, 1, JSON.stringify(factsOf("stamp")));
+
+          const expectedEndFacts: Readonly<Record<string, readonly EndFacts[]>> = {
+            compute_fee: [BODY_ENDED, BODY_ENDED, BODY_ENDED],
+            quote_fx: [BODY_ENDED, BODY_ENDED],
+            check_limits: [BODY_ENDED, BODY_ENDED],
+            sign: [LOST_WITH_WORKER],
+            stamp: [LOST_WITH_WORKER, BODY_ENDED],
+          };
+
+          const inlineEndFacts = Object.fromEntries(
+            INLINE_DEFINITIONS.map((name) => [name, endFacts(factsOf(name), name)] as const),
+          );
+
+          // guarantee: D11p
+          assert.deepEqual(
+            inlineEndFacts,
+            expectedEndFacts,
+            `the attempts do not say how they ended: ${JSON.stringify([...attempts])}`,
+          );
 
           await invariants.checkEffectsOnce(url, {
             fee: new Set([ENTRY]),
@@ -632,6 +704,22 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
 
           if (badAttempt.end.kind === "ATTEMPT_ENDED_BY_HORSIES") {
             assert.equal(badAttempt.end.code, "UNHANDLED_EXCEPTION", JSON.stringify(badAttempt));
+          }
+
+          const numbers = Object.fromEntries(
+            [...attempts].map(([name, facts]) => [name, facts.map((attempt) => attempt.number)] as const),
+          );
+
+          // guarantee: D11p
+          assert.deepEqual(
+            numbers,
+            { post_entry: [1], reject_entry: [1], flaky_entry: [1, 2], bad_entry: [1] },
+            JSON.stringify(numbers),
+            JSON.stringify(numbers),
+          );
+
+          for (const [name, facts] of attempts) {
+            invariants.checkAttemptSequence(facts, { subject: name });
           }
 
           for (const [name, facts] of attempts) {
@@ -886,6 +974,245 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
               assert.equal(state.value.state.kind, "ENDED", JSON.stringify(state.value));
             }
           }
+        });
+      });
+    }, 300_000);
+  }
+
+  for (const mode of MODES) {
+    test(`dur_02_an_inline_attempt_runs_on_the_seat_of_its_wake_up_and_records_how_it_ended [${mode}]`, async () => {
+      // The inline step seal stands at its gate. Its child process is killed while the worker lives; the retry runs in a
+      // later wake-up. Each attempt names the wake-up that it ran in, and the lost one how its process ended.
+      await harness.withScenario(`dur02_seat_${mode}`, async ({ url, workers }) => {
+        const prog = lp.program(mode);
+        const worker = workers.start(`ledger_posting:${mode}`, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          const workerId = await harness.liveWorkerId(app, worker.pid);
+          const run = await helpersH.startWorkflow(app, prog.sealEntry, { entryId: ENTRY });
+          const [first] = await waitForBody(app, run, url, "seal", 1, "seal standing at its gate");
+
+          assert.ok(first !== undefined, "seal did not start");
+
+          // The wake-up keeps its seat for the inline body, for longer than it waits on its seat for a queued step.
+          const pastTheLinger = H.Duration.milliseconds(harness.durationMs(lp.LINGER) + 1_000);
+
+          await passDatabaseTime(app, pastTheLinger, "the inline body standing past the linger time");
+          const endedAtTheGate = invariants.eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT");
+
+          // guarantee: D06p
+          assert.deepEqual(
+            endedAtTheGate,
+            [],
+            `the wake-up ended while its inline body stands: ${JSON.stringify(endedAtTheGate)}`,
+          );
+
+          killChild(worker, first.pid);
+          await waitForBody(app, run, url, "seal", 2, "the retry of seal");
+          await ledger.openGate(url, lp.GATE_SEAL);
+          const end = await helpers.waitForEnd(app, run, { bound: harness.RECOVERY_BOUND });
+
+          assert.deepEqual(
+            end,
+            { kind: "COMPLETED", value: { entryId: ENTRY } },
+            `${JSON.stringify(end)}: ${await helpers.describeRun(app, run)}`,
+          );
+          assert.ok(worker.alive(), "the worker died with its child process");
+
+          // Each start of the inline body follows the row that its wake-up wrote right before it, from the same process.
+          const rows = await ledger.bodyStarts(url);
+          const sealRows = rows.flatMap((row, index) => (row.body === "seal" ? [{ row, before: rows[index - 1] }] : []));
+
+          assert.deepEqual(sealRows.map(({ row }) => row.attempt), [1, 2], JSON.stringify(rows));
+
+          for (const { row, before } of sealRows) {
+            // guarantee: D06p
+            assert.deepEqual(
+              { body: before?.body, pid: before?.pid },
+              { body: lp.SEAL_WAKE_UP, pid: row.pid },
+              `the inline body did not run in the process of its wake-up: ${JSON.stringify(rows)}`,
+            );
+          }
+
+          const [stepNumber] = await helpers.stepNumbersOfKind(app, run, "INLINE_TASK");
+
+          assert.ok(stepNumber !== undefined, "no inline step");
+          const made = await invariants.stepRunId(app, run, stepNumber, prog.seal);
+
+          assert.ok(made !== undefined, "seal made no run");
+          const sealRun = made as H.TaskRunId;
+          const attempts = await invariants.attempts(app, H.TaskRunRef.ofId(sealRun));
+
+          // The worker lived on, so both attempts ran on it; the retry ran in another process, after the loss was written.
+          await invariants.checkTokensGrow(url, "seal", { attemptsByKey: { [ENTRY]: attempts } });
+          assert.equal(attempts.length, 2, JSON.stringify(attempts));
+          const wakeUps = invariants.checkWakeUpsSerial(await invariants.history(app, run));
+          const lostAround = wakeUpsAround(ended(attempts, 0, "seal 1"), wakeUps);
+          const completed = ended(attempts, 1, "seal 2");
+          const completedAround = wakeUpsAround(completed, wakeUps);
+
+          // guarantee: D06p
+          assert.deepEqual(
+            [lostAround, completedAround].map((found) => found.map((wakeUp) => wakeUp.worker.toText())),
+            [[workerId.toText()], [workerId.toText()]],
+            JSON.stringify({ attempts, wakeUps }),
+          );
+          const completedIn = completedAround[0];
+
+          assert.ok(
+            completedIn !== undefined && completed.end.endedAt.getTime() <= completedIn.endedAt.getTime(),
+            JSON.stringify({ attempts, wakeUps }),
+          );
+          // guarantee: D11p
+          assert.deepEqual(
+            [...await lp.attemptGenerations(url, sealRun)].sort(([left], [right]) => left - right),
+            [[1, lostAround[0]?.generation], [2, completedIn.generation]],
+            `an attempt names another wake-up than its own: ${JSON.stringify(wakeUps)}`,
+          );
+
+          // The child process died with seal alone in it, and had run nothing before: seal crashed it.
+          const crashed: EndFacts = {
+            endedHow: "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
+            exitKind: "OS_SIGNAL",
+            exitValue: SIGKILL_NUMBER,
+          };
+
+          // guarantee: D11p
+          assert.deepEqual(endFacts(attempts, "seal"), [crashed, BODY_ENDED], JSON.stringify(attempts));
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 300_000);
+
+    test(`dur_02_a_database_step_whose_connection_breaks_runs_again_in_the_next_wake_up_of_the_same_worker [${mode}]`, async () => {
+      // The server ends the session of an open step transaction while the worker lives. In one transfer the error meets
+      // the next statement of the body; in the other the body returns, and it meets the write of the step's end.
+      await harness.withScenario(`dur02_broken_${mode}`, async ({ url, workers }) => {
+        const prog = lp.program(mode);
+
+        await lp.installRows(url);
+        const worker = workers.start(`ledger_posting:${mode}`, { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          const workerId = await harness.liveWorkerId(app, worker.pid);
+          const expectedRows: string[] = [];
+          const rows = async (): Promise<string[]> => (await lp.ledgerRows(url)).map((row) => row.join(" ")).sort();
+
+          for (const credit of lp.CREDIT_ROWS) {
+            const transferId = credit;
+            const run = await helpersH.startWorkflow(app, prog.bookTransfer, { transferId, credit });
+
+            assert.equal((await transferTries(url, transferId, 1)).length, 1, `${transferId}: the step did not open`);
+            await endSession(url, await lp.stepSession(url));
+            assert.deepEqual(await rows(), expectedRows, "the broken transaction left a row");
+            await ledger.openGate(url, lp.transferGate(transferId));
+
+            const both = await transferTries(url, transferId, 2);
+
+            // guarantee: O11p
+            assert.deepEqual(
+              both.map((start) => start.attempt),
+              [1, 2],
+              `${transferId}: the next wake-up did not run the step again: ${JSON.stringify(both)}`,
+            );
+            const end = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+
+            // guarantee: O11p
+            assert.deepEqual(
+              end,
+              { kind: "COMPLETED", value: { transferId } },
+              `${JSON.stringify(end)}: ${await helpers.describeRun(app, run)}`,
+            );
+            expectedRows.push(`${transferId} credit 2`, `${transferId} debit 2`);
+            expectedRows.sort();
+            // guarantee: O11p
+            assert.deepEqual(await rows(), expectedRows, `${transferId}: ${JSON.stringify(both)}`);
+
+            // The worker is the same process, and the child process of the broken try is still its child.
+            assert.ok(
+              worker.alive() && invariants.isSameId(await harness.liveWorkerId(app, worker.pid), workerId),
+              "the worker is another process",
+            );
+            const pids = new Set([worker.pid, ...worker.descendants()]);
+
+            assert.ok(both.every((start) => pids.has(start.pid)), JSON.stringify({ both, pids: [...pids] }));
+            const wakeUps = invariants.checkWakeUpsSerial(await invariants.history(app, run));
+
+            assert.deepEqual(
+              wakeUps.map((wakeUp) => wakeUp.worker.toText()),
+              [workerId.toText(), workerId.toText()],
+              JSON.stringify(wakeUps),
+            );
+
+            // The broken try used no attempt; the one attempt is of the second wake-up.
+            const made = await invariants.stepRunId(app, run, 1, prog.transfer);
+
+            assert.ok(made !== undefined, `${transferId}: the step made no run`);
+            const stepRun = made as H.TaskRunId;
+            const attempts = await invariants.attempts(app, H.TaskRunRef.ofId(stepRun));
+
+            assert.deepEqual(attempts.map((attempt) => attempt.number), [1], JSON.stringify(attempts));
+            assert.deepEqual(endFacts(attempts, transferId), [BODY_ENDED], JSON.stringify(attempts));
+            // guarantee: D11p
+            assert.deepEqual(
+              [...await lp.attemptGenerations(url, stepRun)],
+              [[1, wakeUps[1]?.generation]],
+              `an attempt names another wake-up than its own: ${JSON.stringify(wakeUps)}`,
+            );
+          }
+
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 300_000);
+  }
+
+  for (const lost of [1, WAKE_UP_CRASH_LIMIT]) {
+    test(`dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs_only_that_wake_up [${String(lost)} lost]`, async () => {
+      // The write of the step's end waits for a lock that the test holds; then the server ends its session, `lost` times
+      // in a row. Each next wake-up runs the step again. No lost connection counts as a crash of the run, and the child
+      // process of the broken wake-ups lives on, with every other run that it hosts.
+      await harness.withScenario(`dur02_end_write_${String(lost)}`, async ({ url, workers }) => {
+        const prog = lp.program("shared_async");
+
+        await lp.installRows(url);
+        const worker = workers.start("ledger_posting:shared_async", { name: "w1" });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+          const transferId = "before_the_gate";
+          const run = await helpersH.startWorkflow(app, prog.bookTransfer, { transferId, credit: transferId });
+
+          assert.equal((await transferTries(url, transferId, 1)).length, 1, "the step body did not open its transaction");
+          await whileWritesWait(url, "horsies_task_run_ends", async (holderPid) => {
+            await ledger.openGate(url, lp.transferGate(transferId));
+
+            for (let broken = 0; broken < lost; broken += 1) {
+              await endWaitingSession(url, { statement: "horsies_end_task_run_batch", behind: holderPid });
+            }
+          });
+
+          const tries = await transferTries(url, transferId, lost + 1);
+
+          // guarantee: O11p
+          assert.deepEqual(
+            tries.map((start) => start.attempt),
+            Array.from({ length: lost + 1 }, (_, index) => index + 1),
+            `the next wake-up did not run the step again: ${JSON.stringify(tries)}; ${await helpers.describeRun(app, run)}`,
+          );
+          const end = await helpers.waitForEnd(app, run, { bound: harness.STEP_BOUND });
+
+          assert.deepEqual(end, { kind: "COMPLETED", value: { transferId } }, JSON.stringify(end));
+          const wakeUps = invariants.checkWakeUpsSerial(await invariants.history(app, run));
+
+          assert.equal(wakeUps.length, lost + 1, JSON.stringify(wakeUps));
+          // guarantee: O11p
+          assert.ok(
+            wakeUps.every((wakeUp) => wakeUp.exitKind === undefined),
+            `a lost connection ended a child process: ${JSON.stringify(wakeUps)}`,
+          );
+          assert.equal(new Set(tries.map((start) => start.pid)).size, 1, `the tries ran in more than one process: ${JSON.stringify(tries)}`);
+          await invariants.checkNoStuckRun(app);
         });
       });
     }, 300_000);

@@ -11,6 +11,9 @@ A `Worker` is the value of `Config::worker(worker)`. It names up to three groups
 processes and the workflow policy. `app.serve().await` runs the worker of a client that has one. A client with no
 worker only sends, reads and commands.
 
+The name of a worker is a free text of 1 to 255 bytes.
+`Client::create` refuses another name with `NAME_INVALID`.
+
 ## Build a Worker
 
 ```rust
@@ -44,8 +47,8 @@ pub fn build_worker() -> Worker {
 | `IsolatedProcesses` | `Execution::Isolated` | `IsolatedProcesses::new(count)`, count 1 to 1,024 |
 
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). An isolated group serves a task of every mode.
-- A worker needs `.workflows(WorkflowPolicy::new(wake_up_crash_limit))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`). `wake_up_crash_limit` is 1 to 1,000 consecutive attributed wake-up crashes before quarantine. `.wake_up_time_limit(..)` is 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s; the slice plus the linger must be below the time limit.
-- Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`.
+- A worker needs `.workflows(WorkflowPolicy::new(wake_up_crash_limit))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`). `wake_up_crash_limit` is 1 to 1,000 consecutive attributed wake-up crashes before quarantine. It also limits the wake-ups in a row of a run whose statement the database refuses. `.wake_up_time_limit(..)` is 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s; the slice plus the linger must be below the time limit.
+- Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`: not set, it follows the definitions; 0 disables database steps, and the check refuses a workflow that runs one on the group (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
 - `Cluster` holds the settings that all workers must agree on: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days, `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000 and `cluster_cap` (`Cap::Unlimited`). Workers that disagree are a finding of the live check.
 - `.parent_cpu(ParentCpu::Shared)` is the default. `ParentCpu::OwnCore` gives the parent process a CPU core of its own on Linux.
 
@@ -97,6 +100,8 @@ async fn main() -> ExitCode {
 ```
 
 - The Rust client has no installed command-line tool: the worker is your own binary and calls `app.serve().await`. A binary that wants the standard `worker` and `check` commands hands a blocking client to `horsies::cli::run(client)` in a plain `fn main`. See [CLI Reference](/horsies/rust/cli/).
+- The first `SIGINT` or `SIGTERM` starts a stop: the worker drains its running work, and `serve` returns. From the first `serve` on, the two signals no longer end the process by themselves, also after `serve` returned. End `main` after `serve`, as above, or handle the signals in your own code.
 - A task body never runs in the worker process. The worker starts the same binary again as a child process, with child arguments. `Client::create` detects child mode. Build the client first in `main`, before work with side effects, in the worker and in every child.
+- A child whose `main` ends after `Client::create` and before `serve` or `horsies::cli::run` tells the worker why: the problems of a refused `Client::create`, the last panic, or that the program ended. The worker writes this cause in its log. After the last try, `serve` gives the `DeployError` `CHILD_BOOT_ATTEMPTS_EXHAUSTED` with the same cause. A child that ends by a signal, by `abort`, or before its first `Client::create` gives its exit status only.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
 - The shared [Worker Architecture](/horsies/workers/worker-architecture/), [Choosing an Execution Mode](/horsies/workers/execution-modes/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) pages describe how the worker claims, renews and recovers runs. The client settings are on [App Config](/horsies/rust/configuration/app-config/).

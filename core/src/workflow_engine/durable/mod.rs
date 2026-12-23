@@ -1,6 +1,6 @@
 //! Durable function execution engine: frontier state, deterministic replay,
 //! segments, `record` / `patch`, in-process inline steps, transactional
-//! database steps (with `pg_cancel_backend` cancellation), `stop_steps`,
+//! database steps (a body past its time gets a cancel request), `stop_steps`,
 //! durable publish, and durable child workflow runs.
 //!
 //! Locking & transaction invariants:
@@ -21,6 +21,10 @@
 
 mod body_panic;
 #[cfg(test)]
+mod broken_row_tests;
+#[cfg(test)]
+mod changed_input_tests;
+#[cfg(test)]
 mod claim_fence_tests;
 #[cfg(test)]
 mod context_wire_not_known_tests;
@@ -32,16 +36,31 @@ mod database_step_fault_tests;
 #[cfg(test)]
 mod end_cause_tests;
 #[cfg(test)]
+mod end_statement_tests;
+#[cfg(test)]
+mod engine_failure_tests;
+#[cfg(test)]
 mod exactly_once_tests;
 pub mod frontier;
 #[cfg(test)]
 mod host_contract_tests;
 #[cfg(test)]
 mod hosted_step_tests;
+#[cfg(test)]
+mod inline_attempt_work_tests;
+#[cfg(test)]
+mod inline_end_rules_tests;
 pub mod inline_step;
+#[cfg(test)]
+mod inline_step_app_tests;
+mod input_change;
 pub mod invalid_call;
 pub(crate) mod journal_state;
 pub(crate) mod linger;
+#[cfg(test)]
+mod linger_due_time_tests;
+#[cfg(test)]
+mod lost_inline_end_tests;
 pub(crate) mod observed_definitions;
 pub(crate) mod origin;
 #[cfg(test)]
@@ -51,10 +70,13 @@ mod pause_new_work_tests;
 #[cfg(test)]
 mod paused_queue_timer_tests;
 pub mod recorded_calls;
+#[cfg(test)]
+mod refused_calls_tests;
 pub(crate) mod registry_cache;
 pub mod replay;
 #[cfg(test)]
 mod replay_test_op_tests;
+mod replay_words;
 #[cfg(test)]
 mod return_settle_tests;
 #[cfg(test)]
@@ -65,18 +87,35 @@ mod semantics_tests;
 #[cfg(test)]
 mod started_step_tests;
 #[cfg(test)]
+mod step_attempt_tests;
+#[cfg(test)]
+mod step_cancel_tests;
+#[cfg(test)]
 mod step_change_tests;
 pub(crate) mod step_deadline;
 pub(crate) mod step_definitions;
+mod step_ends;
 pub(crate) mod step_hooks;
+#[cfg(test)]
+mod step_pool_tests;
 mod step_retry;
 #[cfg(test)]
+mod step_run_lock_tests;
+#[cfg(test)]
 mod step_run_read_tests;
+#[cfg(test)]
+mod step_set_tests;
+pub(crate) mod step_without_body;
+#[cfg(test)]
+mod step_without_body_tests;
+mod steps_between_attempts;
 pub use step_retry::StepRetry;
 #[cfg(test)]
 pub use step_retry::StepRetryPolicy;
 pub mod version_move;
 pub mod waits;
+#[cfg(test)]
+mod wake_up_work_tests;
 
 #[cfg(test)]
 mod tests;
@@ -84,6 +123,7 @@ mod tests;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, execute_in, execute_unnamed_in, query_in, query_unnamed_in, RowDecodeError,
     StatementLog,
@@ -103,13 +143,14 @@ use crate::workflow_engine::quarantine::{
 use crate::workflow_engine::step_events::{record_durable_step_change_in, StepEventScope};
 
 pub(crate) use database_step::{
-    database_step_app_database, execute_database_step, DatabaseStepTarget, DatabaseStepTx,
+    database_step_app_database, execute_database_step, DatabaseStepTarget, DatabaseStepTx, StepPool,
 };
 pub use database_step::{
     DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome, DatabaseStepRequest,
 };
 pub(crate) use frontier::{
-    run_durable_wake_up, run_hosted_wake_up, DurableContext, DurableRunOptions, DurableTurnEnd,
+    drive_hosted_wake_up, run_durable_wake_up, run_hosted_wake_up, DurableContext,
+    DurableRunOptions, DurableTurnEnd, KeptFront, RunEndNote,
 };
 pub use frontier::{
     DurableChildRequest, DurableSleepRequest, DurableTaskRequest, DurableWakeUpReport, RecordBegun,
@@ -121,7 +162,7 @@ pub use inline_step::{
     InlineStepRequest, LostInlineRecoveryReport,
 };
 pub use invalid_call::{CodedArgument, InvalidDurableCall, StepHandleArgument};
-pub(crate) use linger::{LingerWait, LingerWindow};
+pub(crate) use linger::{LingerWait, LingerWindow, NextDue};
 pub use origin::{HookSubject, WorkflowRunOrigin};
 pub(crate) use origin::{OriginFacts, RunLineage};
 pub use replay::{
@@ -648,10 +689,10 @@ pub enum DurableBodyError {
     /// Workflow run row or partition leaf no longer exists.
     #[error("workflow run or retention leaf absent")]
     RunAbsent,
-    /// A recorded call to another run could not complete for a cause that can
-    /// clear; nothing of the call is recorded, and the next wake-up replays to
-    /// the call and makes it again.
-    #[error("the recorded call of step {step_seq} is deferred to the next wake-up: {cause:?}")]
+    /// A call could not complete for a cause that can clear; nothing of the
+    /// call is recorded, and the next wake-up replays to the call and makes it
+    /// again.
+    #[error("the call of step {step_seq} is deferred to the next wake-up: {cause:?}")]
     CallDeferred {
         step_seq: i32,
         cause: DeferredCallCause,
@@ -688,7 +729,14 @@ impl From<RowDecodeError> for DurableBodyError {
     }
 }
 
-/// Why a recorded call to another run is deferred to the next wake-up.
+impl From<ContractBreach> for DurableBodyError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(BrokerError::from(breach))
+    }
+}
+
+/// Why a call of the body, or the start of the body, is deferred to the next
+/// wake-up.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeferredCallCause {
     /// The key of a signal-or-start named another run at each of `tries` tries.
@@ -701,6 +749,10 @@ pub enum DeferredCallCause {
     /// The end leaf of the task run that a cancel would end is not created
     /// yet; the partition maintenance creates it.
     TaskRunEndLeafMissing { task_run_id: Uuid },
+    /// The value codec of this worker did not encode a value of the call, or
+    /// did not decode the input of the run. The codec is code of the app: a
+    /// later wake-up, or another worker, can have one that works.
+    ValueCodecRefused,
 }
 
 /// Value returned by a durable function body closure.
@@ -861,12 +913,15 @@ static OWE_DURABLE_RUN_CHANGE: TypedStatement = TypedStatement::new(
     &[ParameterType::Uuid],
 );
 
+/// Registers a code with the id after the highest one. It writes nothing, and
+/// gives no row, when another writer holds the code or that id: the statement
+/// waits for the end of that writer first.
 static ENSURE_ERROR_CODE_ID: TypedStatement = TypedStatement::new(
     "durable_ensure_error_code_id",
     "INSERT INTO horsies.horsies_error_codes (error_code_id, code) \
      SELECT (coalesce(max(error_code_id), 0) + 1)::integer, $1 \
      FROM horsies.horsies_error_codes \
-     ON CONFLICT (code) DO NOTHING \
+     ON CONFLICT DO NOTHING \
      RETURNING error_code_id",
     &[ParameterType::Text],
 );
@@ -913,18 +968,29 @@ pub(crate) fn refuse_undeclarable_end_code(
     end
 }
 
-/// The error code of a stored error, or the refusal as the stored record that
-/// does not read. Pure.
-pub(crate) fn stored_error_code_of(code: &str) -> Result<ErrorCodeText, BrokerError> {
+/// The error code `code` of the stored error of `holder`. Pure.
+///
+/// Errors: `code` breaks the rules of an error code.
+pub(crate) fn stored_error_code_of(
+    code: &str,
+    holder: &str,
+) -> Result<ErrorCodeText, ContractBreach> {
     ErrorCodeText::parse(code).map_err(|refusal| {
-        BrokerError::HistoryReadContract(format!(
-            "a stored error code of {} bytes is refused: {refusal}",
-            code.len()
-        ))
+        ContractBreach::does_not_decode(
+            format!("the error code of {holder}"),
+            format!("its {} bytes are refused: {refusal}", code.len()),
+        )
     })
 }
 
-/// Resolves or registers an error code name in `horsies_error_codes`.
+/// Resolves or registers an error code name in `horsies_error_codes`, in a
+/// READ COMMITTED transaction.
+///
+/// Two writers that register two new codes at once compute the same id. The
+/// later one waits for the earlier one, writes nothing, and computes its id
+/// again in a new snapshot. So each pass after the first one follows a commit
+/// of another writer, and the deadline of the unit bounds the passes: a
+/// statement after it fails.
 pub(crate) async fn lookup_error_code_id_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -932,39 +998,15 @@ pub(crate) async fn lookup_error_code_id_in(
     deadline: WorkDeadline,
 ) -> Result<i32, BrokerError> {
     let code = code.as_str();
-    let rows = query_in(
-        tx,
-        log,
-        &LOOKUP_ERROR_CODE_ID.bind().value(&code).finish(),
-        deadline,
-    )
-    .await?;
-    if let Some(row) = rows.first() {
-        return Ok(column(row, &LOOKUP_ERROR_CODE_ID, "error_code_id")?);
+    loop {
+        for statement in [&LOOKUP_ERROR_CODE_ID, &ENSURE_ERROR_CODE_ID] {
+            let bound = statement.bind().value(&code).finish();
+            let rows = query_in(tx, log, &bound, deadline).await?;
+            if let Some(row) = rows.first() {
+                return Ok(column(row, statement, "error_code_id")?);
+            }
+        }
     }
-    let ins_rows = query_in(
-        tx,
-        log,
-        &ENSURE_ERROR_CODE_ID.bind().value(&code).finish(),
-        deadline,
-    )
-    .await?;
-    if let Some(row) = ins_rows.first() {
-        return Ok(column(row, &ENSURE_ERROR_CODE_ID, "error_code_id")?);
-    }
-    let rows2 = query_in(
-        tx,
-        log,
-        &LOOKUP_ERROR_CODE_ID.bind().value(&code).finish(),
-        deadline,
-    )
-    .await?;
-    let Some(row) = rows2.first() else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "error code {code:?} could not be resolved in horsies_error_codes"
-        )));
-    };
-    Ok(column(row, &LOOKUP_ERROR_CODE_ID, "error_code_id")?)
 }
 
 /// Parameters for persisting a durable `publish` step (`kind = 8`).
@@ -1413,9 +1455,11 @@ pub(crate) async fn insert_durable_workflow_event_in(
     )
     .await?;
     let Some(row) = rows.first() else {
-        return Err(BrokerError::HistoryReadContract(
-            "durable workflow event insert returned no seq".to_owned(),
-        ));
+        return Err(ContractBreach::impossible(
+            format!("the event of workflow run {workflow_run_id}"),
+            "its insert answered no row",
+        )
+        .into());
     };
     row.try_get("seq").map_err(|cause| {
         BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {

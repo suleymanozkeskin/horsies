@@ -6,8 +6,10 @@
 //!    `(task_run_id, retention_class_id, worker_id, claim_generation, attempt)`
 //!    in `state IN (3, 5)` so every committed chunk orders strictly before the
 //!    attempt's end while permitting concurrent stop requests (`state 3 -> 5`).
-//! 2. Verifies monotonic `seq` continuity (`seq = 1` or previous row `seq - 1`
-//!    with `kind = 1`) and accumulates `bytes_through` as `bigint` (`i64`).
+//! 2. Gives the row the number after the last row of the attempt and adds its
+//!    bytes to `bytes_through` (`bigint`, `i64`). The database gives the number,
+//!    so a write that failed leaves no gap, and the writes of a later claim of
+//!    the attempt follow the ones of the claim before it.
 //! 3. Enforces only the 64 KiB (`OUTPUT_CHUNK_BYTES_MAXIMUM = 65,536`) per-chunk
 //!    stored byte ceiling with no per-attempt chunk count or total byte cap.
 //!
@@ -21,8 +23,10 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    is_undefined_table, load_retention_classes_in, load_retention_classes_on, retention_leaf_name,
+    is_undefined_table, load_retention_classes_in, load_retention_classes_on, registered_class,
+    retention_leaf_name,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, query_unnamed_in, query_unnamed_on, roll_back, RowDecodeError, StatementLog,
 };
@@ -37,7 +41,8 @@ use crate::core::value_codec::{
     ValueCodecError, ValueErased,
 };
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, PooledConnection, TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, PooledConnection, Row, Transaction, TypedStatement,
+    WorkDeadline,
 };
 
 static OUTPUT_CHECKOUT_TAG: TypedStatement =
@@ -74,8 +79,6 @@ impl OutputChunkKind {
 pub struct AppendOutputChunkRequest {
     pub fence: AttemptFence,
     pub retention_class_id: i16,
-    /// Monotonic 1-based chunk sequence number within this attempt (`>= 1`).
-    pub seq: i32,
     /// Plain chunk bytes prior to [`ValueCodec`] framing (must be non-empty).
     pub data: Vec<u8>,
     /// Codec root passed to [`ValueCodec`]: the codec root of the task run's
@@ -89,8 +92,6 @@ pub struct AppendOutputChunkRequest {
 pub struct AppendOutputEndRequest {
     pub fence: AttemptFence,
     pub retention_class_id: i16,
-    /// Monotonic 1-based sequence number immediately following the last chunk (`>= 1`).
-    pub seq: i32,
 }
 
 /// Outcome of appending an output chunk or end marker.
@@ -103,18 +104,9 @@ pub enum AppendOutputOutcome {
         bytes_through: i64,
         kind: OutputChunkKind,
     },
-    /// Same `(task_run_id, attempt, seq)` had already committed (idempotent retry).
-    AlreadyWritten {
-        seq: i32,
-        written_at: DateTime<Utc>,
-        bytes_through: i64,
-        kind: OutputChunkKind,
-    },
     /// Attempt fence did not match an active (`state IN (3, 5)`) queue entry.
     AttemptNotRunning,
-    /// `seq > 1` and the chunk `seq - 1` is missing: the numbering of the writer has a gap.
-    SequenceGap,
-    /// The chunk `seq - 1` is the end marker: the output of the attempt ended, and nothing more is kept.
+    /// The last row of the attempt is the end marker: the output of the attempt ended, and nothing more is kept.
     OutputEnded,
     /// Target `horsies_task_run_output` leaf table does not exist (`42P01`).
     MissingLeaf { leaf_name: String },
@@ -197,8 +189,6 @@ pub enum ReadOutputOutcome {
 pub enum OutputChunkError {
     #[error("output chunk data must be non-empty")]
     EmptyChunk,
-    #[error("output chunk sequence must be >= 1, got {seq}")]
-    InvalidSequence { seq: i32 },
     #[error("output chunk attempt must be in 1..={MAX_TASK_ATTEMPTS}, got {attempt}")]
     InvalidAttempt { attempt: i16 },
     #[error("output read after_seq must be >= 0, got {after_seq}")]
@@ -216,6 +206,12 @@ pub enum OutputChunkError {
     Broker(#[from] BrokerError),
 }
 
+impl From<ContractBreach> for OutputChunkError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(breach.into())
+    }
+}
+
 /// Appends one live output chunk synchronously under the running attempt's fence.
 ///
 /// Enforces the per-chunk stored byte cap (`OUTPUT_CHUNK_BYTES_MAXIMUM` chunk bytes and the codec header)
@@ -227,9 +223,6 @@ pub async fn append_output_chunk(
     request: &AppendOutputChunkRequest,
     codec: Option<&dyn ValueCodec>,
 ) -> Result<AppendOutputOutcome, OutputChunkError> {
-    if request.seq < 1 {
-        return Err(OutputChunkError::InvalidSequence { seq: request.seq });
-    }
     if request.data.is_empty() {
         return Err(OutputChunkError::EmptyChunk);
     }
@@ -259,16 +252,13 @@ pub async fn append_output_chunk(
         });
     }
 
-    append_output_row_inner(
-        pool,
-        log,
-        request.fence,
-        request.retention_class_id,
-        request.seq,
-        OutputChunkKind::Chunk,
-        Some(stored.as_slice()),
-    )
-    .await
+    let row = NewOutputRow {
+        fence: request.fence,
+        retention_class_id: request.retention_class_id,
+        kind: OutputChunkKind::Chunk,
+        stored_data: Some(stored.as_slice()),
+    };
+    append_output_row(pool, log, &row).await
 }
 
 /// Appends an explicit end-of-output marker (`kind = 2`) synchronously under the
@@ -278,51 +268,39 @@ pub async fn append_output_end_marker(
     log: StatementLog,
     request: &AppendOutputEndRequest,
 ) -> Result<AppendOutputOutcome, OutputChunkError> {
-    if request.seq < 1 {
-        return Err(OutputChunkError::InvalidSequence { seq: request.seq });
-    }
-
-    append_output_row_inner(
-        pool,
-        log,
-        request.fence,
-        request.retention_class_id,
-        request.seq,
-        OutputChunkKind::EndMarker,
-        None,
-    )
-    .await
+    let row = NewOutputRow {
+        fence: request.fence,
+        retention_class_id: request.retention_class_id,
+        kind: OutputChunkKind::EndMarker,
+        stored_data: None,
+    };
+    append_output_row(pool, log, &row).await
 }
 
-async fn append_output_row_inner(
-    pool: &CorePool,
-    log: StatementLog,
+/// One row to append to the output of a running attempt.
+struct NewOutputRow<'a> {
     fence: AttemptFence,
     retention_class_id: i16,
-    seq: i32,
     kind: OutputChunkKind,
-    stored_data: Option<&[u8]>,
-) -> Result<AppendOutputOutcome, OutputChunkError> {
-    let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_batch(pool, &OUTPUT_CHECKOUT_TAG, deadline).await?;
-    let leaf_name = resolve_leaf_on(
-        &mut conn,
-        log,
-        "horsies_task_run_output",
-        fence.task_run_id,
-        retention_class_id,
-        deadline,
-    )
-    .await?;
+    /// The stored bytes of a chunk; the end marker has none.
+    stored_data: Option<&'a [u8]>,
+}
 
-    let mut tx = conn
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .map_err(BrokerError::from)?;
+/// What one try of an append found.
+enum AppendTry {
+    /// The append is decided.
+    Decided(AppendOutputOutcome),
+    /// Another write of the attempt took the number first and committed. The
+    /// next try reads its row and takes the number after it.
+    NumberTaken,
+}
 
-    let prev_seq = seq.saturating_sub(1);
-    let kind_code = kind.to_db_code();
-    let sql = format!(
+const APPEND_STATEMENT: &str = "output_chunks_append_leaf";
+
+/// The append to the leaf `leaf_name`: locks the entry of the attempt and
+/// inserts the row with the number after the last row.
+fn append_sql(leaf_name: &str) -> String {
+    format!(
         "WITH fence AS ( \
              SELECT 1 \
              FROM horsies.horsies_attempt_queue \
@@ -334,20 +312,14 @@ async fn append_output_row_inner(
                AND state IN (3, 5) \
              FOR KEY SHARE \
          ), \
-         prev AS ( \
-             SELECT bytes_through, kind \
+         last AS ( \
+             SELECT seq, bytes_through, kind \
              FROM horsies.{leaf_name} \
              WHERE task_run_id = $1 \
                AND retention_class_id = $5 \
                AND attempt = $4 \
-               AND seq = $8 \
-         ), \
-         c AS ( \
-             SELECT \
-                 coalesce((SELECT bytes_through FROM prev), 0::bigint) AS before_bytes, \
-                 (($6 = 1 AND NOT EXISTS (SELECT 1 FROM prev)) \
-                  OR (SELECT kind FROM prev) = 1) AS continues \
-             FROM fence \
+             ORDER BY seq DESC \
+             LIMIT 1 \
          ), \
          ins AS ( \
              INSERT INTO horsies.{leaf_name} ( \
@@ -357,166 +329,144 @@ async fn append_output_row_inner(
              SELECT \
                  $1, \
                  horsies.horsies_now(), \
-                 c.before_bytes + coalesce(octet_length($7)::bigint, 0::bigint), \
-                 $6, \
+                 coalesce((SELECT bytes_through FROM last), 0::bigint) \
+                     + coalesce(octet_length($6)::bigint, 0::bigint), \
+                 coalesce((SELECT seq FROM last), 0) + 1, \
                  $4, \
                  $5, \
-                 $9, \
-                 $7 \
-             FROM c \
-             WHERE c.continues \
+                 $7, \
+                 $6 \
+             FROM fence \
+             WHERE NOT EXISTS (SELECT 1 FROM last WHERE kind = 2) \
              ON CONFLICT (task_run_id, attempt, seq, retention_class_id) DO NOTHING \
-             RETURNING written_at, bytes_through, kind \
+             RETURNING seq, written_at, bytes_through \
          ) \
          SELECT \
              EXISTS (SELECT 1 FROM fence) AS fence_held, \
-             (SELECT continues FROM c) AS seq_continues, \
-             (SELECT kind FROM prev) AS prev_kind, \
+             EXISTS (SELECT 1 FROM last WHERE kind = 2) AS output_ended, \
+             (SELECT seq FROM ins) AS seq, \
              (SELECT written_at FROM ins) AS written_at, \
-             (SELECT bytes_through FROM ins) AS bytes_through, \
-             (SELECT kind FROM ins) AS kind"
-    );
+             (SELECT bytes_through FROM ins) AS bytes_through"
+    )
+}
 
-    let result = query_unnamed_in(
-        &mut tx,
+/// What the row of [`append_sql`] says of an append of `kind`. Pure.
+fn append_try_of(row: &Row, kind: OutputChunkKind) -> Result<AppendTry, BrokerError> {
+    let fence_held: bool = decode_col(row, APPEND_STATEMENT, "fence_held")?;
+    if !fence_held {
+        return Ok(AppendTry::Decided(AppendOutputOutcome::AttemptNotRunning));
+    }
+    let output_ended: bool = decode_col(row, APPEND_STATEMENT, "output_ended")?;
+    if output_ended {
+        return Ok(AppendTry::Decided(AppendOutputOutcome::OutputEnded));
+    }
+    let seq: Option<i32> = decode_col(row, APPEND_STATEMENT, "seq")?;
+    let written_at: Option<DateTime<Utc>> = decode_col(row, APPEND_STATEMENT, "written_at")?;
+    let bytes_through: Option<i64> = decode_col(row, APPEND_STATEMENT, "bytes_through")?;
+    match (seq, written_at, bytes_through) {
+        (Some(seq), Some(written_at), Some(bytes_through)) => {
+            Ok(AppendTry::Decided(AppendOutputOutcome::Appended {
+                seq,
+                written_at,
+                bytes_through,
+                kind,
+            }))
+        }
+        _ => Ok(AppendTry::NumberTaken),
+    }
+}
+
+/// Appends `row` after the last row of its attempt and commits it. A failure
+/// before the commit leaves no row; a lost reply of the commit may hide a
+/// committed row.
+///
+/// Two writes at once (or a write of the claim before this one) can take the
+/// same number. The later one waits for the other's commit and takes the next
+/// number: each new try follows a row that another write committed, and the
+/// deadline of the call bounds the tries.
+async fn append_output_row(
+    pool: &CorePool,
+    log: StatementLog,
+    row: &NewOutputRow<'_>,
+) -> Result<AppendOutputOutcome, OutputChunkError> {
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &OUTPUT_CHECKOUT_TAG, deadline).await?;
+    let leaf_name = resolve_leaf_on(
+        &mut conn,
         log,
-        "output_chunks_append_leaf",
-        &sql,
+        "horsies_task_run_output",
+        row.fence.task_run_id,
+        row.retention_class_id,
+        deadline,
+    )
+    .await?;
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let sql = append_sql(&leaf_name);
+    let outcome = loop {
+        match append_once_in(&mut tx, log, &sql, row, deadline).await {
+            Ok(AppendTry::Decided(outcome)) => break outcome,
+            Ok(AppendTry::NumberTaken) => {}
+            Err(BrokerError::Statement(failure)) if is_undefined_table(&failure) => {
+                let _ = tx.rollback(deadline).await;
+                return Ok(AppendOutputOutcome::MissingLeaf { leaf_name });
+            }
+            Err(error) => return Err(error.into()),
+        }
+    };
+    match &outcome {
+        AppendOutputOutcome::Appended { .. } => {
+            tx.commit(deadline).await.map_err(BrokerError::from)?;
+        }
+        AppendOutputOutcome::AttemptNotRunning
+        | AppendOutputOutcome::OutputEnded
+        | AppendOutputOutcome::MissingLeaf { .. } => roll_back(tx, deadline).await?,
+    }
+    Ok(outcome)
+}
+
+/// One try of the append in the transaction `tx`.
+async fn append_once_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    sql: &str,
+    row: &NewOutputRow<'_>,
+    deadline: WorkDeadline,
+) -> Result<AppendTry, BrokerError> {
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        APPEND_STATEMENT,
+        sql,
         &[
             ParameterType::Uuid,
             ParameterType::Int4,
             ParameterType::Int8,
             ParameterType::Int2,
             ParameterType::Int2,
-            ParameterType::Int4,
             ParameterType::Bytea,
-            ParameterType::Int4,
             ParameterType::Int2,
         ],
         &[
-            &fence.task_run_id,
-            &fence.worker_id,
-            &fence.claim_generation,
-            &fence.attempt,
-            &retention_class_id,
-            &seq,
-            &stored_data,
-            &prev_seq,
-            &kind_code,
+            &row.fence.task_run_id,
+            &row.fence.worker_id,
+            &row.fence.claim_generation,
+            &row.fence.attempt,
+            &row.retention_class_id,
+            &row.stored_data,
+            &row.kind.to_db_code(),
         ],
         deadline,
     )
-    .await;
-
-    let rows = match result {
-        Ok(rows) => rows,
-        Err(failure) if is_undefined_table(&failure) => {
-            let _ = tx.rollback(deadline).await;
-            return Ok(AppendOutputOutcome::MissingLeaf { leaf_name });
-        }
-        Err(failure) => return Err(BrokerError::from(failure).into()),
-    };
-
-    let Some(row) = rows.first() else {
-        roll_back(tx, deadline).await?;
-        return Err(BrokerError::RowDecode(RowDecodeError::NoRow {
-            statement: "output_chunks_append_leaf",
-        })
-        .into());
-    };
-
-    let fence_held: bool = decode_col(row, "output_chunks_append_leaf", "fence_held")?;
-    if !fence_held {
-        roll_back(tx, deadline).await?;
-        return Ok(AppendOutputOutcome::AttemptNotRunning);
-    }
-
-    let seq_continues: Option<bool> =
-        decode_col(row, "output_chunks_append_leaf", "seq_continues")?;
-    if seq_continues != Some(true) {
-        let prev_kind: Option<i16> = decode_col(row, "output_chunks_append_leaf", "prev_kind")?;
-        roll_back(tx, deadline).await?;
-        return Ok(match prev_kind.and_then(OutputChunkKind::from_db_code) {
-            Some(OutputChunkKind::EndMarker) => AppendOutputOutcome::OutputEnded,
-            Some(OutputChunkKind::Chunk) | None => AppendOutputOutcome::SequenceGap,
-        });
-    }
-
-    let written_at: Option<DateTime<Utc>> =
-        decode_col(row, "output_chunks_append_leaf", "written_at")?;
-    let bytes_through: Option<i64> = decode_col(row, "output_chunks_append_leaf", "bytes_through")?;
-    let inserted_kind: Option<i16> = decode_col(row, "output_chunks_append_leaf", "kind")?;
-
-    if let (Some(written_at), Some(bytes_through), Some(kind_raw)) =
-        (written_at, bytes_through, inserted_kind)
-    {
-        let parsed_kind = parse_kind(kind_raw, "output_chunks_append_leaf")?;
-        tx.commit(deadline).await.map_err(BrokerError::from)?;
-        return Ok(AppendOutputOutcome::Appended {
-            seq,
-            written_at,
-            bytes_through,
-            kind: parsed_kind,
-        });
-    }
-
-    // Conflict on (task_run_id, attempt, seq, retention_class_id): read the
-    // committed row so idempotent retries return exact facts.
-    let probe_sql = format!(
-        "SELECT written_at, bytes_through, kind \
-         FROM horsies.{leaf_name} \
-         WHERE task_run_id = $1 \
-           AND retention_class_id = $2 \
-           AND attempt = $3 \
-           AND seq = $4"
-    );
-    let existing_rows = query_unnamed_in(
-        &mut tx,
-        log,
-        "output_chunks_probe_existing_leaf",
-        &probe_sql,
-        &[
-            ParameterType::Uuid,
-            ParameterType::Int2,
-            ParameterType::Int2,
-            ParameterType::Int4,
-        ],
-        &[
-            &fence.task_run_id,
-            &retention_class_id,
-            &fence.attempt,
-            &seq,
-        ],
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-
-    let Some(existing) = existing_rows.first() else {
-        roll_back(tx, deadline).await?;
-        return Err(BrokerError::HistoryReadContract(format!(
-            "output chunk ({}, attempt {}, seq {}) conflicted on insert but was absent on probe",
-            fence.task_run_id, fence.attempt, seq
-        ))
-        .into());
-    };
-    let existing_written_at: DateTime<Utc> =
-        decode_col(existing, "output_chunks_probe_existing_leaf", "written_at")?;
-    let existing_bytes_through: i64 = decode_col(
-        existing,
-        "output_chunks_probe_existing_leaf",
-        "bytes_through",
-    )?;
-    let existing_kind_raw: i16 = decode_col(existing, "output_chunks_probe_existing_leaf", "kind")?;
-    let existing_kind = parse_kind(existing_kind_raw, "output_chunks_probe_existing_leaf")?;
-
-    tx.commit(deadline).await.map_err(BrokerError::from)?;
-    Ok(AppendOutputOutcome::AlreadyWritten {
-        seq,
-        written_at: existing_written_at,
-        bytes_through: existing_bytes_through,
-        kind: existing_kind,
-    })
+    .await?;
+    let answer = rows
+        .first()
+        .ok_or(BrokerError::RowDecode(RowDecodeError::NoRow {
+            statement: APPEND_STATEMENT,
+        }))?;
+    append_try_of(answer, row.kind)
 }
 
 /// Reads ordered live output chunks for `(task_run_id, retention_class_id, attempt)`
@@ -558,15 +508,11 @@ pub async fn read_output_chunks(
 
     let class_meta =
         load_retention_classes_in(&mut tx, log, &[request.retention_class_id], deadline).await?;
-    let meta = class_meta
-        .get(&request.retention_class_id)
-        .copied()
-        .ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "retention_class_id {} not registered in horsies_retention_classes",
-                request.retention_class_id
-            ))
-        })?;
+    let meta = registered_class(
+        &class_meta,
+        request.retention_class_id,
+        format_args!("task run {}", request.task_run_id),
+    )?;
 
     let output_leaf = retention_leaf_name(
         "horsies_task_run_output",
@@ -780,14 +726,11 @@ async fn resolve_leaf_on(
     deadline: WorkDeadline,
 ) -> Result<String, BrokerError> {
     let class_meta = load_retention_classes_on(conn, log, &[retention_class_id], deadline).await?;
-    let meta = class_meta
-        .get(&retention_class_id)
-        .copied()
-        .ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-            "retention_class_id {retention_class_id} not registered in horsies_retention_classes"
-        ))
-        })?;
+    let meta = registered_class(
+        &class_meta,
+        retention_class_id,
+        format_args!("task run {task_run_id}"),
+    )?;
     retention_leaf_name(table, task_run_id, retention_class_id, meta)
 }
 
@@ -887,7 +830,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn append_and_read_ordered_chunks_with_codec_idempotency_and_gaps() {
+    async fn append_and_read_ordered_chunks_with_codec() {
         let fx = TaskSendFixture::new().await;
         let (task_run_id, fence) = send_and_begin(&fx, "out-ordered").await;
         let codec = XorCodec {
@@ -895,7 +838,7 @@ mod tests {
             erased_root: None,
         };
 
-        // Empty chunk and invalid sequence are refused before touching PG.
+        // An empty chunk is refused before the database is asked.
         assert!(matches!(
             append_output_chunk(
                 &fx.core,
@@ -903,7 +846,6 @@ mod tests {
                 &AppendOutputChunkRequest {
                     fence,
                     retention_class_id: fx.period_14d_class,
-                    seq: 1,
                     data: Vec::new(),
                     codec_root: CodecRoot::task_run(fence.task_run_id),
                 },
@@ -911,22 +853,6 @@ mod tests {
             )
             .await,
             Err(OutputChunkError::EmptyChunk)
-        ));
-        assert!(matches!(
-            append_output_chunk(
-                &fx.core,
-                StatementLog::Off,
-                &AppendOutputChunkRequest {
-                    fence,
-                    retention_class_id: fx.period_14d_class,
-                    seq: 0,
-                    data: b"x".to_vec(),
-                    codec_root: CodecRoot::task_run(fence.task_run_id),
-                },
-                Some(&codec),
-            )
-            .await,
-            Err(OutputChunkError::InvalidSequence { seq: 0 })
         ));
 
         // Seq 1 succeeds.
@@ -936,7 +862,6 @@ mod tests {
             &AppendOutputChunkRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
-                seq: 1,
                 data: b"hello ".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
             },
@@ -944,7 +869,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let bytes1 = match r1 {
+        match r1 {
             AppendOutputOutcome::Appended {
                 seq,
                 bytes_through,
@@ -954,52 +879,9 @@ mod tests {
                 assert_eq!(seq, 1);
                 assert_eq!(bytes_through, 7); // 1 header + 6 bytes
                 assert_eq!(kind, OutputChunkKind::Chunk);
-                bytes_through
             }
             other => panic!("expected Appended, got {other:?}"),
-        };
-
-        // Re-sending seq 1 is idempotent (AlreadyWritten).
-        let r1_dup = append_output_chunk(
-            &fx.core,
-            StatementLog::Off,
-            &AppendOutputChunkRequest {
-                fence,
-                retention_class_id: fx.period_14d_class,
-                seq: 1,
-                data: b"hello ".to_vec(),
-                codec_root: CodecRoot::task_run(fence.task_run_id),
-            },
-            Some(&codec),
-        )
-        .await
-        .unwrap();
-        assert!(matches!(
-            r1_dup,
-            AppendOutputOutcome::AlreadyWritten {
-                seq: 1,
-                bytes_through,
-                kind: OutputChunkKind::Chunk,
-                ..
-            } if bytes_through == bytes1
-        ));
-
-        // Gap seq = 3 before seq = 2 is refused.
-        let gap = append_output_chunk(
-            &fx.core,
-            StatementLog::Off,
-            &AppendOutputChunkRequest {
-                fence,
-                retention_class_id: fx.period_14d_class,
-                seq: 3,
-                data: b"skipped".to_vec(),
-                codec_root: CodecRoot::task_run(fence.task_run_id),
-            },
-            Some(&codec),
-        )
-        .await
-        .unwrap();
-        assert_eq!(gap, AppendOutputOutcome::SequenceGap);
+        }
 
         // Seq 2 succeeds with cumulative bytes_through.
         let r2 = append_output_chunk(
@@ -1008,7 +890,6 @@ mod tests {
             &AppendOutputChunkRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
-                seq: 2,
                 data: b"world!".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
             },
@@ -1096,7 +977,6 @@ mod tests {
             &AppendOutputChunkRequest {
                 fence: wrong_gen,
                 retention_class_id: fx.period_14d_class,
-                seq: 1,
                 data: b"stale".to_vec(),
                 codec_root: CodecRoot::task_run(wrong_gen.task_run_id),
             },
@@ -1123,7 +1003,6 @@ mod tests {
             &AppendOutputChunkRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
-                seq: 1,
                 data: b"final-flush".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
             },
@@ -1165,7 +1044,6 @@ mod tests {
             &AppendOutputChunkRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
-                seq: 2,
                 data: b"too-late".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
             },
@@ -1215,7 +1093,6 @@ mod tests {
             &AppendOutputChunkRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
-                seq: 1,
                 data: vec![b'z'; max_plain_len + 1],
                 codec_root: CodecRoot::task_run(fence.task_run_id),
             },
@@ -1243,7 +1120,6 @@ mod tests {
                 &AppendOutputChunkRequest {
                     fence,
                     retention_class_id: fx.period_14d_class,
-                    seq,
                     data: full_chunk.clone(),
                     codec_root: CodecRoot::task_run(fence.task_run_id),
                 },
@@ -1306,7 +1182,6 @@ mod tests {
             &AppendOutputEndRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
-                seq: 261,
             },
         )
         .await
@@ -1327,7 +1202,6 @@ mod tests {
             &AppendOutputChunkRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
-                seq: 262,
                 data: b"after-end".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
             },
@@ -1351,7 +1225,6 @@ mod tests {
             &AppendOutputChunkRequest {
                 fence,
                 retention_class_id: fx.period_14d_class,
-                seq: 1,
                 data: b"ghost".to_vec(),
                 codec_root: CodecRoot::task_run(fence.task_run_id),
             },

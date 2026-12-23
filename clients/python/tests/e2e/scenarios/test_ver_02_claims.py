@@ -5,6 +5,7 @@ stays quarantined reaches its deadline."""
 
 from __future__ import annotations
 
+import asyncio
 from datetime import timedelta
 from typing import Any, Final
 
@@ -26,8 +27,11 @@ from tests.e2e.scenarios.helpers_h import (
 )
 from tests.e2e.scenarios.programs import body_guards, ending_poison
 from tests.e2e.scenarios.programs.claim_flow import (
+    BAD_RUN_INPUT_BUILD,
+    BAD_STEP_INPUT_BUILD,
     BUILD_VARIABLE,
     CHANGED_INPUT_BUILD,
+    COMPATIBLE_OUTPUT_BUILD,
     EARLY_RETURN_BUILD,
     FIRST_BUILD,
     FIXED_BUILD,
@@ -46,7 +50,7 @@ END_BOUND: Final = timedelta(seconds=60)
 DEADLINE_OF_R4: Final = timedelta(seconds=30)
 """The deadline of R4: above the time from its start to its quarantine by build 2 (a replay test, a worker stop, a
 worker boot: under 15 s on a loaded machine), so that it is quarantined first and reaches the deadline after."""
-R1, R2, R3, R4, R5 = 'R1', 'R2', 'R3', 'R4', 'R5'
+R1, R2, R3, R4, R5, R6 = 'R1', 'R2', 'R3', 'R4', 'R5', 'R6'
 PAST_BOTH_STEPS: Final = (R1, R2, R4)
 
 
@@ -94,6 +98,10 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
         assert isinstance(started, horsies.Started), started
         runs[R3] = started.run
         await wait_suspended_in(app, runs[R3], horsies.StepKind.TASK, what='R3 waiting for its intake step')
+        started_r6 = await when_range_open(lambda: app.start(first.claim_flow, Claim(claim_id=R6)))
+        assert isinstance(started_r6, horsies.Started), started_r6
+        runs[R6] = started_r6.run
+        await wait_suspended_in(app, runs[R6], horsies.StepKind.TASK, what='R6 waiting for its intake step')
 
         await wait_body_keys(url, 'review', {R1, R2, R4})
 
@@ -109,8 +117,10 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
         assert set(group.runs) == {runs[c].id for c in PAST_BOTH_STEPS}, group
         # guarantee: R41p
         assert 'step 2' in group.first_difference and 'ver02_assess' in group.first_difference and 'ver02_review' in group.first_difference, group
+        # guarantee: C27p
+        assert runs[R6].id not in set(group.runs), group
         # guarantee: X12p
-        assert replay.report.tested == 4 and replay.report.not_tested == 0 and replay.report.could_not_test == (), replay.report
+        assert replay.report.tested == 5 and replay.report.not_tested == 0 and replay.report.could_not_test == (), replay.report
 
         w1.terminate()
         w2 = worker('build2', REORDERED_BUILD)
@@ -134,6 +144,22 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
         # deadline_where while_quarantined: R4 stays quarantined until its deadline passes and ends DEADLINE_PASSED.
         await check_deadline_end(app, runs[R4])
 
+        # Hold R3 paused so only R6 (not reported by replay_test) runs steps 2 and 3 on build 2.
+        held_r3 = await app.pause(runs[R3], reason='hold R3 for build 3')
+        assert isinstance(held_r3, horsies.Applied), held_r3
+        resumed_on_b2 = await app.queues.resume(INTAKE_QUEUE_NAME, reason='R6 may run on build 2')
+        assert isinstance(resumed_on_b2, horsies.Applied), resumed_on_b2
+        await wait_suspended_in(app, runs[R6], horsies.StepKind.WAIT_FOR_FIRST, what='R6 waiting for its decision on build 2')
+        sent_r6 = await app.signal(runs[R6], Decision(adjuster=f'adjuster-{R6}'), match_key=R6)
+        assert isinstance(sent_r6, horsies.Signaled), sent_r6
+        end_r6 = await app.wait(runs[R6], max_wait=END_BOUND)
+        assert end_r6 == horsies.Completed(Paid(claim_id=R6, adjuster=f'adjuster-{R6}')), end_r6
+        # guarantee: C27p
+        assert inv.events_of(await inv.history(app, runs[R6]), horsies.WorkflowRunQuarantinedEvent) == [], runs[R6]
+        r6_workers = [e.worker for e in inv.events_of(await inv.history(app, runs[R6]), horsies.WakeUpEndedEvent)]
+        # guarantee: C27p
+        assert build2_id in r6_workers, r6_workers
+
         # build 3 is the fix: the order of build 1. The operator unblocks R1 and R2 with their current quarantine ids;
         # their buffered decisions complete them. A second unblock with the same id is refused.
         w2.terminate()
@@ -147,8 +173,8 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
             # (RunAlreadyEnded), by how fast it ran after the first unblock.
             assert isinstance(again, horsies.NotApplied), (claim, again)
             assert isinstance(again.reason, (horsies.NotQuarantined, horsies.RunAlreadyEnded)), (claim, again)
-        # R3 goes on: the intake queue opens, and R3 runs its whole journal on build 3.
-        resumed = await app.queues.resume(INTAKE_QUEUE_NAME, reason='R3 may run')
+        # R3 goes on: resume R3, and R3 runs its whole journal on build 3.
+        resumed = await app.resume(runs[R3], reason='R3 may run on build 3')
         assert isinstance(resumed, horsies.Applied), resumed
         started = await when_range_open(lambda: app.start(first.claim_flow, Claim(claim_id=R5)))
         assert isinstance(started, horsies.Started), started
@@ -177,6 +203,11 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
         assert isinstance(sent, horsies.Signaled), sent
         r5_quarantine = await wait_quarantined(app, runs[R5], what='R5 quarantined by build 4')
         assert r5_quarantine.reason is horsies.QuarantineReason.STEP_INPUT_CHANGED, r5_quarantine
+        # The detail names the changed field, and no value of it.
+        # guarantee: D31p
+        assert r5_quarantine.detail == (
+            'step 2: the task step "ver02_assess" has another input than in the record. Changed: rules.'
+        ), r5_quarantine
         cancelled = await app.cancel(runs[R5], running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='the input changed')
         assert isinstance(cancelled, horsies.Applied), cancelled
         assert isinstance(await app.wait(runs[R5], max_wait=END_BOUND), horsies.NotCompleted)
@@ -186,7 +217,7 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
 
         # outcome_everywhere.
         ends: list[tuple[Any, object]] = []
-        for claim in (R1, R2, R3):
+        for claim in (R1, R2, R3, R6):
             end = await app.wait(runs[claim], max_wait=timedelta(0))
             assert end == horsies.Completed(Paid(claim_id=claim, adjuster=f'adjuster-{claim}')), (claim, end)
             await inv.check_workflow_end(app, runs[claim], horsies.RunEndKind.COMPLETED, end)
@@ -222,13 +253,13 @@ async def test_ver_02_a_reorder_quarantines_the_runs_past_it_and_a_fixed_build_a
         assert r5_workers[-1] == build4_id, r5_workers
 
         # effects_once, bodies_bounded: every step body of every run ran once; the quarantined runs ran no body again.
-        claims = {R1, R2, R3, R4, R5}
+        claims = {R1, R2, R3, R4, R5, R6}
         inv.check_effects_once(
             url,
-            {'intake': claims, 'assess': claims, 'review': claims, 'pay': {R1, R2, R3}},
+            {'intake': claims, 'assess': claims, 'review': claims, 'pay': {R1, R2, R3, R6}},
         )
         starts: dict[tuple[str, str], int] = {(body, claim): 1 for body in ('intake', 'assess', 'review') for claim in claims}
-        starts.update({('pay', claim): 1 for claim in (R1, R2, R3)})
+        starts.update({('pay', claim): 1 for claim in (R1, R2, R3, R6)})
         inv.check_body_starts(url, starts)
         await check_attempts_of_every_step(app, url, first, runs)
         await inv.check_no_stuck_run(app)
@@ -264,7 +295,10 @@ async def test_ver_02_a_body_that_returns_over_recorded_steps_quarantines_with_j
         held = await wait_quarantined(app, run, what='R6 quarantined by the body that returns early')
         # guarantee: D37p
         assert held.reason is horsies.QuarantineReason.JOURNAL_MISMATCH, held
-        assert held.detail == 'step 2: durable body returned at step 2 while recorded step 2 (queued_task) remained unconsumed', held.detail
+        # guarantee: D37p
+        assert held.detail == (
+            'step 2: the code returned at step 2, where the record has the task step "ver02_assess"'
+        ), held.detail
         cancelled = await app.cancel(run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
         assert isinstance(cancelled, horsies.Applied), cancelled
         assert isinstance(await app.wait(run, max_wait=END_BOUND), horsies.NotCompleted)
@@ -304,7 +338,9 @@ async def test_ver_02_a_changed_stored_outcome_type_is_reported_by_check_live(
         live = await app_changed.ops.check_live()
         assert isinstance(live, (horsies.LiveCheckPassed, horsies.LiveCheckFoundProblems)), live
         problems = live.problems if isinstance(live, horsies.LiveCheckFoundProblems) else ()
-        assert horsies.CheckProblemCode.STORED_OUTCOME_TYPE_CHANGED in {p.code for p in problems}, live
+        changed_outcomes = [p.severity for p in problems if p.code is horsies.CheckProblemCode.STORED_OUTCOME_TYPE_CHANGED]
+        # guarantee: C19p
+        assert changed_outcomes == ['PROBLEM'], live
         cancelled = await app.cancel(run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
         assert isinstance(cancelled, horsies.Applied), cancelled
         assert isinstance(await app.wait(run, max_wait=END_BOUND), horsies.NotCompleted)
@@ -349,7 +385,7 @@ async def test_ver_02_a_changed_stored_outcome_type_quarantines_record_unreadabl
 @pytest.mark.e2e
 @pytest.mark.asyncio
 @pytest.mark.parametrize('mode', MODES)
-async def test_ver_02_a_cancelled_run_quarantined_while_ending_runs_its_end_hook_after_the_final_end(
+async def test_ver_02_a_cancelled_run_whose_wake_up_crashes_ends_and_then_runs_its_end_hook(
     scenario: Scenario, mode: Mode
 ) -> None:
     prog = ending_poison.program(mode)
@@ -389,25 +425,8 @@ async def test_ver_02_a_cancelled_run_quarantined_while_ending_runs_its_end_hook
         assert ledger.body_starts(url, 'ending_hook') == [], 'the run end hook started while the run was ending'
         ledger.open_gate(url, ending_poison.GATE)
 
-        async def quarantined_while_ending() -> horsies.WorkflowRunQuarantined | None:
-            state = await app.state(run)
-            assert isinstance(state, horsies.Found), state
-            status = state.value.state
-            if (
-                isinstance(status, horsies.WorkflowRunQuarantined)
-                and status.code is horsies.WorkflowRunStateCode.QUARANTINED_WHILE_ENDING
-            ):
-                return status
-            return None
-
-        status = await wait_until(quarantined_while_ending, bound=STEP_BOUND, what='the run quarantined while ending')
-        # guarantee: R29p
-        assert status.quarantine.reason is horsies.QuarantineReason.WAKE_UP_CRASH_LIMIT_REACHED, status
-        # guarantee: R19p
-        # guarantee: D66p
-        assert ledger.body_starts(url, 'ending_hook') == [], 'the run end hook started while quarantined while ending'
-        unblocked = await app.unblock(run, quarantine=status.quarantine.id, reason='r29p: unblock the ending')
-        assert isinstance(unblocked, horsies.Applied), unblocked
+        # The crash limit of the worker is 1. The crash of the body that the cancel met does not count, so the ending goes
+        # on by itself: no quarantine, and no operator.
         end = await wait_for_end(app, run, bound=STEP_BOUND)
         assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.Cancelled), end
         assert end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, end
@@ -422,6 +441,22 @@ async def test_ver_02_a_cancelled_run_quarantined_while_ending_runs_its_end_hook
         starts = await wait_until(hook_started, bound=STEP_BOUND, what='the run end hook after the final end')
         # guarantee: D66p
         assert [start.key for start in starts] == [ending_poison.LABEL], starts
+        end_events = [
+            (at, event)
+            for at, event in await inv.history(app, run)
+            if isinstance(event, horsies.WorkflowRunEndedEvent)
+        ]
+        assert len(end_events) == 1, end_events
+        final_end_at = end_events[0][0]
+        hook_list = await app.end_hooks(run)
+        assert isinstance(hook_list, horsies.Found) and len(hook_list.value.runs) == 1, hook_list
+        hook_run_id = hook_list.value.runs[0]
+        assert isinstance(hook_run_id, horsies.TaskRunId), hook_run_id
+        hook_attempts = await inv.attempts(app, prog.hook.ref(hook_run_id))
+        assert len(hook_attempts) == 1 and isinstance(hook_attempts[0], horsies.AttemptEnded), hook_attempts
+        assert hook_attempts[0].began_at is not None, hook_attempts[0]
+        # guarantee: D66p
+        assert hook_attempts[0].began_at > final_end_at, (hook_attempts[0].began_at, final_end_at)
 
         async def hook_effect() -> bool | None:
             effects = ledger.effects(url)
@@ -518,11 +553,207 @@ async def check_attempts_of_every_step(
     """history_matches_effects: each task step of each run has as many attempts as body starts, completed once."""
     attempts: dict[tuple[str, str], Any] = {}  # SAFETY: the values differ by key (refs, outcomes or facts of different kinds and type arguments); the code that reads a value knows its kind from the key
     for claim, run in runs.items():
-        numbers = {'intake': 1, 'assess': 2, 'review': 3}
+        numbers = {'intake': 1, 'review': 2, 'assess': 3} if claim == R6 else {'intake': 1, 'assess': 2, 'review': 3}
         definitions = {'intake': first.intake, 'assess': first.assess, 'review': first.review}
         for body, number in numbers.items():
             refs = await task_run_refs(app, run, definitions[body], [number])
             attempts[(body, claim)] = refs[0]
-        if claim in (R1, R2, R3):
+        if claim in (R1, R2, R3, R6):
             attempts[('pay', claim)] = (await task_run_refs(app, run, first.pay, [5]))[0]
     await check_attempts_match_ledger(app, url, attempts)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODES)
+async def test_ver_02_a_compatible_output_change_decodes_in_the_new_type(
+    scenario: Scenario, mode: Mode
+) -> None:
+    first = program(mode, FIRST_BUILD)
+    locator = f'tests.e2e.scenarios.programs.claim_flow:app_{mode.value}'
+    url = scenario.url
+
+    def worker(name: str, build: int) -> WorkerProcess:
+        return scenario.workers.start(locator, name=name, env={BUILD_VARIABLE: str(build)})
+
+    async with open_app(first.definitions, url) as app:
+        w1 = worker('build1', FIRST_BUILD)
+        await live_worker_id(app, w1.pid)
+        started = await when_range_open(lambda: app.start(first.claim_flow, Claim(claim_id='R8')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+        await wait_suspended_in(app, run, horsies.StepKind.WAIT_FOR_FIRST, what='R8 waiting for its decision')
+        await wait_body_keys(url, 'assess', {'R8'})
+        w1.terminate()
+        w2 = worker('build7', COMPATIBLE_OUTPUT_BUILD)
+        await live_worker_id(app, w2.pid)
+        sent = await app.signal(run, Decision(adjuster='compat'), match_key='R8')
+        assert isinstance(sent, horsies.Signaled), sent
+        end = await app.wait(run, max_wait=END_BOUND)
+        # guarantee: D39p
+        assert end == horsies.Completed(Paid(claim_id='R8', adjuster='compat')), end
+        # guarantee: D39p
+        assert {e.key for e in ledger.effects(url) if e.effect == 'assess_note'} == {'R8|default-note'}, ledger.effects(url)
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODES)
+async def test_ver_02_a_step_input_that_a_newer_build_cannot_decode_ends_the_step_and_the_run(
+    scenario: Scenario, mode: Mode
+) -> None:
+    first = program(mode, FIRST_BUILD)
+    locator = f'tests.e2e.scenarios.programs.claim_flow:app_{mode.value}'
+    url = scenario.url
+
+    def worker(name: str, build: int) -> WorkerProcess:
+        return scenario.workers.start(locator, name=name, env={BUILD_VARIABLE: str(build)})
+
+    async with open_app(first.definitions, url) as app:
+        w1 = worker('build1', FIRST_BUILD)
+        await live_worker_id(app, w1.pid)
+        paused = await app.queues.pause(INTAKE_QUEUE_NAME, reason='hold S1 before intake claim')
+        assert isinstance(paused, horsies.Applied), paused
+        started = await when_range_open(lambda: app.start(first.claim_flow, Claim(claim_id='S1')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+        await wait_suspended_in(app, run, horsies.StepKind.TASK, what='S1 waiting in front of intake')
+        w1.terminate()
+        w2 = worker('build8', BAD_STEP_INPUT_BUILD)
+        await live_worker_id(app, w2.pid)
+        resumed = await app.queues.resume(INTAKE_QUEUE_NAME, reason='let build 8 claim S1')
+        assert isinstance(resumed, horsies.Applied), resumed
+        intake_ref = (await task_run_refs(app, run, first.intake, [1]))[0]
+
+        async def attempt_ended() -> bool | None:
+            made = await inv.attempts(app, intake_ref)
+            return True if made and isinstance(made[0], horsies.AttemptEnded) else None
+
+        await wait_until(attempt_ended, bound=STEP_BOUND, what='the intake attempt ended on build 8')
+        attempts = await inv.attempts(app, intake_ref)
+        # guarantee: B07
+        assert len(attempts) == 1 and isinstance(attempts[0], horsies.AttemptEnded), attempts
+        # guarantee: B07
+        assert isinstance(attempts[0].end, horsies.AttemptEndedByHorsies) and attempts[0].end.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE, attempts[0]
+        assert ledger.body_starts(url, 'intake') == [], ledger.body_starts(url, 'intake')
+
+        # Build 1 reads the failed outcome of the step: it has the wake-up that build 8 could not run.
+        w2.terminate()
+        w1_again = worker('build1-again', FIRST_BUILD)
+        await live_worker_id(app, w1_again.pid)
+        end = await app.wait(run, max_wait=END_BOUND)
+        # guarantee: B07
+        assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.FailedOutcomeReturned), end
+        # guarantee: B07
+        assert isinstance(end.reason.cause, horsies.FailedOutcome) and end.reason.cause.code is horsies.BuiltInCode.STORED_INPUT_UNREADABLE, end
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODES)
+async def test_ver_02_an_unreadable_run_input_quarantines_a_durable_run_until_a_build_reads_it(
+    scenario: Scenario, mode: Mode
+) -> None:
+    first = program(mode, FIRST_BUILD)
+    locator = f'tests.e2e.scenarios.programs.claim_flow:app_{mode.value}'
+    url = scenario.url
+
+    def worker(name: str, build: int) -> WorkerProcess:
+        return scenario.workers.start(locator, name=name, env={BUILD_VARIABLE: str(build)})
+
+    async with open_app(first.definitions, url) as app:
+        # Build 1 installs the schema and registers the version, then stops: the run is started while no worker runs.
+        w1 = worker('build1', FIRST_BUILD)
+        await live_worker_id(app, w1.pid)
+        w1.terminate()
+        started = await when_range_open(lambda: app.start(first.claim_flow, Claim(claim_id='R9')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+        w9 = worker('build9', BAD_RUN_INPUT_BUILD)
+        await live_worker_id(app, w9.pid)
+        held = await wait_quarantined(app, run, what='R9 quarantined by the build that cannot read its input')
+        # guarantee: D39p
+        assert held.reason is horsies.QuarantineReason.RECORD_UNREADABLE, held
+        # guarantee: D39p
+        assert await inv.steps(app, run) == [], held
+        # guarantee: D39p
+        assert ledger.body_starts(url, 'intake') == [], ledger.body_starts(url, 'intake')
+
+        w9.terminate()
+        w1_again = worker('build1-again', FIRST_BUILD)
+        await live_worker_id(app, w1_again.pid)
+        unblocked = await app.unblock(run, quarantine=held.id, reason='a build that reads the input')
+        assert isinstance(unblocked, horsies.Applied), unblocked
+        await wait_suspended_in(app, run, horsies.StepKind.WAIT_FOR_FIRST, what='R9 waiting for its decision')
+        sent = await app.signal(run, Decision(adjuster='reread'), match_key='R9')
+        assert isinstance(sent, horsies.Signaled), sent
+        end = await app.wait(run, max_wait=END_BOUND)
+        # guarantee: D39p
+        assert end == horsies.Completed(Paid(claim_id='R9', adjuster='reread')), end
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODES)
+async def test_ver_02_unblock_returns_a_run_quarantined_while_paused_to_paused(
+    scenario: Scenario, mode: Mode
+) -> None:
+    prog = ending_poison.program(mode)
+    locator = f'tests.e2e.scenarios.programs.ending_poison:app_{mode.value}'
+    url = scenario.url
+    w1 = scenario.workers.start(locator, name='build1')
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, w1.pid)
+        started = await when_range_open(
+            lambda: app.start(prog.poison, ending_poison.Label(label='paused'))
+        )
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+        await wait_body_keys(url, 'ending_poison', {'paused'})
+        paused = await app.pause(run, reason='pause before inline crash')
+        assert isinstance(paused, horsies.Applied), paused
+        ledger.open_gate(url, ending_poison.GATE)
+
+        async def quarantined_paused() -> horsies.WorkflowRunQuarantinedWhilePaused | None:
+            st = await app.state(run)
+            assert isinstance(st, horsies.Found), st
+            if isinstance(st.value.state, horsies.WorkflowRunQuarantinedWhilePaused):
+                return st.value.state
+            return None
+
+        held = await wait_until(quarantined_paused, bound=STEP_BOUND, what='paused run quarantined while paused')
+        w1.terminate()
+        w2 = scenario.workers.start(locator, name='build2', env={ending_poison.FIX_VARIABLE: '1'})
+        await live_worker_id(app, w2.pid)
+        unblocked = await app.unblock(run, quarantine=held.quarantine.id, reason='build 2 fixed')
+        assert isinstance(unblocked, horsies.Applied), unblocked
+        state = await app.state(run)
+        # guarantee: R41p
+        assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.WorkflowRunPaused), state
+        # guarantee: R41p
+        assert state.value.state.pause_reason is horsies.PauseReason.OPERATOR, state
+        # Waits of a paused run may still resolve, so wake-ups are allowed. New work is not: the inline step that
+        # crashed must not start again. 2 s is many wake-ups of an idle worker.
+        await asyncio.sleep(2)
+        state = await app.state(run)
+        assert isinstance(state, horsies.Found) and isinstance(state.value.state, horsies.WorkflowRunPaused), state
+        # guarantee: R41p
+        assert len(ledger.body_starts(url, 'ending_poison')) == 1, ledger.body_starts(url, 'ending_poison')
+        resumed = await app.resume(run, reason='let paused run finish')
+        assert isinstance(resumed, horsies.Applied), resumed
+        end = await app.wait(run, max_wait=END_BOUND)
+        assert isinstance(end, horsies.NotCompleted) and isinstance(end.reason, horsies.FailedOutcomeReturned), end
+        assert isinstance(end.reason.cause, horsies.FailedOutcome) and end.reason.cause.code is horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, end
+        await wait_until(
+            lambda: _effect_done(url, 'ending_hook', 'paused'),
+            bound=STEP_BOUND,
+            what='ending_hook finished after paused run ended',
+        )
+        await inv.check_no_stuck_run(app)
+
+
+async def _effect_done(url: str, effect: str, key: str) -> bool | None:
+    return True if any(e.effect == effect and e.key == key for e in ledger.effects(url)) else None

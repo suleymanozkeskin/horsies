@@ -1,5 +1,6 @@
-//! Tests of the timers of workflow runs through a worker: a sleep that came
-//! due while no worker ran fires once when a worker starts.
+//! Tests of the timers of workflow runs through a worker: a sleep ends at its
+//! time, and one that came due while no worker ran fires once when a worker
+//! starts.
 
 #![deny(
     clippy::too_many_lines,
@@ -28,6 +29,7 @@ use crate::broker::registries::{ExecutionMode, WorkflowForm};
 use crate::catalog::{SeatEndCode, WorkflowRunState};
 use crate::core::history::reads::detail::DecodedValue;
 use crate::test_support::TestDatabase;
+use crate::worker::config::CLAIM_POLL_INTERVAL;
 use crate::worker::executor::slots::scripted::TestDir;
 
 /// The time that passes after the sleep's due time while no worker runs.
@@ -79,6 +81,39 @@ async fn ended_steps(database: &TestDatabase, run: Uuid) -> i64 {
         .get(0)
 }
 
+/// The notice of a sleeping run goes out when its first wake-up suspends, and
+/// none comes when the sleep is due: the worker reads the due time of the entry
+/// and claims the wake-up then, long before its safety poll.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_sleep_ends_at_its_time_on_a_worker_with_nothing_else_to_do() {
+    let database = TestDatabase::create_empty().await;
+    let pids = TestDir::new();
+    let worker = sleeping_worker(&database, &pids);
+    let class = workflow_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let run = start_when_open(&pool, SLEEP_FLOW, class, b"{}").await;
+    until("the first wake-up sleeps", END_WAIT, || async {
+        open_wait_due(&database, run).await.is_some()
+    })
+    .await;
+    let due = open_wait_due(&database, run).await.expect("the open wait");
+    let detail = ended_workflow_run(&pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    let ended_at = detail.run.ended_at.expect("an ended run has its end time");
+    let late = (ended_at - due)
+        .to_std()
+        .expect("never before the due time");
+    assert!(
+        late < CLAIM_POLL_INTERVAL / 4,
+        "the run ended {late:?} after the sleep was due; the safety poll is {CLAIM_POLL_INTERVAL:?}"
+    );
+    pool.close();
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    let _children = assert_nothing_left(pids.path(), &database).await;
+    database.drop().await;
+}
+
 /// A durable function sleeps and the worker stops; the sleep comes due
 /// while no worker runs. A worker that starts later claims the due
 /// wake-up, ends the sleep once, and the run ends: never before the due
@@ -121,7 +156,7 @@ async fn a_sleep_that_came_due_while_no_worker_ran_fires_once_when_a_worker_star
         .collect();
     assert_eq!(
         records,
-        [SeatEndCode::Suspended, SeatEndCode::WorkflowRunEnded],
+        [SeatEndCode::ReArmed, SeatEndCode::WorkflowRunEnded],
         "one wake-up before the absence and one after it"
     );
     pool.close();

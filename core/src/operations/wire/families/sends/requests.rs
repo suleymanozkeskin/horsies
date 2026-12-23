@@ -19,12 +19,13 @@ use crate::broker::outbox::RunDefinition;
 use crate::broker::registries::WorkflowForm;
 use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, DEDUP_KEY_PLAIN_MAXIMUM, MATCH_KEY_PLAIN_MAXIMUM, MAX_ATTEMPTS_MAX,
-    MAX_ATTEMPTS_MIN, OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_DEFERRED_CALL,
+    MAX_ATTEMPTS_MIN, QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_DEFERRED_CALL,
 };
 use crate::core::history::identity::keys::IDEMPOTENCY_KEY_MAX_BYTES;
 use crate::core::workflow::definition::{
     MAX_WAKE_UP_PRIORITY, MAX_WORKFLOW_VERSION, MIN_WAKE_UP_PRIORITY, MIN_WORKFLOW_VERSION,
 };
+use crate::operations::commands::OperatorReason;
 use crate::operations::sends::keyed::{TaskRunForKey, WorkflowRunForKey};
 use crate::operations::wire::families::sends::values::{
     DueWire, OnceWire, PayloadWire, RetentionWire, RunLimitWire, TaskDeadlineWire, TraceWire,
@@ -55,8 +56,6 @@ pub type TaskPriority = Int<TASK_PRIORITY_HIGHEST, TASK_PRIORITY_LOWEST>;
 pub type WakeUpPriority = Int<{ MIN_WAKE_UP_PRIORITY as i64 }, { MAX_WAKE_UP_PRIORITY as i64 }>;
 /// The version of a workflow.
 pub type WorkflowVersion = Int<{ MIN_WORKFLOW_VERSION as i64 }, { MAX_WORKFLOW_VERSION as i64 }>;
-/// The operator reason of a rerun.
-pub type ReasonText = Text<OPERATOR_REASON_MAXIMUM>;
 
 /// The task of a send: v9 `task`. The queue, the priority and the attempts
 /// that a call does not name are the ones that the registry holds for the task.
@@ -218,23 +217,26 @@ wire_request!(StartWorkflowBatchRequest {
 });
 
 /// The request of `rerun_task_run` (v9 `rerun` and `rerun_keyed` of a task
-/// run): the source, the reason and the key. The new run keeps the retention
-/// class and the run limit of the source, which the build reads from it.
+/// run): the source, the reason and the key. The new run keeps the run limit
+/// and the retention class of the source, or takes the class of the task when
+/// the source is a step run or a hook run. The build reads them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RerunTaskRunRequest {
     pub source: TaskRunId,
-    pub reason: ReasonText,
+    pub reason: OperatorReason,
     pub key: Option<OnceWire>,
     pub trace: Option<TraceWire>,
     pub run: Option<TaskRunId>,
-    /// The source task name from the client's ref: the app's list check and
-    /// the deferred call definition of an outbox rerun.
+    /// The task that the client's ref names; `None` for a ref made from an id.
+    /// A source of another task is refused (`RunOfAnotherDefinition`). For an
+    /// outbox rerun it is also the app's list check and the deferred call
+    /// definition.
     pub task: Option<RegisteredName>,
 }
 
 wire_request!(RerunTaskRunRequest {
     source: TaskRunId => CallField::Source,
-    reason: ReasonText => CallField::Reason,
+    reason: OperatorReason => CallField::Reason,
     key: Option<OnceWire> => CallField::Key,
     trace: Option<TraceWire> => CallField::Reason,
     run: Option<TaskRunId> => CallField::Run,
@@ -247,12 +249,14 @@ wire_request!(RerunTaskRunRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RerunWorkflowRunRequest {
     pub source: WorkflowRunId,
-    pub reason: ReasonText,
+    pub reason: OperatorReason,
     pub key: Option<OnceWire>,
     pub trace: Option<TraceWire>,
     pub run: Option<WorkflowRunId>,
-    /// The source workflow definition from the client's ref: the app's list
-    /// check and the deferred call definition of an outbox rerun.
+    /// The workflow that the client's ref names; `None` for a ref made from an
+    /// id. A source of another workflow is refused (`RunOfAnotherDefinition`).
+    /// For an outbox rerun it is also the app's list check and the deferred
+    /// call definition.
     pub workflow: Option<WorkflowTarget>,
     /// The workflow form from the caller's ref type when `workflow` is absent
     /// (an id-only run ref). Carries `Graph` or `DurableFunction` so an app
@@ -262,7 +266,7 @@ pub struct RerunWorkflowRunRequest {
 
 wire_request!(RerunWorkflowRunRequest {
     source: WorkflowRunId => CallField::Source,
-    reason: ReasonText => CallField::Reason,
+    reason: OperatorReason => CallField::Reason,
     key: Option<OnceWire> => CallField::Key,
     trace: Option<TraceWire> => CallField::Reason,
     run: Option<WorkflowRunId> => CallField::Run,

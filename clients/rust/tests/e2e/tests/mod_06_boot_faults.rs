@@ -10,13 +10,15 @@ use horsies_e2e::harness::{
 };
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger};
 use horsies_e2e::invariants;
+use horsies_e2e::liveness::BEAT_INTERVAL;
 use horsies_e2e::mix;
 use horsies_e2e::mod_helpers::{
-    DEATH_BOUND, attempts_of_run, check_fresh_completed, drain_worker, fresh_producer, send_task,
-    stop_worker, task_waiting, wait_completed, wake_up_ends,
+    DEATH_BOUND, attempts_of_run, check_fresh_completed, drain_worker, fresh_producer,
+    process_alive, send_task, stop_worker, task_waiting, wait_completed, wake_up_ends,
 };
 use horsies_e2e::programs::boot_faults::{
     self as program, BUDGET_VARIABLE, BootFault, Done, FAULT_VARIABLE, HANG_SECONDS, Job,
+    hook_pid_path,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
@@ -250,13 +252,30 @@ async fn scenario(mode: Mode) {
         assert!(
             lines
                 .iter()
-                .any(|line| line.contains("ChildStartHookFailed")),
+                .any(|line| line.starts_with("worker refused (CHILD_START_HOOK_FAILED): ")),
             "{tag}: {lines:?}"
         );
         assert_eq!(read_budget(&budget), "0", "{tag}: the hook did not run");
         assert!(
             seconds < HANG_SECONDS / 2.0,
             "{tag}: the worker waited {seconds:.1} s: the hook was not cut at its bound"
+        );
+        let hook_pid: u32 = std::fs::read_to_string(hook_pid_path(&budget))
+            .expect("read the pid of the hook process")
+            .parse()
+            .expect("the pid of the hook process");
+        // The docs give no order between the exit of the worker and the end of the child. On Linux the kernel kills a
+        // child when its worker ends (PR_SET_PDEATHSIG); one `BEAT_INTERVAL` covers the delivery on a loaded host.
+        tokio::time::sleep(BEAT_INTERVAL).await;
+        // guarantee: L13
+        assert!(
+            !process_alive(hook_pid),
+            "{tag}: the child of the failed start hook {hook_pid} is alive"
+        );
+        // guarantee: L13
+        assert_eq!(
+            code, DEPLOYMENT_PROBLEM_EXIT_CODE,
+            "{tag}: exit code {code}: {lines:?}"
         );
         check_nothing_claimed(&app, &url, &pair).await;
         let _previous = pairs.insert(tag.to_owned(), pair);
@@ -301,7 +320,7 @@ async fn scenario(mode: Mode) {
     assert!(
         lines
             .iter()
-            .any(|line| line.contains("ChildBootAttemptsExhausted")),
+            .any(|line| line.starts_with("worker refused (CHILD_BOOT_ATTEMPTS_EXHAUSTED): ")),
         "loopall: {lines:?}"
     );
     assert_eq!(
@@ -410,7 +429,7 @@ async fn scenario_hook_exit(mode: Mode) {
     );
     let (code, _seconds) = wait_for_exit(&mut scenario, worker).await;
     let lines = log_lines(&mut scenario, worker);
-    // A refused serve exits with the public code `DEPLOYMENT_PROBLEM`; the refusal names `ChildStartHookFailed`.
+    // A refused serve exits with the public code `DEPLOYMENT_PROBLEM`; the refusal names `CHILD_START_HOOK_FAILED`.
     assert_eq!(
         code, DEPLOYMENT_PROBLEM_EXIT_CODE,
         "exit code {code}: {lines:?}"
@@ -418,7 +437,7 @@ async fn scenario_hook_exit(mode: Mode) {
     assert!(
         lines
             .iter()
-            .any(|line| line.contains("ChildStartHookFailed")),
+            .any(|line| line.starts_with("worker refused (CHILD_START_HOOK_FAILED): ")),
         "exit code {code}: {lines:?}"
     );
     scenario.finish().expect("the scenario finishes clean");

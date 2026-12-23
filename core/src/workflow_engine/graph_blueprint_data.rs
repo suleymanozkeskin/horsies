@@ -17,7 +17,8 @@
 //!   by the variant for a variant with fields (`{"QUORUM_OF": {"min_met": 2}}`).
 //!   The path of a refused field is exact in this form.
 //! - A static input is the plain JSON text of the node. The core frames it
-//!   with the plain codec header.
+//!   with the plain codec header; the build encodes it with the value codec
+//!   before it stores it.
 //! - The key value of a node whose target's run limit is keyed by an input
 //!   field (`limit_key_json`) is the plain canonical JSON text of the value
 //!   that the limit's key function gives for the node's input: the bytes that
@@ -374,8 +375,8 @@ struct EndData {
 /// Parses the JSON text of a graph blueprint (the graph blueprint data that
 /// a builder in another language answers) into the [`GraphBlueprint`] that
 /// the build validates. A bridge registers such a builder with
-/// [`TextGraphBuilder`], and gives the check the blueprint of each check
-/// input through this parse.
+/// [`TextGraphBuilder`], and gives the check the answer to each check input
+/// with [`BuilderAnswer::of_data`](crate::check::BuilderAnswer::of_data).
 ///
 /// Input: at most [`GRAPH_BLUEPRINT_DATA_TEXT_MAXIMUM`] bytes of JSON, one
 /// object `{"data_version", "nodes", "end"}`:

@@ -15,6 +15,7 @@ import pytest
 
 import horsies
 from tests.e2e import task_behaviour_apps as apps
+from tests.e2e.scenarios.exit_watch import ExitWatch
 from tests.e2e.test_six_programs_live_worker import (
     _producer,
     _running_worker,
@@ -185,11 +186,21 @@ async def test_an_async_task_past_its_timeout_ends_timed_out_its_child_is_killed
     async with _running_worker(_locator('live_main_app'), db_url):
         async with _producer(apps.LIVE_DEFS, db_url) as app:
             await _wait_for_live_worker(app)
-            run = await _sent(app, apps.hold_isolated_timeout_1s, apps.Hold(seconds=60, path=str(pid_file)))
-            out = await _end(app, run)
-            assert _failure_code(out) is horsies.BuiltInCode.TASK_TIMEOUT
+            run = await _sent(app, apps.hold_memory_timeout_3s, apps.Hold(seconds=60, path=str(pid_file)))
+            await _until(lambda: bool(_pids(pid_file)), seconds=10, what='the body holds its memory')
             (killed_pid,) = _pids(pid_file)
-            await _until(lambda: not _alive(killed_pid), seconds=5, what='the timed-out child is gone')
+            with ExitWatch(db_url, {killed_pid}) as child:
+                out = await _end(app, run)
+                running = child.still_running()
+            assert _failure_code(out) is horsies.BuiltInCode.TASK_TIMEOUT
+            # guarantee: R15
+            assert running == [], 'the timed-out child ran when the caller read the timeout'
+            found = await app.attempts(run)
+            assert isinstance(found, horsies.Found) and len(found.value) == 1, found
+            attempt = found.value[0]
+            assert isinstance(attempt, horsies.AttemptEnded), attempt
+            # guarantee: R15
+            assert attempt.end.ended_at >= child.last_ran_after(), (attempt.end, child.last_ran_after())
             later = await _end(app, await _sent(app, apps.report_pid, 1))
     assert isinstance(later, horsies.Completed) and later.value != killed_pid
 
@@ -382,4 +393,8 @@ async def test_a_storm_of_tasks_that_kill_their_own_child_fails_each_as_a_crash_
 
 
 # Public names of the shared live-worker helpers: other test modules import these.
+end = _end
+failure_code = _failure_code
+locator = _locator
+sent = _sent
 until = _until

@@ -191,7 +191,7 @@ SELECT y56_check('E4 the end request digest has its own domain: a user dedup key
     AND md5('end request|' || :'r')::uuid <> md5('request id|' || :'r')::uuid);
 SELECT y56_request_end(:'g', '1 minute', uuidv7()) AS e5 \gset
 SELECT y56_check('E5 a graph run refuses the request; no window, no signal', :'e5'
-    = 'refused: GRAPH_RUN_REFUSES_END_REQUEST' AND (SELECT end_window_ends_at IS NULL FROM horsies_workflow_runs WHERE id = :'g')
+    = 'refused: RUN_OF_ANOTHER_DEFINITION' AND (SELECT end_window_ends_at IS NULL FROM horsies_workflow_runs WHERE id = :'g')
     AND NOT EXISTS (SELECT 1 FROM horsies_workflow_run_signals WHERE workflow_run_id = :'g'));
 SELECT y56_check('E6 the request woke the durable run by inbox kind 2 (no command code of its own); the graph run has no item',
     (SELECT count(*) = 1 FROM horsies_workflow_run_inbox WHERE workflow_run_id IN (:'r', :'g') AND kind = 2)
@@ -401,6 +401,8 @@ INSERT INTO horsies_workflow_versions (workflow_version_id, workflow_id, run_lim
     run_deadline_kind, registered_at, retention_class_id)
 VALUES (10, 10, 11, 2, 50, 1, 2, 3, NULL, 2, horsies_now(), 3), (11, 11, 12, 2, 50, 1, 2, 1, NULL, 2, horsies_now(), 3), (12, 12, 12, 2, 50, 1, 2, 1, NULL, 2, horsies_now(), 3),
        (13, 13, 12, 2, 50, 1, 2, 1, NULL, 2, horsies_now(), 3), (14, 14, 12, 2, 50, 1, 2, 1, NULL, 2, horsies_now(), 3);
+-- worker 1 serves each of them: the cycle check follows the edges of served versions
+INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) SELECT v, 1 FROM generate_series(10, 14) v;
 -- step_definitions of r.self: itself (kind 1); lowest_target_version 1, the newest version of
 -- r.self at the registration of version 10
 INSERT INTO horsies_workflow_version_waits VALUES (10, 10, 1, 2, 1);

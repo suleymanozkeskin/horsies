@@ -8,6 +8,8 @@
 //!   row unless the test applies one.
 //! - The `v57` module runs the 11 baseline schema verification suites directly
 //!   against `0001_schema.sql` and `0002_compact_checks.sql`.
+//! - The `state_events` module runs every pair of a state and an event of a task
+//!   run and of a workflow run against its table.
 //! - The `workflow_measures` module measures the work of the workflow write
 //!   paths (WAL, SQL time, lock entries, statements and their generic plans);
 //!   its measures are ignored and run one at a time on a quiet server, and
@@ -18,7 +20,9 @@ mod installation_sql;
 mod notices_after_the_commit;
 mod rerun_in_sql;
 mod retry_count_rule;
+mod seat_end_checks;
 mod send_in_sql;
+mod state_events;
 mod terminalization_functions;
 mod v57;
 mod workflow_measures;

@@ -24,6 +24,8 @@ use super::dispatch::{AttemptEnd, ClaimedTask, ExecutionMode, RetryFacts, RunWor
 use super::pool::{IsolatedPool, IsolatedPoolConfig, MemoryLimit, Submitted, TaskLimit};
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::shared::{SharedPool, SharedPoolConfig};
+use crate::broker::registries::WorkflowForm;
+use crate::catalog::WorkflowRunState;
 use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
@@ -35,9 +37,11 @@ use crate::worker::executor::protocol::{
     PoolMinSize, ProcessId, ReadyFrame, ReportedBootCause, ResultEnvelopeText, ResultFrame,
     RssReading, RunCancelledFrame, RunEnd, RunFrame, RunRef, RunStuckFrame, SeatEnd,
     SharedAsyncChild, SharedResultFrame, SharedThreadChild, SharedWork, ShortageErrno, StuckWork,
-    TaskInputText, TaskTimeoutMicros, ThreadSeats, HEADER_BYTES,
+    TaskInputText, TaskTimeoutMicros, ThreadSeats, WakeUpFrame, HEADER_BYTES,
 };
-use crate::worker::executor::supervisor::{ChildCommand, Spawner, CHILD_KILL_WAIT};
+use crate::worker::executor::supervisor::{
+    ChildChannel, ChildCommand, MailboxBound, Spawner, CHILD_KILL_WAIT, SOCKET_BUFFER_BYTES,
+};
 use crate::worker::retry::read_stored_options;
 
 /// The `max_drain_time` of every scripted shared child: longer than every
@@ -155,6 +159,7 @@ fn init_of(child_kind: ChildKind) -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         child_kind,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
@@ -225,6 +230,40 @@ pub(super) fn run_frame(task: &ClaimedTask) -> ParentFrame {
             trace: crate::events::RunTrace::NoCarrier,
         },
         run_lease: crate::worker::executor::protocol::RunLease::NotEnforced,
+    }
+}
+
+/// The begun wake-up of the workflow run `run`, of claim generation 3 and a
+/// time limit that no test reaches.
+pub(super) fn wake_up_frame(run: u128) -> WakeUpFrame {
+    WakeUpFrame {
+        workflow_run_id: Uuid::from_u128(run),
+        retention_class_id: 2,
+        workflow_version_id: 11,
+        pending_version_id: None,
+        workflow_name: "app.flows.order".to_owned(),
+        workflow_version: 1,
+        form: WorkflowForm::DurableFunction,
+        max_steps_per_segment: Some(crate::broker::registries::TEST_DURABLE_SEGMENT_STEPS),
+        run_state: WorkflowRunState::Active,
+        wake_up_placement: 1,
+        wake_up_crash_count: 0,
+        wake_up_suspect_count: 0,
+        deadline: None,
+        end_window_ends_at: None,
+        had_older_running_defect: false,
+        worker_id: 5,
+        claim_generation: 3,
+        began_at: Utc::now(),
+        wake_up_time_limit_micros: 30_000_000,
+        wake_up_time_slice_micros: 10_000_000,
+        wake_up_linger_micros: 2_000_000,
+        cancel_grace_micros: 1_000_000,
+        wake_up_crash_limit: 3,
+        trace: crate::events::RunTrace::NoCarrier,
+        run_trace_id: Uuid::from_u128(0x33),
+        run_span_id: 11,
+        wake_up_span_id: 12,
     }
 }
 
@@ -547,6 +586,26 @@ pub(super) fn boot(_template: &InitFrame) -> String {
     format!("{}{}", take_init(), send(&[ready]))
 }
 
+/// A step of a child script: start a process in a session of its own (`perl`,
+/// `POSIX::setsid`) that keeps the child's socket open, so the end of the
+/// child does not end the stream. It is the parent's view of a child whose
+/// helper lives on, and of a child that stays in the kernel. The step ends
+/// once that process runs. The process ends once `free` exists in `dir`, after
+/// 30 s at the latest.
+pub(super) fn keep_socket_open(dir: &TestDir) -> String {
+    let keeper = dir.file("keeper.sh");
+    let keep_until_free = format!(
+        r#"touch "$1"; n=0; while [ ! -e "{free}" ] && [ $n -lt 600 ]; do sleep 0.05; n=$((n + 1)); done"#,
+        free = dir.file("free"),
+    );
+    std::fs::write(&keeper, keep_until_free).unwrap();
+    format!(
+        r#"kept="{kept}-$$"; ( exec perl -MPOSIX -e 'defined POSIX::setsid() or die "setsid: $!"; exec @ARGV or die "exec: $!"' {shell} "{keeper}" "$kept" ) & while [ ! -e "$kept" ]; do sleep 0.05; done; "#,
+        kept = dir.file("kept"),
+        shell = crate::test_support::SCRIPT_SHELL,
+    )
+}
+
 /// Read the stop frame and exit 0.
 pub(super) fn exit_at_stop() -> String {
     format!("{}exit 0", take(&ParentFrame::Stop))
@@ -628,6 +687,26 @@ pub(crate) fn idle_child_recording_pid(pid_file: &Path) -> ChildCommand {
         pid_file.display(),
         boot_any_kind(),
         read_frame()
+    ))
+}
+
+/// A child of any kind that appends its pid to `pid_file`, then boots and
+/// serves nothing, as [`idle_child_recording_pid`], while no file
+/// `boot_failure` exists. A child that starts while that file exists reads its
+/// init frame and ends before its ready frame, with the exit code that the
+/// file holds: from the write of the file on, no replacement child boots.
+pub(crate) fn idle_child_until_its_boots_fail(
+    pid_file: &Path,
+    boot_failure: &Path,
+) -> ChildCommand {
+    shell(&format!(
+        "echo $$ >> '{pid}'; if [ -e '{failure}' ]; then {init}exit \"$(cat '{failure}')\"; fi; \
+         {boot}{next}exit 3",
+        pid = pid_file.display(),
+        failure = boot_failure.display(),
+        init = read_frame(),
+        boot = boot_any_kind(),
+        next = read_frame(),
     ))
 }
 
@@ -1163,27 +1242,36 @@ pub(super) fn submit_isolated(
     )
 }
 
-/// Queue `task` on an isolated pool, with the stop of an operator cancel.
+/// Queue `task` on an isolated pool with a grace of 0.2 s: a child whose body
+/// goes on after its deadline is killed soon.
+pub(super) fn submit_isolated_with_a_short_grace(
+    pool: &IsolatedPool,
+    task: &ClaimedTask,
+    deadline: IsolatedDeadline,
+) -> oneshot::Receiver<AttemptEnd> {
+    let grace = crate::worker::executor::protocol::CancelGraceMicros::new(200_000)
+        .expect("a grace inside the bounds");
+    let cancel_stop = IsolatedCancelStop::KillAfterGrace(grace);
+    submit_isolated_with_cancel_stop(pool, task, deadline, cancel_stop)
+}
+
+/// Queue `task` on an isolated pool, with the stop of an operator cancel and
+/// the grace that the route of such a task gives to its run frame.
 pub(super) fn submit_isolated_with_cancel_stop(
     pool: &IsolatedPool,
     task: &ClaimedTask,
     deadline: IsolatedDeadline,
     cancel_stop: IsolatedCancelStop,
 ) -> oneshot::Receiver<AttemptEnd> {
-    queued(
-        pool.submit_with_cancel_stop(
-            task,
-            input(),
-            IsolatedWork::Run {
-                cancel_grace_micros: crate::worker::executor::protocol::CancelGraceMicros::new(
-                    crate::core::task::DEFAULT_CANCEL_GRACE_MICROS,
-                )
-                .expect("default grace"),
-            },
-            deadline,
-            cancel_stop,
-        ),
-    )
+    queued(pool.submit_with_cancel_stop(
+        task,
+        input(),
+        IsolatedWork::Run {
+            cancel_grace_micros: super::isolated::cancel_grace_of(cancel_stop),
+        },
+        deadline,
+        cancel_stop,
+    ))
 }
 
 /// The one answer of a task, within [`ANSWER_WAIT`].
@@ -1251,10 +1339,13 @@ fn board_lines(board: &PoolBoard) -> Vec<String> {
         let phase = board.phase(index);
         lines.push(format!("  slot {index}: {phase:?}"));
         match phase {
-            SlotPhase::Serving { pid } | SlotPhase::Closing { pid, .. } => {
+            SlotPhase::Serving { pid, .. } | SlotPhase::Closing { pid, .. } => {
                 lines.push(format!("    {}", process_line(pid.as_pid_t())));
             }
-            SlotPhase::Booting | SlotPhase::Retiring | SlotPhase::Down(_) => {}
+            SlotPhase::NoChildNeeded
+            | SlotPhase::Booting
+            | SlotPhase::Retiring
+            | SlotPhase::Down(_) => {}
         }
         match board.draining_child(index) {
             DrainingChild::Closing { pid, runs } => lines.push(format!(
@@ -1359,8 +1450,11 @@ fn stat_fields(stat: &str) -> String {
 /// The pid of the child that serves slot `index`, if one serves.
 pub(super) fn serving_pid(board: &PoolBoard, index: usize) -> Option<ProcessId> {
     match board.phase(index) {
-        SlotPhase::Serving { pid } | SlotPhase::Closing { pid, .. } => Some(pid),
-        SlotPhase::Booting | SlotPhase::Retiring | SlotPhase::Down(_) => None,
+        SlotPhase::Serving { pid, .. } | SlotPhase::Closing { pid, .. } => Some(pid),
+        SlotPhase::NoChildNeeded
+        | SlotPhase::Booting
+        | SlotPhase::Retiring
+        | SlotPhase::Down(_) => None,
     }
 }
 
@@ -1554,21 +1648,56 @@ async fn children_released_at_once_take_each_ticket_once() {
 }
 
 // ---------------------------------------------------------------------------
+// A child that reads nothing
+// ---------------------------------------------------------------------------
+
+/// The channel of a child that reads nothing and whose socket is full: no
+/// byte of a later frame goes out.
+pub(super) async fn child_with_a_full_socket(spawner: &Spawner) -> ChildChannel {
+    let spawned = spawner
+        .handle()
+        .spawn(shell("exec sleep 60"))
+        .await
+        .expect("the child starts");
+    let mut channel = ChildChannel::attach(
+        spawned,
+        spawner.handle(),
+        MailboxBound::for_seats(NonZeroUsize::MIN),
+        CHILD_KILL_WAIT,
+    )
+    .expect("the socket joins the runtime");
+    fill_socket(&mut channel).await;
+    channel
+}
+
+/// Fills the socket of `channel`, whose child reads nothing: it writes more
+/// bytes than the two ends can hold, and stops when none goes out.
+pub(super) async fn fill_socket(channel: &mut ChildChannel) {
+    let buffer_bytes = usize::try_from(SOCKET_BUFFER_BYTES).expect("a size");
+    let too_many = vec![0_u8; buffer_bytes * 16];
+    let written =
+        tokio::time::timeout(Duration::from_millis(500), channel.send_raw(&too_many)).await;
+    assert!(written.is_err(), "the socket took every byte: {written:?}");
+}
+
+// ---------------------------------------------------------------------------
 // Pools over a source that holds exits back
 // ---------------------------------------------------------------------------
 
 /// An isolated pool of `slots` slots, alone on its board, whose children
 /// come from `source`; its runner beats go to `live`.
-pub(super) fn start_isolated_from(
+pub(super) fn start_isolated_from<S>(
     spawner: &Spawner,
-    source: &Arc<super::held_exits::HeldExits>,
+    source: &Arc<S>,
     slots: usize,
     config: IsolatedPoolConfig,
     live: LiveDispatches,
-) -> (IsolatedPool, Arc<PoolBoard>) {
+) -> (IsolatedPool, Arc<PoolBoard>)
+where
+    S: crate::worker::executor::supervisor::ChildSource + 'static,
+{
     let board = Arc::new(PoolBoard::new(layout(slots, 0, 0)));
-    let source: Arc<dyn crate::worker::executor::supervisor::ChildSource> =
-        Arc::<super::held_exits::HeldExits>::clone(source);
+    let source: Arc<dyn crate::worker::executor::supervisor::ChildSource> = Arc::<S>::clone(source);
     let pool =
         IsolatedPool::start_from_source(config, Arc::clone(&board), spawner.handle(), source, live);
     (pool, board)

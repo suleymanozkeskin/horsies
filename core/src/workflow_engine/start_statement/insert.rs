@@ -1,10 +1,10 @@
-//! The statements that write the new runs of a root workflow start.
+//! The statement that writes the new runs of a root workflow start.
 //!
-//! [`insert_statements`] builds the two statements that write the runs, their
-//! feed events and their wake-up entries, as caller statements: the engine
-//! path runs them on its own transaction (through `OwnTransaction`), the
-//! inline path of a caller's transaction runs them on the caller's. One
-//! build, so the rows are the same on both.
+//! [`insert_statement`] builds the one statement that writes the runs, their
+//! feed event and their wake-up entries, as a caller statement: the engine
+//! path runs it on its own transaction (through `OwnTransaction`), the inline
+//! path of a caller's transaction runs it on the caller's. One build, so the
+//! rows are the same on both.
 //!
 //! A caller statement binds arrays with no `NULL` element. A column that can
 //! be `NULL` for one item and not for another travels as an array of
@@ -27,14 +27,22 @@ use uuid::Uuid;
 
 use super::resolve::{PreparedInsertRow, ResolvedWorkflowItem};
 use super::{StartLineage, StartWorkflowItemOutcome};
+use crate::core::defaults::{RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL};
+use crate::core::history::rerun::caller::RunsToArrive;
 use crate::core::history::rerun::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerType, RowShape, StatementValue,
 };
 use crate::db::{ParameterType, TypedStatement};
+use crate::worker::doorbells::route_doorbell_channel;
 use crate::workflow_engine::start::PreparedWorkflowStart;
 
-static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
-    "wf_start_insert_workflow_runs_and_feed",
+/// Inserts the runs, their wake-up entries and their feed event, in one
+/// statement: a caller that drops the call (a timeout) and then commits its
+/// transaction stores all of them or none of them, never a run that no worker
+/// wakes up. The parameters `$32` to `$44` are the ones of the wake-up entries,
+/// and `$45` is the last one of the runs.
+static INSERT_RUNS_WAKE_UPS_AND_FEED: TypedStatement = TypedStatement::new(
+    "wf_start_insert_runs_wake_ups_and_feed",
     "WITH inserted AS ( \
          INSERT INTO horsies.horsies_workflow_runs ( \
              id, root_workflow_run_id, parent_workflow_run_id, request_digest, key_digest, \
@@ -52,7 +60,8 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              pause_reason, quarantine_reason, intended_end, form, depth, wake_up_state, \
              wake_up_crash_count, wake_up_suspect_count, wake_up_placement, build_stage, \
              origin, hook_index, fired_by, ending_task_policy, ending_cause, retention_class_id, input, \
-             result_or_error, key_text, quarantine_detail, trace_carrier, state_change_seq \
+             result_or_error, key_text, quarantine_detail, trace_carrier, state_change_seq, \
+             start_priority \
          ) \
          SELECT \
              u.id, u.id, NULL, u.request_digest, u.key_digest, \
@@ -75,7 +84,7 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              0::smallint, 0::smallint, 1::smallint, \
              CASE WHEN u.form = 1 THEN 2::smallint ELSE NULL END, \
              u.origin, NULL, u.fired_by, NULL, NULL, u.retention_class_id, u.input, \
-             NULL, u.key_text, NULL, u.trace_carrier, 1 \
+             NULL, u.key_text, NULL, u.trace_carrier, 1, u.start_priority \
          FROM ( \
              SELECT \
              r.id, \
@@ -103,7 +112,8 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
              CASE WHEN r.nulls & 8192 = 0 THEN r.fire_command_id END AS fire_command_id, \
              CASE WHEN r.nulls & 16384 = 0 THEN r.skipped_before END AS skipped_before, \
              r.answer_due_at, r.answer_route_id, r.answer_limit_kind, \
-             r.answer_limit_wait_seq, r.answer_limit_arrives_at \
+             r.answer_limit_wait_seq, r.answer_limit_arrives_at, \
+             CASE WHEN r.nulls & 32768 = 0 THEN r.start_priority END AS start_priority \
              FROM unnest( \
                  $1::uuid[], $2::uuid[], $3::uuid[], $4::uuid[], $5::uuid[], \
                  $6::timestamptz[], $7::timestamptz[], $8::timestamptz[], \
@@ -111,7 +121,8 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
                  $13::bytea[], $14::bytea[], $15::text[], \
                  $16::smallint[], $17::uuid[], $18::integer[], $19::uuid[], $20::uuid[], \
                  $21::integer[], $22::smallint[], $23::uuid[], $24::integer[], $26::integer[], \
-                 $27::timestamptz[], $28::integer[], $29::smallint[], $30::bigint[], $31::timestamptz[] \
+                 $27::timestamptz[], $28::integer[], $29::smallint[], $30::bigint[], $31::timestamptz[], \
+                 $45::smallint[] \
              ) AS r( \
                  id, request_digest, key_digest, limit_key_digest, trace_id, \
                  started_at, due_at, deadline, \
@@ -121,12 +132,48 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
                  rerun_of_workflow_run_id, rerun_root_workflow_run_id, \
                  schedule_name_id, fired_by, fire_command_id, skipped_before, nulls, \
                  answer_due_at, answer_route_id, answer_limit_kind, \
-                 answer_limit_wait_seq, answer_limit_arrives_at \
+                 answer_limit_wait_seq, answer_limit_arrives_at, start_priority \
              ) \
          ) AS u \
          ORDER BY u.id \
          RETURNING id, origin, form, workflow_version_id, started_at, rerun_of_workflow_run_id, \
                    started_by_workflow_run_id, started_by_step_seq, schedule_name_id \
+     ), queued AS ( \
+         INSERT INTO horsies.horsies_wake_up_queue ( \
+             workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
+             parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
+             worker_id, run_limit_id, priority, state, retention_class_id, \
+             queue_stripe, cluster_stripe \
+         ) \
+         SELECT \
+             u.workflow_run_id, u.limit_key_digest, u.due_at, u.arrives_at, NULL, \
+             u.parked_at, NULL, u.limit_wait_seq, u.deadline, u.route_id, \
+             NULL, u.run_limit_id, u.priority, u.state, u.retention_class_id, \
+             NULL, NULL \
+         FROM ( \
+             SELECT \
+                 r.workflow_run_id, \
+                 CASE WHEN r.nulls & 1 = 0 THEN r.limit_key_digest END AS limit_key_digest, \
+                 r.due_at, \
+                 CASE WHEN r.nulls & 2 = 0 THEN r.arrives_at END AS arrives_at, \
+                 CASE WHEN r.nulls & 4 = 0 THEN r.parked_at END AS parked_at, \
+                 CASE WHEN r.nulls & 8 = 0 THEN r.limit_wait_seq END AS limit_wait_seq, \
+                 CASE WHEN r.nulls & 16 = 0 THEN r.deadline END AS deadline, \
+                 r.route_id, \
+                 CASE WHEN r.nulls & 32 = 0 THEN r.run_limit_id END AS run_limit_id, \
+                 r.priority, r.state, r.retention_class_id \
+             FROM unnest( \
+                 $32::uuid[], $33::uuid[], $34::timestamptz[], $35::timestamptz[], \
+                 $36::timestamptz[], $37::bigint[], $38::timestamptz[], $39::integer[], \
+                 $40::integer[], $41::smallint[], $42::smallint[], $43::smallint[], \
+                 $44::integer[] \
+             ) AS r( \
+                 workflow_run_id, limit_key_digest, due_at, arrives_at, \
+                 parked_at, limit_wait_seq, deadline, route_id, \
+                 run_limit_id, priority, state, retention_class_id, nulls \
+             ) \
+         ) AS u \
+         ORDER BY u.workflow_run_id \
      ) \
      INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
      SELECT \
@@ -184,47 +231,6 @@ static INSERT_WORKFLOW_RUNS_AND_FEED: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,
         ParameterType::Int8Array,
         ParameterType::TimestamptzArray,
-    ],
-);
-
-static INSERT_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
-    "wf_start_insert_wake_up_queue",
-    "INSERT INTO horsies.horsies_wake_up_queue ( \
-         workflow_run_id, limit_key_digest, due_at, arrives_at, claimed_at, \
-         parked_at, claim_generation, limit_wait_seq, deadline, route_id, \
-         worker_id, run_limit_id, priority, state, retention_class_id, \
-         queue_stripe, cluster_stripe \
-     ) \
-     SELECT \
-         u.workflow_run_id, u.limit_key_digest, u.due_at, u.arrives_at, NULL, \
-         u.parked_at, NULL, u.limit_wait_seq, u.deadline, u.route_id, \
-         NULL, u.run_limit_id, u.priority, u.state, u.retention_class_id, \
-         NULL, NULL \
-     FROM ( \
-         SELECT \
-             r.workflow_run_id, \
-             CASE WHEN r.nulls & 1 = 0 THEN r.limit_key_digest END AS limit_key_digest, \
-             r.due_at, \
-             CASE WHEN r.nulls & 2 = 0 THEN r.arrives_at END AS arrives_at, \
-             CASE WHEN r.nulls & 4 = 0 THEN r.parked_at END AS parked_at, \
-             CASE WHEN r.nulls & 8 = 0 THEN r.limit_wait_seq END AS limit_wait_seq, \
-             CASE WHEN r.nulls & 16 = 0 THEN r.deadline END AS deadline, \
-             r.route_id, \
-             CASE WHEN r.nulls & 32 = 0 THEN r.run_limit_id END AS run_limit_id, \
-             r.priority, r.state, r.retention_class_id \
-         FROM unnest( \
-             $1::uuid[], $2::uuid[], $3::timestamptz[], $4::timestamptz[], \
-             $5::timestamptz[], $6::bigint[], $7::timestamptz[], $8::integer[], \
-             $9::integer[], $10::smallint[], $11::smallint[], $12::smallint[], \
-             $13::integer[] \
-         ) AS r( \
-             workflow_run_id, limit_key_digest, due_at, arrives_at, \
-             parked_at, limit_wait_seq, deadline, route_id, \
-             run_limit_id, priority, state, retention_class_id, nulls \
-         ) \
-     ) AS u \
-     ORDER BY u.workflow_run_id",
-    &[
         ParameterType::UuidArray,
         ParameterType::UuidArray,
         ParameterType::TimestamptzArray,
@@ -238,25 +244,35 @@ static INSERT_WAKE_UP_QUEUE: TypedStatement = TypedStatement::new(
         ParameterType::Int2Array,
         ParameterType::Int2Array,
         ParameterType::Int4Array,
+        ParameterType::Int2Array,
     ],
 );
 
-static OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
-    "wf_start_owe_route_notices",
+/// Owes the notice with the channel `$1[i]` and the payload `$2[i]` for each
+/// `i`, in this order, and counts them.
+static OWE_START_NOTICES: TypedStatement = TypedStatement::new(
+    "wf_start_owe_notices",
     "WITH owed AS MATERIALIZED ( \
-         SELECT horsies.horsies_owe_notice('horsies_route_' || r.route_id::text, 'start') \
-         FROM unnest($1::integer[]) AS r(route_id) \
+         SELECT horsies.horsies_owe_notice(n.channel, n.payload) \
+         FROM ( \
+             SELECT u.channel, u.payload \
+             FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS u(channel, payload, place) \
+             ORDER BY u.place \
+         ) n \
      ) \
      SELECT count(*)::bigint AS owed, \
             pg_current_xact_id()::text::bigint AS caller_transaction \
      FROM owed",
-    &[ParameterType::Int4Array],
+    &[ParameterType::TextArray, ParameterType::TextArray],
 );
 
-/// The result columns of [`OWE_ROUTE_NOTICES`]: the notices that it owed,
-/// and the id of the caller's transaction that owes them (it wrote the runs,
-/// so it has one).
-static OWE_ROUTE_NOTICES_COLUMNS: [CallerColumn; 2] = [
+/// The payload of the doorbell that a start owes on each route.
+const START_DOORBELL_PAYLOAD: &str = "start";
+
+/// The result columns of [`OWE_START_NOTICES`]: the notices that the statement
+/// owed, and the id of the caller's transaction that owes them (it wrote the
+/// runs, so it has one).
+static OWED_COLUMNS: [CallerColumn; 2] = [
     CallerColumn {
         name: "owed",
         value_type: CallerType::Int8,
@@ -269,13 +285,6 @@ static OWE_ROUTE_NOTICES_COLUMNS: [CallerColumn; 2] = [
 
 /// The result columns of a statement that gives no row.
 const NO_COLUMNS: &[CallerColumn] = &[];
-
-/// The statements of one start: the runs with their feed event, and the
-/// wake-up entries.
-pub(super) struct InsertStatements {
-    pub(super) runs: CallerStatement,
-    pub(super) wake_ups: CallerStatement,
-}
 
 /// One new run, with its `NULL`able columns as options.
 struct RunRow {
@@ -303,6 +312,7 @@ struct RunRow {
     fired_by: Option<i16>,
     fire_command_id: Option<Uuid>,
     skipped_before: Option<i32>,
+    start_priority: Option<i16>,
     answer_due_at: DateTime<Utc>,
     answer_route_id: i32,
     answer_limit_kind: i16,
@@ -330,6 +340,7 @@ impl RunRow {
             self.fired_by.is_none(),
             self.fire_command_id.is_none(),
             self.skipped_before.is_none(),
+            self.start_priority.is_none(),
         ];
         nulls
             .iter()
@@ -386,6 +397,7 @@ fn run_row(
         fired_by,
         fire_command_id,
         skipped_before,
+        start_priority: item.priority_override,
         answer_due_at: row.entry_due_at,
         answer_route_id: meta.route_id,
         answer_limit_kind,
@@ -394,8 +406,9 @@ fn run_row(
     }
 }
 
-/// The parameter values of [`INSERT_WORKFLOW_RUNS_AND_FEED`], in the order of
-/// its text: 24 arrays, the fire time, the null mask.
+/// The first parameter values of [`INSERT_RUNS_WAKE_UPS_AND_FEED`], the ones of
+/// the runs, in the order of its text: 24 arrays, the fire time, the null mask,
+/// the first-answer arrays.
 fn run_values(rows: &[RunRow], fire_time: Option<DateTime<Utc>>) -> Vec<StatementValue> {
     let nil = Uuid::nil();
     let epoch = DateTime::<Utc>::UNIX_EPOCH;
@@ -499,9 +512,10 @@ fn wake_up_null_mask(row: &PreparedInsertRow, meta: &ResolvedWorkflowItem) -> i3
         .fold(0_i32, |mask, (bit, _)| mask | (1_i32 << bit))
 }
 
-/// The parameter values of [`INSERT_WAKE_UP_QUEUE`]: 12 arrays and the null
-/// mask (bit 0 the limit key, 1 the arrival, 2 the parking, 3 the wait
-/// sequence, 4 the deadline, 5 the run limit).
+/// The last parameter values of [`INSERT_RUNS_WAKE_UPS_AND_FEED`], the ones of
+/// the wake-up entries: 12 arrays and the null mask (bit 0 the limit key, 1 the
+/// arrival, 2 the parking, 3 the wait sequence, 4 the deadline, 5 the run
+/// limit).
 fn wake_up_values(
     items: &[PreparedWorkflowStart],
     resolved: &[ResolvedWorkflowItem],
@@ -591,17 +605,17 @@ pub(super) fn started_of(
         .collect()
 }
 
-/// The two write statements of the items that `rows` start. `lineage` names
-/// who starts them.
+/// The write statement of the items that `rows` start. `lineage` names who
+/// starts them.
 ///
 /// Errors: [`CallerStatementRefused`] when a value does not fit the
-/// declaration of a statement (a defect of this module).
-pub(super) fn insert_statements(
+/// declaration of the statement (a defect of this module).
+pub(super) fn insert_statement(
     items: &[PreparedWorkflowStart],
     resolved: &[ResolvedWorkflowItem],
     rows: &[PreparedInsertRow],
     lineage: StartLineage,
-) -> Result<InsertStatements, CallerStatementRefused> {
+) -> Result<CallerStatement, CallerStatementRefused> {
     let run_rows: Vec<RunRow> = rows
         .iter()
         .map(|row| {
@@ -613,19 +627,20 @@ pub(super) fn insert_statements(
             )
         })
         .collect();
-    let runs = CallerStatement::with_shape(
-        &INSERT_WORKFLOW_RUNS_AND_FEED,
-        run_values(&run_rows, lineage.fire_time()),
+    let mut values = run_values(&run_rows, lineage.fire_time());
+    values.extend(wake_up_values(items, resolved, rows));
+    values.push(StatementValue::Int2Array(
+        run_rows
+            .iter()
+            .map(|row| row.start_priority.unwrap_or(0))
+            .collect(),
+    ));
+    CallerStatement::with_shape(
+        &INSERT_RUNS_WAKE_UPS_AND_FEED,
+        values,
         NO_COLUMNS,
         RowShape::NoRows,
-    )?;
-    let wake_ups = CallerStatement::with_shape(
-        &INSERT_WAKE_UP_QUEUE,
-        wake_up_values(items, resolved, rows),
-        NO_COLUMNS,
-        RowShape::NoRows,
-    )?;
-    Ok(InsertStatements { runs, wake_ups })
+    )
 }
 
 #[cfg(test)]
@@ -637,26 +652,55 @@ pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
             .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
     };
     vec![
-        build(&INSERT_WORKFLOW_RUNS_AND_FEED, NO_COLUMNS, RowShape::NoRows),
-        build(&INSERT_WAKE_UP_QUEUE, NO_COLUMNS, RowShape::NoRows),
-        build(
-            &OWE_ROUTE_NOTICES,
-            &OWE_ROUTE_NOTICES_COLUMNS,
-            RowShape::One,
-        ),
+        build(&INSERT_RUNS_WAKE_UPS_AND_FEED, NO_COLUMNS, RowShape::NoRows),
+        build(&OWE_START_NOTICES, &OWED_COLUMNS, RowShape::One),
     ]
 }
 
-/// The statement that owes the wake-up notice of each route in `routes`: one
-/// row with the count of notices owed.
+/// The notices that a start owes in its transaction.
+pub(super) struct StartNotices {
+    channels: Vec<String>,
+    /// The payload of each channel, in the order of `channels`.
+    payloads: Vec<String>,
+}
+
+impl StartNotices {
+    /// The doorbell of each route in `routes` (a claimable entry was written to
+    /// it), in the order of `routes`, then the notice of the arrivals. Pure.
+    pub(super) fn of(routes: &[i32], to_arrive: RunsToArrive) -> Self {
+        let mut channels: Vec<String> = routes
+            .iter()
+            .map(|route_id| route_doorbell_channel(*route_id).as_str().to_owned())
+            .collect();
+        let mut payloads = vec![START_DOORBELL_PAYLOAD.to_owned(); channels.len()];
+        match to_arrive {
+            RunsToArrive::NoneWaits => {}
+            RunsToArrive::SomeWait => {
+                channels.push(WAITING_RUNS_NOTICE_CHANNEL.to_owned());
+                payloads.push(RUN_TO_ARRIVE_NOTICE_PAYLOAD.to_owned());
+            }
+        }
+        Self { channels, payloads }
+    }
+
+    /// Whether the start owes no notice. Pure.
+    pub(super) fn is_empty(&self) -> bool {
+        self.channels.is_empty()
+    }
+}
+
+/// The statement that owes `notices`: one row with the count of notices owed.
 ///
-/// Errors: [`CallerStatementRefused`] as [`insert_statements`].
+/// Errors: [`CallerStatementRefused`] as [`insert_statement`].
 pub(super) fn owe_notices_statement(
-    routes: &[i32],
+    notices: StartNotices,
 ) -> Result<CallerStatement, CallerStatementRefused> {
     CallerStatement::new(
-        &OWE_ROUTE_NOTICES,
-        vec![StatementValue::Int4Array(routes.to_vec())],
-        &OWE_ROUTE_NOTICES_COLUMNS,
+        &OWE_START_NOTICES,
+        vec![
+            StatementValue::TextArray(notices.channels),
+            StatementValue::TextArray(notices.payloads),
+        ],
+        &OWED_COLUMNS,
     )
 }

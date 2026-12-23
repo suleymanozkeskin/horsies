@@ -13,6 +13,7 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunBatchOutcome, TerminalizationError,
+    ERROR_CODE_NOT_REGISTERED_SQLSTATE,
 };
 use crate::core::value_codec::ValueCodec;
 use crate::db::{
@@ -20,11 +21,20 @@ use crate::db::{
     WorkDeadline,
 };
 
-use super::{EndBatch, EndBatchWriteError, EndBatchWriter};
+use super::{EndBatch, EndBatchWriteError, EndBatchWriter, RowFault};
 
 /// PostgreSQL SQLSTATE `53200` (`out_of_memory`), classified retryable for
 /// batched end transactions so transient server memory pressure retries safely.
 const SQLSTATE_OUT_OF_MEMORY: &str = "53200";
+
+/// The tables that hold what an attempt end says. A refused constraint of one
+/// of them, or of a leaf of it (its name starts with the name of its table),
+/// is about the content of a row of the batch.
+const TABLES_OF_END_CONTENT: [&str; 3] = [
+    "horsies_task_run_ends",
+    "horsies_task_run_superseded_attempts",
+    "horsies_workflow_run_step_outcomes",
+];
 
 /// Concrete [`EndBatchWriter`] backed by a [`CorePool`] and `horsies_end_task_run`.
 #[derive(Clone)]
@@ -113,10 +123,28 @@ impl EndBatchWriter for CoreEndBatchWriter {
 }
 
 /// Maps a [`TerminalizationError`] to a retry-classified [`EndBatchWriteError`].
+/// A value or a field that the core refuses before the send is the fault of
+/// one row.
 pub(crate) fn classify_terminalization_error(err: TerminalizationError) -> EndBatchWriteError {
     match err {
         TerminalizationError::Broker(BrokerError::Statement(failure)) => {
             classify_statement_failure(&failure)
+        }
+        refused @ TerminalizationError::ValueCodec { .. } => EndBatchWriteError::RowUnstorable {
+            fault: RowFault::ValueRefusedByCodec,
+            detail: refused.to_string(),
+        },
+        refused @ (TerminalizationError::MissingFence { .. }
+        | TerminalizationError::FenceTaskRunIdMismatch { .. }
+        | TerminalizationError::MissingSeatEnd { .. }
+        | TerminalizationError::ExitFacts { .. }
+        | TerminalizationError::InvalidErrorCode { .. }
+        | TerminalizationError::RetryDelayOverflow { .. }
+        | TerminalizationError::SuspectCountOutOfRange { .. }) => {
+            EndBatchWriteError::RowUnstorable {
+                fault: RowFault::ContentRefused,
+                detail: refused.to_string(),
+            }
         }
         other @ (TerminalizationError::Broker(
             BrokerError::InvalidWorkflowNodeStatus
@@ -130,7 +158,7 @@ pub(crate) fn classify_terminalization_error(err: TerminalizationError) -> EndBa
             | BrokerError::InstallLock(_)
             | BrokerError::ListenerClosed
             | BrokerError::TerminalizationContract(_)
-            | BrokerError::HistoryReadContract(_)
+            | BrokerError::ReadContract(_)
             | BrokerError::ClaimContract(_)
             | BrokerError::EndingCauseMissing { .. }
             | BrokerError::PoolSettings(_)
@@ -139,20 +167,13 @@ pub(crate) fn classify_terminalization_error(err: TerminalizationError) -> EndBa
         )
         | TerminalizationError::BatchTooLarge { .. }
         | TerminalizationError::DuplicateTaskRunId { .. }
-        | TerminalizationError::MissingFence { .. }
-        | TerminalizationError::FenceTaskRunIdMismatch { .. }
-        | TerminalizationError::MissingSeatEnd { .. }
-        | TerminalizationError::ExitFacts { .. }
-        | TerminalizationError::InvalidErrorCode { .. }
-        | TerminalizationError::RetryDelayOverflow { .. }
-        | TerminalizationError::SuspectCountOutOfRange { .. }
-        | TerminalizationError::ValueCodec { .. }
         | TerminalizationError::Decode { .. }) => EndBatchWriteError::Validation(other.to_string()),
     }
 }
 
 /// Maps a [`StatementFailure`] to [`EndBatchWriteError`], distinguishing
-/// deadline cancellation (which triggers single-row split) and SQLSTATE `53200`.
+/// deadline cancellation (which triggers single-row split), SQLSTATE `53200`
+/// and a refusal of the content of a row ([`row_fault_of`]).
 pub(crate) fn classify_statement_failure(failure: &StatementFailure) -> EndBatchWriteError {
     match failure {
         StatementFailure::NotSent { cause, .. } => {
@@ -171,18 +192,24 @@ pub(crate) fn classify_statement_failure(failure: &StatementFailure) -> EndBatch
             if matches!(cause, RefusalCause::CancelledAfterBound { .. }) {
                 return EndBatchWriteError::CancelledAtDeadline;
             }
-            let sqlstate = Some(cause.server_error().code().code().to_owned());
-            let transience = if sqlstate.as_deref() == Some(SQLSTATE_OUT_OF_MEMORY)
-                || is_retryable_statement_failure(failure)
-            {
-                Transience::Transient
-            } else {
-                cause.transience()
-            };
+            let server_error = cause.server_error();
+            let sqlstate = server_error.code().code();
+            if let Some(fault) = row_fault_of(sqlstate, server_error.table()) {
+                return EndBatchWriteError::RowUnstorable {
+                    fault,
+                    detail: failure.to_string(),
+                };
+            }
+            let transience =
+                if sqlstate == SQLSTATE_OUT_OF_MEMORY || is_retryable_statement_failure(failure) {
+                    Transience::Transient
+                } else {
+                    cause.transience()
+                };
             EndBatchWriteError::Refused {
                 transience,
                 detail: failure.to_string(),
-                sqlstate,
+                sqlstate: Some(sqlstate.to_owned()),
                 cause: failure.failure_cause(),
             }
         }
@@ -190,5 +217,24 @@ pub(crate) fn classify_statement_failure(failure: &StatementFailure) -> EndBatch
             detail: failure.to_string(),
             cause: failure.failure_cause(),
         },
+    }
+}
+
+/// What of a row a server refusal with `sqlstate` is about: an error code that
+/// is not registered, a value that its type refuses (class 22), or a
+/// constraint (class 23) of a table of the end content, which `table` names.
+/// `None` for every other refusal: its cause is not the content of a row, for
+/// example a missing permission or a count of the queue permits. Pure.
+pub(super) fn row_fault_of(sqlstate: &str, table: Option<&str>) -> Option<RowFault> {
+    let of_end_content = table.is_some_and(|table| {
+        TABLES_OF_END_CONTENT
+            .iter()
+            .any(|name| table.starts_with(name))
+    });
+    match (sqlstate, sqlstate.get(..2)) {
+        (ERROR_CODE_NOT_REGISTERED_SQLSTATE, _) => Some(RowFault::ErrorCodeNotRegistered),
+        (_, Some("22")) => Some(RowFault::ContentRefused),
+        (_, Some("23")) if of_end_content => Some(RowFault::ContentRefused),
+        (_, Some(_) | None) => None,
     }
 }

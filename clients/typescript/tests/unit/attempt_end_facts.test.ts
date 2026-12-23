@@ -32,13 +32,27 @@ function endedByHorsies(endedBy: ReadAttemptsAnsAttemptsItem["endedBy"]): ReadAt
   };
 }
 
+describe("the cause of a stopped attempt", () => {
+  it("is the cancel cause of the core; a stop request without one is a defect", () => {
+    const stopped = { ...endedByHorsies("WORKER"), cause: { kind: "stopped_at_stop_request" } as const };
+
+    assert.throws(
+      () => decodeAttemptEnd(stopped),
+      (error: unknown) => error instanceof HorsiesDefect && /never as a stop request/u.test(error.message),
+    );
+  });
+});
+
 describe("the recorder of the end of an attempt that horsies ended", () => {
   it("reads WORKER and RECOVERY as they are", () => {
-    const worker = decodeAttemptEnd(endedByHorsies("WORKER"));
-    const recovery = decodeAttemptEnd(endedByHorsies("RECOVERY"));
+    const endedByOf = (item: ReadAttemptsAnsAttemptsItem): string | undefined => {
+      const end = decodeAttemptEnd(item);
 
-    assert.equal(worker.kind === "ATTEMPT_ENDED_BY_HORSIES" ? worker.endedBy : undefined, "WORKER");
-    assert.equal(recovery.kind === "ATTEMPT_ENDED_BY_HORSIES" ? recovery.endedBy : undefined, "RECOVERY");
+      return end.ok && end.value.kind === "ATTEMPT_ENDED_BY_HORSIES" ? end.value.endedBy : undefined;
+    };
+
+    assert.equal(endedByOf(endedByHorsies("WORKER")), "WORKER");
+    assert.equal(endedByOf(endedByHorsies("RECOVERY")), "RECOVERY");
   });
 
   it("refuses a missing value as a defect and never reads it as WORKER", () => {

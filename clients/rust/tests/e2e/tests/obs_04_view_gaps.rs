@@ -383,7 +383,7 @@ async fn obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mismatch_d
     // guarantee: E04p
     assert!(
         wake_ups.iter().any(|turn| {
-            turn["ended_how"].as_str() == Some("SUSPENDED")
+            matches!(turn["ended_how"].as_str(), Some("SUSPENDED" | "RE_ARMED"))
                 && turn["worker_id"].as_i64() == Some(i64::from(first_id))
         }),
         "{wake_ups:?}"
@@ -484,6 +484,182 @@ async fn obs_04_a_parent_waiting_on_a_quarantined_child_names_that_wait() {
         matches!(cancelled, CommandOutcome::Applied { .. }),
         "{cancelled:?}"
     );
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn obs_04_durable_detail_warns_at_the_fill_level_and_not_below_it() {
+    let mut scenario = Scenario::start(WORKER, "obs04_fill_level")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(web_ui::definitions(), &url).expect("the producer");
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::WebUi, Mode::SharedAsync),
+            "w1",
+            &[],
+        )
+        .expect("the worker starts");
+    let _worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
+    let web = app.ops().web_ui(false);
+    let mut warnings = Vec::new();
+    for (name, call) in [
+        ("below", web_ui::segment_below_call as fn(WorkIn) -> _),
+        ("at", web_ui::segment_at_call as fn(WorkIn) -> _),
+    ] {
+        let run = started_durable(
+            when_range_open(async || {
+                app.start(call(WorkIn {
+                    label: name.to_owned(),
+                }))
+                .await
+            })
+            .await,
+        );
+        let end = wait_for_end(&app, &run, STEP_BOUND).await;
+        assert!(end.is_ok(), "{name}: {end:?}");
+        let detail = get_json(&web, &format!("/api/workflows/{}", uuid_of(run.id()))).await;
+        warnings.push(detail["run"]["segment_fill_warning"].clone());
+    }
+    // guarantee: D52p
+    assert!(
+        warnings[0].is_null(),
+        "segment fill warning at the level: {warnings:?}"
+    );
+    let warning = &warnings[1];
+    // guarantee: D52p
+    assert!(
+        warning["segment"].as_i64() == Some(1)
+            && warning["steps_used"].as_i64() == Some(4)
+            && warning["step_limit"].as_i64() == Some(5),
+        "segment fill warning at the level: {warnings:?}"
+    );
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+/// The time from which a worker may claim the wake-up.
+fn due_of(wake_up: &serde_json::Value) -> Option<chrono::DateTime<chrono::Utc>> {
+    wake_up["due_at"]
+        .as_str()
+        .and_then(|text| chrono::DateTime::parse_from_rfc3339(text).ok())
+        .map(|time| time.to_utc())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn obs_04_durable_view_names_the_wake_up_state() {
+    let mut scenario = Scenario::start(WORKER, "obs04_wake_up_state")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let app = producer(web_ui::definitions(), &url).expect("the producer");
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::WebUi, Mode::SharedAsync),
+            "w1",
+            &[(web_ui::ONE_SEAT_VARIABLE, "1")],
+        )
+        .expect("the worker starts");
+    let pid = scenario.workers.pid(worker);
+    let _worker_id = live_worker_id(&app, pid).await;
+    let web = app.ops().web_ui(false);
+    let wake_up_of = async |run: &web_ui::ChildRef| -> serde_json::Value {
+        get_json(&web, &format!("/api/workflows/{}", uuid_of(run.id()))).await["run"]["wake_up"]
+            .clone()
+    };
+    let start = async |call: fn(WorkIn) -> _, label: &str| -> web_ui::ChildRef {
+        started_durable(
+            when_range_open(async || {
+                app.start(call(WorkIn {
+                    label: label.to_owned(),
+                }))
+                .await
+            })
+            .await,
+        )
+    };
+
+    let sleeper = start(web_ui::sleeper_call, "c").await;
+    wait_until(
+        async || {
+            let wake_up = wake_up_of(&sleeper).await;
+            let half_the_sleep = chrono::Utc::now() + web_ui::SLEEPER_SLEEP / 2;
+            let parked = wake_up["queue_state"] == "WAITING"
+                && due_of(&wake_up).is_some_and(|due| due > half_the_sleep);
+            parked.then_some(())
+        },
+        STEP_BOUND,
+        "the sleeper waiting for its due time",
+    )
+    .await;
+    let held = start(web_ui::held_call, "a").await;
+    wait_body_keys(&url, "obs04_held", &["a"], 1).await;
+    let queued = start(web_ui::child_call, "b").await;
+
+    let running = wake_up_of(&held).await;
+    // guarantee: E05p
+    assert_eq!(
+        running["queue_state"], "CLAIMED",
+        "wake-up of the held run: {running}"
+    );
+    let worker_id = i64::from(worker_id_of(&url, pid).await);
+    // guarantee: E05p
+    assert_eq!(
+        running["worker_id"].as_i64(),
+        Some(worker_id),
+        "wake-up of the held run: {running}"
+    );
+    let waiting = wake_up_of(&queued).await;
+    // guarantee: E05p
+    assert_eq!(waiting["queue_state"], "WAITING", "{waiting}");
+    // The queued run is due: it waits for the seat only.
+    // guarantee: E05p
+    assert!(
+        due_of(&waiting).is_some_and(|due| due <= chrono::Utc::now()),
+        "due time of the queued run: {waiting}"
+    );
+    let parked = wake_up_of(&sleeper).await;
+    // The sleeping run waits as well, and its due time is the end of its sleep.
+    // guarantee: E05p
+    assert_eq!(parked["queue_state"], "WAITING", "{parked}");
+    let due_at: chrono::DateTime<chrono::Utc> = ledger::connect(&url)
+        .await
+        .expect("a connection to the scenario database")
+        .query_one(
+            "SELECT due_at FROM horsies.horsies_workflow_run_steps \
+             WHERE workflow_run_id = $1::text::uuid AND step_seq = 1",
+            &[&uuid_of(sleeper.id())],
+        )
+        .await
+        .expect("the sleep step of the sleeper")
+        .get(0);
+    // guarantee: E05p
+    assert_eq!(
+        due_of(&parked),
+        Some(due_at),
+        "due time of the sleeping run: {parked}"
+    );
+
+    ledger::open_gate(&url, web_ui::HELD_GATE)
+        .await
+        .expect("the held gate opens");
+    for run in [&held, &queued] {
+        let end = wait_for_end(&app, run, STEP_BOUND).await;
+        assert!(end.is_ok(), "{end:?}");
+    }
+    let cancelled = app
+        .cancel(&sleeper, RunningSteps::StopRunningSteps, "obs04 end")
+        .await;
+    assert!(
+        matches!(cancelled, CommandOutcome::Applied { .. }),
+        "{cancelled:?}"
+    );
+    let _ = wait_for_end(&app, &sleeper, STEP_BOUND).await;
+    horsies_e2e::invariants::check_no_stuck_run(&app).await;
     app.close().await;
     scenario.finish().expect("the scenario finishes clean");
 }

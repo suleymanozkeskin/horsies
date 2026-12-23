@@ -1,0 +1,130 @@
+// A write of the live output that fails because of a database fault is recorded by horsies, and the attempt goes on: the
+// next write of the body is no defect, and the body ends with its own value. Real worker process, real Postgres.
+
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { describe, test } from "bun:test";
+import { Client } from "pg";
+
+import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry } from "../../horsies/src/index.ts";
+import { endedWithin, HORSIES_INDEX_URL, spawnWorker, untilLive, WAIT_BOUND_MS } from "../support/cli_worker.ts";
+import { withTempDatabase } from "../support/pg.ts";
+
+const TIMEOUT_MS = 120_000;
+const STREAMS = defineTask({ name: "streams_output", input: h.none(), output: h.string(), execution: "SHARED_ASYNC", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });
+
+const SCRIPT = [
+  `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Retry } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+  `const streams = defineTask({ name: "streams_output", input: h.none(), output: h.string(), execution: "SHARED_ASYNC", timeout: Duration.seconds(60), retry: Retry.none(), retention: Retention.days(1) });`,
+  `const definitions = Definitions({ tasks: [implement(streams, async (attempt) => {`,
+  `  const encoder = new TextEncoder();`,
+  `  await attempt.output.write(encoder.encode("the connection of this write is lost"));`,
+  `  await attempt.output.write(encoder.encode("the next write"));`,
+  `  return ok("finished");`,
+  `})] });`,
+  `const created = Horsies.create(definitions, {`,
+  `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
+  `  worker: { name: "streaming-worker", sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) } },`,
+  `});`,
+  `if (created.kind !== "OK") { throw new Error(JSON.stringify(created.error.problems)); }`,
+  `const stopped = await created.value.serve();`,
+  `process.exit(stopped.kind === "OK" ? 0 : 3);`,
+  "",
+].join("\n");
+
+/** The sessions that wait in a write of the output table behind the lock of the session `lockerPid`. */
+async function waitingWriters(observer: Client, lockerPid: number): Promise<readonly number[]> {
+  const waiting = await observer.query<{ pid: number }>(
+    "SELECT pid FROM pg_stat_activity WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid)) AND query LIKE '%INSERT INTO horsies.horsies_task_run_output%'",
+    [lockerPid],
+  );
+
+  return waiting.rows.map((row) => row.pid);
+}
+
+/** Holds every write of the output table, runs `during`, ends the sessions that then wait in such a write, and lets the
+ * later writes go on. Gives what `during` gives. */
+async function endSessionsInAnOutputWrite<T>(databaseUrl: string, during: () => Promise<T>): Promise<T> {
+  const locker = new Client({ connectionString: databaseUrl });
+  const observer = new Client({ connectionString: databaseUrl });
+
+  await locker.connect();
+  await observer.connect();
+
+  try {
+    await locker.query("BEGIN");
+    await locker.query("SET LOCAL idle_in_transaction_session_timeout = 0");
+    await locker.query("LOCK TABLE horsies.horsies_task_run_output IN ACCESS EXCLUSIVE MODE");
+    const lockerPid = (await locker.query<{ pid: number }>("SELECT pg_backend_pid() AS pid")).rows[0]?.pid ?? 0;
+
+    const given = await during();
+    const deadline = Date.now() + WAIT_BOUND_MS;
+    let writers = await waitingWriters(observer, lockerPid);
+
+    while (writers.length === 0) {
+      assert.ok(Date.now() < deadline, "no session came to a write of the output table");
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      writers = await waitingWriters(observer, lockerPid);
+    }
+
+    for (const pid of writers) {
+      await observer.query("SELECT pg_terminate_backend($1)", [pid]);
+    }
+
+    await locker.query("ROLLBACK");
+
+    return given;
+  } finally {
+    await locker.end();
+    await observer.end();
+  }
+}
+
+describe("attempt.output.write", () => {
+  // It fails: the core answers success for the lost write, so the writer counts a chunk that is not kept. The number of
+  // the next write then leaves a gap, and a gap is a defect that ends the body.
+  test.failing("goes on after a write that a database fault made fail", async () => {
+    const directory = mkdtempSync(path.join(tmpdir(), "horsies-output-fault-"));
+
+    try {
+      await withTempDatabase("output_fault", async (databaseUrl) => {
+        const scriptPath = path.join(directory, "worker_script.ts");
+
+        writeFileSync(scriptPath, SCRIPT, "utf8");
+
+        const worker = spawnWorker([scriptPath], databaseUrl);
+        const created = Horsies.create(Definitions({ tasks: [implement(STREAMS, async () => ok(""))] }), { database: { url: databaseUrl } });
+
+        assert.ok(created.kind === "OK", JSON.stringify(created));
+
+        const app = created.value;
+
+        try {
+          await untilLive(app, worker.stderr);
+
+          const run = await endSessionsInAnOutputWrite(databaseUrl, async () => {
+            const sent = await app.send(STREAMS, null);
+
+            assert.ok(sent.kind === "SENT", JSON.stringify(sent));
+
+            return sent.run;
+          });
+
+          const end = await app.wait(run, { maxWait: Duration.seconds(60) });
+
+          console.log(`the end of the run whose first write was lost: ${JSON.stringify(end)}`);
+
+          assert.equal(end.kind === "COMPLETED" ? end.value : JSON.stringify(end), "finished", worker.stderr().slice(-1_500));
+        } finally {
+          worker.child.kill("SIGKILL");
+          await endedWithin(worker.ended);
+          await app.close();
+        }
+      });
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  }, TIMEOUT_MS);
+});

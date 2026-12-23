@@ -4,13 +4,15 @@ wake-up turns and mismatch diff, and the wait line of a parent and of a quaranti
 from __future__ import annotations
 
 import json
-from datetime import timedelta
-from typing import Final
+from datetime import datetime, timedelta, timezone
+from typing import Final, Never
 
 import psycopg
 import pytest
 
 import horsies
+from tests.e2e.scenarios import invariants as inv
+from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, live_worker_id, wait_for_end
@@ -68,6 +70,109 @@ async def test_obs_04_durable_detail_warns_near_the_segment_fill_level(scenario:
         warning = json_object(warning_raw)
         # guarantee: D52p
         assert warning.get('segment') == 1 and warning.get('steps_used') == 4 and warning.get('step_limit') == 4, warning
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_obs_04_durable_detail_warns_at_the_fill_level_and_not_below_it(scenario: Scenario) -> None:
+    prog = obs.program()
+    url = scenario.url
+    worker = scenario.workers.start(LOCATOR, name='w1')
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, worker.pid)
+        warnings: list[JsonObject | None] = []
+        for name, definition in (('below', prog.segment_below), ('at', prog.segment_at)):
+            started = await when_range_open(lambda definition=definition, name=name: app.start(definition, obs.WorkIn(label=name)))
+            assert isinstance(started, horsies.Started), started
+            end = await wait_for_end(app, started.run, bound=STEP_BOUND)
+            assert isinstance(end, horsies.Completed), end
+            detail = await get_json(app.ops.web_ui(allow_commands=False), f'/api/workflows/{uuid_of(started.run)}')
+            shown = json_object(detail['run']).get('segment_fill_warning')
+            warnings.append(None if shown is None else json_object(shown))
+        # guarantee: D52p
+        assert warnings[0] is None, warnings
+        warning = warnings[1]
+        assert warning is not None, warnings
+        # guarantee: D52p
+        assert (warning.get('segment'), warning.get('steps_used'), warning.get('step_limit')) == (1, 4, 5), warning
+
+
+def due_of(wake_up: JsonObject) -> datetime:
+    """The time from which a worker may claim the wake-up."""
+    text = wake_up['due_at']
+    assert isinstance(text, str), wake_up
+    return datetime.fromisoformat(text.replace('Z', '+00:00'))
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_obs_04_durable_view_names_the_wake_up_state(scenario: Scenario) -> None:
+    prog = obs.program()
+    url = scenario.url
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.web_ui:app_one_seat', name='w1')
+    async with open_app(prog.definitions, url) as app:
+        await live_worker_id(app, worker.pid)
+        web = app.ops.web_ui(allow_commands=False)
+
+        async def start(definition: horsies.DurableFunction[obs.WorkIn, obs.WorkOut, Never], label: str) -> horsies.DurableRunRef[obs.WorkIn, obs.WorkOut, Never]:
+            started = await when_range_open(lambda: app.start(definition, obs.WorkIn(label=label)))
+            assert isinstance(started, horsies.Started), started
+            return started.run
+
+        async def wake_up_of(run: horsies.AnyDurableRunRef) -> JsonObject | None:
+            detail = await get_json(web, f'/api/workflows/{uuid_of(run)}')
+            raw = json_object(detail['run']).get('wake_up')
+            return json_object(raw) if isinstance(raw, dict) else None
+
+        sleeper = await start(prog.sleeper, 'c')
+
+        async def sleeper_parked() -> bool | None:
+            wake_up = await wake_up_of(sleeper)
+            if wake_up is None or wake_up['queue_state'] != 'WAITING':
+                return None
+            return True if due_of(wake_up) > datetime.now(timezone.utc) + obs.SLEEPER_SLEEP / 2 else None
+
+        await wait_until(sleeper_parked, bound=STEP_BOUND, what='the sleeper waiting for its due time')
+        held = await start(prog.held, 'a')
+
+        async def held_at_its_gate() -> bool | None:
+            return True if ledger.body_starts(url, 'obs04_held') else None
+
+        await wait_until(held_at_its_gate, bound=STEP_BOUND, what='the held run inside its inline step')
+        queued = await start(prog.child, 'b')
+
+        running = await wake_up_of(held)
+        # guarantee: E05p
+        assert running is not None and running['queue_state'] == 'CLAIMED', running
+        # guarantee: E05p
+        assert running['worker_id'] == worker_id_of(url, worker.pid), running
+        waiting = await wake_up_of(queued)
+        # guarantee: E05p
+        assert waiting is not None and waiting['queue_state'] == 'WAITING', waiting
+        # The queued run is due: it waits for the seat only.
+        # guarantee: E05p
+        assert due_of(waiting) <= datetime.now(timezone.utc), f'due time of the queued run: {waiting}'
+        parked = await wake_up_of(sleeper)
+        # The sleeping run waits as well, and its due time is the end of its sleep.
+        # guarantee: E05p
+        assert parked is not None and parked['queue_state'] == 'WAITING', parked
+        with psycopg.connect(url, autocommit=True) as connection:
+            row = connection.execute(
+                'SELECT due_at FROM horsies.horsies_workflow_run_steps WHERE workflow_run_id = %s AND step_seq = 1',
+                (uuid_of(sleeper),),
+            ).fetchone()
+        assert row is not None, 'the sleeper recorded no sleep step'
+        # guarantee: E05p
+        assert due_of(parked) == row[0], f'due time of the sleeping run: {(parked, row[0])}'
+
+        ledger.open_gate(url, obs.HELD_GATE)
+        for run in (held, queued):
+            end = await wait_for_end(app, run, bound=STEP_BOUND)
+            assert isinstance(end, horsies.Completed), end
+        cancelled = await app.cancel(sleeper, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='obs04 end')
+        assert isinstance(cancelled, horsies.Applied), cancelled
+        await wait_for_end(app, sleeper, bound=STEP_BOUND)
+        await inv.check_no_stuck_run(app)
 
 
 @pytest.mark.e2e
@@ -173,7 +278,7 @@ async def test_obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mism
             second_id,
         )
         # guarantee: E04p
-        assert any(turn['ended_how'] == 'SUSPENDED' and turn['worker_id'] == first_id for turn in wake_ups), wake_ups
+        assert any(turn['ended_how'] in ('SUSPENDED', 'RE_ARMED') and turn['worker_id'] == first_id for turn in wake_ups), wake_ups
         cancelled = await app.cancel(run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
         assert isinstance(cancelled, horsies.Applied), cancelled
 

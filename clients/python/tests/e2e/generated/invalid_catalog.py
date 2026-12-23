@@ -3,7 +3,7 @@
 The lists of refusals are READ FROM THE CODE, never typed here:
 
 - `GraphValidationProblem` and its `code()` text: `core/src/workflow_engine/graph_runtime.rs`.
-- `CheckProblemCode` (all 149 codes): the Python enum `horsies.CheckProblemCode`; the origin of each code (core static rules,
+- `CheckProblemCode` (all codes): the Python enum `horsies.CheckProblemCode`; the origin of each code (core static rules,
   a client check, or the live check): `core/src/check/origin.rs`.
 
 What this file holds by hand is the reason for each refusal that no mutation meets (`NOT_MET_GRAPH_VARIANTS`,
@@ -123,6 +123,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
             'WAKE_UP_SLICE_AND_LINGER_NOT_BELOW_TIME_LIMIT',
             'WORKER_HAS_NO_CHILD_PROCESSES',
             'WORKER_HAS_NO_SEAT_FOR_TASK_MODE',
+            'WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS',
             'WORKER_SERVES_NO_QUEUE',
             'WORKFLOW_POLICY_MISSING',
             'QUEUE_NAME_REPEATED',
@@ -165,6 +166,7 @@ NOT_MET_CHECK_CODES: Final[dict[str, str]] = {
     'RUN_LIMIT_KEY_OF_ANOTHER_INPUT': NOT_BUILT + '; a limit key function that reads another input type',
     'NODE_INPUT_TYPE_MISMATCH': NOT_BUILT + '; a graph node with a static input of another type than the input type of its task or workflow (the palette graph builds node inputs from the generated work)',
     'RECORD_UNION_MEMBERS_OVERLAP': NOT_BUILT + '; a union of two records of one shape in a declared type (the palette types hold no record union)',
+    'UNION_MEMBERS_SHARE_JSON_FORM': NOT_BUILT + '; a union of two value types with one JSON form (the palette types hold no such union)',
     'TEXT_NOT_UTF8': NOT_BUILT + '; a definition text with a lone surrogate (the palette names are ASCII)',
 }
 RUST_ONLY_CODES: Final[dict[str, str]] = {

@@ -1,5 +1,6 @@
 pub mod caller;
 pub mod codes;
+pub mod definition;
 pub mod input_envelope;
 pub mod operations;
 pub mod provenance;
@@ -15,7 +16,8 @@ pub use caller::{
     CALLER_ROWS_MAXIMUM,
 };
 pub use codes::RerunErrorCode;
-pub(crate) use operations::{read_rerun_source_on_pool, rerun_task};
+pub use definition::RerunDefinition;
+pub(crate) use operations::{read_rerun_source_on_pool, rerun_task, retention_class_of_rerun};
 pub use operations::{TaskRerunAnswer, OPERATOR_ANSWER_RUN_CREATED, OPERATOR_COMMAND_TASK_RERUN};
 pub use provenance::{
     disposition_of, RerunFieldDisposition, RerunFieldProvenance, RERUN_FIELD_PROVENANCE,
@@ -26,6 +28,7 @@ pub(crate) use rerun_in::own_transaction_calls::{
 };
 pub use rerun_in::{outcome_task_run_id, CallerRerunOutcome, OutboxRerunOutcome};
 pub(crate) use rerun_in::{prepare_task_rerun_on_pool, to_rerun_command_payload};
+pub(crate) use steps::{end_kind_of, rerun_send_config};
 pub use steps::{
     prepare_task_rerun_from_source, validate_operator_reason, PrepareTaskRerunOutcome,
     PreparedTaskRerun, RerunSourceSnapshot, TaskRerunError, TaskRerunRefusal, TaskRerunRequest,

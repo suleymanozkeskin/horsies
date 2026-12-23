@@ -21,6 +21,7 @@ import {
   quoteGate,
   type QuotesDone,
 } from "./programs/price_watch.ts";
+import { WORKFLOW_DEADLINE } from "./programs/common.ts";
 import * as obs from "./programs/web_ui.ts";
 
 const SKU = "obs04watch";
@@ -64,6 +65,36 @@ async function getJson(web: WebUi, path: string): Promise<JsonObject> {
   assert.ok(contentType.startsWith("application/json"), `${path}: content-type ${contentType}`);
 
   return jsonObject(JSON.parse(new TextDecoder().decode(response.body)), path);
+}
+
+/** The load of the worker process `pid` over the last hour holds its snapshots: each has the seats of its facts. */
+async function assertWorkerLoad(app: H.Horsies, web: WebUi, pid: number): Promise<void> {
+  const health = await app.ops.health();
+
+  assert.equal(health.kind, "FOUND", JSON.stringify(health));
+
+  if (health.kind !== "FOUND") {
+    return;
+  }
+
+  const seats = health.value.workers.flatMap((facts) => ("pid" in facts && facts.pid === pid ? [facts.seatsTotal] : []));
+  const listed = jsonList((await getJson(web, "/api/workers"))["workers"], "workers").map((item) => jsonObject(item, "worker"));
+  const found = listed.find((item) => jsonObject(item["snapshot"], "snapshot")["pid"] === pid);
+  const load = await getJson(web, `/api/workers/${String(found?.["worker_id"])}/history?window=HOUR`);
+  const loaded = new Set(jsonList(load["points"], "points").map((point) => jsonObject(point, "point")["seats"]));
+
+  assert.equal(seats.length, 1, JSON.stringify(health.value.workers));
+  // guarantee: O17
+  assert.deepEqual([...loaded], seats, JSON.stringify(load));
+}
+
+/** The published values that the run detail at `path` shows, with no time. */
+async function shownValues(web: WebUi, path: string): Promise<readonly JsonObject[]> {
+  const detail = await getJson(web, path);
+
+  return jsonList(detail["published_values"], `${path} published_values`)
+    .map((item) => jsonObject(item, "published value"))
+    .map(({ name, publish_count, value }) => ({ name, publish_count, value }));
 }
 
 function webStateName(state: H.WorkflowRunStatus): string {
@@ -204,33 +235,15 @@ test("obs_04_published_values_read_with_no_worker_through_app_sql_and_the_task_r
       assert.ok(Number((sql.taskRows[0] as { readonly bytes: unknown }).bytes) > 0, JSON.stringify(sql.taskRows));
 
       const web = app.ops.webUi({ allowCommands: false });
-      const detail = await getJson(web, `/api/tasks/${taskUuidOf(feed.id)}`);
-
-      const publishedValues = jsonList(detail["published_values"], "task detail published_values")
-        .map((item) => jsonObject(item, "published value"));
 
       // guarantee: E07p
-      assert.equal(publishedValues.length, 1, JSON.stringify(publishedValues));
-      const value = helpersH.must(publishedValues[0], "missing published value");
-
+      assert.deepEqual(await shownValues(web, `/api/tasks/${taskUuidOf(feed.id)}`), [
+        { name: "dur04_quote", publish_count: QUOTE_COUNT, value: { kind: "shown", json: String(QUOTE_COUNT) } },
+      ]);
       // guarantee: E07p
-      assert.equal(value["publish_count"], QUOTE_COUNT, JSON.stringify(value));
-      const stored = jsonObject(value["value"], "published value bytes");
-
-      // guarantee: E07p
-      assert.ok(stored["kind"] === "stored" && Number(stored["bytes"]) > 0, JSON.stringify(value));
-
-      const nameRow = await withClient(url, async (client) => {
-        const found = await client.query(
-          "SELECT name FROM horsies.horsies_value_names WHERE value_name_id = $1",
-          [value["value_name_id"]],
-        );
-
-        return found.rows.map((row) => String((row as { readonly name: unknown }).name));
-      });
-
-      // guarantee: E07p
-      assert.deepEqual(nameRow, ["dur04_quote"], JSON.stringify(nameRow));
+      assert.deepEqual(await shownValues(web, `/api/workflows/${runUuid}`), [
+        { name: "dur04_watch", publish_count: 2, value: { kind: "shown", json: "2" } },
+      ]);
     });
   });
 }, 240_000);
@@ -248,6 +261,8 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
     await harness.openApp(prog.definitions, url, async (app) => {
       await helpersH.liveWorkerId(app, worker.pid);
       const web = app.ops.webUi({ allowCommands: false });
+
+      await assertWorkerLoad(app, web, worker.pid);
       const started = await harness.whenRangeOpen(() => app.start(prog.graph, { label }));
 
       assert.equal(started.kind, "STARTED", JSON.stringify(started));
@@ -329,6 +344,24 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
       assert.equal(activeRun["version"], state.value.workflowVersion, JSON.stringify(activeRun));
       assert.equal(activeRun["workflow_name"], state.value.workflowName, JSON.stringify(activeRun));
       assert.ok(activeRun["deadline"] !== null && activeRun["deadline"] !== undefined, JSON.stringify(activeRun));
+      const shown = activeRun["deadline"];
+
+      assert.ok(typeof shown === "string", JSON.stringify(activeRun));
+
+      // The database compares the two times, so the check keeps the microseconds that a `Date` drops.
+      const times = await withClient(url, async (client) =>
+        (await client.query<{ readonly same: boolean; readonly span: string }>(
+          "SELECT deadline = $2::timestamptz AS same, (EXTRACT(EPOCH FROM deadline - due_at) * 1000000)::bigint AS span "
+            + "FROM horsies.horsies_workflow_runs WHERE id = $1",
+          [runUuid, shown],
+        )).rows
+      );
+
+      // guarantee: E02p
+      assert.equal(times[0]?.same, true, `shown run deadline: ${shown} ${JSON.stringify(times)}`);
+      // The deadline counts from the time at which the first wake-up may run.
+      // guarantee: E02p
+      assert.equal(Number(times[0]?.span), WORKFLOW_DEADLINE.microseconds, JSON.stringify(times));
       assert.deepEqual(
         [...allowed].map(String).sort(),
         [...state.value.allowedCommands].sort(),
@@ -365,20 +398,12 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
       assert.equal(childRunJson["workflow_name"], "obs04_child", JSON.stringify(childRunJson));
       // guarantee: E03p
       assert.equal(childRunJson["workflow_run_id"], childId, JSON.stringify(childRunJson));
-      const parsedChildId = H.WorkflowRunId.parse(childId);
+      const parsedChild = H.WorkflowRunId.parse(childId);
 
-      if (parsedChildId.kind !== "OK") {
-        assert.fail(`${childId} is not a workflow run id text: ${JSON.stringify(parsedChildId)}`);
-      }
+      assert.equal(parsedChild.kind, "OK", JSON.stringify(parsedChild));
 
-      const childRef = prog.child.ref(parsedChildId.value);
-      const childState = await app.state(childRef);
-
-      assert.equal(childState.kind, "FOUND", JSON.stringify(childState));
-
-      if (childState.kind === "FOUND") {
-        // guarantee: O17
-        assert.equal(childRunJson["state"], webStateName(childState.value.state), JSON.stringify(childRunJson));
+      if (parsedChild.kind !== "OK") {
+        return;
       }
 
       const end = await helpers.waitForEnd(app, run, {
@@ -386,6 +411,18 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
       });
 
       assert.deepEqual(end, { kind: "COMPLETED", value: { label } }, JSON.stringify(end));
+
+      // The child ended before its parent: its state is the same in two reads one after the other.
+      const endedChild = jsonObject((await getJson(web, `/api/workflows/${childId}`))["run"], "ended child run");
+      const childState = await app.state(prog.child.ref(parsedChild.value));
+
+      assert.equal(childState.kind, "FOUND", JSON.stringify(childState));
+
+      if (childState.kind === "FOUND") {
+        // guarantee: O17
+        assert.equal(endedChild["state"], webStateName(childState.value.state), JSON.stringify(endedChild));
+      }
+
       const final = await getJson(web, `/api/workflows/${runUuid}`);
       const finalRun = jsonObject(final["run"], "final run");
       const finalState = await app.state(run);
@@ -494,12 +531,12 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
       }
 
       const badRun = badStarted.run;
-      const badRunId = badRun.id.toText();
+      const badId = badRun.id.toText();
 
       const quarantinedDetail = async (): Promise<JsonObject | undefined> => {
         const page = await getJson(web, "/api/quarantines");
         const entries = jsonList(page["entries"], "quarantine entries").map((item) => jsonObject(item, "quarantine entry"));
-        const found = entries.find((entry) => entry["workflow_run_id"] === badRunId);
+        const found = entries.find((entry) => entry["workflow_run_id"] === badId);
 
         return found;
       };
@@ -535,7 +572,7 @@ test("obs_04_web_routes_read_live_graph_durable_task_and_quarantine_records", as
         .map((item) => jsonObject(item, "quarantine entry")["workflow_run_id"]);
 
       // guarantee: O17
-      assert.ok(!afterIds.includes(badRunId), JSON.stringify(afterIds));
+      assert.ok(!afterIds.includes(badId), JSON.stringify(afterIds));
     });
   });
 }, 240_000);

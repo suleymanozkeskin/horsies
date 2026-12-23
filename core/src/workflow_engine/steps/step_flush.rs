@@ -38,14 +38,17 @@ use uuid::Uuid;
 use super::{
     StepRow, WorkflowRunLeafRow, DELETE_READY_STEPS, INSERT_READY_STEPS, UPSERT_READY_STEPS,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     execute_in, execute_unnamed_in, first_row, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowStepState;
 use crate::db::{ParameterType, Transaction, WorkDeadline};
+use crate::workflow_engine::durable::{DurableStepKind, DurableStepState};
 use crate::workflow_engine::step_events::{
-    events_leaf_of, record_step_changes_in, StepEventScope, StepStateChange,
+    events_leaf_of, record_step_changes_in, step_change_has_own_event, StepEventScope,
+    StepStateChange,
 };
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
@@ -233,7 +236,9 @@ impl<'s> StepDefinitionColumns<'s> {
         let mut columns = Self::default();
         for step in steps.values() {
             columns.kinds.push(step.kind);
-            columns.static_inputs.push(step.static_input.as_deref());
+            columns
+                .static_inputs
+                .push(step.static_input.held(step.step_seq));
             columns
                 .signal_name_ids
                 .push(step.signal_wait.map(|wait| wait.signal_name_id));
@@ -551,15 +556,30 @@ pub(super) async fn flush_dirty_steps_and_run_in(
     Ok(())
 }
 
-/// The kind of the step rows that a task run carries.
-const TASK_STEP_KIND: i16 = 1;
-
-/// Writes the event of each step with no task run whose state differs from
-/// its state in the leaf, and sets that state to the new one. A step that a
-/// task run carries is not a step with no task run: its task run has its own
-/// events.
+/// The kind and the state of `step`, from its stored codes. Pure.
 ///
-/// Errors: a statement failed; the transaction is aborted then.
+/// Errors: a code names no kind or no state.
+fn kind_and_state_of(
+    step: &StepRow,
+) -> Result<(DurableStepKind, DurableStepState), ContractBreach> {
+    let unknown = |column: &'static str, code: i16| {
+        let step = format!("step {} of a graph run", step.step_seq);
+        ContractBreach::outside_its_set(step, column, code)
+    };
+    let kind =
+        DurableStepKind::from_db_code(step.kind).ok_or_else(|| unknown("kind", step.kind))?;
+    let state =
+        DurableStepState::from_db_code(step.state).ok_or_else(|| unknown("state", step.state))?;
+    Ok((kind, state))
+}
+
+/// Writes the event of each step whose state differs from its state in the
+/// leaf and whose change has an event of its own
+/// ([`step_change_has_own_event`]), and sets the state in the leaf to the new
+/// one.
+///
+/// Errors: a stored code of a step names nothing ([`kind_and_state_of`]), or a
+/// statement failed; the transaction is aborted then.
 async fn record_step_changes(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -573,7 +593,8 @@ async fn record_step_changes(
             continue;
         }
         step.state_in_leaf = step.state;
-        if step.kind != TASK_STEP_KIND {
+        let (kind, state) = kind_and_state_of(step)?;
+        if step_change_has_own_event(kind, step.task_run_id, state) {
             changes.push(StepStateChange {
                 step_seq: step.step_seq,
                 step_kind: step.kind,

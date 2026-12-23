@@ -44,7 +44,29 @@ pub(crate) fn events_leaf_of(run_leaf: &str) -> String {
     run_leaf.replacen("horsies_workflow_runs", "horsies_workflow_run_events", 1)
 }
 
-/// One step with no task run that changed its state.
+/// Whether a change of a step has an event of its own. Only the task run of
+/// the step counts, for the events of a task run tell the changes of its step.
+///
+/// - A step of a kind that no task run carries has one for each change. A
+///   child step is one of them, also when its child run exists.
+/// - A step of a task kind with a task run has none. One that is open with no
+///   task run has none either: the task run that comes tells its start.
+/// - A step of a task kind that ended with no task run has one for that end:
+///   it was skipped, or it was refused before its task run was made.
+pub(crate) fn step_change_has_own_event(
+    kind: DurableStepKind,
+    task_run_id: Option<Uuid>,
+    state_after: DurableStepState,
+) -> bool {
+    match (kind.carries_task_run(), task_run_id) {
+        (false, _) => true,
+        (true, Some(_)) => false,
+        (true, None) => state_after.is_ended(),
+    }
+}
+
+/// One step that changed its state, and whose change has an event of its own
+/// ([`step_change_has_own_event`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct StepStateChange {
     pub step_seq: i32,
@@ -65,16 +87,38 @@ pub(crate) struct StepEventScope<'leaf> {
 }
 
 fn step_change_events_sql(events_leaf: &str) -> String {
+    events_with_feed_group_sql(&format!(
+        "INSERT INTO horsies.{events_leaf} ( \
+             workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
+         ) \
+         SELECT $1, nextval('horsies.horsies_workflow_run_event_seq'), $8, \
+                u.step_seq, $4::smallint, u.state_after, $2, $3::bytea || int2send(u.step_kind) \
+         FROM unnest($5::int4[], $6::int2[], $7::int2[]) \
+              WITH ORDINALITY AS u(step_seq, state_after, step_kind, ord) \
+         ORDER BY u.ord"
+    ))
+}
+
+fn released_child_events_sql(events_leaf: &str) -> String {
+    events_with_feed_group_sql(&format!(
+        "INSERT INTO horsies.{events_leaf} ( \
+             workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
+         ) \
+         SELECT $1, nextval('horsies.horsies_workflow_run_event_seq'), $3, \
+                u.step_seq, $4::smallint, NULL, $2, uuid_send(u.child_run_id) \
+         FROM unnest($5::int4[], $6::uuid[]) \
+              WITH ORDINALITY AS u(step_seq, child_run_id, ord) \
+         ORDER BY u.ord"
+    ))
+}
+
+/// The statement of `insert_events`, which inserts events of steps into the events
+/// leaf of their run, with one feed group for all of them, in the order of their
+/// seqs. Pure.
+fn events_with_feed_group_sql(insert_events: &str) -> String {
     format!(
         "WITH ins AS ( \
-             INSERT INTO horsies.{events_leaf} ( \
-                 workflow_run_id, seq, at, step_seq, kind, code, retention_class_id, data \
-             ) \
-             SELECT $1, nextval('horsies.horsies_workflow_run_event_seq'), $8, \
-                    u.step_seq, $4::smallint, u.state_after, $2, $3::bytea || int2send(u.step_kind) \
-             FROM unnest($5::int4[], $6::int2[], $7::int2[]) \
-                  WITH ORDINALITY AS u(step_seq, state_after, step_kind, ord) \
-             ORDER BY u.ord \
+             {insert_events} \
              RETURNING workflow_run_id, seq, kind, code, at, data, step_seq \
          ) \
          INSERT INTO horsies.horsies_feed_pending (xact_id, seq, event_count, events) \
@@ -153,9 +197,10 @@ pub(crate) async fn record_step_changes_in(
 
 /// Writes the step change event of one step of a durable run, in the
 /// transaction that changed the step, at the time `at` of the step's row. A
-/// step whose task run carries its state ([`DurableStepKind::carries_task_run`])
-/// writes none: its task run has its own events. This is the recorder of a
-/// graph run too ([`record_step_changes_in`]).
+/// step of a task kind ([`DurableStepKind::carries_task_run`]) has its task run
+/// here and writes none: its task run has its own events. A step that failed
+/// before a task run was made goes through [`step_change_has_own_event`] and
+/// [`record_step_changes_in`], the recorder of a graph run.
 ///
 /// Effects: inserts one event row and one feed group, or nothing for a step
 /// with a task run. Does not commit.
@@ -183,6 +228,55 @@ pub(crate) async fn record_durable_step_change_in(
             record_step_changes_in(tx, log, scope, &[change], at, deadline).await
         }
     }
+}
+
+/// Writes one event "child step released" for each of `released` (the step and its
+/// child run, which goes on), in their order, at the time `at`, with one feed group
+/// for each [`FEED_GROUP_EVENTS_MAXIMUM`] events.
+///
+/// Effects: inserts event rows and feed group rows. Writes nothing when `released`
+/// is empty. Does not commit.
+///
+/// Errors: a statement failed; the transaction is aborted then.
+pub(crate) async fn record_released_children_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    scope: StepEventScope<'_>,
+    released: &[(i32, Uuid)],
+    at: DateTime<Utc>,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let sql = released_child_events_sql(scope.events_leaf);
+    let kind = WorkflowEventKind::ReleasedChildStep.to_db_code();
+    for chunk in released.chunks(FEED_GROUP_EVENTS_MAXIMUM) {
+        let steps: Vec<i32> = chunk.iter().map(|(step_seq, _child)| *step_seq).collect();
+        let children: Vec<Uuid> = chunk.iter().map(|(_step_seq, child)| *child).collect();
+        execute_unnamed_in(
+            tx,
+            log,
+            "step_events_record_released_children",
+            &sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Int2,
+                ParameterType::Timestamptz,
+                ParameterType::Int2,
+                ParameterType::Int4Array,
+                ParameterType::UuidArray,
+            ],
+            &[
+                &scope.workflow_run_id,
+                &scope.retention_class_id,
+                &at,
+                &kind,
+                &steps,
+                &children,
+            ],
+            deadline,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// The kind of an inbox item that the step engine drops as a duplicate.
@@ -236,4 +330,45 @@ pub(crate) async fn record_duplicate_inbox_item_in(
     )
     .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every kind and every state: a task run tells the changes of its step, an
+    /// open step of a task kind waits for its task run, and each other change
+    /// has an event of its own.
+    #[test]
+    fn a_change_has_its_own_event_when_no_task_run_tells_it() {
+        let kinds: Vec<DurableStepKind> =
+            (1..=19).filter_map(DurableStepKind::from_db_code).collect();
+        let states: Vec<DurableStepState> =
+            (1..=8).filter_map(DurableStepState::from_db_code).collect();
+        assert_eq!((kinds.len(), states.len()), (19, 8));
+        for &kind in &kinds {
+            for &state in &states {
+                let task_kind = matches!(
+                    kind,
+                    DurableStepKind::QueuedTask
+                        | DurableStepKind::InlineTask
+                        | DurableStepKind::DatabaseTask
+                );
+                let ended = !matches!(
+                    state,
+                    DurableStepState::Pending | DurableStepState::Ready | DurableStepState::Started
+                );
+                assert_eq!(
+                    step_change_has_own_event(kind, Some(Uuid::nil()), state),
+                    !task_kind,
+                    "{kind:?} with a task run, {state:?}"
+                );
+                assert_eq!(
+                    step_change_has_own_event(kind, None, state),
+                    !task_kind || ended,
+                    "{kind:?} with no task run, {state:?}"
+                );
+            }
+        }
+    }
 }

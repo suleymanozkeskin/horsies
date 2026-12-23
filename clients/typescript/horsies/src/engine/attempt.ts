@@ -1,8 +1,9 @@
 // Task attempt runtime (`Attempt`, `OutputWriter`) wired through `NativeCoreAttempt.runWire` and
 // `_catalog/wire_ops.ts`. `attempt.app` is built by the app factory that `registerNoWaitAppFactory` receives.
 //
-// `publish` and `output.write` give no outcome. A failure of one is recorded in `progressFailures` of the attempt and
-// the body goes on. The core has no progress record yet, so the failure is not recorded in the core.
+// `publish` and `output.write` give no outcome. The core records a write that it could not keep and answers success, so
+// the body goes on. A refusal that comes back is an error of the body (a chunk or a value that the call does not take):
+// it is thrown as a `HorsiesDefect`.
 
 import { decodeRefusalRecord } from "../_catalog/wire_common.ts";
 import {
@@ -19,7 +20,7 @@ import { unwrapAsync, unwrapSync } from "./bridge.ts";
 import type { NativeCoreAttempt } from "./bridge.ts";
 import type { PublishedValueInternal } from "./definitions.ts";
 import { makeTaskRunIdFromWire, makeWorkerId, taskRunIdToUuid } from "./ids.ts";
-import { HorsiesDefect, makeValueUnreadable, refusalFromRecord } from "./results.ts";
+import { HorsiesDefect, isWireReason, makeValueUnreadable, refusalFromRecord } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
 import {
   decodeSchemaBytes,
@@ -63,22 +64,18 @@ export function registerNoWaitAppFactory(factory: NoWaitAppFactory): void {
   noWaitAppFactory = factory;
 }
 
-/** A failure of `publish` or `output.write` that the body does not see. */
-export interface ProgressFailure {
-  readonly call: "PUBLISH" | "WRITE_OUTPUT";
-  readonly reason: WireRefusal;
-}
-
-/** The wire codes of a progress call that no code of the body can cause: the call is a defect of the code. */
-const PROGRESS_DEFECT_CODES: ReadonlySet<string> = new Set(["OUTPUT_AFTER_LIMIT", "INLINE_STEP_HAS_NO_OUTPUT"]);
-
-/** What a progress call does with a refusal: it is a defect, or it is recorded. */
-function judgeProgressRefusal(call: ProgressFailure["call"], refusal: WireRefusal): ProgressFailure {
-  if (refusal.kind === "DEFECT" && PROGRESS_DEFECT_CODES.has(refusal.wireCode)) {
-    throw new HorsiesDefect(call === "PUBLISH" ? "attempt.publish" : "output.write", `${refusal.wireCode}: ${refusal.detail}`);
+/** The code that the core gave for `refusal`. Pure. */
+function codeOfRefusal(refusal: WireRefusal): string {
+  if (refusal.kind === "DEFECT") {
+    return refusal.wireCode;
   }
 
-  return { call, reason: refusal };
+  return isWireReason(refusal) ? refusal.code : refusal.kind;
+}
+
+/** The defect of a progress write that the core refused. */
+function refusedProgressWrite(subject: "attempt.publish" | "output.write", refusal: WireRefusal): HorsiesDefect {
+  return new HorsiesDefect(subject, `the core refused the write (${codeOfRefusal(refusal)}): ${refusal.detail}`);
 }
 
 /**
@@ -105,36 +102,46 @@ export function requiredFencingToken(token: bigint | number | null | undefined):
 class AttemptOutputWriter implements OutputWriter {
   readonly #native: NativeCoreAttempt;
   readonly #taskRunUuid: string;
-  readonly #failures: ProgressFailure[];
   readonly #retentionClassId: number | null;
-  #nextSeq = 1;
+  /** The end of the write before. Each write waits for it: the database numbers the chunks of an attempt in the order
+   * in which it stores them, so one write at a time keeps the order of the calls. */
+  #writeBefore: Promise<void> = Promise.resolve();
 
   constructor(
     nativeAttempt: NativeCoreAttempt,
     taskRunUuid: string,
     retentionClassId: number | null,
-    failures: ProgressFailure[],
   ) {
     this.#native = nativeAttempt;
     this.#taskRunUuid = taskRunUuid;
     this.#retentionClassId = retentionClassId;
-    this.#failures = failures;
   }
 
   async write(chunk: Uint8Array): Promise<void> {
-    const seq = this.#nextSeq;
+    // The body may change its buffer while the write waits: the write keeps the bytes of the call. The method of
+    // `Uint8Array` copies a `Buffer` too (its own `slice` shares its memory) and throws for a value that is no byte array.
+    const bytes = Uint8Array.prototype.slice.call(chunk);
+    const written = this.#writeBefore.then(() => this.#writeNext(bytes));
+
+    // A defect of one write reaches the caller of that write; the next write still runs.
+    this.#writeBefore = written.catch(() => undefined);
+
+    return written;
+  }
+
+  /** Writes `chunk` as the next chunk of the attempt. Runs alone: `write` queues the calls. */
+  async #writeNext(chunk: Uint8Array): Promise<void> {
     const retentionClass = requireRetentionClass(this.#retentionClassId, "output.write");
-    const call = encodeWriteOutput({ run: { id: this.#taskRunUuid, retentionClass }, seq, chunk });
+    const call = encodeWriteOutput({ run: { id: this.#taskRunUuid, retentionClass }, chunk });
     const reply = await unwrapAsync("CoreAttempt.runWire", () => this.#native.runWire(call.meta, call.values));
 
     if (reply.answered) {
       decodeWriteOutputAnswer(reply.meta, reply.values);
-      this.#nextSeq += 1;
 
       return;
     }
 
-    this.#failures.push(judgeProgressRefusal("WRITE_OUTPUT", refusalFromRecord(decodeRefusalRecord(reply.meta))));
+    throw refusedProgressWrite("output.write", refusalFromRecord(decodeRefusalRecord(reply.meta)));
   }
 }
 
@@ -170,8 +177,6 @@ class TaskAttemptRuntime implements Attempt {
   readonly run: TaskRunId;
   readonly number: number;
   readonly worker: WorkerId | RanOnTestRuntime;
-  /** The failures of `publish` and `output.write` of this attempt, in order. */
-  readonly progressFailures: ProgressFailure[] = [];
 
   readonly #native: NativeCoreAttempt;
   readonly #taskRunUuid: string;
@@ -206,12 +211,7 @@ class TaskAttemptRuntime implements Attempt {
     this.#rootOrigin =
       typeof meta.rootOriginJson === "string" ? parseOriginJson(meta.rootOriginJson) : null;
     this.#retentionClassId = meta.retentionClassId ?? null;
-    this.output = new AttemptOutputWriter(
-      nativeAttempt,
-      this.#taskRunUuid,
-      this.#retentionClassId,
-      this.progressFailures,
-    );
+    this.output = new AttemptOutputWriter(nativeAttempt, this.#taskRunUuid, this.#retentionClassId);
     this.app = noWaitAppFactory(nativeAttempt, ledger, { definitions, valueCodec });
   }
 
@@ -276,7 +276,7 @@ class TaskAttemptRuntime implements Attempt {
       return;
     }
 
-    this.progressFailures.push(judgeProgressRefusal("PUBLISH", refusalFromRecord(decodeRefusalRecord(reply.meta))));
+    throw refusedProgressWrite("attempt.publish", refusalFromRecord(decodeRefusalRecord(reply.meta)));
   }
 
   async readPublished<V>(

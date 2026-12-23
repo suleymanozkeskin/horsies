@@ -741,6 +741,16 @@ jobs:
       - name: Check the generated Python files
         run: cargo run -p horsies-codegen -- check clients/python/horsies
 
+      # The scripts render three files of the Rust client from the spec model,
+      # the core enums and the async surface. They need rustfmt and no build.
+      # The fix is the script of the file with no argument.
+      - name: Check the generated files of the Rust client
+        working-directory: clients/rust
+        run: |
+          python3 -I scripts/gen_code_sets.py --check
+          python3 -I scripts/gen_mirror.py --check
+          python3 -I scripts/gen_blocking.py --check
+
   # The TypeScript client (clients/typescript/) on Node 26 and Bun 1.4. The
   # steps are in clients/typescript/ci/unit.sh; the ts-unit job of
   # tests-full.yml runs the same script.

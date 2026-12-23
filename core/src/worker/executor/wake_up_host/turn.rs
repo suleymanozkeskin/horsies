@@ -6,8 +6,19 @@
 //!   of the worker, or by a panic of the engine.
 //! - The body is dropped, and its drop confirmed, before the final commit
 //!   starts.
-//! - A body that does not stop within its cancel grace ends the turn with
-//!   the stuck frame, and nothing is committed.
+//! - A body, or work that the body left, that goes on after the time limit for
+//!   longer than the cancel grace ends the turn with the stuck frame. The host
+//!   commits nothing then. The engine can have committed the end of the run
+//!   before: the worker then finds the wake-up over.
+//! - A cancel of the worker asks the body to stop and makes no body stuck
+//!   sooner: the host waits for it as long as without the cancel. The worker
+//!   holds the bound of its own stop: at its drain deadline it kills the
+//!   child of a body that goes on, and the wake-up ends as lost at the
+//!   shutdown, not blamed.
+//! - A wake-up whose body stopped after a cancel of the worker ends as a
+//!   clean yield, unless the body met a database failure at its stop: the
+//!   wake-up then ends as that failure, because the body can have left an
+//!   attempt in flight. A panic of the engine at the stop commits nothing.
 //! - Effects: it starts the body through the body factory, reads the control
 //!   channel, and calls the committer once (with a reconciliation after an
 //!   unknown outcome). It writes nothing else.
@@ -33,16 +44,17 @@ use tokio_util::sync::CancellationToken;
 use super::body_task::{BodyEnd, BodyTask};
 use super::{
     commit_with_reconciliation, linger_after_suspend, linger_window_of,
-    resolve_wake_up_time_limit_code, stop_body_within_grace, BodyDropSentinel, HostedWakeUp,
-    LingerEnd, LingerStart, PendingLinger, SuspendLinger, WakeUpBodyDecision, WakeUpCommitRequest,
-    WakeUpCommitter, WakeUpControlSignal, WakeUpEnginePanic, WakeUpHostError, WakeUpPhaseTracker,
-    WakeUpTurnContext, WakeUpTurnOutcome,
+    resolve_wake_up_time_limit_code, stop_body_within, BodyDropSentinel, HostedWakeUp, LingerEnd,
+    LingerStart, PendingLinger, StoppedBody, SuspendLinger, WakeUpBodyDecision,
+    WakeUpCommitRequest, WakeUpCommitter, WakeUpControlSignal, WakeUpEnginePanic, WakeUpHostError,
+    WakeUpPhaseTracker, WakeUpTurnContext, WakeUpTurnOutcome,
 };
 use crate::catalog::SeatEndCode;
 use crate::worker::executor::protocol::{
     ChildAfterFrame, LeftoverName, RssReading, StuckWork, WakeUpEndedFrame, WakeUpPhase,
     WakeUpStuckFrame,
 };
+use crate::workflow_engine::wake_up::end_of_waiting_wake_up;
 
 /// How one run of the body ended.
 enum StepExit {
@@ -81,9 +93,10 @@ enum RunEnd {
     Returns(WakeUpTurnOutcome),
 }
 
-/// Whether the body stopped within its cancel grace.
+/// Whether the body stopped in the time that it had for it, and with which
+/// end.
 enum Stopped {
-    InGrace,
+    InTime(BodyEnd),
     Stuck(WakeUpStuckFrame),
 }
 
@@ -138,7 +151,7 @@ const fn steps_of(decision: &WakeUpBodyDecision) -> i32 {
         | WakeUpBodyDecision::WorkflowRunEnded { steps_recorded }
         | WakeUpBodyDecision::QuarantinedWorkflowRun { steps_recorded }
         | WakeUpBodyDecision::NewSegment { steps_recorded }
-        | WakeUpBodyDecision::TransientDbFailure { steps_recorded, .. } => *steps_recorded,
+        | WakeUpBodyDecision::TransientDbFailure { steps_recorded } => *steps_recorded,
     }
 }
 
@@ -158,8 +171,20 @@ fn ends(
     })
 }
 
-/// The stuck frame of a body that did not stop in its cancel grace while
-/// the wake-up was in `phase`. Pure.
+/// The end of a wake-up whose body met a database failure that may clear:
+/// not blamed, and never a clean end. Pure.
+fn ends_by_database_failure(body_dropped: Arc<AtomicBool>) -> RunEnd {
+    ends(
+        SeatEndCode::DatabaseCallFailed,
+        WakeUpPhase::HorsiesDbCall,
+        None,
+        true,
+        body_dropped,
+    )
+}
+
+/// The stuck frame of a body that did not stop in its time while the
+/// wake-up was in `phase`. Pure.
 fn stuck_frame(hosted: &HostedWakeUp, phase: WakeUpPhase) -> WakeUpStuckFrame {
     let name = LeftoverName::cut("wake_up_body");
     let Ok(work) = StuckWork::new(1, 0, vec![name]) else {
@@ -211,7 +236,7 @@ impl<'a> Turn<'a> {
             phase: self.phase.clone(),
             cancel: cancel.clone(),
             wake_up_deadline: self.deadline,
-            linger: linger_window_of(&self.hosted.policy, self.started.elapsed()),
+            linger: linger_window_of(&self.hosted.policy, self.started),
             steps_recorded_before: self.steps_recorded,
         };
         let raw_future = body_factory(context);
@@ -254,20 +279,14 @@ impl<'a> Turn<'a> {
                 self.after_decision(decision, pending, control.dropped, control_rx)
                     .await
             }
-            StepExit::Panicked(cause) => {
-                // No end is committed: the child ends itself, and the
-                // worker settles the wake-up by the exit of the child.
-                RunEnd::Returns(WakeUpTurnOutcome::EnginePanicked(WakeUpEnginePanic {
-                    workflow_run_id: self.hosted.workflow_run_id,
-                    claim_generation: self.hosted.claim_generation,
-                    cause,
-                }))
-            }
+            StepExit::Panicked(cause) => self.engine_panicked(cause),
             StepExit::TimeLimitFired(task) => {
                 let fired_in = self.phase.current();
-                match self.stop_body(task, &control).await {
+                let grace = self.hosted.policy.cancel_grace;
+                match self.stop_body(task, &control, grace).await {
                     Stopped::Stuck(frame) => RunEnd::Returns(WakeUpTurnOutcome::Stuck(frame)),
-                    Stopped::InGrace => {
+                    Stopped::InTime(ended) => {
+                        self.count_steps_of(&ended);
                         let code =
                             resolve_wake_up_time_limit_code(self.hosted.seat_kind, fired_in, true);
                         ends(code, fired_in, None, false, control.dropped)
@@ -276,17 +295,82 @@ impl<'a> Turn<'a> {
             }
             StepExit::ExternalCancel(task) => {
                 let cancelled_in = self.phase.current();
-                match self.stop_body(task, &control).await {
+                let time = self.time_to_stop_for_the_worker();
+                match self.stop_body(task, &control, time).await {
                     Stopped::Stuck(frame) => RunEnd::Returns(WakeUpTurnOutcome::Stuck(frame)),
-                    Stopped::InGrace => ends(
-                        SeatEndCode::Yielded,
-                        cancelled_in,
-                        None,
-                        false,
-                        control.dropped,
-                    ),
+                    Stopped::InTime(ended) => {
+                        self.after_cancel(ended, cancelled_in, control.dropped)
+                    }
                 }
             }
+        }
+    }
+
+    /// The end of a turn whose engine panicked with `cause`. No end is
+    /// committed: the child ends itself, and the worker settles the wake-up by
+    /// the exit of the child. Pure.
+    fn engine_panicked(&self, cause: String) -> RunEnd {
+        RunEnd::Returns(WakeUpTurnOutcome::EnginePanicked(WakeUpEnginePanic {
+            workflow_run_id: self.hosted.workflow_run_id,
+            claim_generation: self.hosted.claim_generation,
+            cause,
+        }))
+    }
+
+    /// The time that a body has to stop after a cancel of the worker: what is
+    /// left of the time limit of the wake-up, and the cancel grace. A body that
+    /// nobody cancelled has the same time, so a cancel makes no body stuck
+    /// sooner. The worker kills the child at its drain deadline when that comes
+    /// first.
+    fn time_to_stop_for_the_worker(&self) -> Duration {
+        self.time_left()
+            .saturating_add(self.hosted.policy.cancel_grace)
+    }
+
+    /// The end of a wake-up that the worker cancelled in `cancelled_in`, and
+    /// whose body then stopped with `ended`: a clean yield, or the database
+    /// failure that the body met at its stop.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::exit_of_body_end`].
+    fn after_cancel(
+        &mut self,
+        ended: BodyEnd,
+        cancelled_in: WakeUpPhase,
+        body_dropped: Arc<AtomicBool>,
+    ) -> RunEnd {
+        self.count_steps_of(&ended);
+        let decision = match ended {
+            BodyEnd::Decided(decision) => decision,
+            BodyEnd::Panicked(cause) => return self.engine_panicked(cause),
+            BodyEnd::Aborted => self.panic_at_an_abort_that_no_host_asked(),
+        };
+        match decision {
+            WakeUpBodyDecision::TransientDbFailure { .. } => ends_by_database_failure(body_dropped),
+            WakeUpBodyDecision::Suspend { .. }
+            | WakeUpBodyDecision::ReArm { .. }
+            | WakeUpBodyDecision::Yield { .. }
+            | WakeUpBodyDecision::WorkflowRunEnded { .. }
+            | WakeUpBodyDecision::QuarantinedWorkflowRun { .. }
+            | WakeUpBodyDecision::NewSegment { .. } => ends(
+                SeatEndCode::Yielded,
+                cancelled_in,
+                None,
+                false,
+                body_dropped,
+            ),
+        }
+    }
+
+    /// Keeps the steps that a stopped body says the wake-up recorded so far.
+    /// A body that gave no decision says none.
+    fn count_steps_of(&mut self, ended: &BodyEnd) {
+        match ended {
+            BodyEnd::Decided(decision) => {
+                self.steps_recorded = self.steps_recorded.max(steps_of(decision));
+            }
+            BodyEnd::Panicked(_) | BodyEnd::Aborted => {}
         }
     }
 
@@ -338,24 +422,28 @@ impl<'a> Turn<'a> {
         match ended {
             BodyEnd::Decided(decision) => StepExit::Completed(decision),
             BodyEnd::Panicked(text) => StepExit::Panicked(text),
-            BodyEnd::Aborted => panic!(
-                "the engine task of the wake-up of workflow run {} ended aborted before the host \
-                 aborted it",
-                self.hosted.workflow_run_id
-            ),
+            BodyEnd::Aborted => self.panic_at_an_abort_that_no_host_asked(),
         }
     }
 
-    /// Cancels the body that still runs and waits for it within the cancel
-    /// grace of the wake-up.
-    async fn stop_body(&self, task: BodyTask, control: &BodyControl) -> Stopped {
+    /// The defect of a body that ended aborted: only the host aborts it, and
+    /// then it reads no end of it.
+    fn panic_at_an_abort_that_no_host_asked(&self) -> ! {
+        panic!(
+            "the engine task of the wake-up of workflow run {} ended aborted before the host \
+             aborted it",
+            self.hosted.workflow_run_id
+        )
+    }
+
+    /// Cancels the body that still runs and waits for its end, for at most
+    /// `time`.
+    async fn stop_body(&self, task: BodyTask, control: &BodyControl, time: Duration) -> Stopped {
         let phase_when_stopped = self.phase.current();
         control.cancel.cancel();
-        let stopped_in_grace =
-            stop_body_within_grace(task, &control.dropped, self.hosted.policy.cancel_grace).await;
-        match stopped_in_grace {
-            true => Stopped::InGrace,
-            false => Stopped::Stuck(stuck_frame(self.hosted, phase_when_stopped)),
+        match stop_body_within(task, &control.dropped, time).await {
+            StoppedBody::InTime(ended) => Stopped::InTime(ended),
+            StoppedBody::Stuck => Stopped::Stuck(stuck_frame(self.hosted, phase_when_stopped)),
         }
     }
 
@@ -369,6 +457,7 @@ impl<'a> Turn<'a> {
     ) -> RunEnd {
         self.steps_recorded = self.steps_recorded.max(steps_of(&decision));
         let current = self.phase.current();
+        let ended_how = decision.seat_end();
         match decision {
             WakeUpBodyDecision::Suspend {
                 next_due_at,
@@ -378,40 +467,16 @@ impl<'a> Turn<'a> {
                 self.suspend(next_due_at, linger, pending, body_dropped, control_rx)
                     .await
             }
-            WakeUpBodyDecision::ReArm { next_due_at, .. } => ends(
-                SeatEndCode::ReArmed,
-                current,
-                Some(next_due_at),
-                false,
-                body_dropped,
-            ),
-            WakeUpBodyDecision::Yield { .. } => {
-                ends(SeatEndCode::Yielded, current, None, false, body_dropped)
+            WakeUpBodyDecision::ReArm { next_due_at, .. } => {
+                ends(ended_how, current, Some(next_due_at), false, body_dropped)
             }
-            WakeUpBodyDecision::WorkflowRunEnded { .. } => ends(
-                SeatEndCode::WorkflowRunEnded,
-                current,
-                None,
-                false,
-                body_dropped,
-            ),
-            WakeUpBodyDecision::QuarantinedWorkflowRun { .. } => ends(
-                SeatEndCode::QuarantinedWorkflowRun,
-                current,
-                None,
-                false,
-                body_dropped,
-            ),
-            WakeUpBodyDecision::NewSegment { .. } => {
-                ends(SeatEndCode::NewSegment, current, None, false, body_dropped)
+            WakeUpBodyDecision::Yield { .. }
+            | WakeUpBodyDecision::WorkflowRunEnded { .. }
+            | WakeUpBodyDecision::QuarantinedWorkflowRun { .. }
+            | WakeUpBodyDecision::NewSegment { .. } => {
+                ends(ended_how, current, None, false, body_dropped)
             }
-            WakeUpBodyDecision::TransientDbFailure { retry_due_at, .. } => ends(
-                SeatEndCode::TimeLimitInDatabaseCall,
-                WakeUpPhase::HorsiesDbCall,
-                retry_due_at,
-                true,
-                body_dropped,
-            ),
+            WakeUpBodyDecision::TransientDbFailure { .. } => ends_by_database_failure(body_dropped),
         }
     }
 
@@ -443,7 +508,7 @@ impl<'a> Turn<'a> {
                 RunEnd::RunAgain
             }
             LingerEnd::Suspend => ends(
-                SeatEndCode::Suspended,
+                end_of_waiting_wake_up(next_due_at),
                 self.phase.current(),
                 next_due_at,
                 false,

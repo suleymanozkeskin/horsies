@@ -1,5 +1,6 @@
 //! Slot defects of shared slots: a run frame that
-//! cannot be encoded costs the child and every run of it, and three
+//! cannot be encoded costs the child and every run of it, as a failure of its
+//! worker code that the child reports does, and three
 //! defects in a row fail the pools. The isolated rows are in
 //! `isolated_stop_tests.rs`.
 
@@ -7,11 +8,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::scripted::{
-    answer_of, async_work, boot, ended, layout, read_frame, serving, shared_async_init,
-    shared_config, shell, start_shared, submit_shared, task, ticket, tickets, until, Shown,
-    TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    answer_of, async_work, boot, ended, layout, read_frame, run_ref, seat_end_of, send, serving,
+    shared_async_init, shared_config, shell, start_shared, started_at, submit_shared, task, ticket,
+    tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
+use crate::catalog::SeatEndCode;
+use crate::worker::executor::protocol::{
+    ChildAfterFrame, ChildFrame, FailureDetail, RssReading, RunEnd, RunRef, SeatEnd,
+    SharedResultFrame,
+};
 use crate::worker::executor::supervisor::Spawner;
 
 /// A task whose shared run frame cannot be encoded: its metadata is over
@@ -89,6 +95,55 @@ async fn a_shared_frame_that_cannot_be_encoded_costs_the_runs_of_its_child() {
     )
     .await;
     assert_eq!(board.health(), PoolHealth::Serving);
+    let _ = pool.stop(Duration::from_secs(5)).await;
+    let _ = spawner.stop(SPAWNER_STOP_WAIT);
+}
+
+/// The end of `run` that a child reports as a failure of its own worker code.
+fn worker_failure(run: RunRef) -> ChildFrame {
+    ChildFrame::SharedResult(SharedResultFrame {
+        run,
+        end: SeatEnd::Finished(RunEnd::WorkerFailure(FailureDetail::cut(
+            "the seat threads of the child cannot take the run",
+        ))),
+        started_at: crate::events::AttemptStart::Reported {
+            started_at: started_at(),
+        },
+        rss: RssReading::Unreadable,
+        child: ChildAfterFrame::ServesOn,
+    })
+}
+
+/// A child that reports a failure of its own worker code for a run is not
+/// sound: the slot kills it, and the one settle of its exit ends every run of it
+/// with the seat defect (seat end 25), the run beside the reported one too.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_failure_that_a_child_reports_ends_every_run_of_it_with_the_seat_defect() {
+    let init = shared_async_init(2);
+    let (neighbour, reported) = (
+        task(1, ExecutionMode::SharedAsync),
+        task(2, ExecutionMode::SharedAsync),
+    );
+    let script = format!(
+        "{}{}{}{}exec sleep 60",
+        boot(&init),
+        read_frame(),
+        read_frame(),
+        send(&[worker_failure(run_ref(&reported, 2))]),
+    );
+    let spawner = Spawner::start().unwrap();
+    let board = Arc::new(PoolBoard::new(layout(0, 1, 0)));
+    let pool = start_shared(&spawner, &board, shared_config(shell(&script), init));
+    let first_child = serving(&board, 0).await;
+
+    let neighbour_end = submit_shared(&pool, &neighbour, async_work(60_000_000, 1_000_000));
+    let reported_end = submit_shared(&pool, &reported, async_work(60_000_000, 1_000_000));
+
+    for (task, end) in [(&reported, reported_end), (&neighbour, neighbour_end)] {
+        let end = answer_of(end).await;
+        assert_eq!(seat_end_of(&end, task), SeatEndCode::SeatDefect);
+    }
+    ended(first_child.as_pid_t()).await;
     let _ = pool.stop(Duration::from_secs(5)).await;
     let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }

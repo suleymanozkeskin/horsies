@@ -25,7 +25,7 @@ use uuid::Uuid;
 use super::claim_fence_tests::{
     create_ledger, database_target, ledger_rows, steal_the_claim, written_by,
 };
-use super::tests::{database_step_attempts, DurableFixture};
+use super::tests::{database_step_attempts, flaky_retry_options, DurableFixture};
 use super::*;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
@@ -168,29 +168,15 @@ async fn step_turn(
     .await
 }
 
-/// The proxy URL with plaintext connections (`sslmode=disable`): the fault
-/// proxy matches the bytes of the COMMIT reply, which TLS would hide.
-fn plaintext_proxy_url(proxy: &TaskFaultProxy, db_url: &str) -> String {
-    let rewritten = proxy.proxy_url_for(db_url);
-    let Some((base, query)) = rewritten.split_once('?') else {
-        return format!("{rewritten}?sslmode=disable");
-    };
-    let kept: Vec<&str> = query
-        .split('&')
-        .filter(|parameter| !parameter.starts_with("sslmode="))
-        .collect();
-    match kept.is_empty() {
-        true => format!("{base}?sslmode=disable"),
-        false => format!("{base}?{}&sslmode=disable", kept.join("&")),
-    }
-}
-
 /// Opens and warms the one plaintext connection of the proxy pool before a
 /// fault is armed.
-async fn warm_plaintext_proxy_pool(proxy: &TaskFaultProxy, db_url: &str) -> Arc<CorePool> {
+pub(super) async fn warm_plaintext_proxy_pool(
+    proxy: &TaskFaultProxy,
+    db_url: &str,
+) -> Arc<CorePool> {
     let pool = Arc::new(
         crate::broker::pools::session_core_pool_for_test_url_with_timeout(
-            &plaintext_proxy_url(proxy, db_url),
+            &proxy.plaintext_url_for(db_url),
             1,
             5,
         ),
@@ -548,7 +534,7 @@ async fn a_statement_timeout_inside_the_body_rolls_back_the_business_write_and_r
 
 /// A returned value above the stored value limit is refused after the body's
 /// business write: the write rolls back and the failed step outcome is
-/// `RESULT_TOO_LARGE`.
+/// `RESULT_TOO_LARGE`. No policy retries it, also not one that names the code.
 #[tokio::test]
 async fn a_return_value_refused_after_business_writes_rolls_the_writes_back_and_records_result_too_large(
 ) {
@@ -558,8 +544,12 @@ async fn a_return_value_refused_after_business_writes_rolls_the_writes_back_and_
     let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
     let runs = Arc::new(AtomicUsize::new(0));
     let counted = Arc::clone(&runs);
+    let names_the_code = String::from_utf8(flaky_retry_options(4, 1))
+        .expect("the options are text")
+        .replace("FLAKY", BuiltInCode::ResultTooLarge.as_str());
     let config = DatabaseStepConfig {
         stored_value_limit: 8,
+        retry: StepRetry::from_stored_options(names_the_code.as_bytes()),
         ..DatabaseStepConfig::default()
     };
     let report = step_turn(
@@ -592,6 +582,91 @@ async fn a_return_value_refused_after_business_writes_rolls_the_writes_back_and_
         SeatEndCode::BodyEnded,
     )
     .await;
+}
+
+/// The commit of the step would refuse a deferred constraint that the body
+/// broke. The step checks it before, while the failure of the body can still be
+/// written: the writes roll back, and the attempt fails.
+#[tokio::test]
+async fn a_deferred_constraint_that_the_body_broke_is_a_failure_of_the_body() {
+    let fx = DurableFixture::new().await;
+    fx.db
+        .client()
+        .batch_execute(
+            "CREATE TABLE app_ledger (id integer, label text NOT NULL, \
+             CONSTRAINT app_ledger_once UNIQUE (id) DEFERRABLE INITIALLY DEFERRED)",
+        )
+        .await
+        .expect("create the app table");
+    let run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+
+    let report = step_turn(
+        Arc::clone(&fx.pool),
+        &begun,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        database_target(&fx),
+        DatabaseStepConfig::default(),
+        |mut db_tx| {
+            Box::pin(async move {
+                insert_ledger_row(&mut db_tx).await?;
+                insert_ledger_row(&mut db_tx).await?;
+                Ok(b"\"done\"".to_vec())
+            })
+        },
+    )
+    .await
+    .expect("the broken constraint records the failure");
+
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_failed_step(
+        &fx,
+        run,
+        BuiltInCode::UnhandledException.as_str(),
+        SeatEndCode::BodyEnded,
+    )
+    .await;
+}
+
+/// The role that a body sets for its own statements does not reach the engine:
+/// the end of the step is written in the role of the worker.
+#[tokio::test]
+async fn a_role_that_the_body_set_does_not_reach_the_end_of_the_step() {
+    let fx = DurableFixture::new().await;
+    create_ledger(&fx).await;
+    let run = fx.start_parent(b"{}").await;
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+
+    let report = step_turn(
+        Arc::clone(&fx.pool),
+        &begun,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        database_target(&fx),
+        DatabaseStepConfig::default(),
+        |mut db_tx| {
+            Box::pin(async move {
+                insert_ledger_row(&mut db_tx).await?;
+                // A role of PostgreSQL itself, which may write no table.
+                db_tx
+                    .execute_sql("role", "SET LOCAL ROLE pg_read_all_data", &[], &[])
+                    .await?;
+                Ok(b"\"done\"".to_vec())
+            })
+        },
+    )
+    .await
+    .expect("the end of the step is written");
+
+    assert!(
+        matches!(report.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        report.outcome
+    );
+    assert_recovered_success(&fx, run).await;
 }
 
 /// A declared error rolls the business write back and records the declared

@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 
 use horsies_core::client::{
-    AppDatabaseManifest, AppDatabasesManifest, ChildLaunchSettings, ChildProcessStartSettings,
-    ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat as CoreLogFormat,
-    MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu as CoreParentCpu,
-    PreloadSettings, ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings,
-    RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection,
-    SharedProcessSettings, SharedProcessesSettings, TelemetrySettings, WorkerChoice,
-    WorkerSettings, WorkflowPolicySettings,
+    AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
+    DatabaseSettings, DatabaseStepConnectionsSetting, IsolatedProcessesSettings,
+    LogFormat as CoreLogFormat, MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema,
+    ParentCpu as CoreParentCpu, PreloadSettings, ProcessExit, RecycleAboveMemory,
+    RecycleAfterCount, RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings,
+    SendsAndStarts, SessionConnection, SharedProcessSettings, SharedProcessesSettings,
+    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::{PoolSize, core_database_url};
@@ -45,7 +45,7 @@ impl ConfigRefusal {
 ///
 /// Errors: `ValueOutOfBound` for a pool size outside the core's bound (1 to 10,000 connections).
 fn database_settings(database: &Database) -> Result<DatabaseSettings, ConfigRefusal> {
-    let mut settings = DatabaseSettings::with_defaults(core_database_url(&database.url));
+    let mut settings = DatabaseSettings::with_defaults(core_database_url(database.url.expose()));
     if let Some(size) = database.pool_size {
         settings.pool_size = PoolSize::try_from(size)
             .map_err(|bound| {
@@ -67,7 +67,7 @@ fn database_settings(database: &Database) -> Result<DatabaseSettings, ConfigRefu
         settings.tcp_user_timeout = timeout;
     }
     if let Some(url) = &database.pooler_session_url {
-        settings.session = SessionConnection::PoolerSessionUrl(core_database_url(url));
+        settings.session = SessionConnection::PoolerSessionUrl(core_database_url(url.expose()));
     }
     settings.log_statements = database.log_statements;
     Ok(settings)
@@ -111,9 +111,11 @@ fn telemetry_settings(config: &Config) -> Result<TelemetrySettings, ConfigRefusa
     })
 }
 
-fn app_databases_manifest(
+/// The app databases by name, as the config declares them. The check of the core refuses a name, a URL or a count
+/// outside its rule.
+fn declared_app_databases(
     databases: &[AppDatabase],
-) -> Result<AppDatabasesManifest, ConfigRefusal> {
+) -> Result<BTreeMap<String, AppDatabaseManifest>, ConfigRefusal> {
     let mut entries: BTreeMap<String, AppDatabaseManifest> = BTreeMap::new();
     for db in databases {
         let subject = format!("app_database.{}", db.name);
@@ -163,19 +165,20 @@ fn app_databases_manifest(
         entries.insert(
             db.name.clone(),
             AppDatabaseManifest::Separate {
-                database_url: core_database_url(&db.url),
+                database_url: core_database_url(db.url.expose()),
                 schema,
                 relay_wake,
             },
         );
     }
-    AppDatabasesManifest::try_from(entries).map_err(|refused| {
-        ConfigRefusal::new(
-            CheckProblemCode::NameInvalid,
-            "app_database",
-            refused.to_string(),
-        )
-    })
+    Ok(entries)
+}
+
+fn step_connections_setting(per_process: Option<u32>) -> DatabaseStepConnectionsSetting {
+    match per_process {
+        None => DatabaseStepConnectionsSetting::FromDefinitions,
+        Some(connections) => DatabaseStepConnectionsSetting::PerProcess(connections),
+    }
 }
 
 fn recycle_settings(after_count: Option<u32>, above_memory: Option<u64>) -> RecycleSettings {
@@ -214,7 +217,7 @@ fn worker_settings(worker: &Worker, child: &ChildCommand) -> WorkerSettings {
             count: group.spec.count,
             seats_per_process: group.spec.seats_per_process,
             max_drain_time: group.spec.max_drain_time,
-            database_step_connections: group.database_step_connections,
+            database_step_connections: step_connections_setting(group.database_step_connections),
             recycle: recycle_settings(group.recycle_after_count, group.recycle_above_memory_bytes),
         }),
     };
@@ -224,7 +227,7 @@ fn worker_settings(worker: &Worker, child: &ChildCommand) -> WorkerSettings {
             count: group.spec.count,
             seats_per_process: group.spec.seats_per_process,
             max_drain_time: group.spec.max_drain_time,
-            database_step_connections: group.database_step_connections,
+            database_step_connections: step_connections_setting(group.database_step_connections),
             recycle: recycle_settings(group.recycle_after_count, group.recycle_above_memory_bytes),
         }),
     };
@@ -272,7 +275,7 @@ pub(crate) fn client_config_data(
     };
     Ok(ClientConfigData {
         database: database_settings(&config.database)?,
-        app_databases: app_databases_manifest(&config.app_databases)?,
+        app_databases: declared_app_databases(&config.app_databases)?,
         worker,
         scheduler,
         telemetry: telemetry_settings(config)?,
@@ -554,7 +557,7 @@ mod tests {
             SharedProcessesSettings::Processes(SharedProcessSettings {
                 count: 3,
                 seats_per_process: 8,
-                database_step_connections: 2,
+                database_step_connections: DatabaseStepConnectionsSetting::PerProcess(2),
                 ..
             })
         ));

@@ -1,21 +1,26 @@
 //! Scenario GRF-02: join edge cases skip, fail and complete as the joins say.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
-    Client, DefinitionRef, GraphRunEndReason, NodeEndDeadline, NodeEndReason, Reason, RunEndKind,
-    StepError, StepFacts, StepKind, StepRun, StepState, TaskRunRef, WaitAnswer, WaitError,
+    Client, DefinitionRef, GraphRunEndReason, LimitKey, LimitRole, NodeEndDeadline, NodeEndReason,
+    PageRequest, Reason, RunEndKind, RunId, SignalOutcome, StepError, StepFacts, StepKind, StepRun,
+    StepState, TaskRunRef, WaitAnswer, WaitError, WorkflowRunEvent,
 };
+use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
-use horsies_e2e::helpers::wait_for_end;
-use horsies_e2e::invariants::{self, body_key, completed_text, effect_set, task_id};
+use horsies_e2e::helpers::{wait_body_keys, wait_for_end};
+use horsies_e2e::invariants::{
+    self, BodyKey, StepAddress, body_key, completed_text, effect_set, task_id,
+};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::mix;
 use horsies_e2e::programs::joins::{
-    self as program, FAN_WIDTH, GraphChoice, GraphIn, GraphRunRef, Late, NodeIn, NodeOut,
+    self as program, FAN_WIDTH, GraphChoice, GraphIn, GraphRunRef, Late, NodeIn, NodeOut, slow_gate,
 };
+use horsies_e2e::programs::siblings;
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
 
@@ -229,6 +234,9 @@ async fn scenario(mode: Mode) {
         ),
         other => panic!("quorum still open: {other:?}"),
     }
+    ledger::open_gate(&url, &slow_gate(QUORUM))
+        .await
+        .expect("the gate of p3 opens");
     let quorum_end = wait_for_end(&app, &quorum_run, STEP_BOUND).await;
     assert!(is_end_join_not_met(&quorum_end), "{quorum_end:?}");
     for node in ["p1", "p2"] {
@@ -239,21 +247,12 @@ async fn scenario(mode: Mode) {
             state.outcome
         );
     }
-    let stopped = node_ok(&app, &quorum_run, "p3", program::slow_definition())
+    // The graph fails before its third parent ends, and lets it finish: p3 keeps its result.
+    match node_ok(&app, &quorum_run, "p3", program::slow_definition())
         .await
-        .outcome;
-    match stopped {
-        Some(Err(StepError::NotCompleted(not_completed))) => match &not_completed.reason {
-            NodeEndReason::Cancelled(cancelled) => {
-                // guarantee: R32p
-                assert_eq!(
-                    cancelled.code.text(),
-                    "CANCELLED_BY_WORKFLOW_ENDING",
-                    "{cancelled:?}"
-                )
-            }
-            other => panic!("p3 stop reason: {other:?}"),
-        },
+        .outcome
+    {
+        Some(Ok(NodeOut { node })) => assert_eq!(node, "p3"),
         other => panic!("p3 outcome: {other:?}"),
     }
 
@@ -390,9 +389,15 @@ async fn scenario(mode: Mode) {
     let ok_refs: Vec<&str> = ok_keys.iter().map(String::as_str).collect();
     let late_blocker_key = label_key(LATE, "blocker");
     let blocker_refs = [late_blocker_key.as_str()];
+    let finished_parent_key = label_key(QUORUM, "p3");
+    let slow_refs = [finished_parent_key.as_str()];
     invariants::check_effects_once(
         &url,
-        &effect_set(&[("ok", &ok_refs), ("blocker", &blocker_refs)]),
+        &effect_set(&[
+            ("ok", &ok_refs),
+            ("blocker", &blocker_refs),
+            ("slow", &slow_refs),
+        ]),
     )
     .await;
     let mut starts: std::collections::BTreeMap<invariants::BodyKey, usize> =
@@ -403,7 +408,7 @@ async fn scenario(mode: Mode) {
     for key in &expected_boom() {
         let _previous = starts.insert(body_key("boom", key), 1);
     }
-    let _previous = starts.insert(body_key("slow", &label_key(QUORUM, "p3")), 1);
+    let _previous = starts.insert(body_key("slow", &finished_parent_key), 1);
     let _previous = starts.insert(body_key("blocker", &late_blocker_key), 1);
     let _previous = starts.insert(body_key("flaky", &label_key(RETRY, "flaky")), 1);
     invariants::check_body_starts(&url, &starts).await;
@@ -460,3 +465,120 @@ scenario_per_mode!(
         SharedAsync => grf_02_repro_a_node_that_misses_its_start_by_time_reads_deadline_passed_shared_async,
     ]
 );
+
+/// The runs of the run limit of `siblings`: the holder of its one place, then the runs that wait, in their order.
+async fn line_of_turns(app: &Client) -> Vec<RunId> {
+    let mut line = Vec::new();
+    for role in [LimitRole::HoldsPlace, LimitRole::WaitsForPlace] {
+        let page = PageRequest::first(invariants::PAGE_SIZE);
+        let found = app
+            .limits()
+            .list_runs(siblings::TURNS_LIMIT_NAME, LimitKey::All, Some(role), page)
+            .await
+            .unwrap_or_else(|reason| panic!("the {role:?} runs of the limit: {reason}"));
+        line.extend(found.items.iter().map(horsies::RunSummary::run));
+    }
+    line
+}
+
+/// The end of one node makes every sibling ready. The line of the run limit that the tasks and the child runs share, and
+/// the records of the nodes that make no task run, both have the order of the declaration.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn grf_02_siblings_of_every_kind_that_one_wake_up_makes_ready_are_dispatched_in_declaration_order()
+ {
+    let mut scenario = Scenario::start(WORKER, "grf02_siblings")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::Siblings, Mode::SharedAsync),
+            "w1",
+            &[],
+        )
+        .expect("the worker starts");
+    let app = producer(siblings::definitions(), &url).expect("the producer");
+    let _worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
+    let run = start_run(&app, || siblings::siblings_call("s1")).await;
+
+    // No sibling is ready while the body of `gate` runs; its end makes them ready together.
+    wait_body_keys(&url, "gate", &["s1"], 1).await;
+    assert!(line_of_turns(&app).await.is_empty());
+    ledger::open_gate(&url, siblings::READY_GATE)
+        .await
+        .expect("open the gate of the siblings");
+    wait_body_keys(&url, "turn", &siblings::DECLARED[..1], 1).await;
+
+    let mut made_by = Vec::new();
+    for node in siblings::LIMITED {
+        let made = invariants::step_run_id(&app, &run, StepAddress::Node(node)).await;
+        made_by.push((
+            made.unwrap_or_else(|| panic!("the sibling {node} made no run")),
+            node,
+        ));
+    }
+    let line: Vec<Option<&str>> = line_of_turns(&app)
+        .await
+        .iter()
+        .map(|run| made_by.iter().find(|(made, _)| made == run))
+        .map(|found| found.map(|(_, node)| *node))
+        .collect();
+    // guarantee: G1
+    assert_eq!(
+        line,
+        siblings::LIMITED.map(Some),
+        "the line of the run limit"
+    );
+    let nodes: BTreeMap<u32, String> = invariants::steps(&app, &run)
+        .await
+        .iter()
+        .map(|step| (step.number(), step.node().unwrap_or_default().to_owned()))
+        .collect();
+    let mut recorded: Vec<&str> = Vec::new();
+    let history = invariants::history(&app, &run).await;
+    for row in &history {
+        if let WorkflowRunEvent::StepRecorded { step, .. } = &row.event {
+            let node = nodes[step].as_str();
+            if !recorded.contains(&node) {
+                recorded.push(node);
+            }
+        }
+    }
+    let without_a_task_run: Vec<&str> = siblings::DECLARED
+        .into_iter()
+        .filter(|node| !node.starts_with("task_"))
+        .collect();
+    // guarantee: G1
+    assert_eq!(
+        recorded, without_a_task_run,
+        "the records of the siblings that make no task run"
+    );
+
+    ledger::open_gate(&url, siblings::TURNS_GATE)
+        .await
+        .expect("open the gate of the turns");
+    let go = siblings::GO.with(siblings::GoPayload {
+        note: "go".to_owned(),
+    });
+    let signaled = app.signal(&run, go).await;
+    assert!(
+        matches!(&signaled, SignalOutcome::Signaled(_)),
+        "{signaled:?}"
+    );
+    let end = wait_for_end(&app, &run, STEP_BOUND)
+        .await
+        .unwrap_or_else(|failure| panic!("the siblings: {failure}"));
+    assert_eq!(end, siblings::turn("flow_last"));
+    invariants::check_workflow_end(&app, &run, RunEndKind::Completed, &completed_text(&end)).await;
+    invariants::check_effects_once(&url, &effect_set(&[("turn", &siblings::LIMITED)])).await;
+    let mut starts: BTreeMap<BodyKey, usize> = siblings::LIMITED
+        .iter()
+        .map(|node| (body_key("turn", node), 1))
+        .collect();
+    let _previous = starts.insert(body_key("gate", "s1"), 1);
+    invariants::check_body_starts(&url, &starts).await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}

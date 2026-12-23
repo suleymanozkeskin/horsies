@@ -23,13 +23,6 @@ fn columns<'a>(
     }
 }
 
-fn contract_text(error: BrokerError) -> String {
-    let BrokerError::HistoryReadContract(text) = error else {
-        panic!("expected a read contract error, got {error}");
-    };
-    text
-}
-
 #[test]
 fn a_target_without_a_limit_has_no_limit() {
     let no_limit = RegisteredLimitColumns {
@@ -103,41 +96,40 @@ fn a_whole_and_a_creating_run_limit_make_their_key_and_an_input_field_limit_name
 /// literal field name "key" where the limit stores its own field.
 #[test]
 fn a_limit_without_its_scope_name_or_key_field_is_a_defect() {
-    let no_scope = contract_text(
-        TargetRunLimit::of_columns(SUBJECT, columns(None, Some(LIMIT_NAME), None))
-            .expect_err("no scope"),
-    );
+    let no_scope = TargetRunLimit::of_columns(SUBJECT, columns(None, Some(LIMIT_NAME), None))
+        .expect_err("no scope")
+        .to_string();
     assert!(
         no_scope.contains("run limit 7 of task \"t.keyed\" has no scope"),
         "{no_scope}"
     );
-    let no_name = contract_text(
-        TargetRunLimit::of_columns(
-            SUBJECT,
-            columns(Some(RunLimitScope::WholeLimit), None, None),
-        )
-        .expect_err("no name"),
-    );
+    let no_name = TargetRunLimit::of_columns(
+        SUBJECT,
+        columns(Some(RunLimitScope::WholeLimit), None, None),
+    )
+    .expect_err("no name")
+    .to_string();
     assert!(no_name.contains("has no name"), "{no_name}");
-    let no_field = contract_text(
-        TargetRunLimit::of_columns(
-            SUBJECT,
-            columns(Some(RunLimitScope::InputField), Some(LIMIT_NAME), None),
-        )
-        .expect_err("no key field"),
-    );
+    let no_field = TargetRunLimit::of_columns(
+        SUBJECT,
+        columns(Some(RunLimitScope::InputField), Some(LIMIT_NAME), None),
+    )
+    .expect_err("no key field")
+    .to_string();
     assert!(no_field.contains("has no key field"), "{no_field}");
-    let unknown = contract_text(
-        TargetRunLimit::of_columns(
-            SUBJECT,
-            RegisteredLimitColumns {
-                run_limit_id: Some(LIMIT_ID),
-                scope: Some(9),
-                name: Some(LIMIT_NAME),
-                key_field: None,
-            },
-        )
-        .expect_err("unknown scope"),
+    let unknown = TargetRunLimit::of_columns(
+        SUBJECT,
+        RegisteredLimitColumns {
+            run_limit_id: Some(LIMIT_ID),
+            scope: Some(9),
+            name: Some(LIMIT_NAME),
+            key_field: None,
+        },
+    )
+    .expect_err("unknown scope")
+    .to_string();
+    assert!(
+        unknown.contains("has the scope 9, outside its CHECK"),
+        "{unknown}"
     );
-    assert!(unknown.contains("has the unknown scope 9"), "{unknown}");
 }

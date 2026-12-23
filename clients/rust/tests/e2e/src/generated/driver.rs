@@ -21,6 +21,8 @@ pub const TIME_UNIT_SECONDS: u64 = 3600;
 pub const SETTLE_STEP_SECONDS: u64 = 90;
 pub const SETTLE_ZONE_SECONDS: u64 = 20 * 60;
 pub const WINDOW_REAL_SECONDS_MAXIMUM: u64 = 5 * 60;
+/// The outside events of a window are sent this long before its start (the reason is in the Python `bounds.py`).
+pub const EVENT_HEADROOM_SECONDS: u64 = WINDOW_REAL_SECONDS_MAXIMUM;
 pub const RUN_TO_IDLE_REAL_SECONDS_MAXIMUM: u64 = 30;
 pub const IDLE_STEPS: usize = 5000;
 pub const MAX_WINDOWS: i64 = 12;
@@ -177,6 +179,7 @@ fn crash_point_of(text: &str) -> CrashPoint {
         "AFTER_END_COMMIT" => CrashPoint::AfterEndCommit,
         "AFTER_WAKE_UP_CLAIM_COMMIT" => CrashPoint::AfterWakeUpClaimCommit,
         "AFTER_WAKE_UP_BEGIN_COMMIT" => CrashPoint::AfterWakeUpBeginCommit,
+        "CHILD_PROCESS_DIES_IN_WAKE_UP" => CrashPoint::ChildProcessDiesInWakeUp,
         "BEFORE_WAKE_UP_SLICE_COMMIT" => CrashPoint::BeforeWakeUpSliceCommit,
         "AFTER_WAKE_UP_SLICE_COMMIT" => CrashPoint::AfterWakeUpSliceCommit,
         "AFTER_FRONTIER_COMMIT" => CrashPoint::AfterFrontierCommit,
@@ -837,24 +840,30 @@ pub async fn drive(
     let mut ended_all = false;
     for window in 0..MAX_WINDOWS {
         let window_started = Instant::now();
-        if window > 0 {
-            let target = base
-                + chrono::Duration::seconds(
-                    i64::try_from(TIME_UNIT_SECONDS * u64::try_from(window).unwrap_or(0))
-                        .unwrap_or(0),
-                );
-            jump_to(runtime, target, window).await?;
+        let window_start = base
+            + chrono::Duration::seconds(
+                i64::try_from(TIME_UNIT_SECONDS * u64::try_from(window).unwrap_or(0)).unwrap_or(0),
+            );
+        let window_events: Vec<(usize, &Event)> = case
+            .events
+            .iter()
+            .enumerate()
+            .filter(|(_, event)| event.window == window)
+            .collect();
+        if window > 0 && !window_events.is_empty() {
+            let event_time = window_start - Duration::from_secs(EVENT_HEADROOM_SECONDS);
+            jump_to(runtime, event_time, window).await?;
         }
-        for (index, event) in case.events.iter().enumerate() {
-            if event.window != window {
-                continue;
-            }
+        for (index, event) in &window_events {
             let report = if matches!(event.kind, EventKind::RepeatStart { .. }) {
-                repeat_start_live(runtime.app(), ops, case, index, event).await?
+                repeat_start_live(runtime.app(), ops, case, *index, event).await?
             } else {
-                send_event(runtime.app(), ops, index, event).await?
+                send_event(runtime.app(), ops, *index, event).await?
             };
             events.push(report);
+        }
+        if window > 0 {
+            jump_to(runtime, window_start, window).await?;
         }
         let settled = settle(runtime, &mut counter, window, window_started).await?;
         reports.push(settled);

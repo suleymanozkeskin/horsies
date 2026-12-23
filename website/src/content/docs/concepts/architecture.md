@@ -53,14 +53,14 @@ A worker describes its child processes with `SharedAsyncProcesses`, `SharedThrea
 - A write that makes a run claimable owes a notice on the doorbell of its claim route: a send, a retry, a workflow start, an armed wake-up, a queue resume. The notice is `NOTIFY` on `horsies_route_<route id>`. After the commit, the notice reaches the workers that serve the route.
 - A worker keeps one listener for all its routes. A notice that arrives wakes one claim turn. A burst of notices wakes the loop once.
 - A lost notice does not lose a run. The claim loop also claims on a safety poll every 5 seconds, and after a reconnect of the listener.
-- A task doorbell pre-empts a lingering wake-up only when a due attempt of its budget is still unclaimed. A doorbell that arrives after the claim that already seated the attempt does not suspend the wake-up whose step runs; the claim check excludes the runs that the worker holds.
+- A doorbell pre-empts a lingering wake-up only when a due attempt or a due wake-up of its budget is still unclaimed and no seat is free. A doorbell that arrives after the claim that already seated the work does not suspend the wake-up that waits for it; the claim check excludes the runs that the worker holds.
 - A claim takes a lease on the run. A worker that stops renewing the leases of its runs loses them: see Liveness below.
 
 ## Liveness and Recovery
 
 - The worker parent writes a heartbeat every `beat_interval` from a dedicated OS thread with its own connection. A stall of task code, of the async runtime or of the main connection pool does not stop it.
 - A second thread watches the clock that does not jump with a host suspend. A worker that has had no committed beat for `self_stop_after` stops itself, before its leases expire.
-- A reaper declares a worker dead after the death span with no beat. The death span is `self_stop_after` plus `beat_interval` plus the child kill wait plus `liveness_margin`. Recovery then takes over the work of that worker. The fencing token of each attempt stops the old attempt from writing after its replacement started. See [Fencing Token](/horsies/concepts/fencing-token/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
+- A reaper declares a worker dead after the death span of that worker with no beat. The death span is `self_stop_after` plus `beat_interval` plus the child kill wait plus `liveness_margin`. Recovery then takes over the work of that worker. The fencing token of each attempt stops the old attempt from writing after its replacement started. See [Fencing Token](/horsies/concepts/fencing-token/) and [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
 - All times that decide a lease or a deadline are database times.
 
 ## Workflows

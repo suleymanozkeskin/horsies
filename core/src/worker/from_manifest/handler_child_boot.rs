@@ -27,6 +27,7 @@ use std::sync::Arc;
 use super::worker_telemetry::{HandlerChildInputs, HandlerChildNeed};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::pools::BrokerPools;
+use crate::client::SendsAndStarts;
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::children::ChildLaunch;
 use crate::worker::executor::handler_child::{
@@ -38,7 +39,7 @@ use crate::worker::executor::placement::ChildCpus;
 use crate::worker::executor::protocol::{
     ChildKind, InitFrame, NoticeForwarding, StoredValueLimitBytes,
 };
-use crate::worker::executor::supervisor::notice_route::NoticeRoute;
+use crate::worker::executor::supervisor::notice_route::{FeedBell, NoticeRoute};
 use crate::worker::executor::supervisor::{SpawnerHandle, CHILD_KILL_WAIT};
 use crate::worker_manifest::{EventHandlers, WorkerEndedSpans};
 
@@ -98,11 +99,14 @@ impl NoticePipeline {
         }
     }
 
-    /// Where the `notice_events` frames of the children go.
-    pub(super) fn route(&self) -> NoticeRoute {
+    /// Where the `notice_events` frames of the children go, and the bell
+    /// `feed` of their `feed_written` frames.
+    pub(super) fn route(&self, feed: Arc<dyn FeedBell>) -> NoticeRoute {
         match self {
-            Self::NoHandlers => NoticeRoute::Dropped,
-            Self::Running(running) => NoticeRoute::To(Arc::clone(&running.forwarder) as _),
+            Self::NoHandlers => NoticeRoute::Bell(feed),
+            Self::Running(running) => {
+                NoticeRoute::SinkAndBell(Arc::clone(&running.forwarder) as _, feed)
+            }
         }
     }
 
@@ -130,6 +134,7 @@ pub(super) struct HandlerChildStart<'a> {
     pub(super) need: HandlerChildNeed,
     pub(super) launch: &'a ChildLaunch,
     pub(super) stored_value_limit: StoredValueLimitBytes,
+    pub(super) sends_and_starts: SendsAndStarts,
     pub(super) cpus: ChildCpus,
     pub(super) spawner: SpawnerHandle,
 }
@@ -148,6 +153,7 @@ pub enum HandlerChildEnd {
 fn handler_init(
     launch: &ChildLaunch,
     stored_value_limit: StoredValueLimitBytes,
+    sends_and_starts: SendsAndStarts,
     ended_spans: WorkerEndedSpans,
 ) -> InitFrame {
     InitFrame {
@@ -158,6 +164,7 @@ fn handler_init(
         child_kind: ChildKind::Handler,
         start_hook: launch.start_hook,
         stored_value_limit,
+        sends_and_starts,
         notice_forwarding: NoticeForwarding::NotForwarded,
         ended_spans,
     }
@@ -178,7 +185,12 @@ impl HandlerChildParts {
                 } = *inputs;
                 let config = HandlerChildConfig {
                     command: start.launch.command.clone(),
-                    init: handler_init(start.launch, start.stored_value_limit, ended_spans_setting),
+                    init: handler_init(
+                        start.launch,
+                        start.stored_value_limit,
+                        start.sends_and_starts,
+                        ended_spans_setting,
+                    ),
                     cpus: start.cpus,
                     kill_wait: CHILD_KILL_WAIT,
                     bounds: HandlerChildBounds::WORKER,

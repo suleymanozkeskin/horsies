@@ -24,7 +24,7 @@ use crate::broker::PoolProfile;
 use crate::check::CheckedClient;
 use crate::client::config::CheckedWorker;
 use crate::client::SchedulerSettings;
-use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::config::app_databases::AppDatabases;
 use crate::core::value_codec::NoValueCodec;
 use crate::core::{PostgresConfig, PostgresConfigError};
 use crate::db::{PoolRole, PoolSizingError};
@@ -298,8 +298,7 @@ fn config_data(sends_and_starts: SendsAndStarts) -> ClientConfigData {
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url("postgresql://u@h/d"),
         ),
-        app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
-            .expect("no app database is a valid set"),
+        app_databases: BTreeMap::new(),
         worker: WorkerChoice::NoWorker,
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
@@ -320,7 +319,12 @@ fn checked_inputs_give_back_the_config_the_family_and_the_code() {
     let data = config_data(SendsAndStarts::TurnedOff);
     let connect =
         ConnectInputs::parse(&data.database, PoolProfile::Producer).expect("a plain URL parses");
-    let config = ClientConfig::of_checked(data, connect, CheckedWorker::NoWorker);
+    let config = ClientConfig::of_checked(
+        data,
+        connect,
+        AppDatabases::none().manifest(),
+        CheckedWorker::NoWorker,
+    );
     let code = AppCode::new(AppCodeParts {
         tasks: crate::core::TaskRegistry::new(),
         database_steps: BTreeMap::new(),
@@ -381,15 +385,15 @@ fn echo_send(priority: i64) -> crate::operations::wire::families::sends::request
     }
 }
 
-/// A typed request passes the reader of the wire in `ClientCore::build`: a
-/// value outside its v9 bound is the `InvalidCall` of a wire call, with its
+/// A typed request passes the reader of the wire in `ClientCore::run_request`:
+/// a value outside its v9 bound is the `InvalidCall` of a wire call, with its
 /// argument, before any connect.
 #[tokio::test]
 async fn a_typed_send_with_a_priority_outside_its_bound_is_refused_before_any_connect() {
     use crate::operations::sends::task_send::SendTask;
     let client = unconnected_client();
     let refused = client
-        .build::<SendTask>(echo_send(500), CallForm::Async)
+        .run_request::<SendTask>(echo_send(500), CallForm::Async, CallGiveUp::AppDefault)
         .await
         .expect_err("the priority is outside 1..=100");
     assert_eq!(
@@ -403,7 +407,7 @@ async fn a_typed_send_with_a_priority_outside_its_bound_is_refused_before_any_co
 }
 
 /// `ClientCore::build_caller` reads its typed request back as
-/// `ClientCore::build` does.
+/// `ClientCore::run_request` does.
 #[tokio::test]
 async fn a_typed_caller_send_with_a_priority_outside_its_bound_is_refused_before_any_connect() {
     use crate::operations::caller::task_send::SendTaskInCaller;
@@ -447,7 +451,7 @@ async fn a_typed_build_refusal_names_its_subject_target() {
         &crate::refusal::RegisteredName::new("t.echo".to_owned()).expect("a short name"),
     );
     let app_refused = client
-        .build::<SendTask>(echo_send(500), CallForm::Async)
+        .run_request::<SendTask>(echo_send(500), CallForm::Async, CallGiveUp::AppDefault)
         .await
         .expect_err("the priority is outside 1..=100");
     assert!(matches!(app_refused.kind, RefusalKind::InvalidCall { .. }));
@@ -597,6 +601,23 @@ fn a_database_length_with_a_part_below_one_microsecond_is_refused_with_its_field
         ConnectInputsRefused::Duration {
             field: DatabaseDurationField::AcquireTimeout,
             cause: DurationSettingRefused::NotWholeUnits,
+        }
+    ));
+}
+
+#[test]
+fn a_wait_of_zero_for_a_connection_is_refused_with_its_field() {
+    let settings = DatabaseSettings {
+        acquire_timeout: Duration::ZERO,
+        ..default_database_settings()
+    };
+    let refused = ConnectInputs::parse(&settings, PoolProfile::Producer)
+        .expect_err("no call could get a connection");
+    assert!(matches!(
+        refused,
+        ConnectInputsRefused::Duration {
+            field: DatabaseDurationField::AcquireTimeout,
+            cause: DurationSettingRefused::NotAboveZero,
         }
     ));
 }

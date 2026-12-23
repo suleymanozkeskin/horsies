@@ -1,21 +1,23 @@
 //! Pre-codec 128-bit request digest derivation for root workflow starts.
 //!
 //! Computes `horsies_workflow_runs.request_digest` strictly over plain canonical
-//! input bytes and logical start options BEFORE any [`crate::ValueCodec`]
-//! encoding, excluding ephemeral call metadata (`workflow_run_id`, `started_at`,
-//! `trace`) so identical keyed starts replay deterministically regardless of
-//! codec nonces or client timestamps.
+//! input bytes and the options that the caller gave, BEFORE any
+//! [`crate::ValueCodec`] encoding. What a definition fills (the version, the
+//! run limit, a retention that the call left out) and the facts of one call
+//! (`workflow_run_id`, `started_at`, `trace`) are not in it, so the same keyed
+//! start is the same request after a deploy, and whatever the codec does.
 
 use uuid::Uuid;
 
+use crate::core::history::enqueue::push_given_option;
 use crate::core::history::identity::fingerprint::workflow_request_digest;
 use crate::workflow_engine::start::{WorkflowStartDeadline, WorkflowStartDue, WorkflowStartItem};
 
-/// Deterministic binary encoding of logical root-start options (excluding
-/// ephemeral `workflow_run_id`, `started_at`, and `trace`).
+/// The binary form of the options that the caller of a start gave. Each option
+/// that the caller left out has its own mark.
 pub(crate) fn encode_workflow_start_options_fingerprint(item: &WorkflowStartItem) -> Vec<u8> {
     let mut out = Vec::with_capacity(64);
-    out.extend_from_slice(&item.retention_class_id.to_be_bytes());
+    push_given_option(&mut out, item.retention_class_id, item.retention_source);
     match item.priority_override {
         None => out.push(0),
         Some(priority) => {
@@ -46,34 +48,14 @@ pub(crate) fn encode_workflow_start_options_fingerprint(item: &WorkflowStartItem
         }
         WorkflowStartDeadline::NoDeadline => out.push(3),
     }
-    match &item.declared_run_limit {
-        None => out.push(0),
-        Some(limit) => {
-            out.push(1);
-            out.extend_from_slice(&(limit.limit_name.len() as u32).to_be_bytes());
-            out.extend_from_slice(limit.limit_name.as_bytes());
-            out.extend_from_slice(&limit.keying.scope().as_i16().to_be_bytes());
-            out.extend_from_slice(limit.limit_key_digest.as_bytes());
-        }
-    }
     out
 }
 
 /// Computes the 128-bit domain-separated `request_digest` for a root workflow
 /// start strictly over plain canonical bytes before [`crate::ValueCodec`] framing.
-///
-/// When `item.version` is `None` (resolve latest registered version at start
-/// time), version `0` is hashed so the pre-codec digest stays deterministic and
-/// distinct from any pinned version (`>= 1`).
 pub fn compute_workflow_start_digest(item: &WorkflowStartItem) -> Uuid {
     let options_fp = encode_workflow_start_options_fingerprint(item);
-    let version_code = item.version.unwrap_or(0);
-    workflow_request_digest(
-        &item.workflow_name,
-        version_code,
-        &item.plain_input,
-        &options_fp,
-    )
+    workflow_request_digest(&item.workflow_name, &item.plain_input, &options_fp)
 }
 
 #[cfg(test)]
@@ -83,11 +65,11 @@ mod tests {
     use chrono::Utc;
 
     use super::*;
-    use crate::core::history::enqueue::DeclaredRunLimitBinding;
+    use crate::core::history::enqueue::{DeclaredRunLimitBinding, OptionSource};
     use crate::workflow_engine::start::WorkflowStartTrace;
 
     #[test]
-    fn digest_ignores_ephemeral_fields_and_distinguishes_logical_options() {
+    fn the_digest_holds_the_input_and_the_given_options_and_nothing_that_a_definition_fills() {
         let base = WorkflowStartItem::new("orders.flow", Some(1), 1, br#"{"id":42}"#.to_vec());
         let mut with_ephemerals = base.clone();
         with_ephemerals.workflow_run_id = Some(Uuid::from_u128(99));
@@ -104,13 +86,21 @@ mod tests {
         other_input.plain_input = br#"{"id":43}"#.to_vec();
         assert_ne!(d_base, compute_workflow_start_digest(&other_input));
 
-        let mut other_version = base.clone();
-        other_version.version = Some(2);
-        assert_ne!(d_base, compute_workflow_start_digest(&other_version));
+        let mut after_a_deploy = base.clone();
+        after_a_deploy.version = Some(2);
+        after_a_deploy.retention_class_id = 9;
+        after_a_deploy.declared_run_limit = Some(DeclaredRunLimitBinding::whole("orders.limit"));
+        assert_eq!(d_base, compute_workflow_start_digest(&after_a_deploy));
 
-        let mut latest_version = base.clone();
-        latest_version.version = None;
-        assert_ne!(d_base, compute_workflow_start_digest(&latest_version));
+        let mut given_retention = base.clone();
+        given_retention.retention_source = OptionSource::Caller;
+        assert_ne!(d_base, compute_workflow_start_digest(&given_retention));
+        given_retention.retention_class_id = 9;
+        assert_ne!(d_base, compute_workflow_start_digest(&given_retention));
+
+        let mut given_priority = base.clone();
+        given_priority.priority_override = Some(7);
+        assert_ne!(d_base, compute_workflow_start_digest(&given_priority));
 
         let mut delayed = base.clone();
         delayed.due = WorkflowStartDue::AfterDelay(Duration::from_secs(30));
@@ -127,33 +117,21 @@ mod tests {
             compute_workflow_start_digest(&with_deadline),
             compute_workflow_start_digest(&without_deadline)
         );
-
-        let mut with_limit = base.clone();
-        with_limit.declared_run_limit = Some(DeclaredRunLimitBinding::whole("orders.limit"));
-        assert_ne!(d_base, compute_workflow_start_digest(&with_limit));
     }
 
     /// The options encoding and the digest of fixed starts, computed outside
     /// this code from the framing of [`digest_plain_bytes`]: a change of
-    /// either turns every repeat of a keyed start that an earlier release
-    /// stored into a conflict.
+    /// either turns every repeat of a stored keyed start into a conflict.
     #[test]
-    fn a_fixed_start_keeps_its_released_options_encoding_and_digest() {
+    fn a_fixed_start_keeps_its_options_encoding_and_digest() {
         let base = WorkflowStartItem::new("orders.flow", Some(1), 1, br#"{"id":42}"#.to_vec());
         assert_eq!(
             encode_workflow_start_options_fingerprint(&base),
-            [0_u8, 1, 0, 0, 0, 0]
+            [0_u8, 0, 0, 0]
         );
         assert_eq!(
             compute_workflow_start_digest(&base),
-            Uuid::parse_str("df4dd610-4f7c-35d6-f6dd-9e2a40af933c").unwrap()
-        );
-
-        let mut latest = base.clone();
-        latest.version = None;
-        assert_eq!(
-            compute_workflow_start_digest(&latest),
-            Uuid::parse_str("8e0102a2-ded4-0f6d-dccf-506d2230d434").unwrap()
+            Uuid::parse_str("d736a1f1-dcd4-f6c0-2397-da47289149ef").unwrap()
         );
 
         let mut delayed = base.clone();
@@ -161,14 +139,11 @@ mod tests {
         delayed.due = WorkflowStartDue::AfterDelay(Duration::from_secs(30));
         assert_eq!(
             encode_workflow_start_options_fingerprint(&delayed),
-            [
-                0_u8, 1, 1, 0, 7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0xc9, 0xc3, 0x80, 0,
-                0
-            ]
+            [0_u8, 1, 0, 7, 2, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x01, 0xc9, 0xc3, 0x80, 0]
         );
         assert_eq!(
             compute_workflow_start_digest(&delayed),
-            Uuid::parse_str("d00412dc-cfa4-dff9-ce03-f1b935692852").unwrap()
+            Uuid::parse_str("fc91d191-5e5f-91a4-b0b3-acd280f7c64d").unwrap()
         );
     }
 }

@@ -1,0 +1,111 @@
+//! The first statement of a call on a transaction of the horsies database: the
+//! clock and the registered limit of a stored value, and the installation that
+//! the transaction is on.
+//!
+//! The caller chooses the connection of its transaction, so a call of a client
+//! can meet a horsies database that is not the one of the client. The statement
+//! reads the installation id of the database that it runs on, and the call goes
+//! on only when that is the installation of its client
+//! ([`CallerRun::of_client`]): no other statement of the call runs on another
+//! one. Each call needs the clock and the limit, so the check costs no round
+//! trip.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use uuid::Uuid;
+
+use crate::broker::installation::{InstallationId, RecordedInstallation};
+use crate::core::history::identity::call_clock::CallClock;
+use crate::core::history::rerun::{
+    CallerColumn, CallerStatement, CallerTransaction, CallerType, RowShape,
+};
+use crate::db::TypedStatement;
+use crate::operations::caller::runner::{CallerRun, CallerTxError};
+use crate::operations::caller::values::{column, read, read_opt};
+
+/// The settings and the installation have at most one row each, so the
+/// statement gives one row in every state of the database.
+static READ_CALLER_CLOCK: TypedStatement = TypedStatement::new(
+    "caller_read_clock",
+    "SELECT \
+         horsies.horsies_now() AS db_now, \
+         horsies.horsies_clock_timestamp() AS called_at, \
+         cs.stored_value_limit, \
+         i.installation_id \
+     FROM (SELECT 1) AS _probe \
+     LEFT JOIN horsies.horsies_cluster_settings cs ON true \
+     LEFT JOIN horsies.horsies_installation i ON true",
+    &[],
+);
+
+static CLOCK_COLUMNS: &[CallerColumn] = &[
+    column("db_now", CallerType::Timestamptz),
+    column("called_at", CallerType::Timestamptz),
+    column("stored_value_limit", CallerType::Int8),
+    column("installation_id", CallerType::Uuid),
+];
+
+/// What the first statement of a call read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CallerClock {
+    /// The clock of the database at the call.
+    pub(crate) now: CallClock,
+    /// The registered limit of a stored value in bytes; none when the cluster
+    /// settings are not registered.
+    pub(crate) stored_value_limit: Option<i64>,
+}
+
+impl<T: CallerTransaction> CallerRun<'_, T> {
+    /// Reads the clock and the value limit of a call. It is the first
+    /// statement of the call, and it writes nothing.
+    ///
+    /// Errors: as [`CallerRun::one`]; [`CallerTxError::OtherInstallation`]
+    /// when a call of a client is on another horsies database than the client;
+    /// [`CallerTxError::InstallationNotRead`] when the client could not tell.
+    pub(crate) async fn read_clock(&mut self) -> Result<CallerClock, CallerTxError> {
+        let statement = CallerStatement::with_shape(
+            &READ_CALLER_CLOCK,
+            Vec::new(),
+            CLOCK_COLUMNS,
+            RowShape::One,
+        )?;
+        let row = self.one(&statement).await?;
+        let installation: Option<Uuid> = read_opt(&row, &statement, "installation_id")?;
+        let found = match installation {
+            Some(id) => RecordedInstallation::Recorded(InstallationId::from_uuid(id)),
+            None => RecordedInstallation::NotRecorded,
+        };
+        self.made_by().admits(found).await?;
+        Ok(CallerClock {
+            now: CallClock {
+                transaction_start: read(&row, &statement, "db_now")?,
+                called_at: read(&row, &statement, "called_at")?,
+            },
+            stored_value_limit: read_opt(&row, &statement, "stored_value_limit")?,
+        })
+    }
+}
+
+#[cfg(test)]
+/// The statement of this module, for the declared-column check of the test
+/// adapter.
+pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
+    let statement = &READ_CALLER_CLOCK;
+    let built = crate::core::history::rerun::caller::with_ignored_parameters(
+        statement,
+        CLOCK_COLUMNS,
+        RowShape::One,
+    )
+    .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()));
+    vec![built]
+}
+
+#[cfg(test)]
+mod tests;

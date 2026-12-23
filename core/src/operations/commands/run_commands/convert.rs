@@ -20,14 +20,16 @@ use crate::broker::terminalization::TerminalizationError;
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowReadError};
 use crate::catalog::DeployCode;
 use crate::operations::commands::support::record_lost_to_retention;
+use crate::operations::sends::signals::convert::send_failure;
 use crate::operations::CallSite;
 use crate::refusal::convert::database::defect;
 use crate::refusal::{
-    ContractDefect, CoreComponent, CurrentQuarantine, DefectCause, Failure, RefusalKind, RefusalOf,
-    RegisteredName, RunId, RunStateCode, StoredWhat, TaskRunId, WorkflowRunId,
+    ContractDefect, CoreComponent, CurrentQuarantine, DefectCause, Failure, NameKind, NamedTarget,
+    RefusalKind, RefusalOf, RegisteredName, RunId, RunStateCode, StoredWhat, TaskRunId,
+    WorkflowRunId,
 };
 use crate::workflow_engine::lifecycle::{CommandError, CommandRefusal};
-use crate::workflow_engine::signals::{EndRequestError, EndRequestRefusal};
+use crate::workflow_engine::signals::{EndRequestError, EndRequestRefusal, SignalRefusal};
 
 /// An error of a command on the run `run`.
 #[derive(Debug)]
@@ -43,6 +45,14 @@ fn typed_value_refused() -> Failure {
             what: ContractDefect::TypedValueRefusedByBroker,
         },
         CoreComponent::Conversion,
+    )
+}
+
+/// The refusal of a command id that names another command.
+fn command_id_reused() -> Failure {
+    Failure::refused(
+        RefusalKind::CommandIdReused,
+        "the command id was used for another command",
     )
 }
 
@@ -89,6 +99,24 @@ pub(crate) fn locate_failure(error: WorkflowReadError, site: &CallSite) -> Failu
     }
 }
 
+/// The refusal of a command that names a run of a durable function, for a run
+/// of the graph `found`; `command` is the command in words. Pure.
+fn graph_run_failure(found: RegisteredName, command: &str) -> Failure {
+    let detail = format!(
+        "the run is a run of the graph {}; {command} takes a run of a durable function",
+        found.as_str()
+    );
+    Failure::refused(
+        RefusalKind::RunOfAnotherDefinition {
+            found: NamedTarget {
+                kind: NameKind::Workflow,
+                name: found,
+            },
+        },
+        &detail,
+    )
+}
+
 /// The refusal that the state of a workflow run gives to a command.
 fn refusal_failure(refusal: CommandRefusal, run: RunId) -> Failure {
     let detail = format!("{refusal:?}");
@@ -116,8 +144,8 @@ fn refusal_failure(refusal: CommandRefusal, run: RunId) -> Failure {
         CommandRefusal::RequestRecordLostToRetention { .. } => {
             record_lost_to_retention(Some(run), &detail)
         }
-        CommandRefusal::VersionMoveOfGraphRun => {
-            Failure::refused(RefusalKind::VersionMoveOfGraphRun, &detail)
+        CommandRefusal::RunOfAnotherDefinition { found } => {
+            graph_run_failure(found, "a version move")
         }
         CommandRefusal::VersionNotRegistered { .. } => Failure::refused(
             RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
@@ -145,6 +173,7 @@ impl RefusalOf for OnRun<CommandError> {
             CommandError::Refused(refusal) => refusal_failure(refusal, run),
             CommandError::Absent(reason) => absence_failure(reason),
             CommandError::Invalid(_) => typed_value_refused(),
+            CommandError::CommandIdReused { .. } => command_id_reused(),
             CommandError::OutcomeUnknown { source, .. } => source.failure(site),
             CommandError::Broker(broker) => broker.failure(site),
         }
@@ -193,23 +222,45 @@ impl RefusalOf for OnRun<EndRequestError> {
             EndRequestError::Refused(refusal) => end_refusal_failure(refusal, run),
             EndRequestError::Absent(reason) => absence_failure(reason),
             EndRequestError::Invalid(_) => typed_value_refused(),
-            EndRequestError::CommandIdReused { .. } => Failure::refused(
-                RefusalKind::CommandIdReused,
-                "the command id was used for another command",
-            ),
+            EndRequestError::CommandIdReused { .. } => command_id_reused(),
             EndRequestError::ReservedSignalNotRegistered { .. } => Failure::refused(
                 RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
                 "the reserved end request signal is not registered for the workflow",
             ),
-            EndRequestError::SignalRefused(_) | EndRequestError::Signal(_) => defect(
-                DefectCause::ContractBroken {
-                    what: ContractDefect::EndRequestSignalRefused,
-                },
-                CoreComponent::Conversion,
-            ),
+            EndRequestError::SignalRefused(refusal) => end_signal_refusal_failure(&refusal),
+            EndRequestError::Signal(error) => send_failure(error, site),
             EndRequestError::OutcomeUnknown { source, .. } => source.failure(site),
             EndRequestError::Broker(broker) => broker.failure(site),
         }
+    }
+}
+
+/// The failure of an end request whose signal was refused. The end request holds
+/// the lock of the run, checked its state and is the first one of the run, so
+/// only the size of the signal can refuse it: the signal holds the reason.
+fn end_signal_refusal_failure(refusal: &SignalRefusal) -> Failure {
+    match refusal {
+        SignalRefusal::PayloadOverLimit {
+            stored_bytes,
+            limit_bytes,
+        } => Failure::refused(
+            RefusalKind::Deploy(DeployCode::ValueOverRegisteredLimit),
+            &format!(
+                "the end request with its reason is {stored_bytes} stored bytes; the registered \
+                 limit of a stored value is {limit_bytes}"
+            ),
+        ),
+        SignalRefusal::RunEnding
+        | SignalRefusal::RunEnded { .. }
+        | SignalRefusal::RunOfAnotherDefinition { .. }
+        | SignalRefusal::NotDeclared
+        | SignalRefusal::BufferFull { .. }
+        | SignalRefusal::DedupKeyConflict { .. } => defect(
+            DefectCause::ContractBroken {
+                what: ContractDefect::EndRequestSignalRefused,
+            },
+            CoreComponent::Conversion,
+        ),
     }
 }
 
@@ -217,8 +268,8 @@ impl RefusalOf for OnRun<EndRequestError> {
 fn end_refusal_failure(refusal: EndRequestRefusal, run: RunId) -> Failure {
     let detail = format!("{refusal:?}");
     match refusal {
-        EndRequestRefusal::GraphRunRefusesEndRequest => {
-            Failure::refused(RefusalKind::GraphRunRefusesEndRequest, &detail)
+        EndRequestRefusal::RunOfAnotherDefinition { found } => {
+            graph_run_failure(found, "an end request")
         }
         EndRequestRefusal::NotAllowedInState { state } => Failure::refused(
             RefusalKind::CommandNotAllowedInState {
@@ -299,6 +350,7 @@ pub(crate) fn cancel_outcome(
         CancelTaskRunOutcome::CommandOnOwnRun => {
             Err(Failure::refused(RefusalKind::CommandOnOwnRun, &detail))
         }
+        CancelTaskRunOutcome::CommandIdReused { .. } => Err(command_id_reused()),
         CancelTaskRunOutcome::RequestRecordLostToRetention { .. } => {
             Err(record_lost_to_retention(Some(id), &detail))
         }

@@ -11,6 +11,7 @@
 // `none` is a worker with no fault.
 
 import { readFileSync, writeFileSync } from "node:fs";
+import path from "node:path";
 
 import {
   Duration,
@@ -198,6 +199,13 @@ export function program(mode: Mode): Program {
   return result;
 }
 
+/** The file, beside the budget file, that a hook which fails writes the pid of its process to. */
+export const HOOK_PID_FILE = "hook_pid";
+
+function recordHookProcess(budgetPath: string): void {
+  writeFileSync(path.join(path.dirname(budgetPath), HOOK_PID_FILE), String(process.pid), { encoding: "ascii" });
+}
+
 /** The child start hook of a fault that the hook injects; undefined for the faults that it does not. */
 function startHook(fault: BootFault): ChildProcessStart | undefined {
   const budgetPath = process.env[BUDGET_VARIABLE] ?? "";
@@ -207,6 +215,7 @@ function startHook(fault: BootFault): ChildProcessStart | undefined {
       return {
         run: async () => {
           if (takeOneFailure(budgetPath)) {
+            recordHookProcess(budgetPath);
             throw new Error("boot fault: the start hook failed on purpose");
           }
         },
@@ -216,6 +225,7 @@ function startHook(fault: BootFault): ChildProcessStart | undefined {
       return {
         run: async () => {
           if (takeOneFailure(budgetPath)) {
+            recordHookProcess(budgetPath);
             blockEventLoop(HANG_SECONDS);
           }
         },

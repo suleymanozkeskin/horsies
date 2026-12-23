@@ -272,8 +272,8 @@ SELECT z57_check('K4 an ended key has its expiry and its end kind; an open key h
 -- E: graphs refuse request_end; the end request of a durable function run
 ------------------------------------------------------------------------------------------------------------------------
 SELECT z57_run(z57_id('g1'), 1::smallint, 1, 3);
-SELECT z57_check('E1a request_end on a graph run refuses GRAPH_RUN_REFUSES_END_REQUEST',
-    z57_request_end(z57_id('g1'), interval '1 hour', uuidv7()) = 'refused: GRAPH_RUN_REFUSES_END_REQUEST (nothing written)');
+SELECT z57_check('E1a request_end on a graph run refuses RUN_OF_ANOTHER_DEFINITION',
+    z57_request_end(z57_id('g1'), interval '1 hour', uuidv7()) = 'refused: RUN_OF_ANOTHER_DEFINITION (nothing written)');
 SELECT z57_check('E1b the refusal wrote nothing: no signal, no command row, no end window',
     NOT EXISTS (SELECT 1 FROM horsies_workflow_run_signals WHERE workflow_run_id = z57_id('g1'))
     AND NOT EXISTS (SELECT 1 FROM horsies_operator_commands WHERE subject_id = z57_id('g1'))
@@ -400,7 +400,7 @@ SELECT z57_check('the foreign key refuses a hook target of a version that does n
 
 ------------------------------------------------------------------------------------------------------------------------
 -- R: horsies_limit_wait_cycle follows the edges of the source versions only: the
--- newest version of each workflow and every version with a row in horsies_worker_workflow_versions; an edge of kind 1
+-- versions with a row in horsies_worker_workflow_versions; an edge of kind 1
 -- to a workflow reaches the versions at or above its lowest_target_version, an edge of kind 2 every version; the
 -- edges of a target count only when the target is a source too. Each case rolls back.
 ------------------------------------------------------------------------------------------------------------------------

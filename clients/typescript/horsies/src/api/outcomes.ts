@@ -52,6 +52,12 @@ export const FAILED_OUTCOME_KINDS: ReadonlySet<string> = new Set([
  * never looked at ends the body with `UNHANDLED_MAYBE_OUTCOME`, never with `UNHANDLED_FAILED_OUTCOME`. */
 export const MAYBE_OUTCOME_KINDS: ReadonlySet<string> = new Set([...FAILED_OUTCOME_KINDS].filter((kind) => kind.startsWith("MAYBE_")));
 
+/** The kinds of the answers of `ctx.waitFirst`, by the position of the member that came first. `value` of such an answer
+ * is the answer of that member. */
+export const NUMBERED_ANSWER_KINDS = ["FIRST", "SECOND", "THIRD", "FOURTH", "FIFTH", "SIXTH", "SEVENTH", "EIGHTH"] as const;
+
+const NUMBERED_ANSWERS: ReadonlySet<string> = new Set(NUMBERED_ANSWER_KINDS);
+
 /** An outcome that a body made and has not looked at yet. */
 export interface UnlookedOutcome {
   readonly kind: string;
@@ -217,8 +223,12 @@ export function reasonOf<R extends Reason>(refusal: { readonly ok: false } & obj
   return reason as unknown as R;
 }
 
-/** Marks that the code looked at `outcome` and drops it. A value with no `kind` is dropped as it is. */
+/** Marks that the code looked at `outcome` and drops it. A numbered answer of `ctx.waitFirst` drops the answer of its member
+ * with it. A value with no `kind` is dropped as it is. */
 export function ignoreOutcome(outcome: { readonly kind: string }): void {
   // Reading `kind` runs the getter that marks the outcome.
-  void outcome.kind;
+  if (NUMBERED_ANSWERS.has(outcome.kind)) {
+    // SAFETY: a numbered answer holds the answer of its member in `value`, and an answer is an outcome with a `kind`.
+    void (outcome as { readonly kind: string; readonly value?: { readonly kind: string } }).value?.kind;
+  }
 }

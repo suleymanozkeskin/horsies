@@ -17,6 +17,7 @@ use horsies::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::ledger;
 use crate::liveness::{MAX_DRAIN_TIME, WAKE_UP_CRASH_LIMIT};
 use crate::mod_helpers::{scenario_liveness, shared_spec};
 use crate::programs::common::{
@@ -92,8 +93,9 @@ fn loss_retry() -> Retry<NoError> {
     Retry::fixed(RENDER_RETRY_ATTEMPTS, RETRY_DELAY).on_built_in(&LOSS_CODES)
 }
 
-/// Fork a helper that holds the descriptors of this process and sleeps, write its pid to the helper folder, then kill
-/// this process with SIGKILL. Never returns.
+/// Fork a helper that holds the descriptors of this process and sleeps, write a marker file to the helper folder, then
+/// kill this process with SIGKILL. The file is named by the helper's pid and holds the pid of this process and the
+/// database time of the kill, one per line. Never returns.
 fn fork_helper_then_die() -> ! {
     let folder = std::env::var(HELPER_FOLDER_VARIABLE).expect("the helper folder variable");
     // SAFETY: fork creates the helper process; the helper calls only libc functions and exits.
@@ -113,7 +115,9 @@ fn fork_helper_then_die() -> ! {
     // SAFETY: getpid reads the process id only; kill signals this process only.
     let pid = unsafe { libc::getpid() };
     let marker = std::path::Path::new(&folder).join(helper.to_string());
-    std::fs::write(&marker, pid.to_string()).expect("write the helper marker");
+    let killed_at = ledger::database_time_blocking().expect("the database time of the kill");
+    std::fs::write(&marker, format!("{pid}\n{}", killed_at.to_rfc3339()))
+        .expect("write the helper marker");
     let _result = unsafe { libc::kill(pid, libc::SIGKILL) };
     loop {
         let _paused = unsafe { libc::pause() };

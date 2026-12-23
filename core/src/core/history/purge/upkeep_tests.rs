@@ -1,0 +1,240 @@
+//! The upkeep of a purging leaf on PostgreSQL 18.2: an index build that waits
+//! for an older transaction of the database is held there, and the tests look
+//! at what another worker, a short default `statement_timeout`, and a caller
+//! that stops do to it.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio_postgres::Client;
+
+use super::leaf_sql::{INDEX_ENDED_SUFFIX, TASK_RUN_ENDS};
+use super::pass_tests::{leaf_of, pinned_days};
+use super::test_fixture::range_id_of;
+use super::tests::plain_rows_of;
+use super::{run_purge_pass, PurgeOptions, PurgePassReport, PurgePlaces, RangePurgeOutcome};
+use crate::broker::core_rows::StatementLog;
+use crate::broker::pools::session_core_pool_for_test_url;
+use crate::core::history::errors::HistoryError;
+use crate::db::CorePool;
+use crate::test_support::task_send_fixture::TaskSendFixture;
+
+/// The longest time that a test waits for a state of the server.
+const STATE_WAIT_LIMIT: Duration = Duration::from_secs(30);
+/// The pause between two reads of the state of the server.
+const POLL: Duration = Duration::from_millis(20);
+
+/// A backend of the database runs an index build now.
+const BUILD_RUNS: &str = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+     WHERE datname = current_database() AND state = 'active' \
+       AND query LIKE 'CREATE INDEX CONCURRENTLY%')";
+
+/// A backend of the database has run one index build for three seconds.
+const BUILD_RAN_THREE_SECONDS: &str = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+     WHERE datname = current_database() AND state = 'active' \
+       AND query LIKE 'CREATE INDEX CONCURRENTLY%' \
+       AND clock_timestamp() - query_start > interval '3 seconds')";
+
+/// A backend of the database waits for the lock of a leaf to drop an index.
+const DROP_WAITS: &str = "SELECT EXISTS (SELECT 1 FROM pg_stat_activity \
+     WHERE datname = current_database() AND wait_event_type = 'Lock' \
+       AND query LIKE 'DROP INDEX CONCURRENTLY%')";
+
+/// Whether `condition`, a query of one boolean, holds now.
+async fn holds(observer: &Client, condition: &str) -> bool {
+    observer
+        .query_one(condition, &[])
+        .await
+        .expect("read the state of the server")
+        .get(0)
+}
+
+/// Waits until `condition` holds or `ended` is true.
+async fn wait_until(observer: &Client, what: &str, condition: &str, ended: impl Fn() -> bool) {
+    let started = Instant::now();
+    while !ended() && !holds(observer, condition).await {
+        assert!(
+            started.elapsed() < STATE_WAIT_LIMIT,
+            "{what}: not within {STATE_WAIT_LIMIT:?}"
+        );
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+/// A transaction with a snapshot older than every index build that starts
+/// after it: each build waits for its end.
+async fn older_transaction(fx: &TaskSendFixture) -> Client {
+    let older = crate::test_support::connect(fx.pool.url()).await;
+    older
+        .batch_execute(
+            "BEGIN ISOLATION LEVEL REPEATABLE READ; SELECT count(*) FROM horsies.horsies_workers",
+        )
+        .await
+        .expect("open a transaction with a snapshot");
+    older
+}
+
+type PassTask = tokio::task::JoinHandle<Result<PurgePassReport, HistoryError>>;
+
+/// One purge pass of a worker of its own within `options`, on its own task.
+fn pass_of_a_worker(fx: &TaskSendFixture, options: PurgeOptions) -> PassTask {
+    let pool: Arc<CorePool> = Arc::new(session_core_pool_for_test_url(fx.pool.url(), 4));
+    tokio::spawn(async move {
+        run_purge_pass(
+            &pool,
+            StatementLog::Off,
+            &options,
+            &mut PurgePlaces::default(),
+        )
+        .await
+    })
+}
+
+/// The object id of the index `name`, a new one at each build, and whether the
+/// index is valid.
+async fn index_of(client: &Client, name: &str) -> Option<(u32, bool)> {
+    client
+        .query_opt(
+            "SELECT c.oid, i.indisvalid FROM pg_class c \
+             JOIN pg_namespace n ON n.oid = c.relnamespace \
+             JOIN pg_index i ON i.indexrelid = c.oid \
+             WHERE n.nspname = 'horsies' AND c.relname = $1",
+            &[&name],
+        )
+        .await
+        .expect("read the index")
+        .map(|row| (row.get(0), row.get(1)))
+}
+
+/// Two workers purge one range at once. The index of a build that runs is
+/// invalid, as the index of a cancelled build is: the second worker leaves it
+/// to the first one, and the index that the first worker built stays.
+#[tokio::test]
+async fn a_worker_does_not_drop_the_index_that_another_worker_builds() {
+    let fx = TaskSendFixture::new().await;
+    let class = fx.period_14d_class;
+    let days = pinned_days(&fx, 1, 2).await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let ends = leaf_of(TASK_RUN_ENDS, class, days[0].waiting);
+    let index = format!("{ends}{INDEX_ENDED_SUFFIX}");
+    let range_id = range_id_of(&client, days[0].waiting, class).await;
+    let older = older_transaction(&fx).await;
+
+    let first = pass_of_a_worker(&fx, PurgeOptions::default());
+    let index_exists = format!("SELECT to_regclass('horsies.{index}') IS NOT NULL");
+    wait_until(&client, "the first worker builds", &index_exists, || {
+        first.is_finished()
+    })
+    .await;
+    let while_built = index_of(&client, &index).await;
+    let second = pass_of_a_worker(&fx, PurgeOptions::default());
+    wait_until(
+        &client,
+        "the second worker ends or waits",
+        DROP_WAITS,
+        || second.is_finished(),
+    )
+    .await;
+    older.batch_execute("COMMIT").await.expect("commit");
+    let first = first.await.expect("the task of the first worker");
+    let second = second.await.expect("the task of the second worker");
+
+    let (built, _still_invalid) = while_built.expect("the first worker builds the index");
+    assert_eq!(
+        index_of(&client, &index).await,
+        Some((built, true)),
+        "the index of the first worker stays: {first:?}, {second:?}"
+    );
+    let second = second.expect("the pass of the second worker");
+    assert!(
+        second.ranges.iter().any(|outcome| matches!(
+            outcome,
+            RangePurgeOutcome::IndexWorkHeldByAnotherWorker { range_id: held, .. }
+                if *held == range_id
+        )),
+        "the second worker leaves the index to the first: {second:?}"
+    );
+    let first = first.expect("the pass of the first worker");
+    assert!(first.failures.is_empty(), "{:?}", first.failures);
+    assert_eq!(plain_rows_of(&client, &days[0].ended).await, 0);
+}
+
+/// The database has a default `statement_timeout` that is shorter than an index
+/// build: the build has its own timeout and goes on to its end.
+#[tokio::test]
+async fn a_short_default_statement_timeout_does_not_cancel_an_index_build() {
+    let fx = TaskSendFixture::new().await;
+    let days = pinned_days(&fx, 1, 2).await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let older = older_transaction(&fx).await;
+    client
+        .batch_execute(
+            "DO $$ BEGIN \
+                 EXECUTE format('ALTER DATABASE %I SET statement_timeout = ''2s''', \
+                                current_database()); \
+             END $$",
+        )
+        .await
+        .expect("set a short default statement timeout");
+
+    let pass = pass_of_a_worker(&fx, PurgeOptions::default());
+    wait_until(
+        &client,
+        "the build runs longer than the default timeout",
+        BUILD_RAN_THREE_SECONDS,
+        || pass.is_finished(),
+    )
+    .await;
+    older.batch_execute("COMMIT").await.expect("commit");
+    let report = pass.await.expect("the task of the pass");
+
+    assert_eq!(
+        plain_rows_of(&client, &days[0].ended).await,
+        0,
+        "the pass builds its index and purges: {report:?}"
+    );
+    let report = report.expect("a purge pass");
+    assert!(report.failures.is_empty(), "{:?}", report.failures);
+}
+
+/// A caller that stops drops its pass in the middle of an index build. The
+/// server does not see a closed socket while a statement runs, so the drop
+/// cancels the build: it ends although the older transaction is still open.
+#[tokio::test]
+async fn a_pass_that_is_dropped_cancels_its_index_build_on_the_server() {
+    let fx = TaskSendFixture::new().await;
+    let _days = pinned_days(&fx, 1, 1).await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let older = older_transaction(&fx).await;
+    // The build would wait for longer than this test does: only a cancel ends it in time.
+    let options = PurgeOptions {
+        index_wait_limit: 10 * STATE_WAIT_LIMIT,
+        ..PurgeOptions::default()
+    };
+    let pass = pass_of_a_worker(&fx, options);
+    wait_until(&client, "the pass builds", BUILD_RUNS, || {
+        pass.is_finished()
+    })
+    .await;
+    assert!(!pass.is_finished(), "the build waits for the transaction");
+
+    pass.abort();
+    let ended = pass.await;
+
+    assert!(
+        ended.as_ref().is_err_and(|error| error.is_cancelled()),
+        "the pass was dropped: {ended:?}"
+    );
+    let build_ended = format!("SELECT NOT ({BUILD_RUNS})");
+    wait_until(&client, "the server ends the build", &build_ended, || false).await;
+    older.batch_execute("COMMIT").await.expect("commit");
+}

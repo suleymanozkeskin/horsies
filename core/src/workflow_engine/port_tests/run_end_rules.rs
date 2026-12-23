@@ -15,9 +15,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{TimeDelta, Utc};
 use serde_json::json;
 
 use crate::broker::claims::BeginAttemptOutcome;
+use crate::broker::core_rows::StatementLog;
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
@@ -33,11 +35,14 @@ use crate::workflow_engine::graph_runtime::{
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::run_end_support::{
     begin_claimed, claim_without_begin, durable_spec, failed_code, pump_graph_of,
-    pump_graph_until_idle, queue_entry_of, send_test_signal, step_of,
+    pump_graph_until_idle, queue_entry_of, refuse_end_writes, send_test_signal, step_of,
 };
 use crate::workflow_engine::port_tests::support::{
-    GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome, WorkflowSpecConfig,
+    retrying_task_options, GraphTestHarness, HarnessConfig, TaskExecContext, TaskHandlerOutcome,
+    WorkflowSpecConfig,
 };
+use crate::workflow_engine::steps::execute_graph_wake_up;
+use crate::workflow_engine::wake_up::{rearm_wake_up, RearmWakeUpRequest, WakeUpReleaseOutcome};
 
 const INCLUDE_RUNNING: WorkflowRunCommandAction = WorkflowRunCommandAction::Cancel {
     running_steps: EndingTaskPolicy::IncludeRunning,
@@ -143,6 +148,93 @@ async fn a_cancel_skips_the_unstarted_nodes_and_sets_the_end_time_of_the_run() {
     h.teardown().await;
 }
 
+/// A run of `wf.main` whose one node `only` runs the task `t.a`, after its
+/// build wake-up. The task retries `TEMP_ERR`.
+async fn run_with_one_retrying_step() -> (GraphTestHarness, uuid::Uuid) {
+    let options = retrying_task_options(3, &["TEMP_ERR"]);
+    let config = HarnessConfig::default().with_task_options("t.a", options);
+    let mut h = GraphTestHarness::new(config).await;
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![GraphNodeSpec::task(
+                1,
+                "only",
+                GraphTaskNodeSpec::new("t.a"),
+                vec![],
+            )],
+            end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
+        })
+    });
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _built = pump_graph_until_idle(&h, "wf.main").await;
+    (h, run)
+}
+
+/// A cancel that lets the running steps go on does not start them again: a
+/// step that fails in the ending of its run ends failed, although its retry
+/// policy admits a retry of its code, and the next wake-up ends the run.
+#[tokio::test]
+async fn a_step_that_fails_in_the_ending_of_its_run_gets_no_retry() {
+    let (h, run) = run_with_one_retrying_step().await;
+    let running = h.claim_and_begin_one_task().await.expect("the step runs");
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: EndingTaskPolicy::WaitingOrClaimedOnly,
+    };
+    h.command_applies(run, cancel).await;
+    let _ending = pump_graph_until_idle(&h, "wf.main").await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Ending,
+        "the running step goes on"
+    );
+
+    let failure = TaskHandlerOutcome::fail_retry("TEMP_ERR", "no", Duration::from_secs(3_600));
+    h.finish_running_attempt(&running, failure, None).await;
+
+    assert_eq!(
+        queue_entry_of(&h, running.claimed.task_run_id).await,
+        None,
+        "the ending run plans another attempt"
+    );
+    let _ended = pump_graph_until_idle(&h, "wf.main").await;
+    let step = step_of(&h, run, "only").await;
+    assert_eq!(step.state, WorkflowStepState::Failed);
+    assert_eq!(failed_code(&step), Some("TEMP_ERR"));
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Cancelled
+    );
+    h.teardown().await;
+}
+
+/// The end statement of a cancelled step that the server refuses as the loser
+/// of a deadlock ends the wake-up with that cause: an error that may clear,
+/// after which the wake-up runs again.
+#[tokio::test]
+async fn a_refused_cancel_of_a_step_of_an_ending_graph_may_clear() {
+    let (h, run) = run_with_one_retrying_step().await;
+    h.command_applies(run, INCLUDE_RUNNING).await;
+    refuse_end_writes(h.db.client()).await;
+    let begun = h.begin_next_wake_up_of("wf.main").await;
+
+    let ended = execute_graph_wake_up(
+        &h.pool,
+        StatementLog::Off,
+        None,
+        &begun,
+        &h.builders,
+        h.wake_up_options.clone(),
+        None,
+    )
+    .await;
+
+    assert!(
+        matches!(&ended, Err(error) if error.is_retryable()),
+        "the refused end lost its cause: {ended:?}"
+    );
+    h.teardown().await;
+}
+
 fn sleep_then_task_graph() -> GraphBlueprint {
     GraphBlueprint {
         nodes: vec![
@@ -201,6 +293,152 @@ async fn a_sleep_that_comes_due_while_the_run_is_paused_resolves_and_starts_no_s
     h.teardown().await;
 }
 
+/// Promise R34p: the timers of a paused run resolve. The wake-up that applies
+/// the pause ends before the sleep is due, so its release must keep the time
+/// of the open sleep.
+#[tokio::test]
+async fn a_sleep_that_comes_due_after_the_pause_was_applied_resolves_while_the_run_is_paused() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.install_test_clock().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("after")));
+    h.register_builder("wf.main", 1, |_| Ok(sleep_then_task_graph()));
+
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    h.command_applies(run, WorkflowRunCommandAction::Pause)
+        .await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    let nap_before = step_of(&h, run, "nap").await;
+    assert_eq!(nap_before.state, WorkflowStepState::Started);
+
+    h.advance_clock(61).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    let nap = step_of(&h, run, "nap").await;
+    assert_eq!(
+        nap.state,
+        WorkflowStepState::Succeeded,
+        "the sleep resolves while the run is paused"
+    );
+    let after = step_of(&h, run, "after_nap").await;
+    assert!(after.task_run_id.is_none(), "a paused run starts no step");
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Paused
+    );
+
+    h.command_applies(run, WorkflowRunCommandAction::Resume)
+        .await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    h.teardown().await;
+}
+
+/// The state changes of a run and the end of its wake-up are two
+/// transactions. A command can come between them, also when the wake-up ends
+/// with a timer that is due much later. The next wake-up takes the command at
+/// once.
+#[tokio::test]
+async fn a_resume_that_comes_while_a_wake_up_with_a_timer_ends_is_taken_at_once() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.install_test_clock().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("after")));
+    h.register_builder("wf.main", 1, |_| Ok(sleep_then_task_graph()));
+
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    h.command_applies(run, WorkflowRunCommandAction::Pause)
+        .await;
+    let begun = h.begin_next_wake_up_of("wf.main").await;
+    h.command_applies(run, WorkflowRunCommandAction::Resume)
+        .await;
+    let released = rearm_wake_up(
+        &h.pool,
+        StatementLog::Off,
+        &RearmWakeUpRequest {
+            workflow_run_id: run,
+            retention_class_id: begun.retention_class_id,
+            worker_id: begun.worker_id,
+            claim_generation: begun.claim_generation,
+            steps_recorded: 0,
+            next_due_at: Utc::now() + TimeDelta::days(1),
+            next_route_id: None,
+        },
+    )
+    .await
+    .expect("the release of the wake-up");
+    assert_eq!(released, WakeUpReleaseOutcome::Released);
+
+    let wait_seconds: f64 =
+        h.db.client()
+            .query_one(
+                "SELECT extract(epoch FROM due_at - horsies.horsies_now())::float8 \
+             FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1",
+                &[&run],
+            )
+            .await
+            .expect("the wake-up entry of the run")
+            .get(0);
+    assert!(
+        wait_seconds <= 0.0,
+        "the resumed run waits {wait_seconds} s for its next wake-up"
+    );
+    h.teardown().await;
+}
+
+/// Promise R34p, for the time limit of a signal wait: it passes while the run
+/// is paused, and the node ends `SIGNAL_WAIT_TIMED_OUT` then.
+#[tokio::test]
+async fn a_signal_wait_that_times_out_after_the_pause_was_applied_ends_while_the_run_is_paused() {
+    let cfg = HarnessConfig::default()
+        .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 4));
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.install_test_clock().await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("after")));
+    h.register_builder("wf.sig", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::signal_wait(1, "approval", approval_wait(60), vec![]),
+                GraphNodeSpec::task(
+                    2,
+                    "after_approval",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![GraphEdge::ended(1)],
+                ),
+            ],
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        })
+    });
+
+    let run = h.start_graph("wf.sig", 1, br#"{}"#).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    h.command_applies(run, WorkflowRunCommandAction::Pause)
+        .await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    h.advance_clock(61).await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+
+    let wait = step_of(&h, run, "approval").await;
+    assert_eq!(
+        wait.state,
+        WorkflowStepState::Failed,
+        "the wait times out while the run is paused"
+    );
+    let after = step_of(&h, run, "after_approval").await;
+    assert!(after.task_run_id.is_none(), "a paused run starts no step");
+
+    h.command_applies(run, WorkflowRunCommandAction::Resume)
+        .await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn a_signal_wait_resolves_while_the_run_is_paused() {
     let cfg = HarnessConfig::default()
@@ -243,6 +481,76 @@ async fn a_signal_wait_resolves_while_the_run_is_paused() {
     h.command_applies(run, WorkflowRunCommandAction::Resume)
         .await;
     let _ = h.drive_until_quiescent(None, 20).await;
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Completed
+    );
+    h.teardown().await;
+}
+
+/// How many wake-ups of `h` run before none is due; stops at `limit`.
+async fn wake_ups_until_idle(h: &GraphTestHarness, limit: usize) -> usize {
+    let mut wake_ups = 0;
+    while wake_ups < limit && h.pump_one_wake_up(None).await.is_some() {
+        wake_ups += 1;
+    }
+    wake_ups
+}
+
+/// Promise R37p: a paused run accepts a signal. A run that was paused before
+/// its build has no wait for it: the signal stays buffered, and the run sleeps
+/// until its resume. The first signal reaches the run with its pause, the
+/// second one after the pause was applied. The build gives the first signal to
+/// the wait.
+#[tokio::test]
+async fn a_signal_to_a_run_that_was_paused_before_its_build_does_not_wake_it_up_again_and_again() {
+    const WAKE_UPS_TRIED: usize = 10;
+    let cfg = HarnessConfig::default()
+        .with_workflow(WorkflowSpecConfig::graph("wf.sig").with_signal("approval", 4));
+    let mut h = GraphTestHarness::new(cfg).await;
+    h.on_task("t.a", |_| TaskHandlerOutcome::ok_json(&json!("after")));
+    h.register_builder("wf.sig", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::signal_wait(1, "approval", approval_wait(3600), vec![]),
+                GraphNodeSpec::task(
+                    2,
+                    "after_approval",
+                    GraphTaskNodeSpec::new("t.a"),
+                    vec![GraphEdge::succeeded(1)],
+                ),
+            ],
+            end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+        })
+    });
+
+    let run = h.start_graph("wf.sig", 1, br#"{}"#).await;
+    h.command_applies(run, WorkflowRunCommandAction::Pause)
+        .await;
+    for when in ["with its pause", "after its pause was applied"] {
+        send_test_signal(&h, run, "wf.sig", "approval", br#"{"ok":true}"#)
+            .await
+            .expect("a paused run accepts the signal");
+        let wake_ups = wake_ups_until_idle(&h, WAKE_UPS_TRIED).await;
+        assert!(
+            wake_ups < WAKE_UPS_TRIED,
+            "a run that got a signal {when} is due again after each of {wake_ups} wake-ups"
+        );
+        assert_eq!(
+            h.read_run(run, None).await.run.state,
+            WorkflowRunState::Paused
+        );
+    }
+
+    h.command_applies(run, WorkflowRunCommandAction::Resume)
+        .await;
+    let _ = h.drive_until_quiescent(None, 20).await;
+    let wait = step_of(&h, run, "approval").await;
+    assert_eq!(
+        wait.state,
+        WorkflowStepState::Succeeded,
+        "the wait takes a signal that was sent during the pause"
+    );
     assert_eq!(
         h.read_run(run, None).await.run.state,
         WorkflowRunState::Completed
@@ -741,5 +1049,86 @@ async fn a_run_ending_by_its_deadline_has_no_wake_up_due() {
         .expect("count the due wake-ups")
         .get(0);
     assert_eq!(due, 0, "no wake-up of an ending run is due");
+    h.teardown().await;
+}
+
+/// Nobody asked for the stop of a step of a graph that fails by its end rule: the
+/// attempt that runs finishes and keeps its result.
+#[tokio::test]
+async fn a_graph_that_fails_by_its_end_rule_lets_its_running_attempts_finish() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.b"), vec![]),
+                GraphNodeSpec::task(3, "c", GraphTaskNodeSpec::new("t.c"), vec![]),
+            ],
+            end: GraphEndRule::all_of(
+                None,
+                vec![
+                    GraphEdge::succeeded(1),
+                    GraphEdge::succeeded(2),
+                    GraphEdge::succeeded(3),
+                ],
+            ),
+        })
+    });
+
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = pump_graph_of(&h, "wf.main")
+        .await
+        .expect("the build wake-up");
+    // Two of the three steps begin. The claim order decides which one waits.
+    let failing = h.claim_and_begin_one_task().await.expect("the first step");
+    let running = h.claim_and_begin_one_task().await.expect("the second step");
+    let node_of = |task_name: &str| {
+        task_name
+            .strip_prefix("t.")
+            .expect("a task of this test")
+            .to_owned()
+    };
+    let begun = [
+        node_of(&failing.ctx.task_name),
+        node_of(&running.ctx.task_name),
+    ];
+    let waiting = ["a", "b", "c"]
+        .into_iter()
+        .find(|node| !begun.iter().any(|begun_node| begun_node == node))
+        .expect("one step waits");
+
+    h.finish_running_attempt(&failing, TaskHandlerOutcome::fail("USER_ERR", "boom"), None)
+        .await;
+    let _ = pump_graph_until_idle(&h, "wf.main").await;
+
+    let ending = h.read_run(run, None).await;
+    assert_eq!(ending.run.state, WorkflowRunState::Ending);
+    let entry = queue_entry_of(&h, running.claimed.task_run_id)
+        .await
+        .expect("the entry of the running attempt");
+    assert_eq!(
+        entry.state, 3,
+        "the attempt runs and nobody asks it to stop"
+    );
+    assert_eq!(
+        step_of(&h, run, waiting).await.state,
+        WorkflowStepState::Cancelled
+    );
+
+    h.finish_running_attempt(
+        &running,
+        TaskHandlerOutcome::ok_json(&json!("finished")),
+        None,
+    )
+    .await;
+    let _ = pump_graph_until_idle(&h, "wf.main").await;
+    assert_eq!(
+        step_of(&h, run, &begun[1]).await.state,
+        WorkflowStepState::Succeeded
+    );
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Failed
+    );
     h.teardown().await;
 }

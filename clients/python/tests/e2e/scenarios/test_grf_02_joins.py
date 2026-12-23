@@ -13,6 +13,8 @@ from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_fresh_app_reads, describe_run, live_worker_id, wait_for_end
+from tests.e2e.scenarios.helpers_e import wait_body_keys
+from tests.e2e.scenarios.programs import siblings
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.joins import (
     FAN_WIDTH,
@@ -21,6 +23,7 @@ from tests.e2e.scenarios.programs.joins import (
     NodeOut,
     Program,
     program,
+    slow_gate,
 )
 
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.ISOLATED, Mode.SHARED_ASYNC)]
@@ -129,18 +132,15 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
         await wait_until(after_skipped, bound=STEP_BOUND, what='the quorum node skipped before its third parent ended')
         assert any(s.key == f'{QUORUM}:p3' for s in ledger.body_starts(scenario.url, 'slow')), 'p3 is not at its gate'
         assert not any(e.effect == 'slow' for e in ledger.effects(scenario.url)), 'p3 ended before the skip'
+        ledger.open_gate(scenario.url, slow_gate(QUORUM))
         quorum_end = await wait_for_end(app, quorum_run, bound=STEP_BOUND)
         assert_end_join_names(quorum_end, ('after',))
         await check_node_skipped(app, quorum_run, 'after', prog.ok_node)
         for node_id in ('p1', 'p2'):
             assert is_unhandled_exception((await node(app, quorum_run, node_id, prog.boom_node)).outcome), node_id
-        # The ending graph starts only after the join skipped, and stops the running parent: p3 reads cancelled by
-        # the ending workflow and applied nothing. A live open read can miss that window because the run can end
-        # before the read; the cancelled-by-ending outcome keeps the order as a durable fact.
-        stopped = (await node(app, quorum_run, 'p3', prog.slow_node)).outcome
-        assert isinstance(stopped, horsies.NotCompleted) and isinstance(stopped.reason, horsies.Cancelled), stopped
-        # guarantee: R32p
-        assert stopped.reason.code is horsies.CancelCause.CANCELLED_BY_WORKFLOW_ENDING, stopped
+        # The graph fails before its third parent ends, and lets it finish: p3 keeps its result.
+        finished = (await node(app, quorum_run, 'p3', prog.slow_node)).outcome
+        assert finished == horsies.Completed(NodeOut(node='p3')), finished
 
         # Any-of whose members all fail: the node is skipped and the graph fails.
         any_run = await start_graph(app, prog.any_graph, ANY)
@@ -198,7 +198,7 @@ async def test_grf_02_join_edge_cases_skip_fail_and_complete_as_the_joins_say(sc
         # effects_once and bodies_bounded.
         inv.check_effects_once(
             scenario.url,
-            {'ok': EXPECTED_OK, 'blocker': {f'{LATE}:blocker'}},
+            {'ok': EXPECTED_OK, 'blocker': {f'{LATE}:blocker'}, 'slow': {f'{QUORUM}:p3'}},
         )
         starts: dict[tuple[str, str], int] = {('ok', key): 1 for key in EXPECTED_OK}
         starts.update({('boom', key): 1 for key in EXPECTED_BOOM})
@@ -224,3 +224,60 @@ async def test_grf_02_repro_a_node_that_misses_its_start_by_time_reads_deadline_
         assert isinstance(late.outcome.reason, horsies.DeadlinePassed), late.outcome
         assert late.outcome.reason.code is horsies.DeadlineCause.DEADLINE_PASSED_BEFORE_ATTEMPT, late.outcome
         assert isinstance(late.facts, horsies.StepEnded) and late.facts.end is horsies.RunEndKind.DEADLINE_PASSED, late.facts
+
+
+async def _line_of_turns(app: horsies.AsyncHorsies) -> list[horsies.TaskRunId | horsies.WorkflowRunId]:
+    """The runs of the run limit of `siblings`: the holder of its one place, then the runs that wait, in their order."""
+    line: list[horsies.TaskRunId | horsies.WorkflowRunId] = []
+    for role in (horsies.LimitPlace.HOLDS_PLACE, horsies.LimitPlace.WAITS_FOR_PLACE):
+        found = await app.limits.list_runs(siblings.TURNS_LIMIT_NAME, role=role, page_size=inv.PAGE_SIZE)
+        assert isinstance(found, horsies.Found), found
+        line.extend(row.run for row in found.value.items)
+    return line
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_grf_02_siblings_of_every_kind_that_one_wake_up_makes_ready_are_dispatched_in_declaration_order(
+    scenario: Scenario,
+) -> None:
+    """The end of one node makes every sibling ready. The line of the run limit that the tasks and the child runs
+    share, and the records of the nodes that make no task run, both have the order of the declaration."""
+    prog = siblings.program()
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.siblings:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        started = await when_range_open(lambda: app.start(prog.siblings, siblings.SiblingsIn(label='s1')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+
+        # No sibling is ready while the body of `gate` runs; its end makes them ready together.
+        await wait_body_keys(scenario.url, 'gate', {'s1'})
+        assert await _line_of_turns(app) == []
+        ledger.open_gate(scenario.url, siblings.READY_GATE)
+        await wait_body_keys(scenario.url, 'turn', {siblings.DECLARED[0]})
+
+        node_of_run = {await inv.step_run_id(app, run, name, prog.definition_of(name)): name for name in siblings.LIMITED}
+        line = [node_of_run.get(made) for made in await _line_of_turns(app)]
+        # guarantee: G1
+        assert line == list(siblings.LIMITED), f'the line of the run limit: {line}'
+        numbers = {step.number: step.node for step in await inv.steps(app, run)}
+        recorded = list(dict.fromkeys(
+            numbers[event.step] for event in inv.events_of(await inv.history(app, run), horsies.StepRecordedEvent)
+        ))
+        # guarantee: G1
+        assert recorded == [name for name in siblings.DECLARED if not name.startswith('task_')], (
+            f'the records of the siblings that make no task run: {recorded}'
+        )
+
+        ledger.open_gate(scenario.url, siblings.TURNS_GATE)
+        signaled = await app.signal(run, siblings.Go(note='go'))
+        assert isinstance(signaled, horsies.Signaled), signaled
+        end = await wait_for_end(app, run, bound=STEP_BOUND)
+        assert end == horsies.Completed(siblings.Turn(node='flow_last')), end
+        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        inv.check_effects_once(scenario.url, {'turn': set(siblings.LIMITED)})
+        inv.check_body_starts(
+            scenario.url, {('gate', 's1'): 1, **{('turn', name): 1 for name in siblings.LIMITED}}
+        )
+        await inv.check_no_stuck_run(app)

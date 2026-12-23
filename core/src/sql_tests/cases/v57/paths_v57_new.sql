@@ -559,7 +559,7 @@ BEGIN
                 ELSE 'Delivered (to wait ' || v_wait || ')' END;
 END $$;
 
--- request_end(window): the form is read first; a graph run refuses GRAPH_RUN_REFUSES_END_REQUEST with
+-- request_end(window): the form is read first; a graph run refuses RUN_OF_ANOTHER_DEFINITION with
 -- nothing
 -- written (no lock waited for: a run's form never changes). A durable function run: the run row, X(R), the command id
 -- probe, the state test, the dedup row of the end request; then the window, the operator command row (kind 11, with
@@ -581,7 +581,7 @@ BEGIN
     IF NOT FOUND THEN RETURN 'refused: RUN_NOT_FOUND'; END IF;
     IF v_form = 1 THEN
         PERFORM pg_sleep(p_hold);
-        RETURN 'refused: GRAPH_RUN_REFUSES_END_REQUEST (nothing written)';
+        RETURN 'refused: RUN_OF_ANOTHER_DEFINITION (nothing written)';
     END IF;
     SELECT r.state, v.workflow_id INTO v_state, v_workflow FROM horsies_workflow_runs r
     JOIN horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id WHERE r.id = p_run FOR UPDATE OF r;
@@ -903,6 +903,8 @@ VALUES (111, 11, 11, 2, 50, 1, 2, 1, NULL, 2, horsies_now(), 3), (112, 11, NULL,
        (110, 10, 12, 2, 50, 1, 2, 1, NULL, 2, horsies_now(), 3);
 INSERT INTO horsies_workflow_version_waits (workflow_version_id, target_id, edge_kind, target_kind, lowest_target_version)
 VALUES (111, 10, 1, 2, 1), (110, 11, p_edge_kind, 2, CASE WHEN p_edge_kind = 1 THEN 2::smallint END);
+-- worker 1 serves the newest version of each workflow
+INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) VALUES (110, 1), (112, 1);
 $$;
 
 -- A worker's registration: the registry order lock (alone in its transaction), its versions written, the
@@ -929,7 +931,7 @@ BEGIN
     RETURN 'registered';
 END $$;
 
--- The registration of a new version: the registry order lock, the version row and its edges to workflows
+-- The registration of a new version by worker 1, which serves it: the registry order lock, the version row and its edges to workflows
 -- (an edge of kind 1 stores lowest_target_version: the newest version of the target other than this new version,
 -- read under the lock; 1 when the target has no version), then the cycle check; a refusal rolls the rows back.
 CREATE FUNCTION z57_register_version(p_version int, p_workflow int, p_number smallint, p_limit int,
@@ -949,6 +951,7 @@ BEGIN
                    (SELECT coalesce(max(wv.version), 1)::smallint FROM horsies_workflow_versions wv
                     WHERE wv.workflow_id = t.target_id AND wv.workflow_version_id <> p_version) END
         FROM unnest(p_edges) AS t(target_id);
+        INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) VALUES (p_version, 1);
         v := horsies_limit_wait_cycle();
         IF v IS NOT NULL THEN
             RAISE EXCEPTION USING ERRCODE = 'P0001', MESSAGE = 'RUN_LIMIT_WAIT_CYCLE: ' || v;

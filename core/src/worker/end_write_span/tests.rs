@@ -1,7 +1,8 @@
 //! The resend rule of the end path, with a scripted batch write and the
 //! tokio clock paused: one test per outcome of [`write_held_end`], the waits
-//! between sends, the wake of a confirmation of liveness after a loss, and
-//! the answer of each batcher outcome.
+//! between sends, the wake of a confirmation of liveness after a loss, the
+//! bounds of the held end store, the end that takes the place of one that
+//! cannot be stored, and the answer of each batcher outcome.
 
 use std::collections::VecDeque;
 use std::num::NonZeroUsize;
@@ -12,13 +13,18 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::*;
-use crate::broker::terminalization::EndTaskRunBatchOutcome;
+use crate::broker::terminalization::{EndTaskRunBatchOutcome, EndTaskRunKind};
+use crate::catalog::BuiltInCode;
 use crate::core::config::ByteSize;
 use crate::core::lifecycle::AttemptFence;
-use crate::db::{Transience, WorkDeadline};
+use crate::db::{
+    CheckoutFailure, NotSentCause, PoolRole, RefusalCause, StatementFailure, Transience,
+    WorkDeadline,
+};
 use crate::failure_cause::FailureCause;
+use crate::test_support::raised_server_error;
 use crate::worker::finalize_batch::EndBatch;
-use crate::worker::held_ends::{test_held_ends_bounded, test_held_ends_on, HeldEndsBounds};
+use crate::worker::held_ends::{test_held_ends_bounded, test_held_ends_on};
 use crate::worker::liveness::{EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::{JitterFraction, LockRegains};
 
@@ -31,15 +37,19 @@ enum Planned {
     Apply,
     FindItsCommit,
     Fail(EndBatchWriteError),
+    /// The codec refuses each result: the send fails while an end of its
+    /// batch holds one, and applies when none does.
+    RefuseResults,
 }
 
 /// A batch write that answers each send by its script, then by `after`,
-/// and keeps the instant of each send.
+/// and keeps the instant and the ends of each send.
 #[derive(Clone)]
 struct ScriptedWrite {
     script: Arc<Mutex<VecDeque<Planned>>>,
     after: Planned,
     sends: Arc<Mutex<Vec<Instant>>>,
+    sent: Arc<Mutex<Vec<EndTaskRunItem>>>,
 }
 
 impl ScriptedWrite {
@@ -48,7 +58,16 @@ impl ScriptedWrite {
             script: Arc::new(Mutex::new(script.into())),
             after,
             sends: Arc::new(Mutex::new(Vec::new())),
+            sent: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// The ends of the sends, in their order.
+    fn sent(&self) -> Vec<EndTaskRunItem> {
+        self.sent
+            .lock()
+            .expect("the sent lock is not poisoned")
+            .clone()
     }
 
     /// The instants of the sends, from `start`.
@@ -76,36 +95,83 @@ impl EndBatchWriter for ScriptedWrite {
             .lock()
             .expect("the sends lock is not poisoned")
             .push(Instant::now());
+        self.sent
+            .lock()
+            .expect("the sent lock is not poisoned")
+            .extend_from_slice(batch.items());
         let planned = self
             .script
             .lock()
             .expect("the script lock is not poisoned")
             .pop_front()
             .unwrap_or_else(|| self.after.clone());
-        let outcome_of = |planned: &Planned| match planned {
-            Planned::Apply => Some(applied()),
-            Planned::FindItsCommit => Some(EndTaskRunItemOutcome::AlreadyApplied {
-                ended_at: DateTime::<Utc>::UNIX_EPOCH,
-                next_attempt: None,
-                retry_due_at: None,
-            }),
-            Planned::Fail(_) => None,
-        };
-        match (outcome_of(&planned), planned) {
-            (Some(outcome), _) => Ok(EndTaskRunBatchOutcome {
-                results: batch
-                    .items()
-                    .iter()
-                    .map(|item| (item.task_run_id, outcome.clone()))
-                    .collect(),
-                emitted_notices: false,
-                waited_for_replication: false,
-            }),
-            (None, Planned::Fail(error)) => Err(error),
-            (None, Planned::Apply | Planned::FindItsCommit) => {
-                unreachable!("an applying plan has an outcome")
-            }
+        match planned {
+            Planned::Apply => Ok(answered(batch, &applied())),
+            Planned::FindItsCommit => Ok(answered(
+                batch,
+                &EndTaskRunItemOutcome::AlreadyApplied {
+                    ended_at: DateTime::<Utc>::UNIX_EPOCH,
+                    next_attempt: None,
+                    retry_due_at: None,
+                },
+            )),
+            Planned::Fail(error) => Err(error),
+            Planned::RefuseResults => match batch.items().iter().any(holds_result) {
+                true => Err(unstorable(RowFault::ValueRefusedByCodec)),
+                false => Ok(answered(batch, &applied())),
+            },
         }
+    }
+}
+
+/// A batch write that waits for a lock until `lock_is_gone`: until then the
+/// server cancels each send at its deadline.
+struct WriteBehindALock {
+    lock_is_gone: Instant,
+}
+
+impl EndBatchWriter for WriteBehindALock {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        WorkDeadline::end_write(Duration::from_secs(5), span_left)
+    }
+
+    async fn write_batch(
+        &self,
+        batch: &EndBatch,
+        deadline: WorkDeadline,
+    ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
+        let cancelled_at = Instant::now() + deadline.bound();
+        if self.lock_is_gone > cancelled_at {
+            tokio::time::sleep_until(cancelled_at).await;
+            return Err(EndBatchWriteError::CancelledAtDeadline);
+        }
+        tokio::time::sleep_until(self.lock_is_gone).await;
+        Ok(answered(batch, &applied()))
+    }
+}
+
+/// The answer of a batch write that gave `outcome` to each end of `batch`.
+fn answered(batch: &EndBatch, outcome: &EndTaskRunItemOutcome) -> EndTaskRunBatchOutcome {
+    EndTaskRunBatchOutcome {
+        results: batch
+            .items()
+            .iter()
+            .map(|item| (item.task_run_id, outcome.clone()))
+            .collect(),
+        emitted_notices: false,
+        waited_for_replication: false,
+    }
+}
+
+fn holds_result(item: &EndTaskRunItem) -> bool {
+    matches!(item.kind, EndTaskRunKind::Completed { result: Some(_) })
+}
+
+/// The refusal of a row for `fault`.
+fn unstorable(fault: RowFault) -> EndBatchWriteError {
+    EndBatchWriteError::RowUnstorable {
+        fault,
+        detail: "the row is refused".to_owned(),
     }
 }
 
@@ -115,7 +181,6 @@ fn applied() -> EndTaskRunItemOutcome {
         next_attempt: None,
         retry_due_at: None,
         converted_to_result_too_large: false,
-        dropped_oversized_error_data: false,
     }
 }
 
@@ -185,7 +250,7 @@ async fn an_end_whose_first_send_applies_is_written_once_and_its_hold_ends() {
 }
 
 /// A send that may clear is sent again after waits of 0.5, 1, 2 and 4 s
-/// until a send applies; the end is held while it waits.
+/// until a send applies; the end is held while it waits. `T_self` is far.
 #[tokio::test(start_paused = true)]
 async fn a_send_that_may_clear_is_sent_again_after_doubling_waits_until_it_applies() {
     let write = ScriptedWrite::new(
@@ -194,7 +259,11 @@ async fn a_send_that_may_clear_is_sent_again_after_doubling_waits_until_it_appli
     );
     let batcher = batcher_on(&write);
     let state = liveness();
-    let ends = store_for(&state, &batcher);
+    let ends = test_held_ends_on(
+        state.gate(),
+        batcher.regains().clone(),
+        Duration::from_secs(120),
+    );
     let start = Instant::now();
 
     let (written, held_while_waiting) =
@@ -228,6 +297,85 @@ fn the_wait_doubles_from_the_first_wait_up_to_the_longest_wait() {
             .map(Duration::from_millis)
             .to_vec()
     );
+}
+
+/// The wait within the span: the backoff, at most half of the time left
+/// while two first waits remain, then at most the time left.
+#[test]
+fn the_wait_is_at_most_half_the_time_left_until_two_first_waits_remain() {
+    let second = Duration::from_secs(1);
+    let first = END_RESEND_FIRST_WAIT;
+    let longest = END_RESEND_LONGEST_WAIT;
+    let just_below = 2 * first - Duration::from_millis(1);
+    for (backoff, time_left, wait) in [
+        (longest, 60 * second, longest),
+        (longest, 10 * second, longest),
+        (longest, 4 * second, 2 * second),
+        (longest, 2 * first, first),
+        (first, 60 * second, first),
+        (longest, just_below, just_below),
+        (first, just_below, first),
+        (longest, Duration::ZERO, Duration::ZERO),
+    ] {
+        assert_eq!(
+            wait_within_span(backoff, time_left),
+            wait,
+            "backoff {backoff:?}, {time_left:?} left"
+        );
+    }
+}
+
+/// A batch write on a database that is down until the instant `up_at`.
+struct DownUntil {
+    up_at: Instant,
+}
+
+impl EndBatchWriter for DownUntil {
+    fn end_write_deadline(&self, span_left: Duration) -> WorkDeadline {
+        WorkDeadline::end_write(Duration::from_secs(5), span_left)
+    }
+
+    async fn write_batch(
+        &self,
+        batch: &EndBatch,
+        _deadline: WorkDeadline,
+    ) -> Result<EndTaskRunBatchOutcome, EndBatchWriteError> {
+        match Instant::now() < self.up_at {
+            true => Err(EndBatchWriteError::NotSent {
+                transience: Transience::Transient,
+                detail: "the database is down".to_owned(),
+                cause: FailureCause::Connection,
+            }),
+            false => Ok(answered(batch, &applied())),
+        }
+    }
+}
+
+/// A database that answers again 2 s before the self-stop instant of an end,
+/// while the wait of the backoff is longer than that, still gets a send: the
+/// end is written, and the worker is not asked to stop.
+#[tokio::test(start_paused = true)]
+async fn a_database_that_answers_again_shortly_before_the_self_stop_gets_a_send() {
+    for self_stop_after in [Duration::from_secs(120), SELF_STOP_AFTER] {
+        let start = Instant::now();
+        let writer = DownUntil {
+            up_at: start + self_stop_after - Duration::from_secs(2),
+        };
+        let regains = LockRegains::with_fixed_jitter(JitterFraction::of(0.0));
+        let batcher = FinalizeBatcher::new(writer, NonZeroUsize::MIN, 64, regains.clone());
+        let state = liveness();
+        let ends = test_held_ends_on(state.gate(), regains, self_stop_after);
+
+        let written = write_held_end(&batcher, &ends, item()).await;
+
+        assert_eq!(
+            written,
+            HeldEndWrite::Written(applied()),
+            "T_self {self_stop_after:?}"
+        );
+        assert!(start.elapsed() < self_stop_after, "{:?}", start.elapsed());
+        assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+    }
 }
 
 /// A send whose reply was lost is sent again, and the replay finds its own
@@ -276,10 +424,132 @@ async fn a_send_refused_for_good_is_not_sent_again() {
     assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
 }
 
+/// The error code and the message of a failed end with no error data and no
+/// retry; any other end ends the test.
+fn bare_failure_of(item: &EndTaskRunItem) -> (&str, &str) {
+    match &item.kind {
+        EndTaskRunKind::Failed {
+            error_code,
+            error_message: Some(message),
+            error_data: None,
+            retry: None,
+        } => (error_code.as_str(), message.as_str()),
+        other @ (EndTaskRunKind::Failed { .. }
+        | EndTaskRunKind::Completed { .. }
+        | EndTaskRunKind::Cancelled { .. }
+        | EndTaskRunKind::DeadlinePassed { .. }) => {
+            panic!("expected a failed end with a message only, got {other:?}")
+        }
+    }
+}
+
+/// A codec that refuses the result of a run may work again: the end is sent
+/// again as it is for one half of `T_self` (10 s), by the waits of the resend
+/// rule (0.5, 1, 2 s, then half of the 6.5 s left). The first refusal after
+/// that puts a failed end in its place, sent at once, so the run ends before
+/// the worker would stop.
+#[tokio::test(start_paused = true)]
+async fn a_result_that_the_codec_refuses_for_half_of_t_self_ends_its_run_as_failed() {
+    let write = ScriptedWrite::new(vec![], Planned::RefuseResults);
+    let batcher = batcher_on(&write);
+    let state = liveness();
+    let ends = store_for(&state, &batcher);
+    let start = Instant::now();
+
+    let written = write_held_end(&batcher, &ends, item()).await;
+
+    assert_eq!(written, HeldEndWrite::ReplacementWritten(applied()));
+    assert_eq!(
+        write.sends_after(start),
+        [0, 500, 1_500, 3_500, 6_750, 6_750]
+            .map(Duration::from_millis)
+            .to_vec()
+    );
+    let sent = write.sent();
+    assert!(sent[..5].iter().all(holds_result), "{sent:?}");
+    let (code, message) = bare_failure_of(&sent[5]);
+    assert_eq!(code, BuiltInCode::WorkerSerializationError.as_str());
+    assert!(message.contains("the row is refused"), "{message}");
+    assert_eq!(ends.held(), (0, ByteSize::from_bytes(0)));
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
+
+/// A codec that works again within one half of `T_self` stores the result
+/// that the attempt reported.
+#[tokio::test(start_paused = true)]
+async fn a_codec_that_works_again_stores_the_reported_result() {
+    let write = ScriptedWrite::new(
+        vec![Planned::RefuseResults, Planned::RefuseResults],
+        Planned::Apply,
+    );
+    let batcher = batcher_on(&write);
+    let state = liveness();
+    let ends = store_for(&state, &batcher);
+    let reported = item();
+
+    let written = write_held_end(&batcher, &ends, reported.clone()).await;
+
+    assert_eq!(written, HeldEndWrite::Written(applied()));
+    assert_eq!(
+        write.sent(),
+        vec![reported.clone(), reported.clone(), reported]
+    );
+}
+
+/// An end whose content the server refuses is refused again however often it
+/// is sent: a failed end takes its place at once.
+#[tokio::test(start_paused = true)]
+async fn an_end_whose_content_is_refused_is_replaced_at_once() {
+    let write = ScriptedWrite::new(
+        vec![Planned::Fail(unstorable(RowFault::ContentRefused))],
+        Planned::Apply,
+    );
+    let batcher = batcher_on(&write);
+    let state = liveness();
+    let ends = store_for(&state, &batcher);
+    let start = Instant::now();
+
+    let written = write_held_end(&batcher, &ends, item()).await;
+
+    assert_eq!(written, HeldEndWrite::ReplacementWritten(applied()));
+    assert_eq!(write.sends_after(start), vec![Duration::ZERO; 2]);
+    let sent = write.sent();
+    let (code, message) = bare_failure_of(&sent[1]);
+    assert_eq!(code, BuiltInCode::WorkerSerializationError.as_str());
+    assert!(message.contains("the row is refused"), "{message}");
+}
+
+/// An end that takes the place of another and is refused too has no further
+/// one: the sends end, and the state keeps a lost reply of an earlier send.
+#[tokio::test(start_paused = true)]
+async fn a_replacement_that_is_refused_too_ends_the_sends() {
+    let write = ScriptedWrite::new(
+        vec![reply_lost()],
+        Planned::Fail(unstorable(RowFault::ContentRefused)),
+    );
+    let batcher = batcher_on(&write);
+    let state = liveness();
+    let ends = store_for(&state, &batcher);
+
+    let written = write_held_end(&batcher, &ends, item()).await;
+
+    assert_eq!(
+        written,
+        HeldEndWrite::Refused {
+            error: unstorable(RowFault::ContentRefused),
+            sends: 3,
+            left: SpanEndState::CommitUnknown,
+        }
+    );
+    assert_eq!(write.sent().len(), 3);
+    assert_eq!(ends.held(), (0, ByteSize::from_bytes(0)));
+}
+
 /// An end that no send writes is sent again until it was held for
 /// `T_self`; then it asks the worker to stop by the liveness rule (the
 /// claim gate closes), no send starts at or after the bound, and its hold
-/// ends. Waits: 0.5, 1, 2, 4 s, then the 2.5 s left.
+/// ends. Waits: 0.5, 1 and 2 s, then half of the time left (3.25, 1.625 and
+/// 0.8125 s, which the timer ends at a whole millisecond), then the rest.
 #[tokio::test(start_paused = true)]
 async fn an_end_held_for_t_self_asks_the_worker_to_stop_and_no_send_starts_after_it() {
     let write = ScriptedWrite::new(vec![], not_sent());
@@ -301,13 +571,13 @@ async fn an_end_held_for_t_self_asks_the_worker_to_stop_and_no_send_starts_after
         written,
         HeldEndWrite::ReachedSelfStop {
             stop,
-            sends: 5,
+            sends: 7,
             left: SpanEndState::RowUnchanged,
         }
     );
     assert_eq!(
         write.sends_after(start),
-        [0, 500, 1_500, 3_500, 7_500]
+        [0, 500, 1_500, 3_500, 6_750, 8_375, 9_188]
             .map(Duration::from_millis)
             .to_vec()
     );
@@ -315,6 +585,53 @@ async fn an_end_held_for_t_self_asks_the_worker_to_stop_and_no_send_starts_after
     assert_eq!(state.end_path_stop(), EndPathStopSeen::Requested(stop));
     assert!(!state.is_claim_allowed());
     assert_eq!(ends.held(), (0, ByteSize::from_bytes(0)));
+}
+
+/// Each send of an end waits in the database until it is cancelled, for five
+/// times `T_self`: another transaction holds the workflow run of the end. The
+/// database works, so the worker is not asked to stop, and the end is written
+/// once the lock is gone.
+#[tokio::test(start_paused = true)]
+async fn an_end_that_waits_for_a_lock_longer_than_t_self_is_sent_until_it_applies() {
+    let lock_is_gone = Instant::now() + SELF_STOP_AFTER * 5;
+    let write = WriteBehindALock { lock_is_gone };
+    let batcher = FinalizeBatcher::new(write, NonZeroUsize::MIN, 64, LockRegains::new());
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), batcher.regains().clone(), SELF_STOP_AFTER);
+
+    let written = write_held_end(&batcher, &ends, item()).await;
+
+    assert_eq!(written, HeldEndWrite::Written(applied()));
+    assert!(Instant::now() >= lock_is_gone);
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
+
+/// A lock that lives for a while and a database that goes away after it: the
+/// self-stop time counts from the last send that waited.
+#[tokio::test(start_paused = true)]
+async fn the_self_stop_time_counts_from_the_last_send_that_waited() {
+    let write = ScriptedWrite::new(
+        vec![
+            Planned::Fail(EndBatchWriteError::CancelledAtDeadline),
+            Planned::Fail(EndBatchWriteError::CancelledAtDeadline),
+            Planned::Fail(EndBatchWriteError::CancelledAtDeadline),
+        ],
+        not_sent(),
+    );
+    let batcher = batcher_on(&write);
+    let state = liveness();
+    let ends = store_for(&state, &batcher);
+    let start = Instant::now();
+
+    let written = write_held_end(&batcher, &ends, item()).await;
+
+    assert!(
+        matches!(written, HeldEndWrite::ReachedSelfStop { .. }),
+        "{written:?}"
+    );
+    let last_that_waited = write.sends_after(start)[2];
+    assert_eq!(start.elapsed(), last_that_waited + SELF_STOP_AFTER);
+    assert_ne!(state.end_path_stop(), EndPathStopSeen::NotRequested);
 }
 
 /// Once a send may have committed, the state that the sends left stays
@@ -333,9 +650,10 @@ async fn a_lost_reply_keeps_the_commit_unknown_up_to_the_self_stop() {
             assert_eq!(left, SpanEndState::CommitUnknown);
         }
         other @ (HeldEndWrite::Written(_)
+        | HeldEndWrite::ReplacementWritten(_)
         | HeldEndWrite::Refused { .. }
         | HeldEndWrite::BatcherClosed { .. }
-        | HeldEndWrite::StoreAtBound(_)) => panic!("expected the self-stop, got {other:?}"),
+        | HeldEndWrite::StoreAtBound { .. }) => panic!("expected the self-stop, got {other:?}"),
     }
 }
 
@@ -394,36 +712,163 @@ async fn a_closed_batcher_ends_the_sends() {
     assert_eq!(ends.held(), (0, ByteSize::from_bytes(0)));
 }
 
-/// An end that does not fit the store is not sent, and the worker is asked
-/// to stop by the liveness rule.
+/// A store of one seat with a place for ends of `most` bytes, on the liveness gate of
+/// `state`.
+fn store_of_one_end(state: &LivenessState, most: ByteSize) -> HeldEnds {
+    test_held_ends_bounded(NonZeroUsize::MIN, most, state.gate())
+}
+
+/// Results that pass the byte bound of the store together while their first
+/// sends run are all written by a database that answers, and the worker is
+/// not asked to stop.
 #[tokio::test(start_paused = true)]
-async fn an_end_that_does_not_fit_the_store_is_not_sent_and_asks_the_stop() {
+async fn ends_past_the_bound_of_the_store_are_written_by_their_first_sends() {
     let write = ScriptedWrite::new(vec![], Planned::Apply);
     let batcher = batcher_on(&write);
     let state = liveness();
-    let ends = test_held_ends_bounded(
-        NonZeroUsize::MIN,
-        HeldEndsBounds::of(NonZeroUsize::MIN, ByteSize::from_bytes(16)),
-        state.gate(),
+    let ends = store_of_one_end(&state, ByteSize::from_bytes(16));
+
+    let (first, second, third) = tokio::join!(
+        write_held_end(&batcher, &ends, item()),
+        write_held_end(&batcher, &ends, item()),
+        write_held_end(&batcher, &ends, item()),
     );
+
+    for written in [first, second, third] {
+        assert_eq!(written, HeldEndWrite::Written(applied()));
+    }
+    assert_eq!(write.sent().len(), 3, "each end is sent once");
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+    assert_eq!(ends.held(), (0, ByteSize::from_bytes(0)));
+}
+
+/// An end that its first send did not write and that the store cannot keep is
+/// not sent again: the worker is asked to stop by the liveness rule, and the
+/// answer says what the send left.
+#[tokio::test(start_paused = true)]
+async fn an_end_that_the_store_cannot_keep_after_a_failed_send_asks_the_stop() {
+    let write = ScriptedWrite::new(vec![reply_lost()], Planned::Apply);
+    let batcher = batcher_on(&write);
+    let state = liveness();
+    let ends = store_of_one_end(&state, ByteSize::from_bytes(16));
     let end = item();
     let task_run_id = end.task_run_id;
 
     let written = write_held_end(&batcher, &ends, end).await;
 
-    let HeldEndWrite::StoreAtBound(stop) = written else {
+    let HeldEndWrite::StoreAtBound { stop, sends, left } = written else {
         panic!("expected the store bound, got {written:?}");
     };
+    assert_eq!((sends, left), (1, SpanEndState::CommitUnknown));
     assert!(
         matches!(
             stop,
-            EndPathStop::StoreBytesAtBound { subject: EndSubject::TaskRun(id), .. }
+            EndPathStop::StoreAtByteBound { subject: EndSubject::TaskRun(id), .. }
                 if id == task_run_id
         ),
         "{stop:?}"
     );
     assert_eq!(state.end_path_stop(), EndPathStopSeen::Requested(stop));
-    assert!(write.sends_after(Instant::now()).is_empty());
+    assert_eq!(write.sent().len(), 1);
+    assert_eq!(ends.held(), (0, ByteSize::from_bytes(0)));
+}
+
+/// An end that is sent again takes one place in the store for all its waits,
+/// and gives it back when it is written.
+#[tokio::test(start_paused = true)]
+async fn an_end_that_is_sent_again_takes_one_place_until_it_is_written() {
+    let write = ScriptedWrite::new(vec![not_sent(), not_sent()], Planned::Apply);
+    let batcher = batcher_on(&write);
+    let state = liveness();
+    let end = item();
+    let bytes = held_bytes_of(&end);
+    let ends = store_of_one_end(&state, bytes);
+
+    // Sends at 0, 0.5 and 1.5 s: the reading falls in the second wait.
+    let (written, kept) = tokio::join!(write_held_end(&batcher, &ends, end), async {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        ends.kept()
+    });
+
+    assert_eq!(written, HeldEndWrite::Written(applied()));
+    assert_eq!(kept, (1, bytes));
+    assert_eq!(ends.kept(), (0, ByteSize::from_bytes(0)));
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+}
+
+/// The failure of a statement that got no connection: a later send may write
+/// it.
+fn no_connection() -> BrokerError {
+    BrokerError::Statement(StatementFailure::NotSent {
+        statement: "a_held_statement",
+        cause: NotSentCause::Checkout(CheckoutFailure::TimedOut {
+            role: PoolRole::Main,
+            waited: Duration::ZERO,
+        }),
+    })
+}
+
+/// A held statement has the rule of an attempt end: its first send needs no
+/// place in the store, and one that the store cannot keep after a failed send
+/// asks the worker to stop.
+#[tokio::test(start_paused = true)]
+async fn a_held_statement_past_the_bounds_of_the_store_has_its_first_send() {
+    let state = liveness();
+    let ends = store_of_one_end(&state, ByteSize::from_bytes(16));
+    let subject = EndSubject::WakeUp(Uuid::new_v4());
+
+    let written = write_held_statement(&ends, subject, || async { Ok::<_, BrokerError>(7) }).await;
+
+    assert!(
+        matches!(written, HeldStatementWrite::Written(7)),
+        "{written:?}"
+    );
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
+
+    let refused =
+        write_held_statement(&ends, subject, || async { Err::<u8, _>(no_connection()) }).await;
+
+    let HeldStatementWrite::StoreAtBound { stop, sends } = refused else {
+        panic!("expected the store bound, got {refused:?}");
+    };
+    assert_eq!(sends, 1);
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::Requested(stop));
+}
+
+/// A held statement has the rule of an attempt end: a send that waited in the
+/// database until it was cancelled starts the self-stop time again. The self-stop
+/// time is the shortest one that a worker takes, 2 s.
+#[tokio::test]
+async fn a_held_statement_that_waits_for_a_lock_longer_than_t_self_is_sent_until_it_applies() {
+    let mut waits = Vec::new();
+    while waits.len() < 4 {
+        let error = raised_server_error("57014", "canceling statement").await;
+        waits.push(BrokerError::Statement(StatementFailure::StatementRefused {
+            statement: "a_held_statement",
+            cause: RefusalCause::CancelledAfterBound {
+                bound: Duration::from_millis(1),
+                error: Box::new(error),
+            },
+        }));
+    }
+    let self_stop_after = Duration::from_secs(2);
+    let state = liveness();
+    let ends = test_held_ends_on(state.gate(), LockRegains::new(), self_stop_after);
+    let subject = EndSubject::WakeUp(Uuid::new_v4());
+    let started = Instant::now();
+
+    let written = write_held_statement(&ends, subject, || {
+        let answer = waits.pop().map_or(Ok(7), Err);
+        async move { answer }
+    })
+    .await;
+
+    assert!(
+        matches!(written, HeldStatementWrite::Written(7)),
+        "{written:?}"
+    );
+    assert!(started.elapsed() > self_stop_after);
+    assert_eq!(state.end_path_stop(), EndPathStopSeen::NotRequested);
 }
 
 /// Each batcher outcome has its answer: a failure that may clear gives its
@@ -439,13 +884,14 @@ fn each_batcher_outcome_has_its_answer() {
             ..
         } => Some((next_batching, this_send)),
         SendAnswer::Written(_)
+        | SendAnswer::Unstorable { .. }
         | SendAnswer::Refused(_)
         | SendAnswer::ReachedSelfStop
         | SendAnswer::BatcherClosed => None,
     };
     let failed = |error: EndBatchWriteError| SubmitOutcome::Failed {
         error,
-        next_batching: RowBatching::AloneAfterDeadline,
+        next_batching: RowBatching::Alone,
         item: item(),
     };
     for (error, left) in [
@@ -459,10 +905,7 @@ fn each_batcher_outcome_has_its_answer() {
         let Planned::Fail(error) = error else {
             unreachable!("every case is a failure");
         };
-        assert_eq!(
-            may_clear(failed(error)),
-            Some((RowBatching::AloneAfterDeadline, left))
-        );
+        assert_eq!(may_clear(failed(error)), Some((RowBatching::Alone, left)));
     }
     assert_eq!(
         may_clear(SubmitOutcome::QueueFull { item: item() }),
@@ -499,4 +942,31 @@ fn each_batcher_outcome_has_its_answer() {
         answer_of(SubmitOutcome::Written(applied()), RowBatching::Batchable),
         SendAnswer::Written(_)
     ));
+}
+
+/// An end that cannot be stored comes back with its item and its fault: the
+/// send loop decides whether it is sent again or replaced.
+#[test]
+fn an_end_that_cannot_be_stored_comes_back_with_its_fault() {
+    let reported = item();
+    let submitted = SubmitOutcome::Failed {
+        error: unstorable(RowFault::ErrorCodeNotRegistered),
+        next_batching: RowBatching::Alone,
+        item: reported.clone(),
+    };
+
+    let answer = answer_of(submitted, RowBatching::Batchable);
+
+    assert!(
+        matches!(
+            &answer,
+            SendAnswer::Unstorable {
+                item,
+                next_batching: RowBatching::Alone,
+                fault: RowFault::ErrorCodeNotRegistered,
+                ..
+            } if *item == reported
+        ),
+        "{answer:?}"
+    );
 }

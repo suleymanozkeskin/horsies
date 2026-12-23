@@ -26,7 +26,7 @@ use crate::broker::output_chunks::{
 use crate::client::{AttemptHandle, Connected, FaultSeam};
 use crate::core::lifecycle::AttemptFence;
 use crate::operations::attempts::{AttemptRun, ReadPublishedFromAttempt, RetentionClassId};
-use crate::operations::wire::operation::{BuildContext, WireOperation};
+use crate::operations::wire::operation::WireOperation;
 use crate::operations::wire::read::{ReadWire, Reader, ValueArea};
 use crate::operations::wire::run::encode_answer;
 use crate::operations::wire::test_support::{answered, refused, slot_bytes, WireFixture};
@@ -164,7 +164,7 @@ async fn an_output_chunk_crosses_as_raw_bytes_that_no_json_parser_reads_and_is_s
     let reply = attempt
         .call(
             "write_output",
-            json!({"run": attempt.run_json(), "seq": 1, "chunk": slot_of(chunk.len())}),
+            json!({"run": attempt.run_json(), "chunk": slot_of(chunk.len())}),
             &chunk,
         )
         .await;
@@ -181,7 +181,7 @@ async fn an_output_chunk_of_65537_bytes_is_refused_on_chunk_as_a_byte_size() {
     let reply = attempt
         .call(
             "write_output",
-            json!({"run": attempt.run_json(), "seq": 1, "chunk": slot_of(chunk.len())}),
+            json!({"run": attempt.run_json(), "chunk": slot_of(chunk.len())}),
             &chunk,
         )
         .await;
@@ -269,13 +269,7 @@ async fn an_attempt_request_that_the_app_reads_and_builds_runs_through_the_attem
     let args = json!({"run": attempt.run_json(), "name": "progress"});
     let read = ReadPublishedFromAttempt::read(&Reader::root(&args, ValueArea::new(&[])))
         .expect("the request reads");
-    let (checked, ids) = attempt.fixture.client.wire_facts();
-    let context = BuildContext {
-        connected: &attempt.connected,
-        checked,
-        ids,
-        creating_run: None,
-    };
+    let context = attempt.fixture.client.build_context(&attempt.connected);
     let operation = ReadPublishedFromAttempt::build(read, &context)
         .await
         .expect("an attempt request builds with no registry read");

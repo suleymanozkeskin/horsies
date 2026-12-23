@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 
 use horsies::{AttemptEnd, AttemptFacts, BuiltInCode, RunEndKind, StartOutcome, WorkerId};
+use horsies_e2e::exit_watch::{ExitTimes, ExitWatch};
 use horsies_e2e::flt_helpers::wait_body_starts;
 use horsies_e2e::harness::{Scenario, WorkerExit, live_worker_id, producer, when_range_open};
 use horsies_e2e::helpers::{AttemptsOfBody, check_attempts_match_ledger, wait_for_end};
@@ -87,12 +88,33 @@ async fn scenario(mode: Mode) {
         let _starts = wait_body_starts(&url, "hold", &key, 1).await;
         let hold_made = mix::task_step_run_id(&app, &root, 1).await;
         let hold_run = program::hold_ref(hold_made);
-        let first_attempt_code = if fault == "kill_worker_step" {
+        let mut exits: Option<ExitTimes> = None;
+        let (second, new_id, first_attempt_code) = if fault == "kill_worker_step" {
+            // The peer runs before the kill, so it can retry the held step as soon as the engine lets it.
+            let second = scenario
+                .workers
+                .start(selection, &format!("{key}-w2"), &[])
+                .expect("the second worker starts");
+            let new_id = live_worker_id(&app, scenario.workers.pid(second)).await;
+            let children = scenario
+                .workers
+                .get(first)
+                .descendants()
+                .expect("the children of the first worker");
+            let watch = ExitWatch::start(&url, children).await;
             let _exit = scenario
                 .workers
                 .get(first)
-                .kill_tree()
+                .kill_parent()
                 .expect("the kill of the first worker");
+            let _retry = wait_body_starts(&url, "hold", &key, 2).await;
+            let running = watch.still_running();
+            exits = Some(watch.stop().await);
+            // guarantee: RR5
+            assert!(
+                running.is_empty(),
+                "{key}: children of the killed worker ran beside the retry: {running:?}"
+            );
             let leaked = scenario
                 .workers
                 .get(first)
@@ -103,7 +125,7 @@ async fn scenario(mode: Mode) {
                 leaked.is_empty(),
                 "{key}: a child survived the kill: {leaked:?}"
             );
-            BuiltInCode::AttemptLostWithWorker
+            (second, new_id, BuiltInCode::AttemptLostWithWorker)
         } else {
             let exit = scenario
                 .workers
@@ -119,7 +141,6 @@ async fn scenario(mode: Mode) {
             );
             match exit {
                 WorkerExit::Code(code) => {
-                    // guarantee: RR5
                     assert_eq!(code, 0, "{key}: worker exit code {code}: {worker_log}")
                 }
                 other => panic!("{key}: worker exit {other:?}"),
@@ -133,14 +154,13 @@ async fn scenario(mode: Mode) {
                 leaked.is_empty(),
                 "{key}: a child survived the stop: {leaked:?}"
             );
-            BuiltInCode::AttemptLostAtWorkerShutdown
+            let second = scenario
+                .workers
+                .start(selection, &format!("{key}-w2"), &[])
+                .expect("the second worker starts");
+            let new_id = live_worker_id(&app, scenario.workers.pid(second)).await;
+            (second, new_id, BuiltInCode::AttemptLostAtWorkerShutdown)
         };
-        let second = scenario
-            .workers
-            .start(selection, &format!("{key}-w2"), &[])
-            .expect("the second worker starts");
-        let second_pid = scenario.workers.pid(second);
-        let new_id = live_worker_id(&app, second_pid).await;
         horsies_e2e::ledger::open_gate(&url, &hold_gate(&key))
             .await
             .expect("the hold gate opens");
@@ -181,6 +201,15 @@ async fn scenario(mode: Mode) {
             second_attempt.worker, new_id,
             "{key}: second attempt {second_attempt:?}"
         );
+        if let Some(exits) = exits {
+            let gone_by = exits.all_gone_by();
+            // guarantee: RR5
+            assert!(
+                second_attempt.claimed_at >= gone_by,
+                "{key}: the retry was claimed at {}, the last child was gone at {gone_by}",
+                second_attempt.claimed_at
+            );
+        }
 
         let step_made = invariants::step_run_id(&app, &root, StepAddress::Number(2)).await;
         let step_made = match step_made {

@@ -2,8 +2,9 @@
 //! locked row shows it: a command that moved the run into its ending while the
 //! body ran keeps the ending's end and result (the return is dropped); a
 //! wake-up that lost its claim writes nothing; a wake-up that ends before
-//! it loads a segment reports no segment; and a new segment that meets a
-//! pause or an ending writes nothing of the segment, each for its own cause.
+//! it loads a segment reports no segment; a new segment that meets a
+//! pause or an ending writes nothing of the segment, each for its own cause;
+//! and a returned value that the value codec refuses quarantines the run.
 //! Each test runs the engine's
 //! production path (`run_durable_wake_up`) on PostgreSQL; the command is the
 //! operator's command (`run_workflow_run_command`), issued from the body while
@@ -24,6 +25,8 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use super::claim_fence_tests::steal_the_claim;
+use super::semantics_tests::unblock;
+use super::step_attempt_tests::turn;
 use super::tests::DurableFixture;
 use super::*;
 use crate::broker::core_rows::StatementLog;
@@ -31,6 +34,7 @@ use crate::catalog::{
     EndingTaskPolicy, WorkflowFailureCause, WorkflowRunState, WorkflowStateChangeCause,
 };
 use crate::core::history::identity::uuid7::mint_workflow_id;
+use crate::core::value_codec::VALUE_CODEC_HEADER_LENGTH;
 use crate::db::CorePool;
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
 use crate::workflow_engine::lifecycle::{
@@ -46,7 +50,7 @@ const BODY_OUTPUT: &[u8] = b"\"the output of the body\"";
 const OPERATOR_REASON: &str = "stopped by the operator during the body";
 
 /// Runs the operator's `action` on `run` and requires that it applies.
-async fn operator_command(
+pub(super) async fn operator_command(
     pool: &CorePool,
     run: Uuid,
     class: i16,
@@ -75,7 +79,7 @@ async fn operator_command(
     );
 }
 
-const CANCEL: WorkflowRunCommandAction = WorkflowRunCommandAction::Cancel {
+pub(super) const CANCEL: WorkflowRunCommandAction = WorkflowRunCommandAction::Cancel {
     running_steps: EndingTaskPolicy::IncludeRunning,
 };
 
@@ -263,8 +267,13 @@ async fn a_return_whose_wake_up_lost_its_claim_writes_no_ending() {
         (state, stored, cause),
         (WorkflowRunState::Active.to_db_code(), None, None)
     );
-    let queued: i64 = fx
-        .db
+    let queued = queued_step_tasks_of(&fx, run).await;
+    assert_eq!(queued, 1, "the step task stays queued");
+}
+
+/// The step tasks of `run` that wait in the queue.
+async fn queued_step_tasks_of(fx: &DurableFixture, run: Uuid) -> i64 {
+    fx.db
         .client()
         .query_one(
             "SELECT count(*) FROM horsies.horsies_attempt_queue \
@@ -273,8 +282,7 @@ async fn a_return_whose_wake_up_lost_its_claim_writes_no_ending() {
         )
         .await
         .expect("count the queued step tasks")
-        .get(0);
-    assert_eq!(queued, 1, "the step task stays queued");
+        .get(0)
 }
 
 /// A wake-up that finds its claim gone before it loads a segment reports no
@@ -424,5 +432,203 @@ async fn a_new_segment_after_an_operator_cancel_drains_the_ending() {
     assert_eq!(
         (state, segment),
         (WorkflowRunState::Cancelled.to_db_code(), Some(1))
+    );
+}
+
+/// The data of the declared failure.
+const FAILURE_DATA: &[u8] = b"{\"balance\":3}";
+
+/// A codec that stores each value as it is, and raises for a value of this role.
+struct RefusingCodec(CodecRole);
+
+impl ValueCodec for RefusingCodec {
+    fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+        assert_ne!(context.role, self.0, "the codec refuses the value");
+        data.to_vec()
+    }
+
+    fn decode(&self, data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        Some(data.to_vec())
+    }
+}
+
+/// The options of a wake-up whose codec raises for a value of `role`.
+fn refusing(fx: &DurableFixture, role: CodecRole) -> DurableRunOptions {
+    DurableRunOptions {
+        codec: Arc::new(RefusingCodec(role)),
+        ..DurableRunOptions::for_test_url(fx.db.url())
+    }
+}
+
+/// A value that the end of a run stores, by the way in which the body gives it.
+#[derive(Debug, Clone, Copy)]
+enum ReturnedValue {
+    Output,
+    DataOfReturnedFailure,
+    DataOfRaisedFailure,
+}
+
+impl ReturnedValue {
+    const ALL: [Self; 3] = [
+        Self::Output,
+        Self::DataOfReturnedFailure,
+        Self::DataOfRaisedFailure,
+    ];
+
+    const fn role(self) -> CodecRole {
+        match self {
+            Self::Output => CodecRole::Output,
+            Self::DataOfReturnedFailure | Self::DataOfRaisedFailure => CodecRole::ErrorData,
+        }
+    }
+
+    const fn plain(self) -> &'static [u8] {
+        match self {
+            Self::Output => BODY_OUTPUT,
+            Self::DataOfReturnedFailure | Self::DataOfRaisedFailure => FAILURE_DATA,
+        }
+    }
+
+    /// The end of a body that gives this value.
+    fn end_of_body(self) -> Result<DurableBodyResult, DurableBodyError> {
+        let error_code = "APP_DECLARED_ERR".to_owned();
+        let error_data = Some(self.plain().to_vec());
+        match self {
+            Self::Output => Ok(DurableBodyResult::Completed(self.plain().to_vec())),
+            Self::DataOfReturnedFailure => Ok(DurableBodyResult::Failed {
+                error_code,
+                error_message: None,
+                error_data,
+            }),
+            Self::DataOfRaisedFailure => Err(DurableBodyError::WorkflowFailed {
+                error_code,
+                error_message: None,
+                error_data,
+            }),
+        }
+    }
+
+    /// The stored form of this value in `end`, the stored end of the run.
+    fn stored_in(self, end: Vec<u8>) -> Vec<u8> {
+        match self {
+            Self::Output => end,
+            Self::DataOfReturnedFailure | Self::DataOfRaisedFailure => {
+                decode_step_error_envelope(&end)
+                    .expect("the stored failure decodes")
+                    .data_stored
+                    .expect("the failure keeps its data")
+            }
+        }
+    }
+}
+
+/// A result, or the data of a declared failure, that the codec refuses quarantines the run
+/// at once, and the detail has the cause. When the codec takes the value, an unblock
+/// replays the body, and the run ends with it.
+#[tokio::test]
+async fn a_returned_value_that_the_codec_refuses_quarantines_the_run_and_an_unblock_ends_it() {
+    let fx = DurableFixture::new().await;
+    for value in ReturnedValue::ALL {
+        let role = value.role();
+        let run = fx.start_parent(b"{}").await;
+        let refused = turn(&fx, &refusing(&fx, role), move |_ctx| {
+            Box::pin(async move { value.end_of_body() })
+        })
+        .await
+        .expect("the turn that the codec refuses runs");
+        assert_eq!(
+            refused,
+            DurableTurnOutcome::Quarantined {
+                reason: QuarantineReason::RecordUnreadable,
+                steps_recorded: 0,
+            },
+            "{value:?}"
+        );
+        let stored = fx.quarantine_text(run).await;
+        let detail = QuarantineDetail::decode(stored.as_bytes()).expect("the detail reads");
+        let QuarantineDetail::RecordUnreadable { record, cause } = detail else {
+            panic!("{value:?}: {stored}");
+        };
+        assert_eq!(record, UnreadableRecord::ValueToStore, "{value:?}");
+        let expected = format!("value codec panicked during encode for role {role}");
+        assert!(cause.as_str().contains(&expected), "{value:?}: {stored}");
+
+        unblock(&fx, run).await;
+        let takes_each_value = DurableRunOptions::for_test_url(fx.db.url());
+        let _ended = turn(&fx, &takes_each_value, move |_ctx| {
+            Box::pin(async move { value.end_of_body() })
+        })
+        .await
+        .expect("the turn after the unblock runs");
+        let (_state, end, _cause) = end_of(&fx, run).await;
+        let stored = value.stored_in(end.expect("the run ended with a value"));
+        assert_eq!(
+            &stored[VALUE_CODEC_HEADER_LENGTH..],
+            value.plain(),
+            "{value:?}"
+        );
+    }
+}
+
+/// A refused result beside an open step starts no ending: an ending would cancel the step,
+/// and the replay after an unblock could not return the result again.
+#[tokio::test]
+async fn a_refused_result_beside_an_open_step_leaves_the_step_in_the_queue() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+
+    let outcome = turn(&fx, &refusing(&fx, CodecRole::Output), |ctx| {
+        Box::pin(async move {
+            let _step = ctx
+                .start_task(DurableTaskRequest::new("work.echo", b"1".to_vec()))
+                .await?;
+            Ok(DurableBodyResult::Completed(BODY_OUTPUT.to_vec()))
+        })
+    })
+    .await
+    .expect("the turn runs");
+
+    assert_eq!(
+        outcome,
+        DurableTurnOutcome::Quarantined {
+            reason: QuarantineReason::RecordUnreadable,
+            steps_recorded: 1,
+        }
+    );
+    assert_eq!(
+        end_of(&fx, run).await,
+        (WorkflowRunState::Quarantined.to_db_code(), None, None)
+    );
+    assert_eq!(queued_step_tasks_of(&fx, run).await, 1);
+}
+
+/// A body whose result the codec refuses after an operator's cancel: the run drops the
+/// return, so it ends cancelled and waits for no repair of the codec.
+#[tokio::test]
+async fn a_refused_result_after_an_operator_cancel_does_not_quarantine_the_run() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let (pool, class) = (Arc::clone(&fx.pool), fx.wf_rc_id);
+
+    let outcome = turn(&fx, &refusing(&fx, CodecRole::Output), move |_ctx| {
+        Box::pin(async move {
+            operator_command(&pool, run, class, CANCEL).await;
+            Ok(DurableBodyResult::Completed(BODY_OUTPUT.to_vec()))
+        })
+    })
+    .await
+    .expect("the turn runs");
+
+    assert!(
+        matches!(outcome, DurableTurnOutcome::Cancelled { .. }),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        end_of(&fx, run).await,
+        (
+            WorkflowRunState::Cancelled.to_db_code(),
+            None,
+            Some(WorkflowStateChangeCause::EndingByOperatorCancel.to_db_code()),
+        )
     );
 }

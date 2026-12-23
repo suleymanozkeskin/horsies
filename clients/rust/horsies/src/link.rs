@@ -16,11 +16,13 @@ use horsies_core::refusal::{DefectSubject, Refusal as CoreRefusal};
 use horsies_core::text_forms::TextFormError;
 
 use crate::HorsiesDefect;
-use crate::reasons::{CallName, InvalidCall, ReasonSubject};
+use crate::reasons::{CallName, CodeSet, InvalidCall, InvalidCallCode, ReasonSubject};
 
 /// Panics with the defect payload. A defect is a programmer defect or a failure that no catalog names; it is never
-/// returned.
+/// returned. The panic prints its subject and cause, also in a process that has created no client yet (a defect in a
+/// definition or in the settings of a test runtime).
 pub(crate) fn defect(subject: String, cause: String) -> ! {
+    crate::panics::install_defect_panic_hook();
     std::panic::panic_any(HorsiesDefect { subject, cause })
 }
 
@@ -65,32 +67,16 @@ pub(crate) fn text_of(text: Result<String, TextFormError>) -> String {
     }
 }
 
-/// The code of the client for a core `InvalidCallCode`. The client lists every code of the core (it also lists
-/// `CALLER_TRANSACTION_NOT_OPEN`, which no core refusal carries), so a code that the client does not list is a defect of
-/// this client.
+/// The code of the client for a core `InvalidCallCode`: the client lists the same codes as the core.
 pub(crate) fn invalid_call_code_of_core(
     code: horsies_core::catalog::InvalidCallCode,
 ) -> crate::reasons::InvalidCallCode {
-    match crate::mirror::invalid_call_code_of_core(code) {
-        Some(found) => found,
-        None => defect(
-            "core".to_owned(),
-            format!(
-                "the core gave the invalid call code {code:?}, which this client does not list"
-            ),
-        ),
-    }
+    crate::mirror::invalid_call_code_of_core(code)
 }
 
-/// The call name of the client for a core call name. A name that API v10 does not list is a defect of the core.
+/// The call name of the client for a core call name.
 pub(crate) fn call_name_of_core(call: horsies_core::operations::CallName) -> CallName {
-    match crate::mirror::call_name_of_core(call) {
-        Some(found) => found,
-        None => defect(
-            "core".to_owned(),
-            format!("the core named the call {call:?}, which API v10 does not list"),
-        ),
-    }
+    crate::mirror::call_name_of_core(call)
 }
 
 /// The built-in code of the client for a core code.
@@ -100,34 +86,50 @@ pub(crate) fn built_in_code_of_core(
     crate::mirror::built_in_code_of_core(code)
 }
 
-/// The `InvalidCall` that a text that does not parse is refused with (the call `parse`).
-pub(crate) fn invalid_text(error: &TextFormError) -> InvalidCall {
-    InvalidCall {
-        code: invalid_call_code_of_core(error.invalid_call_code()),
+/// `refused`, the refusal of a text that the user gave, in the code set `C` of the call that reads the text: a parse call
+/// or `SchedulePattern::fire_times`.
+///
+/// These sets list no code for the size of a text. A text outside the bound of its kind is no text that horsies wrote and
+/// no pattern, so it is malformed. The detail of `refused` gives its size and the bound. Every other code that `C` does not
+/// list is a defect.
+pub(crate) fn refused_text<C>(refused: InvalidCall) -> InvalidCall<C>
+where
+    C: CodeSet + TryFrom<InvalidCallCode>,
+{
+    // One code is replaced; every other one, also a new one, stays.
+    let code = match refused.code == InvalidCallCode::TextSizeOutOfRange {
+        true => InvalidCallCode::TextFormMalformed,
+        false => refused.code,
+    };
+    crate::refusal_map::narrowed_or_defect(InvalidCall { code, ..refused }.narrow::<C>())
+}
+
+/// The `InvalidCall` of a text that a parse call does not read, in the code set `C` of that call. `code` is the code of the
+/// core for the text ([`refused_text`]).
+pub(crate) fn refused_parse<C>(
+    code: horsies_core::catalog::InvalidCallCode,
+    detail: String,
+) -> InvalidCall<C>
+where
+    C: CodeSet + TryFrom<InvalidCallCode>,
+{
+    refused_text(InvalidCall {
+        code: invalid_call_code_of_core(code),
         field: "text".to_owned(),
         subject: ReasonSubject {
             call: CallName::Parse,
             target: None,
         },
-        detail: error.to_string(),
-    }
+        detail,
+    })
 }
 
-/// The `InvalidCall` of a text that does not parse, with the codes of the parse calls. A code outside `ParseInvalid` is a
-/// defect of the core.
-pub(crate) fn invalid_parse_text(
-    error: &TextFormError,
-) -> InvalidCall<crate::code_sets::ParseInvalid> {
-    match invalid_text(error).narrow::<crate::code_sets::ParseInvalid>() {
-        Ok(narrow) => narrow,
-        Err(other) => defect(
-            "parse".to_owned(),
-            format!(
-                "the core refused a text with the code {:?}, which the parse calls do not list",
-                other.code
-            ),
-        ),
-    }
+/// The `InvalidCall` of a text form that a parse call does not read, in the code set `C` of that call.
+pub(crate) fn invalid_parse_text<C>(error: &TextFormError) -> InvalidCall<C>
+where
+    C: CodeSet + TryFrom<InvalidCallCode>,
+{
+    refused_parse(error.invalid_call_code(), error.to_string())
 }
 
 /// The defect of a core defect payload. A payload of another kind goes on as it is.
@@ -263,18 +265,34 @@ impl Link {
         self.form
     }
 
-    /// Builds the operation `O` from its request and runs it. The refusal is the core refusal of the call.
+    /// Runs the operation `O` of `request`. The refusal is the core refusal of the call.
     pub(crate) async fn run<O: WireOperation>(
         &self,
         request: O::Request,
     ) -> Result<O::Answer, CoreRefusal> {
-        with_defects(async {
-            let operation = self.core().build::<O>(request, self.form).await?;
+        with_defects(
             self.core()
-                .run_within(operation, self.form, self.give_up)
-                .await
-        })
+                .run_request::<O>(request, self.form, self.give_up),
+        )
         .await
+    }
+
+    /// Makes the transaction `caller` able only to roll back, because the client refused `call` itself: the core never
+    /// saw the call. A refusal of the core does the same.
+    pub(crate) async fn end_call_refused_by_client<
+        T: horsies_core::operations::caller::CallerTransaction,
+    >(
+        &self,
+        call: CallName,
+        caller: &mut T,
+    ) {
+        let Some(core_call) = crate::mirror::call_name_to_core(call) else {
+            defect(
+                format!("{call:?}"),
+                "the core has no name for this call of a caller transaction".to_owned(),
+            )
+        };
+        with_defects(self.core().end_call_refused_by_client(core_call, caller)).await;
     }
 
     /// Builds the caller-transaction operation `O` from its request and runs it on `caller`.

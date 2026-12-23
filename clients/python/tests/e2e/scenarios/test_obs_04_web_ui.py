@@ -45,6 +45,26 @@ async def get_json(asgi: horsies.AsgiApp, path: str, *, query: bytes = b'') -> J
     return json_object(json.loads(body))
 
 
+async def shown_values(asgi: horsies.AsgiApp, path: str) -> list[JsonObject]:
+    """The published values that the run detail at `path` shows, with no time."""
+    detail = await get_json(asgi, path)
+    values = [json_object(item) for item in json_list(detail['published_values'])]
+    return [{key: value[key] for key in ('name', 'publish_count', 'value')} for value in values]
+
+
+async def assert_worker_load(app: horsies.AsyncHorsies, asgi: horsies.AsgiApp, pid: int) -> None:
+    """The load of the worker process `pid` over the last hour holds its snapshots: each has the seats of its facts."""
+    health = await app.ops.health()
+    assert isinstance(health, horsies.Found), health
+    [facts] = [item for item in health.value.workers if isinstance(item, horsies.WorkerFacts) and item.pid == pid]
+    listed = [json_object(item) for item in json_list((await get_json(asgi, '/api/workers'))['workers'])]
+    [number] = [item['worker_id'] for item in listed if json_object(item['snapshot'])['pid'] == pid]
+    load = await get_json(asgi, f'/api/workers/{number}/history', query=b'window=HOUR')
+    seats = [json_object(point)['seats'] for point in json_list(load['points'])]
+    # guarantee: O17
+    assert seats and seats == [facts.seats_total] * len(seats), (load, facts)
+
+
 def web_state_name(state: horsies.WorkflowRunStatus) -> str:
     match state:
         case horsies.WorkflowRunOpen(code=code) | horsies.WorkflowRunQuarantined(code=code):
@@ -127,22 +147,14 @@ async def test_obs_04_published_values_read_with_no_worker_through_app_sql_and_t
         assert task_rows[0][2] > 0, task_rows
 
         web = app.ops.web_ui(allow_commands=False)
-        detail = await get_json(web, f'/api/tasks/{uuid_of(feed)}')
-        published_values = [json_object(item) for item in json_list(detail['published_values'])]
         # guarantee: E07p
-        assert len(published_values) == 1, published_values
-        value = published_values[0]
+        assert await shown_values(web, f'/api/tasks/{uuid_of(feed)}') == [
+            {'name': 'dur04_quote', 'publish_count': QUOTE_COUNT, 'value': {'kind': 'shown', 'json': str(QUOTE_COUNT)}}
+        ]
         # guarantee: E07p
-        assert value['publish_count'] == QUOTE_COUNT, value
-        # guarantee: E07p
-        assert isinstance(value['value'], dict) and value['value']['kind'] == 'stored' and value['value']['bytes'] > 0, value
-        value_name_id = value['value_name_id']
-        with psycopg.connect(url, autocommit=True) as connection:
-            name_row = connection.execute(
-                'SELECT name FROM horsies.horsies_value_names WHERE value_name_id = %s', (value_name_id,)
-            ).fetchone()
-        # guarantee: E07p
-        assert name_row == ('dur04_quote',), name_row
+        assert await shown_values(web, f'/api/workflows/{uuid_of(run)}') == [
+            {'name': 'dur04_watch', 'publish_count': 2, 'value': {'kind': 'shown', 'json': '2'}}
+        ]
 
 
 @pytest.mark.e2e
@@ -157,6 +169,7 @@ async def test_obs_04_web_routes_read_live_graph_durable_task_and_quarantine_rec
     async with open_app(prog.definitions, url) as app:
         await live_worker_id(app, worker.pid)
         web = app.ops.web_ui(allow_commands=False)
+        await assert_worker_load(app, web, worker.pid)
         started = await when_range_open(lambda: app.start(prog.graph, obs.WorkIn(label=label)))
         assert isinstance(started, horsies.Started), started
         run = started.run
@@ -191,6 +204,18 @@ async def test_obs_04_web_routes_read_live_graph_durable_task_and_quarantine_rec
         assert active_run['version'] == state.value.workflow_version, active_run
         assert active_run['workflow_name'] == state.value.workflow_name, active_run
         assert active_run['deadline'] is not None, active_run
+        with psycopg.connect(url, autocommit=True) as connection:
+            times = connection.execute(
+                'SELECT deadline, due_at FROM horsies.horsies_workflow_runs WHERE id = %s', (uuid_of(run),)
+            ).fetchone()
+        assert times is not None, run
+        shown = active_run['deadline']
+        assert isinstance(shown, str), active_run
+        # guarantee: E02p
+        assert datetime.fromisoformat(shown.replace('Z', '+00:00')) == times[0], (shown, times)
+        # The deadline counts from the time at which the first wake-up may run.
+        # guarantee: E02p
+        assert times[0] - times[1] == obs.WORKFLOW_DEADLINE, times
         assert set(json_list(active_run['allowed_commands'])) == {command.value for command in state.value.allowed_commands}, active_run
 
         sent = await app.signal(run, obs.Go(label=label), match_key=label)
@@ -216,14 +241,15 @@ async def test_obs_04_web_routes_read_live_graph_durable_task_and_quarantine_rec
         assert child_run['workflow_run_id'] == child_id, child_run
         parsed_child = horsies.WorkflowRunId.parse(child_id)
         assert isinstance(parsed_child, horsies.Ok), parsed_child
-        child_ref = prog.child.ref(parsed_child.value)
-        child_state = await app.state(child_ref)
-        assert isinstance(child_state, horsies.Found), child_state
-        # guarantee: O17
-        assert child_run['state'] == web_state_name(child_state.value.state), (child_run, child_state.value)
 
         end = await wait_for_end(app, run, bound=STEP_BOUND + timedelta(seconds=10))
         assert end == horsies.Completed(obs.WorkOut(label=label)), end
+        # The child ended before its parent: its state is the same in two reads one after the other.
+        ended_child = json_object((await get_json(web, f'/api/workflows/{child_id}'))['run'])
+        child_state = await app.state(prog.child.ref(parsed_child.value))
+        assert isinstance(child_state, horsies.Found), child_state
+        # guarantee: O17
+        assert ended_child['state'] == web_state_name(child_state.value.state), (ended_child, child_state.value)
         final = await get_json(web, f'/api/workflows/{uuid_of(run)}')
         final_run = json_object(final['run'])
         final_state = await app.state(run)

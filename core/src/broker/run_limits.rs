@@ -16,13 +16,16 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::broker::claims::NextDue;
 use crate::broker::core_rows::{
     checkout_batch, checkout_reserved, column, count_column, execute_in, one_row, query_in,
     query_on, query_unnamed_in, required_column, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::failed_rows::FailedRows;
 use crate::broker::registries::RunLimitWhenFull;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::defaults::{
@@ -30,14 +33,21 @@ use crate::core::defaults::{
     MAX_CLIENT_CLOCK_SKEW_SECS, OPERATOR_REASON_MAXIMUM, RUN_LIMIT_MAXIMUM,
 };
 use crate::core::history::identity::uuid7::is_client_uuid7;
+use crate::core::length::postgres_millis_setting;
 use crate::db::{
-    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
+    CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, Row, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::hooks::run_end::{
     read_run_hook_plan_in, start_run_hooks_of_ended_run_in,
 };
 use crate::workflow_engine::hooks::start::insert_route_pairs_in;
+
+mod call_arrivals;
+
+pub(crate) use call_arrivals::{
+    arrive_due_entries_of_keys, arrive_new_runs, NewRun, NewRunArrival, NewRunArrivals, NewRunKind,
+};
 
 /// Default number of run-limit keys promoted per grow-pass transaction.
 pub const DEFAULT_GROW_BATCH: usize = GROW_BATCH;
@@ -62,19 +72,6 @@ static ACQUIRE_LIMIT_KEY_LOCKS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4, ParameterType::Int4Array],
 );
 
-static LOCK_DUE_STATE7_FOR_KEY: TypedStatement = TypedStatement::new(
-    "run_limit_lock_due_state7_for_key",
-    "SELECT task_run_id \
-     FROM horsies.horsies_attempt_queue \
-     WHERE run_limit_id = $1 \
-       AND limit_key_digest = $2 \
-       AND arrives_at >= '-infinity'::timestamptz \
-       AND arrives_at <= horsies.horsies_now() \
-     ORDER BY arrives_at, task_run_id \
-     FOR UPDATE",
-    &[ParameterType::Int4, ParameterType::Uuid],
-);
-
 static SCAN_DUE_STATE7_BATCH: TypedStatement = TypedStatement::new(
     "run_limit_scan_due_state7_batch",
     "SELECT task_run_id, \
@@ -87,36 +84,22 @@ static SCAN_DUE_STATE7_BATCH: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
-static RELOCK_DUE_STATE7_CANDIDATES: TypedStatement = TypedStatement::new(
-    "run_limit_relock_due_state7_candidates",
-    "SELECT task_run_id \
-     FROM horsies.horsies_attempt_queue \
-     WHERE task_run_id = ANY($1::uuid[]) \
-       AND state = 7 \
-       AND arrives_at >= '-infinity'::timestamptz \
-       AND arrives_at <= horsies.horsies_now() \
-     ORDER BY arrives_at, task_run_id \
-     FOR UPDATE",
+/// Arrives each scanned attempt that is still due, in due order. Every entry
+/// is locked before the first arrival.
+static ARRIVE_DUE_ATTEMPTS: TypedStatement = TypedStatement::new(
+    "run_limit_arrive_due_attempts",
+    "WITH due AS MATERIALIZED ( \
+         SELECT task_run_id \
+         FROM horsies.horsies_attempt_queue \
+         WHERE task_run_id = ANY($1::uuid[]) \
+           AND state = 7 \
+           AND arrives_at >= '-infinity'::timestamptz \
+           AND arrives_at <= horsies.horsies_now() \
+         ORDER BY arrives_at, task_run_id \
+         FOR UPDATE \
+     ) \
+     SELECT horsies.horsies_run_limit_arrive_attempt_locked(due.task_run_id) AS status FROM due",
     &[ParameterType::UuidArray],
-);
-
-static ARRIVE_ATTEMPT_LOCKED: TypedStatement = TypedStatement::new(
-    "run_limit_arrive_attempt_locked",
-    "SELECT horsies.horsies_run_limit_arrive_attempt_locked($1) AS status",
-    &[ParameterType::Uuid],
-);
-
-static LOCK_DUE_STATE7_WAKE_UPS_FOR_KEY: TypedStatement = TypedStatement::new(
-    "run_limit_lock_due_state7_wake_ups_for_key",
-    "SELECT workflow_run_id \
-     FROM horsies.horsies_wake_up_queue \
-     WHERE run_limit_id = $1 \
-       AND limit_key_digest = $2 \
-       AND arrives_at >= '-infinity'::timestamptz \
-       AND arrives_at <= horsies.horsies_now() \
-     ORDER BY arrives_at, workflow_run_id \
-     FOR UPDATE",
-    &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static SCAN_DUE_STATE7_WAKE_UP_BATCH: TypedStatement = TypedStatement::new(
@@ -135,6 +118,24 @@ static SCAN_DUE_STATE7_WAKE_UP_BATCH: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
+/// How far the first later due time of a run that waits for its arrival is
+/// away on the clock of the database, over both queues: one index probe for
+/// each.
+static READ_NEXT_ARRIVAL: TypedStatement = TypedStatement::new(
+    "run_limit_read_next_arrival",
+    "SELECT extract(epoch FROM \
+                least( \
+                    (SELECT q.arrives_at FROM horsies.horsies_attempt_queue q \
+                     WHERE q.arrives_at > horsies.horsies_now() \
+                     ORDER BY q.arrives_at LIMIT 1), \
+                    (SELECT q.arrives_at FROM horsies.horsies_wake_up_queue q \
+                     WHERE q.arrives_at > horsies.horsies_now() \
+                     ORDER BY q.arrives_at LIMIT 1) \
+                ) - horsies.horsies_clock_timestamp() \
+            )::float8 AS next_arrival_seconds",
+    &[],
+);
+
 static ACQUIRE_SINGLE_ADVISORY_LOCK: TypedStatement = TypedStatement::new(
     "run_limit_acquire_single_advisory_lock",
     "SELECT pg_advisory_xact_lock($1, $2)",
@@ -143,8 +144,47 @@ static ACQUIRE_SINGLE_ADVISORY_LOCK: TypedStatement = TypedStatement::new(
 
 static ARRIVE_WAKE_UP_LOCKED: TypedStatement = TypedStatement::new(
     "run_limit_arrive_wake_up_locked",
-    "SELECT horsies.horsies_run_limit_arrive_wake_up_locked($1, $2) AS status",
-    &[ParameterType::Uuid, ParameterType::Bool],
+    "SELECT horsies.horsies_run_limit_arrive_wake_up_locked($1, true) AS status",
+    &[ParameterType::Uuid],
+);
+
+static MOVE_PROMOTED_ATTEMPTS: TypedStatement = TypedStatement::new(
+    "run_limit_move_promoted_attempts",
+    "WITH moved AS ( \
+         UPDATE horsies.horsies_attempt_queue q \
+         SET state = 1::smallint, \
+             parked_at = NULL, \
+             limit_wait_seq = NULL, \
+             due_at = greatest(q.due_at, p.taken_from) \
+         FROM horsies.horsies_run_limit_places p \
+         WHERE q.task_run_id = ANY($1::uuid[]) \
+           AND q.state = 6 \
+           AND p.holder_id = q.task_run_id \
+         RETURNING q.route_id, q.task_run_id \
+     ) \
+     SELECT horsies.horsies_owe_notice('horsies_route_' || m.route_id, m.task_run_id::text) \
+     FROM moved m",
+    &[ParameterType::UuidArray],
+);
+
+static MOVE_PROMOTED_WAKE_UPS: TypedStatement = TypedStatement::new(
+    "run_limit_move_promoted_wake_ups",
+    "WITH moved AS ( \
+         UPDATE horsies.horsies_wake_up_queue q \
+         SET state = 1::smallint, \
+             parked_at = NULL, \
+             limit_wait_seq = NULL, \
+             due_at = least(greatest(q.due_at, p.taken_from), q.deadline), \
+             deadline = NULL \
+         FROM horsies.horsies_run_limit_places p \
+         WHERE q.workflow_run_id = ANY($1::uuid[]) \
+           AND q.state = 6 \
+           AND p.holder_id = q.workflow_run_id \
+         RETURNING q.route_id, q.workflow_run_id \
+     ) \
+     SELECT horsies.horsies_owe_notice('horsies_route_' || m.route_id, m.workflow_run_id::text) \
+     FROM moved m",
+    &[ParameterType::UuidArray],
 );
 
 static LOCK_RUN_LIMIT_BY_NAME: TypedStatement = TypedStatement::new(
@@ -237,15 +277,50 @@ static LIST_PENDING_GROWTHS: TypedStatement = TypedStatement::new(
     &[],
 );
 
+/// Waits for each limit key lock that another transaction holds when the
+/// statement starts, one after the other, and keeps none: it gives a lock back
+/// before it asks for the next one. A lock key does not name its limit, so the
+/// locks of every limit count.
+static WAIT_FOR_HELD_KEY_LOCKS: TypedStatement = TypedStatement::new(
+    "run_limit_wait_for_held_key_locks",
+    "SELECT pg_catalog.pg_advisory_lock($1, h.lock_key), \
+            pg_catalog.pg_advisory_unlock($1, h.lock_key) AS given_back \
+     FROM ( \
+         SELECT DISTINCT \
+             (l.objid::bigint \
+              - CASE WHEN l.objid::bigint > 2147483647 THEN 4294967296 ELSE 0 END \
+             )::integer AS lock_key \
+         FROM pg_catalog.pg_locks l \
+         WHERE l.locktype = 'advisory' \
+           AND l.database = ( \
+               SELECT d.oid FROM pg_catalog.pg_database d \
+               WHERE d.datname = pg_catalog.current_database() \
+           ) \
+           AND l.classid::bigint = $1 \
+           AND l.objsubid = 2 \
+           AND l.granted \
+           AND l.pid IS DISTINCT FROM pg_catalog.pg_backend_pid() \
+     ) h",
+    &[ParameterType::Int4],
+);
+
+/// The next keys of a limit whose oldest waiters can take a new place, after
+/// the key `$2` (NULL: from the first key). The lower bound is one comparison
+/// with the key digest, so the primary key of the table serves it in every plan,
+/// and a sweep reads each key once, however many batches it takes.
 static SCAN_GROWTH_KEYS: TypedStatement = TypedStatement::new(
     "run_limit_scan_growth_keys",
-    "SELECT key_digest, \
-            horsies.horsies_run_limit_lock_key($1, key_digest) AS lock_key \
-     FROM horsies.horsies_run_limit_keys \
-     WHERE run_limit_id = $1 \
-       AND waiters > 0 \
-       AND ($2::uuid IS NULL OR key_digest > $2) \
-     ORDER BY key_digest \
+    "SELECT k.key_digest, \
+            horsies.horsies_run_limit_lock_key($1, k.key_digest) AS lock_key \
+     FROM horsies.horsies_run_limit_keys k \
+     WHERE k.run_limit_id = $1 \
+       AND k.key_digest >= coalesce($2, '00000000-0000-0000-0000-000000000000'::uuid) \
+       AND k.key_digest IS DISTINCT FROM $2 \
+       AND k.waiters > 0 \
+       AND k.places < ( \
+           SELECT l.max_open FROM horsies.horsies_run_limits l WHERE l.run_limit_id = $1 \
+       ) \
+     ORDER BY k.key_digest \
      LIMIT $3",
     &[
         ParameterType::Int4,
@@ -254,10 +329,13 @@ static SCAN_GROWTH_KEYS: TypedStatement = TypedStatement::new(
     ],
 );
 
-static GROW_SINGLE_KEY: TypedStatement = TypedStatement::new(
-    "run_limit_grow_single_key",
-    "SELECT horsies.horsies_run_limit_grow_key($1, $2) AS promoted",
-    &[ParameterType::Int4, ParameterType::Uuid],
+/// Gives the free places of each key to its oldest waiters: one row for each
+/// key. The caller holds the lock of each key.
+static GROW_KEYS: TypedStatement = TypedStatement::new(
+    "run_limit_grow_keys",
+    "SELECT horsies.horsies_run_limit_grow_key($1, k.key_digest) AS promoted \
+     FROM unnest($2::uuid[]) AS k(key_digest)",
+    &[ParameterType::Int4, ParameterType::UuidArray],
 );
 
 static ADVANCE_GROWTH_CURSOR: TypedStatement = TypedStatement::new(
@@ -495,68 +573,54 @@ pub(crate) async fn acquire_limit_key_locks(
     Ok(())
 }
 
-/// Arrives all due state-7 attempts for `(run_limit_id, limit_key_digest)` in
-/// `(arrives_at, task_run_id)` order inside `tx`.
+/// Reads when the first run that waits for a later arrival is due: a delayed
+/// run of a run limit, for which no notice comes when it is due.
 ///
-/// Precondition: the caller ALREADY holds the transaction-scoped advisory lock
-/// `(LOCK_NS_LIMIT_KEY, horsies_run_limit_lock_key(run_limit_id, limit_key_digest))`.
-/// Direct non-delayed sends call this before their own arrival so direct
-/// arrivals never jump ahead of already-due delayed or caller-transaction runs.
-pub async fn arrive_due_state7_for_key(
-    tx: &mut Transaction<'_>,
+/// Errors: the failure of the statement, or a row that breaks its contract.
+pub(crate) async fn read_next_arrival(
+    pool: &CorePool,
     log: StatementLog,
-    run_limit_id: i32,
-    limit_key_digest: Uuid,
-    deadline: WorkDeadline,
-) -> Result<usize, BrokerError> {
-    let lock_stmt = LOCK_DUE_STATE7_FOR_KEY
-        .bind()
-        .value(&run_limit_id)
-        .value(&limit_key_digest)
-        .finish();
-    let rows = query_in(tx, log, &lock_stmt, deadline).await?;
-
-    let mut arrived = 0_usize;
-    for row in &rows {
-        let task_run_id: Uuid = column(row, &LOCK_DUE_STATE7_FOR_KEY, "task_run_id")?;
-        let status = arrive_one_attempt_locked(tx, log, task_run_id, deadline).await?;
-        if matches!(
-            status,
-            ArriveAttemptStatus::Held | ArriveAttemptStatus::Waiting | ArriveAttemptStatus::Refused
-        ) {
-            arrived += 1;
-        }
-    }
-    Ok(arrived)
+) -> Result<NextDue, BrokerError> {
+    let statement = &READ_NEXT_ARRIVAL;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, statement, deadline).await?;
+    let rows = query_on(&mut conn, log, &statement.bind().finish(), deadline).await?;
+    let answered_at = Instant::now();
+    let row = one_row(rows, statement)?;
+    let seconds_away: Option<f64> = column(&row, statement, "next_arrival_seconds")?;
+    Ok(NextDue::from_seconds_away(seconds_away, answered_at))
 }
 
+/// The answer of `horsies_run_limit_arrive_attempt_locked` and of
+/// `horsies_run_limit_arrive_wake_up_locked` for one entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ArriveAttemptStatus {
+enum ArrivalStatus {
     Held,
     Waiting,
+    /// The full REFUSE limit ended the run.
     Refused,
+    /// The full REFUSE limit left the entry of a workflow run for the pass.
+    RefusedLater,
+    /// The entry is not in state 7 any more.
     NotArriving,
 }
 
-async fn arrive_one_attempt_locked(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    task_run_id: Uuid,
-    deadline: WorkDeadline,
-) -> Result<ArriveAttemptStatus, BrokerError> {
-    let stmt = ARRIVE_ATTEMPT_LOCKED.bind().value(&task_run_id).finish();
-    let rows = query_in(tx, log, &stmt, deadline).await?;
-    let row = one_row(rows, &ARRIVE_ATTEMPT_LOCKED)?;
-    let status: String = column(&row, &ARRIVE_ATTEMPT_LOCKED, "status")?;
-    match status.as_str() {
-        "HELD" => Ok(ArriveAttemptStatus::Held),
-        "WAITING" => Ok(ArriveAttemptStatus::Waiting),
-        "REFUSED" => Ok(ArriveAttemptStatus::Refused),
-        "NOT_ARRIVING" => Ok(ArriveAttemptStatus::NotArriving),
-        other => Err(BrokerError::RowDecode(RowDecodeError::Shape {
-            statement: ARRIVE_ATTEMPT_LOCKED.name(),
-            reason: format!("unexpected arrival status {other:?}"),
-        })),
+impl ArrivalStatus {
+    /// Reads the column `status` of a row of `statement`. Errors: a status
+    /// that no arrival function answers.
+    fn of_row(row: &Row, statement: &TypedStatement) -> Result<Self, RowDecodeError> {
+        let status: String = column(row, statement, "status")?;
+        match status.as_str() {
+            "HELD" => Ok(Self::Held),
+            "WAITING" => Ok(Self::Waiting),
+            "REFUSED" => Ok(Self::Refused),
+            "REFUSED_DEFERRED" => Ok(Self::RefusedLater),
+            "NOT_ARRIVING" => Ok(Self::NotArriving),
+            other => Err(RowDecodeError::Shape {
+                statement: statement.name(),
+                reason: format!("unexpected arrival status {other:?}"),
+            }),
+        }
     }
 }
 
@@ -595,24 +659,18 @@ pub async fn run_arrival_pass(
 
     acquire_limit_key_locks(&mut tx, log, &lock_keys, deadline).await?;
 
-    let relock_stmt = RELOCK_DUE_STATE7_CANDIDATES
-        .bind()
-        .value(&candidate_ids)
-        .finish();
-    let locked_rows = query_in(&mut tx, log, &relock_stmt, deadline).await?;
-
+    let arrive = ARRIVE_DUE_ATTEMPTS.bind().value(&candidate_ids).finish();
+    let arrived = query_in(&mut tx, log, &arrive, deadline).await?;
     let mut report = ArrivalPassReport {
-        skipped: candidate_ids.len().saturating_sub(locked_rows.len()),
+        skipped: candidate_ids.len().saturating_sub(arrived.len()),
         ..ArrivalPassReport::default()
     };
-
-    for row in &locked_rows {
-        let task_run_id: Uuid = column(row, &RELOCK_DUE_STATE7_CANDIDATES, "task_run_id")?;
-        match arrive_one_attempt_locked(&mut tx, log, task_run_id, deadline).await? {
-            ArriveAttemptStatus::Held => report.admitted_waiting += 1,
-            ArriveAttemptStatus::Waiting => report.queued_waiter += 1,
-            ArriveAttemptStatus::Refused => report.refused_ended += 1,
-            ArriveAttemptStatus::NotArriving => report.skipped += 1,
+    for row in &arrived {
+        match ArrivalStatus::of_row(row, &ARRIVE_DUE_ATTEMPTS)? {
+            ArrivalStatus::Held => report.admitted_waiting += 1,
+            ArrivalStatus::Waiting => report.queued_waiter += 1,
+            ArrivalStatus::Refused => report.refused_ended += 1,
+            ArrivalStatus::RefusedLater | ArrivalStatus::NotArriving => report.skipped += 1,
         }
     }
 
@@ -620,46 +678,38 @@ pub async fn run_arrival_pass(
     Ok(report)
 }
 
-/// Arrives all due state-7 workflow wake-up entries for
-/// `(run_limit_id, limit_key_digest)` in `(arrives_at, workflow_run_id)` order
-/// inside `tx`, WITHOUT inverting lock order on REFUSE limits (`p_can_end_workflow = false`).
+/// The runs whose arrival in this transaction answered that they wait for a
+/// place, and whose entries the transaction wrote since.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ArrivedWaiting {
+    TaskRuns(Vec<Uuid>),
+    WorkflowRuns(Vec<Uuid>),
+}
+
+/// Moves the entry of each run of `arrived` that holds a place by now from the
+/// wait line to waiting, and owes the notice of its route. Gives how many
+/// moved.
 ///
-/// Precondition: the caller ALREADY holds the transaction-scoped advisory lock
-/// `(LOCK_NS_LIMIT_KEY, horsies_run_limit_lock_key(run_limit_id, limit_key_digest))`.
-/// Any entry whose REFUSE limit is full returns `REFUSED_DEFERRED` and stays in
-/// state 7 for [`run_workflow_arrival_pass`].
-pub async fn arrive_due_state7_wake_ups_for_key(
+/// Every arrival and every place move of a key first gives the places of a
+/// raised `max_open` to its oldest waiters. Such a waiter can be a run of the
+/// same transaction that arrived earlier and has no entry yet, so there is no
+/// entry to move at that time. The transaction holds the limit key locks since
+/// the arrivals: from this statement on, a place finds the entry of its run.
+pub(crate) async fn move_promoted_entries_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    run_limit_id: i32,
-    limit_key_digest: Uuid,
+    arrived: &ArrivedWaiting,
     deadline: WorkDeadline,
 ) -> Result<usize, BrokerError> {
-    let lock_stmt = LOCK_DUE_STATE7_WAKE_UPS_FOR_KEY
-        .bind()
-        .value(&run_limit_id)
-        .value(&limit_key_digest)
-        .finish();
-    let rows = query_in(tx, log, &lock_stmt, deadline).await?;
-
-    let mut arrived = 0_usize;
-    let can_end = false;
-    for row in &rows {
-        let workflow_run_id: Uuid =
-            column(row, &LOCK_DUE_STATE7_WAKE_UPS_FOR_KEY, "workflow_run_id")?;
-        let stmt = ARRIVE_WAKE_UP_LOCKED
-            .bind()
-            .value(&workflow_run_id)
-            .value(&can_end)
-            .finish();
-        let status_rows = query_in(tx, log, &stmt, deadline).await?;
-        let status_row = one_row(status_rows, &ARRIVE_WAKE_UP_LOCKED)?;
-        let status: String = column(&status_row, &ARRIVE_WAKE_UP_LOCKED, "status")?;
-        if matches!(status.as_str(), "HELD" | "WAITING" | "REFUSED") {
-            arrived += 1;
-        }
+    let (statement, runs) = match arrived {
+        ArrivedWaiting::TaskRuns(runs) => (&MOVE_PROMOTED_ATTEMPTS, runs),
+        ArrivedWaiting::WorkflowRuns(runs) => (&MOVE_PROMOTED_WAKE_UPS, runs),
+    };
+    if runs.is_empty() {
+        return Ok(0);
     }
-    Ok(arrived)
+    let owed = query_in(tx, log, &statement.bind().value(runs).finish(), deadline).await?;
+    Ok(owed.len())
 }
 
 /// Bounded background pass arriving due state-7 workflow wake-up entries
@@ -698,130 +748,155 @@ pub async fn run_workflow_arrival_pass(
     }
 
     let mut report = ArrivalPassReport::default();
-    let can_end = true;
+    let mut failed = FailedRows::default();
     for row in &scanned {
-        let workflow_run_id: Uuid = column(row, &SCAN_DUE_STATE7_WAKE_UP_BATCH, "workflow_run_id")?;
-        let retention_class_id: i16 =
-            column(row, &SCAN_DUE_STATE7_WAKE_UP_BATCH, "retention_class_id")?;
-        let wf_lock_key: i32 = column(row, &SCAN_DUE_STATE7_WAKE_UP_BATCH, "wf_lock_key")?;
-        let limit_lock_key: i32 = column(row, &SCAN_DUE_STATE7_WAKE_UP_BATCH, "limit_lock_key")?;
-        let run_leaf: Option<String> = column(row, &SCAN_DUE_STATE7_WAKE_UP_BATCH, "run_leaf")?;
-
-        let Some(leaf_name) = run_leaf else {
+        let Some(run) = ArrivingRun::of_row(row)? else {
             report.skipped += 1;
             continue;
         };
-
         let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-        tx.watch_spans(workflow_run_id, retention_class_id);
-
-        // Lock order step 1: workflow run leaf row FOR UPDATE.
-        let lock_run_sql = format!(
-            "SELECT 1 FROM horsies.{leaf_name} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE"
+        tx.watch_spans(
+            run.location.workflow_run_id,
+            run.location.retention_class_id,
         );
-        let run_locked = query_unnamed_in(
-            &mut tx,
-            log,
-            "run_limit_lock_workflow_run_leaf",
-            &lock_run_sql,
-            &[ParameterType::Uuid, ParameterType::Int2],
-            &[&workflow_run_id, &retention_class_id],
-            deadline,
-        )
-        .await?;
-        if run_locked.is_empty() {
-            roll_back(tx, deadline).await?;
-            report.skipped += 1;
-            continue;
-        }
-
-        // Lock order step 2: workflow run advisory lock X(R) (1213354823).
-        let wf_ns = LOCK_NS_WORKFLOW_RUN;
-        let _ = query_in(
-            &mut tx,
-            log,
-            &ACQUIRE_SINGLE_ADVISORY_LOCK
-                .bind()
-                .value(&wf_ns)
-                .value(&wf_lock_key)
-                .finish(),
-            deadline,
-        )
-        .await?;
-
-        // Lock order step 3: limit key advisory locks (1213354828): the run's key, and the keys of
-        // its run hook targets (a refusal ends the run, and its end starts its run hooks), in
-        // ascending second key.
-        let location = WorkflowRunLocation {
-            workflow_run_id,
-            retention_class_id,
-        };
-        let Some(hook_plan) = read_run_hook_plan_in(&mut tx, log, location, deadline).await? else {
-            roll_back(tx, deadline).await?;
-            report.skipped += 1;
-            continue;
-        };
-        let hook_pairs = hook_plan.limit_keys();
-        let lim_ns = LOCK_NS_LIMIT_KEY;
-        if hook_pairs.is_empty() {
-            let _ = query_in(
-                &mut tx,
-                log,
-                &ACQUIRE_SINGLE_ADVISORY_LOCK
-                    .bind()
-                    .value(&lim_ns)
-                    .value(&limit_lock_key)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-        } else {
-            lock_run_and_hook_limit_keys_in(&mut tx, log, limit_lock_key, &hook_pairs, deadline)
-                .await?;
-        }
-        // The route pairs of the run hooks, before the arrival locks the wake-up entry and a
-        // refusal's end moves the key row that a send can wait for.
-        insert_route_pairs_in(&mut tx, log, &hook_plan.route_pairs(), deadline).await?;
-
-        let status_rows = query_in(
-            &mut tx,
-            log,
-            &ARRIVE_WAKE_UP_LOCKED
-                .bind()
-                .value(&workflow_run_id)
-                .value(&can_end)
-                .finish(),
-            deadline,
-        )
-        .await?;
-        let status_row = one_row(status_rows, &ARRIVE_WAKE_UP_LOCKED)?;
-        let status: String = column(&status_row, &ARRIVE_WAKE_UP_LOCKED, "status")?;
-        if status == "REFUSED" {
-            if let Err(err) =
-                start_run_hooks_of_ended_run_in(&mut tx, log, &hook_plan, deadline).await
-            {
+        match arrive_workflow_run_in(&mut tx, log, &run, deadline).await {
+            Ok(None) => {
                 roll_back(tx, deadline).await?;
-                return Err(err);
+                report.skipped += 1;
             }
-        }
-
-        tx.commit(deadline).await?;
-
-        match status.as_str() {
-            "HELD" => report.admitted_waiting += 1,
-            "WAITING" => report.queued_waiter += 1,
-            "REFUSED" => report.refused_ended += 1,
-            "NOT_ARRIVING" => report.skipped += 1,
-            other => {
-                return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-                    statement: ARRIVE_WAKE_UP_LOCKED.name(),
-                    reason: format!("unexpected workflow arrival status {other:?}"),
-                }));
+            Ok(Some(status)) => {
+                tx.commit(deadline).await?;
+                match status {
+                    ArrivalStatus::Held => report.admitted_waiting += 1,
+                    ArrivalStatus::Waiting => report.queued_waiter += 1,
+                    ArrivalStatus::Refused => report.refused_ended += 1,
+                    ArrivalStatus::RefusedLater | ArrivalStatus::NotArriving => {
+                        report.skipped += 1;
+                    }
+                }
+            }
+            Err(failure) => {
+                // The failure is the answer; a refused rollback discards the connection.
+                let _rolled_back = roll_back(tx, deadline).await;
+                failed.record(
+                    "arrival pass of delayed runs",
+                    run.location.workflow_run_id,
+                    failure,
+                )?;
             }
         }
     }
+    failed.finish(report)
+}
 
-    Ok(report)
+/// One scanned wake-up entry that is due to arrive at its run limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ArrivingRun {
+    location: WorkflowRunLocation,
+    /// The second keys of the workflow run lock and of the limit key lock.
+    run_lock_key: i32,
+    limit_lock_key: i32,
+    run_leaf: String,
+}
+
+impl ArrivingRun {
+    /// `None`: the run has no leaf.
+    fn of_row(row: &Row) -> Result<Option<Self>, RowDecodeError> {
+        let statement = &SCAN_DUE_STATE7_WAKE_UP_BATCH;
+        let run_leaf: Option<String> = column(row, statement, "run_leaf")?;
+        let Some(run_leaf) = run_leaf else {
+            return Ok(None);
+        };
+        Ok(Some(Self {
+            location: WorkflowRunLocation {
+                workflow_run_id: column(row, statement, "workflow_run_id")?,
+                retention_class_id: column(row, statement, "retention_class_id")?,
+            },
+            run_lock_key: column(row, statement, "wf_lock_key")?,
+            limit_lock_key: column(row, statement, "limit_lock_key")?,
+            run_leaf,
+        }))
+    }
+}
+
+/// Arrives the due entry of `run` at its run limit in `tx`, and starts the run
+/// hooks of a run that its full REFUSE limit ended. It does not commit.
+/// `None`: the run row is gone, and nothing was written.
+///
+/// Locks: the run row, lock X(R), then the limit keys of the run and of its
+/// run hook targets in ascending second key, then the entry.
+///
+/// Errors: a statement failed, or a hook start broke a rule of the stored
+/// model. The caller rolls back.
+async fn arrive_workflow_run_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &ArrivingRun,
+    deadline: WorkDeadline,
+) -> Result<Option<ArrivalStatus>, BrokerError> {
+    let WorkflowRunLocation {
+        workflow_run_id,
+        retention_class_id,
+    } = run.location;
+    let lock_run_sql = format!(
+        "SELECT 1 FROM horsies.{} WHERE id = $1 AND retention_class_id = $2 FOR UPDATE",
+        run.run_leaf
+    );
+    let locked = query_unnamed_in(
+        tx,
+        log,
+        "run_limit_lock_workflow_run_leaf",
+        &lock_run_sql,
+        &[ParameterType::Uuid, ParameterType::Int2],
+        &[&workflow_run_id, &retention_class_id],
+        deadline,
+    )
+    .await?;
+    if locked.is_empty() {
+        return Ok(None);
+    }
+    let run_lock = ACQUIRE_SINGLE_ADVISORY_LOCK
+        .bind()
+        .value(&LOCK_NS_WORKFLOW_RUN)
+        .value(&run.run_lock_key)
+        .finish();
+    let _locked_rows = query_in(tx, log, &run_lock, deadline).await?;
+    let Some(hook_plan) = read_run_hook_plan_in(tx, log, run.location, deadline).await? else {
+        return Ok(None);
+    };
+    let hook_pairs = hook_plan.limit_keys();
+    if hook_pairs.is_empty() {
+        let limit_lock = ACQUIRE_SINGLE_ADVISORY_LOCK
+            .bind()
+            .value(&LOCK_NS_LIMIT_KEY)
+            .value(&run.limit_lock_key)
+            .finish();
+        let _locked_rows = query_in(tx, log, &limit_lock, deadline).await?;
+    } else {
+        lock_run_and_hook_limit_keys_in(tx, log, run.limit_lock_key, &hook_pairs, deadline).await?;
+    }
+    // The route pairs of the run hooks, before the arrival locks the wake-up entry and a
+    // refusal's end moves the key row that a send can wait for.
+    insert_route_pairs_in(tx, log, &hook_plan.route_pairs(), deadline).await?;
+    let arrive = ARRIVE_WAKE_UP_LOCKED
+        .bind()
+        .value(&workflow_run_id)
+        .finish();
+    let answer = one_row(
+        query_in(tx, log, &arrive, deadline).await?,
+        &ARRIVE_WAKE_UP_LOCKED,
+    )?;
+    let status = ArrivalStatus::of_row(&answer, &ARRIVE_WAKE_UP_LOCKED)?;
+    match status {
+        ArrivalStatus::Refused => {
+            let _started = start_run_hooks_of_ended_run_in(tx, log, &hook_plan, deadline).await?;
+        }
+        ArrivalStatus::Held
+        | ArrivalStatus::Waiting
+        | ArrivalStatus::RefusedLater
+        | ArrivalStatus::NotArriving => {}
+    }
+    Ok(Some(status))
 }
 
 fn encode_max_open_detail(old_max: i32, new_max: i32) -> Vec<u8> {
@@ -1071,12 +1146,110 @@ async fn commit_or_outcome_unknown(
     }
 }
 
-/// Processes at most `grow_batch` (default [`DEFAULT_GROW_BATCH`] = 64) waiting
-/// keys per pending row in `horsies_run_limit_growths`, each in its own
-/// synchronous transaction.
+/// The longest wait for one held limit key lock at the start of a sweep.
+/// Engine tuning: a longer wait holds the recovery turn longer beside a long
+/// caller transaction, a shorter one leaves more raises for the next turn. No
+/// waiter depends on it: the growth row stays until a pass met no open arrival.
+const OPEN_ARRIVAL_WAIT: Duration = Duration::from_secs(1);
+
+/// Whether the arrivals that were open when a sweep started have ended.
 ///
-/// Advances `grown_below` when a full batch of `grow_batch` keys was scanned,
-/// and deletes the growth row when fewer than `grow_batch` keys remained.
+/// A raise takes no limit key lock, so an arrival that read the old maximum may
+/// commit its waiter after the raise, and until then no scan sees that waiter.
+/// Such an arrival holds its key lock from before that read to its commit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OpenArrivals {
+    Ended,
+    /// One of them held its key lock longer than [`OPEN_ARRIVAL_WAIT`].
+    StillOpen,
+}
+
+/// One raise whose limit still has keys to grow.
+#[derive(Debug, Clone, Copy)]
+struct PendingGrowth {
+    run_limit_id: i32,
+    command_id: Uuid,
+    /// The sweep has grown every key up to this one; `None`: it starts.
+    grown_below: Option<Uuid>,
+}
+
+/// Whether the growth row keeps the cursor of a sweep.
+#[derive(Debug, Clone, Copy)]
+enum SweepCursor {
+    /// The row keeps it: the next pass goes on from it.
+    KeptInRow,
+    /// Only this pass knows it: an arrival that is still open may commit a
+    /// waiter below it, so the next pass starts the sweep again.
+    OfThisPass,
+}
+
+impl SweepCursor {
+    /// The cursor of `growth` in a pass that met `arrivals`. A row that has a
+    /// cursor got it from a pass that met [`OpenArrivals::Ended`], so no
+    /// arrival can commit a waiter below it. Pure.
+    fn of(growth: &PendingGrowth, arrivals: OpenArrivals) -> Self {
+        match (growth.grown_below, arrivals) {
+            (None, OpenArrivals::StillOpen) => Self::OfThisPass,
+            (None, OpenArrivals::Ended)
+            | (Some(_), OpenArrivals::Ended | OpenArrivals::StillOpen) => Self::KeptInRow,
+        }
+    }
+}
+
+/// The sweep of one raise in a pass.
+#[derive(Debug, Clone, Copy)]
+struct GrowthSweep {
+    growth: PendingGrowth,
+    cursor: SweepCursor,
+}
+
+/// How far a batch of keys brought the sweep of its limit.
+#[derive(Debug, Clone, Copy)]
+enum SweepReach {
+    EveryKey,
+    KeysUpTo(Uuid),
+}
+
+/// What became of the record of a batch in the growth row.
+#[derive(Debug, Clone, Copy)]
+enum SweepRecord {
+    /// The row has the new cursor, or it is gone after the last key.
+    Written,
+    /// Nothing was written: the cursor is [`SweepCursor::OfThisPass`].
+    NotKept,
+    /// Nothing was written: another worker or a newer raise wrote the row since
+    /// this pass read it.
+    Overtaken,
+}
+
+/// What a batch left of its sweep for this pass.
+#[derive(Debug, Clone, Copy)]
+enum SweepRest {
+    /// Keys are left, after the new cursor.
+    GoesOn(GrowthSweep),
+    /// No key is left for this pass: the batch reached the last key, another
+    /// worker goes on with the sweep, or a newer raise starts it again in the
+    /// next pass.
+    Ended,
+}
+
+/// Gives the new places of each raised limit to its oldest waiters, in rounds:
+/// a round grows at most `grow_batch` (default [`DEFAULT_GROW_BATCH`]) waiting
+/// keys of each limit in `horsies_run_limit_growths`, the keys of each limit in
+/// a synchronous transaction of their own.
+///
+/// One more round starts while a limit has keys left and half of the time of the
+/// pass is left: it ends before the deadline when it takes no longer than all
+/// the rounds before it. The next pass goes on with the keys that are left.
+///
+/// A batch moves `grown_below` to its last key; the batch that finds fewer than
+/// `grow_batch` keys deletes the growth row. A sweep starts when the arrivals
+/// that may have read the old maximum have ended; while one of them is open, the
+/// pass grows the keys that it sees and leaves the growth row as it is, so the
+/// next pass starts the sweep again.
+///
+/// Errors: [`BrokerError`] of the statement that failed. The batches before it
+/// stay committed, and the next pass grows the keys that are left.
 pub async fn run_grow_pass(
     pool: &CorePool,
     log: StatementLog,
@@ -1085,93 +1258,222 @@ pub async fn run_grow_pass(
     if grow_batch == 0 {
         return Ok(GrowPassReport::default());
     }
-    let batch_limit = i64::try_from(grow_batch).unwrap_or(DEFAULT_GROW_BATCH as i64);
-
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_reserved(pool, &LIST_PENDING_GROWTHS, deadline).await?;
-    let growth_rows = query_on(
-        &mut conn,
-        log,
-        &LIST_PENDING_GROWTHS.bind().finish(),
-        deadline,
-    )
-    .await?;
+    let mut sweeps = read_sweeps(&mut conn, log, deadline).await?;
+    let mut report = GrowPassReport {
+        limits_scanned: sweeps.len(),
+        ..GrowPassReport::default()
+    };
+    loop {
+        let mut unfinished = Vec::with_capacity(sweeps.len());
+        for sweep in sweeps {
+            match grow_one_batch(&mut conn, log, sweep, grow_batch, &mut report, deadline).await? {
+                SweepRest::GoesOn(rest) => unfinished.push(rest),
+                SweepRest::Ended => {}
+            }
+        }
+        if unfinished.is_empty() || !deadline.half_is_left() {
+            return Ok(report);
+        }
+        sweeps = unfinished;
+    }
+}
 
-    let mut pending = Vec::with_capacity(growth_rows.len());
-    for row in &growth_rows {
-        let run_limit_id: i32 = column(row, &LIST_PENDING_GROWTHS, "run_limit_id")?;
-        let command_id: Uuid = column(row, &LIST_PENDING_GROWTHS, "command_id")?;
-        let grown_below: Option<Uuid> = column(row, &LIST_PENDING_GROWTHS, "grown_below")?;
-        pending.push((run_limit_id, command_id, grown_below));
+/// The sweep of each raise that has keys to grow, after the wait for the open
+/// arrivals when a sweep starts.
+async fn read_sweeps(
+    conn: &mut crate::db::PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<Vec<GrowthSweep>, BrokerError> {
+    let pending = read_pending_growths(conn, log, deadline).await?;
+    let arrivals = match pending.iter().any(|growth| growth.grown_below.is_none()) {
+        true => wait_for_open_arrivals(conn, log, deadline).await?,
+        false => OpenArrivals::Ended,
+    };
+    Ok(pending
+        .into_iter()
+        .map(|growth| GrowthSweep {
+            growth,
+            cursor: SweepCursor::of(&growth, arrivals),
+        })
+        .collect())
+}
+
+async fn read_pending_growths(
+    conn: &mut crate::db::PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<Vec<PendingGrowth>, BrokerError> {
+    let list = LIST_PENDING_GROWTHS.bind().finish();
+    let rows = query_on(conn, log, &list, deadline).await?;
+    rows.iter()
+        .map(|row| -> Result<PendingGrowth, BrokerError> {
+            Ok(PendingGrowth {
+                run_limit_id: column(row, &LIST_PENDING_GROWTHS, "run_limit_id")?,
+                command_id: column(row, &LIST_PENDING_GROWTHS, "command_id")?,
+                grown_below: column(row, &LIST_PENDING_GROWTHS, "grown_below")?,
+            })
+        })
+        .collect()
+}
+
+/// Waits until each limit key lock that is held now was given up once, at most
+/// [`OPEN_ARRIVAL_WAIT`] for each. Holds no lock at its end.
+async fn wait_for_open_arrivals(
+    conn: &mut crate::db::PooledConnection,
+    log: StatementLog,
+    deadline: WorkDeadline,
+) -> Result<OpenArrivals, BrokerError> {
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let longest = postgres_millis_setting(OPEN_ARRIVAL_WAIT);
+    let bound = crate::broker::migrations::SET_LOCAL_LOCK_TIMEOUT
+        .bind()
+        .value(&longest)
+        .finish();
+    let _set = query_in(&mut tx, log, &bound, deadline).await?;
+    let wait = WAIT_FOR_HELD_KEY_LOCKS
+        .bind()
+        .value(&LOCK_NS_LIMIT_KEY)
+        .finish();
+    match query_in(&mut tx, log, &wait, deadline)
+        .await
+        .map_err(BrokerError::from)
+    {
+        Ok(_given_back) => {
+            tx.commit(deadline).await?;
+            Ok(OpenArrivals::Ended)
+        }
+        Err(error) if error.is_lock_not_available() => {
+            roll_back(tx, deadline).await?;
+            Ok(OpenArrivals::StillOpen)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Grows the next `grow_batch` keys of `sweep` in one transaction, and counts
+/// them in `report`.
+async fn grow_one_batch(
+    conn: &mut crate::db::PooledConnection,
+    log: StatementLog,
+    sweep: GrowthSweep,
+    grow_batch: usize,
+    report: &mut GrowPassReport,
+    deadline: WorkDeadline,
+) -> Result<SweepRest, BrokerError> {
+    let GrowthSweep { growth, cursor } = sweep;
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    let reach = grow_next_keys_in(&mut tx, log, &growth, grow_batch, report, deadline).await?;
+    let record = match cursor {
+        SweepCursor::KeptInRow => record_sweep_in(&mut tx, log, &growth, reach, deadline).await?,
+        SweepCursor::OfThisPass => SweepRecord::NotKept,
+    };
+    tx.commit(deadline).await?;
+    Ok(match (reach, record) {
+        (SweepReach::KeysUpTo(last), SweepRecord::Written | SweepRecord::NotKept) => {
+            SweepRest::GoesOn(GrowthSweep {
+                growth: PendingGrowth {
+                    grown_below: Some(last),
+                    ..growth
+                },
+                cursor,
+            })
+        }
+        (SweepReach::EveryKey, SweepRecord::Written) => {
+            report.growths_completed += 1;
+            SweepRest::Ended
+        }
+        (SweepReach::EveryKey, SweepRecord::NotKept)
+        | (SweepReach::EveryKey | SweepReach::KeysUpTo(_), SweepRecord::Overtaken) => {
+            SweepRest::Ended
+        }
+    })
+}
+
+/// Grows the next `grow_batch` keys of the limit of `growth` that have waiters
+/// beside free places, under their key locks, and counts them in `report`. The
+/// caller commits.
+async fn grow_next_keys_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    growth: &PendingGrowth,
+    grow_batch: usize,
+    report: &mut GrowPassReport,
+    deadline: WorkDeadline,
+) -> Result<SweepReach, BrokerError> {
+    let batch_limit = i64::try_from(grow_batch).unwrap_or(i64::MAX);
+    let scan_stmt = SCAN_GROWTH_KEYS
+        .bind()
+        .value(&growth.run_limit_id)
+        .value(&growth.grown_below)
+        .value(&batch_limit)
+        .finish();
+    let key_rows = query_in(tx, log, &scan_stmt, deadline).await?;
+
+    let mut digests: Vec<Uuid> = Vec::with_capacity(key_rows.len());
+    let mut lock_keys: Vec<i32> = Vec::with_capacity(key_rows.len());
+    for row in &key_rows {
+        digests.push(column(row, &SCAN_GROWTH_KEYS, "key_digest")?);
+        lock_keys.push(column(row, &SCAN_GROWTH_KEYS, "lock_key")?);
+    }
+    acquire_limit_key_locks(tx, log, &lock_keys, deadline).await?;
+
+    let grow_stmt = GROW_KEYS
+        .bind()
+        .value(&growth.run_limit_id)
+        .value(&digests)
+        .finish();
+    let grown_rows = query_in(tx, log, &grow_stmt, deadline).await?;
+    for row in &grown_rows {
+        let promoted: i32 = column(row, &GROW_KEYS, "promoted")?;
+        let promoted: usize = count_column(GROW_KEYS.name(), "promoted", promoted)?;
+        report.keys_grown += 1;
+        report.waiters_promoted += promoted;
     }
 
-    let mut report = GrowPassReport::default();
+    Ok(match digests.last() {
+        Some(last) if digests.len() >= grow_batch => SweepReach::KeysUpTo(*last),
+        Some(_) | None => SweepReach::EveryKey,
+    })
+}
 
-    for (run_limit_id, command_id, grown_below) in pending {
-        report.limits_scanned += 1;
-
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-        let scan_stmt = SCAN_GROWTH_KEYS
-            .bind()
-            .value(&run_limit_id)
-            .value(&grown_below)
-            .value(&batch_limit)
-            .finish();
-        let key_rows = query_in(&mut tx, log, &scan_stmt, deadline).await?;
-
-        let mut digests = Vec::with_capacity(key_rows.len());
-        let mut lock_keys = Vec::with_capacity(key_rows.len());
-        for row in &key_rows {
-            let key_digest: Uuid = column(row, &SCAN_GROWTH_KEYS, "key_digest")?;
-            let lock_key: i32 = column(row, &SCAN_GROWTH_KEYS, "lock_key")?;
-            digests.push(key_digest);
-            lock_keys.push(lock_key);
-        }
-
-        if !lock_keys.is_empty() {
-            acquire_limit_key_locks(&mut tx, log, &lock_keys, deadline).await?;
-        }
-
-        for &key_digest in &digests {
-            let grow_stmt = GROW_SINGLE_KEY
-                .bind()
-                .value(&run_limit_id)
-                .value(&key_digest)
-                .finish();
-            let grown_rows = query_in(&mut tx, log, &grow_stmt, deadline).await?;
-            let grown_row = one_row(grown_rows, &GROW_SINGLE_KEY)?;
-            let promoted: i32 = column(&grown_row, &GROW_SINGLE_KEY, "promoted")?;
-            report.keys_grown += 1;
-            let promoted: usize = count_column(GROW_SINGLE_KEY.name(), "promoted", promoted)?;
-            report.waiters_promoted += promoted;
-        }
-
-        if digests.len() < grow_batch {
+/// Records how far the sweep of `growth` came: moves its cursor, or deletes its
+/// row after the last key. A row that another worker or a newer raise wrote
+/// meanwhile stays as it is.
+async fn record_sweep_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    growth: &PendingGrowth,
+    reach: SweepReach,
+    deadline: WorkDeadline,
+) -> Result<SweepRecord, BrokerError> {
+    let rows_written = match reach {
+        SweepReach::EveryKey => {
             let del_stmt = DELETE_COMPLETED_GROWTH
                 .bind()
-                .value(&run_limit_id)
-                .value(&command_id)
-                .value(&grown_below)
+                .value(&growth.run_limit_id)
+                .value(&growth.command_id)
+                .value(&growth.grown_below)
                 .finish();
-            let deleted = execute_in(&mut tx, log, &del_stmt, deadline).await?;
-            if deleted > 0 {
-                report.growths_completed += 1;
-            }
-        } else if let Some(&last_digest) = digests.last() {
+            execute_in(tx, log, &del_stmt, deadline).await?
+        }
+        SweepReach::KeysUpTo(last_digest) => {
             let adv_stmt = ADVANCE_GROWTH_CURSOR
                 .bind()
-                .value(&run_limit_id)
-                .value(&command_id)
-                .value(&grown_below)
+                .value(&growth.run_limit_id)
+                .value(&growth.command_id)
+                .value(&growth.grown_below)
                 .value(&last_digest)
                 .finish();
-            let _ = execute_in(&mut tx, log, &adv_stmt, deadline).await?;
+            execute_in(tx, log, &adv_stmt, deadline).await?
         }
-
-        tx.commit(deadline).await?;
-    }
-
-    Ok(report)
+    };
+    Ok(match rows_written {
+        0 => SweepRecord::Overtaken,
+        _ => SweepRecord::Written,
+    })
 }
 
 /// Bounded sweep deleting idle run-limit keys (`holders = 0 AND waiters = 0 AND
@@ -1773,6 +2075,55 @@ mod tests {
         .is_ok());
     }
 
+    /// The statements of one direct send on a key with `due` delayed runs that
+    /// are due and did not arrive yet.
+    async fn statements_of_a_direct_send(fx: &TaskSendFixture, due: usize) -> u64 {
+        let mut item = TaskSendItem::new("wait_delayed_task", fx.period_14d_class, b"d".to_vec());
+        item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_delayed"));
+        item.due = TaskSendDue::AfterDelay(Duration::from_secs(20));
+        let cfg = PrepareSendConfig::default();
+        let (log, drain) = (StatementLog::Off, NoticeDrain::LeaveInOutbox);
+        for _ in 0..due {
+            item.task_run_id = Some(fx.mint_id_at_db_now().await);
+            let prepared = prepare_task_send(&item, &cfg).expect("a delayed send");
+            let _delayed = send_task(&fx.core, log, drain, &prepared, SendMode::Fresh)
+                .await
+                .expect("the delayed send");
+        }
+        fx.advance_clock(Duration::from_secs(21)).await;
+        item.due = TaskSendDue::Immediate;
+        item.task_run_id = Some(fx.mint_id_at_db_now().await);
+        let prepared = prepare_task_send(&item, &cfg).expect("a direct send");
+        let before = fx.core.statements_sent();
+        let direct = send_task(&fx.core, log, drain, &prepared, SendMode::Fresh)
+            .await
+            .expect("the direct send");
+        let sent = fx.core.statements_sent() - before;
+        assert!(
+            matches!(
+                direct.item,
+                SendItemOutcome::Sent {
+                    limit: SendLimitDisposition::WaitingForPlace { .. },
+                    ..
+                }
+            ),
+            "the direct send waits behind the runs that were due before it: {direct:?}"
+        );
+        sent
+    }
+
+    /// A direct send arrives every due run of its key first. The count of its
+    /// statements does not grow with them: with one round trip for each due run,
+    /// a backlog of a thousand passes the work bound of a remote database.
+    #[tokio::test]
+    async fn a_direct_send_takes_the_same_statements_for_any_count_of_due_runs() {
+        let fx = TaskSendFixture::new().await;
+        let _warm = statements_of_a_direct_send(&fx, 1).await;
+        let one = statements_of_a_direct_send(&fx, 1).await;
+        let many = statements_of_a_direct_send(&fx, 25).await;
+        assert_eq!(many, one, "statements with 25 due runs, and with one");
+    }
+
     #[tokio::test]
     async fn delayed_state7_arrival_on_wait_and_refuse_and_direct_send_drains_due_state7_first() {
         let fx = TaskSendFixture::new().await;
@@ -1927,6 +2278,41 @@ mod tests {
         );
     }
 
+    /// The cursor of a sweep is a bound of the key index in a plan that knows
+    /// no parameter value, so no batch reads the keys below it again.
+    #[tokio::test]
+    async fn the_scan_of_the_next_growth_keys_starts_at_the_cursor_in_the_key_index() {
+        let fx = TaskSendFixture::new().await;
+        let client = crate::test_support::connect(fx.pool.url()).await;
+        client
+            .batch_execute(&format!(
+                "SET plan_cache_mode = 'force_generic_plan'; \
+                 SET enable_seqscan = off; SET enable_bitmapscan = off; \
+                 PREPARE next_growth_keys(int4, uuid, int8) AS {}",
+                SCAN_GROWTH_KEYS.sql()
+            ))
+            .await
+            .expect("prepare the scan");
+
+        let plan: Vec<String> = client
+            .query(
+                "EXPLAIN (COSTS OFF) EXECUTE next_growth_keys(1, NULL, 64)",
+                &[],
+            )
+            .await
+            .expect("explain the scan")
+            .iter()
+            .map(|row| row.get(0))
+            .collect();
+
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("Index Cond:") && line.contains("key_digest >=")),
+            "got\n{}",
+            plan.join("\n")
+        );
+    }
+
     #[tokio::test]
     async fn set_max_open_repeat_retention_and_grow_pass_across_more_than_64_keys() {
         let fx = TaskSendFixture::new().await;
@@ -2062,33 +2448,20 @@ mod tests {
         .unwrap();
         assert!(!cmd2_exists, "AlreadyInTargetState writes no command row");
 
-        // Grow pass 1 (DEFAULT_GROW_BATCH = 64): promotes 64 keys, cursor advances.
-        let pass1 = run_grow_pass(&fx.core, StatementLog::Off, DEFAULT_GROW_BATCH)
+        // One grow pass (DEFAULT_GROW_BATCH = 64) promotes the 70 keys in two
+        // batches and deletes the growth row.
+        let grown = run_grow_pass(&fx.core, StatementLog::Off, DEFAULT_GROW_BATCH)
             .await
-            .expect("grow pass 1");
-        assert_eq!(pass1.keys_grown, 64);
-        assert_eq!(pass1.waiters_promoted, 64);
-        assert_eq!(pass1.growths_completed, 0);
-
-        let grown_below_opt: Option<Uuid> = sql::query_scalar(
-            "SELECT grown_below FROM horsies.horsies_run_limit_growths WHERE run_limit_id = $1",
-        )
-        .bind(fx.ids.run_limits["wait_per_field"])
-        .fetch_one(&fx.pool)
-        .await
-        .unwrap();
-        assert!(
-            grown_below_opt.is_some(),
-            "cursor must advance after pass 1"
+            .expect("the grow pass");
+        assert_eq!(
+            grown,
+            GrowPassReport {
+                limits_scanned: 1,
+                keys_grown: 70,
+                waiters_promoted: 70,
+                growths_completed: 1,
+            }
         );
-
-        // Grow pass 2: promotes remaining 6 keys and deletes growth row.
-        let pass2 = run_grow_pass(&fx.core, StatementLog::Off, DEFAULT_GROW_BATCH)
-            .await
-            .expect("grow pass 2");
-        assert_eq!(pass2.keys_grown, 6);
-        assert_eq!(pass2.waiters_promoted, 6);
-        assert_eq!(pass2.growths_completed, 1);
 
         let growth_rows: i64 =
             sql::query_scalar("SELECT count(*) FROM horsies.horsies_run_limit_growths")

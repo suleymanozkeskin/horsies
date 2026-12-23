@@ -24,9 +24,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{column, one_row, StatementLog};
-use crate::broker::partition_maintenance::ensure_partition_coverage;
-use crate::core::history::commands::CoverageOptions;
+use super::day_ranges::follow_the_clock;
+use crate::broker::core_rows::{column, one_row};
 use crate::db::{CheckoutClass, CorePool, ParameterType, StatementFailure, TypedStatement};
 use crate::HistoryError;
 
@@ -89,9 +88,10 @@ pub enum ClockError {
         statement: &'static str,
         cause: StatementFailure,
     },
-    /// The clock moved, and the partition coverage pass for the new time
-    /// failed: a send at the new time may find its id range not open.
-    #[error("the clock moved to {moved_to}, and the partition coverage pass failed: {cause}")]
+    /// The clock moved, and an id range was not brought to the new time: a
+    /// send at the new time, or a fire time that the move passed, may find its
+    /// id range not open.
+    #[error("the clock moved to {moved_to}, and its id ranges did not follow it: {cause}")]
     Coverage {
         moved_to: DateTime<Utc>,
         cause: HistoryError,
@@ -112,9 +112,9 @@ impl TestClock {
         Self { pool }
     }
 
-    /// Moves the clock forward by `by` (above zero), opens the partitions
-    /// that the new time needs, and answers the new time. Timers that are
-    /// now due fire at the next step.
+    /// Moves the clock forward by `by` (above zero), brings the id ranges to
+    /// the new time, and answers the new time. Timers that are now due fire at
+    /// the next step.
     ///
     /// Errors: [`ClockError::NoAdvance`],
     /// [`ClockError::AdvanceHasPartBelowMicrosecond`] and
@@ -137,7 +137,7 @@ impl TestClock {
         let moved_to = self
             .read(&ADVANCE_CLOCK, ADVANCE_CLOCK.bind().value(&micros).finish())
             .await?;
-        ensure_partition_coverage(&self.pool, StatementLog::Off, &CoverageOptions::default())
+        follow_the_clock(&self.pool)
             .await
             .map_err(|cause| ClockError::Coverage { moved_to, cause })?;
         Ok(moved_to)

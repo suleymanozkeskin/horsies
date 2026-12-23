@@ -39,17 +39,18 @@ use crate::broker::error::BrokerError;
 use crate::catalog::SeatEndCode;
 use crate::core::length::whole_micros;
 use crate::events::RunTrace;
+use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::claim_pass::{prepared_wake_up_of, PreparedBegunWakeUp};
-use crate::worker::end_write_span::{write_held_wake_up_end, HeldWakeUpEndWrite};
+use crate::worker::end_write_span::{write_held_wake_up_end, HeldStatementWrite};
 use crate::worker::executor::protocol::{WakeUpEndNotWrittenFrame, WakeUpFrame};
 use crate::worker::executor::slots::WakeUpSettlement;
 use crate::worker::probation::{WakeUpProbationRouting, WakeUpProbationVerdict};
 use crate::workflow_engine::wake_up::{
-    begin_wake_up, keep_wake_up_for_fresh_confirmation, record_wake_up_crash_or_quarantine,
-    release_unreached_confirmation, release_wake_up_unhosted, yield_wake_up, BeginWakeUpOutcome,
-    BeginWakeUpRequest, FreshConfirmationOutcome, FreshConfirmationRequest,
-    WakeUpCrashRecordRequest, WakeUpExitFacts, WakeUpFailureKind, WakeUpReleaseOutcome,
-    YieldWakeUpRequest,
+    begin_wake_up, keep_wake_up_for_fresh_confirmation, read_recorded_steps,
+    record_wake_up_crash_or_quarantine, release_unreached_confirmation, release_wake_up_unhosted,
+    yield_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest, FreshConfirmationOutcome,
+    FreshConfirmationRequest, RecordedSteps, StepsRecorded, WakeUpCrashRecordRequest,
+    WakeUpExitFacts, WakeUpFailureKind, WakeUpRecordKey, WakeUpReleaseOutcome, YieldWakeUpRequest,
 };
 
 /// What the begin of a kept wake-up gave.
@@ -110,18 +111,15 @@ impl WorkerCoordinator {
             }
             WakeUpProbationRouting::DeclaredRoute { .. }
             | WakeUpProbationRouting::IsolatedOnce { .. }
-            | WakeUpProbationRouting::IsolatedForLife { .. } => {
-                let failure =
-                    failure_of_verdict(verdict, exit, self.isolated_route_of(wake_up, verdict));
-                self.release_with(wake_up, failure)
-                    .await
-                    .map(WakeUpSettlement::Released)
-            }
+            | WakeUpProbationRouting::IsolatedForLife { .. } => self
+                .release_with(wake_up, failure_of_verdict(verdict, exit))
+                .await
+                .map(WakeUpSettlement::Released),
         };
         match written {
             Ok(settlement) => settlement,
             Err(error) => {
-                log_end_not_written(wake_up.workflow_run_id, verdict.seat_end, &error);
+                log_end_not_written(wake_up, verdict.seat_end, &error);
                 WakeUpSettlement::NotWritten
             }
         }
@@ -140,7 +138,7 @@ impl WorkerCoordinator {
             worker_id: self.worker_id,
             claim_generation: wake_up.claim_generation,
             exit,
-            steps_recorded: 0,
+            steps_recorded: StepsRecorded::CountFromJournal,
         };
         let (pool, log, request) = (&self.main_pool, self.log, &request);
         let kept = self
@@ -166,22 +164,6 @@ impl WorkerCoordinator {
             not_kept @ (FreshConfirmationOutcome::AlreadyEnded
             | FreshConfirmationOutcome::RunAbsent) => WakeUpSettlement::NotKept(not_kept),
         })
-    }
-
-    /// The `ISOLATED` wake-up route that the next wake-up of `wake_up`
-    /// takes by `verdict`, or none when it stays on its route.
-    fn isolated_route_of(
-        &self,
-        wake_up: &PreparedBegunWakeUp,
-        verdict: &WakeUpProbationVerdict,
-    ) -> Option<i32> {
-        match verdict.routing.uses_isolated_route() {
-            true => self
-                .wake_up_isolated_routes
-                .get(&wake_up.workflow_version_id)
-                .copied(),
-            false => None,
-        }
     }
 
     /// Runs the release statement of `wake_up` for `failure`, with the crash
@@ -224,8 +206,8 @@ impl WorkerCoordinator {
         Fut: Future<Output = Result<T, BrokerError>>,
     {
         match write_held_wake_up_end(&self.held_ends, workflow_run_id, send).await {
-            HeldWakeUpEndWrite::Written(answer) => Ok(answer),
-            HeldWakeUpEndWrite::Refused { error, sends } => {
+            HeldStatementWrite::Written(answer) => Ok(answer),
+            HeldStatementWrite::Refused { error, sends } => {
                 self.note_wake_up_held_error(workflow_run_id);
                 Err(WorkerCoordinatorError::WakeUpEndRefused {
                     workflow_run_id,
@@ -233,7 +215,7 @@ impl WorkerCoordinator {
                     sends,
                 })
             }
-            HeldWakeUpEndWrite::ReachedSelfStop { stop, sends } => {
+            HeldStatementWrite::ReachedSelfStop { stop, sends } => {
                 self.note_wake_up_held_error(workflow_run_id);
                 Err(WorkerCoordinatorError::WakeUpEndHeldPastSelfStop {
                     workflow_run_id,
@@ -241,11 +223,12 @@ impl WorkerCoordinator {
                     sends,
                 })
             }
-            HeldWakeUpEndWrite::StoreAtBound(stop) => {
+            HeldStatementWrite::StoreAtBound { stop, sends } => {
                 self.note_wake_up_held_error(workflow_run_id);
                 Err(WorkerCoordinatorError::WakeUpEndNotHeld {
                     workflow_run_id,
                     stop,
+                    sends,
                 })
             }
         }
@@ -276,7 +259,7 @@ impl WorkerCoordinator {
                 not_written.ended_how
             );
         };
-        match not_written_end(code, not_written.steps_recorded) {
+        match not_written_end(code) {
             NotWrittenEnd::Yield => {
                 let request = YieldWakeUpRequest {
                     workflow_run_id: wake_up.workflow_run_id,
@@ -293,6 +276,39 @@ impl WorkerCoordinator {
                 .await
             }
             NotWrittenEnd::Failure(failure) => self.release_with(wake_up, failure).await,
+        }
+    }
+
+    /// Adds the steps in the wake-up records `records` to the metric of
+    /// recorded steps: the wake-ups of this worker whose steps only their
+    /// records have. Reads one record after the other, with no read when the
+    /// metrics are off.
+    ///
+    /// Call it once the ends are written and nothing waits for the caller: each
+    /// read can take as long as its deadline. The first read that fails ends
+    /// the reads: it is logged at the debug level, the metric misses the steps
+    /// of the records that were not read, and nothing else fails.
+    pub(crate) async fn count_recorded_steps(&self, records: &[WakeUpRecordKey]) {
+        let telemetry = self.held_ends.telemetry();
+        match telemetry {
+            WorkerTelemetry::On(_) => {}
+            WorkerTelemetry::Off => return,
+        }
+        for record in records {
+            match read_recorded_steps(&self.main_pool, self.log, *record).await {
+                Ok(RecordedSteps::Counted(steps)) => telemetry.recorded_steps_read(steps),
+                Ok(RecordedSteps::NoRecord) => {}
+                Err(error) => {
+                    tracing::debug!(
+                        workflow_run_id = %record.run.workflow_run_id,
+                        wake_up_generation = record.wake_up_generation,
+                        %error,
+                        "the steps of a wake-up record were not read ({error}); the metric of \
+                         recorded steps misses them"
+                    );
+                    return;
+                }
+            }
         }
     }
 
@@ -419,27 +435,32 @@ impl WorkerCoordinator {
         .await
     }
 
-    /// Releases the begun fresh-process confirmation `wake_up` that never
+    /// Releases the fresh-process confirmation that holds the claim
+    /// `claim_generation` of `workflow_run_id`, begun or not, and that never
     /// reached its fresh child, with no wake-up record
     /// ([`release_unreached_confirmation`]): the record of the loss in a
     /// reused child stays the run's last record, so the next begin of the
-    /// run is again a fresh-process confirmation. Held and sent by the
-    /// resend rule of the end path.
+    /// run is again a fresh-process confirmation, and the entry waits on the
+    /// `ISOLATED` route. Held and sent by the resend rule of the end path.
     ///
     /// Errors: the errors of the held wake-up end write; the entry stays
     /// claimed by this worker for the reaper.
     pub async fn release_unreached_confirmation(
         &self,
-        wake_up: &PreparedBegunWakeUp,
+        workflow_run_id: Uuid,
+        retention_class_id: i16,
+        claim_generation: i64,
     ) -> Result<WakeUpReleaseOutcome, WorkerCoordinatorError> {
         let (pool, log, worker_id) = (&self.main_pool, self.log, self.worker_id);
-        let (run, class, generation) = (
-            wake_up.workflow_run_id,
-            wake_up.retention_class_id,
-            wake_up.claim_generation,
-        );
-        self.held_wake_up_end(run, move || {
-            release_unreached_confirmation(pool, log, run, class, worker_id, generation)
+        self.held_wake_up_end(workflow_run_id, move || {
+            release_unreached_confirmation(
+                pool,
+                log,
+                workflow_run_id,
+                retention_class_id,
+                worker_id,
+                claim_generation,
+            )
         })
         .await
     }
@@ -554,50 +575,51 @@ fn exit_facts_of_verdict(verdict: &WakeUpProbationVerdict) -> WakeUpExitFacts {
 }
 
 /// The failure that the release statement records for `verdict`, with its
-/// `exit` and the route of the next wake-up. Pure.
+/// `exit`. It names no route: the release gives the next wake-up the route of
+/// the run's version now, which a version move can have changed since this
+/// wake-up began. The dead child reported no step count. Pure.
 fn failure_of_verdict(
     verdict: &WakeUpProbationVerdict,
     exit: WakeUpExitFacts,
-    next_route_id: Option<i32>,
 ) -> WakeUpFailureKind {
     match verdict.blamed {
         true => WakeUpFailureKind::BlamedCrash {
             ended_how: verdict.seat_end,
             exit: Some(exit),
-            steps_recorded: 0,
+            steps_recorded: StepsRecorded::CountFromJournal,
             next_due_at: None,
-            next_route_id,
+            next_route_id: None,
         },
         false => WakeUpFailureKind::UnblamedSeatEnd {
             ended_how: verdict.seat_end,
             exit: Some(exit),
-            steps_recorded: 0,
+            steps_recorded: StepsRecorded::CountFromJournal,
             next_due_at: None,
-            next_route_id,
+            next_route_id: None,
         },
     }
 }
 
 /// What the worker writes for the end `code` that a child could not
-/// commit, with `steps_recorded`. Pure.
+/// commit. A failure stopped the engine before it reported a step count. Pure.
 ///
 /// # Panics
 ///
 /// For an end that the engine commits itself (the end of the run, a
 /// quarantine, a new segment): the child host never owes those.
-fn not_written_end(code: SeatEndCode, steps_recorded: i32) -> NotWrittenEnd {
+fn not_written_end(code: SeatEndCode) -> NotWrittenEnd {
     let failure = |ended_how: SeatEndCode| match ended_how.is_blamed() {
         true => WakeUpFailureKind::BlamedCrash {
             ended_how,
             exit: None,
-            steps_recorded,
+            steps_recorded: StepsRecorded::CountFromJournal,
             next_due_at: None,
             next_route_id: None,
         },
         false => WakeUpFailureKind::UnblamedSeatEnd {
             ended_how,
             exit: None,
-            steps_recorded,
+            steps_recorded: StepsRecorded::CountFromJournal,
             next_due_at: None,
             next_route_id: None,
         },
@@ -630,18 +652,22 @@ fn not_written_end(code: SeatEndCode, steps_recorded: i32) -> NotWrittenEnd {
         | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
         | SeatEndCode::StoredInputUnreadable
         | SeatEndCode::SeatOccupantLeaseExpired
-        | SeatEndCode::SeatDefect => NotWrittenEnd::Failure(failure(code)),
+        | SeatEndCode::SeatDefect
+        | SeatEndCode::DatabaseCallFailed
+        | SeatEndCode::InlineStepStoppedByDatabaseFailure => NotWrittenEnd::Failure(failure(code)),
     }
 }
 
-/// Logs a wake-up end that the worker could not write.
+/// Logs an end of `wake_up` that the worker could not write.
 fn log_end_not_written(
-    workflow_run_id: Uuid,
+    wake_up: &PreparedBegunWakeUp,
     ended_how: SeatEndCode,
     error: &WorkerCoordinatorError,
 ) {
+    let workflow_run_id = wake_up.workflow_run_id;
     tracing::error!(
         workflow_run_id = %workflow_run_id,
+        wake_up_generation = wake_up.claim_generation,
         ended_how = ended_how.as_str(),
         %error,
         "the end {} of the wake-up of workflow run {workflow_run_id} was not written ({error}); \
@@ -649,6 +675,9 @@ fn log_end_not_written(
         ended_how.as_str()
     );
 }
+
+#[cfg(test)]
+mod route_tests;
 
 #[cfg(test)]
 mod tests {
@@ -659,25 +688,32 @@ mod tests {
     #[test]
     fn an_end_that_a_child_could_not_commit_is_a_yield_or_its_failure() {
         assert!(matches!(
-            not_written_end(SeatEndCode::Suspended, 2),
+            not_written_end(SeatEndCode::Suspended),
             NotWrittenEnd::Yield
         ));
         assert!(matches!(
-            not_written_end(SeatEndCode::Yielded, 0),
+            not_written_end(SeatEndCode::Yielded),
             NotWrittenEnd::Yield
         ));
         assert!(matches!(
-            not_written_end(SeatEndCode::TimeLimitAloneInOwnCode, 1),
+            not_written_end(SeatEndCode::TimeLimitAloneInOwnCode),
             NotWrittenEnd::Failure(WakeUpFailureKind::BlamedCrash {
                 ended_how: SeatEndCode::TimeLimitAloneInOwnCode,
-                steps_recorded: 1,
+                steps_recorded: StepsRecorded::CountFromJournal,
                 ..
             })
         ));
         assert!(matches!(
-            not_written_end(SeatEndCode::TimeLimitInDatabaseCall, 0),
+            not_written_end(SeatEndCode::TimeLimitInDatabaseCall),
             NotWrittenEnd::Failure(WakeUpFailureKind::UnblamedSeatEnd {
                 ended_how: SeatEndCode::TimeLimitInDatabaseCall,
+                ..
+            })
+        ));
+        assert!(matches!(
+            not_written_end(SeatEndCode::DatabaseCallFailed),
+            NotWrittenEnd::Failure(WakeUpFailureKind::UnblamedSeatEnd {
+                ended_how: SeatEndCode::DatabaseCallFailed,
                 ..
             })
         ));
@@ -688,6 +724,6 @@ mod tests {
     #[test]
     #[should_panic(expected = "which the engine commits itself")]
     fn an_end_that_the_engine_commits_is_never_owed_by_the_worker() {
-        let _end = not_written_end(SeatEndCode::WorkflowRunEnded, 0);
+        let _end = not_written_end(SeatEndCode::WorkflowRunEnded);
     }
 }

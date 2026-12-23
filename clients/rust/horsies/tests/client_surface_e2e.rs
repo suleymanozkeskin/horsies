@@ -351,6 +351,97 @@ async fn reads_waits_reruns_feed_ops_and_web_ui_work_on_test_runtime() {
     scope.expect("scope");
 }
 
+/// A codec that turns each byte over. Its flag says that the key of every value is destroyed.
+struct ForgetfulCodec(Arc<AtomicBool>);
+
+impl horsies::ValueCodec for ForgetfulCodec {
+    fn encode(&self, data: &[u8], _context: &horsies::CodecContext) -> Vec<u8> {
+        data.iter().map(|byte| byte ^ 0xff).collect()
+    }
+
+    fn decode(&self, data: &[u8], _context: &horsies::CodecContext) -> horsies::Decoded {
+        match self.0.load(Ordering::SeqCst) {
+            true => horsies::Decoded::KeyDestroyed,
+            false => horsies::Decoded::Bytes(data.iter().map(|byte| byte ^ 0xff).collect()),
+        }
+    }
+}
+
+/// The number of events of the history of `run`, and the window and the reason of its one end request.
+async fn events_and_end_request(
+    client: &horsies::Client,
+    run: &horsies::DurableRunRef<String, String, NoError>,
+) -> (usize, horsies::Timestamp, horsies::EndRequestReason) {
+    let history = client
+        .history(run, PageRequest::first(100))
+        .await
+        .expect("the history is readable");
+    let requests: Vec<_> = history
+        .items
+        .iter()
+        .filter_map(|row| match &row.event {
+            horsies::WorkflowRunEvent::EndRequested {
+                window_ends_at,
+                reason,
+                ..
+            } => Some((*window_ends_at, reason.clone())),
+            _ => None,
+        })
+        .collect();
+    let [(window_ends_at, reason)] = requests.as_slice() else {
+        panic!("one end request is due: {requests:?}");
+    };
+    (history.items.len(), *window_ends_at, reason.clone())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_history_says_that_the_reason_of_an_end_request_is_erased_and_stays_readable() {
+    let database = ScratchDatabase::create("surface_erased_reason");
+    let url = database.url.clone();
+    let scope: Result<(), TestRuntimeReason> =
+        TestRuntime::run(defs(), TestSettings::new(url.clone()), async |_runtime| {
+            let key_is_gone = Arc::new(AtomicBool::new(false));
+            let client = horsies::Client::create(
+                defs(),
+                Config::new(Database::new(url.clone()))
+                    .value_codec(ForgetfulCodec(Arc::clone(&key_is_gone))),
+            )
+            .expect("the client with the codec");
+            let run = started(
+                client.start(SimpleWf::call("a".to_owned())).await,
+                "start SimpleWf",
+            )
+            .run;
+            let requested = client
+                .request_end(&run, Duration::from_secs(3_600), "wind down")
+                .await;
+            let horsies::EndRequestOutcome::EndRequestRecorded { window_ends_at } = requested
+            else {
+                panic!("the end request is recorded: {requested:?}");
+            };
+            let (events, window, reason) = events_and_end_request(&client, &run).await;
+            assert_eq!(window, window_ends_at);
+            assert_eq!(
+                reason,
+                horsies::EndRequestReason::Given("wind down".to_owned())
+            );
+
+            key_is_gone.store(true, Ordering::SeqCst);
+            assert_eq!(
+                events_and_end_request(&client, &run).await,
+                (
+                    events,
+                    window_ends_at,
+                    horsies::EndRequestReason::Erased(horsies::EndRequestReasonErased)
+                )
+            );
+            client.close().await;
+            Ok(())
+        })
+        .await;
+    scope.expect("scope");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn blocking_client_works_off_runtime_and_defects_on_runtime_thread() {
     let database = ScratchDatabase::create("surface_blocking");

@@ -128,13 +128,13 @@ const renderReportBody = implement(renderReport, async (_attempt, input): Promis
 ```
 
 - Shared async: do not block the event loop. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`).
-  An async attempt ends only after the timers that its body started end. Clear an interval before you return.
-  A cancel, the timeout and a drain first give a stop request (`attempt.stopRequest()`), and the body runs on. When it has not ended `cancelGrace` after a cancel or the timeout, horsies ends the attempt and refuses the later writes of the body: JavaScript cannot cancel a running promise.
-  No call waits for a stop request. A body that sleeps (a `Retry-After`) sleeps in short parts and reads `attempt.stopRequest()` between them. At a drain no grace runs: the worker waits for the body up to `shutdownWaitLimit`.
+  An async attempt ends only after the timers that its body started end. Clear an interval before you return: a timer that still runs after `cancelGrace` is cleared, and the child process is replaced. A timer with the mark of `unref()` does not hold the attempt (`pg`: `new Pool({ allowExitOnIdle: true })`).
+  A cancel, the timeout and a drain first give a stop request (`attempt.stopRequest()`), and the body runs on. No call waits for a stop request. A body that sleeps (a `Retry-After`) sleeps in short parts and reads the request between them. At a drain no grace runs: the worker waits for the body up to `shutdownWaitLimit`.
+  JavaScript cannot stop a running body: call `attempt.stopRequest()` between the steps of a long body. A body that goes on after its `timeout` and its `cancelGrace` ends `TASK_TIMEOUT` when it settles, or `TASK_STUCK` when its child process is killed. After a cancel the run ends cancelled at that moment, not before. A retry never starts beside the body. To retry after a timeout, list both codes; the retry of a stuck attempt waits until a worker has an `isolated` group.
 - Shared thread: the body runs on a worker thread of a shared child process. A body that blocks its thread holds only its seat. A thread cannot be cancelled and it takes no `cancelGrace` or `onStopRequest`.
   A body past its `timeout` ends `TASK_TIMEOUT` when it returns, or `TASK_STUCK` when its child process is killed.
 - Isolated: the process is the boundary. `cancelGrace` after a cancel it is killed (`"KILL_AFTER_GRACE"`, the default),
-  or it is left to the body (`"LEAVE_TO_BODY"`): the body checks `attempt.stopRequest()`. Only an isolated task names `onStopRequest`. At its `timeout` it is killed at once, with no stop request.
+  or it is left to the body (`"LEAVE_TO_BODY"`): the body checks `attempt.stopRequest()`. Only an isolated task names `onStopRequest`. Its timeout is a stop request too: a body that goes on is killed after `cancelGrace` (5 s with `"LEAVE_TO_BODY"`).
 - A shared child that dies with two or more runs in it and no known culprit ends each attempt in it with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (a member of `PROCESS_LOSS_CODES`).
   A run whose retry policy lists that code runs again alone in an isolated child, to find the culprit. After a crash, a retry and the next wake-up of a workflow wait until a worker has an `isolated` group. Give at least one worker `isolated: { count: 1 }`.
   With the default `Retry.none()` the run ends failed.
@@ -389,7 +389,7 @@ async function sendAndRepair(app: Horsies, input: ChargeInput): Promise<string> 
 }
 ```
 
-- `maybe.toText()` stores the maybe. `chargeCard.parseLostSend(text)` reads it back, typed for `app.repeat`. `parseLostCall(text)` reads any stored lost write, with encoded values.
+- `maybe.toText()` stores the maybe. `chargeCard.parseLostSend(text)` reads it back, typed for `app.repeat`. `parseLostCall(text)` reads the text of any lost write that `app.repeat` takes, with encoded values.
 - A body may return a failed outcome of a keyed call or a `NOT_...` outcome: the attempt then fails with `FAILED_OUTCOME_RETURNED`, and the retry policy decides.
   The `MAYBE_...` of an unkeyed call is not allowed there (a type error).
 - A failed outcome that a body never looks at ends the attempt with `UNHANDLED_FAILED_OUTCOME`. A Maybe outcome that it never looks at ends it with `UNHANDLED_MAYBE_OUTCOME`.
@@ -421,7 +421,7 @@ async function cancelThenRerun(app: Horsies, run: RunRefOf<typeof chargeCard>): 
 - `scope: "STOP_IF_RUNNING"` stops a running attempt (it gets a stop request). `"ONLY_IF_NOT_RUNNING"` cancels only a waiting run.
   A command gives `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. A command sets a state: after `MAYBE_APPLIED`, make the same command again. Its answer shows whether the first call was applied. `app.repeat` does not take `MAYBE_APPLIED`.
 - `app.rerun(run, { reason })` makes a new run from a failed, cancelled or deadline-passed run. The new run has the origin `RERUN_OF`.
-  `rerunKeyed` takes a `key: Once(...)`. A rerun keeps the run limit of its definition.
+  `rerunKeyed` takes a `key: Once(...)`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.
 - A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
 
 ## Caller transactions

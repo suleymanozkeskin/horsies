@@ -438,12 +438,13 @@ async fn an_unblock_arms_the_wake_up_of_a_blamed_run_on_the_isolated_route_of_it
     let _updated = observer
         .execute(
             "UPDATE horsies.horsies_workflow_runs \
-             SET wake_up_crash_count = $2, wake_up_suspect_count = 2, wake_up_placement = 2 \
+             SET wake_up_crash_count = $2, wake_up_suspect_count = 2, wake_up_placement = 2, \
+                 wake_up_generation = nextval('horsies.horsies_claim_generation') \
              WHERE id = $1",
             &[&run, &CRASH_LIMIT],
         )
         .await
-        .expect("a run at its crash limit that was blamed");
+        .expect("a run that began, reached its crash limit and was blamed");
     let begun = h
         .claim_and_begin_wake_up(Some(CRASH_LIMIT))
         .await

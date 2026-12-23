@@ -111,10 +111,12 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
 - Shared thread: a `def` body cannot be cancelled in place. It takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
 - An attempt over its `timeout` ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process.
 - Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`KILL_AFTER_GRACE`, the default),
-  or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()`. At its `timeout` it is killed at once, with no stop request.
+  or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()`. Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LEAVE_TO_BODY`).
+- Every `async def` body awaits the asyncio tasks and the `asyncio.to_thread` calls that it starts. The attempt ends only after they have ended.
+  An isolated run that leaves such work costs its child process.
 - A shared child that dies without a known culprit: each attempt that ran in it ends with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`.
   The task runs again, alone in an isolated child, only if its retry policy lists that code (it is a member of `PROCESS_LOSS_CODES`). Otherwise the run ends failed.
-  After a crash, a retry and the next wake-up of a workflow run in an isolated child: they wait until a worker has an isolated group. Give at least one worker `isolated=IsolatedProcesses(count=1)`.
+After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with no isolated group starts one for them, in the place of one shared seat.
 
 ## Retry
 
@@ -341,6 +343,7 @@ async def send_and_repair(app: AsyncHorsies, input: ChargeInput) -> str:
             return f'not sent: {other}'
 ```
 
+- While the database does not answer, `app.repeat` gives `MaybeSent` again: the first call may still have written the run. Call `app.repeat` again later.
 - `maybe.to_text()` stores the maybe. `charge_card.parse_lost_send(text)` reads it back, typed for `app.repeat`.
 - A body may return a failed outcome of a keyed call or a `Not...` outcome: the attempt then fails with `FAILED_OUTCOME_RETURNED`, and the retry policy decides.
   The `Maybe...` of an unkeyed call is not allowed there (a type error).
@@ -365,7 +368,7 @@ async def cancel_then_rerun(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Rece
 
 - `CancelScope.STOP_IF_RUNNING` stops a running attempt (it gets a stop request). `CancelScope.ONLY_IF_NOT_RUNNING` cancels only a waiting run.
 - `app.rerun(run, reason=...)` makes a new run from a failed, cancelled or deadline-passed run. The new run has `Origin` `RerunOf`.
-  `rerun_keyed` takes a `Once`. A rerun keeps the run limit of its definition.
+  `rerun_keyed` takes a `Once`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.
 - A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
 
 ## Caller transactions

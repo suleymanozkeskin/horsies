@@ -43,11 +43,12 @@ use crate::core::value_codec::{
 /// When a task run becomes due to be claimed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TaskSendDue {
-    /// Claimable immediately at the database commit clock (`horsies_now()`).
+    /// Claimable from the time of the call on the database clock.
     Immediate,
     /// Claimable at an explicit UTC timestamp.
     At(DateTime<Utc>),
-    /// Claimable after a non-negative delay computed on the database clock.
+    /// Claimable after a non-negative delay from the time of the call on the
+    /// database clock.
     AfterDelay(Duration),
 }
 
@@ -168,6 +169,29 @@ pub struct TaskSendTrace {
     pub trace_carrier: String,
 }
 
+/// Who gave an option of a send or of a start.
+///
+/// The request digest covers only the options of the caller: a deploy that
+/// changes a default leaves the same keyed request the same request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptionSource {
+    /// The call names the option.
+    Caller,
+    /// The call leaves the option out: its value is the one of the definition.
+    Definition,
+}
+
+impl OptionSource {
+    /// The source of an option: `given` says that the call names it.
+    pub const fn of(given: bool) -> Self {
+        if given {
+            Self::Caller
+        } else {
+            Self::Definition
+        }
+    }
+}
+
 /// Unvalidated task send input supplied at the client boundary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TaskSendItem {
@@ -177,8 +201,10 @@ pub struct TaskSendItem {
     pub task_name: String,
     pub queue_override: Option<String>,
     pub priority: i16,
+    pub priority_source: OptionSource,
     pub max_attempts: i16,
     pub retention_class_id: i16,
+    pub retention_source: OptionSource,
     /// Plain canonical input bytes (before any [`ValueCodec`] wrapping).
     pub plain_input: Vec<u8>,
     pub due: TaskSendDue,
@@ -195,7 +221,7 @@ pub struct TaskSendItem {
 
 impl TaskSendItem {
     /// Construct a minimal immediate, unkeyed, unlimited task send item with
-    /// priority 50 and `max_attempts = 1`.
+    /// priority 50 and `max_attempts = 1`, whose caller gave no option.
     pub fn new(
         task_name: impl Into<String>,
         retention_class_id: i16,
@@ -206,8 +232,10 @@ impl TaskSendItem {
             task_name: task_name.into(),
             queue_override: None,
             priority: 50,
+            priority_source: OptionSource::Definition,
             max_attempts: 1,
             retention_class_id,
+            retention_source: OptionSource::Definition,
             plain_input,
             due: TaskSendDue::Immediate,
             deadline: None,
@@ -380,11 +408,30 @@ pub enum SendValidationError {
     },
     #[error("failed to mint task UUIDv7: {0}")]
     IdGenerationFailed(#[from] Uuid7Error),
+    /// The item `item_index` of a batch, from 0, fails the check `source`.
+    #[error("item {item_index}: {source}")]
+    BatchItemRefused {
+        item_index: usize,
+        source: Box<SendValidationError>,
+    },
 }
 
-/// Deterministic binary fingerprint of logical send options (excluding
-/// ephemeral `task_run_id`, `sent_at`, and `trace` so identical keyed sends
-/// produce identical `request_digest` values).
+/// Appends an option of a request: its value when the caller gave it, and the
+/// mark of an option that was not given else.
+pub(crate) fn push_given_option(out: &mut Vec<u8>, value: i16, source: OptionSource) {
+    match source {
+        OptionSource::Caller => {
+            out.push(1);
+            out.extend_from_slice(&value.to_be_bytes());
+        }
+        OptionSource::Definition => out.push(0),
+    }
+}
+
+/// The binary form of the options that the caller of a send gave. Each option
+/// that the caller left out has its own mark. The attempts and the run limit
+/// come from the definition of the task, so they are not in it; nor are the
+/// facts of one call (`task_run_id`, `sent_at`, `trace`).
 pub(crate) fn encode_send_options_fingerprint(item: &TaskSendItem) -> Vec<u8> {
     let mut out = Vec::with_capacity(64);
     match &item.queue_override {
@@ -395,9 +442,8 @@ pub(crate) fn encode_send_options_fingerprint(item: &TaskSendItem) -> Vec<u8> {
             out.extend_from_slice(queue.as_bytes());
         }
     }
-    out.extend_from_slice(&item.priority.to_be_bytes());
-    out.extend_from_slice(&item.max_attempts.to_be_bytes());
-    out.extend_from_slice(&item.retention_class_id.to_be_bytes());
+    push_given_option(&mut out, item.priority, item.priority_source);
+    push_given_option(&mut out, item.retention_class_id, item.retention_source);
     match item.due {
         TaskSendDue::Immediate => out.push(0),
         TaskSendDue::At(at) => {
@@ -420,16 +466,6 @@ pub(crate) fn encode_send_options_fingerprint(item: &TaskSendItem) -> Vec<u8> {
             out.push(2);
             out.extend_from_slice(&scope.to_db_code().to_be_bytes());
             out.extend_from_slice(&duration.as_micros().to_be_bytes());
-        }
-    }
-    match &item.declared_run_limit {
-        None => out.push(0),
-        Some(limit) => {
-            out.push(1);
-            out.extend_from_slice(&(limit.limit_name.len() as u32).to_be_bytes());
-            out.extend_from_slice(limit.limit_name.as_bytes());
-            out.extend_from_slice(&limit.keying.scope().as_i16().to_be_bytes());
-            out.extend_from_slice(limit.limit_key_digest.as_bytes());
         }
     }
     out
@@ -657,7 +693,12 @@ pub fn prepare_task_send_batch(
     let mut total_stored_bytes: usize = 0;
 
     for (index, item) in batch.items.iter().enumerate() {
-        let ready = prepare_single_item(item, index, config)?;
+        let ready = prepare_single_item(item, index, config).map_err(|refused| {
+            SendValidationError::BatchItemRefused {
+                item_index: index,
+                source: Box::new(refused),
+            }
+        })?;
         if let Some(once) = &ready.once {
             if let Some(&first_index) = seen_keys.get(&once.key_digest) {
                 return Err(SendValidationError::KeyRepeatedInBatch {

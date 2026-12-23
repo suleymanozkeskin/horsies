@@ -1,8 +1,8 @@
 //! The in-process worker of a test runtime: the production coordinator, the
-//! production claim and begin passes, the production end path, and the
-//! production durable and graph wake-up engines. Only the place where the
-//! body runs is the test's: the body of an attempt runs in this process,
-//! with no child process and no seat.
+//! production claim and begin passes, the production child host and slots, the
+//! production end path, and the production durable and graph wake-up engines.
+//! Only the place where a body runs is the test's: the child of an attempt
+//! lives in this process ([`InProcessSlots`]).
 //!
 //! One [`Worker`] is one registered worker row. A crash or a lost worker
 //! ends it without a stop, and the runtime boots a new one; the reaper of
@@ -19,7 +19,7 @@
 
 use std::collections::HashMap;
 use std::num::NonZeroUsize;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
@@ -40,11 +40,14 @@ use crate::core::history::commands::CoverageOptions;
 use crate::core::PostgresConfig;
 use crate::db::{ConnectPlan, CorePool, LoopWork};
 use crate::worker::cancel_router::LiveWakeUps;
-use crate::worker::claim_pass::{RegisteredTaskBodies, RegisteredWorkflowVersions};
+use crate::worker::claim_pass::{
+    ClaimedAheadAttempt, RegisteredTaskBodies, RegisteredWorkflowVersions,
+};
+use crate::worker::executor::slots::in_process::InProcessSlots;
 use crate::worker::executor::slots::OutcomeWriter;
 use crate::worker::from_manifest::claimed::QueueNames;
 use crate::worker::from_manifest::AppDefinitions;
-use crate::worker::held_ends::{HeldEnds, HeldEndsBounds, HeldEndsCapacity};
+use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::LivenessState;
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::recovery::ReaperPassOptions;
@@ -126,6 +129,9 @@ pub(crate) struct Worker {
     pub(crate) writer: OutcomeWriter,
     pub(crate) ids: RegisteredIds,
     pub(crate) queue_names: QueueNames,
+    /// The slots whose children run the bodies of the attempts.
+    pub(crate) slots: InProcessSlots,
+    unanswered_begins: Mutex<Vec<ClaimedAheadAttempt>>,
     pub(crate) stop: CancellationToken,
 }
 
@@ -166,23 +172,46 @@ impl Worker {
             writer,
             ids,
             queue_names,
+            slots: InProcessSlots::default(),
+            unanswered_begins: Mutex::default(),
             stop: CancellationToken::new(),
         })
     }
 }
 
 impl Worker {
-    /// Stops the worker as a worker stops: waits for the ends in flight,
-    /// closes the end batcher, then closes the pools.
+    fn unanswered_begins(&self) -> MutexGuard<'_, Vec<ClaimedAheadAttempt>> {
+        // A poisoned lock means a panic while it was held; the list is still a
+        // valid value.
+        self.unanswered_begins
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Keeps `attempts`, whose begin got no reply and may have committed, for
+    /// the next claim turn: the same begin tells.
+    pub(crate) fn keep_unanswered_begins(&self, attempts: Vec<ClaimedAheadAttempt>) {
+        self.unanswered_begins().extend(attempts);
+    }
+
+    /// Takes out the attempts whose begin got no reply.
+    pub(crate) fn take_unanswered_begins(&self) -> Vec<ClaimedAheadAttempt> {
+        std::mem::take(&mut *self.unanswered_begins())
+    }
+
+    /// Stops the worker as a worker stops: ends its children, waits for the
+    /// ends in flight, closes the end batcher, then closes the pools.
     pub(crate) async fn stop(&self) {
+        self.slots.end();
         let _stopped = self.coordinator.shutdown().await;
         let _closed = self._handle.close().await;
     }
 
-    /// Ends the worker as a crash ends it: its connections close, and
-    /// nothing is written for it. Its row stays alive until a peer's reaper
-    /// declares it dead.
+    /// Ends the worker as a crash of its host ends it: its children end, its
+    /// connections close, and nothing is written for it. Its row stays alive
+    /// until a peer's reaper declares it dead.
     pub(crate) async fn abandon(&self) {
+        self.slots.end();
         let _closed = self._handle.close().await;
     }
 }
@@ -212,6 +241,8 @@ fn registration_of(inputs: &BootInputs<'_>) -> RegistrationRequest {
             hostname: "test-runtime-host".to_owned(),
             process_name: WORKER_PROCESS_NAME.to_owned(),
             capabilities: WORKER_CAPABILITIES.to_vec(),
+            death_span: OWNER_DEATH_SPAN,
+            claim_lease: CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: definitions.retention_classes.clone(),
@@ -259,11 +290,11 @@ fn claim_routes_of(
 }
 
 /// The wake-up claim routes of the registration, with the priority of each
-/// queue, and the isolated route of each version.
+/// queue.
 fn wake_up_routes_of(
     ids: &RegisteredIds,
     queues: &[QueueDeclaration],
-) -> (Vec<WakeUpClaimRouteInput>, HashMap<i32, i32>) {
+) -> Vec<WakeUpClaimRouteInput> {
     let priority_of = |queue_id: i16| {
         ids.queues
             .iter()
@@ -286,20 +317,13 @@ fn wake_up_routes_of(
         )
         .collect();
     routes.sort_by_key(|route| route.route_id);
-    let isolated = routes
-        .iter()
-        .filter(|route| route.execution_mode == ExecutionMode::Isolated)
-        .map(|route| (route.workflow_version_id, route.route_id))
-        .collect();
-    (routes, isolated)
+    routes
 }
 
 /// The held end store of the in-process worker.
 fn held_ends_of(regains: LockRegains) -> HeldEnds {
-    let capacity = HeldEndsCapacity::of_count(HELD_END_SEATS);
     HeldEnds::new(
-        capacity,
-        HeldEndsBounds::of_worker(capacity, HELD_END_SEATS),
+        HeldEndsCapacity::of_count(HELD_END_SEATS),
         SELF_STOP_AFTER,
         LivenessState::new(CancellationToken::new()).gate(),
         regains,
@@ -327,7 +351,7 @@ fn coordinator_of(
     end_options: EndBatchOptions,
 ) -> (WorkerCoordinator, OutcomeWriter) {
     let (routes, isolated_routes) = claim_routes_of(ids, inputs.queues);
-    let (wake_up_routes, wake_up_isolated_routes) = wake_up_routes_of(ids, inputs.queues);
+    let wake_up_routes = wake_up_routes_of(ids, inputs.queues);
     let bodies =
         RegisteredTaskBodies::from_ids(inputs.definitions.tasks.iter().filter_map(|task| {
             let id = ids.task_names.get(&task.name)?;
@@ -367,7 +391,6 @@ fn coordinator_of(
             isolated_routes,
             registered_bodies: bodies,
             wake_up_routes,
-            wake_up_isolated_routes,
             registered_workflow_versions: versions,
             segment_limits,
             wake_up_policy: Some(policy),
@@ -396,7 +419,8 @@ fn coordinator_of(
 }
 
 /// The passes of one recovery turn of a test runtime: every pass but the
-/// partition maintenance, which the runtime runs on a clock move.
+/// partition maintenance. A clock move brings the id ranges to its time
+/// ([`super::day_ranges`]).
 ///
 /// The purge runs at every turn (`purge_every` is zero): a test moves the
 /// clock and expects the purge of the ranges that the move made due. Its

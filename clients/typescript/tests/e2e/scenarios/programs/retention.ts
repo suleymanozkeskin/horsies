@@ -2,7 +2,8 @@
 //
 // The short task and workflow classes keep one day, the keyed workflow class two days and the forever task class
 // forever. The workflow `ret01_parent` starts `ret01_hold` with `KEEP_RUNNING` and ends while its child waits for the
-// signal `ret01_go`.
+// signal `ret01_go`. The workflow `ret01_lone` of the short class has no child: it ends in the same range as the
+// parent. The task `ret01_keyed_task` records its start in the ledger.
 
 import {
   Duration,
@@ -59,6 +60,9 @@ export interface Program {
   readonly shortTask: TaskDefinition<RetIn, RetOut, never>;
   readonly foreverTask: TaskDefinition<RetIn, RetOut, never>;
   readonly probeTask: TaskDefinition<RetIn, RetOut, never>;
+  readonly keyedTask: TaskDefinition<RetIn, RetOut, never>;
+  readonly quickTask: TaskDefinition<RetIn, RetOut, never>;
+  readonly loneFlow: DurableFunctionDefinition<RetIn, RetOut, never>;
   readonly keyedFlow: DurableFunctionDefinition<RetIn, RetOut, never>;
   readonly hold: DurableFunctionDefinition<RetIn, RetOut, never>;
   readonly parent: DurableFunctionDefinition<RetIn, RetOut, never>;
@@ -105,6 +109,36 @@ export function program(): Program {
     timeout: GATED_BODY_TIMEOUT,
     retry: Retry.none(),
     retention: PROBE_CLASS,
+  });
+
+  const keyedTask = defineTask({
+    name: "ret01_keyed_task",
+    input: retIn,
+    output: retOut,
+    execution,
+    timeout: BODY_TIMEOUT,
+    retry: Retry.none(),
+    retention: SHORT,
+  });
+
+  const quickTask = defineTask({
+    name: "ret01_quick_task",
+    input: retIn,
+    output: retOut,
+    execution,
+    timeout: BODY_TIMEOUT,
+    retry: Retry.none(),
+    retention: PROBE_CLASS,
+  });
+
+  const loneFlow = defineDurableFunction({
+    name: "ret01_lone",
+    version: 1,
+    input: retIn,
+    output: retOut,
+    execution,
+    deadline: WORKFLOW_DEADLINE,
+    retention: SHORT,
   });
 
   const keyedFlow = defineDurableFunction({
@@ -157,6 +191,14 @@ export function program(): Program {
     return ok({ label: value.label });
   });
 
+  const keyedTaskBody = implement(keyedTask, async (attempt: Attempt, value) => {
+    await ledger.recordStart("ret01_keyed_task", value.label, factsOf(attempt));
+
+    return ok({ label: value.label });
+  });
+
+  const quickTaskBody = implement(quickTask, taskBody);
+  const loneFlowBody = implement(loneFlow, flowBody);
   const keyedFlowBody = implement(keyedFlow, flowBody);
 
   const holdBody = implement(hold, async (ctx, value) => {
@@ -180,8 +222,8 @@ export function program(): Program {
   });
 
   const definitions = scenarioDefinitions({
-    tasks: [shortTaskBody, foreverTaskBody, probeBody],
-    workflows: [keyedFlowBody, holdBody, parentBody],
+    tasks: [shortTaskBody, foreverTaskBody, probeBody, keyedTaskBody, quickTaskBody],
+    workflows: [keyedFlowBody, holdBody, parentBody, loneFlowBody],
   });
 
   cached = {
@@ -189,6 +231,9 @@ export function program(): Program {
     shortTask,
     foreverTask,
     probeTask,
+    keyedTask,
+    quickTask,
+    loneFlow,
     keyedFlow,
     hold,
     parent,

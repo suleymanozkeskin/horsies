@@ -8,8 +8,8 @@ use std::time::{Duration, Instant};
 use super::scripted::{
     act_on_runs, answer_of, answer_runs, boot, ended, idle_child, input, isolated_config,
     isolated_init, printf_bytes, process_ended, read_frame, reported, result_frame, send, serving,
-    shell, start_isolated, submit_isolated, take_init, task, ticket, tickets, timeout_micros,
-    until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    shell, start_isolated, submit_isolated, submit_isolated_with_a_short_grace, take_init, task,
+    ticket, tickets, timeout_micros, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::RetryPlacement;
 use super::*;
@@ -386,11 +386,11 @@ async fn the_stop_ends_a_booting_child_and_starts_no_other() {
 fn a_replaced_child_does_not_count_as_another_slot_in_the_first_generation() {
     let board = PoolBoard::new(super::scripted::layout(2, 0, 0));
     let pid = ProcessId::new(10).unwrap();
-    board.set(0, SlotPhase::Serving { pid });
+    board.set(0, SlotPhase::Serving { pid, runs: 0 });
     board.set(0, SlotPhase::Retiring);
-    board.set(0, SlotPhase::Serving { pid });
+    board.set(0, SlotPhase::Serving { pid, runs: 0 });
     assert!(!board.pool_at_failure(1).first_generation_in);
-    board.set(1, SlotPhase::Serving { pid });
+    board.set(1, SlotPhase::Serving { pid, runs: 0 });
     assert!(board.pool_at_failure(0).first_generation_in);
 }
 
@@ -668,7 +668,7 @@ async fn every_task_gets_its_predicted_end_in_a_mixed_run() {
     let receivers: Vec<_> = tasks
         .iter()
         .map(|task| {
-            submit_isolated(
+            submit_isolated_with_a_short_grace(
                 &pool,
                 task,
                 IsolatedDeadline::After(timeout_micros(1_000_000)),

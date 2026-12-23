@@ -118,7 +118,7 @@ horsies_task_run_duration_seconds_count{task="build_report",execution="SHARED_AS
 ## Logs and Traces
 
 - `telemetry.logs` is `"TEXT"` (the default) or `"JSON"`. `"JSON"` writes one JSON object per line. The core log fields write run ids in the text form of the API (`tr_...`). The levels that a process writes are on [Logs](/horsies/observability/logs/#the-lines-of-the-worker).
-- `telemetry.otlpTraceEndpoint` is the URL of an OTLP collector. The worker sends spans to it. A task attempt runs inside a span. See [Tracing](/horsies/observability/tracing/) and [OpenTelemetry Collector](/horsies/observability/opentelemetry-collector/).
+- `telemetry.otlpTraceEndpoint` is the full URL of the trace path of an OTLP collector, for example `http://localhost:4318/v1/traces`. The worker sends spans to it. A task attempt runs inside a span. See [Tracing](/horsies/observability/tracing/) and [OpenTelemetry Collector](/horsies/observability/opentelemetry-collector/).
 - A producer (a process that sends or starts runs) records the producer metrics `horsies.task.sent`, `horsies.task.send.duration`, `horsies.workflow.started` and `horsies.workflow.start.duration` through the optional peer package `@opentelemetry/api`. It also reads the trace context of the caller from that package. A process without the package records nothing and has no error.
 
 ## A Port That Is Not Valid

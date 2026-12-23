@@ -70,7 +70,9 @@ impl RefusalOf for PoolSettingsError {
     fn failure(self, _site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
-            PoolSettingsError::Environment(_) | PoolSettingsError::Plan { .. } => Failure::refused(
+            PoolSettingsError::Environment(_)
+            | PoolSettingsError::LibpqVariable { .. }
+            | PoolSettingsError::Plan { .. } => Failure::refused(
                 RefusalKind::Deploy(DeployCode::DatabaseConnectionSettingsUnreadable),
                 &detail,
             ),
@@ -115,9 +117,7 @@ impl RefusalOf for BrokerError {
             BrokerError::TerminalizationContract(_) => {
                 contract_broken(ContractDefect::TerminalizationContract)
             }
-            BrokerError::HistoryReadContract(_) => {
-                contract_broken(ContractDefect::HistoryReadContract)
-            }
+            BrokerError::ReadContract(_) => contract_broken(ContractDefect::HistoryReadContract),
             BrokerError::ClaimContract(_) => contract_broken(ContractDefect::ClaimContract),
             BrokerError::EndingCauseMissing { .. } => {
                 contract_broken(ContractDefect::EndingCauseMissing)

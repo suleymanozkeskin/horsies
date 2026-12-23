@@ -19,11 +19,14 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::WorkflowRunState;
-use crate::core::value_codec::{decode_stored_bytes, CodecContext, CodecRole, CodecRoot};
+use crate::core::value_codec::{
+    decode_stored_bytes, CodecContext, CodecRole, CodecRoot, STORED_WRAPPER_MAXIMUM,
+};
 use crate::db::{IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::change_waiters::{
-    register_change_waiter_in_tx, ChangeWaiterRegistration, SeenToken, WatchedFact, WorkflowRunFact,
+    register_change_waiters_in_tx, ChangeWaiterRegistration, SeenToken, WatchedFact,
+    WorkflowRunFact,
 };
 use crate::workflow_engine::durable::frontier::{
     held_run_state, load_durable_run_row_in, DurableContext, DurableRunRow, FenceCall, HeldRunState,
@@ -33,20 +36,21 @@ use crate::workflow_engine::durable::observed_definitions::{
     require_observed_receiver_in, require_observed_target_in,
 };
 use crate::workflow_engine::durable::replay::{
-    RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision,
+    OutcomeSignal, RecordedStepOutcomeRow, RecordedStepRow, ReplayDecision, StoredSignal,
 };
 use crate::workflow_engine::durable::waits::answers::{
-    insert_member_answer_in_tx, MemberAnswerRow, MemberPosition,
+    AnswerInserts, AnswerSizes, AnsweredWait, MemberPosition, RecordRoom,
 };
 use crate::workflow_engine::durable::waits::store::{
-    durable_step_kind, insert_open_wait_step_in_tx, open_signal_wait, read_change_member_in_tx,
-    resolve_stored_members, run_leaves, write_wait_answer_in_tx, ChangeMemberRead, OpenWaitStep,
-    WaitAnswerWrite,
+    durable_step_kind, give_each_member_its_item_in_tx, insert_open_wait_step_in_tx,
+    open_signal_wait, read_change_member_in_tx, resolve_stored_members, run_leaves,
+    write_wait_answer_in_tx, ChangeMemberRead, OpenWaitStep, WaitAnswerWrite, WaitOutcomeValue,
 };
+use crate::workflow_engine::durable::waits::target_runs::{read_other_runs_in, OtherRuns};
 use crate::workflow_engine::durable::waits::{
-    ChangeOfMember, ReceivedSignal, RecordedWaitAnswer, SignalArrival, StoredMember, StoredMembers,
-    StoredWaitKind, WaitAllAnswer, WaitAllMemberAnswer, WaitAnswerDraft, WaitFirstAnswer,
-    WaitMember, WaitPlan, WaitUntil,
+    ChangeOfMember, OtherRunReads, ReceivedSignal, RecordedWaitAnswer, SignalArrival, StoredMember,
+    StoredMembers, StoredWaitKind, WaitAllAnswer, WaitAllMemberAnswer, WaitAnswerDraft,
+    WaitFirstAnswer, WaitMember, WaitPlan, WaitUntil,
 };
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableReplayOp, DurableStepKind, DurableStepOutcome, DurableStepState,
@@ -54,7 +58,9 @@ use crate::workflow_engine::durable::{
 };
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
-use crate::workflow_engine::signals::matching::{match_signals, read_matching_inputs_in_tx};
+use crate::workflow_engine::signals::matching::{
+    read_matching_inputs_in_tx, FirstAnswer, WaitInboxItem,
+};
 use crate::workflow_engine::signals::{
     decode_end_request_payload, lock_runs_in_key_order_in, signal_match_key_digest, EndRequested,
     RunLockMode, SignalMatchKey,
@@ -89,11 +95,39 @@ struct RecordedWait {
 /// The answer of a wait at its call, and the members that wait.
 struct AnswerAtCall {
     answer: Option<RecordedWaitAnswer>,
-    /// A wait for all that stays open: its other-run members whose fact was
-    /// past their token at the registration (their answers are stored).
-    answered: Vec<(usize, StoredChangeAnswer)>,
-    waiting: Vec<(usize, SeenToken)>,
+    other_runs: OtherRunsAtCall,
     remaining_members: i32,
+}
+
+/// The work members of a wait at its call.
+struct WorkAtCall {
+    /// The position of the ended member with the lowest end rank.
+    first_ended: Option<usize>,
+    /// The count of members that did not end.
+    unended: i32,
+}
+
+/// What the call knows of the other-run members of a wait that stays open.
+enum OtherRunsAtCall {
+    /// It read each fact under the lock of its target.
+    Read {
+        /// A wait for all: the members whose fact was past their token at the
+        /// registration (their answers are stored).
+        answered: Vec<(usize, StoredChangeAnswer)>,
+        waiting: Vec<(usize, SeenToken)>,
+    },
+    /// It read none: the wake-ups after it do ([`OtherRunReads::ByTheWakeUps`]).
+    NotRead,
+}
+
+impl OtherRunsAtCall {
+    /// The facts of a wait that its call answers: nothing waits.
+    const fn none_waits() -> Self {
+        Self::Read {
+            answered: Vec::new(),
+            waiting: Vec::new(),
+        }
+    }
 }
 
 impl DurableContext {
@@ -358,17 +392,15 @@ impl DurableContext {
         step_seq: i32,
         deadline: WorkDeadline,
     ) -> Result<RecordedWait, DurableBodyError> {
-        let run = self
-            .fence_with_targets(tx, &plan.workflow_targets(), deadline)
-            .await?;
+        let targets = match plan.other_run_reads() {
+            OtherRunReads::ByTheCall => plan.workflow_targets(),
+            OtherRunReads::ByTheWakeUps => Vec::new(),
+        };
+        let run = self.fence_with_targets(tx, &targets, deadline).await?;
         let (db_now, _) = read_clock_and_stored_value_limit_in(tx, self.log, deadline).await?;
-        let stored =
-            resolve_stored_members(tx, self.log, self.version_meta.workflow_id, plan, deadline)
-                .await?;
-        for member in &stored.members {
-            self.require_stored_member_observed_in(tx, member, step_seq, deadline)
-                .await?;
-        }
+        let stored = self
+            .resolve_observed_members_in(tx, plan, step_seq, deadline)
+            .await?;
         let due_at = match plan.until {
             WaitUntil::NoTimeBound => None,
             WaitUntil::Bound(target) => Some(target.resolve_due_at(db_now)),
@@ -392,7 +424,7 @@ impl DurableContext {
         let draft = match at_call.answer.take() {
             Some(answer) => Some(WaitAnswerDraft::Recorded(answer)),
             None => {
-                self.answer_after_open(tx, &stored, &open, db_now, deadline)
+                self.answer_after_open(tx, &open, &at_call.other_runs, db_now, deadline)
                     .await?
             }
         };
@@ -408,23 +440,87 @@ impl DurableContext {
                     .await
             }
             None => {
-                self.finish_open_wait(tx, &recorded, &stored, &at_call, deadline)
+                self.finish_open_wait(tx, &recorded, &at_call.other_runs, deadline)
                     .await
             }
         }
     }
 
+    /// The members of the wait with their targets located. Each target is
+    /// checked against the version's `observed_definitions`, in member order. A
+    /// wait on more other runs than one transaction locks locates and checks
+    /// them in bulk.
+    ///
+    /// Errors: a signal member that the workflow does not declare; the
+    /// quarantine of the first member whose definition is not in the list; a
+    /// failed statement.
+    async fn resolve_observed_members_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        plan: &WaitPlan,
+        step_seq: i32,
+        deadline: WorkDeadline,
+    ) -> Result<StoredMembers, DurableBodyError> {
+        let version = &self.version_meta;
+        let other_runs = match plan.other_run_reads() {
+            OtherRunReads::ByTheCall => OtherRuns::NotRead,
+            OtherRunReads::ByTheWakeUps => {
+                let version_id = version.workflow_version_id;
+                Box::pin(read_other_runs_in(tx, self.log, version_id, plan, deadline)).await?
+            }
+        };
+        let workflow_id = version.workflow_id;
+        let stored =
+            resolve_stored_members(tx, self.log, workflow_id, plan, &other_runs, deadline).await?;
+        for member in &stored.members {
+            if other_runs.settles_definition_of(member) {
+                continue;
+            }
+            self.require_stored_member_observed_in(tx, member, step_seq, deadline)
+                .await?;
+        }
+        Ok(stored)
+    }
+
     /// The order rule's first part: an ended work member (lowest end rank), else
     /// an other-run member whose fact is past its token; for a wait for all,
-    /// every member answered.
+    /// every member answered. A wait on more other runs than one transaction
+    /// locks leaves its other-run members to the wake-ups after the call.
     async fn answer_at_call(
         &self,
         tx: &mut Transaction<'_>,
         stored: &StoredMembers,
         deadline: WorkDeadline,
     ) -> Result<AnswerAtCall, DurableBodyError> {
+        let work = self.work_at_call(stored);
+        if let (StoredWaitKind::First, Some(member)) = (stored.kind, work.first_ended) {
+            return Ok(AnswerAtCall {
+                answer: Some(RecordedWaitAnswer::StepEnded { member }),
+                other_runs: OtherRunsAtCall::none_waits(),
+                remaining_members: 0,
+            });
+        }
+        match stored.other_run_reads() {
+            OtherRunReads::ByTheCall => {
+                self.read_other_runs_at_call(tx, stored, work.unended, deadline)
+                    .await
+            }
+            OtherRunReads::ByTheWakeUps => {
+                let other_runs = stored.members.iter().filter_map(StoredMember::other_run_id);
+                let waiting = i32::try_from(other_runs.count()).unwrap_or(i32::MAX);
+                Ok(AnswerAtCall {
+                    answer: None,
+                    other_runs: OtherRunsAtCall::NotRead,
+                    remaining_members: work.unended.saturating_add(waiting),
+                })
+            }
+        }
+    }
+
+    /// The work members of a wait, from the records of this wake-up. Pure.
+    fn work_at_call(&self, stored: &StoredMembers) -> WorkAtCall {
         let mut first_ended: Option<(i32, usize)> = None;
-        let mut unended_work = 0_i32;
+        let mut unended = 0_i32;
         for (index, member) in stored.members.iter().enumerate() {
             let StoredMember::Step { step_seq } = member else {
                 continue;
@@ -439,22 +535,38 @@ impl DurableContext {
                     first_ended = Some((rank, index));
                 }
                 Some(_) => {}
-                None => unended_work += 1,
+                None => unended += 1,
             }
         }
-        if let (StoredWaitKind::First, Some((_, member))) = (stored.kind, first_ended) {
-            return Ok(AnswerAtCall {
-                answer: Some(RecordedWaitAnswer::StepEnded { member }),
-                answered: Vec::new(),
-                waiting: Vec::new(),
-                remaining_members: 0,
-            });
+        WorkAtCall {
+            first_ended: first_ended.map(|(_, member)| member),
+            unended,
         }
+    }
+
+    /// Reads the fact of each other-run member. The caller holds the locks of
+    /// their targets.
+    async fn read_other_runs_at_call(
+        &self,
+        tx: &mut Transaction<'_>,
+        stored: &StoredMembers,
+        unended_work: i32,
+        deadline: WorkDeadline,
+    ) -> Result<AnswerAtCall, DurableBodyError> {
+        let other_runs = stored.members.iter().filter_map(StoredMember::other_run_id);
+        let room = RecordRoom::of(other_runs.count(), STORED_WRAPPER_MAXIMUM);
+        let mut sizes = AnswerSizes::default();
         let mut answered: Vec<(usize, StoredChangeAnswer)> = Vec::new();
         let mut waiting: Vec<(usize, SeenToken)> = Vec::new();
         for (index, member) in stored.members.iter().enumerate() {
             match read_change_member_in_tx(tx, self.log, member, deadline).await? {
-                Some(ChangeMemberRead::Answered(answer)) => answered.push((index, answer)),
+                Some(ChangeMemberRead::Answered(answer)) => {
+                    let answer = match stored.kind {
+                        StoredWaitKind::First => answer,
+                        StoredWaitKind::All => sizes.take(index, answer, room)?,
+                    };
+                    answered.push((index, answer));
+                }
                 Some(ChangeMemberRead::Waiting(token)) => waiting.push((index, token)),
                 None => {}
             }
@@ -476,53 +588,88 @@ impl DurableContext {
         };
         Ok(AnswerAtCall {
             answer,
-            answered,
-            waiting,
+            other_runs: OtherRunsAtCall::Read { answered, waiting },
             remaining_members,
         })
     }
 
-    /// The order rule's second and third parts, with the wait open: the buffered
-    /// signal that the matching gives it, else the time when `until` passed and
-    /// no inbox item answers it first.
+    /// The order rule's second and third parts, with the wait open: the signal
+    /// that the wait takes, else the time when `until` passed. The end of a
+    /// work member that waits in the inbox comes before both: the wait stays
+    /// open, and phase 1 of the next wake-up records the end and answers with it.
+    /// So does an other-run member that the call did not read.
     async fn answer_after_open(
         &self,
         tx: &mut Transaction<'_>,
-        stored: &StoredMembers,
         open: &OpenWaitStep<'_>,
+        other_runs: &OtherRunsAtCall,
         db_now: DateTime<Utc>,
         deadline: WorkDeadline,
     ) -> Result<Option<WaitAnswerDraft>, DurableBodyError> {
+        let stored = open.stored;
         let leaves = run_leaves(&self.leaves);
         let inputs = read_matching_inputs_in_tx(tx, self.log, &leaves, open.run, deadline).await?;
-        let matched = match_signals(&inputs.waits, &inputs.signals, &inputs.items);
-        let taken = matched
-            .iter()
-            .find(|(_, step)| **step == open.step_seq)
-            .and_then(|(seq, _)| {
-                inputs
-                    .signals
-                    .iter()
-                    .find(|signal| signal.signal_seq == *seq)
-            });
-        if let Some(signal) = taken {
-            return Ok(Some(WaitAnswerDraft::Signal {
-                signal_seq: signal.signal_seq,
-                signal_name_id: signal.name_id,
-            }));
-        }
         let wait = open_signal_wait(stored, open.step_seq, open.due_at, open.remaining_members)
             .map_err(BrokerError::RowDecode)?;
         let time_passed = open.due_at.is_some_and(|due| due <= db_now);
-        if time_passed && !wait.answered_first(&inputs.items) {
-            return Ok(Some(WaitAnswerDraft::Recorded(
-                RecordedWaitAnswer::TimeReached {
+        let items = match other_runs {
+            OtherRunsAtCall::Read { .. } => items_that_can_answer_at_open(inputs.items),
+            OtherRunsAtCall::NotRead => items_with_one_of_each_member(inputs.items, stored),
+        };
+        Ok(match wait.first_answer(&inputs.signals, &items) {
+            FirstAnswer::Signal(signal) => Some(WaitAnswerDraft::Signal {
+                signal_seq: signal.signal_seq,
+                signal_name_id: signal.name_id,
+            }),
+            FirstAnswer::NoAnswerYet if time_passed => {
+                Some(WaitAnswerDraft::Recorded(RecordedWaitAnswer::TimeReached {
                     reached_at_micros: db_now.timestamp_micros(),
-                },
-            )));
-        }
-        Ok(None)
+                }))
+            }
+            FirstAnswer::NoAnswerYet | FirstAnswer::Members => None,
+        })
     }
+}
+
+/// The inbox items that can answer a wait in the transaction that opens it:
+/// every item but the change and reply items. Each of those was written before
+/// this transaction took lock X of the run, and the transaction read the fact of
+/// every other-run member after that, so the item brings no change that the read
+/// did not see.
+fn items_that_can_answer_at_open(items: Vec<WaitInboxItem>) -> Vec<WaitInboxItem> {
+    items
+        .into_iter()
+        .filter(|item| match item {
+            WaitInboxItem::RunChanged { .. } => false,
+            WaitInboxItem::StepEnded { .. }
+            | WaitInboxItem::SignalArrived { .. }
+            | WaitInboxItem::Command => true,
+        })
+        .collect()
+}
+
+/// The inbox items of a wait whose call reads no other run, as they are after
+/// [`give_each_member_its_item_in_tx`]: no signal item, and at the end one
+/// change item of each other-run member. Pure.
+fn items_with_one_of_each_member(
+    items: Vec<WaitInboxItem>,
+    stored: &StoredMembers,
+) -> Vec<WaitInboxItem> {
+    let of_members = stored
+        .members
+        .iter()
+        .filter_map(StoredMember::other_run_id)
+        .map(|other_run_id| WaitInboxItem::RunChanged { other_run_id });
+    items
+        .into_iter()
+        .filter(|item| match item {
+            WaitInboxItem::SignalArrived { .. } => false,
+            WaitInboxItem::StepEnded { .. }
+            | WaitInboxItem::RunChanged { .. }
+            | WaitInboxItem::Command => true,
+        })
+        .chain(of_members)
+        .collect()
 }
 
 /// The facts of a wait that its frontier records.
@@ -534,6 +681,10 @@ struct WaitRecordFacts<'a> {
 }
 
 impl DurableContext {
+    /// Records the wait that its call answers with `draft`.
+    ///
+    /// Errors: an answer that does not fit its record quarantines the run, and
+    /// nothing of the answer is written; a failed statement.
     async fn finish_answered_wait(
         &self,
         tx: &mut Transaction<'_>,
@@ -545,6 +696,8 @@ impl DurableContext {
             draft,
             WaitAnswerDraft::Recorded(RecordedWaitAnswer::AllEnded { .. })
         );
+        let answer = WaitOutcomeValue::of(draft, facts.open.step_seq)
+            .map_err(DurableBodyError::Quarantine)?;
         let write = WaitAnswerWrite {
             run: facts.open.run,
             wake_up_generation: self.wake_up.claimed_generation("answer an open wait"),
@@ -552,7 +705,7 @@ impl DurableContext {
             step_seq: facts.open.step_seq,
             ended_at: facts.db_now,
             ended_rank: facts.rank,
-            answer: draft,
+            answer: &answer,
             all_members_answered,
         };
         write_wait_answer_in_tx(tx, self.log, &self.leaves, &write, deadline).await?;
@@ -560,12 +713,11 @@ impl DurableContext {
         let next_ended_rank = facts.rank + 1;
         self.update_run_counters(tx, open_steps, next_ended_rank, deadline)
             .await?;
-        let (signal_seq, envelope) = match draft {
-            WaitAnswerDraft::Signal { signal_seq, .. } => (Some(*signal_seq), None),
-            WaitAnswerDraft::Recorded(answer) => (
-                None,
-                Some(answer.encode().map_err(BrokerError::HistoryReadContract)?),
-            ),
+        let (signal, envelope) = match answer {
+            WaitOutcomeValue::TakenSignal { signal_seq } => {
+                (Some(OutcomeSignal::Named { signal_seq }), None)
+            }
+            WaitOutcomeValue::Framed(envelope) => (None, Some(envelope)),
         };
         let mut row = wait_step_row(facts);
         row.state = DurableStepState::Succeeded;
@@ -581,7 +733,7 @@ impl DurableContext {
                 error_code_id: None,
                 error_code: None,
                 envelope,
-                signal_seq,
+                signal,
             }),
             row,
             open_steps,
@@ -589,40 +741,46 @@ impl DurableContext {
         })
     }
 
+    /// Records that the wait stays open: the answers and the waiter rows of its
+    /// other-run members, and an inbox item of each member that the call did not
+    /// read.
     async fn finish_open_wait(
         &self,
         tx: &mut Transaction<'_>,
         facts: &WaitRecordFacts<'_>,
-        stored: &StoredMembers,
-        at_call: &AnswerAtCall,
+        other_runs: &OtherRunsAtCall,
         deadline: WorkDeadline,
     ) -> Result<RecordedWait, DurableBodyError> {
-        for (index, answer) in &at_call.answered {
-            let row = MemberAnswerRow {
-                workflow_run_id: facts.open.run.workflow_run_id,
-                step_seq: facts.open.step_seq,
-                member: MemberPosition::of_index(*index)?,
-                answered_at: facts.db_now,
-                answer,
-            };
-            insert_member_answer_in_tx(tx, self.log, &row, deadline).await?;
-        }
-        for (index, token) in &at_call.waiting {
-            let Some(registration) = registration_of(
-                &stored.members[*index],
-                *token,
-                facts.open.run,
-                facts.open.step_seq,
-            ) else {
-                continue;
-            };
-            register_change_waiter_in_tx(tx, self.log, &registration, deadline).await?;
-        }
+        let open = facts.open;
+        let registrations = match other_runs {
+            OtherRunsAtCall::Read { answered, waiting } => {
+                let mut inserts = AnswerInserts::of(AnsweredWait {
+                    workflow_run_id: open.run.workflow_run_id,
+                    step_seq: open.step_seq,
+                    answered_at: facts.db_now,
+                });
+                for (index, answer) in answered {
+                    let member = MemberPosition::of_index(*index)?;
+                    let _bytes = inserts
+                        .add_in(tx, self.log, member, answer, deadline)
+                        .await?;
+                }
+                inserts.finish_in(tx, self.log, deadline).await?;
+                registrations_of_waiting(open, waiting)
+            }
+            OtherRunsAtCall::NotRead => {
+                let run_id = open.run.workflow_run_id;
+                give_each_member_its_item_in_tx(tx, self.log, run_id, open.stored, deadline)
+                    .await?;
+                registrations_of_unread(open)
+            }
+        };
+        register_change_waiters_in_tx(tx, self.log, &registrations, deadline).await?;
         self.update_run_counters(tx, facts.open_steps, facts.rank, deadline)
             .await?;
         self.record_step_change_in(
             tx,
-            durable_step_kind(stored.kind),
+            durable_step_kind(open.stored.kind),
             facts.open.step_seq,
             DurableStepState::Started,
             facts.db_now,
@@ -671,6 +829,44 @@ impl DurableContext {
         .map_err(BrokerError::from)?;
         Ok(())
     }
+}
+
+/// The waiter rows of the members of `open` that wait with the token of their
+/// read. Pure.
+fn registrations_of_waiting(
+    open: &OpenWaitStep<'_>,
+    waiting: &[(usize, SeenToken)],
+) -> Vec<ChangeWaiterRegistration> {
+    waiting
+        .iter()
+        .filter_map(|(index, token)| {
+            registration_of(
+                &open.stored.members[*index],
+                *token,
+                open.run,
+                open.step_seq,
+            )
+        })
+        .collect()
+}
+
+/// The waiter rows of every other-run member of `open`, each with the token that
+/// the member was given. Pure.
+fn registrations_of_unread(open: &OpenWaitStep<'_>) -> Vec<ChangeWaiterRegistration> {
+    open.stored
+        .members
+        .iter()
+        .filter_map(|member| {
+            let token = match member {
+                StoredMember::Observe { after, .. } => *after,
+                StoredMember::Reply(_)
+                | StoredMember::AbsentChange { .. }
+                | StoredMember::Step { .. }
+                | StoredMember::Signal { .. } => SeenToken::NotSeenYet,
+            };
+            registration_of(member, token, open.run, open.step_seq)
+        })
+        .collect()
 }
 
 /// The waiter row of one waiting other-run member.
@@ -749,8 +945,15 @@ impl DurableContext {
             .cursor
             .raw_outcome(row.step_seq)
             .ok_or_else(|| record_unreadable(row.step_seq, "has no outcome row"))?;
-        if let Some(signal_seq) = raw.signal_seq {
-            return self.received_signal(plan, signal_seq).await.map(Some);
+        match &raw.signal {
+            Some(OutcomeSignal::Read(stored)) => {
+                return self.decode_received(plan, stored).map(Some);
+            }
+            Some(OutcomeSignal::Named { signal_seq }) => {
+                let stored = self.received_signal(*signal_seq).await?;
+                return self.decode_received(plan, &stored).map(Some);
+            }
+            None => {}
         }
         let envelope = raw
             .envelope
@@ -761,11 +964,9 @@ impl DurableContext {
         Ok(Some(EndedWait::Recorded(answer)))
     }
 
-    async fn received_signal(
-        &self,
-        plan: &WaitPlan,
-        signal_seq: i64,
-    ) -> Result<EndedWait, DurableBodyError> {
+    /// Reads the signal that a wait took from the buffer in this wake-up. The
+    /// load of the record brings every signal that was taken before.
+    async fn received_signal(&self, signal_seq: i64) -> Result<StoredSignal, DurableBodyError> {
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &WAIT_CHECKOUT, deadline).await?;
         let sql = format!(
@@ -795,22 +996,25 @@ impl DurableContext {
         .map_err(BrokerError::from)?;
         let row = first_row(rows)
             .ok_or_else(|| record_unreadable(0, "names a signal that has no row"))?;
-        self.decode_received(plan, signal_seq, &row)
+        Ok(StoredSignal {
+            signal_seq,
+            name: received_value(&row, "name")?,
+            payload: received_value(&row, "payload")?,
+            match_key_text: received_value(&row, "match_key_text")?,
+            match_key_digest: received_value(&row, "match_key_digest")?,
+            arrived_at: received_value(&row, "arrived_at")?,
+            dedup_digest: received_value(&row, "dedup_digest")?,
+        })
     }
 
     fn decode_received(
         &self,
         plan: &WaitPlan,
-        signal_seq: i64,
-        row: &Row,
+        stored: &StoredSignal,
     ) -> Result<EndedWait, DurableBodyError> {
-        let name: String = received_value(row, "name")?;
-        let key_digest: Option<uuid::Uuid> = received_value(row, "match_key_digest")?;
-        let payload = self.decode_value(
-            &received_value::<Vec<u8>>(row, "payload")?,
-            CodecRole::SignalPayload,
-        )?;
-        let member = signal_member_index(plan, &name, key_digest).ok_or_else(|| {
+        let (signal_seq, name) = (stored.signal_seq, stored.name.as_str());
+        let payload = self.decode_value(&stored.payload, CodecRole::SignalPayload)?;
+        let member = signal_member_index(plan, name, stored.match_key_digest).ok_or_else(|| {
             record_unreadable(
                 signal_seq.try_into().unwrap_or(0),
                 "took a signal that no member names",
@@ -821,9 +1025,9 @@ impl DurableContext {
                 .map_err(|detail| record_unreadable(0, &detail))?;
             return Ok(EndedWait::EndRequest { member, requested });
         }
-        let match_key = match received_value::<Option<Vec<u8>>>(row, "match_key_text")? {
-            Some(stored) => {
-                let plain = self.decode_value(&stored, CodecRole::MatchKeyText)?;
+        let match_key = match &stored.match_key_text {
+            Some(text) => {
+                let plain = self.decode_value(text, CodecRole::MatchKeyText)?;
                 Some(
                     String::from_utf8(plain)
                         .map_err(|_| record_unreadable(0, "match key is not UTF-8"))?,
@@ -837,8 +1041,8 @@ impl DurableContext {
                 signal_seq,
                 payload,
                 match_key,
-                sent_at: received_value(row, "arrived_at")?,
-                dedup_digest: received_value(row, "dedup_digest")?,
+                sent_at: stored.arrived_at,
+                dedup_digest: stored.dedup_digest,
             },
         })
     }

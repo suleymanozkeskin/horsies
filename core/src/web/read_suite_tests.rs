@@ -290,7 +290,8 @@ async fn the_health_read_answers_the_seven_checks_in_order_and_the_schema_passes
             "TASK_BODY_MISSING",
             "FEED_SEQUENCER_LAG",
             "PINNED_RANGES",
-            "ENDING_RUNS"
+            "ENDING_RUNS",
+            "UNSERVED_ROUTES"
         ]
     );
     assert_eq!(body["checks"][0]["status"], "PASSING", "{body}");
@@ -495,6 +496,9 @@ async fn the_holders_of_a_keyed_limit_are_read_by_the_value_of_its_input_field()
             .expect("the API text"),
         "{text}"
     );
+    let standing = &text["entries"][0]["standing"];
+    assert_eq!(standing["kind"], "holds_place", "{text}");
+    assert!(standing["taken_at"].is_string(), "{text}");
     assert_eq!(int_status, StatusCode::OK, "{int}");
     assert_eq!(
         int["entries"][0]["run"]["run_id"],
@@ -651,7 +655,10 @@ async fn a_stream_window_carries_the_group_that_the_sequencer_moved_after_its_po
         group["position"].as_str(),
         "the id of a frame is the position of its last event"
     );
-    assert_eq!(group["events"][0]["subject"], subject.to_string());
+    assert_eq!(
+        group["events"][0]["subject"],
+        super::time_text::task_run_text(subject).expect("a task run id")
+    );
     assert!(
         !data.contains("reason"),
         "a stream carries no reason text: {data}"

@@ -252,6 +252,8 @@ no_retry: ended on the first error | attempts: 1
 | A code text such as `"UNHANDLED_EXCEPTION"` or `"TASK_TIMEOUT"` | An attempt that ends with that horsies code. |
 | `...PROCESS_LOSS_CODES` | An attempt that was lost with its process: the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP` and `NEIGHBOUR_STUCK`. The attempt itself did not cause these. |
 
+A body on a shared seat that does not stop after its timeout ends with `TASK_STUCK`, not with `TASK_TIMEOUT`. A policy that retries after a timeout names both codes. The retry of a stuck attempt runs in an isolated child process. A worker with no `isolated` group starts one for it, in the place of one shared seat.
+
 `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: a body that left a `MAYBE_...` outcome unlooked-at may have written, and a retry could write twice. The type of `on` refuses the code, and `Horsies.create` refuses a policy that lists it with `RETRY_ON_UNHANDLED_MAYBE_OUTCOME`.
 
 `Horsies.create` and `horsies check` also refuse these policies:

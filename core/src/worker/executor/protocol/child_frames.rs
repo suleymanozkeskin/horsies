@@ -41,6 +41,12 @@ pub enum ReportedBootCause {
     TaskLoopCreateFailed,
     /// The OS refused a thread that the child starts at boot. Can clear.
     ThreadStartRefused,
+    /// A start hook of the child returned an error, panicked or ran past its
+    /// bound; the detail is the cause. The worker boots no further child for
+    /// it. After this frame the child writes its last log
+    /// lines and ends itself with
+    /// [`CHILD_HOOK_FAILED_EXIT_CODE`](super::CHILD_HOOK_FAILED_EXIT_CODE).
+    StartHookFailed,
 }
 
 /// How an already-begun run ended in its child (Protocol v11).
@@ -286,11 +292,11 @@ pub enum CancelledLoop {
     /// No work that the body started is left.
     NoLeftWork(NoLeftWork),
     /// Work that the body started is still on the loop. The child does not
-    /// wait for it; the parent replaces the child.
+    /// wait for it; the parent kills the child before the run ends.
     WorkLeft(LoopHoldsTasks),
 }
 
-/// An isolated run that an operator cancelled has ended. The child sends it
+/// An isolated run that a `cancel_run` stopped has ended. The child sends it
 /// in place of `result`, once a `cancel_run` for the run came and the body
 /// ended or was not started. The start write had returned, so the attempt
 /// started at `started_at`.
@@ -510,7 +516,7 @@ pub struct WakeUpEndedFrame {
     pub dispatch: Option<DispatchNumber>,
     pub workflow_run_id: Uuid,
     pub claim_generation: i64,
-    /// Database `SeatEndCode` value (`1..=18`, `21`, `24`, `25`).
+    /// Database `SeatEndCode` value (`1..=18`, `21`, `24..=26`).
     pub ended_how: i16,
     pub steps_recorded: i32,
     pub phase_at_end: WakeUpPhase,
@@ -536,7 +542,17 @@ pub struct WakeUpEndNotWrittenFrame {
     pub detail: FailureDetail,
 }
 
-/// A workflow wake-up turn did not stop within cancel grace after time limit or cancel.
+/// The child has no code of the workflow version that a wake-up names: nothing
+/// of the wake-up ran, and the child serves on. The worker gives the wake-up
+/// back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WakeUpCodeMissingFrame {
+    pub dispatch: Option<DispatchNumber>,
+    pub workflow_run_id: Uuid,
+    pub claim_generation: i64,
+}
+
+/// A workflow wake-up turn did not stop within cancel grace after its time limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeUpStuckFrame {
     pub dispatch: Option<DispatchNumber>,
@@ -565,7 +581,7 @@ pub enum ChildFrame {
     /// run: it gave the cancel to the task, or it will not start the body.
     /// Sent once per run, before its `shared_result` with `cancelled`.
     CancelFired(RunRef),
-    /// An isolated run that an operator cancelled has ended.
+    /// An isolated run that a `cancel_run` stopped has ended.
     RunCancelled(RunCancelledFrame),
     RunStuck(RunStuckFrame),
     LeftoverCancel(LeftoverCancelFrame),
@@ -579,11 +595,17 @@ pub enum ChildFrame {
     HandlerStats(HandlerStatsFrame),
     /// The feed events that the child committed, for the handlers of the app.
     NoticeEvents(NoticeBatch),
+    /// A wake-up of the child committed since its last such frame, so feed
+    /// events of the child may wait for their order.
+    FeedWritten,
     /// A workflow wake-up turn ended on a child seat.
     WakeUpEnded(WakeUpEndedFrame),
     /// A workflow wake-up turn ended and its last transaction was not
     /// committed: the worker writes it.
     WakeUpEndNotWritten(WakeUpEndNotWrittenFrame),
+    /// The child has no code of the workflow version of a wake-up, and ran
+    /// nothing of it.
+    WakeUpCodeMissing(WakeUpCodeMissingFrame),
     /// A workflow wake-up turn remained stuck after cancel grace.
     WakeUpStuck(WakeUpStuckFrame),
     /// A call of the body of a task attempt: the parent runs it and answers
@@ -717,6 +739,7 @@ enum ChildWire<'a> {
         handlers: Vec<HandlerCountsWire<'a>>,
         rss_mb: Option<f64>,
     },
+    FeedWritten,
     NoticeEvents {
         count: u16,
     },
@@ -739,6 +762,11 @@ enum ChildWire<'a> {
         steps_recorded: i32,
         detail: &'a str,
     },
+    WakeUpCodeMissing {
+        dispatch: Option<u64>,
+        workflow_run_id: Uuid,
+        claim_generation: i64,
+    },
     WakeUpStuck {
         dispatch: Option<u64>,
         workflow_run_id: Uuid,
@@ -752,6 +780,7 @@ enum ChildWire<'a> {
         call_id: u64,
         dispatch: Option<u64>,
         task_id: Uuid,
+        claim_generation: Option<i64>,
         call_meta_bytes: u64,
     },
 }
@@ -778,6 +807,7 @@ enum BootCauseWire {
     ResourceShortage { errno: &'static str },
     TaskLoopCreateFailed,
     ThreadStartRefused,
+    StartHookFailed,
 }
 
 /// The end of a run, a returned body or a seat. The result envelope travels
@@ -844,6 +874,7 @@ fn boot_cause_wire(cause: ReportedBootCause) -> BootCauseWire {
         },
         ReportedBootCause::TaskLoopCreateFailed => BootCauseWire::TaskLoopCreateFailed,
         ReportedBootCause::ThreadStartRefused => BootCauseWire::ThreadStartRefused,
+        ReportedBootCause::StartHookFailed => BootCauseWire::StartHookFailed,
     }
 }
 
@@ -1129,6 +1160,7 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
             },
             NO_BODY,
         ),
+        ChildFrame::FeedWritten => pack(&ChildWire::FeedWritten, NO_BODY),
         ChildFrame::NoticeEvents(batch) => pack(
             &ChildWire::NoticeEvents {
                 count: batch.event_count() as u16,
@@ -1160,6 +1192,14 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
             },
             NO_BODY,
         ),
+        ChildFrame::WakeUpCodeMissing(missing) => pack(
+            &ChildWire::WakeUpCodeMissing {
+                dispatch: missing.dispatch.map(DispatchNumber::get),
+                workflow_run_id: missing.workflow_run_id,
+                claim_generation: missing.claim_generation,
+            },
+            NO_BODY,
+        ),
         ChildFrame::WakeUpStuck(stuck) => pack(
             &ChildWire::WakeUpStuck {
                 dispatch: stuck.dispatch.map(DispatchNumber::get),
@@ -1177,6 +1217,7 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
                 call_id: call.call_id.get(),
                 dispatch: call.occupant.dispatch().map(DispatchNumber::get),
                 task_id: call.occupant.task_id(),
+                claim_generation: call.occupant.claim_generation(),
                 call_meta_bytes: call.meta_len() as u64,
             },
             call.body(),
@@ -1221,9 +1262,17 @@ pub fn decode_child_frame(meta: &[u8], body: Vec<u8>) -> Result<ChildFrame, Chil
         "loop_blocked" => ChildFrame::LoopBlocked(decode_loop_blocked(&fields, &body)?),
         "handler_stats" => ChildFrame::HandlerStats(decode_handler_stats(&fields, &body)?),
         "notice_events" => ChildFrame::NoticeEvents(decode_notice_events(&fields, body)?),
+        "feed_written" => {
+            fields.only(&["kind"])?;
+            no_body("feed_written", &body)?;
+            ChildFrame::FeedWritten
+        }
         "wake_up_ended" => ChildFrame::WakeUpEnded(decode_wake_up_ended(&fields, &body)?),
         "wake_up_end_not_written" => {
             ChildFrame::WakeUpEndNotWritten(decode_wake_up_end_not_written(&fields, &body)?)
+        }
+        "wake_up_code_missing" => {
+            ChildFrame::WakeUpCodeMissing(decode_wake_up_code_missing(&fields, &body)?)
         }
         "wake_up_stuck" => ChildFrame::WakeUpStuck(decode_wake_up_stuck(&fields, &body)?),
         "attempt_call" => ChildFrame::AttemptCall(decode_attempt_call(&fields, body)?),
@@ -1270,6 +1319,10 @@ fn decode_boot_cause(cause: &Fields<'_>) -> Result<ReportedBootCause, MalformedF
         "thread_start_refused" => {
             cause.only(&["kind"])?;
             Ok(ReportedBootCause::ThreadStartRefused)
+        }
+        "start_hook_failed" => {
+            cause.only(&["kind"])?;
+            Ok(ReportedBootCause::StartHookFailed)
         }
         "spawn_failed" => Err(cause.broken_rule("kind", "a child cannot report a spawn failure")),
         other => Err(cause.unknown_kind(other)),
@@ -1810,6 +1863,19 @@ fn decode_wake_up_end_not_written(
         ended_how,
         steps_recorded: fields.non_negative_i32("steps_recorded")?,
         detail: fields.bounded_text("detail")?,
+    })
+}
+
+fn decode_wake_up_code_missing(
+    fields: &Fields<'_>,
+    body: &[u8],
+) -> Result<WakeUpCodeMissingFrame, MalformedFrame> {
+    fields.only(&["kind", "dispatch", "workflow_run_id", "claim_generation"])?;
+    no_body("wake_up_code_missing", body)?;
+    Ok(WakeUpCodeMissingFrame {
+        dispatch: fields.optional_dispatch("dispatch")?,
+        workflow_run_id: fields.task_id("workflow_run_id")?,
+        claim_generation: fields.positive_i64("claim_generation")?,
     })
 }
 

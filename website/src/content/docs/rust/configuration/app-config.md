@@ -39,6 +39,7 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 
 - `Client::create` does no I/O. It checks the settings and the definitions, and gives `Ok(client)` or `Err(InvalidConfig)` with every problem at once in `invalid.problems`.
 - `Database::new(url)` takes builder calls `.pool_size(n)`, `.acquire_timeout(duration)`, `.recycle_after(duration)`, `.tcp_user_timeout(duration)`, `.pooler_session_url(url)` and `.log_statements(bool)`. A transaction pooler cannot serve a listener; give `pooler_session_url` a direct session URL.
+- horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_SETTINGS_UNREADABLE`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 - Other `Config` calls are `.scheduler(..)`, `.app_database(..)`, `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` and `.give_up_after(5 s)`.
 - `app.close().await` closes the connections. There is no close on drop. A call on a closed client, or on a client made from it, is a defect.
 - `app.with_give_up_after(bound)` is the same client with another `give_up_after` for its calls. It shares the connections.
@@ -122,9 +123,9 @@ pub fn full_worker() -> Worker {
 ```
 
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). An isolated group serves a task of every mode. It needs `.workflows(WorkflowPolicy::new(..))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`).
-- Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`.
+- Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`: not set, it follows the definitions; 0 disables database steps, and the check refuses a workflow that runs one on the group (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer` 0 (none). `prefetch_buffer` is not compatible with `Cluster::cluster_cap` (`CLUSTER_CAP_WITH_PREFETCH`).
-- `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000) has `.wake_up_time_limit(..)` 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s. The slice plus the linger must be below the time limit.
+- `WorkflowPolicy::new(wake_up_crash_limit)` (required, 1 to 1,000) has `.wake_up_time_limit(..)` 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s. The slice plus the linger must be below the time limit. `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `Cluster` holds the settings that all workers must agree on: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days, `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000 and `cluster_cap` (`Cap::Unlimited`). Workers that disagree are a finding of the live check.
 - `app.serve().await` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped { cause, stopped_at })` or `Err(ServeReason)`. A client with no `worker` only sends, reads and commands.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
@@ -190,7 +191,7 @@ pub fn schedule_definitions() -> Definitions {
 ```
 
 - A pattern is `SchedulePattern::interval(every)`, `hourly(minute, second)`, `daily(hour, minute)`, `weekly(&[Weekday::Monday], hour, minute)`, `monthly(day, hour, minute)` or `cron("5-field expression")`. It fires in the IANA zone (`chrono_tz::Tz`) that you give.
-- `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted.
+- `catch_up` (the last argument of `Schedule::new`, 1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph (`Schedule::new(name, Target::call(input), pattern, zone, catch_up)`). The target call takes no option (`SCHEDULE_OPTION_NOT_FOR_TARGET`): `delay`, `deadline`, `priority`, `queue` and `retention` on it are refused. Set `.priority(n)`, `.deadline_after(duration)` and `.retention(..)` on the `Schedule`.
 - Run schedules by giving the config a `.scheduler(Scheduler::new())` (or `.check_interval(..)`, 1 to 60 s). Several schedulers never fire one slot twice.
 - Code schedules come from `Definitions::schedule`. Data schedules come from `app.schedules().create(schedule, reason)`. `change`, `remove`, `pause`, `resume`, `fire`, `state` and `fires` work through `app.schedules()`. See [Schedule Config](/horsies/rust/scheduling/schedule-config/).
@@ -199,7 +200,7 @@ pub fn schedule_definitions() -> Definitions {
 
 | Call | Purpose |
 |---|---|
-| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318"))` | Logs, a Prometheus port (bound on localhost), OTLP traces. Text logs; no metrics port and no traces by default. |
+| `.telemetry(Telemetry::new().logs(LogFormat::Json).metrics_port(9464).otlp_trace_endpoint("http://collector:4318/v1/traces"))` | Logs, a Prometheus port (bound on localhost), OTLP traces. Text logs; no metrics port and no traces by default. |
 | `.value_codec(codec)` | A type that implements `ValueCodec`: `encode(&self, data, context)` and `decode(&self, data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` gives `Decoded::KeyDestroyed` when the key was destroyed: the value reads as erased. |
 | `.app_database(AppDatabase::new("billing", url, RelayWake::ListenOnDatabaseUrl))` | A separate application database. A caller transaction on it (`app.transaction_in`) writes an outbox row, and a worker relays it after the commit. `RelayWake` is required: `ListenOnDatabaseUrl`, `ListenOnSessionUrl(url)` or `Poll(every)` (at least 100 ms). `.schema(name)` names the outbox schema. |
 | `.give_up_after(Duration::from_secs(5))` | How long a call repeats a lost write or retries a passing fault before it gives `NotSent` or `MaybeSent`. `Duration::ZERO` is one try. |

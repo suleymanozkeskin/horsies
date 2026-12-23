@@ -1,7 +1,7 @@
 //! The connection of one process to its horsies database: the steps that a
 //! worker parent and an app handle run once, before their first operation.
 //!
-//! [`connect_process`] runs, in order, and stops at the first failure:
+//! [`connect_until_stopped`] runs, in order, and stops at the first failure:
 //!
 //! 1. the core pools ([`CoreHandle`]) of the settings that the caller parsed
 //!    ([`ConnectInputs`]): no connection opens; the password, the TLS files
@@ -62,7 +62,7 @@ use crate::client::ConnectInputs;
 use crate::core::PostgresConfig;
 use crate::db::{
     CheckoutClass, ConnectPlanError, EnvironmentError, LoopWork, PoolRole, Transience,
-    TypedStatement,
+    TypedStatement, UrlError,
 };
 
 #[cfg(test)]
@@ -207,6 +207,11 @@ pub enum ConnectionSettingsSource {
         role: PoolRole,
         cause: ConnectPlanError,
     },
+    /// A set libpq variable would change the connections of the pool `role`,
+    /// and the core does not apply it. The cause names the variable and what
+    /// to do.
+    #[error("the {role} pool does not open: {cause}")]
+    LibpqVariable { role: PoolRole, cause: UrlError },
 }
 
 /// Why a process did not connect: one variant per step and cause. The pools
@@ -215,8 +220,9 @@ pub enum ConnectionSettingsSource {
 #[derive(Debug, thiserror::Error)]
 pub enum ProcessConnectError {
     /// A file or a variable that the settings name could not be read when the
-    /// pools were built. The check of the settings reads no file, so only
-    /// the connect finds this. Not retryable: the same files are read again.
+    /// pools were built, or a set libpq variable is refused. The check of the
+    /// settings reads no file and no variable, so only the connect finds this.
+    /// Not retryable: the same files and variables are read again.
     #[error("the connection settings are unreadable: {source}")]
     ConnectionSettingsUnreadable { source: ConnectionSettingsSource },
     /// The pools were refused for a URL or a size that the check of the
@@ -349,8 +355,9 @@ const fn is_transient(transience: Transience) -> bool {
 }
 
 /// The connect error of a pool settings refusal. A refusal of a URL or a size
-/// is a defect of the check; an unreadable file or variable is the refusal of
-/// the caller's environment. Pure.
+/// is a defect of the check; an unreadable file or variable, and a set libpq
+/// variable that the core does not apply, is the refusal of the caller's
+/// environment. Pure.
 fn settings_error(error: PoolSettingsError) -> ProcessConnectError {
     match error {
         PoolSettingsError::Environment(cause) => {
@@ -361,6 +368,11 @@ fn settings_error(error: PoolSettingsError) -> ProcessConnectError {
         PoolSettingsError::Plan { role, cause } => {
             ProcessConnectError::ConnectionSettingsUnreadable {
                 source: ConnectionSettingsSource::Plan { role, cause },
+            }
+        }
+        PoolSettingsError::LibpqVariable { role, cause } => {
+            ProcessConnectError::ConnectionSettingsUnreadable {
+                source: ConnectionSettingsSource::LibpqVariable { role, cause },
             }
         }
         refused @ (PoolSettingsError::Url { .. } | PoolSettingsError::Sizing { .. }) => {
@@ -401,40 +413,6 @@ pub(crate) fn family_error(error: FamilyCheckError) -> ProcessConnectError {
     }
 }
 
-/// Connects the process `process` of client family `family` with the parsed
-/// settings `inputs`: the five steps of the module, in order. Writes only
-/// through the install of an installing process (the baseline, its
-/// bookkeeping and the family row, under the install lock), and the probe's
-/// one NOTIFY. Bounded: each statement by the caller work bound of its pool
-/// (`pool_timeout_seconds`), the install lock wait of an install by
-/// [`crate::broker::migrations::INSTALL_LOCK_WAIT`], the shared install lock
-/// wait of a process that does not install by one caller work bound, the
-/// probe by [`SESSION_CAPABILITY_TIMEOUT`].
-///
-/// The worker builder calls it with [`ConnectingProcess::Worker`] at the
-/// worker start, and the app handle with [`ConnectingProcess::App`] at its
-/// first operation.
-///
-/// Errors: [`ProcessConnectError`]; the pools are closed.
-///
-/// # Panics
-///
-/// When `inputs` were parsed for another pool profile than the process
-/// uses, or when the family row holds a value that its table CHECK
-/// refuses: defects, not refusals
-/// ([`crate::broker::client_family::recorded_family_from`]).
-pub(crate) async fn connect_process(
-    inputs: &ConnectInputs,
-    family: ClientFamily,
-    process: ConnectingProcess,
-) -> Result<ProcessConnection, ProcessConnectError> {
-    let never_stopped = CancellationToken::new();
-    match connect_until_stopped(inputs, family, process, &never_stopped).await? {
-        ConnectEnd::Connected(connection) => Ok(*connection),
-        ConnectEnd::Stopped { .. } => unreachable!("a token that nobody holds is never cancelled"),
-    }
-}
-
 /// How a connect that a stop token can end ended.
 pub(crate) enum ConnectEnd {
     /// The connect ran to its end.
@@ -445,14 +423,31 @@ pub(crate) enum ConnectEnd {
     Stopped { pools: CloseOutcome },
 }
 
-/// [`connect_process`] that `stop` can end between two statements. A stop
-/// closes the pools that the connect built, as a failure does.
+/// Connects the process `process` of client family `family` with the parsed
+/// settings `inputs`: the five steps of the module, in order. Writes only
+/// through the install of an installing process (the baseline, its
+/// bookkeeping and the family row, under the install lock), and the probe's
+/// one NOTIFY. Bounded: each statement by the caller work bound of its pool,
+/// the install lock wait of an install by
+/// [`crate::broker::migrations::INSTALL_LOCK_WAIT`], the shared install lock
+/// wait of a process that does not install by one caller work bound, the
+/// probe by [`SESSION_CAPABILITY_TIMEOUT`].
 ///
-/// Errors: as [`connect_process`].
+/// The worker builder calls it with [`ConnectingProcess::Worker`] at the
+/// worker start, and the app handle with [`ConnectingProcess::App`] at its
+/// first operation.
+///
+/// `stop` ends the connect between two statements, and closes the pools that it
+/// built, as a failure does.
+///
+/// Errors: [`ProcessConnectError`]; the pools are closed.
 ///
 /// # Panics
 ///
-/// As [`connect_process`].
+/// When `inputs` were parsed for another pool profile than the process
+/// uses, or when the family row holds a value that its table CHECK
+/// refuses: defects, not refusals
+/// ([`crate::broker::client_family::recorded_family_from`]).
 pub(crate) async fn connect_until_stopped(
     inputs: &ConnectInputs,
     family: ClientFamily,
@@ -492,6 +487,20 @@ pub(crate) async fn connect_until_stopped(
             let _closed: CloseOutcome = core.close().await;
             Err(error)
         }
+    }
+}
+
+/// [`connect_until_stopped`] with no stop, for the tests.
+#[cfg(test)]
+pub(crate) async fn connect_process(
+    inputs: &ConnectInputs,
+    family: ClientFamily,
+    process: ConnectingProcess,
+) -> Result<ProcessConnection, ProcessConnectError> {
+    let never_stopped = CancellationToken::new();
+    match connect_until_stopped(inputs, family, process, &never_stopped).await? {
+        ConnectEnd::Connected(connection) => Ok(*connection),
+        ConnectEnd::Stopped { .. } => unreachable!("a token that nobody holds is never cancelled"),
     }
 }
 

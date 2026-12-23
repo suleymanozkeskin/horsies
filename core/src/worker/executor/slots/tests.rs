@@ -588,6 +588,7 @@ fn init_frame() -> InitFrame {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).unwrap(),

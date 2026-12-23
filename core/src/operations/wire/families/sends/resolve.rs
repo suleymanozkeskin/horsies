@@ -18,34 +18,29 @@ use std::collections::HashMap;
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_on, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
+use crate::broker::error::BrokerError;
 use crate::broker::history_reads::read_task_run_detail;
 use crate::broker::ops::database_time::read_database_time;
 use crate::broker::outbox::WorkflowDefinition;
-use crate::broker::registries::{RetentionFamily, RetentionKind, RunLimitScope};
+use crate::broker::registries::{RetentionFamily, RetentionKind};
 use crate::broker::workflow_reads::{
-    locate_workflow_run, read_workflow_run, WorkflowAbsenceReason, WorkflowReadOutcome,
-    WorkflowRunLocation,
+    locate_workflow_run, read_workflow_run_definition, WorkflowAbsenceReason, WorkflowReadOutcome,
+    WorkflowRunDefinition, WorkflowRunLocation,
 };
 use crate::catalog::DeployCode;
-use crate::check::CheckedClient;
 use crate::client::{Connected, IdClock, SendsAndStarts};
-use crate::core::history::enqueue::{
-    DeclaredRunLimitBinding, PrepareSendConfig, RunLimitKeying, SendValidationError,
-};
+use crate::core::history::enqueue::{PrepareSendConfig, SendValidationError};
 use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id, Uuid7Error};
 use crate::core::history::reads::TaskReadOutcome;
-use crate::core::history::rerun::TaskRerunError;
+use crate::core::history::rerun::{end_kind_of, retention_class_of_rerun, TaskRerunError};
 use crate::db::{ParameterType, TypedStatement};
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildContext;
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::refusal::convert::database::defect;
 use crate::refusal::{
-    ContractDefect, CoreComponent, DefectCause, DefectSubject, Failure, HorsiesDefect, RefusalKind,
-    RefusalOf, StoredWhat, WorkflowRunId,
+    CoreComponent, DefectCause, Failure, RefusalKind, RefusalOf, StoredWhat, WorkflowRunId,
 };
 use crate::worker::retry::stored_max_retries;
 use crate::workflow_engine::start::PrepareWorkflowStartConfig;
@@ -77,6 +72,30 @@ pub(crate) fn build_site(call: CallName) -> CallSite {
         access: StatementAccess::ReadOnly,
         lost_reply: LostReplyRepair::ReadOnly,
     }
+}
+
+/// The refusal of a task that no worker registered. Its text names who
+/// registers it: a program that starts its first worker and sends at once
+/// meets this refusal. Pure.
+pub(crate) fn task_not_registered(task_name: &str) -> Failure {
+    Failure::refused(
+        RefusalKind::Deploy(DeployCode::TaskNotRegistered),
+        &format!(
+            "no worker registered the task {task_name}; a worker registers its definitions when \
+             it starts"
+        ),
+    )
+}
+
+/// As [`task_not_registered`], for a version of a workflow. Pure.
+pub(crate) fn workflow_version_not_registered(workflow_name: &str, version: i16) -> Failure {
+    Failure::refused(
+        RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
+        &format!(
+            "no worker registered version {version} of the workflow {workflow_name}; a worker \
+             registers its definitions when it starts"
+        ),
+    )
 }
 
 /// The id of the retention class of `family` that `retention` names, read
@@ -242,10 +261,7 @@ pub(crate) async fn workflow_default_retention_class_id(
         .await
         .map_err(|error| error.failure(&site))?;
     let Some(row) = first_row(rows) else {
-        return Err(Failure::refused(
-            RefusalKind::Deploy(DeployCode::WorkflowVersionNotRegistered),
-            &format!("workflow {workflow_name} version {version} is not registered"),
-        ));
+        return Err(workflow_version_not_registered(workflow_name, version));
     };
     column(&row, &WORKFLOW_DEFAULT_RETENTION, "retention_class_id")
         .map_err(|error| error.failure(&site))
@@ -344,12 +360,7 @@ pub(crate) async fn task_send_defaults(
     let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
         .await
         .map_err(|error| error.failure(&site))?;
-    let row = first_row(rows).ok_or_else(|| {
-        Failure::refused(
-            RefusalKind::Deploy(DeployCode::TaskNotRegistered),
-            &format!("task {task_name} is not registered"),
-        )
-    })?;
+    let row = first_row(rows).ok_or_else(|| task_not_registered(task_name))?;
     let queue_priority: Option<i16> =
         column(&row, &TASK_DEFAULTS, "queue_priority").map_err(|error| error.failure(&site))?;
     let task_queue_priority = queue_priority.ok_or_else(|| {
@@ -407,30 +418,20 @@ pub(crate) fn max_attempts_of_options(options: &[u8]) -> Result<i16, Failure> {
     i16::try_from(retries.saturating_add(1)).map_err(|_| unreadable())
 }
 
-/// The facts of a source task run that its rerun keeps: its retention class
-/// and the run limit that it holds.
+/// The facts of a rerun that its source task run gives: the task and the
+/// retention class of the new run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TaskRerunSource {
     pub task_name: String,
+    /// The class of the source, or of its task for a step run or a hook run.
     pub retention_class_id: i16,
-    pub run_limit: Option<DeclaredRunLimitBinding>,
 }
 
-/// The name and the scope of a run limit.
-static RUN_LIMIT_BINDING: TypedStatement = TypedStatement::new(
-    "wire_task_rerun_run_limit",
-    "SELECT name, scope, key_field FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
-    &[ParameterType::Int4],
-);
-
-/// The retention class and the run limit of the task run `source`, which its
-/// rerun keeps. The key of an input-field limit is the key of the source run;
-/// a limit keyed by the creating run counts no creating run, as every rerun of
-/// the app or an operator does.
+/// The task of the task run `source` and the retention class of its rerun.
 ///
 /// Errors: `RunNotFound`, `RunDroppedByRetention` or
 /// `RunNotFoundMayStillCommit` for a source that the read does not find; the
-/// failure of the reads.
+/// refusal of [`retention_class_of_rerun`]; the failure of the reads.
 pub(crate) async fn task_rerun_source(
     on: &Connected,
     call: CallName,
@@ -448,136 +449,25 @@ pub(crate) async fn task_rerun_source(
     )
     .await
     .map_err(|error| TaskRerunError::Read(error).failure(&site))?;
-    let run = match found {
-        TaskReadOutcome::Found(detail) => detail.run,
+    let detail = match found {
+        TaskReadOutcome::Found(detail) => detail,
         TaskReadOutcome::Absent { reason, .. } => {
             return Err(crate::operations::sends::task_send::convert::absent_source_failure(reason))
         }
     };
-    let run_limit = match run.run_limit_id {
-        None => None,
-        Some(run_limit_id) => {
-            let pool = pools.main();
-            let deadline = pool.caller_work_deadline();
-            let mut connection = checkout_batch(pool, &RUN_LIMIT_BINDING, deadline)
-                .await
-                .map_err(|error| error.failure(&site))?;
-            let bound = RUN_LIMIT_BINDING.bind().value(&run_limit_id).finish();
-            let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
-                .await
-                .map_err(|error| error.failure(&site))?;
-            let row = first_row(rows).ok_or_else(|| {
-                Failure::refused(
-                    RefusalKind::Deploy(DeployCode::RunLimitNotRegistered),
-                    &format!(
-                        "the source holds the run limit {run_limit_id}, which is not registered"
-                    ),
-                )
-            })?;
-            let name: String =
-                column(&row, &RUN_LIMIT_BINDING, "name").map_err(|error| error.failure(&site))?;
-            let scope: i16 =
-                column(&row, &RUN_LIMIT_BINDING, "scope").map_err(|error| error.failure(&site))?;
-            let key_field: Option<String> = column(&row, &RUN_LIMIT_BINDING, "key_field")
-                .map_err(|error| error.failure(&site))?;
-            let binding = LimitBinding {
-                name,
-                scope,
-                key_field,
-            };
-            Some(rerun_limit_of(binding, run.limit_key_digest, &site)?)
-        }
-    };
+    let run = detail.run;
+    let retention_class_id = retention_class_of_rerun(
+        pools.main(),
+        on.statement_log(),
+        &run,
+        end_kind_of(&detail.state),
+    )
+    .await
+    .map_err(|error| error.failure(&site))?;
     Ok(TaskRerunSource {
         task_name: run.task_name,
-        retention_class_id: run.retention_class_id,
-        run_limit,
+        retention_class_id,
     })
-}
-
-/// The run limit that a rerun declares, read on the open transaction `tx`
-/// (a database step): the binding of the source run, or none for a source
-/// that holds no run limit.
-///
-/// Errors: the failure of the read at `site`; `RUN_LIMIT_NOT_REGISTERED` when
-/// the binding is not there.
-pub(crate) async fn rerun_limit_in(
-    tx: &mut crate::db::Transaction<'_>,
-    log: StatementLog,
-    deadline: crate::db::WorkDeadline,
-    run_limit_id: Option<i32>,
-    source_key: Option<Uuid>,
-    site: &CallSite,
-) -> Result<Option<DeclaredRunLimitBinding>, Failure> {
-    let Some(run_limit_id) = run_limit_id else {
-        return Ok(None);
-    };
-    let bound = RUN_LIMIT_BINDING.bind().value(&run_limit_id).finish();
-    let rows = query_in(tx, log, &bound, deadline)
-        .await
-        .map_err(|error| error.failure(site))?;
-    let row = first_row(rows).ok_or_else(|| {
-        Failure::refused(
-            RefusalKind::Deploy(DeployCode::RunLimitNotRegistered),
-            &format!("the source holds the run limit {run_limit_id}, which is not registered"),
-        )
-    })?;
-    let name: String =
-        column(&row, &RUN_LIMIT_BINDING, "name").map_err(|error| error.failure(site))?;
-    let scope: i16 =
-        column(&row, &RUN_LIMIT_BINDING, "scope").map_err(|error| error.failure(site))?;
-    let key_field: Option<String> =
-        column(&row, &RUN_LIMIT_BINDING, "key_field").map_err(|error| error.failure(site))?;
-    let binding = LimitBinding {
-        name,
-        scope,
-        key_field,
-    };
-    rerun_limit_of(binding, source_key, site).map(Some)
-}
-
-/// One row of [`RUN_LIMIT_BINDING`]: the registered limit of a rerun's source.
-struct LimitBinding {
-    name: String,
-    scope: i16,
-    key_field: Option<String>,
-}
-
-/// The run limit that a rerun declares, from the binding of its source: the
-/// limit's name and keying (an input-field limit with the key field that the
-/// limit stores), and the key of the source run.
-fn rerun_limit_of(
-    binding: LimitBinding,
-    source_key: Option<Uuid>,
-    site: &CallSite,
-) -> Result<DeclaredRunLimitBinding, Failure> {
-    let LimitBinding {
-        name,
-        scope,
-        key_field,
-    } = binding;
-    let scope = RunLimitScope::from_i16(scope).map_err(|error| error.failure(site))?;
-    match (scope, key_field, source_key) {
-        (RunLimitScope::WholeLimit, _, _) => Ok(DeclaredRunLimitBinding::whole(name)),
-        (RunLimitScope::CreatingRun, _, _) => Ok(DeclaredRunLimitBinding::creating_run(name, None)),
-        (RunLimitScope::InputField, Some(key_field), Some(limit_key_digest)) => {
-            Ok(DeclaredRunLimitBinding {
-                limit_name: name,
-                keying: RunLimitKeying::InputField { key_field },
-                limit_key_digest,
-            })
-        }
-        // CHECK `horsies_run_limits_scope_matches_key_field`.
-        (RunLimitScope::InputField, None, _) => Err(RowDecodeError::Shape {
-            statement: RUN_LIMIT_BINDING.name(),
-            reason: format!("the input-field run limit {name:?} stores no key field"),
-        }
-        .failure(site)),
-        (RunLimitScope::InputField, Some(_), None) => Err(Failure::refused(
-            RefusalKind::Deploy(DeployCode::RunValueUnreadable),
-            "the source of a rerun holds no key of its input-field run limit",
-        )),
-    }
 }
 
 /// The workflow class of the lowest id.
@@ -679,35 +569,42 @@ pub(crate) async fn workflow_location(
 }
 
 /// The workflow, version and form of the workflow run at `location`: what a
-/// rerun of it is a run of.
+/// rerun of it is a run of. The read decodes no value of the run, so a value
+/// that no codec reads does not fail it.
 ///
 /// Errors: `RunNotFound`, `RunDroppedByRetention` or
 /// `RunNotFoundMayStillCommit` for a run that the read does not find; the
 /// failure of the read.
 pub(crate) async fn workflow_definition(
-    on: &Connected,
+    pool: &crate::db::CorePool,
+    log: StatementLog,
     call: CallName,
-    location: &WorkflowRunLocation,
+    location: WorkflowRunLocation,
 ) -> Result<WorkflowDefinition, Failure> {
-    let site = build_site(call);
-    let pools = on.open_pools().map_err(|error| error.failure(&site))?;
-    let found = read_workflow_run(
-        pools.main(),
-        on.statement_log(),
-        location.workflow_run_id,
-        Some(location.retention_class_id),
-        None,
-    )
-    .await
-    .map_err(|error| error.failure(&site))?;
+    let run = location.workflow_run_id;
+    let class = Some(location.retention_class_id);
+    let found = read_workflow_run_definition(pool, log, run, class)
+        .await
+        .map_err(|error| error.failure(&build_site(call)))?;
+    definition_of_read(found, run)
+}
+
+/// What the workflow run `run` is a run of, from the read `found`. Pure.
+///
+/// Errors: `RunNotFound`, `RunDroppedByRetention` or
+/// `RunNotFoundMayStillCommit` for an absent run.
+pub(crate) fn definition_of_read(
+    found: WorkflowReadOutcome<WorkflowRunDefinition>,
+    run: Uuid,
+) -> Result<WorkflowDefinition, Failure> {
     match found {
-        WorkflowReadOutcome::Found(detail) => Ok(WorkflowDefinition {
-            workflow_name: detail.run.workflow_name,
-            version: detail.run.version,
-            form: detail.run.form,
+        WorkflowReadOutcome::Found(found) => Ok(WorkflowDefinition {
+            workflow_name: found.workflow_name,
+            version: found.version,
+            form: found.form,
         }),
         WorkflowReadOutcome::Absent(reason) => {
-            let detail = format!("no workflow run {} is found", location.workflow_run_id);
+            let detail = format!("no workflow run {run} is found");
             let kind = match reason {
                 WorkflowAbsenceReason::RunNotFound => RefusalKind::RunNotFound,
                 WorkflowAbsenceReason::RunDroppedByRetention => RefusalKind::RunDroppedByRetention,
@@ -739,7 +636,7 @@ pub(crate) async fn id_source(
     context: &BuildContext<'_>,
     call: CallName,
 ) -> Result<IdSource, Failure> {
-    match context.ids {
+    match context.facts.ids {
         IdClock::Wall => Ok(IdSource::Wall),
         IdClock::DatabaseClock => {
             let site = build_site(call);
@@ -788,36 +685,22 @@ pub(crate) fn mint_failure(error: Uuid7Error, call: CallName) -> Failure {
     SendValidationError::IdGenerationFailed(error).failure(&build_site(call))
 }
 
-/// The stored value limit of the checked definitions, in bytes.
-pub(crate) fn stored_value_limit(checked: &CheckedClient) -> usize {
-    let limit = checked.definitions().cluster_settings.stored_value_limit;
-    match usize::try_from(limit) {
-        Ok(bytes) => bytes,
-        Err(_) => HorsiesDefect {
-            subject: DefectSubject::Component(CoreComponent::Dispatch),
-            cause: DefectCause::ContractBroken {
-                what: ContractDefect::ConstantOutsideItsBound,
-            },
-        }
-        .raise(),
-    }
-}
-
-/// Whether the client runs the creating calls.
-fn sends_and_starts_enabled(checked: &CheckedClient) -> bool {
-    match checked.config().sends_and_starts() {
+/// Whether an app with the setting `sends_and_starts` runs the creating calls.
+/// Pure.
+const fn sends_and_starts_enabled(sends_and_starts: SendsAndStarts) -> bool {
+    match sends_and_starts {
         SendsAndStarts::Allowed => true,
         SendsAndStarts::TurnedOff => false,
     }
 }
 
-/// The settings of the prepare step of a task send: the codec of the client,
-/// the stored value limit and the sends and starts rule of its check.
+/// The settings of the prepare step of a task send: the codec of the app, its
+/// stored value limit and its sends and starts rule.
 pub(crate) fn send_config<'a>(context: &'a BuildContext<'a>) -> PrepareSendConfig<'a> {
     PrepareSendConfig {
         codec: Some(context.connected.codec().as_ref()),
-        stored_value_limit: stored_value_limit(context.checked),
-        sends_and_starts_enabled: sends_and_starts_enabled(context.checked),
+        stored_value_limit: context.facts.stored_value_limit_length(),
+        sends_and_starts_enabled: sends_and_starts_enabled(context.facts.sends_and_starts),
     }
 }
 
@@ -825,7 +708,7 @@ pub(crate) fn send_config<'a>(context: &'a BuildContext<'a>) -> PrepareSendConfi
 pub(crate) fn start_config<'a>(context: &'a BuildContext<'a>) -> PrepareWorkflowStartConfig<'a> {
     PrepareWorkflowStartConfig {
         codec: Some(context.connected.codec().as_ref()),
-        stored_value_limit: stored_value_limit(context.checked),
-        sends_and_starts_enabled: sends_and_starts_enabled(context.checked),
+        stored_value_limit: context.facts.stored_value_limit_length(),
+        sends_and_starts_enabled: sends_and_starts_enabled(context.facts.sends_and_starts),
     }
 }

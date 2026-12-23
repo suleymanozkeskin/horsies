@@ -186,8 +186,12 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
     if let Some(invalid) = invalid_config_of(merged) {
         return Err(invalid);
     }
-    let (Some(connect), Some(worker)) = (built.connect, built.worker) else {
-        panic!("the database and worker settings parse when the check found no problem");
+    let (Some(connect), Some(app_databases), Some(worker)) =
+        (built.connect, built.app_databases, built.worker)
+    else {
+        panic!(
+            "the database, app database and worker settings parse when the check found no problem"
+        );
     };
     let Some(checked_definitions) = defined.checked else {
         panic!(
@@ -195,7 +199,7 @@ pub fn check_client(inputs: ClientInputs) -> Result<CheckedClient, InvalidConfig
              definition_problems refuses a declaration only with a problem"
         );
     };
-    let checked = ClientConfig::of_checked(config, connect, worker);
+    let checked = ClientConfig::of_checked(config, connect, app_databases, worker);
     Ok(CheckedClient::new(
         family,
         checked,

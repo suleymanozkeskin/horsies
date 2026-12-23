@@ -35,12 +35,17 @@ pub enum WakeUpEnd {
     /// The child ended the wake-up and could not commit its end: the worker
     /// writes the end that the frame names.
     EndNotWritten(WakeUpEndNotWrittenFrame),
+    /// The child has no code of the workflow version of the wake-up, and ran
+    /// nothing of it. Its run is still begun by this worker.
+    CodeMissing,
     /// The child exited, or the worker killed it, while it held the wake-up
-    /// with no end of its own: its share of the report of the exit.
+    /// with no end of its own: its share of the report of the exit. The exit
+    /// was seen, or it was not seen until the seat lease of the child ended
+    /// ([`super::SeatLeaseBound`]).
     LostWithChild(WakeUpExitShare),
-    /// The worker killed the child, and its exit was not seen within the
-    /// kill wait: the child may still run the wake-up, so nothing is
-    /// written.
+    /// The worker stops while the exit of the killed child is not seen: the
+    /// child may still run the wake-up, so nothing is written. A reaper
+    /// releases it after the worker is declared dead.
     EndUnknown { pid: ProcessId },
     /// A fresh-process confirmation that its begin did not begin: the begin
     /// took another case of its closed set (the run ended, was quarantined

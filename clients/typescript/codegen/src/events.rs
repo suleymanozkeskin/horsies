@@ -1,5 +1,5 @@
 //! Renders `src/_catalog/events.ts` from `horsies_core::events::EVENT_CONTRACT`
-//! (v9 contract 24): `EVENT_CONTRACT_VERSION`, closed value types, flat event
+//! (v9 contract 25): `EVENT_CONTRACT_VERSION`, closed value types, flat event
 //! interfaces, `AnyEvent`, `EVENT_TYPES`, `EventDecodeError`, and `decodeEvent`.
 
 use std::collections::BTreeSet;
@@ -904,7 +904,7 @@ mod tests {
     #[test]
     fn events_module_renders_the_event_contract_and_flat_decode_event() {
         let rendered = render_events_module(&EVENT_CONTRACT);
-        assert!(rendered.contains("export const EVENT_CONTRACT_VERSION = 24;"));
+        assert!(rendered.contains("export const EVENT_CONTRACT_VERSION = 25;"));
         assert!(rendered.contains("export interface FeedNotice {"));
         assert!(rendered.contains("export type AnyEvent = FeedNotice;"));
         assert!(rendered.contains("export const EVENT_TYPES = [\n  \"FeedNotice\",\n] as const;"));

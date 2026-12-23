@@ -133,7 +133,9 @@ impl ExecutionMode {
 pub enum OnStopRequest {
     /// The child process is killed after the cancel grace.
     KillAfterGrace,
-    /// The body reads `stop_request()` and stops itself; no kill.
+    /// The body reads `stop_request()` and stops itself. Only the timeout
+    /// bounds it: the child process is killed when the default cancel grace
+    /// after the timeout passed.
     LeaveToBody,
 }
 

@@ -7,12 +7,16 @@
 //! - every recorded call that the body makes again must match its recorded
 //!   step (the replay cursor classifies a difference as a journal mismatch or
 //!   a changed step input);
-//! - the first call beyond the recorded steps ends the replay with a suspend
-//!   before it writes anything ([`DurableContext`] in dry replay mode);
+//! - the first call that starts work (a call beyond the recorded steps, or
+//!   the next attempt of an open inline or database step) ends the replay with
+//!   a suspend before it runs or writes anything ([`DurableContext`] in dry
+//!   replay mode);
 //! - the body that returns must have consumed every recorded step.
 //!
-//! The caller gives a pool whose sessions are read only, so a write that a
-//! replayed call still owes fails at the database instead of changing a row.
+//! The step calls of the body look for their step bodies in the registered
+//! code of the build. No step body runs. A step that has to run and whose body
+//! the build does not have is a difference, because the build would quarantine
+//! the run at that call.
 
 #![deny(
     clippy::too_many_lines,
@@ -28,25 +32,35 @@ use std::time::Instant;
 
 use super::{
     durable_run_input, load_active_segment_outcomes_in, load_active_segment_steps_in,
-    load_durable_run_row_in, load_root_origin_on, DurableContext, LeafNames, VersionMeta,
-    LOAD_VERSION_META,
+    load_durable_run_row_in, load_root_origin_on, DurableContext, DurableRunInput, LeafNames,
+    VersionMeta, LOAD_VERSION_META,
 };
 use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{checkout_batch, column, query_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::pools::OpenPools;
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::catalog::{QuarantineReason, WorkflowRunState};
+use crate::catalog::QuarantineReason;
 use crate::core::value_codec::ValueCodec;
 use crate::db::{CorePool, IsolationLevel, WorkDeadline};
+use crate::host::hosted_steps::CodeAccess;
 use crate::host::{DurableBody, DurableContextHandle};
+use crate::worker::executor::child_host::{WakeUpBodyScope, WakeUpTime};
 use crate::worker::executor::wake_up_host::WakeUpPhaseTracker;
-use crate::workflow_engine::durable::body_panic::{legacy_result, settle_raw_body_end, CaughtBody};
+use crate::workflow_engine::durable::body_panic::{legacy_result, settle_ended_body, CaughtBody};
 use crate::workflow_engine::durable::replay::ReplayCursor;
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult};
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
+
+/// The end of a dry replay whose run input did not read for `cause`. Pure.
+fn input_not_read(cause: &dyn std::fmt::Display) -> NotReplayable {
+    NotReplayable {
+        kind: NotReplayableKind::RecordUnreadable,
+        cause: format!("the run input does not read: {cause}"),
+    }
+}
 
 /// The time that the replay of one run may run: the body runs no step.
 const DRY_REPLAY_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -117,6 +131,9 @@ pub(crate) struct DryReplayInputs<'a> {
     pub(crate) notice_pump: Arc<OpenPools>,
     pub(crate) max_steps_per_segment: i32,
     pub(crate) run: WorkflowRunLocation,
+    /// The registered code of the build: the step calls of a hosted body find
+    /// their step bodies there.
+    pub(crate) code: CodeAccess,
 }
 
 /// The leaf names of the run's retention class.
@@ -191,7 +208,7 @@ async fn load_context(
             "the run or its version has no record",
         )));
     };
-    let origin = row.run_origin();
+    let origin = row.run_origin()?;
     let root_origin = match row.root_workflow_run_id == row.id {
         true => origin.clone(),
         false => {
@@ -202,13 +219,9 @@ async fn load_context(
     drop(conn);
     let decoded_input =
         match durable_run_input(inputs.pool, log, &row, inputs.codec.as_ref()).await? {
-            Ok(bytes) => bytes,
-            Err(cause) => {
-                return Ok(Err(NotReplayable {
-                    kind: NotReplayableKind::RecordUnreadable,
-                    cause: format!("the run input does not read: {cause}"),
-                }))
-            }
+            DurableRunInput::Decoded(bytes) => bytes,
+            DurableRunInput::CodecFailed(cause) => return Ok(Err(input_not_read(&cause))),
+            DurableRunInput::Unreadable(cause) => return Ok(Err(input_not_read(&cause))),
         };
     let mut cursor = ReplayCursor::new(
         row.segment,
@@ -217,6 +230,9 @@ async fn load_context(
         steps,
         outcomes,
     );
+    if let Some(stored) = row.segment_step_limit {
+        cursor.keep_stored_step_limit(i32::from(stored));
+    }
     cursor.set_cancelled_step_causes(cancelled_causes);
     let parts = ContextParts {
         row,
@@ -257,14 +273,16 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         origin,
         root_origin,
     } = parts;
-    if WorkflowRunState::from_db_code(row.state).is_none() {
-        panic!(
-            "durable run {} has the state {}, outside its CHECK",
-            inputs.run.workflow_run_id, row.state
-        );
-    }
+    let cancel = tokio_util::sync::CancellationToken::new();
+    // The body of a dry replay holds no seat: nothing waits for its work.
+    let no_time = WakeUpTime {
+        left: std::time::Duration::ZERO,
+        cancel_grace: std::time::Duration::ZERO,
+    };
+    let work = WakeUpBodyScope::new(inputs.run.workflow_run_id, no_time, cancel.clone());
     DurableContext {
         pool: Arc::clone(inputs.pool),
+        step_pool: super::StepPool::SameAsWakeUp,
         log: inputs.log,
         codec: Arc::clone(&inputs.codec),
         leaves,
@@ -282,10 +300,11 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         next_ended_rank: row.next_ended_rank,
         phase: WakeUpPhaseTracker::default(),
         wake_up_deadline: Instant::now() + DRY_REPLAY_TIME_LIMIT,
-        cancel: tokio_util::sync::CancellationToken::new(),
+        cancel,
+        work: Arc::new(work),
         notice_pump: Arc::clone(&inputs.notice_pump),
-        emitted_notices: false,
         hook_targets: Arc::new(HookTargetCache::new()),
+        listed_tasks: std::collections::HashMap::new(),
         registry_cache: Arc::new(
             crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
         ),
@@ -383,22 +402,15 @@ async fn read_journal(
     let outcomes = load_active_segment_outcomes_in(
         tx,
         log,
-        &leaves.outcomes_leaf,
+        leaves,
         run.workflow_run_id,
         run.retention_class_id,
         row.segment_first_seq,
         deadline,
     )
     .await?;
-    let cancelled_causes = super::phase1::resolve_cancelled_steps_causes_in(
-        tx,
-        log,
-        run.workflow_run_id,
-        run.retention_class_id,
-        &steps,
-        deadline,
-    )
-    .await?;
+    let cancelled_causes =
+        super::cancel_causes::causes_of_cancelled_steps_in(tx, log, run, &steps, deadline).await?;
     Ok(Some((
         row,
         version_meta,
@@ -453,9 +465,11 @@ pub(crate) async fn dry_replay_hosted(
         Ok(loaded) => loaded,
         Err(not_replayable) => return Ok(not_replayable.end()),
     };
-    let handle = DurableContextHandle::new(loaded.context);
-    let raw_end = CaughtBody::watching(body.run(handle.clone()), handle.clone()).await;
-    let result = settle_raw_body_end(&handle, raw_end).await;
+    let handle = DurableContextHandle::with_code(loaded.context, inputs.code.clone());
+    let ended = CaughtBody::watching(body.run(handle.clone()), handle.clone())
+        .run_and_drop()
+        .await;
+    let result = settle_ended_body(&handle, ended).await;
     let context = handle.context().lock().await;
     Ok(end_of(result, &context))
 }

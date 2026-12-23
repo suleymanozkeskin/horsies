@@ -20,7 +20,7 @@ import asyncio
 import functools
 import inspect
 import signal as _signal_mod
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import datetime, timedelta
 from types import TracebackType
 from typing import TYPE_CHECKING, Any, Literal, Never, Protocol, Self, cast, final, overload
@@ -50,8 +50,10 @@ from horsies._outcomes import (
     NotSignaledOrStarted,
     NotStarted,
     Ok,
+    OutboxNotInstalled,
 )
 from horsies._reasons import (
+    BatchItemRefused,
     CallName,
     HorsiesDefect,
     InvalidCall,
@@ -80,9 +82,8 @@ from horsies._runs import (
     WorkerId,
     WorkflowRunId,
     CreatedByNoRun,
-    RunForm,
 )
-from horsies.core.caller_tx import AsyncStepConnection, make_async_driver_runner, refusal_if_transaction_not_open
+from horsies.core.caller_tx import AsyncStepConnection, StepWork, make_async_driver_runner, refusal_if_transaction_not_open, run_in_caller_task
 from horsies.core.outcome_map import WriteVerb
 from horsies.core.wire_fields import required_field
 from horsies.core.wire_reads import (
@@ -137,6 +138,7 @@ from horsies.core.wire_reads import (
     decode_wait_signal_reply,
     decode_workflow_run_of_id_reply,
     build_workflow_run_of_id_call,
+    form_of_ref,
 )
 from horsies.core.held_calls import (
     decode_call_answer_reply,
@@ -151,6 +153,7 @@ from horsies.core.held_calls import (
 from horsies.core.telemetry import get_producer_metrics
 from horsies.core.text_refusal import text_refusal
 from horsies.core.wire_sends import (
+    build_refused_in_caller_call,
     build_rerun_call,
     build_rerun_in_caller_call,
     build_run_for_key_call,
@@ -224,7 +227,9 @@ class _AsyncWire(Protocol):
 
 
 type _Decode = Callable[[bool, bytes, bytes], Any]
-type _Invalid = Callable[[InvalidCall[Any]], Any]
+type _RefusedHere = InvalidCall[Any] | BatchItemRefused
+type _Built = tuple[bytes, bytes] | _RefusedHere
+type _Invalid = Callable[[_RefusedHere], Any]
 
 
 def _decoder(function: Callable[..., Any], *args: Any, **kwargs: Any) -> _Decode:
@@ -232,9 +237,9 @@ def _decoder(function: Callable[..., Any], *args: Any, **kwargs: Any) -> _Decode
     return lambda answered, meta, values: function(answered, meta, values, *args, **kwargs)
 
 
-async def _run(core: _AsyncWire, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode) -> Any:
+async def _run(core: _AsyncWire, built: _Built, invalid: _Invalid, decode: _Decode) -> Any:
     """Runs a built call: a call that failed its check at the boundary never reaches the core."""
-    if isinstance(built, InvalidCall):
+    if not isinstance(built, tuple):
         return invalid(built)
     answered, meta, values = await core.run_wire_async(built[0], built[1])
     return decode(answered, meta, values)
@@ -266,7 +271,7 @@ async def _run_send(
     core: _AsyncWire,
     task: Task[Any, Any, Any],
     queue_name: str,
-    built: tuple[bytes, bytes] | InvalidCall[Any],
+    built: _Built,
     invalid: _Invalid,
     decode: _Decode,
 ) -> Any:
@@ -280,7 +285,7 @@ async def _run_send(
 async def _run_start(
     core: _AsyncWire,
     workflow: WorkflowDefinition,
-    built: tuple[bytes, bytes] | InvalidCall[Any],
+    built: _Built,
     invalid: _Invalid,
     decode: _Decode,
 ) -> Any:
@@ -289,16 +294,6 @@ async def _run_start(
     outcome = await _run(core, built, invalid, decode)
     metrics.record_workflow_start(workflow.name, outcome, started_at)
     return outcome
-
-
-def _workflow_forms(definitions: Definitions) -> Mapping[str, RunForm]:
-    """The form of each workflow that the app defines, by name (a run list names no form)."""
-    from horsies._definitions import Graph as _Graph
-
-    return {
-        w.name: (RunForm.GRAPH if isinstance(w, _Graph) else RunForm.DURABLE_FUNCTION)
-        for w in definitions._workflows
-    }
 
 
 def _workflow_segment_limits(definitions: Definitions) -> list[tuple[str, int, int]]:
@@ -567,7 +562,12 @@ async def cancel(
     running_steps: RunningSteps | None = None,
     reason: str,
 ) -> Any:
+    refused_reason = text_refusal(CallName.CANCEL_RUN, 'reason', reason)
+    if refused_reason is not None:
+        return NotApplied(cast('Any', refused_reason))
     if isinstance(run, TaskRunRef):
+        if scope is None:
+            raise HorsiesDefect('cancel', 'the cancel of a task run must name its `scope`')
         task_scope: Literal['STOP_IF_RUNNING', 'ONLY_IF_NOT_RUNNING'] = (
             'ONLY_IF_NOT_RUNNING' if scope is CancelScope.ONLY_IF_NOT_RUNNING else 'STOP_IF_RUNNING'
         )
@@ -576,6 +576,8 @@ async def cancel(
         )
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         return decode_command_applied_reply(answered, ans_meta, ans_values, wo.decode_cancel_task_run_answer)
+    if running_steps is None:
+        raise HorsiesDefect('cancel', 'the cancel of a workflow run must name its `running_steps`')
     steps: Literal['STOP_RUNNING_STEPS', 'LET_RUNNING_STEPS_FINISH'] = (
         'LET_RUNNING_STEPS_FINISH'
         if running_steps is RunningSteps.LET_RUNNING_STEPS_FINISH
@@ -778,6 +780,7 @@ async def steps(self, run: AnyWorkflowRunRef, *, page_size: int, after: PageCurs
         wo.ReadStepsReq(
             run=run.id._uuid,
             expected=run._workflow_name or None,
+            form=form_of_ref(run),
             page=wo.ReadStepsReqPage(size=page_size, after=None if after is None else after.to_text()),
         )
     )
@@ -798,39 +801,41 @@ meta, values = wo.encode_read_history(
     wo.ReadHistoryReq(
         run=run.id._uuid,
         expected=run._workflow_name or None,
+        form=form_of_ref(run),
         page=wo.ReadHistoryReqPage(size=page_size, after=None if after is None else after.to_text()),
     )
 )
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_history_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_H, 'serve')] = '''\
-from horsies._app import decode_serve_outcome
+from horsies._app import decode_serve_outcome, end_of_serve
 from horsies._outcomes import Err as _Err
-from horsies.core.worker.child_entry import enter_serve_async
+from horsies.core.worker.child_entry import enter_serve_async, the_one_serve_of_this_process
 
-refused = await enter_serve_async(self, has_worker=self._worker is not None)
-if refused is not None:
-    return _Err(refused)
-stop_signal = _core.CoreStopSignal()
-loop = asyncio.get_running_loop()
-installed: list[int] = []
-for sig in (_signal_mod.SIGINT, _signal_mod.SIGTERM):
-    try:
-        loop.add_signal_handler(sig, stop_signal.trigger)
-        installed.append(sig)
-    # kein-slop: ignore[no-swallowed-failure] -- a loop that cannot handle the signal (not the main thread, a platform without it) leaves the default disposition; `serve` still ends by its stop signal
-    except (NotImplementedError, ValueError, RuntimeError):
-        pass
-try:
-    raw = await self._core.serve_async(stop_signal)
-finally:
-    for sig in installed:
+with the_one_serve_of_this_process():
+    refused = await enter_serve_async(self, has_worker=self._worker is not None)
+    if refused is not None:
+        return _Err(refused)
+    stop_signal = _core.CoreStopSignal()
+    loop = asyncio.get_running_loop()
+    installed: list[int] = []
+    for sig in (_signal_mod.SIGINT, _signal_mod.SIGTERM):
         try:
-            loop.remove_signal_handler(sig)
-        # kein-slop: ignore[no-swallowed-failure] -- the handler was installed above on this loop; a loop that already dropped it has nothing to restore
+            loop.add_signal_handler(sig, stop_signal.trigger)
+            installed.append(sig)
+        # kein-slop: ignore[no-swallowed-failure] -- a loop that cannot handle the signal (not the main thread, a platform without it) leaves the default disposition; `serve` still ends by its stop signal
         except (NotImplementedError, ValueError, RuntimeError):
             pass
-return decode_serve_outcome(raw)'''
+    try:
+        raw = await end_of_serve(self._core.serve_async(stop_signal), stop_signal)
+    finally:
+        for sig in installed:
+            try:
+                loop.remove_signal_handler(sig)
+            # kein-slop: ignore[no-swallowed-failure] -- the handler was installed above on this loop; a loop that already dropped it has nothing to restore
+            except (NotImplementedError, ValueError, RuntimeError):
+                pass
+    return decode_serve_outcome(raw)'''
 APP_BODIES[(_H, '__aenter__')] = 'return self'
 APP_BODIES[(_H, '__aexit__')] = '_ = (kind, error, trace)\nawait self._core.close_async()'
 APP_BODIES[(_H, 'close')] = 'await self._core.close_async()'
@@ -1039,7 +1044,7 @@ return decode_limit_state_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_L, 'list_runs')] = '''\
 meta, values = build_list_limit_runs_call(name, role=role, key=key, page_size=page_size, after=after)
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-return decode_list_limit_runs_reply(answered, ans_meta, ans_values, self._forms)'''
+return decode_list_limit_runs_reply(answered, ans_meta, ans_values)'''
 
 _F = 'AsyncFeed'
 APP_BODIES[(_F, 'register')] = '''\
@@ -1063,7 +1068,7 @@ _O = 'AsyncOps'
 APP_BODIES[(_O, 'list_runs')] = '''\
 meta, values = build_list_runs_call(filter, page_size=page_size, after=after)
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
-return decode_list_runs_reply(answered, ans_meta, ans_values, self._forms)'''
+return decode_list_runs_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_O, 'health')] = '''\
 meta, values = wo.encode_read_health(wo.ReadHealthReq())
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
@@ -1094,10 +1099,11 @@ answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_replay_test_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_O, 'on_notice')] = '''\
 from horsies._app import _MAX_NOTICE_HANDLERS
-from horsies.core.events_conv import decode_feed_event_raw
+from horsies.core.events_conv import decode_feed_event_raw, notice_handler_refusal
 
-if not callable(handler):
-    raise HorsiesDefect('ops.on_notice', f'the handler is {handler!r}; it is a function that takes one FeedEvent')
+refused = notice_handler_refusal(handler)
+if refused is not None:
+    raise HorsiesDefect('ops.on_notice', refused)
 if self._worker is None:
     raise HorsiesDefect('ops.on_notice', 'on_notice requires a Worker configuration')
 if len(self._notice_handlers) >= _MAX_NOTICE_HANDLERS:
@@ -1119,6 +1125,12 @@ return AsgiWebUi(self._core, allow_commands=allow_commands, segment_limits=self.
 
 # A name or a reason text that UTF-8 cannot encode is refused with `InvalidCall(TEXT_NOT_UTF8)` before the call is built.
 _TEXT_GUARDS: dict[tuple[str, str], tuple[str, str, tuple[str, ...]]] = {
+    (_NW, 'pause'): ('PAUSE_WORKFLOW_RUN', 'NotApplied', ('reason',)),
+    (_NW, 'resume'): ('RESUME_WORKFLOW_RUN', 'NotApplied', ('reason',)),
+    (_NW, 'unblock'): ('UNBLOCK_WORKFLOW_RUN', 'NotApplied', ('reason',)),
+    (_NW, 'fail'): ('FAIL_WORKFLOW_RUN', 'NotApplied', ('reason',)),
+    (_NW, 'request_end'): ('REQUEST_WORKFLOW_END', 'NotApplied', ('reason',)),
+    (_NW, 'move_to_version'): ('MOVE_WORKFLOW_TO_VERSION', 'NotApplied', ('reason',)),
     (_S, 'remove'): ('REMOVE_SCHEDULE', 'NotApplied', ('name', 'reason')),
     (_S, 'pause'): ('PAUSE_SCHEDULE', 'NotApplied', ('name', 'reason')),
     (_S, 'resume'): ('RESUME_SCHEDULE', 'NotApplied', ('name', 'reason')),
@@ -1135,6 +1147,8 @@ _TEXT_GUARDS: dict[tuple[str, str], tuple[str, str, tuple[str, ...]]] = {
     (_F, 'unregister'): ('UNREGISTER_FEED_READER', 'NotRemoved', ('name',)),
     (_F, 'read'): ('READ_FEED', 'NotRead', ('name',)),
     (_O, 'registered_workflow'): ('REGISTERED_WORKFLOW', 'NotRead', ('name',)),
+    (_O, 'drain_worker'): ('DRAIN_WORKER', 'NotApplied', ('reason',)),
+    (_O, 'install_outbox'): ('INSTALL_OUTBOX', 'OutboxNotInstalled', ('database',)),
 }
 for (_class, _member), (_call, _failure, _fields) in _TEXT_GUARDS.items():
     _guard = ''.join(
@@ -1155,7 +1169,7 @@ def __init__(
     connection: C,
     *,
     database: str | None = None,
-    step_tx: _core.CoreStepTx | None = None,
+    step_tx: StepWork | None = None,
 ) -> None:
     self._core = core_client
     self._conn = connection
@@ -1164,7 +1178,7 @@ def __init__(
     self._step_tx = step_tx
 
 @staticmethod
-def _for_database_step(conn: AsyncStepConnection, step_tx: _core.CoreStepTx) -> AsyncCallerTransaction[Any]:
+def _for_database_step(conn: AsyncStepConnection, step_tx: StepWork) -> AsyncCallerTransaction[Any]:
     return AsyncCallerTransaction(None, conn, database=None, step_tx=step_tx)
 
 def _transaction_not_open(self, call: CallName) -> InvalidCall[Any] | None:
@@ -1176,21 +1190,25 @@ def _transaction_not_open(self, call: CallName) -> InvalidCall[Any] | None:
 
 async def _run_caller_wire(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
     if self._step_tx is not None:
-        return await self._step_tx.run_caller_wire_async(meta, values)
-    if self._core is None:
+        return await self._step_tx.run_caller_wire(meta, values)
+    core = self._core
+    if core is None:
         raise HorsiesDefect('AsyncCallerTransaction', 'caller transaction has neither CoreClient nor CoreStepTx')
-    return await self._core.run_caller_wire_async(meta, values, self._runner)
+    return await run_in_caller_task(self._runner, lambda runner: core.run_caller_wire_async(meta, values, runner))
 
 async def _tx_run(
-    self, call: CallName, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode
+    self, call: CallName, built: _Built, invalid: _Invalid, decode: _Decode
 ) -> Any:
-    """Runs a built call on the caller connection. A connection with no open transaction is refused first: the call
-    would commit at once, and a rollback of the caller could not take it back."""
-    if isinstance(built, InvalidCall):
+    """Runs a built call on the caller connection. A refused call leaves the transaction able only to roll back, also
+    when the client refuses it itself. A connection with no open transaction is refused: the call would commit at once,
+    and a rollback of the caller could not take it back."""
+    not_open = self._transaction_not_open(call)
+    if not isinstance(built, tuple):
+        if not_open is None:
+            _ = await self._run_caller_wire(*build_refused_in_caller_call(call))
         return invalid(built)
-    refused = self._transaction_not_open(call)
-    if refused is not None:
-        return invalid(refused)
+    if not_open is not None:
+        return invalid(not_open)
     answered, meta, values = await self._run_caller_wire(built[0], built[1])
     return decode(answered, meta, values)''',
     'AsyncOutboxTransaction': '''\
@@ -1223,11 +1241,10 @@ def __init__(
     self._notice_handlers: list[tuple[str, Callable[[object], None]]] = []
     self._schedules = AsyncSchedules(core_client)
     self._queues = AsyncQueues(core_client)
-    forms = _workflow_forms(definitions)
     segment_limits = _workflow_segment_limits(definitions)
-    self._limits = AsyncLimits(core_client, forms)
+    self._limits = AsyncLimits(core_client)
     self._feed = AsyncFeed(core_client)
-    self._ops = AsyncOps(core_client, worker, self._notice_handlers, forms, segment_limits)
+    self._ops = AsyncOps(core_client, worker, self._notice_handlers, segment_limits)
 
 @staticmethod
 def _from_test_runtime(core_client: _core.CoreClient, definitions: Definitions, url: str) -> AsyncHorsies:
@@ -1245,31 +1262,28 @@ __slots__ = ('_core',)
 def __init__(self, core_client: _core.CoreClient) -> None:
     self._core = core_client''',
     'AsyncLimits': '''\
-__slots__ = ('_core', '_forms')
+__slots__ = ('_core',)
 
-def __init__(self, core_client: _core.CoreClient, forms: Mapping[str, RunForm]) -> None:
-    self._core = core_client
-    self._forms = forms''',
+def __init__(self, core_client: _core.CoreClient) -> None:
+    self._core = core_client''',
     'AsyncFeed': '''\
 __slots__ = ('_core',)
 
 def __init__(self, core_client: _core.CoreClient) -> None:
     self._core = core_client''',
     'AsyncOps': '''\
-__slots__ = ('_core', '_worker', '_notice_handlers', '_forms', '_segment_limits')
+__slots__ = ('_core', '_worker', '_notice_handlers', '_segment_limits')
 
 def __init__(
     self,
     core_client: _core.CoreClient,
     worker: Worker | None,
     notice_handlers: list[tuple[str, Callable[[object], None]]],
-    forms: Mapping[str, RunForm],
     segment_limits: list[tuple[str, int, int]],
 ) -> None:
     self._core = core_client
     self._worker = worker
     self._notice_handlers = notice_handlers
-    self._forms = forms
     self._segment_limits = segment_limits''',
 }
 
@@ -1289,14 +1303,17 @@ def _tracked(call: Callable[..., Awaitable[Any]], name: str) -> Callable[..., Aw
     return tracked
 
 
-def _track_failed_outcomes(app_class: type) -> None:
-    """Each public call of the no-wait app lists its failed outcome in the ledger of the body that makes the call."""
+def _track_failed_outcomes(app_class: type, prefix: str = '') -> None:
+    """Each public call of `app_class` lists its failed outcome in the ledger of the body that makes the call. `prefix`
+    names the object of the call in the text of an unhandled outcome."""
     for name, member in list(vars(app_class).items()):
         if not name.startswith('_') and inspect.iscoroutinefunction(member):
-            setattr(app_class, name, _tracked(member, name))
+            setattr(app_class, name, _tracked(member, f'{prefix}{name}'))
 
 
 _track_failed_outcomes(AsyncNoWaitApp)
+# The transaction of a database step is given to a body too; outside a body there is no ledger.
+_track_failed_outcomes(AsyncCallerTransaction, 'tx.')
 '''
 
 BLOCKING_EPILOGUE = '''\
@@ -1310,14 +1327,17 @@ def _tracked(call: Callable[..., Any], name: str) -> Callable[..., Any]:
     return tracked
 
 
-def _track_failed_outcomes(app_class: type) -> None:
-    """Each public call of the no-wait app lists its failed outcome in the ledger of the body that makes the call."""
+def _track_failed_outcomes(app_class: type, prefix: str = '') -> None:
+    """Each public call of `app_class` lists its failed outcome in the ledger of the body that makes the call. `prefix`
+    names the object of the call in the text of an unhandled outcome."""
     for name, member in list(vars(app_class).items()):
         if not name.startswith('_') and inspect.isfunction(member):
-            setattr(app_class, name, _tracked(member, name))
+            setattr(app_class, name, _tracked(member, f'{prefix}{name}'))
 
 
 _track_failed_outcomes(NoWaitApp)
+# The transaction of a database step is given to a body too; outside a body there is no ledger.
+_track_failed_outcomes(CallerTransaction, 'tx.')
 '''
 
 ASYNC_CLASSES = [
@@ -1407,15 +1427,15 @@ class _ClientWire:
         self.client.register_notice_handler(name, handler)
 ''',
 ).replace(
-    '''async def _run(core: _AsyncWire, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode) -> Any:
+    '''async def _run(core: _AsyncWire, built: _Built, invalid: _Invalid, decode: _Decode) -> Any:
     """Runs a built call: a call that failed its check at the boundary never reaches the core."""
-    if isinstance(built, InvalidCall):
+    if not isinstance(built, tuple):
         return invalid(built)
     answered, meta, values = await core.run_wire_async(built[0], built[1])
     return decode(answered, meta, values)''',
-    '''def _run_sync(core: _BlockingWire, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode) -> Any:
+    '''def _run_sync(core: _BlockingWire, built: _Built, invalid: _Invalid, decode: _Decode) -> Any:
     """Runs a built call: a call that failed its check at the boundary never reaches the core."""
-    if isinstance(built, InvalidCall):
+    if not isinstance(built, tuple):
         return invalid(built)
     answered, meta, values = core.run_wire_blocking(built[0], built[1])
     return decode(answered, meta, values)''',
@@ -1428,39 +1448,40 @@ class _ClientWire:
 ).replace(
     '    outcome = await _run(core, built, invalid, decode)',
     '    outcome = _run_sync(core, built, invalid, decode)',
-).replace('from horsies.core.caller_tx import AsyncStepConnection, make_async_driver_runner, refusal_if_transaction_not_open', 'from horsies.core.caller_tx import BlockingStepConnection, make_blocking_driver_runner, refusal_if_transaction_not_open').replace('from collections.abc import Awaitable, Callable, Mapping, Sequence', 'from collections.abc import Callable, Mapping, Sequence').replace('        AsyncDbConnection,\n', '')
+).replace('from horsies.core.caller_tx import AsyncStepConnection, StepWork, make_async_driver_runner, refusal_if_transaction_not_open, run_in_caller_task', 'from horsies.core.caller_tx import BlockingStepConnection, make_blocking_driver_runner, refusal_if_transaction_not_open').replace('from collections.abc import Awaitable, Callable, Sequence', 'from collections.abc import Callable, Sequence').replace('        AsyncDbConnection,\n', '')
 
 BLOCKING_BODIES: dict[tuple[str, str], str] = {}
 BLOCKING_BODIES[('Horsies', 'serve')] = '''\
 from horsies._app import decode_serve_outcome
 from horsies._outcomes import Err as _Err
-from horsies.core.worker.child_entry import enter_serve_blocking
+from horsies.core.worker.child_entry import enter_serve_blocking, the_one_serve_of_this_process
 
-refused = enter_serve_blocking(self, has_worker=self._worker is not None)
-if refused is not None:
-    return _Err(refused)
-stop_signal = _core.CoreStopSignal()
-previous: list[tuple[int, Any]] = []
+with the_one_serve_of_this_process():
+    refused = enter_serve_blocking(self, has_worker=self._worker is not None)
+    if refused is not None:
+        return _Err(refused)
+    stop_signal = _core.CoreStopSignal()
+    previous: list[tuple[int, Any]] = []
 
-def _on_stop(_signum: int, _frame: FrameType | None) -> None:
-    stop_signal.trigger()
+    def _on_stop(_signum: int, _frame: FrameType | None) -> None:
+        stop_signal.trigger()
 
-for sig in (_signal_mod.SIGINT, _signal_mod.SIGTERM):
-    try:
-        previous.append((sig, _signal_mod.signal(sig, _on_stop)))
-    # kein-slop: ignore[no-swallowed-failure] -- a thread that is not the main thread cannot install a signal handler: the default disposition stays and `serve` still ends by its stop signal
-    except (ValueError, OSError):
-        pass
-try:
-    raw = self._core.serve_blocking(stop_signal)
-finally:
-    for sig, handler in previous:
+    for sig in (_signal_mod.SIGINT, _signal_mod.SIGTERM):
         try:
-            _signal_mod.signal(sig, handler)
-        # kein-slop: ignore[no-swallowed-failure] -- the same thread installed the handler above; a refusal leaves the handler of this serve call in place and the process is ending its serve
+            previous.append((sig, _signal_mod.signal(sig, _on_stop)))
+        # kein-slop: ignore[no-swallowed-failure] -- a thread that is not the main thread cannot install a signal handler: the default disposition stays and `serve` still ends by its stop signal
         except (ValueError, OSError):
             pass
-return decode_serve_outcome(raw)'''
+    try:
+        raw = self._core.serve_blocking(stop_signal)
+    finally:
+        for sig, handler in previous:
+            try:
+                _signal_mod.signal(sig, handler)
+            # kein-slop: ignore[no-swallowed-failure] -- the same thread installed the handler above; a refusal leaves the handler of this serve call in place and the process is ending its serve
+            except (ValueError, OSError):
+                pass
+    return decode_serve_outcome(raw)'''
 BLOCKING_BODIES[('Horsies', '__exit__')] = '_ = (kind, error, trace)\nself._core.close_blocking()'
 BLOCKING_BODIES[('Horsies', 'close')] = 'self._core.close_blocking()'
 BLOCKING_BODIES[('Ops', 'web_ui')] = '''\
@@ -1505,15 +1526,18 @@ def _run_caller_wire(self, meta: bytes, values: bytes) -> tuple[bool, bytes, byt
     return self._core.run_caller_wire_blocking(meta, values, self._runner)
 
 def _tx_run_sync(
-    self, call: CallName, built: tuple[bytes, bytes] | InvalidCall[Any], invalid: _Invalid, decode: _Decode
+    self, call: CallName, built: _Built, invalid: _Invalid, decode: _Decode
 ) -> Any:
-    """Runs a built call on the caller connection. A connection with no open transaction is refused first: the call
-    would commit at once, and a rollback of the caller could not take it back."""
-    if isinstance(built, InvalidCall):
+    """Runs a built call on the caller connection. A refused call leaves the transaction able only to roll back, also
+    when the client refuses it itself. A connection with no open transaction is refused: the call would commit at once,
+    and a rollback of the caller could not take it back."""
+    not_open = self._transaction_not_open(call)
+    if not isinstance(built, tuple):
+        if not_open is None:
+            _ = self._run_caller_wire(*build_refused_in_caller_call(call))
         return invalid(built)
-    refused = self._transaction_not_open(call)
-    if refused is not None:
-        return invalid(refused)
+    if not_open is not None:
+        return invalid(not_open)
     answered, meta, values = self._run_caller_wire(built[0], built[1])
     return decode(answered, meta, values)''',
     'OutboxTransaction': '''\
@@ -1547,11 +1571,10 @@ def __init__(
     self._notice_handlers: list[tuple[str, Callable[[object], None]]] = []
     self._schedules = Schedules(wire)
     self._queues = Queues(wire)
-    forms = _workflow_forms(definitions)
     segment_limits = _workflow_segment_limits(definitions)
-    self._limits = Limits(wire, forms)
+    self._limits = Limits(wire)
     self._feed = Feed(wire)
-    self._ops = Ops(wire, worker, self._notice_handlers, forms, segment_limits)
+    self._ops = Ops(wire, worker, self._notice_handlers, segment_limits)
 
 @staticmethod
 def _from_test_runtime(core_client: _core.CoreClient, definitions: Definitions, url: str) -> Horsies:
@@ -1569,30 +1592,27 @@ __slots__ = ('_core',)
 def __init__(self, core_client: _ClientWire) -> None:
     self._core = core_client''',
     'Limits': '''\
-__slots__ = ('_core', '_forms')
+__slots__ = ('_core',)
 
-def __init__(self, core_client: _ClientWire, forms: Mapping[str, RunForm]) -> None:
-    self._core = core_client
-    self._forms = forms''',
+def __init__(self, core_client: _ClientWire) -> None:
+    self._core = core_client''',
     'Feed': '''\
 __slots__ = ('_core',)
 
 def __init__(self, core_client: _ClientWire) -> None:
     self._core = core_client''',
     'Ops': '''\
-__slots__ = ('_core', '_worker', '_notice_handlers', '_forms', '_segment_limits')
+__slots__ = ('_core', '_worker', '_notice_handlers', '_segment_limits')
 
 def __init__(
     self,
     core_client: _ClientWire,
     worker: Worker | None,
     notice_handlers: list[tuple[str, Callable[[object], None]]],
-    forms: Mapping[str, RunForm],
     segment_limits: list[tuple[str, int, int]],
 ) -> None:
     self._core = core_client
     self._worker = worker
     self._notice_handlers = notice_handlers
-    self._forms = forms
     self._segment_limits = segment_limits''',
 }

@@ -12,14 +12,14 @@
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{RerunLineage, SendItemOutcome};
+use crate::broker::enqueue_task::{ensure_route_priorities_in_tx, RerunLineage, SendItemOutcome};
 use crate::broker::outbox::{
     pre_insert_route_priorities, DeferredCallRecord, DeferredRunEntry, TaskRerunCommandPayload,
 };
 use crate::core::history::enqueue::PrepareSendConfig;
-use crate::db::CorePool;
+use crate::db::{CorePool, Transaction, WorkDeadline};
 
-use super::operations::read_rerun_source_on_pool;
+use super::operations::{read_rerun_source_in, read_rerun_source_on_pool};
 use super::steps::{
     prepare_task_rerun_from_source, PrepareTaskRerunOutcome, PreparedTaskRerun, TaskRerunError,
     TaskRerunRefusal, TaskRerunRequest,
@@ -76,6 +76,31 @@ pub(crate) async fn prepare_task_rerun_on_pool(
         if pre_insert_route_priority {
             pre_insert_route_priorities(horsies_pool, log, std::slice::from_ref(&prepared.send))
                 .await?;
+        }
+    }
+    Ok(outcome)
+}
+
+/// Prepares a [`PreparedTaskRerun`] in the open transaction `tx` of a database
+/// step, with no other connection: reads the source and, for an unkeyed rerun
+/// (it is written inline), ensures its `horsies_route_priorities` pair. The
+/// relay ensures the pair of a keyed rerun, which is held.
+///
+/// Errors: as [`prepare_task_rerun_on_pool`]. After a failed statement `tx` is
+/// aborted.
+pub(crate) async fn prepare_task_rerun_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    request: &TaskRerunRequest,
+    config: &PrepareSendConfig<'_>,
+    deadline: WorkDeadline,
+) -> Result<PrepareTaskRerunOutcome, TaskRerunError> {
+    let source = read_rerun_source_in(tx, log, request, config, deadline).await?;
+    let outcome = prepare_task_rerun_from_source(request, source, config)?;
+    if let PrepareTaskRerunOutcome::Ready(prepared) = &outcome {
+        if prepared.send.once.is_none() {
+            let send = std::slice::from_ref(&prepared.send);
+            let _pairs = ensure_route_priorities_in_tx(tx, log, send, deadline).await?;
         }
     }
     Ok(outcome)

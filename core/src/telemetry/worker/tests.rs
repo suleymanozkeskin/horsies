@@ -177,9 +177,7 @@ use std::time::Duration;
 use crate::broker::schedules::ScheduleRefusalCause;
 use crate::catalog::{BuiltInCode, SeatEndCode};
 use crate::core::config::ByteSize;
-use crate::telemetry::labels::{
-    ClaimPassResult, ClaimReleaseReason, HeldEndBound, RelaySource, ResendCause,
-};
+use crate::telemetry::labels::{ClaimPassResult, ClaimReleaseReason, RelaySource, ResendCause};
 use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::{
@@ -288,7 +286,7 @@ fn failed_end(seat_end: SeatEndCode, code: &str) -> ReadEnd {
         seat_end,
         exit_facts: None,
         error_code: code.to_owned(),
-        error_message: "text".to_owned(),
+        error_message: Some("text".to_owned()),
         error_data: None,
         retry_delay: None,
         retry_placement: RetryPlacement::SameClass,
@@ -617,7 +615,7 @@ fn the_end_path_points_count_resends_refusals_and_span_ends_and_set_the_held_gau
     watched.telemetry.end_retried(ResendCause::SendFailed);
     watched.telemetry.end_retried(ResendCause::QueueFull);
     watched.telemetry.end_retried(ResendCause::QueueFull);
-    watched.telemetry.held_end_refused(HeldEndBound::Bytes);
+    watched.telemetry.held_end_refused();
     watched.telemetry.end_write_span_ended();
     watched
         .telemetry
@@ -625,7 +623,7 @@ fn the_end_path_points_count_resends_refusals_and_span_ends_and_set_the_held_gau
     watched
         .telemetry
         .held_ends_changed(2, ByteSize::from_bytes(1_024));
-    WorkerTelemetry::Off.held_end_refused(HeldEndBound::Count);
+    WorkerTelemetry::Off.held_end_refused();
 
     assert_eq!(
         counter_of(&watched, MetricId::EndPathRetries),
@@ -633,7 +631,7 @@ fn the_end_path_points_count_resends_refusals_and_span_ends_and_set_the_held_gau
     );
     assert_eq!(
         counter_of(&watched, MetricId::EndPathHeldEndsRefused),
-        vec![(texts(&["bytes"]), 1)]
+        vec![(Vec::new(), 1)]
     );
     assert_eq!(
         counter_of(&watched, MetricId::EndPathSpanEnded),
@@ -666,6 +664,7 @@ fn each_pool_eviction_that_a_snapshot_reads_counts_once() {
 
 #[test]
 fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_counts_once() {
+    use crate::broker::contract_breach::ContractBreach;
     use crate::broker::expiry_and_orphans::{DeadlinePassReport, WakeUpDeadlinePassReport};
     use crate::broker::paused_queue_timers::PausedQueueTimerReport;
     use crate::broker::run_limits::ArrivalPassReport;
@@ -675,6 +674,7 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
     use crate::worker::recovery::StepOutcome;
     use crate::worker::relay::RelayError;
     let watched = WatchedTelemetry::new();
+    let breach = || HistoryError::from(ContractBreach::fact_missing("id range 4", "leaf"));
     let report = ReaperPassReport {
         lease_expired_returned: StepOutcome::Done(4),
         deadline_pass: StepOutcome::Done(DeadlinePassReport {
@@ -702,13 +702,13 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
         grow_pass: StepOutcome::Failed(BrokerError::ConnectionFailed("x".to_owned())),
         idle_keys_swept: StepOutcome::Done(6),
         partition_maintenance: StepOutcome::Done(MaintenancePassReport {
-            drop: SubStepOutcome::Failed(HistoryError::contract("x")),
+            drop: SubStepOutcome::Failed(breach()),
             ..MaintenancePassReport::default()
         }),
         relay: StepOutcome::Failed(RelayError::Broker(BrokerError::ConnectionFailed(
             "x".to_owned(),
         ))),
-        purge: StepOutcome::Failed(HistoryError::contract("x")),
+        purge: StepOutcome::Failed(breach()),
         ..ReaperPassReport::default()
     };
 
@@ -746,6 +746,7 @@ fn a_reaper_pass_counts_each_action_that_changed_rows_and_each_failed_step_count
 }
 
 fn report_with_failed_step(step: crate::worker::recovery::RecoveryStep) -> ReaperPassReport {
+    use crate::broker::contract_breach::ContractBreach;
     use crate::broker::BrokerError;
     use crate::core::history::errors::HistoryError;
     use crate::core::history::outcomes::{MaintenancePassReport, SubStepOutcome};
@@ -753,7 +754,7 @@ fn report_with_failed_step(step: crate::worker::recovery::RecoveryStep) -> Reape
     use crate::worker::relay::RelayError;
 
     let broker_err = || BrokerError::ConnectionFailed("x".to_owned());
-    let history_err = || HistoryError::contract("x");
+    let history_err = || HistoryError::from(ContractBreach::fact_missing("id range 4", "leaf"));
     let mut report = ReaperPassReport::default();
     match step {
         RecoveryStep::DeclareDead => report.declared_dead = StepOutcome::Failed(broker_err()),
@@ -924,6 +925,44 @@ fn a_wake_up_end_counts_its_seat_end_its_steps_and_its_run_time_and_an_unwritten
     }
 }
 
+/// The frame of a wake-up holds its step count only when its engine ended it:
+/// the six clean ends. After every other end the server counts the steps, and
+/// the number in the frame is not the count.
+#[test]
+fn a_frame_adds_its_steps_only_for_an_end_that_the_engine_made() {
+    use crate::worker::executor::protocol::{
+        ChildAfterFrame, RssReading, WakeUpEndedFrame, WakeUpPhase,
+    };
+    let watched = WatchedTelemetry::new();
+    let wake_up = begun_wake_up(
+        "wf.orders",
+        crate::broker::registries::ExecutionMode::Isolated,
+    );
+    for ended_how in SeatEndCode::ALL {
+        if !ended_how.is_wake_up_code() {
+            continue;
+        }
+        let end = WakeUpEnd::Ended(WakeUpEndedFrame {
+            dispatch: None,
+            workflow_run_id: uuid::Uuid::from_u128(1),
+            claim_generation: 1,
+            ended_how: ended_how.to_db_code(),
+            steps_recorded: 1,
+            phase_at_end: WakeUpPhase::FinalCommit,
+            body_dropped_before_commit: true,
+            rss: RssReading::Unreadable,
+            child: ChildAfterFrame::ServesOn,
+        });
+        watched
+            .telemetry
+            .wake_up_ended(&end, &wake_up, Instant::now());
+    }
+    assert_eq!(
+        counter_of(&watched, MetricId::WorkflowStepsRecorded),
+        vec![(Vec::new(), 6)]
+    );
+}
+
 #[test]
 fn a_seat_end_code_that_the_database_does_not_know_is_counted_nowhere() {
     use crate::worker::executor::protocol::{
@@ -1074,6 +1113,32 @@ fn a_relay_pass_counts_each_result_that_handled_a_command() {
             (texts(&["horsies_database", "refused"]), 2),
             (texts(&["horsies_database", "replayed"]), 1),
         ]
+    );
+}
+
+#[test]
+fn a_relayed_command_that_ran_out_of_its_time_counts_as_deferred() {
+    use crate::worker::relay::{RelayError, RelayFailedStep, RelayFailure, RelayPassReport};
+    let watched = WatchedTelemetry::new();
+    let out_of_time = RelayFailure {
+        command_id: uuid::Uuid::from_u128(1),
+        step: RelayFailedStep::Apply,
+        cause: RelayError::RerunNotPrepared {
+            cause: "a lock was not free".to_owned(),
+        },
+    };
+    let report = RelayPassReport {
+        ran_out_of_time: vec![out_of_time],
+        ..RelayPassReport::default()
+    };
+
+    watched
+        .telemetry
+        .relay_pass(RelaySource::AppDatabase, &report);
+
+    assert_eq!(
+        counter_of(&watched, MetricId::RelayCommands),
+        vec![(texts(&["app_database", "deferred"]), 1)]
     );
 }
 

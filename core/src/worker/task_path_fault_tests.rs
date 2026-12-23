@@ -66,8 +66,8 @@ use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::core::defaults::END_BATCH_MAXIMUM;
 use crate::core::history::enqueue::{
-    prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
-    PreparedTaskSend, TaskSendBatch, TaskSendDue, TaskSendItem,
+    prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, OptionSource,
+    PrepareSendConfig, PreparedTaskSend, TaskSendBatch, TaskSendDue, TaskSendItem,
 };
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::lifecycle::{AttemptFence, ExitFacts, SoloProbationDecision};
@@ -89,8 +89,9 @@ use crate::worker::relay::{
 /// PostgreSQL writes this frame strictly after committing the transaction to WAL.
 const PG_COMMIT_COMPLETE_FRAME: &[u8] = b"C\x00\x00\x00\x0bCOMMIT\0";
 
-/// Client-sent `COMMIT` keyword appearing in Simple Query (`Q`) or Parse (`P`) frames.
-const PG_CLIENT_COMMIT_BYTES: &[u8] = b"COMMIT";
+/// Client-sent `COMMIT` with the zero byte that ends the text of a Simple Query
+/// (`Q`) or Parse (`P`) frame: `BEGIN ISOLATION LEVEL READ COMMITTED` is no commit.
+const PG_CLIENT_COMMIT_BYTES: &[u8] = b"COMMIT\0";
 
 /// One-shot wire-level fault rule armed on [`TaskFaultProxy`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,8 +122,33 @@ pub(crate) enum WireFaultRule {
     SilentFromNextMessage,
 }
 
+/// What [`TaskFaultProxy`] does with a cancel request: a connection of its own
+/// whose first message is the request. The proxy knows it on a plaintext
+/// connection only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CancelRequestRule {
+    /// Forward it, as each other connection.
+    Forward,
+    /// Keep it until [`TaskFaultProxy::release_cancel_requests`].
+    Hold,
+    /// Close its connection and forward nothing, as a pooler that takes no
+    /// cancel request.
+    Drop,
+}
+
+/// The length of a cancel request, and its first eight bytes: the length and
+/// the request code 80877102.
+const PG_CANCEL_REQUEST_BYTES: usize = 16;
+const PG_CANCEL_REQUEST_HEAD: [u8; 8] = [0, 0, 0, 16, 0x04, 0xd2, 0x16, 0x2e];
+
 struct ProxySharedState {
     rule: Mutex<WireFaultRule>,
+    cancel_rule: Mutex<CancelRequestRule>,
+    /// The cancel requests that the proxy held or dropped.
+    cancel_requests_taken: AtomicUsize,
+    /// The held cancel requests that PostgreSQL handled after the release.
+    cancel_requests_delivered: AtomicUsize,
+    cancel_requests_released: CancellationToken,
     intercepted_commit_replies: AtomicUsize,
     intercepted_before_commits: AtomicUsize,
     silenced_commits: AtomicUsize,
@@ -148,6 +174,10 @@ impl TaskFaultProxy {
         let addr = listener.local_addr().expect("proxy local addr");
         let shared = Arc::new(ProxySharedState {
             rule: Mutex::new(WireFaultRule::PassThrough),
+            cancel_rule: Mutex::new(CancelRequestRule::Forward),
+            cancel_requests_taken: AtomicUsize::new(0),
+            cancel_requests_delivered: AtomicUsize::new(0),
+            cancel_requests_released: CancellationToken::new(),
             intercepted_commit_replies: AtomicUsize::new(0),
             intercepted_before_commits: AtomicUsize::new(0),
             silenced_commits: AtomicUsize::new(0),
@@ -194,6 +224,24 @@ impl TaskFaultProxy {
         crate::test_support::proxied_url(db_url, self.addr)
     }
 
+    /// [`TaskFaultProxy::proxy_url_for`] with plaintext connections
+    /// (`sslmode=disable`): the proxy reads the messages of a connection, which
+    /// TLS would hide.
+    pub(crate) fn plaintext_url_for(&self, db_url: &str) -> String {
+        let rewritten = self.proxy_url_for(db_url);
+        let Some((base, query)) = rewritten.split_once('?') else {
+            return format!("{rewritten}?sslmode=disable");
+        };
+        let kept: Vec<&str> = query
+            .split('&')
+            .filter(|parameter| !parameter.starts_with("sslmode="))
+            .collect();
+        match kept.is_empty() {
+            true => format!("{base}?sslmode=disable"),
+            false => format!("{base}?{}&sslmode=disable", kept.join("&")),
+        }
+    }
+
     async fn open_warm_pool(&self, db_url: &str) -> CorePool {
         let pool = session_core_pool_for_test_url(&self.proxy_url_for(db_url), 1);
         warm_pool_connection(&pool).await;
@@ -233,6 +281,27 @@ impl TaskFaultProxy {
     pub(crate) fn arm(&self, rule: WireFaultRule) {
         let mut guard = self.shared.rule.lock().expect("proxy rule lock");
         *guard = rule;
+    }
+
+    /// Treats each later cancel request by `rule`.
+    pub(crate) fn on_cancel_requests(&self, rule: CancelRequestRule) {
+        *self.shared.cancel_rule.lock().expect("cancel rule lock") = rule;
+    }
+
+    /// The cancel requests that the proxy held or dropped so far.
+    pub(crate) fn cancel_requests_taken(&self) -> usize {
+        self.shared.cancel_requests_taken.load(Ordering::SeqCst)
+    }
+
+    /// Forwards the held cancel requests, and each later one at once.
+    pub(crate) fn release_cancel_requests(&self) {
+        self.shared.cancel_requests_released.cancel();
+    }
+
+    /// The held cancel requests that PostgreSQL handled: it closes the
+    /// connection of a request after it signalled the backend.
+    pub(crate) fn cancel_requests_delivered(&self) -> usize {
+        self.shared.cancel_requests_delivered.load(Ordering::SeqCst)
     }
 
     /// Cut the database off: from now on every new connection is closed at
@@ -317,12 +386,91 @@ fn try_trigger_rule(shared: &ProxySharedState, expected: WireFaultRule) -> bool 
     }
 }
 
+/// Takes the cancel request that opens `client` off its socket. `None`, with
+/// nothing taken, when the first message is another one.
+async fn take_cancel_request(client: &mut TcpStream) -> Option<[u8; PG_CANCEL_REQUEST_BYTES]> {
+    let mut head = [0u8; PG_CANCEL_REQUEST_HEAD.len()];
+    loop {
+        match client.peek(&mut head).await {
+            Ok(0) | Err(_) => return None,
+            Ok(peeked) if peeked == head.len() => break,
+            Ok(_part) => tokio::time::sleep(Duration::from_millis(1)).await,
+        }
+    }
+    if head != PG_CANCEL_REQUEST_HEAD {
+        return None;
+    }
+    let mut request = [0u8; PG_CANCEL_REQUEST_BYTES];
+    client.read_exact(&mut request).await.ok()?;
+    Some(request)
+}
+
+/// Holds `request` until the release, then gives it to PostgreSQL and waits
+/// until PostgreSQL handled it.
+async fn deliver_after_the_release(
+    request: [u8; PG_CANCEL_REQUEST_BYTES],
+    upstream_addr: SocketAddr,
+    shared: &ProxySharedState,
+) {
+    shared.cancel_requests_released.cancelled().await;
+    let mut upstream = TcpStream::connect(upstream_addr)
+        .await
+        .expect("connect for a held cancel request");
+    upstream
+        .write_all(&request)
+        .await
+        .expect("write a held cancel request");
+    let mut answer = Vec::new();
+    let _closed = upstream.read_to_end(&mut answer).await;
+    shared
+        .cancel_requests_delivered
+        .fetch_add(1, Ordering::SeqCst);
+}
+
+/// What the proxy does with a new connection before it opens the server side.
+enum FirstMessage {
+    /// Connect it to PostgreSQL.
+    Connect,
+    /// It was a cancel request that the rule of the proxy took.
+    CancelRequestTaken,
+}
+
+/// Applies the cancel request rule of the proxy to the new connection
+/// `client`.
+async fn serve_first_message(
+    client: &mut TcpStream,
+    upstream_addr: SocketAddr,
+    shared: &ProxySharedState,
+) -> FirstMessage {
+    let rule = *shared.cancel_rule.lock().expect("cancel rule lock");
+    if rule == CancelRequestRule::Forward {
+        return FirstMessage::Connect;
+    }
+    let Some(request) = take_cancel_request(client).await else {
+        return FirstMessage::Connect;
+    };
+    shared.cancel_requests_taken.fetch_add(1, Ordering::SeqCst);
+    if rule == CancelRequestRule::Hold {
+        deliver_after_the_release(request, upstream_addr, shared).await;
+    }
+    FirstMessage::CancelRequestTaken
+}
+
 async fn handle_connection(
     mut client: TcpStream,
     upstream_addr: SocketAddr,
     shared: Arc<ProxySharedState>,
     cancel: CancellationToken,
 ) {
+    let first = tokio::select! {
+        biased;
+        () = cancel.cancelled() => return,
+        first = serve_first_message(&mut client, upstream_addr, &shared) => first,
+    };
+    match first {
+        FirstMessage::Connect => {}
+        FirstMessage::CancelRequestTaken => return,
+    }
     let mut upstream = tokio::select! {
         biased;
         () = cancel.cancelled() => return,
@@ -539,8 +687,10 @@ async fn prepare_plain_send(
         queue_override: None,
         plain_input: payload.to_vec(),
         priority: 50,
+        priority_source: OptionSource::Definition,
         max_attempts,
         retention_class_id: fx.period_14d_class,
+        retention_source: OptionSource::Definition,
         due,
         deadline: None,
         once,
@@ -1039,16 +1189,19 @@ async fn a_failed_classification_keeps_the_begun_attempts_and_leaves_the_others_
 }
 
 /// The same failure inside the worker's begin pass: the begun attempt goes to
-/// dispatch, and the attempt that was not classified is counted as left
-/// claimed, not as reconciled, and does not fail the pass.
+/// dispatch, and the attempt that was not classified waits for the same begin
+/// again. It is not counted as reconciled. The begin sent again classifies it:
+/// its claim lease had run out, so it waits in the queue again.
 #[tokio::test]
 async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails() {
     let fx = TaskSendFixture::new().await;
     seed_all_builtin_error_codes(&fx).await;
     let (live, expired) = claim_one_live_and_one_expired_attempt(&fx).await;
+    let held_claims = crate::worker::held_claims::HeldClaims::default();
     let ahead = |claimed: &ClaimedAttempt| ClaimedAheadAttempt {
         read: ReadAttempt {
             claimed: claimed.clone(),
+            hold: held_claims.hold(claimed.task_run_id, claimed.claim_generation),
             options_encoded: Vec::new(),
             max_attempts: 3,
             deadline_scope: None,
@@ -1072,9 +1225,9 @@ async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails(
         fx.ids.worker_id,
         &[ahead(&live), ahead(&expired)],
         NoticeDrain::LeaveInOutbox,
+        &CancellationToken::new(),
     )
-    .await
-    .expect("a failed classification does not fail the pass");
+    .await;
     proxy_pool.close();
 
     assert_eq!(proxy.intercepted_before_commits(), 1);
@@ -1084,10 +1237,28 @@ async fn the_worker_dispatches_the_begun_attempts_when_the_classification_fails(
         .map(|a| a.task_run_id)
         .collect();
     assert_eq!(dispatched, vec![live.task_run_id]);
-    assert_eq!(pass.left_claimed_after_failed_classification, 1);
+    let unanswered: Vec<Uuid> = pass
+        .begin_unanswered
+        .iter()
+        .map(|a| a.read.claimed.task_run_id)
+        .collect();
+    assert_eq!(unanswered, vec![expired.task_run_id]);
     assert_eq!(pass.reconciled_without_dispatch, 0);
     assert_eq!(attempt_queue_state(&fx, live.task_run_id).await, 3);
     assert_eq!(attempt_queue_state(&fx, expired.task_run_id).await, 2);
+
+    let again = begin_claimed_ahead(
+        &fx.core,
+        StatementLog::Off,
+        fx.ids.worker_id,
+        &pass.begin_unanswered,
+        NoticeDrain::LeaveInOutbox,
+        &CancellationToken::new(),
+    )
+    .await;
+    assert!(again.ready_to_dispatch.is_empty() && again.begin_unanswered.is_empty());
+    assert_eq!(again.reconciled_without_dispatch, 1);
+    assert_eq!(attempt_queue_state(&fx, expired.task_run_id).await, 1);
 }
 
 /// When Group A commits and Group B fails, `begin_attempt_batch` returns the
@@ -1126,7 +1297,7 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
         }
     }
     let (first, second) = (sent_ids[0], sent_ids[1]);
-    let wf_run_id = Uuid::new_v4();
+    let wf_run_id = crate::core::history::identity::uuid7::mint_workflow_id().expect("a run id");
     sql::query(
         "UPDATE horsies.horsies_attempt_queue \
          SET origin = 4, workflow_run_id = $1 \
@@ -1170,12 +1341,9 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
     assert_eq!(group_b.origin, 4);
     assert_eq!(group_b.workflow_run_id, Some(wf_run_id));
 
-    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
-    let proxy_pool = proxy.open_warm_pool(fx.pool.url()).await;
-    // Group A runs in autocommit (no COMMIT); Group B runs in a transaction and hits this reset.
-    proxy.arm_reset_before_next_commit();
+    // The class of the task has no partition of workflow runs, so the begin of Group B fails.
     let result = begin_attempt_batch(
-        &proxy_pool,
+        &fx.core,
         StatementLog::Off,
         fx.ids.worker_id,
         &[
@@ -1186,9 +1354,7 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
     )
     .await
     .expect("Group B failure after Group A commit returns BeginBatchResult");
-    proxy_pool.close();
 
-    assert_eq!(proxy.intercepted_before_commits(), 1);
     assert!(matches!(
         result.outcomes.get(&first),
         Some(BeginAttemptOutcome::Begun { .. })
@@ -1198,7 +1364,6 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
         UnbegunClassification::Failed(failures) => {
             assert_eq!(failures.len(), 1);
             assert_eq!(failures[0].not_classified, vec![second]);
-            assert!(matches!(failures[0].cause, BrokerError::Statement(_)));
         }
         UnbegunClassification::Complete => panic!("Group B failure must be recorded in unbegun"),
     }
@@ -1342,8 +1507,10 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
             queue_override: None,
             plain_input: format!("end-batch-{i}").into_bytes(),
             priority: 50,
+            priority_source: OptionSource::Definition,
             max_attempts: 3,
             retention_class_id: fx.period_14d_class,
+            retention_source: OptionSource::Definition,
             due: TaskSendDue::Immediate,
             deadline: None,
             once: None,
@@ -2081,7 +2248,7 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
     proxy.arm_reset_next_commit_reply();
     let crashed = apply_outbox_row_to_horsies(
         &proxy_horsies,
-        outbox.database(),
+        (&app_pool, &outbox),
         StatementLog::Off,
         None,
         None,
@@ -2167,11 +2334,11 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
 }
 
 // ===========================================================================
-// 6. Synchronous live output chunk fence loss & duplicate seq retry
+// 6. Synchronous live output chunk: fence loss, and a write after a lost reply
 // ===========================================================================
 
 #[tokio::test]
-async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence() {
+async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
     let fx = TaskSendFixture::new().await;
     seed_all_builtin_error_codes(&fx).await;
 
@@ -2185,14 +2352,13 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
     )
     .await;
 
-    // 1. Inject post-commit TCP reset on seq = 1 append -> retry returns AlreadyWritten!
+    // 1. The reply of the commit of chunk 1 is lost.
     let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
     let proxy_pool = proxy.open_warm_pool(fx.pool.url()).await;
 
     let chunk1_req = AppendOutputChunkRequest {
         fence: fence1,
         retention_class_id: fx.period_14d_class,
-        seq: 1,
         data: b"chunk-one-12345".to_vec(), // 15 bytes
         codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
     };
@@ -2210,28 +2376,14 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
     );
     assert_eq!(proxy.intercepted_commit_replies(), 1);
 
-    // Retry identical seq = 1 -> idempotent AlreadyWritten with stored bytes_through = 16 (1-byte codec header + 15 bytes).
-    let retry1 = append_output_chunk(&fx.core, StatementLog::Off, &chunk1_req, None)
-        .await
-        .expect("idempotent seq 1 retry");
-    assert!(matches!(
-        retry1,
-        AppendOutputOutcome::AlreadyWritten {
-            seq: 1,
-            bytes_through: 16,
-            kind: OutputChunkKind::Chunk,
-            ..
-        }
-    ));
-
-    // Append seq = 2 (20 plain bytes = 21 stored bytes) -> cumulative bigint bytes_through = 37.
+    // Chunk 1 committed (15 bytes and the codec header), so the next write gets
+    // the number 2: 20 plain bytes, 21 stored bytes, 37 in all.
     let chunk2 = append_output_chunk(
         &fx.core,
         StatementLog::Off,
         &AppendOutputChunkRequest {
             fence: fence1,
             retention_class_id: fx.period_14d_class,
-            seq: 2,
             data: b"second-chunk-0123456".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
         },
@@ -2315,7 +2467,6 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
         &AppendOutputChunkRequest {
             fence: fence1,
             retention_class_id: fx.period_14d_class,
-            seq: 3,
             data: b"stale-bytes".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
         },
@@ -2331,7 +2482,6 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
         &AppendOutputEndRequest {
             fence: fence1,
             retention_class_id: fx.period_14d_class,
-            seq: 3,
         },
     )
     .await
@@ -2351,7 +2501,6 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
         &AppendOutputChunkRequest {
             fence: fence2,
             retention_class_id: fx.period_14d_class,
-            seq: 1,
             data: b"attempt2!!".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence2.task_run_id),
         },
@@ -2374,7 +2523,6 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
         &AppendOutputEndRequest {
             fence: fence2,
             retention_class_id: fx.period_14d_class,
-            seq: 2,
         },
     )
     .await
@@ -3039,8 +3187,10 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
             queue_override: None,
             plain_input: format!("batch-lost-{i}").into_bytes(),
             priority: 50,
+            priority_source: OptionSource::Definition,
             max_attempts: 2,
             retention_class_id: fx.period_14d_class,
+            retention_source: OptionSource::Definition,
             due: TaskSendDue::Immediate,
             deadline: None,
             once: if i % 2 == 0 {
@@ -3223,7 +3373,6 @@ fn held_end_coordinator(
                 ExecutionMode::Isolated,
             )]),
             wake_up_routes: Vec::new(),
-            wake_up_isolated_routes: std::collections::HashMap::new(),
             registered_workflow_versions:
                 crate::worker::claim_pass::RegisteredWorkflowVersions::default(),
             segment_limits: std::collections::HashMap::new(),
@@ -3294,10 +3443,20 @@ async fn end_rows_of(fx: &TaskSendFixture, task_run_id: Uuid) -> i64 {
         .expect("count the end rows")
 }
 
+/// The end that the worker owes `attempt`, whose input is not text.
+fn input_not_text(
+    attempt: &crate::worker::claim_pass::PreparedBegunAttempt,
+) -> crate::worker::worker::EndBeforeLaunch {
+    crate::worker::worker::EndBeforeLaunch {
+        attempt: attempt.clone(),
+        cause: crate::worker::worker::NoLaunchCause::InputNotText,
+    }
+}
+
 /// The coordinator's end path (the end of an attempt whose input is not
-/// text) holds an end whose database the proxy cuts off and sends it again by the same rule as the slots' writer: when the
-/// database answers again the end is written once, and the worker is not
-/// asked to stop.
+/// text) holds an end whose database the proxy cuts off and sends it again by
+/// the same rule as the slots' writer: when the database answers again the
+/// end is written once, and the worker is not asked to stop.
 #[tokio::test]
 async fn fault_a_coordinator_end_is_sent_again_through_a_cut_database_and_written_once() {
     let fx = TaskSendFixture::new().await;
@@ -3315,13 +3474,14 @@ async fn fault_a_coordinator_end_is_sent_again_through_a_cut_database_and_writte
         held_ends.clone(),
     );
     let attempt = begun_through(&fx, &coordinator).await;
+    let owed = input_not_text(&attempt);
     proxy.cut_connections();
     let started = Instant::now();
 
     let (settled, ()) = tokio::join!(
         tokio::time::timeout(
             HELD_END_SETTLE_BOUND,
-            coordinator.settle_input_not_text(&attempt),
+            coordinator.settle_before_launch(&owed),
         ),
         async {
             tokio::time::sleep(HELD_END_CUT_FOR).await;
@@ -3378,9 +3538,10 @@ async fn fault_a_coordinator_end_held_for_t_self_stops_the_worker_by_the_livenes
     );
     proxy.cut_connections();
 
+    let owed = input_not_text(&attempt);
     let settled = tokio::time::timeout(
         HELD_END_SETTLE_BOUND,
-        coordinator.settle_input_not_text(&attempt),
+        coordinator.settle_before_launch(&owed),
     )
     .await
     .expect("the settle ends within its bound");

@@ -3,6 +3,9 @@
 //! of the broker's row types. Each reader takes the columns by name, with
 //! the Rust type of the field.
 
+use std::future::Future;
+use std::pin::Pin;
+
 use crate::broker::error::BrokerError;
 use crate::db::{
     BoundStatement, CheckoutClass, CorePool, DiscardReason, FromSql, NotSentCause, ParameterType,
@@ -32,11 +35,16 @@ impl StatementLog {
 
     /// Logs one statement before it runs.
     pub(crate) fn log(self, statement: &TypedStatement) {
+        self.log_text(statement.name(), statement.sql());
+    }
+
+    /// Logs the statement `name` with the SQL text `sql` before it runs. Each
+    /// record of the statement log is written here.
+    pub(crate) fn log_text(self, name: &'static str, sql: &str) {
         match self {
             Self::Off => {}
             Self::Info => {
-                let sql = statement.sql();
-                tracing::info!(target: "horsies.sql", statement = statement.name(), "{sql}");
+                tracing::info!(target: "horsies.sql", statement = name, "{sql}");
             }
         }
     }
@@ -45,22 +53,13 @@ impl StatementLog {
     pub(crate) fn log_ddl(self, ddl: &PartitionDdl) {
         match self {
             Self::Off => {}
-            Self::Info => {
-                let sql = ddl.sql();
-                tracing::info!(target: "horsies.sql", statement = ddl.name(), "{sql}");
-            }
+            Self::Info => self.log_text(ddl.name(), &ddl.sql()),
         }
     }
 
     /// Logs one SQL script before it runs.
     pub(crate) fn log_script(self, script: &SqlScript) {
-        match self {
-            Self::Off => {}
-            Self::Info => {
-                let sql = script.sql();
-                tracing::info!(target: "horsies.sql", statement = script.name(), "{sql}");
-            }
-        }
+        self.log_text(script.name(), script.sql());
     }
 }
 
@@ -69,7 +68,7 @@ impl StatementLog {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadUnit {
     /// A caller of the handle: a batch checkout ([`CheckoutClass::Batch`]),
-    /// within `pool_timeout_seconds` ([`CorePool::caller_work_deadline`]).
+    /// within the caller bound ([`CorePool::caller_work_deadline`]).
     Caller,
     /// The reaper of a worker: a reserved checkout
     /// ([`CheckoutClass::Reserved`]), within one unit of the worker parent
@@ -97,25 +96,27 @@ impl ReadUnit {
     }
 }
 
+/// The future of one database call, on the heap.
+///
+/// The future of a statement has several kilobytes, and a debug build keeps a
+/// slot for each future in the frame of the function that awaits it. Functions
+/// of the engine await up to forty statements, and several of them are on the
+/// stack at once. On the heap, a statement costs its caller one pointer. The
+/// price is one allocation for each round trip to the server.
+pub(crate) type DatabaseCall<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
 /// Checks out a connection of `pool` for a unit of broker work whose first
 /// statement is `first` and whose deadline is `deadline`, built by the
 /// caller before this checkout. Broker work passes the reserve gate
 /// ([`CheckoutClass::Batch`]).
 ///
 /// Errors: the failed checkout as `first`'s `NotSent`.
-pub(crate) async fn checkout_batch(
-    pool: &CorePool,
-    first: &TypedStatement,
+pub(crate) fn checkout_batch<'a>(
+    pool: &'a CorePool,
+    first: &'a TypedStatement,
     deadline: WorkDeadline,
-) -> Result<PooledConnection, BrokerError> {
-    pool.checkout_before(CheckoutClass::Batch, deadline)
-        .await
-        .map_err(|cause| {
-            BrokerError::Statement(StatementFailure::NotSent {
-                statement: first.name(),
-                cause: NotSentCause::Checkout(cause),
-            })
-        })
+) -> DatabaseCall<'a, Result<PooledConnection, BrokerError>> {
+    Box::pin(checkout(pool, CheckoutClass::Batch, first, deadline))
 }
 
 /// Checks out a connection of `pool` on the worker's reserved connections
@@ -123,12 +124,25 @@ pub(crate) async fn checkout_batch(
 /// is `first` and whose deadline is `deadline`.
 ///
 /// Errors: the failed checkout as `first`'s `NotSent`.
-pub(crate) async fn checkout_reserved(
+pub(crate) fn checkout_reserved<'a>(
+    pool: &'a CorePool,
+    first: &'a TypedStatement,
+    deadline: WorkDeadline,
+) -> DatabaseCall<'a, Result<PooledConnection, BrokerError>> {
+    Box::pin(checkout(pool, CheckoutClass::Reserved, first, deadline))
+}
+
+/// Checks out a connection of `pool` as `class`, for work whose first
+/// statement is `first`.
+///
+/// Errors: the failed checkout as `first`'s `NotSent`.
+async fn checkout(
     pool: &CorePool,
+    class: CheckoutClass,
     first: &TypedStatement,
     deadline: WorkDeadline,
 ) -> Result<PooledConnection, BrokerError> {
-    pool.checkout_before(CheckoutClass::Reserved, deadline)
+    pool.checkout_before(class, deadline)
         .await
         .map_err(|cause| {
             BrokerError::Statement(StatementFailure::NotSent {
@@ -140,95 +154,103 @@ pub(crate) async fn checkout_reserved(
 
 /// Runs one statement on a checked-out connection and reads every row,
 /// within `deadline`.
-pub(crate) async fn query_on(
-    connection: &mut PooledConnection,
+pub(crate) fn query_on<'a>(
+    connection: &'a mut PooledConnection,
     log: StatementLog,
-    statement: &BoundStatement<'_>,
+    statement: &'a BoundStatement<'_>,
     deadline: WorkDeadline,
-) -> Result<Vec<Row>, StatementFailure> {
-    log.log(statement.statement());
-    connection.query(statement, deadline).await
+) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
+    Box::pin(async move {
+        log.log(statement.statement());
+        connection.query(statement, deadline).await
+    })
 }
 
 /// Runs one statement in a transaction and reads every row, within
 /// `deadline`.
-pub(crate) async fn query_in(
-    transaction: &mut Transaction<'_>,
+pub(crate) fn query_in<'a>(
+    transaction: &'a mut Transaction<'_>,
     log: StatementLog,
-    statement: &BoundStatement<'_>,
+    statement: &'a BoundStatement<'_>,
     deadline: WorkDeadline,
-) -> Result<Vec<Row>, StatementFailure> {
-    log.log(statement.statement());
-    transaction.query(statement, deadline).await
+) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
+    Box::pin(async move {
+        log.log(statement.statement());
+        transaction.query(statement, deadline).await
+    })
 }
 
 /// Runs one statement in a transaction and reads the count of affected
 /// rows, within `deadline`.
-pub(crate) async fn execute_in(
-    transaction: &mut Transaction<'_>,
+pub(crate) fn execute_in<'a>(
+    transaction: &'a mut Transaction<'_>,
     log: StatementLog,
-    statement: &BoundStatement<'_>,
+    statement: &'a BoundStatement<'_>,
     deadline: WorkDeadline,
-) -> Result<u64, StatementFailure> {
-    log.log(statement.statement());
-    transaction.execute(statement, deadline).await
+) -> DatabaseCall<'a, Result<u64, StatementFailure>> {
+    Box::pin(async move {
+        log.log(statement.statement());
+        transaction.execute(statement, deadline).await
+    })
 }
 
 /// Runs a partition DDL statement in autocommit on `connection` within `deadline`.
-pub(crate) async fn run_ddl_on(
-    connection: &mut PooledConnection,
+pub(crate) fn run_ddl_on<'a>(
+    connection: &'a mut PooledConnection,
     log: StatementLog,
-    ddl: &PartitionDdl,
+    ddl: &'a PartitionDdl,
     deadline: WorkDeadline,
-) -> Result<(), StatementFailure> {
-    log.log_ddl(ddl);
-    connection.run_partition_ddl(ddl, deadline).await
+) -> DatabaseCall<'a, Result<(), StatementFailure>> {
+    Box::pin(async move {
+        log.log_ddl(ddl);
+        connection.run_partition_ddl(ddl, deadline).await
+    })
 }
 
 /// Runs a transactional partition DDL statement inside `transaction` within `deadline`.
-pub(crate) async fn run_ddl_in(
-    transaction: &mut Transaction<'_>,
+pub(crate) fn run_ddl_in<'a>(
+    transaction: &'a mut Transaction<'_>,
     log: StatementLog,
-    ddl: &PartitionDdl,
+    ddl: &'a PartitionDdl,
     deadline: WorkDeadline,
-) -> Result<(), StatementFailure> {
-    log.log_ddl(ddl);
-    transaction.run_partition_ddl(ddl, deadline).await
+) -> DatabaseCall<'a, Result<(), StatementFailure>> {
+    Box::pin(async move {
+        log.log_ddl(ddl);
+        transaction.run_partition_ddl(ddl, deadline).await
+    })
 }
 
 /// Runs a leaf-targeted unnamed query inside `transaction` within `deadline`.
-pub(crate) async fn query_unnamed_in(
-    transaction: &mut Transaction<'_>,
+pub(crate) fn query_unnamed_in<'a>(
+    transaction: &'a mut Transaction<'_>,
     log: StatementLog,
     name: &'static str,
-    sql: &str,
-    parameter_types: &[ParameterType],
-    values: &[&(dyn ToSql + Sync)],
+    sql: &'a str,
+    parameter_types: &'a [ParameterType],
+    values: &'a [&'a (dyn ToSql + Sync)],
     deadline: WorkDeadline,
-) -> Result<Vec<Row>, StatementFailure> {
-    match log {
-        StatementLog::Off => {}
-        StatementLog::Info => {
-            tracing::info!(target: "horsies.sql", statement = name, "{sql}");
-        }
-    }
-    transaction
-        .query_unnamed(name, sql, parameter_types, values, deadline)
-        .await
+) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
+    Box::pin(async move {
+        log.log_text(name, sql);
+        transaction
+            .query_unnamed(name, sql, parameter_types, values, deadline)
+            .await
+            .map(|answer| answer.rows)
+    })
 }
 
 /// Runs a leaf-targeted unnamed DML statement inside `transaction` within `deadline`.
 /// Use [`query_unnamed_in`] with a `RETURNING` clause whenever affected-row presence is needed.
-pub(crate) async fn execute_unnamed_in(
-    transaction: &mut Transaction<'_>,
+pub(crate) fn execute_unnamed_in<'a>(
+    transaction: &'a mut Transaction<'_>,
     log: StatementLog,
     name: &'static str,
-    sql: &str,
-    parameter_types: &[ParameterType],
-    values: &[&(dyn ToSql + Sync)],
+    sql: &'a str,
+    parameter_types: &'a [ParameterType],
+    values: &'a [&'a (dyn ToSql + Sync)],
     deadline: WorkDeadline,
-) -> Result<(), StatementFailure> {
-    let _ = query_unnamed_in(
+) -> DatabaseCall<'a, Result<(), StatementFailure>> {
+    let run = query_unnamed_in(
         transaction,
         log,
         name,
@@ -236,30 +258,27 @@ pub(crate) async fn execute_unnamed_in(
         parameter_types,
         values,
         deadline,
-    )
-    .await?;
-    Ok(())
+    );
+    Box::pin(async move { run.await.map(|_rows| ()) })
 }
 
 /// Runs a leaf-targeted unnamed query on `connection` within `deadline`.
-pub(crate) async fn query_unnamed_on(
-    connection: &mut PooledConnection,
+pub(crate) fn query_unnamed_on<'a>(
+    connection: &'a mut PooledConnection,
     log: StatementLog,
     name: &'static str,
-    sql: &str,
-    parameter_types: &[ParameterType],
-    values: &[&(dyn ToSql + Sync)],
+    sql: &'a str,
+    parameter_types: &'a [ParameterType],
+    values: &'a [&'a (dyn ToSql + Sync)],
     deadline: WorkDeadline,
-) -> Result<Vec<Row>, StatementFailure> {
-    match log {
-        StatementLog::Off => {}
-        StatementLog::Info => {
-            tracing::info!(target: "horsies.sql", statement = name, "{sql}");
-        }
-    }
-    connection
-        .query_unnamed(name, sql, parameter_types, values, deadline)
-        .await
+) -> DatabaseCall<'a, Result<Vec<Row>, StatementFailure>> {
+    Box::pin(async move {
+        log.log_text(name, sql);
+        connection
+            .query_unnamed(name, sql, parameter_types, values, deadline)
+            .await
+            .map(|answer| answer.rows)
+    })
 }
 
 /// Rolls back a transaction, within `deadline`. Nothing of it commits in any
@@ -275,17 +294,19 @@ pub(crate) async fn query_unnamed_on(
 /// Errors: the failed `ROLLBACK` as [`BrokerError::Statement`] (the
 /// connection was discarded; the server rolls the transaction back when the
 /// socket closes).
-pub(crate) async fn roll_back(
+pub(crate) fn roll_back(
     transaction: Transaction<'_>,
     deadline: WorkDeadline,
-) -> Result<(), BrokerError> {
-    match transaction.rollback(deadline).await {
-        RollbackOutcome::RolledBack
-        | RollbackOutcome::ConnectionDiscarded(DiscardReason::EarlierFailure) => Ok(()),
-        RollbackOutcome::ConnectionDiscarded(DiscardReason::RollbackFailed(failure)) => {
-            Err(BrokerError::Statement(failure))
+) -> DatabaseCall<'_, Result<(), BrokerError>> {
+    Box::pin(async move {
+        match transaction.rollback(deadline).await {
+            RollbackOutcome::RolledBack
+            | RollbackOutcome::ConnectionDiscarded(DiscardReason::EarlierFailure) => Ok(()),
+            RollbackOutcome::ConnectionDiscarded(DiscardReason::RollbackFailed(failure)) => {
+                Err(BrokerError::Statement(failure))
+            }
         }
-    }
+    })
 }
 
 /// A row of a core statement that does not have the shape its reader

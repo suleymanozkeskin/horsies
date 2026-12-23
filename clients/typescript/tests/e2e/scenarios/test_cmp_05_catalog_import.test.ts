@@ -16,8 +16,11 @@ import {
   BUILD_VARIABLE,
   BUILD_WITH_BUG,
   CATALOG_ID,
+  EXPLODE_SHARDS,
+  FrontierSignal,
   REBUILD_ID,
   program,
+  type Item,
   type Normalized,
   type Rebuilt,
   type Report,
@@ -54,6 +57,7 @@ const QUARANTINED: Record<string, H.QuarantineReason> = {
   "import/X2": "WORKFLOW_CODE_RAISED",
   "import/X3": "WORKFLOW_CODE_RAISED",
   "import/shards": "GRAPH_BUILD_REFUSED",
+  "import/explode": "WORKFLOW_CODE_RAISED",
   "rebuild/shards": "GRAPH_BUILD_REFUSED",
   "rebuild/X4": "WORKFLOW_CODE_RAISED",
 };
@@ -172,6 +176,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
           children.set("import/X2", await helpers.childRun(app, importRun, "n_X2", prog.normalizeItem, { what: "the run of n_X2" }));
           children.set("import/X3", await helpers.childRun(app, importRun, "n_X3", prog.normalizeItem, { what: "the run of n_X3" }));
           children.set("import/shards", await helpers.childRun(app, importRun, "shards", prog.shardIndex, { what: "the run of shards" }));
+          children.set("import/explode", await helpers.childRun(app, importRun, "explode", prog.explodeIndex, { what: "the run of explode" }));
           children.set("rebuild/shards", await helpers.childRun(app, rebuildRun, 1, prog.shardIndex, { what: "the shard child of rebuild" }));
           children.set("rebuild/X4", await helpers.childRun(app, rebuildRun, 2, prog.normalizeItem, { what: "the item child of rebuild" }));
 
@@ -185,7 +190,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
 
               return true;
             },
-            { bound: harness.STEP_BOUND, what: "the five children quarantined by build 1" },
+            { bound: harness.STEP_BOUND, what: "the six children quarantined by build 1" },
           );
 
           const ids = new Map<string, H.QuarantineId>();
@@ -196,7 +201,14 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
             // guarantee: R47p
             assert.ok(held !== undefined, `${name}: no quarantine`);
             // guarantee: G11p
-            assert.equal(held.reason, reason, `${name}: quarantine ${JSON.stringify(held)}, expected ${reason}`);
+            // guarantee: G10p
+            assert.equal(held.reason, reason, `quarantine of the raising builder: ${name}: quarantine ${JSON.stringify(held)}, expected ${reason}`);
+
+            if (name === "import/explode") {
+              // guarantee: G10p
+              assert.ok(held.detail.includes("the bug of build 1"), `quarantine of the raising builder: ${name}: ${held.detail}`);
+            }
+
             ids.set(name, held.id);
           }
 
@@ -214,6 +226,32 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
               "quarantined runs",
             );
           }
+
+          const quarantinedRuns = async (filter: H.RunFilter): Promise<string[]> => {
+            const found = await app.ops.listRuns(filter, { pageSize: invariants.PAGE_SIZE });
+
+            assert.equal(found.kind, "FOUND", JSON.stringify(found));
+
+            if (found.kind !== "FOUND") {
+              throw new Error(JSON.stringify(found));
+            }
+
+            return found.value.items.map((row) => row.run.toText()).sort();
+          };
+
+          const refused = Object.keys(QUARANTINED)
+            .filter((name) => QUARANTINED[name] === "GRAPH_BUILD_REFUSED")
+            .map((name) => childOf(children, name).id.toText())
+            .sort();
+
+          // guarantee: E01p
+          assert.deepEqual(await quarantinedRuns(H.RunFilter.quarantined({ reasons: ["GRAPH_BUILD_REFUSED"] })), refused, "quarantined run list by a filter");
+          const shardChildren = ["import/shards", "rebuild/shards"].map((name) => childOf(children, name).id.toText()).sort();
+
+          // guarantee: E01p
+          assert.deepEqual(await quarantinedRuns(H.RunFilter.quarantined({ workflow: prog.shardIndex })), shardChildren, "quarantined run list by a filter");
+          // guarantee: E01p
+          assert.deepEqual(await quarantinedRuns(H.RunFilter.quarantined({ reasons: ["JOURNAL_MISMATCH"] })), [], "quarantined run list by a filter");
 
           for (const parent of [importRun, rebuildRun]) {
             const state = await app.state(parent);
@@ -392,10 +430,14 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
             taskOrigins.push([ref, { kind: "SENT_BY_RUN", run: child.id, step: 1 }]);
           }
 
-          for (const [graphName, label] of [["import/shards", "import"], ["rebuild/shards", "rebuild"]] as const) {
+          for (const [graphName, label, count] of [
+            ["import/shards", "import", SHARDS],
+            ["import/explode", "explode", EXPLODE_SHARDS],
+            ["rebuild/shards", "rebuild", SHARDS],
+          ] as const) {
             const graph = childOf(children, graphName);
 
-            for (let number = 0; number < SHARDS; number += 1) {
+            for (let number = 0; number < count; number += 1) {
               const nodeId = `shard_${String(number)}`;
 
               const made = stepRunOf(
@@ -421,7 +463,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
             taskRuns.set(K("collect", label), collectRef);
             taskOutcomes.push([
               collectRef,
-              { kind: "COMPLETED", value: { label, parts: [0, 1, 2] } },
+              { kind: "COMPLETED", value: { label, parts: Array.from({ length: count }, (_, index) => index) } },
             ]);
             taskOrigins.push([collectRef, { kind: "SENT_BY_RUN", run: graph.id, step: collectMade.number }]);
           }
@@ -501,16 +543,17 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
           assert.ok(!a1Causes.includes("UNBLOCKED_BY_OPERATOR"), JSON.stringify(a1Causes));
 
           // effects_once and bodies_bounded: every normalize and shard step ran once, none before the unblock.
-          const shardKeys = new Set(
-            ["import", "rebuild"].flatMap((label) =>
+          const shardKeys = new Set([
+            ...["import", "rebuild"].flatMap((label) =>
               Array.from({ length: SHARDS }, (_, n) => `${label}:${String(n)}`),
             ),
-          );
+            ...Array.from({ length: EXPLODE_SHARDS }, (_, n) => `explode:${String(n)}`),
+          ]);
 
           await invariants.checkEffectsOnce(url, {
             normalize: new Set(["A1", "X2", "X3", "X4"]),
             shard: shardKeys,
-            collect: new Set(["import", "rebuild"]),
+            collect: new Set(["import", "explode", "rebuild"]),
             report: new Set([CATALOG_ID]),
           });
 
@@ -526,6 +569,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
 
           expectedStarts[invariants.pairKey("collect", "import")] = 1;
           expectedStarts[invariants.pairKey("collect", "rebuild")] = 1;
+          expectedStarts[invariants.pairKey("collect", "explode")] = 1;
           expectedStarts[invariants.pairKey("report", CATALOG_ID)] = 1;
           await invariants.checkBodyStarts(url, expectedStarts);
 
@@ -533,7 +577,7 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
           await invariants.checkOrigin(app, importRun, { kind: "SENT_BY_CALLER" });
           await invariants.checkOrigin(app, rebuildRun, { kind: "SENT_BY_CALLER" });
 
-          const importPositions: Record<string, number> = { A1: 1, X2: 2, X3: 3, shards: 4 };
+          const importPositions: Record<string, number> = { A1: 1, X2: 2, X3: 3, shards: 4, explode: 5 };
           const rebuildPositions: Record<string, number> = { shards: 1, X4: 2 };
 
           for (const [name, child] of children) {
@@ -558,5 +602,163 @@ describe("CMP-05 children quarantined by a deploy bug hold their parents until a
         });
       });
     }, 420_000);
+  }
+});
+
+describe("CMP-05 an escaping exception keeps open steps and children until a later cancel", () => {
+  for (const mode of MODES) {
+    test(`cmp_05_an_escaping_exception_keeps_open_steps_and_children_until_a_later_cancel [${mode}]`, async () => {
+      await harness.withScenario("cmp05_frontier", async ({ url, workers }) => {
+        const prog = program(mode);
+
+        const worker = workers.start(`catalog_import:${mode}`, {
+          name: "frontier",
+          env: { [BUILD_VARIABLE]: BUILD_FIXED },
+        });
+
+        await harness.openApp(prog.definitions, url, async (app) => {
+          await harness.liveWorkerId(app, worker.pid);
+          const labels = ["f1", "f2"] as const;
+          const runs = new Map<string, H.DurableRunRef<Item, Normalized, never>>();
+          const kids = new Map<string, H.DurableRunRef<Item, Normalized, never>>();
+
+          const runOf = (label: string): H.DurableRunRef<Item, Normalized, never> => {
+            const run = runs.get(label);
+
+            assert.ok(run !== undefined, `missing run ${label}`);
+
+            return run;
+          };
+
+          for (const label of labels) {
+            const started = await harness.whenRangeOpen(() => app.start(prog.frontier, { sku: label }));
+
+            assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+            if (started.kind !== "STARTED") {
+              return;
+            }
+
+            runs.set(label, started.run);
+            kids.set(label, await helpers.childRun(app, started.run, 2, prog.frontierKid, { what: `kid of ${label}` }));
+          }
+
+          await helpers.waitBodyKeys(url, "frontier_step", new Set(labels));
+
+          for (const label of labels) {
+            const sent = await app.signal(runOf(label), FrontierSignal, { label }, { matchKey: label });
+
+            assert.equal(sent.kind, "SIGNALED", JSON.stringify(sent));
+          }
+
+          await harness.waitUntil(
+            async () => {
+              for (const label of labels) {
+                if ((await quarantineOf(app, runOf(label))) === undefined) {
+                  return undefined;
+                }
+              }
+
+              return true;
+            },
+            { bound: harness.STEP_BOUND, what: "both frontier runs quarantined" },
+          );
+          // 2 s: time in which a product that stops the open work at the quarantine would have done it.
+          await new Promise((resolve) => setTimeout(resolve, 2_000));
+
+          const attemptsOfStep = async (label: string) => {
+            const read = (await readStep(app, runOf(label), 1, prog.frontierStep)) as {
+              readonly kind: string;
+              readonly value?: { readonly facts?: H.StepFacts };
+            };
+
+            const facts = read.value?.facts;
+
+            assert.ok(facts !== undefined && "run" in facts && facts.run.kind === "RUN", `${label}: ${JSON.stringify(read)}`);
+
+            if (facts === undefined || !("run" in facts) || facts.run.kind !== "RUN") {
+              throw new Error(JSON.stringify(read));
+            }
+
+            const ref = prog.frontierStep.ref(facts.run.run as H.TaskRunId);
+
+            return { facts, ref, attempts: await invariants.attempts(app, ref) };
+          };
+
+          for (const label of labels) {
+            const step = await attemptsOfStep(label);
+
+            // guarantee: D34p
+            assert.equal(step.facts.state, "OPEN", `open step of the quarantined run: ${label}: ${JSON.stringify(step.facts)}`);
+            const task = await app.state(step.ref);
+
+            // guarantee: D34p
+            assert.ok(
+              task.kind === "FOUND" && task.value.state.kind === "OPEN" && task.value.state.code === "RUNNING",
+              `open step of the quarantined run: ${label}: ${JSON.stringify(task)}`,
+            );
+            // guarantee: D34p
+            assert.ok(step.attempts.length === 1 && step.attempts[0]?.kind === "OPEN", `open step of the quarantined run: ${JSON.stringify(step.attempts)}`);
+            const kid = await app.state(childOf(kids, label));
+
+            // guarantee: D34p
+            assert.ok(
+              kid.kind === "FOUND" && kid.value.state.kind === "OPEN" && kid.value.state.code === "ACTIVE",
+              `child of the quarantined run: ${label}: ${JSON.stringify(kid)}`,
+            );
+          }
+
+          // f1 stops its running steps; f2 lets them finish.
+          const stop = await app.cancel(runOf("f1"), {
+            runningSteps: "STOP_RUNNING_STEPS",
+            reason: "stop frontier",
+          });
+
+          assert.equal(stop.kind, "APPLIED", JSON.stringify(stop));
+
+          const finish = await app.cancel(runOf("f2"), {
+            runningSteps: "LET_RUNNING_STEPS_FINISH",
+            reason: "finish frontier",
+          });
+
+          assert.equal(finish.kind, "APPLIED", JSON.stringify(finish));
+          await ledger.openGate(url, "frontier_step:f2");
+
+          for (const label of labels) {
+            const end = (await helpers.waitForEnd(app, runOf(label), { bound: END_BOUND })) as {
+              readonly kind: string;
+              readonly reason?: { readonly kind: string };
+            };
+
+            // guarantee: D34p
+            assert.ok(end.kind === "NOT_COMPLETED" && end.reason?.kind === "CANCELLED", `cancel of the quarantined run: ${JSON.stringify(end)}`);
+
+            const kidEnd = (await helpers.waitForEnd(app, childOf(kids, label), { bound: END_BOUND })) as {
+              readonly kind: string;
+              readonly reason?: { readonly kind: string; readonly code?: string };
+            };
+
+            // guarantee: D34p
+            assert.ok(kidEnd.reason?.code === "CANCELLED_BY_PARENT", `cancel of the quarantined run: ${label}: ${JSON.stringify(kidEnd)}`);
+          }
+
+          const stopped = await attemptsOfStep("f1");
+          const first = stopped.attempts[0];
+
+          // guarantee: D34p
+          assert.ok(first?.kind === "ENDED" && first.end.kind === "ATTEMPT_CANCELLED", `cancel of the quarantined run: ${JSON.stringify(stopped.attempts)}`);
+          const finished = (await ledger.effects(url)).filter((effect) => effect.effect === "frontier_step");
+
+          // guarantee: D34p
+          assert.deepEqual(finished.map((effect) => effect.key), ["f2"], `cancel of the quarantined run: ${JSON.stringify(finished)}`);
+          await invariants.checkEffectsOnce(url, { frontier_step: new Set(["f2"]) });
+          await invariants.checkBodyStarts(url, {
+            [invariants.pairKey("frontier_step", "f1")]: 1,
+            [invariants.pairKey("frontier_step", "f2")]: 1,
+          });
+          await invariants.checkNoStuckRun(app);
+        });
+      });
+    }, 240_000);
   }
 });

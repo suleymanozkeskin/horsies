@@ -1,14 +1,10 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """Scenario DUR-01 (durable): order fulfilment on live workers, a worker killed while one order sleeps and another ships."""
-
 from __future__ import annotations
-
 from datetime import datetime, timedelta, timezone
 from typing import Any, Final
-
 import psycopg
 import pytest
-
 import horsies
 from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
@@ -24,13 +20,17 @@ from tests.e2e.scenarios.helpers_a import (
     step_numbers_of_kind,
     step_record_times,
     suspended_in_step_of_kind,
+    task_status_within,
     wait_for_end,
     wait_for_open_step,
+    worker_state,
 )
 from tests.e2e.scenarios.helpers_f import wait_body_started
 from tests.e2e.scenarios.helpers_g import database_time
 from tests.e2e.scenarios.helpers_run_lock import run_lock_held, wait_for_step_at_rest
 from tests.e2e.scenarios.programs import signal_window as win
+from tests.e2e.scenarios.mix import send_task, start_run, task_step_run, wait_body_starts
+from tests.e2e.scenarios.programs import queue_claims as qc
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.gated import Label, gate_name
 from tests.e2e.scenarios.programs.orders import (
@@ -48,9 +48,8 @@ from tests.e2e.scenarios.programs.orders import (
     ship_gate,
 )
 from tests.ss_support import uuid_of
-
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in Mode]
-
+CLAIM_APPS: Final = 'tests.e2e.scenarios.programs.queue_claims'
 ORDERS: Final = {
     'A': OrderInput(order_id='A', inventory_busy_once=True, carrier_rejects=False, payment_window=PAID_ORDER_WINDOW),
     'B': OrderInput(order_id='B', inventory_busy_once=False, carrier_rejects=True, payment_window=PAID_ORDER_WINDOW),
@@ -58,7 +57,6 @@ ORDERS: Final = {
     'D': OrderInput(order_id='D', inventory_busy_once=False, carrier_rejects=False, payment_window=PAID_ORDER_WINDOW),
 }
 """A ships after one InventoryBusy; B is rejected by the carrier; C never gets a payment; D's ship attempt is lost."""
-
 # The specification of DUR-01, written out from the scenario (not read from the program under test).
 EXPECTED_EFFECTS: Final = {
     'reserve': {'A', 'B', 'C', 'D'},
@@ -108,7 +106,6 @@ def lost_attempt_is_recovered(facts: inv.AttemptTuple, worker: horsies.WorkerId,
     assert end.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, f'{subject}: {end}'
     # guarantee: D36p
     assert end.ended_by is horsies.EndedBy.RECOVERY, f'{subject}: {end}'
-    # guarantee: P8-2
     assert attempt.worker == worker, f'{subject}: lost on {attempt.worker}, the killed worker is {worker}'
 
 
@@ -149,7 +146,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
 
         await wait_until(cooling_off, bound=STEP_BOUND, what='A and B asleep in their cool-off')
         a_wake_ups = inv.events_of(await inv.history(app, runs['A']), horsies.WakeUpEndedEvent)
-        assert a_wake_ups and a_wake_ups[-1].ended_how is horsies.WakeUpEndCode.SUSPENDED, a_wake_ups
+        assert a_wake_ups and a_wake_ups[-1].ended_how is horsies.WakeUpEndCode.RE_ARMED, a_wake_ups
         assert a_wake_ups[-1].ended_at <= datetime.now(timezone.utc), a_wake_ups[-1]
         killed_pids = {p.pid for p in first.descendants()} | {first.pid}
         kill_time = datetime.now(timezone.utc)
@@ -229,7 +226,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         assert cause.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, cause
         lost_wake_ups = {order_id: await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False) for order_id, run in runs.items()}
         assert lost_wake_ups['A'] == 0, (
-            f"A's wake-up ended SUSPENDED before the kill (no seat held), so no wake-up of A reads WORKER_LOST: {lost_wake_ups}"
+            f"A's wake-up ended RE_ARMED before the kill (no seat held), so no wake-up of A reads WORKER_LOST: {lost_wake_ups}"
         )
 
         # A: reserve attempt 1 ended by the declared error INVENTORY_BUSY, attempt 2 completed.
@@ -383,4 +380,95 @@ async def test_dur_01_a_timer_wins_a_tie_with_a_signal(scenario: Scenario) -> No
         await inv.check_signals_once(
             app, run, [(horsies.SignalDelivery.BUFFERED, inv.SignalResolution.NOT_CONSUMED_AT_END)]
         )
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_dur_01_a_queued_step_that_a_killed_worker_claimed_and_never_began_waits_again_and_runs_once(
+    scenario: Scenario,
+) -> None:
+    prog = qc.program()
+    holder = scenario.workers.start(f'{CLAIM_APPS}:app_prefetch_long_lease', name='holder')
+    async with open_app(prog.definitions, scenario.url) as app:
+        holder_id = await live_worker_id(app, holder.pid)
+        await send_task(app, prog.hold, qc.HoldIn(key='h'))
+        await wait_body_starts(scenario.url, 'hold', 'h', 1)
+        run = await start_run(app, prog.run_quick, qc.ClaimIn(key='q'))
+        step = await task_step_run(app, run, 1, prog.quick)
+        claimed_status = await task_status_within(app, step, horsies.TaskRunStateCode.CLAIMED, bound=STEP_BOUND)
+        assert claimed_status == horsies.TaskRunOpen(code=horsies.TaskRunStateCode.CLAIMED), claimed_status
+        (claimed,) = await inv.attempts(app, step)
+        assert isinstance(claimed, horsies.AttemptOpen) and claimed.began_at is None, claimed
+
+        # The peer recovers the work of the killed worker and takes none of it, so the step keeps the state that the
+        # recovery gives it.
+        peer = scenario.workers.start(f'{CLAIM_APPS}:app_peer', name='peer')
+        await live_worker_id(app, peer.pid)
+        holder.kill_tree()
+        status = await task_status_within(app, step, horsies.TaskRunStateCode.WAITING, bound=STEP_BOUND)
+        # guarantee: D05p
+        assert status == horsies.TaskRunOpen(code=horsies.TaskRunStateCode.WAITING), status
+        assert await worker_state(app, holder_id) is horsies.WorkerStateCode.DECLARED_DEAD
+        # guarantee: D05p
+        assert await inv.attempts(app, step) == (), 'the claim of the killed worker is read as an attempt of the step'
+
+        last = scenario.workers.start(f'{CLAIM_APPS}:app_one_seat', name='last')
+        last_id = await live_worker_id(app, last.pid)
+        ledger.open_gate(scenario.url, qc.hold_gate('h'))
+        end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
+        assert end == horsies.Completed(qc.Claimed(key='q')), end
+        await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
+        (attempt,) = await inv.attempts(app, step)
+        # guarantee: D05p
+        assert isinstance(attempt, horsies.AttemptEnded) and attempt.number == 1, attempt
+        assert isinstance(attempt.end, horsies.AttemptCompleted) and attempt.worker == last_id, attempt
+        assert [(s.key, s.attempt) for s in ledger.body_starts(scenario.url, 'quick')] == [('q', 1)]
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_dur_01_an_err_return_stops_the_open_steps_before_the_run_fails(scenario: Scenario) -> None:
+    from tests.e2e.scenarios.programs.orders import OrderRef
+
+    prog = program(Mode.SHARED_ASYNC)
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.orders:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        started = await when_range_open(lambda: app.start(prog.err_after_start, OrderRef(order_id='E1')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+
+        async def step_standing() -> bool | None:
+            return (
+                True
+                if any(s.body == 'open_step' and s.key == 'E1' for s in ledger.body_starts(scenario.url))
+                else None
+            )
+
+        await wait_until(step_standing, bound=STEP_BOUND, what='open_step standing at its gate')
+        signaled = await app.signal(run, PaymentConfirmed(payment_id='pay-E1'), match_key='E1')
+        assert isinstance(signaled, horsies.Signaled), signaled
+        end = await wait_for_end(app, run, bound=STEP_BOUND)
+        # guarantee: D36p
+        assert end == ShippingFailed(order_id='E1'), end
+        step_id = await inv.step_run_id(app, run, 1, prog.open_step)
+        assert step_id is not None
+        step_ref = prog.open_step.ref(step_id)
+        step_end = await wait_for_end(app, step_ref, bound=STEP_BOUND)
+        # guarantee: D36p
+        assert (
+            isinstance(step_end, horsies.NotCompleted)
+            and isinstance(step_end.reason, horsies.Cancelled)
+            and step_end.reason.code is horsies.CancelCause.CANCELLED_BY_WORKFLOW_ENDING
+        ), step_end
+        effects = [(e.effect, e.key) for e in ledger.effects(scenario.url)]
+        assert ('open_step', 'E1') not in effects, effects
+        assert ('open_step_stop', f'E1:{horsies.StopCause.WORKFLOW_RUN_ENDING.value}') in effects, effects
+        run_events = await inv.history(app, run)
+        run_ended_at = next(at for at, e in run_events if isinstance(e, horsies.WorkflowRunEndedEvent))
+        step_attempts = await inv.attempts(app, step_ref)
+        assert len(step_attempts) == 1 and isinstance(step_attempts[0], horsies.AttemptEnded), step_attempts
+        # guarantee: D36p
+        assert step_attempts[0].end.ended_at <= run_ended_at, (step_attempts[0].end.ended_at, run_ended_at)
         await inv.check_no_stuck_run(app)

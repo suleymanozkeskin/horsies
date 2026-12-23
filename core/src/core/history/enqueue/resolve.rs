@@ -23,10 +23,11 @@ use uuid::Uuid;
 use crate::broker::core_rows::RowDecodeError;
 use crate::broker::enqueue_task::{SendMode, SendTaskError, ADMIT_ID_RANGES};
 use crate::broker::error::BrokerError;
-use crate::core::defaults::{MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM};
+use crate::core::defaults::STORED_VALUE_MAXIMUM;
 use crate::core::history::enqueue::{
     PreparedTaskSend, SendValidationError, TaskSendDeadline, TaskSendDue,
 };
+use crate::core::history::identity::call_clock::{CallClock, IdTimeTooFar};
 use crate::core::history::identity::uuid7::uuid7_birth_at;
 use crate::core::width::item_index_i32;
 use crate::workflow_engine::limit_keying::RegisteredRunLimit;
@@ -111,10 +112,9 @@ fn check_item(
     item: &PreparedTaskSend,
     total_stored_bytes: &mut usize,
     mode: SendMode,
-    db_now: DateTime<Utc>,
+    db_now: CallClock,
     stored_limit: usize,
 ) -> Result<(), SendTaskError> {
-    let max_skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS);
     if item.encoded_input.len() > stored_limit {
         return Err(SendTaskError::ValueOverRegisteredLimit {
             item_index: idx,
@@ -137,19 +137,16 @@ fn check_item(
         .into());
     };
     if mode == SendMode::Fresh {
-        let diff = if id_time >= db_now {
-            id_time - db_now
-        } else {
-            db_now - id_time
-        };
-        if diff > max_skew {
-            return Err(SendTaskError::ClientClockSkewTooLarge {
-                item_index: idx,
-                task_run_id: item.task_run_id,
-                id_time,
-                db_now,
-            });
-        }
+        db_now
+            .check_id_time(id_time)
+            .map_err(
+                |IdTimeTooFar { from }| SendTaskError::ClientClockSkewTooLarge {
+                    item_index: idx,
+                    task_run_id: item.task_run_id,
+                    id_time,
+                    db_now: from,
+                },
+            )?;
     }
 
     Ok(())
@@ -162,7 +159,7 @@ fn check_item(
 pub(crate) fn check_sizes_and_skew(
     items: &[PreparedTaskSend],
     mode: SendMode,
-    db_now: DateTime<Utc>,
+    db_now: CallClock,
     stored_limit: usize,
 ) -> Result<(), SendTaskError> {
     let mut total_stored_bytes: usize = 0;
@@ -180,7 +177,9 @@ pub(crate) fn check_sizes_and_skew(
 }
 
 /// The due time and the deadline of each item, after the size, clock skew,
-/// due time and deadline checks. Pure.
+/// due time and deadline checks. A due time and a delay count from the time of
+/// the call ([`CallClock::counts_from`]), which can be long after the start of
+/// its transaction. Pure.
 ///
 /// Errors: the [`SendTaskError`] of the first item that fails a check.
 #[expect(
@@ -190,9 +189,10 @@ pub(crate) fn check_sizes_and_skew(
 pub(crate) fn resolve_item_timings(
     items: &[PreparedTaskSend],
     mode: SendMode,
-    db_now: DateTime<Utc>,
+    db_now: CallClock,
     stored_limit: usize,
 ) -> Result<Vec<ResolvedTiming>, SendTaskError> {
+    let called_at = db_now.counts_from();
     let mut total_stored_bytes: usize = 0;
     let mut resolved_times: Vec<ResolvedTiming> = Vec::with_capacity(items.len());
 
@@ -207,7 +207,7 @@ pub(crate) fn resolve_item_timings(
         )?;
 
         let due_at = match item.due {
-            TaskSendDue::Immediate => db_now,
+            TaskSendDue::Immediate => called_at,
             TaskSendDue::At(at) => at,
             TaskSendDue::AfterDelay(delay) => {
                 let delta = ChronoDuration::from_std(delay).map_err(|_| {
@@ -215,7 +215,7 @@ pub(crate) fn resolve_item_timings(
                         delay_secs: delay.as_secs(),
                     }
                 })?;
-                match db_now.checked_add_signed(delta) {
+                match called_at.checked_add_signed(delta) {
                     Some(ts) => ts,
                     None => {
                         return Err(SendValidationError::DueTimeOverMaximum {
@@ -226,7 +226,7 @@ pub(crate) fn resolve_item_timings(
                 }
             }
         };
-        let is_delayed = due_at > db_now;
+        let is_delayed = due_at > called_at;
 
         let (resolved_deadline, deadline_scope) = match item.deadline {
             None => (None, None),
@@ -294,7 +294,7 @@ pub(crate) fn period_requests(
                 period_ids.push(item.task_run_id);
             }
             Some((1, 2)) => {
-                // Forever class: single permanent leaf, always open.
+                // A forever class has no range: `refuse_unopened_classes` checks it.
             }
             _ => {
                 return Err(SendTaskError::RetentionClassNotRegistered {
@@ -310,6 +310,38 @@ pub(crate) fn period_requests(
         classes: period_classes,
         ids: period_ids,
     })
+}
+
+/// The forever classes of `class_kinds`. Pure.
+pub(crate) fn forever_classes(class_kinds: &HashMap<i16, (i16, i16)>) -> BTreeSet<i16> {
+    class_kinds
+        .iter()
+        .filter(|(_class, kind)| **kind == (1, 2))
+        .map(|(class, _kind)| *class)
+        .collect()
+}
+
+/// Refuses the first item whose class is in `unopened`, the forever classes
+/// whose partitions do not exist yet. A forever class has no range, so the
+/// refusal names none: the next coverage pass opens the class. Pure.
+///
+/// Errors: [`SendTaskError::IdRangeNotOpen`].
+pub(crate) fn refuse_unopened_classes(
+    items: &[PreparedTaskSend],
+    unopened: &BTreeSet<i16>,
+) -> Result<(), SendTaskError> {
+    let refused = items
+        .iter()
+        .enumerate()
+        .find(|(_index, item)| unopened.contains(&item.retention_class_id));
+    match refused {
+        Some((item_index, item)) => Err(SendTaskError::IdRangeNotOpen {
+            item_index,
+            retention_class_id: item.retention_class_id,
+            range_id: None,
+        }),
+        None => Ok(()),
+    }
 }
 
 /// The failure of the first item whose period range is not open.

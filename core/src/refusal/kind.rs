@@ -103,12 +103,11 @@ pub enum RefusalKind {
     },
     /// The idempotency key names a run made from another request. `existing` is that run.
     KeyConflict { existing: RunId },
-    /// A typed reference names a run of another definition. `found` is the definition of the run.
+    /// The run is a run of another definition than the call names: another name than the ref holds, or a graph where
+    /// the call takes a run of a durable function. `found` is the definition of the run.
     RunOfAnotherDefinition { found: NamedTarget },
     /// The task run is a step of a workflow run; the call applies to the workflow run.
     TaskRunIsStepOfWorkflowRun { workflow_run: WorkflowRunId },
-    /// A graph run refuses an end request.
-    GraphRunRefusesEndRequest,
     /// The signal dedup key was used by another signal, sent at `first_sent_at`.
     SignalDedupKeyConflict { first_sent_at: DateTime<Utc> },
     /// A schedule with this name exists.
@@ -172,8 +171,6 @@ pub enum RefusalKind {
     CommandOnOwnRun,
     /// A new segment was asked for while `open_steps` steps are open.
     NewSegmentWithOpenSteps { open_steps: u32 },
-    /// A graph run cannot move to another version.
-    VersionMoveOfGraphRun,
     /// The version move changes the run limit of the run.
     VersionMoveChangesRunLimit,
     /// The version move drops a buffered signal.
@@ -254,7 +251,6 @@ impl RefusalKind {
             Self::KeyConflict { .. } => RefusalCode::KeyConflict,
             Self::RunOfAnotherDefinition { .. } => RefusalCode::RunOfAnotherDefinition,
             Self::TaskRunIsStepOfWorkflowRun { .. } => RefusalCode::TaskRunIsStepOfWorkflowRun,
-            Self::GraphRunRefusesEndRequest => RefusalCode::GraphRunRefusesEndRequest,
             Self::SignalDedupKeyConflict { .. } => RefusalCode::SignalDedupKeyConflict,
             Self::ScheduleNameTaken => RefusalCode::ScheduleNameTaken,
             Self::RunNotFound => RefusalCode::RunNotFound,
@@ -285,7 +281,6 @@ impl RefusalKind {
             Self::WaitTargetRunsInsideWakeUp => RefusalCode::WaitTargetRunsInsideWakeUp,
             Self::CommandOnOwnRun => RefusalCode::CommandOnOwnRun,
             Self::NewSegmentWithOpenSteps { .. } => RefusalCode::NewSegmentWithOpenSteps,
-            Self::VersionMoveOfGraphRun => RefusalCode::VersionMoveOfGraphRun,
             Self::VersionMoveChangesRunLimit => RefusalCode::VersionMoveChangesRunLimit,
             Self::VersionMoveDropsBufferedSignal { .. } => {
                 RefusalCode::VersionMoveDropsBufferedSignal
@@ -327,7 +322,6 @@ impl RefusalKind {
             Self::KeyConflict { .. }
             | Self::RunOfAnotherDefinition { .. }
             | Self::TaskRunIsStepOfWorkflowRun { .. }
-            | Self::GraphRunRefusesEndRequest
             | Self::SignalDedupKeyConflict { .. }
             | Self::ScheduleNameTaken
             | Self::StepLimitReached { .. }
@@ -336,7 +330,6 @@ impl RefusalKind {
             | Self::WaitTargetRunsInsideWakeUp
             | Self::CommandOnOwnRun
             | Self::NewSegmentWithOpenSteps { .. }
-            | Self::VersionMoveOfGraphRun
             | Self::VersionMoveChangesRunLimit
             | Self::VersionMoveDropsBufferedSignal { .. }
             | Self::FireTimeTakenByAnotherRun { .. }

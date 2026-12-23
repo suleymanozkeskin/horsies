@@ -137,7 +137,14 @@ impl Pair for EndReap {
         Box::pin(async move {
             let mut failed = worker_failures(&ends[WORKER_SESSION.0]);
             let reaped = match &ends[REAPER_SESSION.0] {
-                SessionEnd::Returned(Outcome::Reaper(Ok(_))) => true,
+                SessionEnd::Returned(Outcome::Reaper(Ok(report))) => {
+                    let failure = report.failed_releases.first();
+                    failed.extend(
+                        failure
+                            .map(|release| format!("reaper: a release failed: {}", release.cause)),
+                    );
+                    failure.is_none()
+                }
                 SessionEnd::Returned(Outcome::Reaper(Err(error))) => {
                     failed.push(format!("reaper: the reap failed: {}", error_summary(error)));
                     false
@@ -234,6 +241,9 @@ async fn begun_attempt(fx: &TaskSendFixture, observer: &Client, tag: &str) -> At
 /// retry it once.
 #[tokio::test]
 async fn a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let observer = connect(fx.pool.url()).await;
     register_built_in_codes(&observer).await;

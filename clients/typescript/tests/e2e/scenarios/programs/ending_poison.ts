@@ -3,7 +3,7 @@
 // A worker whose `wakeUpCrashLimit` is 1 serves the durable function `ver02_ending_poison`. The body runs the inline
 // step `ver02_ending_poison_step`, which records its start, waits at the gate `ending_poison`, then kills its own
 // process with SIGKILL. The test cancels the run with LET_RUNNING_STEPS_FINISH while the step waits at the gate, opens
-// the gate, and expects the crash to quarantine the run while ending. The run end hook `ver02_ending_hook` starts only
+// the gate, and expects the run to end: the crash of a body that a cancel met does not count. The run end hook `ver02_ending_hook` starts only
 // at the final end.
 
 import {
@@ -44,11 +44,14 @@ export const INLINE_TIMEOUT = Duration.seconds(45);
 /** The inline step's timeout: below the wake-up time limit (60 s). */
 
 export const ENDING_CRASH_LIMIT = 1;
-/** One crash in the ending state reaches the limit and quarantines the run while ending. */
+/** One crash reaches the limit. It quarantines an active run, and not a run that a cancel ends. */
 
 export const ISOLATED_PROCESSES = 2;
 export const SEATS_PER_SHARED_PROCESS = 4;
 export const GATE = "ending_poison";
+
+/** A worker with this variable set to `1` runs the fixed build: the inline step returns and kills nothing. */
+export const FIX_VARIABLE = "HORSIES_E2E_ENDING_POISON_FIX";
 export const LABEL = "ending";
 
 export const EndingNote = defineSignal({
@@ -126,6 +129,10 @@ export function program(mode: Mode): Program {
 
     if (closed !== undefined) {
       throw new Error(`ending_poison ${value.label}: the gate ${closed.gate} was never opened`);
+    }
+
+    if (process.env[FIX_VARIABLE] === "1") {
+      return ok({ label: value.label });
     }
 
     process.kill(process.pid, "SIGKILL");

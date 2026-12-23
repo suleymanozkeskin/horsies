@@ -4,9 +4,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use horsies::{
-    AttemptFacts, DurableRunEndReason, Origin, PauseReason, RunEndKind, RunId, SignalOutcome,
-    StartOutcome, StateChangeCause, StepFacts, StepKind, StepRun, WaitAnswer, WaitError,
-    WakeUpEndCode, WorkflowRef, WorkflowRunEndCancel, WorkflowRunEvent, WorkflowRunStatus,
+    AttemptFacts, DurableRunEndReason, FeedEvent, Origin, PauseReason, RunEndKind, RunId,
+    SignalOutcome, StartOutcome, StateChangeCause, StepFacts, StepKind, StepRun, WaitAnswer,
+    WaitError, WakeUpEndCode, WorkflowRef, WorkflowRunEndCancel, WorkflowRunEvent,
+    WorkflowRunStatus,
 };
 use horsies_e2e::harness::{
     Scenario, live_worker_id, producer, wait_for_workers, wait_until, when_range_open,
@@ -17,6 +18,8 @@ use horsies_e2e::invariants::{
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use horsies_e2e::lost_sessions::HeldWrites;
+use horsies_e2e::obs_ver_helpers::{feed_event_run_text, feed_since, watch_feed};
 use horsies_e2e::programs::fleet::{
     self as program, Done, Label, MemberRef, Supervised, SupervisorRef, Wake,
 };
@@ -227,6 +230,7 @@ async fn run_fleet(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool
     )
     .expect("the app");
     let killed_worker = live_worker_id(&app, scenario.workers.pid(first)).await;
+    let feed_start = watch_feed(&app, "ctl06").await;
     let root = start_supervisor(&app, mode, supervisor_signals, inline_checkpoint).await;
     let sweeper = member_ref(&app, &root, program::SWEEPER_STEP, program::sweeper_ref).await;
     let listener = member_ref(&app, &root, program::LISTENER_STEP, program::listener_ref).await;
@@ -372,6 +376,70 @@ async fn run_fleet(mode: Mode, supervisor_signals: bool, inline_checkpoint: bool
         );
     }
 
+    let fed = feed_since(&app, "ctl06", &feed_start).await;
+    let watched = |event: &WorkflowRunEvent| {
+        matches!(
+            event,
+            WorkflowRunEvent::StateChanged { .. }
+                | WorkflowRunEvent::CommandApplied { .. }
+                | WorkflowRunEvent::EndRequested { .. }
+        )
+    };
+    let histories = [
+        (root.id(), invariants::history(&app, &root).await),
+        (sweeper.id(), invariants::history(&app, &sweeper).await),
+        (listener.id(), invariants::history(&app, &listener).await),
+        (idler.id(), invariants::history(&app, &idler).await),
+    ];
+    for (run, history) in &histories {
+        let in_feed: Vec<&WorkflowRunEvent> = fed
+            .iter()
+            .filter_map(|event| match event {
+                FeedEvent::WorkflowRun(event) if watched(event) => Some(event),
+                _ => None,
+            })
+            .filter(|event| {
+                feed_event_run_text(&FeedEvent::WorkflowRun((*event).clone()))
+                    == Some(run.to_string())
+            })
+            .collect();
+        let in_history: Vec<&WorkflowRunEvent> = history
+            .iter()
+            .map(|row| &row.event)
+            .filter(|event| watched(event))
+            .collect();
+        // Each kind keeps its order in both; the feed has no order between kinds that the history must share.
+        for kind in ["StateChanged", "CommandApplied", "EndRequested"] {
+            let of_kind = |events: &[&WorkflowRunEvent]| -> Vec<WorkflowRunEvent> {
+                events
+                    .iter()
+                    .filter(|event| format!("{event:?}").starts_with(kind))
+                    .map(|event| (*event).clone())
+                    .collect()
+            };
+            // guarantee: E11p
+            assert_eq!(
+                of_kind(&in_feed),
+                of_kind(&in_history),
+                "feed fleet records: {run} {kind}"
+            );
+        }
+    }
+    let end_requests: Vec<String> = fed
+        .iter()
+        .filter_map(|event| match event {
+            FeedEvent::WorkflowRun(WorkflowRunEvent::EndRequested { run, .. }) => {
+                Some(run.to_string())
+            }
+            _ => None,
+        })
+        .collect();
+    // guarantee: E11p
+    assert_eq!(
+        end_requests,
+        vec![idler.id().to_string()],
+        "feed fleet records"
+    );
     // crash_traceable: the wake-up that held the inline step was lost with the killed worker.
     let lost = invariants::history(&app, &root)
         .await
@@ -592,6 +660,94 @@ async fn ctl_06_the_history_of_a_run_that_another_run_commanded_is_readable() {
             .count(),
         1,
         "idler state changes: {idler_causes:?}"
+    );
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+/// The write of the end request of the supervisor waits for a lock that the test holds; then the server ends its
+/// session. The next wake-up requests the end again. The child process of the broken wake-up lives on: the step of the
+/// listener, which stands in the same process, keeps its attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ctl_06_a_connection_that_breaks_while_an_end_request_is_written_costs_only_that_wake_up() {
+    let mode = Mode::SharedAsync;
+    let mut scenario = Scenario::start(WORKER, "ctl06endreq")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let _worker = scenario
+        .workers
+        .start(selection(mode, false, false), "w1", &[])
+        .expect("the worker starts");
+    let app = producer(program::definitions(mode, false, false), &url).expect("the app");
+    wait_for_workers(&app, 1).await;
+    let root = start_supervisor(&app, mode, false, false).await;
+    let listener = member_ref(&app, &root, program::LISTENER_STEP, program::listener_ref).await;
+    let idler = member_ref(&app, &root, program::IDLER_STEP, program::idler_ref).await;
+    let sent = app
+        .signal(
+            &listener,
+            program::WAKE.with(Wake {
+                note: "caller".to_owned(),
+            }),
+        )
+        .await;
+    match sent {
+        SignalOutcome::Signaled(_) => {}
+        other => panic!("Wake signal: {other:?}"),
+    }
+    wait_for_checkpoint(&app, &url, &root).await;
+    wait_for_starts(&app, &root, &url, "hold", LISTENER, 1).await;
+    // The end request is the only signal that is written from here on.
+    let held = HeldWrites::hold(&url, "horsies_workflow_run_signals").await;
+    ledger::open_gate(&url, &format!("checkpoint:{LABEL}"))
+        .await
+        .expect("open checkpoint gate");
+    held.end_waiting_session("horsies_workflow_run_signals")
+        .await;
+    held.release().await;
+
+    let end = wait_for_end(&app, &root, STEP_BOUND).await;
+    let expected = Supervised {
+        label: LABEL.to_owned(),
+        listener_status: "woken".to_owned(),
+    };
+    // The supervisor returns this only when its end request was answered.
+    // guarantee: O11p
+    assert_eq!(
+        end.as_ref().ok(),
+        Some(&expected),
+        "supervisor end: {end:?}"
+    );
+    let requested = invariants::history(&app, &idler)
+        .await
+        .iter()
+        .filter(|row| matches!(row.event, WorkflowRunEvent::EndRequested { .. }))
+        .count();
+    // guarantee: O11p
+    assert_eq!(
+        requested, 1,
+        "the end request was recorded {requested} times"
+    );
+    let history = invariants::history(&app, &root).await;
+    let _generations = invariants::check_wake_ups_serial(&history, &root);
+    // guarantee: O11p
+    assert!(
+        history.iter().all(|row| !matches!(
+            row.event,
+            WorkflowRunEvent::WakeUpEnded {
+                exit_kind: Some(_),
+                ..
+            }
+        )),
+        "a lost connection ended a child process: {history:?}"
+    );
+    let holds = invariants::ledger_starts(&url, Some("hold")).await;
+    // guarantee: O11p
+    assert_eq!(
+        holds.iter().filter(|start| start.key == LISTENER).count(),
+        1,
+        "the listener lost its step with the connection of another run: {holds:?}"
     );
     app.close().await;
     scenario.finish().expect("no child process leaked");

@@ -22,8 +22,6 @@ export const MADE_UP_FACT_ALLOWED: Readonly<Record<string, readonly AllowedMadeU
   "engine/context.ts": [
     { text: "def._signature.errors ?? []", reason: NO_ERRORS },
     { text: "def?._signature?.errors ?? []", reason: NO_ERRORS },
-    { text: "options.runningSteps ?? \"STOP_RUNNING_STEPS\"", reason: API_DEFAULT },
-    { text: "options.scope ?? \"STOP_IF_RUNNING\"", reason: API_DEFAULT },
     { text: "options?.onSignal ?? []", reason: API_DEFAULT },
     { text: "out.errorMessage ?? \"recorded value too large\"", reason: LOCAL_DETAIL },
   ],

@@ -5,10 +5,10 @@
 //! - Waits through pause and every quarantine: only an end (completed,
 //!   failed, cancelled, expired) answers; a run that is open when the limit
 //!   passes answers `TimedOut` with its state then.
-//! - Wakes at the `run_done` notice that the end of a workflow run owes with
-//!   the run id as payload, filtered to this run, and reads again at each
-//!   bounded slice (`DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE`) when no listener is
-//!   given or the listener stops.
+//! - Reads again at the `run_done` notice that the end of a workflow run owes
+//!   with the run id as payload, and at each bounded slice
+//!   (`DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE`), which alone wakes a wait with no
+//!   listener or while its LISTEN hangs ([`crate::broker::wait_wakes`]).
 //! - Holds no pooled connection across a wait: each read checks one out and
 //!   returns it.
 
@@ -27,21 +27,24 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::process_listener::{fixed_channel, ProcessListener, RUN_DONE_CHANNEL};
+use crate::broker::good_reads::GoodReads;
+use crate::broker::process_listener::{ProcessListener, RUN_DONE_CHANNEL};
 use crate::broker::wait_limit::WaitLimit;
+use crate::broker::wait_wakes::{NextRead, Rereads, WaitPace};
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome,
     WorkflowRunDetail,
 };
 use crate::catalog::{WorkflowRunState, WorkflowRunStateCode};
 use crate::core::value_codec::ValueCodec;
-use crate::db::{CorePool, PayloadFilter, WakeEvent, WakeSubscription};
+use crate::db::CorePool;
 
 mod change;
 
 pub use change::{
     wait_workflow_run_change, ChangeAfter, ChangeSeen, ChangeToken, ChangeTokenRefused,
-    ChangeWaitError, ChangeWaitOutcome, ChangeWaitRequest, ChangeWaitedFact, CHANGE_TOKEN_BYTES,
+    ChangeWaitError, ChangeWaitOutcome, ChangeWaitRequest, ChangeWaitedFact, NotedReads,
+    CHANGE_TOKEN_BYTES,
 };
 
 /// The slice of a wait between two reads when no notice arrives.
@@ -53,7 +56,7 @@ pub const MIN_WORKFLOW_WAIT_REPOLL_SLICE: Duration = Duration::from_millis(10);
 /// The options of [`wait_workflow_run_end`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkflowWaitOptions {
-    /// The longest wait (`None`: no limit; zero is refused before any read).
+    /// The longest wait (`None`: no limit; zero reads once).
     pub max_wait: Option<Duration>,
     /// The run's retention class when the caller knows it (one leaf read).
     pub known_retention_class_id: Option<i16>,
@@ -62,6 +65,8 @@ pub struct WorkflowWaitOptions {
     /// The name of the workflow that the run must be a run of; `None` accepts
     /// any workflow. A run of another workflow ends the wait at its first read.
     pub expected_workflow_name: Option<String>,
+    /// Where the wait notes each read that answered.
+    pub good_reads: GoodReads,
 }
 
 impl Default for WorkflowWaitOptions {
@@ -71,6 +76,7 @@ impl Default for WorkflowWaitOptions {
             known_retention_class_id: None,
             repoll_slice: DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE,
             expected_workflow_name: None,
+            good_reads: GoodReads::default(),
         }
     }
 }
@@ -116,10 +122,10 @@ enum Probe {
     OfAnotherDefinition(String),
 }
 
-/// Waits for the end of `workflow_run_id`: reads, subscribes to the run end
-/// notice, reads again (no end is lost between the first read and the
-/// subscription), then reads at each notice or slice until the end or the
-/// limit.
+/// Waits for the end of `workflow_run_id`: reads, and reads again when the
+/// subscription to the run end notice is made (no end is lost between the
+/// first read and the subscription), at each notice and at each slice, until
+/// the end or the limit. The last read begins at the limit.
 ///
 /// Errors: a failed read.
 pub async fn wait_workflow_run_end(
@@ -131,10 +137,11 @@ pub async fn wait_workflow_run_end(
     codec: Option<&dyn ValueCodec>,
 ) -> Result<WorkflowWaitOutcome, WorkflowWaitError> {
     let limit = WaitLimit::parse(options.max_wait);
-    let deadline = limit.deadline_from(Instant::now());
+    let first_read_at = Instant::now();
     let known_class = options.known_retention_class_id;
     let expected = options.expected_workflow_name.as_deref();
     let first = probe(pool, log, workflow_run_id, known_class, codec, expected).await?;
+    options.good_reads.note();
     let (class, state) = match first {
         Probe::Ended(detail) => return Ok(WorkflowWaitOutcome::Ended(detail)),
         Probe::OfAnotherDefinition(found_name) => {
@@ -163,30 +170,20 @@ pub async fn wait_workflow_run_end(
         known_class: class,
         last_state: state,
     };
-    let mut subscription = match listener {
-        Some(listener) => subscribe_run_done(listener, workflow_run_id, deadline).await,
-        None => Subscription::None,
+    let pace = WaitPace {
+        first_read_at,
+        deadline: limit.deadline_from(first_read_at),
+        slice: options.repoll_slice.max(MIN_WORKFLOW_WAIT_REPOLL_SLICE),
     };
-    match subscription {
-        Subscription::LimitPassed => return Ok(wait.timed_out()),
-        Subscription::Listening(_) => {
-            if let Some(answer) = wait.read().await? {
-                return Ok(answer);
-            }
-        }
-        Subscription::None => {}
-    }
-    let slice = options.repoll_slice.max(MIN_WORKFLOW_WAIT_REPOLL_SLICE);
+    let mut rereads = Rereads::of_run(listener, workflow_run_id, &[RUN_DONE_CHANNEL], pace);
     loop {
-        let wait_for = match deadline {
-            Some(at) => match at.checked_duration_since(Instant::now()) {
-                Some(left) if !left.is_zero() => left.min(slice),
-                Some(_) | None => return Ok(wait.timed_out()),
-            },
-            None => slice,
-        };
-        subscription = wait_one_slice(subscription, wait_for).await;
-        if let Some(answer) = wait.read().await? {
+        match rereads.next().await {
+            NextRead::Due => {}
+            NextRead::LimitPassed => return Ok(wait.timed_out()),
+        }
+        let read = wait.read().await?;
+        options.good_reads.note();
+        if let Some(answer) = read {
             return Ok(answer);
         }
     }
@@ -283,58 +280,6 @@ async fn probe(
             state: detail.run.state_code,
         },
     })
-}
-
-/// The run end notices of a wait.
-enum Subscription {
-    /// Notices of this run arrive.
-    Listening(WakeSubscription),
-    /// No listener, or it stopped: the wait reads at each slice.
-    None,
-    /// The wait limit passed while the subscription was made.
-    LimitPassed,
-}
-
-/// Subscribes to the run end notices of one run, within the wait's limit. A
-/// listener that refuses the subscription leaves the wait on its slices.
-async fn subscribe_run_done(
-    listener: &ProcessListener,
-    workflow_run_id: Uuid,
-    deadline: Option<Instant>,
-) -> Subscription {
-    let channel = fixed_channel(RUN_DONE_CHANNEL);
-    let filter = PayloadFilter::Payload(workflow_run_id.to_string());
-    let subscribe = listener.subscribe_wake(channel, filter);
-    let subscribed = match deadline {
-        None => subscribe.await,
-        Some(at) => match tokio::time::timeout_at(at, subscribe).await {
-            Ok(subscribed) => subscribed,
-            Err(_elapsed) => return Subscription::LimitPassed,
-        },
-    };
-    match subscribed {
-        Ok(subscription) => Subscription::Listening(subscription),
-        Err(_refused) => Subscription::None,
-    }
-}
-
-/// Waits one slice, or less when a notice of the run arrives.
-async fn wait_one_slice(subscription: Subscription, wait_for: Duration) -> Subscription {
-    match subscription {
-        Subscription::Listening(wake) => {
-            tokio::select! {
-                event = wake.recv() => match event {
-                    WakeEvent::Notified | WakeEvent::Gap => Subscription::Listening(wake),
-                    WakeEvent::Stopped => Subscription::None,
-                },
-                () = tokio::time::sleep(wait_for) => Subscription::Listening(wake),
-            }
-        }
-        Subscription::None | Subscription::LimitPassed => {
-            tokio::time::sleep(wait_for).await;
-            Subscription::None
-        }
-    }
 }
 
 #[cfg(test)]

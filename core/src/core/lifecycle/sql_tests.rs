@@ -24,11 +24,11 @@ async fn seed_task_fixtures(database: &TestDatabase) -> CoveredTaskRange {
             INSERT INTO horsies.horsies_workers (
                 worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at,
                 drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities,
-                schema_version
+                schema_version, death_span, claim_lease
             )
             VALUES (
                 1, 0, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL,
-                NULL, NULL, 1001, 'test-host', 'test-worker', '\\x00', 1
+                NULL, NULL, 1001, 'test-host', 'test-worker', '\\x00', 1, interval '185 seconds', interval '60 seconds'
             );
 
             INSERT INTO horsies.horsies_retention_classes (retention_class_id, family, kind, period_days, leaf_days)
@@ -581,6 +581,44 @@ async fn end_task_run_retry_writes_superseded_attempt_and_requeues_waiting_entry
         )),
         "a superseded attempt packs its failure code: {events:?}"
     );
+}
+
+/// A place is free again one hour after its take. A holder that ends before it may
+/// use the place costs the next one no further hour.
+#[tokio::test]
+async fn a_limit_place_that_was_never_used_is_free_from_its_old_time() {
+    const ARRIVE: &str = "SELECT due_at FROM horsies.horsies_run_limit_arrive_locked( \
+                              4, $1, $2, 1::smallint, 1::smallint)";
+    const END: &str = "SELECT horsies.horsies_run_limit_move_place_locked(4, $1, $2)";
+    let database = TestDatabase::create().await;
+    let _covered = seed_task_fixtures(&database).await;
+    let client = database.client();
+    client
+        .batch_execute(
+            "INSERT INTO horsies.horsies_run_limits \
+                 (run_limit_id, max_open, place_reuse_after, when_full, name, initial_max_open) \
+             VALUES (4, 1, interval '1 hour', 1, 'lim.rate', 1)",
+        )
+        .await
+        .expect("a limit with a reuse delay");
+    let key = Uuid::new_v4();
+    let used = new_covered_task_id();
+    let _now = client
+        .query_one(ARRIVE, &[&key, &used])
+        .await
+        .expect("holds");
+    let _ended = client.query_one(END, &[&key, &used]).await.expect("ends");
+
+    let mut free_from: Vec<Option<DateTime<Utc>>> = Vec::new();
+    for _never_used in 0..3 {
+        let member = new_covered_task_id();
+        let arrival = client.query_one(ARRIVE, &[&key, &member]).await;
+        free_from.push(arrival.expect("holds from later").get(0));
+        let _ended = client.query_one(END, &[&key, &member]).await.expect("ends");
+    }
+
+    let first = free_from[0].expect("the place is in its reuse delay");
+    assert_eq!(free_from, vec![Some(first); 3]);
 }
 
 #[tokio::test]

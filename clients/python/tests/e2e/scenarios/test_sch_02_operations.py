@@ -77,13 +77,32 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
         assert [f.fire_time for f in during] == [f.fire_time for f in before], 'a fire while the schedule was paused'
         state = await app.schedules.state('nightly')
         assert isinstance(state, horsies.Found) and state.value.state is horsies.ScheduleStateCode.PAUSED, state
+        # A restart of both schedulers keeps the paused state and fires nothing during the pause window.
+        for worker in workers:
+            worker.terminate()
+        workers = [scenario.workers.start(locator, name='w3'), scenario.workers.start(locator, name='w4')]
+        for worker in workers:
+            await live_worker_id(app, worker.pid)
+        restarted_at = await database_time(app)
+
+        async def tick_after_the_restart() -> bool | None:
+            return True if any(f.fire_time > restarted_at for f in await fires_of(app, 'tick')) else None
+
+        await wait_until(tick_after_the_restart, bound=STEP_BOUND, what='a tick fire by a restarted scheduler')
+        await pass_database_time(app, 3 * NIGHTLY_EVERY, 'paused schedule across scheduler restart')
+        restarted_state = await app.schedules.state('nightly')
+        # guarantee: SC11
+        assert isinstance(restarted_state, horsies.Found) and restarted_state.value.state is horsies.ScheduleStateCode.PAUSED, restarted_state
+        after_restart = await fires_of(app, 'nightly')
+        # guarantee: SC11
+        assert [f.fire_time for f in after_restart] == [f.fire_time for f in before], 'a fire after restart while paused'
         resumed = await app.schedules.resume('nightly', reason='scenario')
         # guarantee: SC3
         assert isinstance(resumed, horsies.Applied), resumed
 
         async def caught_up() -> list[horsies.FiredRun] | None:
             after = [f for f in await fires_of(app, 'nightly') if f.fire_time > last_before]
-            return after if len(after) >= NIGHTLY_CATCH_UP else None
+            return after if len(after) >= NIGHTLY_CATCH_UP + 1 else None
 
         after = await wait_until(caught_up, bound=STEP_BOUND, what='the catch-up fires of nightly after the resume')
         await check_catch_up(app, prog.nightly_graph, after, last_before, NIGHTLY_EVERY, NIGHTLY_CATCH_UP, subject='nightly')
@@ -186,10 +205,18 @@ async def test_sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedu
                     assert isinstance(state, horsies.Found) and state.value.state == horsies.RunEnded(
                         end=horsies.RunEndKind.COMPLETED
                     ), (fire, state)
+                    # No task run is made before its fire time.
+                    # guarantee: SC11
+                    assert state.value.sent_at >= fire.fire_time, (name, fire, state.value.sent_at)
                     fresh_reads.append((task_ref, expected_end))
                 else:
                     assert isinstance(fire.run, horsies.WorkflowRunId), fire
                     workflow_ref = target.ref(fire.run)
+                    wf_state = await app.state(workflow_ref)
+                    assert isinstance(wf_state, horsies.Found), (fire, wf_state)
+                    # No workflow run is made before its fire time.
+                    # guarantee: SC11
+                    assert wf_state.value.started_at >= fire.fire_time, (name, fire, wf_state.value.started_at)
                     await inv.check_origin(app, workflow_ref, origin)
                     await inv.check_workflow_end(app, workflow_ref, horsies.RunEndKind.COMPLETED, expected_end)
                     fresh_reads.append((workflow_ref, expected_end))

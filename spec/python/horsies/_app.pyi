@@ -107,8 +107,9 @@ class Cluster:
 @final
 class WorkflowPolicy:
     """Workflow execution policy for a worker. `wake_up_crash_limit` (required): consecutive attributed wake-up crashes
-    before quarantine. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
-    flush cadence); `linger` 2 s (idle wait for quick completions before releasing seat; slice + linger < time limit).
+    before quarantine. It also limits the wake-ups in a row of a run whose statement the database refuses. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
+    flush cadence); `linger` 2 s (how long a wake-up keeps its seat for a
+    task step, a child run or a signal; a due run or task that finds no free seat takes it at once; slice + linger < time limit).
     Bounds: `wake_up_crash_limit` 1 to 1,000 (also in `TestRuntime`); `wake_up_time_limit` 1 s to 1 h; `wake_up_time_slice` 1 s to 10 min; `linger` 0 to 60 s."""
     def __init__(
         self, *, wake_up_crash_limit: int, wake_up_time_limit: timedelta = ..., wake_up_time_slice: timedelta = ...,
@@ -120,19 +121,21 @@ class SharedAsyncProcesses:
     """Shared child processes running `async def` bodies on async seats. `count`, `seats_per_process`, and
     `max_drain_time` are required. If a shared child process dies without a known culprit, each attempt that was running
     in it ends `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (in `PROCESS_LOSS_CODES`). It runs again only if its retry policy
-    lists that code; the retry runs alone in an isolated child process, so a worker with `IsolatedProcesses` must serve
-    its queue. Bounds: `count` 1 to 1,024; `seats_per_process` 1 to 1,000."""
+    lists that code; the retry runs alone in an isolated child process. A worker with no `IsolatedProcesses` starts one
+    for it, in the place of one shared seat. Bounds: `count` 1 to 1,024; `seats_per_process` 1 to 1,000."""
     def __init__(
-        self, *, count: int, seats_per_process: int, max_drain_time: timedelta, database_step_connections: int = 0,
+        self, *, count: int, seats_per_process: int, max_drain_time: timedelta, database_step_connections: int | None = None,
         recycle_after_count: int | None = None, recycle_above_memory_bytes: int | None = None,
     ) -> None:
-        """`database_step_connections`: connections per child for database steps (0 disables). `recycle_*`: recycle child after count or memory threshold."""
+        """`database_step_connections`: connections per child for database steps. Not set: as many as the pool of the
+        wake-ups has, when a workflow of the mode of the group runs a database step. 0 disables database steps: the
+        check refuses such a workflow. `recycle_*`: recycle child after count or memory threshold."""
 
 @final
 class SharedThreadProcesses:
     """Shared child processes running blocking `def` bodies on thread seats; same rules as `SharedAsyncProcesses`, except `seats_per_process` is 1 to 256."""
     def __init__(
-        self, *, count: int, seats_per_process: int, max_drain_time: timedelta, database_step_connections: int = 0,
+        self, *, count: int, seats_per_process: int, max_drain_time: timedelta, database_step_connections: int | None = None,
         recycle_after_count: int | None = None, recycle_above_memory_bytes: int | None = None,
     ) -> None: ...
 
@@ -350,6 +353,7 @@ class CheckProblemCode(StrEnum):
     APP_IMPORT_RAISED = "APP_IMPORT_RAISED"
     SCHEDULE_INPUT_TOO_LARGE = "SCHEDULE_INPUT_TOO_LARGE"
     VERSION_DEFINITION_CONFLICT = "VERSION_DEFINITION_CONFLICT"
+    WORKFLOW_FORM_CONFLICT = "WORKFLOW_FORM_CONFLICT"
     VERSION_WITH_OPEN_RUNS_REMOVED = "VERSION_WITH_OPEN_RUNS_REMOVED"
     IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT = "IDLE_TRANSACTION_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT"
     STORED_OUTCOME_TYPE_CHANGED = "STORED_OUTCOME_TYPE_CHANGED"
@@ -358,6 +362,7 @@ class CheckProblemCode(StrEnum):
     BUILDER_WITH_PENDING_CHILD_CHANGED = "BUILDER_WITH_PENDING_CHILD_CHANGED"
     APP_DATABASE_OUTBOX_MISSING = "APP_DATABASE_OUTBOX_MISSING"
     APP_DATABASE_OUTBOX_SCHEMA_OLD = "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+    APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION = "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
     CONNECTIONS_ABOVE_SERVER_LIMIT = "CONNECTIONS_ABOVE_SERVER_LIMIT"
     WORKERS_DISAGREE_ON_TASK_MODE = "WORKERS_DISAGREE_ON_TASK_MODE"
     WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS = "WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS"
@@ -386,6 +391,7 @@ class CheckProblemCode(StrEnum):
     DECLARED_ERROR_IS_FINAL = "DECLARED_ERROR_IS_FINAL"
     CANCEL_GRACE_ON_BLOCKING_SHARED_TASK = "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK"
     WORKER_HAS_NO_SEAT_FOR_TASK_MODE = "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
+    WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS = "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS"
     TIME_ZONE_UNKNOWN = "TIME_ZONE_UNKNOWN"
     CRON_EXPRESSION_MALFORMED = "CRON_EXPRESSION_MALFORMED"
     DURATION_NOT_WHOLE_SECONDS = "DURATION_NOT_WHOLE_SECONDS"
@@ -398,6 +404,7 @@ class CheckProblemCode(StrEnum):
     TEXT_NOT_UTF8 = "TEXT_NOT_UTF8"
     APP_DATABASE_NAME_REPEATED = "APP_DATABASE_NAME_REPEATED"
     RECORD_UNION_MEMBERS_OVERLAP = "RECORD_UNION_MEMBERS_OVERLAP"
+    UNION_MEMBERS_SHARE_JSON_FORM = "UNION_MEMBERS_SHARE_JSON_FORM"
     SCHEDULE_LIMIT_KEY_INVALID = "SCHEDULE_LIMIT_KEY_INVALID"
     WAIT_TARGETS_NOT_DECLARED = "WAIT_TARGETS_NOT_DECLARED"
 
@@ -446,7 +453,7 @@ class ConfigProblem:
 
 @final
 class InvalidConfig(Reason):
-    """`create` or `check` found problems in the configuration or the definitions (all at once, with no I/O).
+    """`create` or `check` found problems in the configuration or the definitions (all at once, with no connection).
     `problems` lists each one. A finding (for example `BODY_SOURCE_NOT_AVAILABLE`) never refuses `create`."""
     @property
     def code(self) -> Literal[ReasonCode.INVALID_CONFIG]: ...
@@ -492,7 +499,8 @@ class CheckPassed:
 
 def check(definitions: Definitions) -> Ok[CheckPassed] | Err[InvalidConfig]:
     """The checks of `horsies check`, with no worker and no database: the definitions, the graphs of the check inputs,
-    retry policies, end hooks, run-limit keys, and the body scan (`_ = <horsies call>` included). Pure."""
+    retry policies, end hooks, run-limit keys, and the body scan (`_ = <horsies call>` included). It reads
+    the source of the bodies."""
 
 # --- Caller transactions
 
@@ -866,6 +874,19 @@ class ReplayReport:
     not_tested: int
     could_not_test: tuple[ReplayCouldNotTestGroup, ...]
 
+@final
+@dataclass(frozen=True)
+class ShortSample:
+    """A sample of stored values that the live check could not fill: it stopped the read of the table at its time bound,
+    before the oldest row. It judged the newest values only.
+
+    `values_of` names a task, a workflow version, a step, or the value codec. `judged` of `wanted` values were judged,
+    after `rows_read` rows of the table."""
+    values_of: str
+    judged: int
+    wanted: int
+    rows_read: int
+
 class WorkerStopCause(Enum):
     STOP_SIGNAL = "STOP_SIGNAL"
     DRAIN_REQUEST = "DRAIN_REQUEST"
@@ -1175,7 +1196,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         scheduler: Scheduler | None = None, app_databases: tuple[AppDatabase, ...] = (), telemetry: Telemetry = ...,
         value_codec: ValueCodec | None = None, refuse_sends_and_starts: bool = False, give_up_after: timedelta = ...,
     ) -> Ok[AsyncHorsies] | Err[InvalidConfig]:
-        """Checks the configuration and the definitions with no I/O (the settings are parsed; no file is read).
+        """Checks the configuration and the definitions. It opens no connection, and it reads no file but the source of
+        the bodies (the settings are parsed).
         `give_up_after`: 5 s by default; zero is one try, with no repeat. `refuse_sends_and_starts=True` refuses every
         call that makes a run
         (`SENDS_AND_STARTS_TURNED_OFF`), for a rolling deploy."""
@@ -1184,7 +1206,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None: ...
     async def close(self) -> None:
-        """Closes the connections of the app. A call made after it is a defect."""
+        """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
+        connections of its own: the calls of its running attempts go on."""
         # close is a model call in all three languages; `async with` stays.
     @property
     def schedules(self) -> AsyncSchedules: ...
@@ -1201,7 +1224,8 @@ class AsyncHorsies(AsyncNoWaitApp):
         self, source: TaskRunRef[In, T, E], *, reason: str
     ) -> TaskRerunOutcome[TaskRunRef[In, T, E]]:
         """A new run from a failed, cancelled or deadline-passed run (`Origin`: `RerunOf`; `reason` 1 to 1,024
-        bytes). A rerun keeps the run limit of its definition."""
+        bytes). A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit
+        that the task has now. A rerun of a workflow run keeps the version and the run limit of its source."""
     @overload
     async def rerun[In, T, E](
         self, source: DurableRunRef[In, T, E], *, reason: str
@@ -1431,4 +1455,5 @@ class AsyncHorsies(AsyncNoWaitApp):
         """Registers the definitions and runs the worker (and the scheduler) until a stop signal or a drain. With no
         `Worker`: `InvalidCall` `WORKER_CONFIG_MISSING`. A worker whose own command line no child can run again (an
         interactive interpreter, `-c`, a script from standard input, a missing script path): `InvalidCall`
-        `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts."""
+        `WORKER_ENTRY_NOT_RERUNNABLE`, field `sys.orig_argv`, before any child starts. A cancel of this
+        call is a stop request: the worker drains, and the cancel goes on after it."""

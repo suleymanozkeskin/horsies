@@ -4,6 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::io::Write;
+use std::panic::AssertUnwindSafe;
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::Duration;
@@ -12,6 +13,7 @@ use serde_json::{json, Value};
 
 use super::*;
 use crate::broker::migrations::BASELINE_MIGRATION_VERSION;
+use crate::broker::registries::RegistrationError;
 use crate::catalog::InvalidCallCode;
 use crate::check::CheckedClient;
 use crate::client::client_core::tests::{app_code, checked_on, empty_definitions, small_config};
@@ -19,9 +21,12 @@ use crate::client::{ClientConfig, ClientConfigData, ConnectInputs, SendsAndStart
 use crate::events::FeedNotice;
 use crate::process_exit::{ExitDrain, ProcessExit};
 use crate::refusal::RefusalCode;
-use crate::test_support::TestDatabase;
-use crate::worker::executor::slots::scripted::{idle_child_recording_pid, TestDir};
+use crate::test_support::{LogCapture, TestDatabase};
+use crate::worker::executor::slots::scripted::{
+    idle_child_recording_pid, idle_child_until_its_boots_fail, TestDir,
+};
 use crate::worker::executor::supervisor::ChildCommand;
+use crate::worker::from_manifest::RegistrationRefused;
 use crate::worker::liveness::SELF_STOPPED_BY_LIVENESS_EXIT_CODE;
 use crate::worker_manifest::tests::{manifest, named, parsed};
 
@@ -103,10 +108,7 @@ fn client_from_with_exit(
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(&config.database_url),
         ),
-        app_databases: crate::core::config::app_databases::AppDatabasesManifest::try_from(
-            BTreeMap::new(),
-        )
-        .expect("no app database is a valid set"),
+        app_databases: BTreeMap::new(),
         // The check builds the worker of the settings; this test gives the
         // manifest of the checked worker itself.
         worker: WorkerChoice::NoWorker,
@@ -126,7 +128,12 @@ fn client_from_with_exit(
         .expect("the settings parse");
     ClientCore::create(CheckedClient::for_test(
         crate::broker::client_family::ClientFamily::Rust,
-        ClientConfig::of_checked(data, connect, CheckedWorker::Worker(Box::new(manifest))),
+        ClientConfig::of_checked(
+            data,
+            connect,
+            crate::core::config::app_databases::AppDatabases::none().manifest(),
+            CheckedWorker::Worker(Box::new(manifest)),
+        ),
         definitions,
         app_code(),
     ))
@@ -250,10 +257,11 @@ async fn serve_on_an_empty_database_installs_the_schema_and_stops_on_its_token()
         .expect("the worker started");
     assert_eq!(ended.cause, WorkerStopCause::StopSignal);
     assert!(ended.stopped_at <= chrono::Utc::now());
-    assert!(
-        client.take_notice_handlers().is_none(),
-        "serve took the set"
-    );
+    let refused = futures::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(async {
+        client.register_notice_handler(|_set| Ok(()))
+    }))
+    .await;
+    assert!(refused.is_err(), "serve ended the registration");
     database.drop().await;
 }
 
@@ -320,6 +328,80 @@ async fn serve_answers_the_schema_refusal_when_a_breaking_migration_commits_whil
         "the caller's token was never cancelled"
     );
     database.drop().await;
+}
+
+/// The pid of the one child of the worker, in `pid_file`, once the worker
+/// serves: the snapshot of its serve loop names a child process.
+async fn child_of_the_serving_worker(database: &TestDatabase, pid_file: &str) -> libc::pid_t {
+    tokio::time::timeout(Duration::from_secs(60), async {
+        loop {
+            let row = database
+                .client()
+                .query_opt(
+                    "SELECT 1 FROM horsies.horsies_worker_states \
+                     WHERE child_process_count = 1 LIMIT 1",
+                    &[],
+                )
+                .await;
+            if let Ok(Some(_serving)) = row {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("the worker serves with its child");
+    std::fs::read_to_string(pid_file)
+        .expect("the child wrote its pid")
+        .trim()
+        .parse()
+        .expect("one child ran so far")
+}
+
+/// A worker whose child dies while it serves, and whose replacement children
+/// end before they are ready, stops by itself, and `serve` answers the
+/// refusal of the cause: the boot attempts that were used, or the start hook
+/// that failed. Its process ends with the exit code of a deployment problem
+/// and its supervisor sees it. The stop token of the caller was never
+/// cancelled.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serve_answers_the_refusal_of_its_children_when_none_can_start_again_while_it_runs() {
+    let hook_failed = crate::worker::executor::protocol::CHILD_HOOK_FAILED_EXIT_CODE;
+    for (boot_exit, code) in [
+        (3, RefusalCode::ChildBootAttemptsExhausted),
+        (hook_failed, RefusalCode::ChildStartHookFailed),
+    ] {
+        let database = TestDatabase::create_empty().await;
+        let dir = TestDir::new();
+        let (pid_file, boot_failure) = (dir.file("child.pid"), dir.file("boot.failure"));
+        let command =
+            idle_child_until_its_boots_fail(Path::new(&pid_file), Path::new(&boot_failure));
+        let client = client_with_worker(database.url(), &command);
+        let stop = CancellationToken::new();
+        let serving = tokio::spawn({
+            let stop = stop.clone();
+            async move { client.serve(stop).await }
+        });
+        let child = child_of_the_serving_worker(&database, &pid_file).await;
+
+        std::fs::write(&boot_failure, boot_exit.to_string()).expect("make every boot fail");
+        // SAFETY: SIGKILL to the child of this worker, which the worker has
+        // not reaped: it serves.
+        unsafe { libc::kill(child, libc::SIGKILL) };
+        let refused = tokio::time::timeout(Duration::from_secs(60), serving)
+            .await
+            .expect("the worker stops by itself within its bound")
+            .expect("the serve task ends")
+            .expect_err("serve answers the refusal of its children");
+
+        assert_eq!(refused.code(), code);
+        assert!(matches!(refused.kind, RefusalKind::Deploy(_)));
+        assert!(
+            !stop.is_cancelled(),
+            "the caller's token was never cancelled"
+        );
+        database.drop().await;
+    }
 }
 
 const SERVE_EXIT_PROBE_ENV: &str = "HORSIES_TEST_SERVE_PROCESS_EXIT_PROBE";
@@ -463,6 +545,30 @@ async fn worker_self_stop_uses_each_configured_process_exit_choice() {
         !host_out.contains(STANDARD_ATEXIT_MARKER),
         "Immediate(WithHost) must skip atexit handlers: {host_out}"
     );
+}
+
+/// The stored check of the limit cycle reads the versions of every build that
+/// registered, so it can refuse a worker start that the check of its own
+/// definitions passed.
+#[test]
+fn a_worker_start_that_a_limit_cycle_with_another_build_refuses_logs_the_cycle() {
+    const CYCLE: &str = "lim.orders -> lim.mail -> lim.orders";
+    let refused = WorkerStartRefused::Registration(RegistrationRefused::Refused(
+        RegistrationError::RunLimitWaitCycle {
+            cycle: CYCLE.to_owned(),
+        },
+    ));
+    let capture = LogCapture::new();
+
+    let answer = {
+        let _default = capture.set_default();
+        std::panic::catch_unwind(AssertUnwindSafe(|| start_refusal(refused)))
+    };
+
+    assert!(answer.is_err(), "the start is a defect: {answer:?}");
+    let logged = capture.lines_starting(tracing::Level::ERROR, "the worker did not start: ");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    assert!(logged[0].message.contains(CYCLE), "{logged:?}");
 }
 
 #[test]

@@ -4,7 +4,6 @@
 // and a hook run cancelled before any worker claims it.
 
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
 import { describe, test } from "bun:test";
 
@@ -26,12 +25,6 @@ import {
 
 const CASE = "R1";
 const OPERATOR_CANCEL: H.CancelCause = "TASK_RUN_CANCELLED_BY_OPERATOR";
-
-/** The text of the WARNING record of a call that a child process made for a run that its worker no longer holds. */
-const CALL_OF_AN_UNHELD_RUN = "a relayed call for a run that the worker does not hold; nothing ran";
-
-/** The horsies calls of the abandoned body after its attempt ended: a publish, an output chunk and a send. */
-const LATE_CALLS = 3;
 
 function reasonKind(reason: unknown): string {
   return (reason as { readonly kind: string }).kind;
@@ -112,7 +105,6 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
           await harness.waitForWorkers(app, 1);
           const paused = await app.queues.pause(ARCHIVE_QUEUE_NAME, { reason: "the hook run stays unclaimed" });
 
-          // guarantee: X12
           assert.equal(paused.kind, "APPLIED", JSON.stringify(paused));
           const root = await helpersH.startWorkflow(app, prog.reviewCase, { label: CASE });
           const stages = ["score", "notify", ...(isolated ? ["hold_killed", "hold_left"] : [])];
@@ -197,6 +189,7 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
               elapsedSeconds >= KILL_GRACE.microseconds / 1_000_000,
               `killed before its grace: ${String(elapsedSeconds)} s, grace ${String(KILL_GRACE.microseconds / 1_000_000)} s`,
             );
+            // guarantee: X12
             assert.equal(
               helpers.processAlive(killedStart.pid),
               false,
@@ -389,7 +382,8 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
       const prog = program(mode);
       const writer = helpersH.must(prog.abandonedWriter, "shared_async program lacks abandonedWriter");
       const label = "ABANDONED";
-      const worker = workers.start("reviews:shared_async", { name: "w1" });
+
+      workers.start("reviews:shared_async", { name: "w1" });
 
       await harness.openApp(prog.definitions, url, async (app) => {
         await harness.waitForWorkers(app, 1);
@@ -412,11 +406,15 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
 
         assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
         // guarantee: X12
+        // The body goes on after its grace and keeps its seat, so its child process is replaced at `maxDrainTime`: the
+        // run ends when the child is gone, and nothing of the body can write after that.
         await waitCancelled(app, run, "abandoned_writer");
-
-        // Now let the abandoned promise resume on the still-living shared child and perform late writes.
         await ledger.openGate(url, `abandoned_writer:${label}`);
-        await helpers.waitBodyKeys(url, "abandoned_late_done", new Set([label]));
+        await ledger.openGate(url, "score:NEIGHBOUR");
+
+        if (neighbourSent.kind === "SENT") {
+          await helpers.waitForEnd(app, neighbourSent.run, { bound: harness.STEP_BOUND });
+        }
 
         assert.deepEqual(
           await app.published(run, ABANDONED_PUB),
@@ -426,33 +424,77 @@ describe("CTL-04 task cancel scopes on runs that a durable function made", () =>
         const output = await app.waitOutput(run, { maxWait: H.Duration.milliseconds(500) });
 
         assert.equal(output.kind, "OUTPUT_DONE", `an abandoned body wrote output: ${JSON.stringify(output)}`);
-        const lateSends = (await ledger.bodyStarts(url, "score")).filter((start) => start.key === `${label}-late-send`);
+        const starts = await ledger.bodyStarts(url);
+        const lateSends = starts.filter((start) => start.body === "score" && start.key === `${label}-late-send`);
 
         assert.deepEqual(lateSends, [], `an abandoned body started a sent task: ${JSON.stringify(lateSends)}`);
-        const seenStarts = (await ledger.bodyStarts(url)).map((start) => start.body);
+        const late = starts.filter((start) => start.body.startsWith("abandoned_") && start.body !== "abandoned_writer");
 
-        // Each late call reached the worker and was refused there: no call failed earlier, in the body itself.
+        assert.deepEqual(late, [], `an abandoned body went on after the end of its run: ${JSON.stringify(late)}`);
+      });
+    });
+  }, 180_000);
+
+  test("ctl_04_a_claimed_task_cancelled_before_its_begin_ends_cancelled_with_no_attempt", async () => {
+    const ps = await import("./programs/parked_step.ts");
+
+    await harness.withScenario("ctl04_claimed_cancel", async ({ url, workers }) => {
+      const prog = ps.program();
+      const worker = workers.start("parked_prefetch:shared_async", { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        await harness.waitForWorkers(app, 1);
+        const blocker = await harness.whenRangeOpen(() => app.send(prog.blocker, { key: "b" }));
+
+        assert.equal(blocker.kind, "SENT", JSON.stringify(blocker));
+        // The blocker holds the only isolated seat from here on.
+        await helpers.waitBodyKeys(url, "blocker", new Set(["b"]));
+        const victim = await harness.whenRangeOpen(() => app.send(prog.step, { key: "victim" }));
+
+        assert.equal(victim.kind, "SENT", JSON.stringify(victim));
+
+        if (victim.kind !== "SENT") {
+          return;
+        }
+
         await harness.waitUntil(
           async () => {
-            const refused = readFileSync(worker.logPath, "utf8")
-              .split(/\r?\n/u)
-              .filter((line) => line.includes(CALL_OF_AN_UNHELD_RUN));
+            const state = await app.state(victim.run);
 
-            return refused.length === LATE_CALLS ? refused : undefined;
+            return state.kind === "FOUND"
+              && state.value.state.kind === "OPEN"
+              && state.value.state.code === "CLAIMED"
+              ? true
+              : undefined;
           },
-          { bound: harness.STEP_BOUND, what: "one refusal in the worker log for each late call of the abandoned body" },
+          { bound: harness.STEP_BOUND, what: "victim claimed ahead behind blocker" },
         );
+        const claimed = await invariants.attempts(app, victim.run);
+        const open = claimed[0];
+
+        assert.ok(claimed.length === 1 && open?.kind === "OPEN" && open.beganAt === undefined, JSON.stringify(claimed));
+
+        const cancelled = await app.cancel(victim.run, {
+          scope: "ONLY_IF_NOT_RUNNING",
+          reason: "cancel claimed",
+        });
+
+        // guarantee: C15
+        assert.equal(cancelled.kind, "APPLIED", JSON.stringify(cancelled));
+        await waitCancelled(app, victim.run, "victim");
+        const attempts = await invariants.attempts(app, victim.run);
+
+        // guarantee: C15
+        assert.equal(attempts.length, 0, JSON.stringify(attempts));
+        await ledger.openGate(url, ps.BLOCKER_GATE);
+        const blockerEnd = await helpers.waitForEnd(app, blocker.run, { bound: harness.STEP_BOUND });
+
+        assert.deepEqual(blockerEnd, { kind: "COMPLETED", value: { key: "b" } }, JSON.stringify(blockerEnd));
         assert.ok(
-          seenStarts.includes("abandoned_send_NOT_SENT")
-          || seenStarts.some((body) => body.startsWith("abandoned_send_err_")),
-          `expected the abandoned body's late send to fail or be refused: ${JSON.stringify(seenStarts)}`,
+          !(await ledger.bodyStarts(url, "step")).some((start) => start.key === "victim"),
+          "victim started after cancel",
         );
-
-        await ledger.openGate(url, "score:NEIGHBOUR");
-
-        if (neighbourSent.kind === "SENT") {
-          await helpers.waitForEnd(app, neighbourSent.run, { bound: harness.STEP_BOUND });
-        }
+        await worker.terminate();
       });
     });
   }, 180_000);

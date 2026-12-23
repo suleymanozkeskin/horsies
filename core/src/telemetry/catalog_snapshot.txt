@@ -7,7 +7,7 @@ horsies.task.attempts
   label task (horsies.task.name): declared task names, fallback "(unregistered)"
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
   label outcome (horsies.task.outcome): "COMPLETED" "FAILED" "WORKER_FAILURE" "CANCELLED"
-  label error_code (error.type): "" "UNHANDLED_EXCEPTION" "RETURN_TYPE_MISMATCH" "RETURN_NOT_A_TASK_RESULT" "STORED_INPUT_UNREADABLE" "RESULT_TOO_LARGE" "TASK_TIMEOUT" "TASK_STUCK" "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" "ATTEMPT_LOST_WITH_WORKER" "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" "ATTEMPT_LOST_SEAT_DEFECT" "NEIGHBOUR_BLOCKED_LOOP" "NEIGHBOUR_STUCK" "TASK_BLOCKED_EVENT_LOOP" "STEP_INPUT_REFUSED" "RUN_LIMIT_FULL" "CHILD_DEPTH_LIMIT_REACHED" "SIGNAL_WAIT_TIMED_OUT" "UNHANDLED_FAILED_OUTCOME" "FAILED_OUTCOME_RETURNED" "UNHANDLED_MAYBE_OUTCOME" "TASK_EXCEPTION" "WORKER_CRASHED" "DATABASE_ERROR" "WORKER_RESOLUTION_ERROR" "WORKER_SERIALIZATION_ERROR" "RESULT_DESERIALIZATION_ERROR" "RUN_ENQUEUE_FAILED" "CHILD_GRAPH_LOAD_FAILED" "RUN_RECOVERY_LIMIT_REACHED" "CHILD_GRAPH_DEPTH_LIMIT_REACHED" "TASK_BLOCKED_LOOP" "RUN_START_INCOMPLETE" "START_REFUSED" "GRAPH_CONTEXT_MISSING_ID" "NODE_NOT_IN_CONTEXT" "NO_TYPE_AVAILABLE" "WAIT_TIMEOUT" "TASK_NOT_FOUND" "RUN_NOT_FOUND" "NODE_NOT_FOUND" "RESULT_NOT_AVAILABLE" "RESULT_NOT_READY" "ASYNC_CONTEXT" "INVALID_INPUT" "WAIT_INSIDE_TASK" "UNKNOWN_CUSTOM_CODE" "TASK_CANCELLED" "TASK_EXPIRED" "RUN_EXPIRED" "RUN_FAILED" "RUN_CANCELLED" "CHILD_RUN_FAILED" "RUN_SUCCESS_CASE_NOT_MET" "RUN_OUTPUT_SKIPPED" "VALUE_TOO_LARGE_TO_RECORD" "VALUE_TOO_LARGE_TO_PUBLISH" then declared custom error codes, fallback "undeclared"
+  label error_code (error.type): "" "UNHANDLED_EXCEPTION" "RETURN_TYPE_MISMATCH" "RETURN_NOT_A_TASK_RESULT" "STORED_INPUT_UNREADABLE" "RESULT_TOO_LARGE" "TASK_TIMEOUT" "TASK_STUCK" "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" "ATTEMPT_LOST_WITH_WORKER" "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" "ATTEMPT_LOST_SEAT_DEFECT" "NEIGHBOUR_BLOCKED_LOOP" "NEIGHBOUR_STUCK" "TASK_BLOCKED_EVENT_LOOP" "STEP_INPUT_REFUSED" "RUN_LIMIT_FULL" "CHILD_DEPTH_LIMIT_REACHED" "SIGNAL_WAIT_TIMED_OUT" "UNHANDLED_FAILED_OUTCOME" "FAILED_OUTCOME_RETURNED" "UNHANDLED_MAYBE_OUTCOME" "TASK_EXCEPTION" "WORKER_CRASHED" "DATABASE_ERROR" "WORKER_RESOLUTION_ERROR" "WORKER_SERIALIZATION_ERROR" "RESULT_DESERIALIZATION_ERROR" "RUN_ENQUEUE_FAILED" "CHILD_GRAPH_LOAD_FAILED" "RUN_RECOVERY_LIMIT_REACHED" "CHILD_GRAPH_DEPTH_LIMIT_REACHED" "TASK_BLOCKED_LOOP" "RUN_START_INCOMPLETE" "START_REFUSED" "GRAPH_CONTEXT_MISSING_ID" "NODE_NOT_IN_CONTEXT" "NO_TYPE_AVAILABLE" "WAIT_TIMEOUT" "TASK_NOT_FOUND" "RUN_NOT_FOUND" "NODE_NOT_FOUND" "RESULT_NOT_AVAILABLE" "RESULT_NOT_READY" "ASYNC_CONTEXT" "INVALID_INPUT" "WAIT_INSIDE_TASK" "UNKNOWN_CUSTOM_CODE" "TASK_CANCELLED" "TASK_EXPIRED" "RUN_EXPIRED" "RUN_FAILED" "RUN_CANCELLED" "CHILD_RUN_FAILED" "RUN_SUCCESS_CASE_NOT_MET" "RUN_OUTPUT_SKIPPED" "VALUE_TOO_LARGE_TO_RECORD" "VALUE_TOO_LARGE_TO_PUBLISH" then declared custom error codes, fallback "undeclared"
 horsies.task.attempts.end_not_known
   prometheus: horsies_task_attempts_end_not_known_total
   kind: counter
@@ -60,7 +60,7 @@ horsies.task.retries
   help: Attempts whose outcome write scheduled a retry, by the error code that ended the attempt. A retry always has a code.
   label task (horsies.task.name): declared task names, fallback "(unregistered)"
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
-  label error_code (error.type): "UNHANDLED_EXCEPTION" "RETURN_TYPE_MISMATCH" "RETURN_NOT_A_TASK_RESULT" "STORED_INPUT_UNREADABLE" "RESULT_TOO_LARGE" "TASK_TIMEOUT" "TASK_STUCK" "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" "ATTEMPT_LOST_WITH_WORKER" "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" "ATTEMPT_LOST_SEAT_DEFECT" "NEIGHBOUR_BLOCKED_LOOP" "NEIGHBOUR_STUCK" "TASK_BLOCKED_EVENT_LOOP" "STEP_INPUT_REFUSED" "RUN_LIMIT_FULL" "CHILD_DEPTH_LIMIT_REACHED" "SIGNAL_WAIT_TIMED_OUT" "UNHANDLED_FAILED_OUTCOME" "FAILED_OUTCOME_RETURNED" "UNHANDLED_MAYBE_OUTCOME" "TASK_EXCEPTION" "WORKER_CRASHED" "DATABASE_ERROR" "WORKER_RESOLUTION_ERROR" "WORKER_SERIALIZATION_ERROR" "RESULT_DESERIALIZATION_ERROR" "RUN_ENQUEUE_FAILED" "CHILD_GRAPH_LOAD_FAILED" "RUN_RECOVERY_LIMIT_REACHED" "CHILD_GRAPH_DEPTH_LIMIT_REACHED" "TASK_BLOCKED_LOOP" "RUN_START_INCOMPLETE" "START_REFUSED" "GRAPH_CONTEXT_MISSING_ID" "NODE_NOT_IN_CONTEXT" "NO_TYPE_AVAILABLE" "WAIT_TIMEOUT" "TASK_NOT_FOUND" "RUN_NOT_FOUND" "NODE_NOT_FOUND" "RESULT_NOT_AVAILABLE" "RESULT_NOT_READY" "ASYNC_CONTEXT" "INVALID_INPUT" "WAIT_INSIDE_TASK" "UNKNOWN_CUSTOM_CODE" "TASK_CANCELLED" "TASK_EXPIRED" "RUN_EXPIRED" "RUN_FAILED" "RUN_CANCELLED" "CHILD_RUN_FAILED" "RUN_SUCCESS_CASE_NOT_MET" "RUN_OUTPUT_SKIPPED" "VALUE_TOO_LARGE_TO_RECORD" "VALUE_TOO_LARGE_TO_PUBLISH" then declared custom error codes, fallback "undeclared"
+  label error_code (error.type): "UNHANDLED_EXCEPTION" "RETURN_TYPE_MISMATCH" "RETURN_NOT_A_TASK_RESULT" "STORED_INPUT_UNREADABLE" "RESULT_TOO_LARGE" "TASK_TIMEOUT" "TASK_STUCK" "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED" "ATTEMPT_LOST_WITH_WORKER" "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" "ATTEMPT_LOST_SEAT_LEASE_EXPIRED" "ATTEMPT_LOST_SEAT_DEFECT" "NEIGHBOUR_BLOCKED_LOOP" "NEIGHBOUR_STUCK" "TASK_BLOCKED_EVENT_LOOP" "STEP_INPUT_REFUSED" "RUN_LIMIT_FULL" "CHILD_DEPTH_LIMIT_REACHED" "SIGNAL_WAIT_TIMED_OUT" "UNHANDLED_FAILED_OUTCOME" "FAILED_OUTCOME_RETURNED" "UNHANDLED_MAYBE_OUTCOME" "TASK_EXCEPTION" "WORKER_CRASHED" "DATABASE_ERROR" "WORKER_RESOLUTION_ERROR" "WORKER_SERIALIZATION_ERROR" "RESULT_DESERIALIZATION_ERROR" "RUN_ENQUEUE_FAILED" "CHILD_GRAPH_LOAD_FAILED" "RUN_RECOVERY_LIMIT_REACHED" "CHILD_GRAPH_DEPTH_LIMIT_REACHED" "TASK_BLOCKED_LOOP" "RUN_START_INCOMPLETE" "START_REFUSED" "GRAPH_CONTEXT_MISSING_ID" "NODE_NOT_IN_CONTEXT" "NO_TYPE_AVAILABLE" "WAIT_TIMEOUT" "TASK_NOT_FOUND" "RUN_NOT_FOUND" "NODE_NOT_FOUND" "RESULT_NOT_AVAILABLE" "RESULT_NOT_READY" "ASYNC_CONTEXT" "INVALID_INPUT" "WAIT_INSIDE_TASK" "UNKNOWN_CUSTOM_CODE" "TASK_CANCELLED" "TASK_EXPIRED" "RUN_EXPIRED" "RUN_FAILED" "RUN_CANCELLED" "CHILD_RUN_FAILED" "RUN_SUCCESS_CASE_NOT_MET" "RUN_OUTPUT_SKIPPED" "VALUE_TOO_LARGE_TO_RECORD" "VALUE_TOO_LARGE_TO_PUBLISH" then declared custom error codes, fallback "undeclared"
 horsies.task.claims.released
   prometheus: horsies_task_claims_released_total
   kind: counter
@@ -80,20 +80,19 @@ horsies.end_path.held_bytes
   kind: gauge
   unit: By
   recorder: worker
-  help: Bytes of attempt ends and wake-up ends that the worker holds while their writes run, at most the byte bound of its held end store.
+  help: Bytes of attempt ends and wake-up ends that the worker holds while their writes run. The ends among them that wait for a resend take at most the byte bound of its held end store.
 horsies.end_path.held_ends
   prometheus: horsies_end_path_held_ends
   kind: gauge
   unit: 1
   recorder: worker
-  help: Attempt ends and wake-up ends that the worker holds while their writes run, at most the count bound of its held end store.
+  help: Attempt ends and wake-up ends that the worker holds while their writes run. The worker claims no more while they are as many as its seats.
 horsies.end_path.held_ends.refused
   prometheus: horsies_end_path_held_ends_refused_total
   kind: counter
   unit: 1
   recorder: worker
-  help: Ends that the held end store refused because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.
-  label bound (horsies.end_path.bound): "count" "bytes"
+  help: Ends whose send failed and that the held end store did not keep for a resend because the byte bound of the store was reached. The worker stops by the liveness rule and recovery writes the rows.
 horsies.end_path.span_ended
   prometheus: horsies_end_path_span_ended_total
   kind: counter
@@ -121,7 +120,7 @@ horsies.workflow.wake_ups
   recorder: worker
   help: Wake-ups of workflow runs whose end this worker saw, by workflow and seat end. The seat end tells if the run waits, ended, or was quarantined. This worker wrote the end, or settled the child exit that owed it.
   label workflow (horsies.workflow.name): declared workflow names, fallback "(unregistered)"
-  label seat_end (horsies.workflow.seat_end): "SUSPENDED" "RE_ARMED" "YIELDED" "WORKFLOW_RUN_ENDED" "QUARANTINED_WORKFLOW_RUN" "NEW_SEGMENT" "WORKER_SHUTDOWN_DRAIN_BOUND" "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS" "TIME_LIMIT_ALONE_IN_OWN_CODE" "WORKER_LOST" "LOST_WITH_SHARED_CHILD_PROCESS" "KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP" "BLOCKED_SHARED_EVENT_LOOP" "STUCK_CHILD_KILLED" "END_NOT_RECORDED" "LOST_IN_REUSED_CHILD_PROCESS" "TIME_LIMIT_ON_SHARED_SEAT" "TIME_LIMIT_IN_DATABASE_CALL" "BODY_ENDED" "STOPPED_AT_STOP_REQUEST" "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT" "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" "STORED_INPUT_UNREADABLE" "SEAT_OCCUPANT_LEASE_EXPIRED" "SEAT_DEFECT"
+  label seat_end (horsies.workflow.seat_end): "SUSPENDED" "RE_ARMED" "YIELDED" "WORKFLOW_RUN_ENDED" "QUARANTINED_WORKFLOW_RUN" "NEW_SEGMENT" "WORKER_SHUTDOWN_DRAIN_BOUND" "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS" "TIME_LIMIT_ALONE_IN_OWN_CODE" "WORKER_LOST" "LOST_WITH_SHARED_CHILD_PROCESS" "KILLED_AS_NEIGHBOUR_OF_BLOCKED_LOOP" "BLOCKED_SHARED_EVENT_LOOP" "STUCK_CHILD_KILLED" "END_NOT_RECORDED" "LOST_IN_REUSED_CHILD_PROCESS" "TIME_LIMIT_ON_SHARED_SEAT" "TIME_LIMIT_IN_DATABASE_CALL" "BODY_ENDED" "STOPPED_AT_STOP_REQUEST" "KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT" "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" "STORED_INPUT_UNREADABLE" "SEAT_OCCUPANT_LEASE_EXPIRED" "SEAT_DEFECT" "DATABASE_CALL_FAILED" "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
 horsies.workflow.wake_ups.unwritten
   prometheus: horsies_workflow_wake_ups_unwritten_total
   kind: counter
@@ -151,7 +150,7 @@ horsies.schedule.fires.refused
   recorder: worker
   help: Fire times of schedules that the scheduler of this worker refused, by schedule and cause. A schedule that data owns counts under (data_schedule). The schedule moves on and never fires the slot again.
   label schedule (horsies.schedule): declared schedule names, fallback "(unknown)", then "(data_schedule)"
-  label cause (horsies.schedule.refusal.cause): "ID_RANGE_CLOSED" "RUN_LIMIT_FULL" "QUEUE_NOT_SERVED_FOR_TASK_MODE" "VALUE_OVER_REGISTERED_LIMIT" "FIRE_TIME_TAKEN_BY_ANOTHER_RUN" "LIMIT_KEY_INVALID" "STORED_INPUT_UNREADABLE"
+  label cause (horsies.schedule.refusal.cause): "ID_RANGE_CLOSED" "RUN_LIMIT_FULL" "QUEUE_NOT_SERVED_FOR_TASK_MODE" "VALUE_OVER_REGISTERED_LIMIT" "FIRE_TIME_TAKEN_BY_ANOTHER_RUN" "LIMIT_KEY_INVALID" "STORED_INPUT_UNREADABLE" "TARGET_IS_NOT_A_QUEUED_TASK"
 horsies.relay.commands
   prometheus: horsies_relay_commands_total
   kind: counter
@@ -276,7 +275,14 @@ horsies.workflow.quarantines
   unit: 1
   recorder: worker
   help: Workflow runs that were quarantined, by reason, counted by the worker whose sequencer moved the event. The sum over the workers is each quarantine once.
-  label reason (horsies.reason): "WORKFLOW_CODE_RAISED" "JOURNAL_MISMATCH" "STEP_INPUT_CHANGED" "WAKE_UP_CRASH_LIMIT_REACHED" "STEP_NOT_IN_DEFINITIONS" "SENT_RUN_NOT_IN_DEFINITIONS" "OBSERVED_RUN_NOT_IN_DEFINITIONS" "SEGMENT_FULL" "RECORD_UNREADABLE" "GRAPH_BUILD_REFUSED" "WAKE_UP_END_NOT_RECORDED" "END_HOOK_TARGET_NOT_IN_DEFINITIONS" "NEW_SEGMENT_VERSION_NOT_REGISTERED" "DURABLE_SUSPEND_SWALLOWED" "STEP_START_DEPLOYMENT_PROBLEM"
+  label reason (horsies.reason): "WORKFLOW_CODE_RAISED" "JOURNAL_MISMATCH" "STEP_INPUT_CHANGED" "WAKE_UP_CRASH_LIMIT_REACHED" "STEP_NOT_IN_DEFINITIONS" "SENT_RUN_NOT_IN_DEFINITIONS" "OBSERVED_RUN_NOT_IN_DEFINITIONS" "SEGMENT_FULL" "RECORD_UNREADABLE" "GRAPH_BUILD_REFUSED" "WAKE_UP_END_NOT_RECORDED" "END_HOOK_TARGET_NOT_IN_DEFINITIONS" "NEW_SEGMENT_VERSION_NOT_REGISTERED" "DURABLE_SUSPEND_SWALLOWED" "STEP_START_DEPLOYMENT_PROBLEM" "DATABASE_STATEMENT_REFUSED" "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL" "NEW_SEGMENT_CHANGES_RUN_LIMIT"
+horsies.workflow.hooks.started
+  prometheus: horsies_workflow_hooks_started_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: End hooks that started a run, by the family of that run, counted by the worker whose sequencer moved the event. The sum over the workers is each hook once.
+  label family (horsies.run.family): "task" "workflow"
 horsies.workflow.hooks.not_started
   prometheus: horsies_workflow_hooks_not_started_total
   kind: counter
@@ -284,6 +290,13 @@ horsies.workflow.hooks.not_started
   recorder: worker
   help: End hooks that started no run, by cause, counted by the worker whose sequencer moved the event. The sum over the workers is each hook once.
   label cause (horsies.workflow.hook.cause): "DEPTH_LIMIT_REACHED" "RUN_LIMIT_FULL" "TARGET_IS_NOT_A_QUEUED_TASK"
+horsies.workflow.signals
+  prometheus: horsies_workflow_signals_total
+  kind: counter
+  unit: 1
+  recorder: worker
+  help: Accepted signals that a wait took, or that no wait had taken when the run ended, by outcome. An end request is a stored signal and counts too. Counted by the worker whose sequencer moved the event. The sum over the workers is each signal once.
+  label outcome (horsies.workflow.signal.outcome): "CONSUMED" "NOT_CONSUMED_AT_END"
 horsies.retention.pinned.ranges
   prometheus: horsies_retention_pinned_ranges
   kind: gauge
@@ -309,7 +322,7 @@ horsies.telemetry.series.dropped
   unit: 1
   recorder: worker
   help: Samples that were dropped because their metric holds its greatest number of series, by metric.
-  label metric (horsies.metric): "horsies.task.attempts" "horsies.task.attempts.end_not_known" "horsies.task.run.duration" "horsies.task.queue.duration" "horsies.task.slot_wait.duration" "horsies.task.record.duration" "horsies.task.retries" "horsies.task.claims.released" "horsies.end_path.retries" "horsies.end_path.held_bytes" "horsies.end_path.held_ends" "horsies.end_path.held_ends.refused" "horsies.end_path.span_ended" "horsies.recovery.rows" "horsies.recovery.pass.failures" "horsies.workflow.wake_ups" "horsies.workflow.wake_ups.unwritten" "horsies.workflow.wake_up.duration" "horsies.workflow.steps.recorded" "horsies.schedule.fires.refused" "horsies.relay.commands" "horsies.worker.children.started" "horsies.worker.children.replaced" "horsies.worker.child.boot.duration" "horsies.worker.seats" "horsies.worker.seats.in_use" "horsies.worker.slots.down" "horsies.worker.claim.passes" "horsies.worker.beats.failed" "horsies.worker.listener.events" "horsies.worker.memory.rss" "horsies.db.pool.oversized_evictions" "horsies.feed.events" "horsies.feed.sequencer.groups" "horsies.feed.sequencer.stalled_for" "horsies.feed.pending.groups" "horsies.runs.ended" "horsies.workflow.quarantines" "horsies.workflow.hooks.not_started" "horsies.retention.pinned.ranges" "horsies.retention.pinned.oldest_open_age" "horsies.telemetry.events.dropped" "horsies.telemetry.series.dropped" "horsies.telemetry.handler.errors" "horsies.telemetry.handler.dropped" "horsies.worker.info" "horsies.task.sent" "horsies.task.send.duration" "horsies.workflow.started" "horsies.workflow.start.duration" "horsies.queue.tasks" "horsies.queue.waiting.more_than" "horsies.queue.oldest_waiting.age" "horsies.workflow.wake_ups.waiting" "horsies.workflow.wake_ups.oldest_waiting.age" "horsies.fleet.workers" "horsies.fleet.workers.telemetry_down" "horsies.fleet.seats" "horsies.fleet.seats.in_use" "horsies.fleet.unserved_classes" "horsies.workflows" "horsies.schedule.last_run.age" "horsies.fleet.query.duration" "horsies.fleet.query.errors" "horsies.fleet.query.failed"
+  label metric (horsies.metric): "horsies.task.attempts" "horsies.task.attempts.end_not_known" "horsies.task.run.duration" "horsies.task.queue.duration" "horsies.task.slot_wait.duration" "horsies.task.record.duration" "horsies.task.retries" "horsies.task.claims.released" "horsies.end_path.retries" "horsies.end_path.held_bytes" "horsies.end_path.held_ends" "horsies.end_path.held_ends.refused" "horsies.end_path.span_ended" "horsies.recovery.rows" "horsies.recovery.pass.failures" "horsies.workflow.wake_ups" "horsies.workflow.wake_ups.unwritten" "horsies.workflow.wake_up.duration" "horsies.workflow.steps.recorded" "horsies.schedule.fires.refused" "horsies.relay.commands" "horsies.worker.children.started" "horsies.worker.children.replaced" "horsies.worker.child.boot.duration" "horsies.worker.seats" "horsies.worker.seats.in_use" "horsies.worker.slots.down" "horsies.worker.claim.passes" "horsies.worker.beats.failed" "horsies.worker.listener.events" "horsies.worker.memory.rss" "horsies.db.pool.oversized_evictions" "horsies.feed.events" "horsies.feed.sequencer.groups" "horsies.feed.sequencer.stalled_for" "horsies.feed.pending.groups" "horsies.runs.ended" "horsies.workflow.quarantines" "horsies.workflow.hooks.started" "horsies.workflow.hooks.not_started" "horsies.workflow.signals" "horsies.retention.pinned.ranges" "horsies.retention.pinned.oldest_open_age" "horsies.telemetry.events.dropped" "horsies.telemetry.series.dropped" "horsies.telemetry.handler.errors" "horsies.telemetry.handler.dropped" "horsies.worker.info" "horsies.task.sent" "horsies.task.send.duration" "horsies.workflow.started" "horsies.workflow.start.duration" "horsies.queue.tasks" "horsies.queue.waiting.more_than" "horsies.queue.oldest_waiting.age" "horsies.workflow.wake_ups.waiting" "horsies.workflow.wake_ups.oldest_waiting.age" "horsies.fleet.workers" "horsies.fleet.workers.telemetry_down" "horsies.fleet.seats" "horsies.fleet.seats.in_use" "horsies.fleet.unserved_classes" "horsies.workflows" "horsies.workflow.open_waits" "horsies.schedule.last_run.age" "horsies.fleet.query.duration" "horsies.fleet.query.errors" "horsies.fleet.query.failed"
 horsies.telemetry.handler.errors
   prometheus: horsies_telemetry_handler_errors_total
   kind: counter
@@ -393,7 +406,7 @@ horsies.workflow.wake_ups.waiting
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: Workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000.
+  help: Due workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000. A run that sleeps has no due wake-up.
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
 horsies.workflow.wake_ups.oldest_waiting.age
@@ -436,7 +449,7 @@ horsies.fleet.unserved_classes
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: 1 for each queue and execution class with WAITING tasks or due workflow wake-ups and no live worker that serves it.
+  help: 1 for each queue and execution class with a due WAITING task or a due workflow wake-up that no live worker can claim, 0 when one can. A worker with every seat down or with a drain request claims nothing.
   label queue (horsies.queue): declared queue names, fallback "(unknown)"
   label execution (horsies.task.execution): "ISOLATED" "SHARED_ASYNC" "SHARED_THREAD"
 horsies.workflows
@@ -446,6 +459,13 @@ horsies.workflows
   recorder: fleet collector
   help: Workflow runs that have not ended, by state.
   label status (horsies.status): "ACTIVE" "PAUSED" "QUARANTINED" "QUARANTINED_WHILE_PAUSED" "ENDING" "QUARANTINED_WHILE_ENDING"
+horsies.workflow.open_waits
+  prometheus: horsies_workflow_open_waits
+  kind: gauge
+  unit: 1
+  recorder: fleet collector
+  help: Open waits of the workflow runs, by the kind of the step that waits. A kind with no open wait is 0.
+  label kind (horsies.workflow.wait.kind): "SLEEP" "SIGNAL_WAIT" "WAIT_FOR_FIRST" "WAIT_FOR_ALL" "STOP_STEPS"
 horsies.schedule.last_run.age
   prometheus: horsies_schedule_last_run_age_seconds
   kind: gauge
@@ -460,18 +480,18 @@ horsies.fleet.query.duration
   recorder: fleet collector
   help: Time of one database query of the fleet collector, by query. class_coverage runs no query of its own and has no series.
   buckets: 0.001 0.005 0.01 0.025 0.05 0.1 0.25 0.5 1 5 60
-  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "schedules"
+  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "open_waits" "schedules"
 horsies.fleet.query.errors
   prometheus: horsies_fleet_query_errors_total
   kind: counter
   unit: 1
   recorder: fleet collector
   help: Database queries of the fleet collector that failed or passed their time limit, by query. class_coverage runs no query of its own and stays 0.
-  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "schedules"
+  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "open_waits" "schedules"
 horsies.fleet.query.failed
   prometheus: horsies_fleet_query_failed
   kind: gauge
   unit: 1
   recorder: fleet collector
-  help: 1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from queue_tasks, wake_up_backlog and workers, and is 1 when one of them failed.
-  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "schedules"
+  help: 1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from oldest_waiting, wake_up_backlog and workers, and is 1 when one of them failed.
+  label query (horsies.collector.query): "queue_tasks" "oldest_waiting" "wake_up_backlog" "workers" "class_coverage" "workflows" "open_waits" "schedules"

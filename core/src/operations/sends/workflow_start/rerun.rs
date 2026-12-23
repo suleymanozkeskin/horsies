@@ -19,10 +19,12 @@ use crate::broker::repeat::TextFormError;
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
 use crate::core::history::rerun::{
-    rerun_workflow_run, validate_rerun, WorkflowRerunAnswer, WorkflowRerunRequest,
+    rerun_workflow_run, validate_rerun, RerunKey, WorkflowRerunAnswer, WorkflowRerunError,
+    WorkflowRerunRefusal, WorkflowRerunRequest,
 };
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
+use crate::operations::sends::made_ids::MadeIds;
 use crate::operations::sends::workflow_start::answered::Answered;
 use crate::operations::{
     sealed, CallCopy, CallMode, CallName, CallSite, CoreOperation, LostCallKeying, LostCallRecord,
@@ -34,7 +36,7 @@ use crate::refusal::{
 };
 use crate::refusal_set;
 use crate::text_forms::workflow_rerun::LostWorkflowRerun;
-use crate::workflow_engine::start_statement::StartMode;
+use crate::workflow_engine::start_statement::{StartMode, StartWorkflowError};
 
 /// A rerun of an ended workflow run that did not complete (v9: `app.rerun`
 /// and `app.rerun_keyed` of a workflow run).
@@ -42,6 +44,7 @@ use crate::workflow_engine::start_statement::StartMode;
 pub struct RerunWorkflowRun {
     request: WorkflowRerunRequest,
     record: LostCallRecord,
+    ids: MadeIds,
 }
 
 impl RerunWorkflowRun {
@@ -65,7 +68,18 @@ impl RerunWorkflowRun {
         };
         validate_rerun(&request).map_err(|error| refuse(error.failure(&validation_site())))?;
         let record = lost_record(&request, definition).map_err(refuse)?;
-        Ok(Self { request, record })
+        Ok(Self {
+            request,
+            record,
+            ids: MadeIds::now(),
+        })
+    }
+
+    /// The rerun of a call that has retried for `age`.
+    #[cfg(test)]
+    pub(crate) fn retried_for(mut self, age: std::time::Duration) -> Self {
+        self.ids = MadeIds::ago(age);
+        self
     }
 
     /// The request.
@@ -117,12 +131,11 @@ pub(crate) fn lost_record(
     let new_run = RunId::Workflow(WorkflowRunId::new(request.command_id));
     let ids =
         BoundedRunIds::new(vec![new_run]).map_err(|refused| size_failure(&refused.to_string()))?;
-    Ok(LostCallRecord::new(
-        CallName::Rerun,
-        ids,
-        text,
-        LostCallKeying::Unkeyed,
-    ))
+    let keying = match &request.key {
+        RerunKey::Keyed(_) => LostCallKeying::Keyed,
+        RerunKey::Unkeyed => LostCallKeying::Unkeyed,
+    };
+    Ok(LostCallRecord::new(CallName::Rerun, ids, text, keying))
 }
 
 impl sealed::Sealed for RerunWorkflowRun {}
@@ -148,6 +161,10 @@ impl CoreOperation for RerunWorkflowRun {
     ];
     type Answer = Answered<WorkflowRerunAnswer>;
 
+    /// The new run of the lost copy can hold the place of the run limit: its
+    /// recorded command answers before the limit refuses the call.
+    const SAME_CALL_AGAIN_RUNS: CallCopy = CallCopy::Repeat;
+
     fn target(&self) -> SubjectTarget {
         SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
             self.request.source.workflow_run_id,
@@ -166,21 +183,32 @@ impl CoreOperation for RerunWorkflowRun {
                 lost_reply: LostReplyRepair::Repeat(self.record.clone()),
             };
             let pools = on.open_pools().map_err(|error| error.failure(&site))?;
-            let (start_mode, copy) = match mode.copy {
-                CallCopy::First => (StartMode::Fresh, CallCopy::First),
-                CallCopy::Repeat => (StartMode::Repeat, CallCopy::Repeat),
+            let rerun = |mode: StartMode| {
+                rerun_workflow_run(
+                    pools.main(),
+                    on.statement_log(),
+                    Some(&pools),
+                    Some(on.codec().as_ref()),
+                    &self.request,
+                    mode,
+                )
             };
-            let answer = rerun_workflow_run(
-                pools.main(),
-                on.statement_log(),
-                Some(&pools),
-                Some(on.codec().as_ref()),
-                &self.request,
-                start_mode,
-            )
-            .await
-            .map_err(|error| error.failure(&site))?;
-            Ok(match copy {
+            let start_mode = match mode.copy {
+                CallCopy::First => StartMode::Fresh,
+                CallCopy::Repeat => StartMode::Repeat,
+            };
+            let answer = match rerun(start_mode).await {
+                // The id of the new run is only old, because the call retried
+                // for long: the rerun goes on with no test of the clock.
+                Err(WorkflowRerunError::Start(StartWorkflowError::ClientClockSkewTooLarge {
+                    id_time,
+                    db_now,
+                    ..
+                })) if self.ids.are_only_old(id_time, db_now) => rerun(StartMode::Repeat).await,
+                answered => answered,
+            }
+            .map_err(|error| failure_of_copy(error, mode.copy, &site))?;
+            Ok(match mode.copy {
                 CallCopy::First => Answered::first_copy(answer),
                 CallCopy::Repeat => {
                     let committed = answer_was_committed_before(&answer);
@@ -188,6 +216,23 @@ impl CoreOperation for RerunWorkflowRun {
                 }
             })
         })
+    }
+}
+
+/// The failure of the copy `copy` of a rerun that ended with `error`. A
+/// repeat looks for the command of its first copy before and after a closed id
+/// range refuses it, and no copy can commit into a closed range: the refusal
+/// proves that the first call did not commit. Pure.
+fn failure_of_copy(error: WorkflowRerunError, copy: CallCopy, site: &CallSite) -> Failure {
+    match (copy, error) {
+        (
+            CallCopy::Repeat,
+            WorkflowRerunError::Refused(WorkflowRerunRefusal::IdRangeClosed { .. }),
+        ) => Failure::refused(
+            RefusalKind::RepeatRefusedFirstCallNotCommitted,
+            "the first call did not commit and the id window of its run is closed",
+        ),
+        (CallCopy::First | CallCopy::Repeat, error) => error.failure(site),
     }
 }
 

@@ -180,9 +180,11 @@ fn frame_step(
             | ChildFrame::IsolatedEndPath(_)
             | ChildFrame::LoopBlocked(_)
             | ChildFrame::NoticeEvents(_)
+            | ChildFrame::FeedWritten
             | ChildFrame::AttemptCall(_)
             | ChildFrame::WakeUpEnded(_)
             | ChildFrame::WakeUpEndNotWritten(_)
+            | ChildFrame::WakeUpCodeMissing(_)
             | ChildFrame::WakeUpStuck(_),
         ) => {
             tracing::error!(

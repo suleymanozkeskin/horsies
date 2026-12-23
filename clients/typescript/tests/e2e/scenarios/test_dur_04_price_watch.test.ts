@@ -13,7 +13,6 @@ import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
 import { MODES } from "./programs/common.ts";
 import {
-  BAND_BASE,
   BULK,
   PERSIST_GATE,
   QUOTE,
@@ -21,6 +20,7 @@ import {
   STORED_VALUE_LIMIT_BYTES,
   WATCH,
   argsKey,
+  bandKey,
   program,
   quoteGate,
   type PeerOut,
@@ -30,8 +30,6 @@ import {
 
 const SKU = "s1";
 const OVERSIZE_SKU = "big";
-const EXPECTED_BAND = BAND_BASE + SKU.length;
-/** The band of the scenario's specification: 100 plus the length of the sku. */
 
 function pidsOf(worker: harness.WorkerProcess): Set<number> {
   return new Set([worker.pid, ...worker.descendants()]);
@@ -56,11 +54,9 @@ function endedStepRun(
     readonly value?: { readonly facts?: H.StepFacts };
   };
 
-  // guarantee: D29p
   assert.equal(read.kind, "FOUND", `${subject}: ${JSON.stringify(found)}`);
   const facts = read.value?.facts;
 
-  // guarantee: D28p
   assert.ok(facts !== undefined && facts.state === "ENDED", `${subject}: ${JSON.stringify(facts)}`);
   // guarantee: P8-5
   assert.equal(facts.run.kind, "RUN", `${subject}: ${JSON.stringify(facts.run)}`);
@@ -112,7 +108,13 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
             what: "the wait for quote 1 ended",
           });
 
+          const progress = await app.waitPublished(run, WATCH, { maxWait: H.Duration.microseconds(0) });
+
+          assert.ok(progress.kind === "SEEN" && progress.value === 1, JSON.stringify(progress));
+
           for (let number = 2; number <= QUOTE_COUNT; number += 1) {
+            // The wait is open before its quote comes: a later wake-up ends it, and replays the body from its first line.
+            await helpers.waitForOpenStep(app, run, "WAIT_FOR_FIRST", { what: `the wait for quote ${String(number)} open` });
             await ledger.openGate(url, quoteGate(number));
 
             try {
@@ -144,6 +146,24 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
           assert.equal(firstTry.length, 1, JSON.stringify(firstTry));
           // guarantee: D30p
           assert.ok(firstTry[0] !== undefined && firstPids.has(firstTry[0].pid), JSON.stringify(firstTry));
+
+          // The wake-ups that ended the waits for quotes 2 and 3 replayed the record and the publish of the first
+          // wake-up. The body stands in persist, before its second publish.
+          const endedWakeUps = invariants.eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT");
+
+          assert.ok(endedWakeUps.length >= QUOTE_COUNT - 1, JSON.stringify(endedWakeUps));
+          const bandCalls = await ledger.bodyStarts(url, "band");
+
+          // guarantee: D29p
+          assert.equal(bandCalls.length, 1, `a replay called the recorded function: ${JSON.stringify(bandCalls)}`);
+
+          const afterReplays = await app.waitPublished(run, WATCH, {
+            after: progress.token,
+            maxWait: H.Duration.microseconds(0),
+          });
+
+          // guarantee: D28p
+          assert.equal(afterReplays.kind, "NO_NEW_VALUE_YET", `a replay published again: ${JSON.stringify(afterReplays)}`);
           await first.killTree();
           const second = workers.start(locator, { name: "w2" });
 
@@ -159,10 +179,12 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
 
           const watch = (end as { readonly value: Watch }).value;
 
-          // The specification: the sku, the band, the quotes in order, the peer's output; t0 and the id are recorded
-          // values that no replay changes, so both tries of persist received exactly these.
+          // The specification: the sku, the band of the one call of the recorded function, the quotes in order, the
+          // peer's output; t0 and the id are recorded values that no replay changes, so both tries of persist received
+          // exactly these.
           assert.equal(watch.sku, SKU, JSON.stringify(watch));
-          assert.equal(watch.band, EXPECTED_BAND, JSON.stringify(watch));
+          // guarantee: D29p
+          assert.equal(bandKey(SKU, watch.band), bandCalls[0]?.key, JSON.stringify(watch));
           assert.deepEqual(watch.quotes, Array.from({ length: QUOTE_COUNT }, (_, n) => n + 1), JSON.stringify(watch));
           assert.deepEqual(watch.peer, { sku: SKU } satisfies PeerOut, JSON.stringify(watch));
           const received: PersistIn = { sku: SKU, t0: watch.t0, ref: watch.ref, band: watch.band };
@@ -184,13 +206,15 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
           await invariants.checkWorkflowEnd(app, run, "COMPLETED", end);
           await helpers.checkFreshAppReads(prog.definitions, url, [[run, end]]);
 
-          // effects_once, bodies_bounded: persist started twice (one try lost), each try with the same recorded values.
+          // effects_once, bodies_bounded: persist started twice (one try lost), each try with the same recorded values;
+          // the recorded function ran once, over the replay in the process of the new worker too.
           await invariants.checkEffectsOnce(url, {
             persist: new Set([SKU]),
             quotes: new Set(Array.from({ length: QUOTE_COUNT }, (_, n) => `${SKU}-${String(n + 1)}`)),
           });
 
           const expectedStarts: Record<string, number> = {
+            [invariants.pairKey("band", bandKey(SKU, watch.band))]: 1,
             [invariants.pairKey("persist", SKU)]: 2,
             [invariants.pairKey("persist_args", argsKey(received))]: 2,
           };
@@ -233,6 +257,17 @@ describe("DUR-04 recorded time ids values and change waits survive a crash and a
           const published = await app.published(run, WATCH);
 
           assert.deepEqual(published, { kind: "PUBLISHED", value: 2 }, JSON.stringify(published));
+
+          const lastProgress = await app.waitPublished(run, WATCH, {
+            after: progress.token,
+            maxWait: H.Duration.microseconds(0),
+          });
+
+          // guarantee: D28p
+          assert.ok(
+            lastProgress.kind === "SEEN" && lastProgress.value === 2 && lastProgress.skipped === 0,
+            `the second publish of the body is not the next one after the first: ${JSON.stringify(lastProgress)}`,
+          );
 
           const inlineNumbers = steps.filter((step) => step.kind === "INLINE_TASK").map((step) => step.number);
 

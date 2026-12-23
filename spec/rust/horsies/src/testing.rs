@@ -24,11 +24,15 @@ pub enum CrashPoint {
     AfterSendCommit,
     AfterClaimCommit,
     AfterBeginCommit,
+    /// The body of an attempt runs to its end, then its child process dies: the attempt is lost, and its effects stay.
     ChildProcessDiesInBody,
     BeforeEndCommit,
     AfterEndCommit,
     AfterWakeUpClaimCommit,
     AfterWakeUpBeginCommit,
+    /// The child process of a wake-up dies before the wake-up commits its end: it counts as a crash of the run, up to the
+    /// crash limit, and the worker lives on.
+    ChildProcessDiesInWakeUp,
     BeforeWakeUpSliceCommit,
     AfterWakeUpSliceCommit,
     /// After the step frontier of a workflow run commits.
@@ -153,7 +157,8 @@ impl TestRuntime {
     pub async fn lose_worker(&self) -> Result<(), TestServiceReason> {
         unimplemented!("API design crate")
     }
-    /// Runs `stand_in` in place of the body of async task `D` (a fake of an outside call, never of horsies).
+    /// Runs `stand_in` in place of the body of async task `D` (a fake of an outside call, never of horsies). A
+    /// `stand_in` that panics ends its attempt with `UNHANDLED_EXCEPTION`, as a body that panics.
     pub fn with_body<D: Task, F, Fut>(&self, stand_in: F)
     where
         F: Fn(Attempt, D::Input) -> Fut + Send + Sync + 'static,
@@ -161,7 +166,8 @@ impl TestRuntime {
     {
         unimplemented!("API design crate")
     }
-    /// Runs `stand_in` in place of the body of blocking task `D`.
+    /// Runs `stand_in` in place of the body of blocking task `D`. A `stand_in` that panics ends its attempt with
+    /// `UNHANDLED_EXCEPTION`, as a body that panics.
     pub fn with_blocking_body<D: BlockingTask, F>(&self, stand_in: F)
     where
         F: Fn(blocking_forms::Attempt, D::Input) -> Result<D::Output, AttemptStop<D::Error>>

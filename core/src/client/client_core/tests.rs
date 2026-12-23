@@ -21,12 +21,12 @@ use crate::client::{
     CallGiveUp, ClientConfig, ClientConfigData, ConnectInputs, Connected, ConnectedScope,
     HostLoopOnThread, LogFormat, MetricsPort, OtlpEndpoint, TelemetrySettings, WorkerChoice,
 };
-use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::config::app_databases::AppDatabases;
 use crate::core::history::rerun::caller::OwedAtCommit;
 use crate::core::history::rerun::{CallerCommit, CallerResult, CallerStatement, SqlStateOf};
 use crate::core::PostgresConfig;
 use crate::host::{with_host_callback_mark, AppCode, AppCodeParts, WorkflowCode};
-use crate::operations::{sealed, CallCopy, CallOrigin, LostReplyRepair, OperationFuture};
+use crate::operations::{sealed, CallCopy, CallMode, CallOrigin, LostReplyRepair, OperationFuture};
 use crate::refusal::{RefusalCode, SubjectTarget};
 use crate::test_support::TestDatabase;
 use crate::worker::executor::child_host::ChildStartHook;
@@ -142,8 +142,7 @@ fn checked_with_telemetry(
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(&config.database_url),
         ),
-        app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
-            .expect("no app database is a valid set"),
+        app_databases: BTreeMap::new(),
         // The check builds the worker of the settings; this test helper
         // gives the checked worker itself.
         worker: WorkerChoice::NoWorker,
@@ -163,7 +162,7 @@ fn checked_with_telemetry(
         .expect("the settings of the test parse");
     CheckedClient::for_test(
         ClientFamily::Rust,
-        ClientConfig::of_checked(data, connect, worker),
+        ClientConfig::of_checked(data, connect, AppDatabases::none().manifest(), worker),
         definitions,
         app_code(),
     )
@@ -534,6 +533,46 @@ async fn every_waiter_of_a_failed_attempt_answers_its_refusal_and_the_next_call_
     holder.release().await;
     let again = client.run(ProbeWait, CallForm::Async).await;
     assert!(again.is_ok(), "{again:?}");
+    let _closed = client.close().await;
+    database.drop().await;
+}
+
+/// The connect panics for a recorded family that the CHECK of its row refuses.
+/// The call that waited for this connect gets the defect. A later call connects
+/// when the row is right again.
+#[tokio::test]
+async fn a_connect_that_panicked_is_not_kept() {
+    let database = TestDatabase::create().await;
+    database
+        .client()
+        .batch_execute(
+            "ALTER TABLE horsies.horsies_client_family \
+                 DROP CONSTRAINT horsies_client_family_family_known; \
+             UPDATE horsies.horsies_client_family SET family = 'UNKNOWN'",
+        )
+        .await
+        .expect("break the family row");
+    let client = client_on(database.url());
+
+    let lost = defect_of(client.run(ProbeWait, CallForm::Async))
+        .await
+        .expect("the connect panics");
+    assert!(
+        matches!(lost.cause, DefectCause::CorePanicked { .. }),
+        "{lost:?}"
+    );
+    assert!(is_not_connected(&client), "a lost connect is not kept");
+
+    database
+        .client()
+        .execute(
+            "UPDATE horsies.horsies_client_family SET family = 'RUST'",
+            &[],
+        )
+        .await
+        .expect("repair the family row");
+    let answer = client.run(ProbeWait, CallForm::Async).await;
+    assert!(answer.is_ok(), "{answer:?}");
     let _closed = client.close().await;
     database.drop().await;
 }
@@ -1141,6 +1180,18 @@ fn worker_choice() -> CheckedWorker {
     CheckedWorker::Worker(Box::new(parsed(&document)))
 }
 
+/// The names of `handlers`, in the order of their registration.
+fn names_of(handlers: &EventHandlers) -> Vec<String> {
+    match handlers {
+        EventHandlers::NoHandlers => Vec::new(),
+        EventHandlers::Handlers { handlers } => handlers
+            .handlers()
+            .iter()
+            .map(|handler| handler.name.as_str().to_owned())
+            .collect(),
+    }
+}
+
 #[tokio::test]
 async fn a_notice_handler_on_a_client_with_no_worker_is_the_no_worker_defect() {
     let database = TestDatabase::create().await;
@@ -1166,16 +1217,36 @@ async fn a_notice_handler_after_serve_took_the_handlers_is_the_after_serve_start
         set.add_blocking::<crate::events::FeedNotice>("first".to_owned(), |_event| Ok(()))
     });
     assert_eq!(registered, Ok(()));
-    let taken = client.take_notice_handlers().expect("the set is open");
-    assert_eq!(taken.len(), 1);
+    assert_eq!(names_of(&client.handlers_of_served_worker()), ["first"]);
 
     let defect = defect_of(async { client.register_notice_handler(|_set| Ok(())) })
         .await
         .expect("the registration raises");
 
     assert_eq!(defect.cause, DefectCause::NoticeHandlerAfterServeStarted);
-    assert!(client.take_notice_handlers().is_none());
     database.drop().await;
+}
+
+/// A program calls `serve` again after a refusal that can clear, for example
+/// a database that was not reachable. The second worker gets the handlers of
+/// the first one.
+#[tokio::test]
+async fn each_serve_of_a_client_gives_its_worker_the_same_notice_handlers() {
+    let client = ClientCore::create(checked_on(
+        small_config("postgresql://u@127.0.0.1:1/none"),
+        SendsAndStarts::Allowed,
+        worker_choice(),
+    ));
+    let registered = client.register_notice_handler(|set| {
+        set.add_blocking::<crate::events::FeedNotice>("audit".to_owned(), |_event| Ok(()))
+    });
+    assert_eq!(registered, Ok(()));
+
+    let first = client.handlers_of_served_worker();
+    let second = client.handlers_of_served_worker();
+
+    assert_eq!(names_of(&first), ["audit"]);
+    assert_eq!(names_of(&second), ["audit"]);
 }
 
 #[tokio::test]
@@ -1200,8 +1271,8 @@ async fn the_notice_handler_past_the_most_that_an_app_takes_is_the_limit_defect(
         .expect("the registration raises");
 
     assert_eq!(defect.cause, DefectCause::NoticeHandlerLimitReached);
-    let taken = client.take_notice_handlers().expect("the set is open");
-    assert_eq!(taken.len(), MAX_EVENT_HANDLERS);
+    let served = names_of(&client.handlers_of_served_worker());
+    assert_eq!(served.len(), MAX_EVENT_HANDLERS);
     database.drop().await;
 }
 
@@ -1224,8 +1295,7 @@ async fn a_refused_notice_handler_registers_nothing_and_a_repeated_name_is_refus
         matches!(refused, Err(EventHandlerRefused::RepeatedName { .. })),
         "{refused:?}"
     );
-    let taken = client.take_notice_handlers().expect("the set is open");
-    assert_eq!(taken.len(), 1);
+    assert_eq!(names_of(&client.handlers_of_served_worker()), ["same"]);
     database.drop().await;
 }
 
@@ -1364,15 +1434,46 @@ fn client_of_an_unreachable_server(app_bound: crate::client::GiveUpAfter) -> Cli
     ))
 }
 
+/// The typed form of a repeat: no connect of the call reaches the server, so
+/// the call learns nothing about the lost call.
+#[tokio::test]
+async fn a_repeat_whose_connect_is_refused_until_give_up_after_answers_that_its_lost_call_is_unknown(
+) {
+    use crate::core::history::enqueue::{PrepareSendConfig, TaskSendItem};
+    use crate::operations::repeat::Repeat;
+    use crate::operations::sends::task_send::SendTask;
+    let item = TaskSendItem::new("plain_task", 1, b"{}".to_vec());
+    let send = SendTask::prepare(&item, &PrepareSendConfig::default()).expect("a valid send");
+    let LostReplyRepair::Repeat(lost) = send.lost_reply() else {
+        panic!("a send is repaired by its record");
+    };
+    let repeat = Repeat::of_text(lost.text().as_str()).expect("the text of the lost call");
+    let client = client_of_an_unreachable_server(crate::client::GiveUpAfter::from_micros(400_000));
+    let refused = client
+        .run(repeat, CallForm::Async)
+        .await
+        .expect_err("no server answers");
+    assert_eq!(
+        refused.kind,
+        RefusalKind::OutcomeUnknown { lost_call: lost },
+        "{}",
+        refused.detail.as_str()
+    );
+    let counts = client.repair_counts();
+    assert!(counts.transient_retried >= 1, "{counts:?}");
+    assert_eq!(counts.gave_up_outcome_unknown, 1, "{counts:?}");
+}
+
 #[tokio::test]
 async fn a_call_with_its_own_give_up_after_shorter_than_the_app_bound_gives_up_at_its_own() {
     let client =
         client_of_an_unreachable_server(crate::client::GiveUpAfter::from_micros(60_000_000));
     let begun = Instant::now();
     let refused = client
-        .run_within(
+        .run_waiting(
             ProbeWait,
             CallForm::Async,
+            ConnectWait::ForConnectBound,
             CallGiveUp::Own(crate::client::GiveUpAfter::from_micros(400_000)),
         )
         .await
@@ -1391,9 +1492,10 @@ async fn a_call_with_its_own_give_up_after_longer_than_the_app_bound_keeps_tryin
     let client = client_of_an_unreachable_server(crate::client::GiveUpAfter::from_micros(100_000));
     let begun = Instant::now();
     let refused = client
-        .run_within(
+        .run_waiting(
             ProbeWait,
             CallForm::Async,
+            ConnectWait::ForConnectBound,
             CallGiveUp::Own(crate::client::GiveUpAfter::from_micros(1_500_000)),
         )
         .await

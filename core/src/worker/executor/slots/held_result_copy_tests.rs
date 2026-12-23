@@ -150,7 +150,6 @@ impl EndBatchWriter for ScriptedSends {
                 next_attempt: None,
                 retry_due_at: None,
                 converted_to_result_too_large: false,
-                dropped_oversized_error_data: false,
             },
         };
         Ok(EndTaskRunBatchOutcome {

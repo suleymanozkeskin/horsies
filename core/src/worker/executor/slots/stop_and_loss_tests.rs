@@ -107,10 +107,10 @@ fn a_timed_out_run_that_was_not_stuck_retries_in_its_class() {
 // A loss whose exit was not seen
 // ---------------------------------------------------------------------------
 
-/// A lost channel, a bad frame and a cleared slot, each with no exit seen, give
-/// no verdict; the attempt may still run.
+/// A lost channel, a bad frame and a cleared slot, each with no exit seen, are
+/// losses whose child may still run the attempt, whatever the cause.
 #[test]
-fn a_loss_whose_exit_was_not_seen_gives_no_verdict_for_any_cause() {
+fn a_loss_whose_exit_was_not_seen_is_not_seen_for_any_cause() {
     for cause in [
         LossCause::ChannelLost,
         LossCause::ProtocolViolation,
@@ -147,10 +147,10 @@ fn unreachable_writer() -> OutcomeWriter {
     )
 }
 
-/// An end whose exit was not seen is left to recovery and sends no
-/// statement: the settle does not wait for the pool.
+/// An end that is not known at the stop of the worker is left to recovery and
+/// sends no statement: the settle does not wait for the pool.
 #[tokio::test]
-async fn an_end_whose_exit_was_not_seen_is_left_to_recovery_with_no_write() {
+async fn an_end_that_is_not_known_is_left_to_recovery_with_no_write() {
     let writer = unreachable_writer();
     let claimed = task(1, ExecutionMode::Isolated);
 
@@ -207,7 +207,12 @@ async fn a_failed_start_hook_of_a_replacement_fails_the_pool_with_no_restart_loo
         "the pool failed",
         STATE_WAIT,
         &[Shown::Board(&board)],
-        || board.health() == PoolHealth::Failed(PoolFailure::ChildHookFailed),
+        || {
+            matches!(
+                board.health(),
+                PoolHealth::Failed(PoolFailure::ChildHookFailed { .. })
+            )
+        },
     )
     .await;
     // A restart loop would boot more children while the test waits.

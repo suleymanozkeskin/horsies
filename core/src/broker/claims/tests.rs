@@ -21,7 +21,7 @@ use crate::broker::registries::{
     QueueDeclaration, RegisteredIds, RegistrationRequest, RetentionClassDeclaration,
     RetentionFamily, RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
     WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
-    WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
+    WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::core::history::commands::CoverageOptions;
 use crate::core::history::enqueue::{
@@ -32,6 +32,10 @@ use crate::core::task::DeadlineScope;
 use crate::core::value_codec::digest_plain_bytes;
 use crate::test_support::sql::TestPool;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+
+mod left_in_routes;
+mod unreached_release;
+mod waiting_isolated_route;
 
 fn mint_id_at(ts: DateTime<Utc>, tag: &[u8]) -> Uuid {
     mint_engine_v8_id(ts.timestamp_millis(), b"horsies.claims_test", &[tag])
@@ -188,6 +192,8 @@ async fn setup_cap_fixture(cluster_cap: Option<i32>) -> CustomCapFixture {
                 hostname: "cap-host".to_owned(),
                 process_name: "cap-worker".to_owned(),
                 capabilities: vec![1, 2, 3],
+                death_span: TEST_DEATH_SPAN,
+                claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
             retention_classes: vec![class_14d],
@@ -475,6 +481,8 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
                 hostname: "skip-host".to_owned(),
                 process_name: "skip-worker".to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
+                claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
             retention_classes: vec![class_14d],
@@ -664,10 +672,10 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities, \
-                 schema_version \
+                 schema_version, death_span, claim_lease \
              ) VALUES ( \
                  nextval('horsies.horsies_worker_id'), 0, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
-                 NULL, NULL, 9002, 'test-host-2', 'worker-2', E'\\\\x01'::bytea, 1 \
+                 NULL, NULL, 9002, 'test-host-2', 'worker-2', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '60 seconds' \
              ) RETURNING worker_id",
             &[],
         )
@@ -764,6 +772,78 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
     assert!(s1.is_disjoint(&s2), "concurrent claims must not overlap");
     let union: HashSet<Uuid> = s1.union(&s2).copied().collect();
     assert_eq!(union, sent);
+}
+
+/// Sends one run on each of two routes, in both orders, and claims them one
+/// at a time over the two routes: the ids in the order of the sends, and the
+/// ids in the order of the claims.
+async fn sends_and_claims_over_two_routes(
+    fx: &TaskSendFixture,
+    routes: [ClaimRouteInput; 2],
+    tasks: [&str; 2],
+) -> (Vec<Uuid>, Vec<Uuid>) {
+    let request = ClaimAttemptsRequest {
+        routes: routes.to_vec(),
+        ..claim_request(fx, routes[0], 1)
+    };
+    let mut sent = Vec::new();
+    let mut claimed = Vec::new();
+    for [first, second] in [tasks, [tasks[1], tasks[0]]] {
+        sent.push(send_plain(fx, first, br#"{"due":"first"}"#).await);
+        sent.push(send_plain(fx, second, br#"{"due":"second"}"#).await);
+        for _ in 0..2 {
+            let pass = claim_attempts(&fx.core, StatementLog::Off, &request)
+                .await
+                .expect("claim over two routes");
+            claimed.extend(pass.claimed.iter().map(|entry| entry.task_run_id));
+        }
+    }
+    (sent, claimed)
+}
+
+/// One queue has one route for each execution mode of its tasks. At one queue
+/// priority and one task priority the run that was due first is claimed
+/// first, whatever its execution mode.
+#[tokio::test]
+async fn the_runs_of_one_queue_are_claimed_by_due_time_across_their_execution_modes() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let isolated = default_isolated_route(&fx, &client).await;
+    let shared = ClaimRouteInput {
+        route_id: route_id_for(&client, isolated.queue_id, 2).await,
+        execution_mode: ExecutionMode::SharedAsync,
+        ..isolated
+    };
+
+    let (sent, claimed) =
+        sends_and_claims_over_two_routes(&fx, [isolated, shared], ["plain_task", "shared_task"])
+            .await;
+
+    assert_eq!(claimed, sent);
+}
+
+/// Two queues of one priority share the claims of a worker: the run that was
+/// due first is claimed first, whatever its queue.
+#[tokio::test]
+async fn the_runs_of_two_queues_of_one_priority_are_claimed_by_due_time() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default = default_isolated_route(&fx, &client).await;
+    let secondary_id = fx.ids.queues["secondary"];
+    let secondary = ClaimRouteInput {
+        route_id: route_id_for(&client, secondary_id, 1).await,
+        queue_id: secondary_id,
+        ..default
+    };
+
+    let (sent, claimed) = sends_and_claims_over_two_routes(
+        &fx,
+        [default, secondary],
+        ["plain_task", "retrying_task"],
+    )
+    .await;
+
+    assert_eq!(claimed, sent);
 }
 
 #[tokio::test]
@@ -1179,6 +1259,8 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                 hostname: "wf-begin-host".to_owned(),
                 process_name: "wf-begin-worker".to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
+                claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
             retention_classes: vec![
@@ -1188,7 +1270,10 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                     kind: RetentionKind::Period { days: 14 },
                 },
             ],
-            error_codes: vec!["CANCELLED_BY_RUN".to_owned(), "TASK_CANCELLED".to_owned()],
+            error_codes: vec![
+                "CANCELLED_BY_WORKFLOW_ENDING".to_owned(),
+                "TASK_CANCELLED".to_owned(),
+            ],
             queues: vec![QueueDeclaration {
                 name: "wf_q".to_owned(),
                 priority: 20,
@@ -1519,6 +1604,22 @@ async fn begin_attempt_batch_group_b_workflow_states() {
         res.outcomes[&s_ending],
         BeginAttemptOutcome::RunEnding { .. }
     ));
+    let end = client
+        .query_one(
+            "SELECT e.ended_by, c.code FROM horsies.horsies_task_run_ends e \
+             JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+             WHERE e.task_run_id = $1",
+            &[&s_ending],
+        )
+        .await
+        .expect("the end of the step of the ending run");
+    assert_eq!(
+        (end.get::<_, i16>(0), end.get::<_, String>(1)),
+        (
+            crate::catalog::AttemptEndedBy::WorkflowRunEnding.to_db_code(),
+            "CANCELLED_BY_WORKFLOW_ENDING".to_owned()
+        )
+    );
 
     // A step attempt whose owning workflow run has no leaf is a defect of the
     // stored data (a claimed step keeps the range of its owner open): the
@@ -1539,7 +1640,8 @@ async fn begin_attempt_batch_group_b_workflow_states() {
     .await
     .expect_err("a missing owner leaf is a defect");
     match refused {
-        BrokerError::HistoryReadContract(text) => {
+        BrokerError::ReadContract(breach) => {
+            let text = breach.to_string();
             assert!(text.contains(&s_missing.to_string()), "{text}");
             assert!(text.contains("does not exist"), "{text}");
         }
@@ -1685,6 +1787,16 @@ async fn renew_attempt_leases_and_poll_attempt_stop_states() {
     assert_eq!(polled[&(missing_id, 42)], AttemptStopState::ClaimLost);
 }
 
+/// The replaced attempts of `attempt` of the task run 1, whose stored rows are
+/// whole.
+fn replaced(
+    attempt: i16,
+    (attempts, seat_ends): (Option<Vec<i16>>, Option<Vec<i16>>),
+) -> ReplacedAttempt {
+    ReplacedAttempt::of_probe(Uuid::from_u128(1), attempt, attempts, seat_ends)
+        .expect("whole superseded rows")
+}
+
 /// The probe rows of the attempts `attempt - 1` down, newest first, with
 /// the seat ends `codes`.
 fn rows_before(attempt: i16, codes: &[i16]) -> (Option<Vec<i16>>, Option<Vec<i16>>) {
@@ -1696,13 +1808,8 @@ fn rows_before(attempt: i16, codes: &[i16]) -> (Option<Vec<i16>>, Option<Vec<i16
 
 #[test]
 fn a_replaced_attempt_is_the_first_seat_end_before_it_that_is_not_a_worker_loss() {
-    let id = Uuid::from_u128(1);
-    assert_eq!(
-        ReplacedAttempt::of_probe(id, 1, None, None),
-        ReplacedAttempt::FirstAttempt
-    );
-    let (attempts, ends) = rows_before(2, &[16]);
-    let reused = ReplacedAttempt::of_probe(id, 2, attempts, ends);
+    assert_eq!(replaced(1, (None, None)), ReplacedAttempt::FirstAttempt);
+    let reused = replaced(2, rows_before(2, &[16]));
     assert_eq!(
         reused,
         ReplacedAttempt::Ended {
@@ -1710,55 +1817,74 @@ fn a_replaced_attempt_is_the_first_seat_end_before_it_that_is_not_a_worker_loss(
         }
     );
     assert!(reused.needs_fresh_process_confirmation());
-    let (attempts, ends) = rows_before(4, &[10, 10, 16]);
-    let behind_losses = ReplacedAttempt::of_probe(id, 4, attempts, ends);
+    let behind_losses = replaced(4, rows_before(4, &[10, 10, 16]));
     assert_eq!(behind_losses, reused, "the walk passes the worker losses");
-    let (attempts, ends) = rows_before(4, &[10, 8, 16]);
     assert_eq!(
-        ReplacedAttempt::of_probe(id, 4, attempts, ends),
+        replaced(4, rows_before(4, &[10, 8, 16])),
         ReplacedAttempt::Ended {
             seat_end: SeatEndCode::CrashedAloneInFreshChildProcess
         },
         "a crash in the fresh child settled the confirmation"
     );
-    let (attempts, ends) = rows_before(3, &[19, 19]);
-    assert!(!ReplacedAttempt::of_probe(id, 3, attempts, ends).needs_fresh_process_confirmation());
+    assert!(!replaced(3, rows_before(3, &[19, 19])).needs_fresh_process_confirmation());
     assert!(!ReplacedAttempt::FirstAttempt.needs_fresh_process_confirmation());
 }
 
 #[test]
 fn worker_losses_back_to_the_first_attempt_give_no_verdict_and_past_the_bound_fail_closed() {
-    let id = Uuid::from_u128(1);
     let depth = usize::try_from(FRESH_RULE_PROBE_DEPTH).expect("a small bound");
     let losses = vec![10; depth];
-    let (attempts, ends) = rows_before(FRESH_RULE_PROBE_DEPTH + 1, &losses);
-    let to_the_first = ReplacedAttempt::of_probe(id, FRESH_RULE_PROBE_DEPTH + 1, attempts, ends);
+    let (last_in_reach, past) = (FRESH_RULE_PROBE_DEPTH + 1, FRESH_RULE_PROBE_DEPTH + 2);
+    let to_the_first = replaced(last_in_reach, rows_before(last_in_reach, &losses));
     assert_eq!(to_the_first, ReplacedAttempt::OnlyWorkerLosses);
     assert!(!to_the_first.needs_fresh_process_confirmation());
-    let (attempts, ends) = rows_before(FRESH_RULE_PROBE_DEPTH + 2, &losses);
-    let past_the_bound = ReplacedAttempt::of_probe(id, FRESH_RULE_PROBE_DEPTH + 2, attempts, ends);
+    let past_the_bound = replaced(past, rows_before(past, &losses));
     assert_eq!(past_the_bound, ReplacedAttempt::ProbeBoundReached);
     assert!(past_the_bound.needs_fresh_process_confirmation());
 }
 
+/// Superseded rows that do not fit the claimed attempt, or that hold a seat end
+/// that no build wrote, are refused with the attempt and what is wrong.
 #[test]
-#[should_panic(expected = "reads superseded attempt rows of attempts [], not [1]")]
-fn a_retry_with_no_row_of_the_attempt_before_fails_loud() {
-    let _replaced = ReplacedAttempt::of_probe(Uuid::from_u128(1), 2, None, None);
-}
-
-#[test]
-#[should_panic(expected = "reads superseded attempt rows of attempts [3, 1], not [3, 2, 1]")]
-fn a_walk_with_a_missing_row_between_fails_loud() {
-    let rows = (Some(vec![3, 1]), Some(vec![10, 16]));
-    let _replaced = ReplacedAttempt::of_probe(Uuid::from_u128(1), 4, rows.0, rows.1);
-}
-
-#[test]
-#[should_panic(expected = "has seat end 99, outside its CHECK")]
-fn a_replaced_attempt_with_a_seat_end_outside_its_check_fails_loud() {
-    let (attempts, ends) = rows_before(2, &[99]);
-    let _replaced = ReplacedAttempt::of_probe(Uuid::from_u128(1), 2, attempts, ends);
+fn broken_superseded_rows_are_refused_with_their_attempt() {
+    let run = Uuid::from_u128(1);
+    for (attempt, (attempts, seat_ends), refusal) in [
+        (
+            2,
+            (None, None),
+            format!(
+                "attempt 2 of task run {run} breaks its contract: it reads superseded attempt \
+                 rows of attempts [], not [1]"
+            ),
+        ),
+        (
+            4,
+            (Some(vec![3, 1]), Some(vec![10, 16])),
+            format!(
+                "attempt 4 of task run {run} breaks its contract: it reads superseded attempt \
+                 rows of attempts [3, 1], not [3, 2, 1]"
+            ),
+        ),
+        (
+            2,
+            rows_before(2, &[99]),
+            format!(
+                "superseded attempt 1 of task run {run} has the seat end 99, outside its CHECK"
+            ),
+        ),
+        (
+            1,
+            (Some(vec![1]), Some(vec![16])),
+            format!(
+                "attempt 1 of task run {run} breaks its contract: it is the first and reads the \
+                 superseded attempt rows [(1, 16)]"
+            ),
+        ),
+    ] {
+        let refused = ReplacedAttempt::of_probe(run, attempt, attempts, seat_ends)
+            .expect_err("broken superseded rows");
+        assert_eq!(refused.to_string(), refusal);
+    }
 }
 
 /// A registration of one queue with the given name and one task that runs
@@ -1772,6 +1898,8 @@ fn one_queue_request(queue_name: &str, class: RetentionClassDeclaration) -> Regi
             hostname: "long-queue-host".to_owned(),
             process_name: "long-queue-worker".to_owned(),
             capabilities: vec![1, 2, 3],
+            death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: vec![class],
@@ -2015,6 +2143,86 @@ async fn the_claim_returns_the_attempt_and_claim_counts_of_its_rows() {
     assert_eq!(
         (second.claimed[0].attempt, second.claimed[0].claims),
         (1, 2)
+    );
+}
+
+/// A claim on a shared route that is released to the `ISOLATED` route of its
+/// queue is claimed there next, with its attempt number and its priority, which
+/// no other entry of that route has. The older claim moves nothing: neither while
+/// the new one holds the entry, nor for a run with no entry.
+#[tokio::test]
+async fn a_claim_released_to_the_isolated_route_is_claimed_there_and_an_older_claim_moves_nothing()
+{
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let isolated = default_isolated_route(&fx, &client).await;
+    let shared = ClaimRouteInput {
+        route_id: route_id_for(&client, isolated.queue_id, 2).await,
+        execution_mode: ExecutionMode::SharedAsync,
+        ..isolated
+    };
+    let mut item = TaskSendItem::new("shared_task", fx.period_14d_class, b"{}".to_vec());
+    item.priority = 7;
+    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare send");
+    let _sent = send_task(
+        &fx.core,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        SendMode::Fresh,
+    )
+    .await
+    .expect("send succeeds");
+    let on_shared = claim_attempts(&fx.core, StatementLog::Off, &claim_request(&fx, shared, 1))
+        .await
+        .expect("claim on the shared route");
+    let task = on_shared.claimed[0].task_run_id;
+    let older = on_shared.claimed[0].claim_generation;
+    let release_of = |run: Uuid| {
+        release_attempt_to_isolated_route(
+            &fx.core,
+            StatementLog::Off,
+            run,
+            fx.ids.worker_id,
+            older,
+            NoticeDrain::LeaveInOutbox,
+        )
+    };
+
+    let released = release_of(task).await.expect("release");
+
+    assert_eq!(released, ReleaseAttemptOutcome::Released);
+    let on_isolated = claim_attempts(
+        &fx.core,
+        StatementLog::Off,
+        &claim_request(&fx, isolated, 1),
+    )
+    .await
+    .expect("claim on the isolated route");
+    let claimed: Vec<_> = on_isolated
+        .claimed
+        .iter()
+        .map(|entry| {
+            (
+                entry.task_run_id,
+                entry.attempt,
+                entry.claims,
+                entry.priority,
+            )
+        })
+        .collect();
+    assert_eq!(claimed, vec![(task, 1, 2, 7)]);
+    assert_eq!(
+        release_of(task)
+            .await
+            .expect("the release of the older claim"),
+        ReleaseAttemptOutcome::LostClaim
+    );
+    assert_eq!(
+        release_of(mint_task_id().unwrap())
+            .await
+            .expect("the release of no entry"),
+        ReleaseAttemptOutcome::TaskAbsent
     );
 }
 

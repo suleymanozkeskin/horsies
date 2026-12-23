@@ -7,11 +7,15 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::child_exit::ChildExitShare;
+use crate::broker::claims::ClaimedAttempt;
+use crate::catalog::ChildProcessExitKind;
+use crate::core::lifecycle::ExitFacts;
 use crate::core::value_codec::CodecRoot;
 use crate::events::{
     AttemptNumber, AttemptStart, LostClaimEnd, MaxRetries, OperatorCancelEnd, RunTrace,
     SpanEndState,
 };
+use crate::telemetry::logged_step::LoggedStep;
 use crate::telemetry::trace_carrier::StoredTraceId;
 use crate::worker::executor::protocol::{
     BodyEnd, CancelledBody, FailureDetail, ProcessId, ResultEnvelopeText, RunEnd, TaskInputText,
@@ -134,26 +138,53 @@ impl ClaimedTask {
     pub fn log(&self) -> AttemptLog {
         AttemptLog {
             attempt: self.retry.attempt(),
+            step: LoggedStep::from(self.workflow),
             trace_id: self.trace_id,
         }
     }
 }
 
-/// The log fields of one attempt besides its task id: the attempt number
-/// and the trace id of the send. Each log record of the worker parent that
-/// names the task of an attempt carries both (`attempt = log.attempt.get()`,
-/// `trace_id = log.trace_id.log_field()`).
+/// The log fields of one attempt besides its task id: the attempt number,
+/// the step that it runs and the trace id of the send. Each log record of the
+/// worker parent that names the task of an attempt carries all of them
+/// (`attempt = log.attempt.get()`, `workflow_run_id = log.step.run_field()`,
+/// `step_seq = log.step.seq_field()`, `trace_id = log.trace_id.log_field()`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct AttemptLog {
     pub attempt: AttemptNumber,
+    pub step: LoggedStep,
     pub trace_id: StoredTraceId,
+}
+
+impl AttemptLog {
+    /// The log fields of the attempt `attempt` of a stored task run, from
+    /// the columns of its rows. Pure.
+    pub fn of_columns(attempt: i16, step: LoggedStep, trace_id: Option<Uuid>) -> Self {
+        Self {
+            attempt: attempt_of(i32::from(attempt) - 1),
+            step,
+            trace_id: match trace_id {
+                Some(trace_id) => StoredTraceId::TraceId(*trace_id.as_bytes()),
+                None => StoredTraceId::NoTraceId,
+            },
+        }
+    }
+
+    /// The log fields of a claimed attempt whose task run was not read: the
+    /// claim row stores neither the step position nor a trace id. Pure.
+    pub fn of_claim(claimed: &ClaimedAttempt) -> Self {
+        let step = LoggedStep::of_claim(claimed.workflow_run_id);
+        Self::of_columns(claimed.attempt, step, None)
+    }
 }
 
 #[cfg(test)]
 impl AttemptLog {
-    /// The log fields of a first attempt whose row stores no trace id.
+    /// The log fields of a first attempt of a task run that is no step and
+    /// whose row stores no trace id.
     pub(crate) const FIRST_UNTRACED: Self = Self {
         attempt: AttemptNumber::SMALLEST,
+        step: LoggedStep::NotAStep,
         trace_id: StoredTraceId::NoTraceId,
     };
 }
@@ -165,7 +196,7 @@ pub struct Claimed {
     pub input: TaskInputText,
 }
 
-/// Why a task never reached a child. Its row is still CLAIMED.
+/// Why a task never reached a child: no body of its attempt ran.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotRunCause {
     /// The worker is stopping.
@@ -193,8 +224,8 @@ impl fmt::Display for NotRunCause {
     }
 }
 
-/// How a shared async run that passed its deadline ended in its child, read
-/// from the child's frames. A run that ends at the kill of its child (the
+/// How a shared async or an isolated run that passed its deadline ended in its
+/// child, read from the child's frames. A run that ends at the kill of its child (the
 /// worker killed it before the child reported) carries no cancel end
 /// ([`TimeoutCancel::NoSignal`]): the design names no end for it, and the
 /// `TASK_TIMEOUT` error data of 0.9.0 carries none.
@@ -212,16 +243,19 @@ pub enum CancelEnd {
 /// cancel at that deadline.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutCancel {
-    /// An isolated or a shared thread run: the deadline sends no cancel.
+    /// A shared thread run, whose thread takes no cancel, or a run whose child
+    /// was killed before it reported the end.
     NoSignal,
-    /// A shared async run: how it ended after the cancel at its deadline.
+    /// A shared async or an isolated run: how it ended after the cancel at its
+    /// deadline.
     Ended(CancelEnd),
 }
 
-/// How a run whose task an operator cancelled ended, as its slot saw it.
-/// The cancel statement recorded the attempt as `CANCELLED` and moved the
-/// row to history before the worker learned of it, so the worker writes
-/// nothing for any of these ends.
+/// How a run that got a stop request ended, as its slot saw it: a cancel, the
+/// ending of its workflow run, or a stop of its step. The stop request left the
+/// entry of the attempt in the queue, and the run ends only now: the worker
+/// writes the end ([`super::outcome`]), and the end statement ends the run as
+/// cancelled with the cause of the stop request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CancelledEnd {
     /// The child reported the end of the cancelled run (`run_cancelled`, or
@@ -234,11 +268,9 @@ pub enum CancelledEnd {
     /// child reported the end: the hard stop after the cancel grace of an
     /// isolated run, the deadline, the drain deadline, a frame out of turn,
     /// a slot defect, or the kill of a shared child that no run in it had
-    /// time left for.
+    /// time left for. A child that was lost with no kill of its slot makes the
+    /// run an occupant of its exit ([`AttemptEnd::LostWithChild`]).
     ChildKilled,
-    /// The child was lost after the worker sent the cancel and before it
-    /// reported the end.
-    ChildLost,
 }
 
 impl CancelledEnd {
@@ -292,29 +324,32 @@ pub enum AttemptEnd {
         start: AttemptStart,
     },
     /// The deadline decided. A result that came later was dropped. `seen`
-    /// says whether the child reported the timeout in a result frame, with
-    /// its start, or the worker killed the child at the deadline.
+    /// says whether the child reported the end of the run, with its start, or
+    /// the worker killed the child after the deadline.
     TimedOut {
         timeout: TaskTimeoutMicros,
         retry: RetryPlacement,
         cancel: TimeoutCancel,
         seen: TimeoutSeen,
     },
-    /// The child exited, with its exit seen, while the run was in it with
-    /// no end of its own: the run ends with the child's exit, which the
-    /// worker settles once for every occupant of the child.
+    /// The child exited while the run was in it with no end of its own: the
+    /// run ends with the child's exit, which the worker settles once for
+    /// every occupant of the child. The exit was seen, or it was not seen
+    /// until the seat lease of the child ended ([`super::SeatLeaseBound`]).
     LostWithChild(ChildExitShare),
-    /// The child was killed and its exit was not seen. Nothing is written:
-    /// stale recovery or the claim lease decides the row.
+    /// The worker stops while the exit of the killed child is not seen: the
+    /// child may still run the task. Nothing is written: a reaper ends the
+    /// attempt after the worker is declared dead.
     EndUnknown { pid: ProcessId },
     /// The body returned at a worker drain: it saw the stop request of the
     /// drain and left its attempt unfinished. The worker releases the begun
     /// attempt to the queue (`horsies_release_begun_attempt`): the attempt
     /// number and the retry count stay, and no retry is used.
     ReleasedAtDrain { start: AttemptStart },
-    /// An operator cancelled the task while it ran (`cancel_task` with the
-    /// policy `INCLUDE_RUNNING`). The cancel statement wrote the `CANCELLED`
-    /// attempt and moved the row; nothing is written.
+    /// The run got a stop request while it ran (a cancel, the ending of its
+    /// workflow run, or a stop of its step), and its body ended or its child is
+    /// gone. The end statement ends the run as cancelled, whatever the body
+    /// returned.
     Cancelled(CancelledEnd),
     /// The claim of the run was lost while it ran (recovery or another claim
     /// took the task), and the worker stopped the run. Nothing is written:
@@ -322,23 +357,41 @@ pub enum AttemptEnd {
     ClaimLost(LostClaimEnd),
     /// A fresh-process confirmation that its begin did not begin: the begin
     /// took another case of its closed set (the claim was lost, the
-    /// deadline passed, a stop request reached it, ...) and wrote what that
-    /// case owes. No child ran it, and nothing more is owed.
+    /// deadline passed, a stop request reached it, ...), or it failed. No
+    /// child ran it; the submitter knows what its claim still owes.
     NotBegun,
 }
 
 /// How the worker learned that the deadline of a run ended it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TimeoutSeen {
-    /// A shared child ended the run at its deadline and reported it in a
-    /// result frame (`end: TimedOut`), with the start of the attempt:
-    /// `NotReported` when the deadline came before its start write
-    /// returned. The attempt span of the child, when the child opened one,
-    /// ends with the timeout.
+    /// The child ended the run after its deadline and reported it with the
+    /// start of the attempt: a shared child in a result frame
+    /// (`end: TimedOut`), with `NotReported` when the deadline came before its
+    /// start write returned, and an isolated child in `run_cancelled`. The
+    /// attempt span of the child, when the child opened one, ends with the
+    /// timeout.
     ReportedByChild { start: AttemptStart },
-    /// The worker killed the child at the deadline: the child sent no
-    /// result frame for the run, and its attempt span never ended.
+    /// The worker killed the child after the deadline: the child reported no
+    /// end of the run, and its attempt span never ended.
     AtKill,
+    /// As [`TimeoutSeen::AtKill`], and the exit of the child was not seen
+    /// until its seat lease ended.
+    AtKillExitNotSeen,
+}
+
+impl TimeoutSeen {
+    /// The exit of the child that the end of the attempt stores beside its
+    /// timeout: an exit that was not seen. Pure.
+    pub const fn stored_exit(self) -> Option<ExitFacts> {
+        match self {
+            Self::ReportedByChild { .. } | Self::AtKill => None,
+            Self::AtKillExitNotSeen => Some(ExitFacts {
+                kind: ChildProcessExitKind::NotSeen,
+                value: None,
+            }),
+        }
+    }
 }
 
 /// The start of the loss text of a child lost with its exit seen: the error
@@ -432,7 +485,8 @@ pub enum Settlement {
     Written(WrittenEnd),
     /// The statement found the row not held by this claim and wrote nothing.
     NotHeld,
-    /// Nothing was written: stale recovery or the lease decides the row.
+    /// Nothing was written: the worker stops, and a reaper ends the attempt
+    /// after the worker is declared dead.
     LeftToRecovery,
     /// A stop request (a cancel, an ending, stop steps) reached the task
     /// while it ran, and its body stopped: the worker wrote the end, and the

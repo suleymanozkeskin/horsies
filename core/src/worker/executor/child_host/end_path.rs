@@ -28,6 +28,7 @@ use tokio::task::JoinHandle;
 use tokio::time::{interval_at, Instant, Interval, MissedTickBehavior};
 
 use super::frame_writer::{FrameWriter, ProgressSet};
+use super::run::RunLog;
 use super::run_work::{CancelCause, RunCancelSignal, SignalState};
 use super::seats::RunGate;
 use crate::worker::executor::protocol::{
@@ -88,6 +89,7 @@ pub(super) enum ProgressReport {
 /// body returned.
 pub(super) struct ProgressSender {
     target: ProgressFor,
+    log: RunLog,
     last_set: Option<EndWork>,
 }
 
@@ -100,22 +102,23 @@ enum ProgressFor {
 }
 
 impl ProgressSender {
-    pub(super) fn new(run: RunRef) -> Self {
+    pub(super) fn new(run: RunRef, log: RunLog) -> Self {
         Self {
             target: ProgressFor::Shared(run),
+            log,
             last_set: None,
         }
     }
 
-    /// A sender for the run of task `task_id` of an isolated child. Its
-    /// latch set the first entry, with the count 0
-    /// ([`RunCancelSignal::reporting_latch`]), so a later entry needs a
-    /// larger count.
-    pub(super) fn isolated(task_id: uuid::Uuid) -> Self {
+    /// A sender for the run `log` of an isolated child. Its latch set the
+    /// first entry, with the count 0 ([`RunCancelSignal::reporting_latch`]),
+    /// so a later entry needs a larger count.
+    pub(super) fn isolated(log: RunLog) -> Self {
         let at_latch = EndWork::new(0)
             .unwrap_or_else(|| unreachable!("0 is within the bound of the end-path work"));
         Self {
-            target: ProgressFor::Isolated(task_id),
+            target: ProgressFor::Isolated(log.task_id),
+            log,
             last_set: Some(at_latch),
         }
     }
@@ -140,7 +143,10 @@ impl ProgressSender {
             }
             ProgressSet::SlotsFull => {
                 tracing::warn!(
-                    target = ?self.target,
+                    task_run_id = %self.log.task_id,
+                    attempt = self.log.attempt.get(),
+                    workflow_run_id = self.log.step.run_field(),
+                    step_seq = self.log.step.seq_field(),
                     "the progress slot of the child writer is full; no progress report of the \
                      end path of the run was set",
                 );
@@ -173,14 +179,14 @@ enum Armed {
 }
 
 impl AsyncProgress {
-    pub(super) fn new(run: RunRef, signal: RunCancelSignal) -> Self {
-        Self::with_sender(ProgressSender::new(run), signal)
+    pub(super) fn new(run: RunRef, log: RunLog, signal: RunCancelSignal) -> Self {
+        Self::with_sender(ProgressSender::new(run, log), signal)
     }
 
-    /// The progress reports of the run of task `task_id` of an isolated
-    /// child, from its serve loop.
-    pub(super) fn isolated(task_id: uuid::Uuid, signal: RunCancelSignal) -> Self {
-        Self::with_sender(ProgressSender::isolated(task_id), signal)
+    /// The progress reports of the run `log` of an isolated child, from its
+    /// serve loop.
+    pub(super) fn isolated(log: RunLog, signal: RunCancelSignal) -> Self {
+        Self::with_sender(ProgressSender::isolated(log), signal)
     }
 
     fn with_sender(sender: ProgressSender, signal: RunCancelSignal) -> Self {
@@ -231,6 +237,7 @@ pub(super) struct ProgressTicker {
     runtime: Handle,
     writer: FrameWriter,
     run: RunRef,
+    log: RunLog,
     signal: RunCancelSignal,
     state: Mutex<TickerState>,
 }
@@ -251,12 +258,14 @@ impl ProgressTicker {
         runtime: Handle,
         writer: FrameWriter,
         run: RunRef,
+        log: RunLog,
         signal: RunCancelSignal,
     ) -> Self {
         Self {
             runtime,
             writer,
             run,
+            log,
             signal,
             state: Mutex::new(TickerState::NotStarted),
         }
@@ -277,6 +286,7 @@ impl ProgressTicker {
                 let ended = self.runtime.spawn(report_until_stopped(
                     self.writer.clone(),
                     self.run,
+                    self.log,
                     self.signal.clone(),
                     stopped,
                 ));
@@ -304,15 +314,17 @@ impl ProgressTicker {
 }
 
 /// Set the run's progress entries at each interval until `stopped` gives, or
-/// until the signal of the run fires: a stop ends the ticker at once, not at
-/// the next interval.
+/// until a stop fires the signal of the run: a stop ends the ticker at once, not
+/// at the next interval. The advice of a draining worker is no stop: the end path
+/// goes on, and the worker still waits for its progress.
 pub(super) async fn report_until_stopped(
     writer: FrameWriter,
     run: RunRef,
+    log: RunLog,
     signal: RunCancelSignal,
     stopped: oneshot::Receiver<()>,
 ) {
-    let mut sender = ProgressSender::new(run);
+    let mut sender = ProgressSender::new(run, log);
     let mut ticks = interval_at(
         Instant::now() + END_PROGRESS_INTERVAL,
         END_PROGRESS_INTERVAL,
@@ -323,13 +335,17 @@ pub(super) async fn report_until_stopped(
         tokio::select! {
             // A stop, or a dropped sender, ends the ticker.
             _stopped = &mut stopped => return,
-            _cause = signal.fired_cause() => return,
+            _cause = signal.cancelling_cause() => return,
             _tick_time = ticks.tick() => {
                 // The gate of a thread run latches the end path, not its
-                // signal: the signal is not fired until a stop reaches it,
-                // and no progress frame follows a stop.
+                // signal: the signal is not fired until a stop or a drain
+                // reaches it, and no progress frame follows a stop.
                 match signal.state() {
-                    SignalState::NotFired | SignalState::EndPath => {
+                    SignalState::NotFired
+                    | SignalState::EndPath
+                    | SignalState::Fired {
+                        cause: CancelCause::WorkerDraining,
+                    } => {
                         let _report = sender.report(&writer, signal.end_work());
                     }
                     SignalState::Fired { .. } => return,
@@ -397,15 +413,15 @@ pub(super) enum IsolatedReports<'a> {
 }
 
 impl<'a> IsolatedReports<'a> {
-    /// The reports of the run of task `task_id`, whose cancel signal is that
-    /// of `scope`, to the parent through `writer`.
+    /// The reports of the run `log`, whose cancel signal is that of `scope`,
+    /// to the parent through `writer`.
     pub(super) fn to(
         writer: &'a FrameWriter,
-        task_id: uuid::Uuid,
+        log: RunLog,
         scope: &super::run_work::RunScope,
     ) -> Self {
         Self::Parent {
-            progress: AsyncProgress::isolated(task_id, scope.cancel_signal()),
+            progress: AsyncProgress::isolated(log, scope.cancel_signal()),
             writer,
         }
     }

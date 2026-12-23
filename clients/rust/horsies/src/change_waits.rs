@@ -8,7 +8,7 @@
 use horsies_core::host::{
     ChangeAnswer, ChangeMemberRefusal, ObservedFact, TaskEndOutcome, UnreadableRecord,
 };
-use horsies_core::operations::reads::{ChangeSeen, ChangeToken as CoreChangeToken};
+use horsies_core::operations::reads::{ChangeSeen, ChangeToken as CoreChangeToken, DecodedValue};
 use horsies_core::operations::wire::context::members::{RunLocationWire, SentSignalWire};
 use horsies_core::operations::wire::context::request_members::{
     ChangeOfWire, SeenTokenWire, TaskFactWire, WaitMemberWire, WatchedFactWire, WorkflowFactWire,
@@ -16,7 +16,7 @@ use horsies_core::operations::wire::context::request_members::{
 use horsies_core::operations::wire::context::scalars::Int32;
 use horsies_core::values::{
     CodecContext as CoreCodecContext, CodecRole as CoreCodecRole, CodecRoot as CoreCodecRoot,
-    ValueCodec as CoreValueCodec, ValueCodecError, decode_stored_bytes,
+    ValueCodec as CoreValueCodec,
 };
 use serde::de::DeserializeOwned;
 
@@ -24,14 +24,14 @@ use crate::code_sets::*;
 use crate::definitions::Value;
 use crate::error_codec::EndReasonWire;
 use crate::error_codec::EndWire;
+use crate::json_values::value_of_json;
 use crate::outcomes::{ReplyNotComing, ReplyNotComingCause, StepError};
 use crate::reasons::*;
-use crate::recorded_calls::OtherRun;
+use crate::recorded_calls::{OtherRun, value_of_another_run};
 use crate::refusal_map::{AnyRefusal, FromAnyRefusal, from_any};
-use crate::registry::CallSpecs;
 use crate::run_ops::StoredError;
 use crate::runs::{ChangeToken, Seen, WorkflowRunState};
-use crate::state_map::{EndRead, EndResult, end_result_of};
+use crate::state_map::{EndRead, EndResult, declared_end, end_result_of};
 use crate::wire;
 
 /// The token that a change member waits after.
@@ -49,11 +49,16 @@ pub enum ChangeAfter {
 }
 
 impl ChangeAfter {
-    fn seen_before(&self) -> i32 {
+    /// The changes between the token and the change `count` that the wait saw; 0 with no token.
+    fn skipped_before(&self, count: i32) -> u32 {
         match self {
             ChangeAfter::NotGiven | ChangeAfter::OfAnotherRun { .. } => 0,
-            ChangeAfter::StateChangeSeq(seq) => *seq,
-            ChangeAfter::PublishCount(count) => *count,
+            ChangeAfter::StateChangeSeq(seen) | ChangeAfter::PublishCount(seen) => {
+                crate::link::narrowed::<i32, u32>(
+                    "skipped",
+                    count.saturating_sub(*seen).saturating_sub(1).max(0),
+                )
+            }
         }
     }
 
@@ -170,7 +175,6 @@ enum WatchedFact<'a> {
 }
 
 fn observe_wire(
-    specs: &CallSpecs,
     call: CallName,
     run: &OtherRun,
     fact: WatchedFact<'_>,
@@ -178,7 +182,7 @@ fn observe_wire(
 ) -> Result<WaitMemberWire, InvalidCall> {
     let watched = match run.id() {
         RunId::Task(_) => WatchedFactWire::TaskRun {
-            run: run.task_location(specs, call)?,
+            run: run.task_location(),
             fact: match fact {
                 WatchedFact::End => TaskFactWire::End {},
                 WatchedFact::Published { value_name } => TaskFactWire::PublishedValue {
@@ -192,7 +196,7 @@ fn observe_wire(
             },
         },
         RunId::Workflow(_) => WatchedFactWire::WorkflowRun {
-            run: run.workflow_location(specs, call)?,
+            run: run.workflow_location(),
             fact: match fact {
                 WatchedFact::End => WorkflowFactWire::End {},
                 WatchedFact::State => WorkflowFactWire::State {},
@@ -210,20 +214,14 @@ fn observe_wire(
 
 /// The wire member of the change kinds of [`WaitMemberKind`]. A kind that is no change wait is a defect of the caller.
 pub(crate) fn change_member_wire_of(
-    specs: &CallSpecs,
     call: CallName,
     kind: &WaitMemberKind,
 ) -> Result<WaitMemberWire, InvalidCall> {
     match kind {
-        WaitMemberKind::ChangeEnd { run } => observe_wire(
-            specs,
-            call,
-            run,
-            WatchedFact::End,
-            SeenTokenWire::NotSeenYet {},
-        ),
+        WaitMemberKind::ChangeEnd { run } => {
+            observe_wire(call, run, WatchedFact::End, SeenTokenWire::NotSeenYet {})
+        }
         WaitMemberKind::ChangeState { run, after } => observe_wire(
-            specs,
             call,
             run,
             WatchedFact::State,
@@ -234,7 +232,6 @@ pub(crate) fn change_member_wire_of(
             value_name,
             after,
         } => observe_wire(
-            specs,
             call,
             run,
             WatchedFact::Published { value_name },
@@ -315,27 +312,18 @@ fn unexpected(call: &str, kind_of_answer: &str, answer: &ChangeAnswer) -> ! {
     )
 }
 
-/// The plain bytes of a stored value, or `Err(())` when the value was erased.
-fn plain_of(
+/// A stored value of the watched run, after the value codec ([`value_of_another_run`]).
+fn watched_value(
     codec: &dyn CoreValueCodec,
     stored: &[u8],
     root: CoreCodecRoot,
     role: CoreCodecRole,
-) -> Result<Vec<u8>, ()> {
-    match decode_stored_bytes(Some(codec), stored, &CoreCodecContext { root, role }) {
-        Ok(plain) => Ok(plain),
-        Err(ValueCodecError::Erased(_)) => Err(()),
-        Err(other) => crate::link::defect(
-            "ChangeOf".to_owned(),
-            format!("the stored value did not decode: {other}"),
-        ),
-    }
-}
-
-fn skipped_of(count: i32, seen_before: i32) -> u32 {
-    crate::link::narrowed::<i32, u32>(
-        "skipped",
-        count.saturating_sub(seen_before).saturating_sub(1).max(0),
+) -> DecodedValue {
+    value_of_another_run(
+        codec,
+        stored,
+        &CoreCodecContext { root, role },
+        UnreadableRecord::WaitAnswer,
     )
 }
 
@@ -357,7 +345,7 @@ pub(crate) fn decode_state<N: FromAnyRefusal>(
             format!("a state decoder was given {kind:?}"),
         );
     };
-    let subject = run.subject(CallName::Wait);
+    let subject = run.subject(CallName::WaitChange);
     if let Some(detail) = after.mismatch() {
         return Err(from_any(token_of_another_run(subject, detail)));
     }
@@ -372,12 +360,20 @@ pub(crate) fn decode_state<N: FromAnyRefusal>(
                 run.uuid(),
                 state_change_seq,
             )),
-            skipped: match after.seen_before() {
-                0 => 0,
-                seen => skipped_of(state_change_seq, seen),
-            },
+            skipped: after.skipped_before(state_change_seq),
         }),
-        other => unexpected("ChangeOf::state", "a state", &other),
+        other @ (ChangeAnswer::Observed(
+            ObservedFact::WorkflowEnded { .. }
+            | ObservedFact::WorkflowPublished { .. }
+            | ObservedFact::TaskEnded { .. }
+            | ObservedFact::TaskPublished { .. },
+        )
+        | ChangeAnswer::Replied { .. }
+        | ChangeAnswer::ReplyNotComing { .. }
+        | ChangeAnswer::ReplySignalNotFound
+        | ChangeAnswer::EndedValueTooLarge { .. }) => {
+            unexpected("ChangeOf::state", "a state", &other)
+        }
     }
 }
 
@@ -393,44 +389,60 @@ pub(crate) fn decode_published<V: Value, N: FromAnyRefusal>(
             format!("a published decoder was given {kind:?}"),
         );
     };
-    let subject = run.subject(CallName::Wait);
+    let subject = run.subject(CallName::WaitPublished);
     if let Some(detail) = after.mismatch() {
         return Err(from_any(token_of_another_run(subject, detail)));
     }
-    let (publish_count, value_name_id, stored, root) = match answer {
+    let (publish_count, value_name_id, stored, role, root) = match answer {
         ChangeAnswer::Refused(refusal) => return Err(from_any(refusal_any(subject, refusal))),
         ChangeAnswer::Observed(ObservedFact::WorkflowPublished {
             publish_count,
             value_name_id,
             stored_value,
+            codec_role,
             codec_root,
             ..
         }) => (
             publish_count,
             value_name_id,
             stored_value,
+            codec_role,
             CoreCodecRoot::WorkflowRun(horsies_core::refusal::WorkflowRunId::new(codec_root)),
         ),
         ChangeAnswer::Observed(ObservedFact::TaskPublished {
             publish_count,
             value_name_id,
             stored_value,
+            codec_root,
         }) => (
             publish_count,
             value_name_id,
             stored_value,
-            CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(run.uuid())),
+            CoreCodecRole::PublishedValue,
+            codec_root,
         ),
-        other => unexpected("ChangeOf::published", "a published value", &other),
+        other @ (ChangeAnswer::Observed(
+            ObservedFact::WorkflowEnded { .. }
+            | ObservedFact::WorkflowState { .. }
+            | ObservedFact::TaskEnded { .. },
+        )
+        | ChangeAnswer::Replied { .. }
+        | ChangeAnswer::ReplyNotComing { .. }
+        | ChangeAnswer::ReplySignalNotFound
+        | ChangeAnswer::EndedValueTooLarge { .. }) => {
+            unexpected("ChangeOf::published", "a published value", &other)
+        }
     };
-    let Ok(plain) = plain_of(codec, &stored, root, CoreCodecRole::PublishedValue) else {
-        return Err(from_any(value_erased(subject)));
+    let plain = match watched_value(codec, &stored, root, role) {
+        DecodedValue::Decoded(plain) => plain,
+        DecodedValue::Erased(_) => return Err(from_any(value_erased(subject))),
     };
-    let value = match serde_json::from_slice::<V>(&plain) {
+    let value = match value_of_json::<V>(&plain) {
         Ok(value) => value,
-        Err(cause) => crate::link::defect(
-            "ChangeOf::published".to_owned(),
-            format!("the published value does not read as its type: {cause}"),
+        Err(cause) => crate::link::unreadable_record(
+            UnreadableRecord::WaitAnswer,
+            std::any::type_name::<V>(),
+            format!("the published value of a wait does not decode: {cause}"),
         ),
     };
     Ok(Seen {
@@ -440,7 +452,7 @@ pub(crate) fn decode_published<V: Value, N: FromAnyRefusal>(
             value_name_id,
             publish_count,
         )),
-        skipped: skipped_of(publish_count, after.seen_before()),
+        skipped: after.skipped_before(publish_count),
     })
 }
 
@@ -464,10 +476,11 @@ pub(crate) fn decode_reply<R: Value>(
         } => {
             let root =
                 CoreCodecRoot::WorkflowRun(horsies_core::refusal::WorkflowRunId::new(codec_root));
-            let Ok(plain) = plain_of(codec, &stored_value, root, CoreCodecRole::Reply) else {
-                return Err(from_any(value_erased(subject)));
+            let plain = match watched_value(codec, &stored_value, root, CoreCodecRole::Reply) {
+                DecodedValue::Decoded(plain) => plain,
+                DecodedValue::Erased(_) => return Err(from_any(value_erased(subject))),
             };
-            match serde_json::from_slice::<R>(&plain) {
+            match value_of_json::<R>(&plain) {
                 Ok(value) => Ok(crate::context::ReplyAnswer::Replied(value)),
                 Err(cause) => crate::link::unreadable_record(
                     UnreadableRecord::WaitAnswer,
@@ -502,7 +515,15 @@ pub(crate) fn decode_reply<R: Value>(
         | ChangeAnswer::Refused(ChangeMemberRefusal::RunDroppedByRetention) => Err(from_any(
             refusal_any(subject, ChangeMemberRefusal::RunDroppedByRetention),
         )),
-        other => unexpected("ChangeOf::reply", "a reply", &other),
+        other @ (ChangeAnswer::Observed(_)
+        | ChangeAnswer::Refused(
+            ChangeMemberRefusal::RunNotFound
+            | ChangeMemberRefusal::RunNotFoundMayStillCommit
+            | ChangeMemberRefusal::WaitTargetRunsInsideWakeUp,
+        )
+        | ChangeAnswer::EndedValueTooLarge { .. }) => {
+            unexpected("ChangeOf::reply", "a reply", &other)
+        }
     }
 }
 
@@ -511,7 +532,7 @@ pub(crate) fn decode_reply<R: Value>(
 // ---------------------------------------------------------------------------------------------------------------------
 
 /// How the end fact of the core reads as the end of a run (`EndRead`), or that its value was erased.
-fn end_read_of(codec: &dyn CoreValueCodec, run: &OtherRun, fact: ObservedFact) -> EndRead {
+fn end_read_of(codec: &dyn CoreValueCodec, fact: ObservedFact) -> EndRead {
     use horsies_core::catalog::WorkflowRunState as CoreState;
     let call = "ChangeOf::end";
     match fact {
@@ -522,25 +543,34 @@ fn end_read_of(codec: &dyn CoreValueCodec, run: &OtherRun, fact: ObservedFact) -
             deadline_cause,
             failure,
             stored_result,
-        } => {
-            let root = CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(run.uuid()));
-            match outcome {
-                TaskEndOutcome::Completed => {
-                    value_read(codec, call, root, CoreCodecRole::Output, stored_result)
-                }
-                TaskEndOutcome::Failed => {
-                    // The declared error data of a failed task end is held beside its failure, not in `stored_result`.
-                    let (failure, stored_error_data) = match failure {
-                        Some(failed) => (Some(failed.failure), failed.stored_error_data),
-                        None => (None, None),
-                    };
-                    failed_read(codec, call, root, failure, stored_error_data, ended_at)
-                }
-                TaskEndOutcome::Cancelled | TaskEndOutcome::Expired => {
-                    stopped_read(call, ended_at, cancel_cause, deadline_cause)
-                }
+            codec_root,
+        } => match outcome {
+            TaskEndOutcome::Completed => value_read(
+                codec,
+                call,
+                codec_root,
+                CoreCodecRole::Output,
+                stored_result,
+            ),
+            TaskEndOutcome::Failed => {
+                // The declared error data of a failed task end is held beside its failure, not in `stored_result`.
+                let (failure, stored_error_data) = match failure {
+                    Some(failed) => (Some(failed.failure), failed.stored_error_data),
+                    None => (None, None),
+                };
+                failed_read(
+                    codec,
+                    call,
+                    codec_root,
+                    failure,
+                    stored_error_data,
+                    ended_at,
+                )
             }
-        }
+            TaskEndOutcome::Cancelled | TaskEndOutcome::Expired => {
+                stopped_read(call, ended_at, cancel_cause, deadline_cause)
+            }
+        },
         ObservedFact::WorkflowEnded {
             state,
             ended_at,
@@ -573,7 +603,9 @@ fn end_read_of(codec: &dyn CoreValueCodec, run: &OtherRun, fact: ObservedFact) -
                 ),
             }
         }
-        other => crate::link::defect(
+        other @ (ObservedFact::WorkflowState { .. }
+        | ObservedFact::WorkflowPublished { .. }
+        | ObservedFact::TaskPublished { .. }) => crate::link::defect(
             call.to_owned(),
             format!("the core answered {other:?} to a wait on an end"),
         ),
@@ -593,14 +625,16 @@ fn value_read(
             "a completed end holds no stored value".to_owned(),
         )
     };
-    match plain_of(codec, &stored, root, role) {
-        Ok(plain) => EndRead::Value(horsies_core::operations::reads::DecodedValue::Decoded(
-            plain,
-        )),
-        Err(()) => EndRead::Erased,
+    match watched_value(codec, &stored, root, role) {
+        DecodedValue::Decoded(plain) => EndRead::Value(DecodedValue::Decoded(plain)),
+        DecodedValue::Erased(_) => EndRead::Erased,
     }
 }
 
+/// The end of a run that ended failed. `stored`: the stored data of the failure.
+///
+/// A code of the catalog is an end reason, with or without data; `check` refuses a declared error with such a code.
+/// Every other code is a declared error ([`declared_end`]).
 fn failed_read(
     codec: &dyn CoreValueCodec,
     call: &str,
@@ -609,60 +643,48 @@ fn failed_read(
     stored: Option<Vec<u8>>,
     ended_at: chrono::DateTime<chrono::Utc>,
 ) -> EndRead {
+    use horsies_core::host::FailureMessage;
     let Some(failure) = failure else {
         crate::link::defect(call.to_owned(), "a failed end holds no failure".to_owned())
     };
     let message = match failure.message {
-        horsies_core::host::FailureMessage::Given(text) => Some(text),
-        horsies_core::host::FailureMessage::NotGiven => None,
+        FailureMessage::Given(text) => Some(text),
+        FailureMessage::NotGiven => None,
     };
-    if failure.code == "FAILED_OUTCOME_RETURNED" {
-        return match stored {
-            Some(stored) => match plain_of(codec, &stored, root, CoreCodecRole::ErrorData) {
-                Ok(plain) => match crate::error_codec::returned_outcome_from_bytes(&plain) {
-                    Ok(cause) => match message {
-                        Some(detail) => EndRead::Other(EndWire::FailedOutcomeReturned {
-                            cause,
-                            detail,
-                            ended_at,
-                        }),
-                        None => EndRead::Unreadable(
-                            "a FAILED_OUTCOME_RETURNED end holds no message".to_owned(),
-                        ),
-                    },
-                    Err(cause) => EndRead::Unreadable(format!(
-                        "the returned failed outcome has no valid cause envelope: {cause}"
-                    )),
-                },
-                Err(()) => EndRead::Erased,
-            },
-            None => EndRead::Unreadable(
-                "a FAILED_OUTCOME_RETURNED end holds no cause envelope".to_owned(),
-            ),
-        };
+    let data = stored.map(|stored| watched_value(codec, &stored, root, CoreCodecRole::ErrorData));
+    if crate::error_codec::failure_cause_from_str(&failure.code).is_none() {
+        return declared_end(&failure.code, data.as_ref());
     }
-    match stored {
-        Some(stored) => match plain_of(codec, &stored, root, CoreCodecRole::ErrorData) {
-            Ok(plain) => EndRead::Declared {
-                code: failure.code,
-                data: horsies_core::operations::reads::DecodedValue::Decoded(plain),
-            },
-            Err(()) => EndRead::Erased,
-        },
-        None => match crate::error_codec::failure_cause_from_str(&failure.code) {
-            Some(cause) => EndRead::Other(EndWire::SystemFailure {
-                cause,
-                detail: message,
-                ended_at,
-            }),
-            None => crate::link::defect(
-                call.to_owned(),
-                format!(
-                    "the failure code {} is no declared error (no data is stored) and no code of the catalog",
-                    failure.code
-                ),
-            ),
-        },
+    match data {
+        Some(DecodedValue::Erased(_)) => EndRead::Erased,
+        Some(DecodedValue::Decoded(plain)) => {
+            catalog_failure_read(&failure.code, message, Some(plain.as_slice()), ended_at)
+        }
+        None => catalog_failure_read(&failure.code, message, None, ended_at),
+    }
+}
+
+/// The end reason of a failure with a code of the catalog.
+fn catalog_failure_read(
+    code: &str,
+    message: Option<String>,
+    data: Option<&[u8]>,
+    ended_at: chrono::DateTime<chrono::Utc>,
+) -> EndRead {
+    let data = match data.map(value_of_json::<Box<serde_json::value::RawValue>>) {
+        None => None,
+        Some(Ok(data)) => Some(data),
+        Some(Err(cause)) => {
+            return EndRead::Unreadable(format!(
+                "the data of the failure {code} is no JSON: {cause}"
+            ));
+        }
+    };
+    let read: Result<EndWire, serde_json::Error> =
+        crate::error_codec::end_wire_of_err(code, message, data.as_deref(), Some(ended_at));
+    match read {
+        Ok(wire) => EndRead::Other(wire),
+        Err(cause) => EndRead::Unreadable(format!("the failure {code} does not read: {cause}")),
     }
 }
 
@@ -711,24 +733,30 @@ pub(crate) fn decode_end<
     let fact = match answer {
         ChangeAnswer::Refused(refusal) => return Err(from_any(refusal_any(subject, refusal))),
         ChangeAnswer::Observed(fact) => fact,
-        other => unexpected("ChangeOf::end", "an end", &other),
+        other @ (ChangeAnswer::Replied { .. }
+        | ChangeAnswer::ReplyNotComing { .. }
+        | ChangeAnswer::ReplySignalNotFound
+        | ChangeAnswer::EndedValueTooLarge { .. }) => unexpected("ChangeOf::end", "an end", &other),
     };
-    let end = end_read_of(codec, run, fact);
-    match end_result_of::<T, E, M>(
-        "ChangeOf::end",
-        end,
-        crate::run_ops::read_stored_value::<T>,
-        E::read_stored,
-    ) {
+    let end = end_read_of(codec, fact);
+    match end_result_of::<T, E, M>(CallName::Wait, end, value_of_json::<T>, E::read_stored) {
         EndResult::Outcome(outcome) => Ok(outcome),
         EndResult::Erased => Err(from_any(value_erased(subject))),
-        // The core writes a returned failed outcome only with a strict JSON cause envelope (it
-        // refuses any other at the write), and the reasons of `change_of.end` name no deployment
-        // code: an end that does not read is a defect of the stored record.
-        EndResult::Unreadable(detail) => crate::link::defect(
-            "ChangeOf::end".to_owned(),
-            format!("the stored end of {subject:?} does not read: {detail}"),
+        // The journal holds the end that the wait answered, so an end that does not read as the
+        // declared types is an unreadable record of this run.
+        EndResult::Unreadable(detail) => crate::link::unreadable_record(
+            UnreadableRecord::WaitAnswer,
+            std::any::type_name::<Result<T, E>>(),
+            format!("the stored end of {subject:?} does not decode: {detail}"),
         ),
+        EndResult::UnknownErrorCode(code) => crate::link::unreadable_record(
+            UnreadableRecord::WaitAnswer,
+            std::any::type_name::<Result<T, E>>(),
+            format!(
+                "the error type of {subject:?} does not declare the stored error code `{code}`"
+            ),
+        ),
+        EndResult::OutsideReasons(cause) => crate::link::defect("ChangeOf::end".to_owned(), cause),
     }
 }
 
@@ -744,7 +772,6 @@ mod tests {
     use crate::outcomes::NotCompleted;
     use crate::runs::TaskRunId;
 
-    /// Keeps a value readable at encode time and erased at decode time.
     /// A codec that reads every stored value back as it was written.
     struct PlainCodec;
 
@@ -757,6 +784,7 @@ mod tests {
         }
     }
 
+    /// A codec that writes each value and says at the read that it was erased.
     struct ErasedCodec;
 
     impl ValueCodec for ErasedCodec {
@@ -765,6 +793,18 @@ mod tests {
         }
         fn decode(&self, _data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
             None
+        }
+    }
+
+    /// A codec that refuses each value that it reads.
+    struct RefusingCodec;
+
+    impl ValueCodec for RefusingCodec {
+        fn encode(&self, data: &[u8], _context: &CodecContext) -> Vec<u8> {
+            data.to_vec()
+        }
+        fn decode(&self, _data: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+            panic!("the key service does not answer")
         }
     }
 
@@ -800,6 +840,89 @@ mod tests {
     fn stored(plain: &[u8], root: CoreCodecRoot, role: CoreCodecRole) -> Vec<u8> {
         encode_stored_bytes(plain_codec(), plain, &CodecContext { root, role }, None)
             .expect("plain bytes encode")
+    }
+
+    /// The codec root of a task run that is the root of its own tree.
+    fn own_root(id: u128) -> CoreCodecRoot {
+        CoreCodecRoot::task_run(Uuid::from_u128(id))
+    }
+
+    /// A codec that seals a value for its role and its root, and opens it only for them.
+    struct SealingCodec;
+
+    impl ValueCodec for SealingCodec {
+        fn encode(&self, data: &[u8], context: &CodecContext) -> Vec<u8> {
+            let mut sealed = format!("{context:?}|").into_bytes();
+            sealed.extend_from_slice(data);
+            sealed
+        }
+        fn decode(&self, data: &[u8], context: &CodecContext) -> Option<Vec<u8>> {
+            let seal = format!("{context:?}|");
+            let plain = data.strip_prefix(seal.as_bytes());
+            Some(plain.expect("the seal of this context").to_vec())
+        }
+    }
+
+    fn sealed(plain: &[u8], root: CoreCodecRoot, role: CoreCodecRole) -> Vec<u8> {
+        encode_stored_bytes(
+            Some(&SealingCodec),
+            plain,
+            &CodecContext { root, role },
+            None,
+        )
+        .expect("the codec seals")
+    }
+
+    /// The codec opens a value of another run only with the role and the root of its
+    /// writer: the payload of a signal that a graph published, and a value of a task run
+    /// that a workflow run owns or that is a rerun.
+    #[test]
+    fn a_value_of_another_run_is_opened_with_the_role_and_the_root_that_the_core_names() {
+        let tree = Uuid::from_u128(40);
+        let tree_root = CoreCodecRoot::workflow_run(tree);
+        let published = |run| WaitMemberKind::ChangePublished {
+            run,
+            value_name: "stage",
+            after: ChangeAfter::NotGiven,
+        };
+        let of_a_signal = ChangeAnswer::Observed(ObservedFact::WorkflowPublished {
+            step_seq: 1,
+            publish_count: 1,
+            value_name_id: 7,
+            stored_value: sealed(b"1", tree_root, CoreCodecRole::SignalPayload),
+            codec_role: CoreCodecRole::SignalPayload,
+            codec_root: tree,
+        });
+        let of_a_step = ChangeAnswer::Observed(ObservedFact::TaskPublished {
+            publish_count: 1,
+            value_name_id: 7,
+            stored_value: sealed(b"2", tree_root, CoreCodecRole::PublishedValue),
+            codec_root: tree_root,
+        });
+        for (kind, answer, value) in [
+            (published(workflow(6)), of_a_signal, 1),
+            (published(task(6)), of_a_step, 2),
+        ] {
+            let seen =
+                decode_published::<i64, ChangeOfPublishedReason>(&kind, answer, &SealingCodec)
+                    .expect("the published value is read");
+            assert_eq!(seen.value, value);
+        }
+
+        let chain_root = own_root(41);
+        let end_of_a_rerun = ObservedFact::TaskEnded {
+            outcome: TaskEndOutcome::Completed,
+            ended_at: instant(),
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: None,
+            stored_result: Some(sealed(b"3", chain_root, CoreCodecRole::Output)),
+            codec_root: chain_root,
+        };
+        match end_read_of(&SealingCodec, end_of_a_rerun) {
+            EndRead::Value(DecodedValue::Decoded(plain)) => assert_eq!(plain, b"3"),
+            other => panic!("expected the value: {:?}", std::mem::discriminant(&other)),
+        }
     }
 
     #[test]
@@ -960,6 +1083,7 @@ mod tests {
             deadline_cause: None,
             failure: None,
             stored_result: Some(stored(b"\"done\"", root, CoreCodecRole::Output)),
+            codec_root: own_root(6),
         });
         let outcome =
             decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
@@ -977,6 +1101,7 @@ mod tests {
             deadline_cause: None,
             failure: None,
             stored_result: None,
+            codec_root: own_root(6),
         });
         let outcome =
             decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
@@ -1007,6 +1132,7 @@ mod tests {
                 stored_error_data: None,
             }),
             stored_result: None,
+            codec_root: own_root(6),
         });
         let outcome =
             decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
@@ -1033,6 +1159,7 @@ mod tests {
             deadline_cause: None,
             failure: None,
             stored_result: None,
+            codec_root: own_root(6),
         });
         let outcome =
             decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
@@ -1072,8 +1199,9 @@ mod tests {
                 )),
             }),
             stored_result: None,
+            codec_root: own_root(6),
         };
-        match end_read_of(&PlainCodec, &task(6), failed) {
+        match end_read_of(&PlainCodec, failed) {
             EndRead::Declared { code, .. } => assert_eq!(code, "DECLINED"),
             other => panic!(
                 "expected a declared error: {:?}",
@@ -1104,6 +1232,7 @@ mod tests {
             deadline_cause: None,
             failure: None,
             stored_result: Some(custom),
+            codec_root: own_root(7),
         });
         let reason = decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
             &kind,
@@ -1125,49 +1254,162 @@ mod tests {
         ));
     }
 
-    /// The defect that `attempt` panics with.
-    fn defect_of(attempt: impl FnOnce() + std::panic::UnwindSafe) -> crate::HorsiesDefect {
-        let caught = std::panic::catch_unwind(attempt).expect_err("the call is a defect");
+    /// The unreadable record that `attempt` ends the wake-up with.
+    fn unreadable_of(
+        attempt: impl FnOnce() + std::panic::UnwindSafe,
+    ) -> crate::panics::UnreadableRecordDefect {
+        let caught = std::panic::catch_unwind(attempt).expect_err("the record does not read");
         caught
-            .downcast_ref::<crate::HorsiesDefect>()
-            .expect("the payload is a HorsiesDefect")
+            .downcast_ref::<crate::panics::UnreadableRecordDefect>()
+            .expect("the payload is an unreadable record")
             .clone()
     }
 
-    #[test]
-    fn a_returned_failed_outcome_with_no_cause_data_is_a_defect_of_the_stored_end() {
-        let kind = WaitMemberKind::ChangeEnd { run: task(6) };
-        let failed = ChangeAnswer::Observed(ObservedFact::TaskEnded {
+    fn failed_task_end(code: &str, stored_error_data: Option<Vec<u8>>) -> ObservedFact {
+        ObservedFact::TaskEnded {
             outcome: TaskEndOutcome::Failed,
             ended_at: instant(),
             cancel_cause: None,
             deadline_cause: None,
             failure: Some(TaskEndFailure {
                 failure: EndFailure {
-                    code: "FAILED_OUTCOME_RETURNED".to_owned(),
+                    code: code.to_owned(),
                     message: FailureMessage::Given("outer".to_owned()),
                 },
-                stored_error_data: None,
+                stored_error_data,
             }),
             stored_result: None,
+            codec_root: own_root(6),
+        }
+    }
+
+    #[test]
+    fn a_failure_with_a_code_of_the_catalog_is_an_end_reason_with_and_without_data() {
+        let root =
+            CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(Uuid::from_u128(6)));
+        let with_data = stored(
+            br#"{"task_id":"t","timeout_ms":5}"#,
+            root,
+            CoreCodecRole::ErrorData,
+        );
+        for data in [None, Some(with_data)] {
+            match end_read_of(&PlainCodec, failed_task_end("TASK_TIMEOUT", data)) {
+                EndRead::Other(EndWire::SystemFailure { cause, detail, .. }) => {
+                    assert_eq!(ReasonCode::from(cause).text(), "TASK_TIMEOUT");
+                    assert_eq!(detail.as_deref(), Some("outer"));
+                }
+                _ => panic!("a code of the catalog is an end reason"),
+            }
+        }
+    }
+
+    #[test]
+    fn an_end_join_that_did_not_hold_reads_with_its_nodes() {
+        let root = CoreCodecRoot::WorkflowRun(horsies_core::refusal::WorkflowRunId::new(
+            Uuid::from_u128(9),
+        ));
+        let kind = WaitMemberKind::ChangeEnd { run: workflow(9) };
+        let ended = ChangeAnswer::Observed(ObservedFact::WorkflowEnded {
+            state: CoreState::Failed,
+            ended_at: instant(),
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: Some(EndFailure {
+                code: "END_JOIN_NOT_MET".to_owned(),
+                message: FailureMessage::NotGiven,
+            }),
+            stored_result: Some(stored(
+                br#"{"not_completed_node_ids":["pay"],"total_not_completed":1}"#,
+                root,
+                CoreCodecRole::ErrorData,
+            )),
+            codec_root: Uuid::from_u128(9),
         });
-        let defect = defect_of(move || {
+        let outcome = decode_end::<
+            String,
+            crate::NoError,
+            GraphRunEndReason,
+            ChangeOfWorkflowEndReason,
+        >(&kind, ended, &PlainCodec)
+        .expect("the end reads");
+        match outcome {
+            Err(StepError::NotCompleted(NotCompleted {
+                reason: GraphRunEndReason::EndJoinNotMet(found),
+            })) => {
+                assert_eq!(found.not_completed, vec!["pay".to_owned()]);
+                assert_eq!(found.total, 1);
+            }
+            other => panic!("expected EndJoinNotMet, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_failure_code_that_no_catalog_lists_and_no_data_explains_is_an_unreadable_record() {
+        let kind = WaitMemberKind::ChangeEnd { run: task(6) };
+        let ended = ChangeAnswer::Observed(failed_task_end("REMOVED_CODE", None));
+        let unreadable = unreadable_of(move || {
+            let _ = decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
+                &kind,
+                ended,
+                &PlainCodec,
+            );
+        });
+        assert_eq!(unreadable.record, UnreadableRecord::WaitAnswer);
+        assert!(unreadable.cause.contains("REMOVED_CODE"), "{unreadable:?}");
+    }
+
+    #[test]
+    fn a_value_that_the_codec_refuses_and_one_with_no_codec_header_are_unreadable_records() {
+        let context = CodecContext {
+            root: CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(Uuid::from_u128(8))),
+            role: CoreCodecRole::PublishedValue,
+        };
+        let encoded = encode_stored_bytes(Some(&RefusingCodec), b"1", &context, None)
+            .expect("the codec writes");
+        for (stored_value, cause) in [(encoded, "panicked"), (vec![0x07, b'1'], "header")] {
+            let kind = WaitMemberKind::ChangePublished {
+                run: task(8),
+                value_name: "stage",
+                after: ChangeAfter::NotGiven,
+            };
+            let answer = ChangeAnswer::Observed(ObservedFact::TaskPublished {
+                publish_count: 1,
+                value_name_id: 7,
+                stored_value,
+                codec_root: own_root(8),
+            });
+            let unreadable = unreadable_of(move || {
+                let _ = decode_published::<i64, ChangeOfPublishedAfterReason>(
+                    &kind,
+                    answer,
+                    &RefusingCodec,
+                );
+            });
+            assert_eq!(unreadable.record, UnreadableRecord::WaitAnswer);
+            assert!(unreadable.cause.contains(cause), "{unreadable:?}");
+        }
+    }
+
+    #[test]
+    fn a_returned_failed_outcome_with_no_cause_data_is_an_unreadable_record() {
+        let kind = WaitMemberKind::ChangeEnd { run: task(6) };
+        let failed = ChangeAnswer::Observed(failed_task_end("FAILED_OUTCOME_RETURNED", None));
+        let unreadable = unreadable_of(move || {
             let _ = decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
                 &kind,
                 failed,
                 &ErasedCodec,
             );
         });
-        assert_eq!(defect.subject, "ChangeOf::end");
+        assert_eq!(unreadable.record, UnreadableRecord::WaitAnswer);
         assert!(
-            defect.cause.contains("holds no cause envelope"),
-            "{}",
-            defect.cause
+            unreadable.cause.contains("FAILED_OUTCOME_RETURNED cause"),
+            "{unreadable:?}"
         );
     }
 
     #[test]
-    fn a_returned_failed_outcome_end_with_no_message_is_a_defect_of_the_stored_end() {
+    fn a_returned_failed_outcome_end_with_no_message_is_an_unreadable_record() {
         let kind = WaitMemberKind::ChangeEnd { run: task(6) };
         let root =
             CoreCodecRoot::TaskRun(horsies_core::refusal::TaskRunId::new(Uuid::from_u128(6)));
@@ -1185,19 +1427,19 @@ mod tests {
                 stored_error_data: Some(stored(envelope, root, CoreCodecRole::ErrorData)),
             }),
             stored_result: None,
+            codec_root: own_root(6),
         });
-        let defect = defect_of(move || {
+        let unreadable = unreadable_of(move || {
             let _ = decode_end::<String, crate::NoError, TaskRunEndReason, ChangeOfTaskEndReason>(
                 &kind,
                 failed,
                 &PlainCodec,
             );
         });
-        assert_eq!(defect.subject, "ChangeOf::end");
+        assert_eq!(unreadable.record, UnreadableRecord::WaitAnswer);
         assert!(
-            defect.cause.contains("holds no message"),
-            "{}",
-            defect.cause
+            unreadable.cause.contains("FAILED_OUTCOME_RETURNED message"),
+            "{unreadable:?}"
         );
     }
 
@@ -1214,6 +1456,7 @@ mod tests {
             publish_count: 4,
             value_name_id: 7,
             stored_value: stored(b"\"v\"", root, CoreCodecRole::PublishedValue),
+            codec_root: own_root(8),
         });
         let seen =
             decode_published::<String, ChangeOfPublishedAfterReason>(&kind, answer, &ErasedCodec)
@@ -1222,5 +1465,13 @@ mod tests {
         assert_eq!(seen.skipped, 2);
         let expected = token_text(CoreChangeToken::of_published(id, 7, 4));
         assert_eq!(seen.token, expected);
+    }
+
+    #[test]
+    fn the_skipped_changes_are_the_changes_between_the_token_and_the_change_that_the_wait_saw() {
+        assert_eq!(ChangeAfter::NotGiven.skipped_before(5), 0);
+        assert_eq!(ChangeAfter::PublishCount(2).skipped_before(3), 0);
+        assert_eq!(ChangeAfter::PublishCount(2).skipped_before(6), 3);
+        assert_eq!(ChangeAfter::StateChangeSeq(1).skipped_before(4), 2);
     }
 }

@@ -8,6 +8,7 @@ use crate::telemetry::fleet::FleetReading;
 use crate::telemetry::fleet::{failed_queries, read_fleet, QueryOutcome, WaitingCount};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::web::WebHandler;
+use crate::workflow_engine::port_tests::support::GraphTestHarness;
 
 /// The text of `GET /metrics` as `grant`, with its status and content type.
 async fn scrape(handler: &WebHandler, grant: AccessGrant) -> (StatusCode, String, String) {
@@ -43,10 +44,10 @@ fn answered<T>(outcome: &QueryOutcome<T>) -> &T {
 
 fn waiting_exactly(reading: &FleetReading) -> Vec<u64> {
     answered(&reading.queue_tasks)
-        .waiting
+        .due
         .iter()
-        .filter_map(|(_, count)| match count {
-            WaitingCount::Exactly(waiting) if *waiting > 0 => Some(*waiting),
+        .filter_map(|(_, work)| match work.count() {
+            WaitingCount::Exactly(waiting) if waiting > 0 => Some(waiting),
             WaitingCount::Exactly(_) | WaitingCount::PastLimit => None,
         })
         .collect()
@@ -578,10 +579,10 @@ async fn queue_tasks_count_live_rows_per_status_queue_and_execution_mode() {
     let tasks = answered(&reading.queue_tasks);
     let waiting_of = |queue: &str, execution: ExecutionMode| {
         tasks
-            .waiting
+            .due
             .iter()
             .find(|(k, _)| k.queue == queue && k.execution == execution)
-            .map(|(_, c)| *c)
+            .map(|(_, work)| work.count())
     };
     assert_eq!(
         waiting_of("default", ExecutionMode::Isolated),
@@ -707,8 +708,8 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
     let w1 = fx.ids.worker_id;
     let w2: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9002, 'h2', 'w2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9002, 'h2', 'w2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -716,8 +717,8 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
     .expect("insert w2");
     let w_dead: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9003, 'h3', 'w3', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version, death_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9003, 'h3', 'w3', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -826,6 +827,117 @@ async fn the_class_parts_give_workers_seats_in_use_waits_and_coverage() {
     assert!(
         text.contains(
             "horsies_fleet_unserved_classes{queue=\"capped\",execution=\"ISOLATED\"} 1\n"
+        ),
+        "{text}"
+    );
+}
+
+/// The waiting wake-ups and the unserved gauge of one read, for the class of the
+/// workflow `wf.main`.
+async fn wake_ups_of_the_class(harness: &GraphTestHarness) -> (WaitingCount, String) {
+    use crate::core::task::ExecutionMode;
+    use crate::telemetry::fleet::{render_fleet, FleetErrors};
+
+    let reading = read_fleet(&harness.pool).await;
+    let (_class, work) = answered(&reading.wake_up_backlog)
+        .due
+        .iter()
+        .find(|(class, _)| {
+            class.queue == "default" && class.execution == ExecutionMode::SharedAsync
+        })
+        .expect("the class has a wake-up route");
+    let text = render_fleet(&reading, &FleetErrors::default()).expect("render");
+    let unserved: String = text
+        .lines()
+        .filter(|line| line.starts_with("horsies_fleet_unserved_classes{"))
+        .collect();
+    (work.count(), unserved)
+}
+
+/// A run that sleeps keeps its entry in the wake-up queue until its time. The
+/// entry waits for no worker: it is not counted, and it makes no class unserved.
+#[tokio::test]
+async fn a_run_that_sleeps_is_no_waiting_wake_up_and_needs_no_worker() {
+    let harness = GraphTestHarness::default_harness().await;
+    let _run = harness.start_graph("wf.main", 1, b"{}").await;
+
+    let due = wake_ups_of_the_class(&harness).await;
+    let moved = crate::test_support::connect(harness.db.url())
+        .await
+        .execute(
+            "UPDATE horsies.horsies_wake_up_queue SET due_at = due_at + interval '1 day'",
+            &[],
+        )
+        .await
+        .expect("the run sleeps for a day");
+    let asleep = wake_ups_of_the_class(&harness).await;
+
+    assert_eq!(moved, 1);
+    let series = "horsies_fleet_unserved_classes{queue=\"default\",execution=\"SHARED_ASYNC\"} 1";
+    assert_eq!(due, (WaitingCount::Exactly(1), series.to_owned()));
+    assert_eq!(asleep, (WaitingCount::Exactly(0), String::new()));
+    harness.teardown().await;
+}
+
+/// A retry in its backoff has an entry that no worker can claim yet: it is no
+/// waiting work, and it has no age. The metric counts it with the due entries.
+#[tokio::test]
+async fn an_entry_that_is_due_later_is_not_waiting_work() {
+    use crate::core::task::ExecutionMode;
+    use crate::telemetry::fleet::{render_fleet, ClassKey, DueWork, FleetErrors};
+    use crate::test_support::sql;
+
+    let fx = TaskSendFixture::new().await;
+    let _due = send_plain_task(&fx).await;
+    let _later = send_plain_task(&fx).await;
+    let due_later = |count: i64| {
+        let pool = fx.pool.clone();
+        async move {
+            sql::query(
+                "UPDATE horsies.horsies_attempt_queue \
+                    SET due_at = horsies.horsies_now() + interval '1 hour' \
+                  WHERE task_run_id IN (SELECT task_run_id FROM horsies.horsies_attempt_queue \
+                                         WHERE due_at <= horsies.horsies_now() \
+                                         ORDER BY task_run_id DESC LIMIT $1)",
+            )
+            .bind(count)
+            .execute(&pool)
+            .await
+            .expect("move the due time");
+        }
+    };
+    let class_of_the_task = |reading: &FleetReading| {
+        let tasks = answered(&reading.queue_tasks);
+        let is_it = |class: &ClassKey| {
+            class.queue == "default" && class.execution == ExecutionMode::Isolated
+        };
+        let due = tasks.due.iter().find(|(class, _)| is_it(class));
+        let later = tasks.later.iter().find(|(class, _)| is_it(class));
+        (
+            due.expect("the class has a route").1,
+            later.expect("the class has a route").1,
+        )
+    };
+
+    due_later(1).await;
+    let one_due = read_fleet(&fx.core).await;
+    due_later(1).await;
+    let none_due = read_fleet(&fx.core).await;
+
+    let (due, later) = class_of_the_task(&one_due);
+    assert_eq!(
+        (due.count(), later),
+        (WaitingCount::Exactly(1), WaitingCount::Exactly(1))
+    );
+    assert!(due.oldest().is_some());
+    assert_eq!(
+        class_of_the_task(&none_due),
+        (DueWork::Nothing, WaitingCount::Exactly(2))
+    );
+    let text = render_fleet(&none_due, &FleetErrors::default()).expect("render");
+    assert!(
+        text.contains(
+            "horsies_queue_tasks{queue=\"default\",execution=\"ISOLATED\",status=\"WAITING\"} 2\n"
         ),
         "{text}"
     );
@@ -1038,8 +1150,8 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
     let w_down_1 = fx.ids.worker_id;
     let w_down_2: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9101, 'h2', 'w-down-2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9101, 'h2', 'w-down-2', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -1047,8 +1159,8 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
     .expect("w_down_2");
     let w_recovered: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9102, 'h3', 'w-rec', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, beat_count, schema_version, death_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9102, 'h3', 'w-rec', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -1056,8 +1168,8 @@ async fn the_workers_part_counts_live_workers_with_telemetry_down_from_snapshots
     .expect("w_recovered");
     let w_dead: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
-             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version \
-         ) VALUES (nextval('horsies.horsies_worker_id'), 9103, 'h4', 'w-dead', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1) \
+             worker_id, pid, hostname, process_name, capabilities, booted_at, alive_at, dead_at, beat_count, schema_version, death_span, claim_lease \
+         ) VALUES (nextval('horsies.horsies_worker_id'), 9103, 'h4', 'w-dead', '\\x'::bytea, horsies.horsies_now(), horsies.horsies_now(), horsies.horsies_now(), 1, 1, interval '185 seconds', interval '60 seconds') \
          RETURNING worker_id",
     )
     .fetch_one(&fx.pool)
@@ -1191,5 +1303,68 @@ async fn workflows_count_open_active_and_paused_rows_only() {
         2,
         "completed runs are not counted: {wf_counts:?}"
     );
+    h.teardown().await;
+}
+
+/// The open waits of a graph and of a durable function count by the kind of
+/// the step that waits, and a run that ended counts nowhere.
+#[tokio::test]
+async fn the_open_waits_count_by_kind_over_graphs_and_durable_functions() {
+    use std::time::Duration;
+
+    use crate::telemetry::labels::OpenWaitKind;
+    use crate::workflow_engine::durable::{DurableBodyResult, DurableContext, DurableSleepRequest};
+    use crate::workflow_engine::graph_runtime::{
+        GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTimerTarget,
+    };
+    use crate::workflow_engine::port_tests::run_end_support::durable_spec;
+    use crate::workflow_engine::port_tests::support::{
+        DurableBodyFuture, GraphTestHarness, HarnessConfig,
+    };
+
+    const HOUR: Duration = Duration::from_secs(3_600);
+
+    fn sleeps_an_hour(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+        Box::pin(async move {
+            ctx.sleep(DurableSleepRequest::after(HOUR)).await?;
+            Ok(DurableBodyResult::Completed(b"1".to_vec()))
+        })
+    }
+
+    fn completes(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+        Box::pin(async move { Ok(DurableBodyResult::Completed(b"1".to_vec())) })
+    }
+
+    let config = HarnessConfig::default().with_workflow(durable_spec("dur.sleeper"));
+    let mut h = GraphTestHarness::new(config).await;
+    let nap = |step_seq: i32, node: &str| {
+        GraphNodeSpec::sleep(
+            step_seq,
+            node,
+            GraphTimerTarget::after_duration(HOUR),
+            vec![],
+        )
+    };
+    h.register_builder("wf.main", 1, move |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![nap(1, "first_nap"), nap(2, "second_nap")],
+            end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1), GraphEdge::succeeded(2)]),
+        })
+    });
+    let _graph = h.start_graph("wf.main", 1, b"{}").await;
+    h.drive_until_quiescent(None, 20).await;
+    let _sleeper = h.start_graph("dur.sleeper", 1, b"{}").await;
+    let _sleeps = h.durable_turn_of("dur.sleeper", sleeps_an_hour).await;
+    let _ended = h.start_graph("dur.sleeper", 1, b"{}").await;
+    let _completes = h.durable_turn_of("dur.sleeper", completes).await;
+
+    let reading = read_fleet(&h.pool).await;
+
+    assert!(
+        failed_queries(&reading).is_empty(),
+        "{:?}",
+        failed_queries(&reading)
+    );
+    assert_eq!(answered(&reading.open_waits), &[(OpenWaitKind::Sleep, 3)]);
     h.teardown().await;
 }

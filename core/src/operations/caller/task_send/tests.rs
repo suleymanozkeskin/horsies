@@ -28,8 +28,10 @@ use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_u
 use crate::catalog::{DeployCode, TransientCode};
 use crate::client::{Connected, ConnectedScope, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::defaults::{RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL};
 use crate::core::history::enqueue::{
-    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch, TaskSendItem,
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendBatch, TaskSendDue,
+    TaskSendItem,
 };
 use crate::core::history::rerun::caller::OwnTransaction;
 use crate::core::history::rerun::{
@@ -134,6 +136,52 @@ async fn an_unkeyed_send_is_written_inline_and_commits_and_rolls_back_with_the_c
     }
 }
 
+/// A class that is kept for ever takes no inline send before its partitions
+/// exist. The refusal is the one of a horsies database fault in the caller's
+/// transaction. It comes before a write, so the transaction itself still works.
+#[tokio::test]
+async fn an_inline_send_before_the_partitions_of_its_class_exist_is_refused_as_not_open() {
+    let fixture = TaskSendFixture::new().await;
+    let class = fixture.forever_class;
+    sql::query(&format!("DROP TABLE horsies.horsies_task_runs_c{class}"))
+        .execute(&fixture.pool)
+        .await
+        .expect("drop a partition of the class");
+    let on = connected(&fixture).await;
+    let mut kept = item(&fixture, "plain_task", b"{\"a\":1}");
+    kept.retention_class_id = class;
+    let send = SendTask::prepare(&kept, &config()).expect("prepares");
+    let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+
+    let refused = dispatch_caller(
+        &on,
+        SendTaskInCaller::new(send, name()),
+        &mut caller,
+        &FaultSeam::Production,
+    )
+    .await;
+    assert_eq!(
+        refused_kind(refused),
+        RefusalKind::CallerTransactionFailed {
+            cause: CallerStatementCause::Transient(TransientCode::IdRangeNotOpen),
+        }
+    );
+
+    let other = SendTask::prepare(&item(&fixture, "plain_task", b"{\"a\":1}"), &config())
+        .expect("prepares");
+    let id = other.task_run_id().uuid();
+    let written = dispatch_caller(
+        &on,
+        SendTaskInCaller::new(other, name()),
+        &mut caller,
+        &FaultSeam::Production,
+    )
+    .await;
+    assert!(written.is_ok(), "the transaction goes on: {written:?}");
+    caller.commit().await;
+    assert_eq!(count_runs(&fixture, id).await, 1);
+}
+
 #[tokio::test]
 async fn an_inline_send_of_a_limited_task_waits_in_state_7_and_takes_no_limit_lock() {
     let fixture = TaskSendFixture::new().await;
@@ -159,6 +207,52 @@ async fn an_inline_send_of_a_limited_task_waits_in_state_7_and_takes_no_limit_lo
             .await
             .expect("read the queue state");
     assert_eq!(state, 7);
+}
+
+/// The notices of a run that a worker arrives at its limit, owed in `caller`'s
+/// open transaction.
+async fn owed_arrivals(caller: &TestCallerTransaction) -> i64 {
+    caller
+        .client()
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_notice_outbox \
+             WHERE channel = $1 AND payload = $2",
+            &[&WAITING_RUNS_NOTICE_CHANNEL, &RUN_TO_ARRIVE_NOTICE_PAYLOAD],
+        )
+        .await
+        .expect("read the owed notices")
+        .get(0)
+}
+
+#[tokio::test]
+async fn an_inline_send_owes_the_notice_of_its_arrival_when_its_run_is_limited() {
+    let fixture = TaskSendFixture::new().await;
+    let on = connected(&fixture).await;
+    let limited = |due: TaskSendDue| {
+        let mut limited = item(&fixture, "wait_whole_task", b"{}");
+        limited.declared_run_limit = Some(DeclaredRunLimitBinding::whole("wait_whole"));
+        limited.due = due;
+        limited
+    };
+    let later = TaskSendDue::AfterDelay(std::time::Duration::from_secs(3_600));
+    for (sent, arrivals) in [
+        (limited(TaskSendDue::Immediate), 1),
+        (limited(later), 1),
+        (item(&fixture, "plain_task", b"{}"), 0),
+    ] {
+        let send = SendTask::prepare(&sent, &config()).expect("prepares");
+        let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+        dispatch_caller(
+            &on,
+            SendTaskInCaller::new(send, name()),
+            &mut caller,
+            &FaultSeam::Production,
+        )
+        .await
+        .expect("the send is written");
+        assert_eq!(owed_arrivals(&caller).await, arrivals, "{:?}", sent.due);
+        caller.rollback().await;
+    }
 }
 
 /// A prepared batch of 1,000 plain sends whose inputs carry `tag`.
@@ -385,7 +479,7 @@ async fn a_statement_that_fails_with_40001_answers_caller_transaction_failed_and
         SendTask::prepare(&item(&fixture, "plain_task", b"{}"), &config()).expect("prepares");
     let mut caller = FailsOn {
         inner: TestCallerTransaction::begin(fixture.pool.url()).await,
-        failing: "enqueue_caller_insert_task_runs_and_feed",
+        failing: "enqueue_caller_insert_task_runs_queue_and_feed",
     };
     let kind = refused_kind(
         dispatch_caller(

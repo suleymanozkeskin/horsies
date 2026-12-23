@@ -11,18 +11,36 @@
     clippy::unused_result_ok
 )]
 
+use std::panic::AssertUnwindSafe;
+use std::sync::Arc;
+
+use futures::FutureExt;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
 use super::test_support::{
-    call, class_code_field, client_on, client_with, failed_task_run, key, run_of, slot, task,
-    task_item, task_runs_of, whole,
+    assert_batch_item_refused, call, class_code_field, client_on, client_with, failed_task_run,
+    key, refused_item_members, run_of, slot, task, task_item, task_runs_of, whole, with_members,
+    DUE_MICROS,
+};
+use crate::broker::core_rows::{checkout_batch, StatementLog};
+use crate::broker::outbox::{
+    ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
+};
+use crate::broker::pools::session_core_pool_for_test_url;
+use crate::core::config::app_databases::{
+    AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
 };
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, OPERATOR_REASON_MAXIMUM, TRACE_CARRIER_MAXIMUM};
+use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
+use crate::db::{CorePool, IsolationLevel};
+use crate::operations::commands::test_kit::{defect_of, seam_of, LostReplyHooks};
 use crate::operations::wire::test_support::{answered, refused, slot_bytes};
+use crate::operations::CallName;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::task_send_fixture::RETRYING_TASK;
+use crate::test_support::TestDatabase;
 
 fn assert_refused(record: &Value, class: &str, code: &str, field: &str) {
     let (got_class, got_code, got_field) = class_code_field(record);
@@ -157,6 +175,40 @@ async fn a_keyed_wire_send_made_twice_answers_replayed_with_the_first_run() {
     assert!(second["item"]["end"].is_null());
 }
 
+/// The caller left the priority and the retention out, so they are no part of
+/// its request: the same call after a deploy that changed both is the same
+/// request. An option that the caller gives is a part of it.
+#[tokio::test]
+async fn a_keyed_wire_send_made_again_after_a_deploy_that_changed_its_defaults_is_the_same_request()
+{
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{\"k\":1}";
+    let mut item = task_item(whole(input));
+    item["key"] = key("order-1");
+    item["priority"] = Value::Null;
+    item["retention"] = Value::Null;
+    let (first, _) = answered(call(&client, "send_task", send_args(item.clone()), input).await);
+    for deploy in [
+        "UPDATE horsies.horsies_queues SET priority = priority + 1",
+        "UPDATE horsies.horsies_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
+    ] {
+        let statement = sql::query(deploy);
+        let statement = if deploy.contains("$1") {
+            statement.bind(fixture.forever_class)
+        } else {
+            statement
+        };
+        let _changed = statement.execute(&fixture.pool).await.expect("deploy");
+    }
+    let (again, _) = answered(call(&client, "send_task", send_args(item.clone()), input).await);
+    assert_eq!(again["item"]["kind"], "replayed", "{again}");
+    assert_eq!(run_of(&first["item"]), run_of(&again["item"]));
+    item["priority"] = json!(7);
+    let other = refused(call(&client, "send_task", send_args(item), input).await);
+    assert_eq!(other["class"], "KeyConflict", "{other}");
+}
+
 #[tokio::test]
 async fn a_subsecond_key_window_in_microseconds_is_accepted_and_stored() {
     let fixture = TaskSendFixture::new().await;
@@ -251,6 +303,26 @@ async fn a_wire_send_batch_above_the_batch_maximum_is_refused_on_the_items() {
     assert_refused(&record, "InvalidCall", "COUNT_OUT_OF_RANGE", "items");
 }
 
+#[tokio::test]
+async fn a_wire_send_batch_with_a_refused_item_names_the_item_and_its_check_and_writes_nothing() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{}";
+    let deadline = json!({ "kind": "at", "at": DUE_MICROS, "scope": "first_attempt" });
+    for (members, code, field) in refused_item_members(&deadline) {
+        let good = task_item(whole(input));
+        let bad = with_members(good.clone(), &members);
+        let args = json!({ "task": task("plain_task"), "items": [good, bad] });
+        let record = refused(call(&client, "send_task_batch", args, input).await);
+        assert_batch_item_refused(&record, 1, code, field);
+    }
+    let runs: i64 = sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_runs")
+        .fetch_one(&fixture.pool)
+        .await
+        .expect("count the runs");
+    assert_eq!(runs, 0);
+}
+
 fn rerun_args(source: Uuid) -> Value {
     json!({
         "source": source.to_string(),
@@ -270,6 +342,22 @@ async fn a_wire_rerun_of_a_failed_task_run_answers_enqueued_from_its_source() {
 }
 
 #[tokio::test]
+async fn a_wire_rerun_that_names_another_task_is_refused_and_names_the_task_of_its_source() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let source = failed_task_run(&fixture).await;
+    let mut args = rerun_args(source);
+    args["task"] = json!("another_task");
+    let record = refused(call(&client, "rerun_task_run", args, &[]).await);
+    assert_eq!(record["class"], "RunOfAnotherDefinition", "{record}");
+    assert_eq!(record["found"]["name"], "plain_task", "{record}");
+    let mut args = rerun_args(source);
+    args["task"] = json!("plain_task");
+    let (answer, _) = answered(call(&client, "rerun_task_run", args, &[]).await);
+    assert_eq!(answer["kind"], "enqueued", "{answer}");
+}
+
+#[tokio::test]
 async fn a_wire_rerun_with_a_reason_above_its_bound_is_refused_on_the_reason() {
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
@@ -277,6 +365,18 @@ async fn a_wire_rerun_with_a_reason_above_its_bound_is_refused_on_the_reason() {
     args["reason"] = json!("r".repeat(OPERATOR_REASON_MAXIMUM + 1));
     let record = refused(call(&client, "rerun_task_run", args, &[]).await);
     assert_refused(&record, "InvalidCall", "TEXT_SIZE_OUT_OF_RANGE", "reason");
+}
+
+/// PostgreSQL stores no U+0000 in a text, so the call is refused before a
+/// statement meets it.
+#[tokio::test]
+async fn a_wire_rerun_with_a_nul_in_its_reason_is_refused_as_a_malformed_reason() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let mut args = rerun_args(failed_task_run(&fixture).await);
+    args["reason"] = json!("import failed: \u{0}");
+    let record = refused(call(&client, "rerun_task_run", args, &[]).await);
+    assert_refused(&record, "InvalidCall", "TEXT_FORM_MALFORMED", "reason");
 }
 
 #[tokio::test]
@@ -335,73 +435,115 @@ fn orders_declared_at(url: &str) -> crate::core::config::app_databases::AppDatab
     .expect("one separate database is a valid set")
 }
 
+/// A committed send that the outbox of the separate app database `orders`
+/// holds, and that no relay applied.
+struct SendHeldInOrders {
+    fixture: TaskSendFixture,
+    app: TestDatabase,
+    app_pool: CorePool,
+    /// The text of the call, as `call_answer` takes it.
+    call_text: String,
+}
+
+impl SendHeldInOrders {
+    /// Installs the outbox in a new app database and holds one send there.
+    async fn new() -> Self {
+        let fixture = TaskSendFixture::new().await;
+        let app = TestDatabase::create_empty().await;
+        let app_pool = session_core_pool_for_test_url(app.url(), 2);
+        let declared = SeparateAppDatabase::new(
+            app.url(),
+            OutboxSchema::public(),
+            RelayWake::ListenOnDatabaseUrl,
+        );
+        let outbox =
+            AppOutbox::of_declaration(AppDatabaseName::parse("orders").expect("a name"), &declared);
+        ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
+            .await
+            .expect("install the outbox");
+        let item = TaskSendItem::new("plain_task", fixture.period_14d_class, b"{}".to_vec());
+        let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+        let deadline = app_pool.caller_work_deadline();
+        let mut connection = checkout_batch(&app_pool, &TEST_CHECKOUT, deadline)
+            .await
+            .expect("checkout");
+        let mut transaction = connection
+            .begin(IsolationLevel::ReadCommitted, deadline)
+            .await
+            .expect("begin");
+        let record = outbox_send_in_tx(
+            &mut transaction,
+            StatementLog::Off,
+            &outbox,
+            &prepared,
+            FIXTURE_RETENTION,
+            deadline,
+        )
+        .await
+        .expect("the held send");
+        transaction.commit(deadline).await.expect("commit");
+        drop(connection);
+        Self {
+            call_text: record.to_text().expect("the record writes"),
+            fixture,
+            app,
+            app_pool,
+        }
+    }
+
+    /// The `args` of `call_answer` for the held send.
+    fn answer_args(&self) -> Value {
+        json!({ "call": self.call_text })
+    }
+
+    async fn drop(self) {
+        self.app_pool.close();
+        self.app.drop().await;
+    }
+}
+
 #[tokio::test]
 async fn a_wire_call_answer_of_a_call_held_in_a_separate_app_database_reads_that_database() {
-    use crate::broker::core_rows::{checkout_batch, StatementLog};
-    use crate::broker::outbox::{
-        ensure_app_outbox_schema, outbox_send_in_tx, AppOutbox, FIXTURE_RETENTION,
-    };
-    use crate::broker::pools::session_core_pool_for_test_url;
-    use crate::core::config::app_databases::{
-        AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
-    };
-    use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-    use crate::db::IsolationLevel;
-    use crate::test_support::TestDatabase;
-
-    let fixture = TaskSendFixture::new().await;
-    let app = TestDatabase::create_empty().await;
-    let app_pool = session_core_pool_for_test_url(app.url(), 2);
-    let declared = SeparateAppDatabase::new(
-        app.url(),
-        OutboxSchema::public(),
-        RelayWake::ListenOnDatabaseUrl,
-    );
-    let outbox =
-        AppOutbox::of_declaration(AppDatabaseName::parse("orders").expect("a name"), &declared);
-    ensure_app_outbox_schema(&app_pool, &outbox, StatementLog::Off)
-        .await
-        .expect("install the outbox");
-    let item = TaskSendItem::new("plain_task", fixture.period_14d_class, b"{}".to_vec());
-    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
-    let deadline = app_pool.caller_work_deadline();
-    let mut connection = checkout_batch(&app_pool, &TEST_CHECKOUT, deadline)
-        .await
-        .expect("checkout");
-    let mut transaction = connection
-        .begin(IsolationLevel::ReadCommitted, deadline)
-        .await
-        .expect("begin");
-    let record = outbox_send_in_tx(
-        &mut transaction,
-        StatementLog::Off,
-        &outbox,
-        &prepared,
-        FIXTURE_RETENTION,
-        deadline,
-    )
-    .await
-    .expect("the held send");
-    transaction.commit(deadline).await.expect("commit");
-    drop(connection);
-
-    let client = client_with(fixture.pool.url(), orders_declared_at(app.url()));
-    let args = json!({ "call": record.to_text().expect("the record writes") });
-    let (state, _values) = answered(call(&client, "call_answer", args, &[]).await);
+    let held = SendHeldInOrders::new().await;
+    let client = client_with(held.fixture.pool.url(), orders_declared_at(held.app.url()));
+    let (state, _values) = answered(call(&client, "call_answer", held.answer_args(), &[]).await);
     assert_eq!(state["kind"], "not_yet_applied", "{state}");
 
-    let undeclared = client_on(fixture.pool.url());
-    let args = json!({ "call": record.to_text().expect("the record writes") });
-    let refusal = refused(call(&undeclared, "call_answer", args, &[]).await);
+    let undeclared = client_on(held.fixture.pool.url());
+    let refusal = refused(call(&undeclared, "call_answer", held.answer_args(), &[]).await);
     assert_refused(
         &refusal,
         "InvalidCall",
         "APP_DATABASE_NOT_IN_CONFIG",
         "database",
     );
+    held.drop().await;
+}
 
-    app_pool.close();
-    app.drop().await;
+/// The first read of the answer loses its reply, so the call reads again: the
+/// first read leaves nothing closed for the second one.
+#[tokio::test]
+async fn a_wire_call_answer_of_a_separate_app_database_reads_again_after_a_lost_reply() {
+    use super::test_support::client_with_faults;
+    let held = SendHeldInOrders::new().await;
+    let hooks = Arc::new(LostReplyHooks::default());
+    hooks.arm(CallName::CallAnswer);
+    let client = client_with_faults(
+        held.fixture.pool.url(),
+        orders_declared_at(held.app.url()),
+        seam_of(&hooks),
+    );
+
+    let reply = AssertUnwindSafe(call(&client, "call_answer", held.answer_args(), &[]))
+        .catch_unwind()
+        .await;
+
+    let state = reply
+        .map(|reply| answered(reply).0["kind"].clone())
+        .map_err(|payload| defect_of(payload).cause);
+    assert_eq!(state, Ok(json!("not_yet_applied")));
+    assert_eq!(client.repair_counts().transient_retried, 1);
+    held.drop().await;
 }
 
 #[test]
@@ -513,7 +655,7 @@ async fn a_send_of_a_task_or_a_queue_that_is_not_registered_is_a_deploy_error() 
 #[tokio::test]
 async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
     use crate::catalog::DeployCode;
-    use crate::client::CallForm;
+    use crate::client::{CallForm, CallGiveUp};
     use crate::operations::caller::task_send::SendTaskInCaller;
     use crate::operations::sends::task_send::SendTask;
     use crate::operations::wire::families::caller::database::CallerDatabaseWire;
@@ -549,7 +691,11 @@ async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
         &RegisteredName::new("no_such_task".to_owned()).expect("a short name"),
     );
     let app_refused = client
-        .build::<SendTask>(missing_task.clone(), CallForm::Async)
+        .run_request::<SendTask>(
+            missing_task.clone(),
+            CallForm::Async,
+            CallGiveUp::AppDefault,
+        )
         .await
         .expect_err("the task is not registered");
     assert_eq!(
@@ -574,6 +720,28 @@ async fn a_typed_build_failure_of_a_missing_task_names_its_subject_target() {
     assert_eq!(caller_refused.subject.target, expected);
 }
 
+/// The first call of a program that starts its worker and sends at once can
+/// come before the registration. The text names the cause and who clears it.
+#[test]
+fn a_name_that_no_worker_registered_says_who_registers_it() {
+    use super::resolve::{task_not_registered, workflow_version_not_registered};
+    use crate::refusal::Failure;
+    let detail_of = |failure: Failure| match failure {
+        Failure::Refused { detail, .. } => detail.as_str().to_owned(),
+        Failure::Defect(defect) => panic!("a defect, not a refusal: {defect:?}"),
+    };
+
+    assert_eq!(
+        detail_of(task_not_registered("greet")),
+        "no worker registered the task greet; a worker registers its definitions when it starts"
+    );
+    assert_eq!(
+        detail_of(workflow_version_not_registered("orders", 2)),
+        "no worker registered version 2 of the workflow orders; a worker registers its \
+         definitions when it starts"
+    );
+}
+
 #[tokio::test]
 async fn a_rerun_keeps_the_retention_class_of_its_source() {
     let fixture = TaskSendFixture::new().await;
@@ -594,6 +762,46 @@ async fn a_rerun_keeps_the_retention_class_of_its_source() {
     };
     assert_eq!(class_of(run_of(&answer)).await, class_of(source).await);
     assert_eq!(class_of(source).await, fixture.period_14d_class);
+}
+
+/// A deploy moved the task to another queue and gave it a retry policy and a
+/// run limit. The rerun of a run from before the deploy is a run of the task as
+/// it is now: a worker serves its queue, and its run limit is no refusal.
+#[tokio::test]
+async fn a_rerun_after_a_deploy_has_the_queue_the_attempts_and_the_run_limit_that_the_task_has_now()
+{
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let source = failed_task_run(&fixture).await;
+    let _deployed = sql::query(
+        "UPDATE horsies.horsies_task_names t \
+         SET queue_id = q.queue_id, options_id = o.options_id, \
+             run_limit_id = l.run_limit_id, run_limit_scope = l.scope \
+         FROM horsies.horsies_queues q, horsies.horsies_task_names o, \
+              horsies.horsies_run_limits l \
+         WHERE t.name = 'plain_task' AND q.name = 'capped' AND o.name = $1 \
+           AND l.name = 'wait_whole'",
+    )
+    .bind(RETRYING_TASK)
+    .execute(&fixture.pool)
+    .await
+    .expect("deploy");
+    let (answer, _) = answered(call(&client, "rerun_task_run", rerun_args(source), &[]).await);
+    assert_eq!(answer["kind"], "enqueued", "{answer}");
+    let run = run_of(&answer);
+    assert_eq!(priority_and_attempts_of(&fixture, run).await, (30, 3));
+    let (queue, limit): (String, String) = sql::query_as(
+        "SELECT q.name, l.name FROM horsies.horsies_task_runs r \
+         JOIN horsies.horsies_claim_routes c ON c.route_id = r.route_id \
+         JOIN horsies.horsies_queues q ON q.queue_id = c.queue_id \
+         JOIN horsies.horsies_run_limits l ON l.run_limit_id = r.run_limit_id \
+         WHERE r.id = $1",
+    )
+    .bind(run)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("read the queue and the run limit of the rerun");
+    assert_eq!((queue.as_str(), limit.as_str()), ("capped", "wait_whole"));
 }
 
 #[tokio::test]

@@ -16,7 +16,7 @@ use crate::worker::executor::protocol::ProcessId;
 use crate::worker::executor::slots::{ChildLayout, PoolBoard, SlotPhase};
 use crate::worker::liveness::LivenessState;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
-use crate::worker::probes::ServingFacts;
+use crate::worker::probes::{LiveAnswer, ServingFacts, LIVEZ_TURN_ALLOWANCE};
 use tokio_util::sync::CancellationToken;
 
 /// The longest a test waits for a state of the endpoint or for an answer.
@@ -28,7 +28,9 @@ const STATE_POLL: Duration = Duration::from_millis(10);
 /// An endpoint of `127.0.0.1:port` that serves a worker registry.
 fn loopback_endpoint(port: u16) -> Arc<ListenEndpoint> {
     let address = ListenAddress::parse(&format!("127.0.0.1:{port}")).expect("a valid address");
-    Arc::new(ListenEndpoint::new(address, worker_registry()))
+    let endpoint = ListenEndpoint::new(address);
+    endpoint.serve_registry(worker_registry());
+    Arc::new(endpoint)
 }
 
 /// Start the thread of `endpoint`.
@@ -96,6 +98,7 @@ fn serving_board() -> Arc<PoolBoard> {
         0,
         SlotPhase::Serving {
             pid: ProcessId::new(4242).expect("4242 is a process id"),
+            runs: 0,
         },
     );
     board
@@ -125,7 +128,7 @@ async fn the_endpoint_serves_the_registry_and_the_probes_of_each_phase() {
         head.contains(&format!("\r\ncontent-type: {PROMETHEUS_TEXT_CONTENT_TYPE}")),
         "{head}"
     );
-    assert_eq!(body, render(&endpoint.registry));
+    assert_eq!(body, render(endpoint.registry()));
     assert!(body.contains("\nhorsies_worker_info{"), "{body}");
 
     // The start: live, not ready.
@@ -184,6 +187,47 @@ async fn the_endpoint_serves_the_registry_and_the_probes_of_each_phase() {
     tokio::time::timeout(TEST_WAIT_BOUND, thread.stop())
         .await
         .expect("the thread stops in time");
+}
+
+/// A claim step of several waits sets the deadline of the next turn after each
+/// of them: the loop is live until the longest wait and the allowance passed
+/// after the last one, however long the waits take together.
+#[tokio::test]
+async fn a_claim_step_moves_the_deadline_of_the_next_turn_after_each_of_its_waits() {
+    const WAIT: Duration = Duration::from_millis(100);
+    const LONGEST_WAIT: Duration = Duration::from_secs(40);
+    let listen = loopback_endpoint(9464);
+    listen.probes().claiming(ServingFacts {
+        board: serving_board(),
+        liveness: LivenessState::new(CancellationToken::new()).gate(),
+    });
+    let endpoint = WorkerEndpoint::Listen(Arc::clone(&listen));
+    let began = std::time::Instant::now();
+
+    let database_steps = endpoint
+        .turning_while(LONGEST_WAIT, async {
+            let mut steps = 0;
+            while steps < 3 {
+                tokio::time::sleep(WAIT).await;
+                steps += 1;
+            }
+            steps
+        })
+        .await;
+
+    let ended = std::time::Instant::now();
+    let turn_bound = LONGEST_WAIT + LIVEZ_TURN_ALLOWANCE;
+    assert_eq!(database_steps, 3);
+    assert_eq!(
+        listen.probes().live_at(began + turn_bound + WAIT),
+        LiveAnswer::ClaimLoopTurning,
+        "the later waits moved the deadline that the start of the step set"
+    );
+    let past = listen.probes().live_at(ended + turn_bound + WAIT);
+    assert!(
+        matches!(past, LiveAnswer::ClaimLoopLate { .. }),
+        "a wait that passes its bound makes the loop late: {past:?}"
+    );
 }
 
 #[tokio::test]

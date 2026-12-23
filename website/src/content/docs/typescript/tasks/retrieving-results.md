@@ -285,7 +285,7 @@ explode failed: UNHANDLED_EXCEPTION
 
 ## Waiting for the End
 
-`app.wait(run, { maxWait })` waits for the end of the run for at most `maxWait`. `maxWait` is a `Duration` of 0 or more with no maximum. Zero reads the current answer once.
+`app.wait(run, { maxWait })` waits for the end of the run for at most `maxWait`. `maxWait` is a `Duration` of 0 or more with no maximum. Zero reads the current answer once. When the database fails during a wait, the wait reads again inside `maxWait`. It answers `TransientError` when no read worked for `giveUpAfter`, counted from the first failed read.
 
 The answer of a task run is one of these:
 
@@ -298,6 +298,8 @@ The answer of a task run is one of these:
 | `NOT_READ` | The wait could not read: the run does not exist, its value was erased, the call is invalid, or the database failed. `reason` says which. |
 
 The type checker knows this list from the ref. A task with no declared error has no declared-error case. End the switch with `satisfies never`, so that a missing case is a type error.
+
+A build can read a run that another build ran. A stored value that does not fit the type of the ref gives `NOT_READ` with the code `RUN_VALUE_UNREADABLE`. An error that the definition of the ref does not declare gives `NOT_READ` with the code `RUN_ERROR_CODE_UNKNOWN`, and the detail names the error. Both have the reason `DEPLOY_ERROR`: the value is in the database, and a build that declares it reads it. A durable function that meets such a value is quarantined with `RECORD_UNREADABLE`.
 
 ## State
 
@@ -314,7 +316,7 @@ A task declares a value with `definePublishedValue({ name, value })`, lists it i
 
 ## Live Output
 
-`await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes (a `Uint8Array`) to the output of the attempt. Chunk numbers start at 1 in every attempt.
+`await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes (a `Uint8Array`) to the output of the attempt. Chunk numbers start at 1 in every attempt. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there.
 
 `app.waitOutput(run, { after, maxWait })` reads the chunks after `after`. With no position it reads from chunk 1 of the newest attempt. `OUTPUT_READ` carries the `attempt` number and up to 1,000 chunks (4 MiB). `OUTPUT_DONE` says that the run ended and every chunk was read. `NO_OUTPUT_YET` says that `maxWait` passed with no new chunk. The next position is `{ attempt, number }` of the last chunk.
 
@@ -340,7 +342,9 @@ Id-only refs are accepted by the calls that act on an existing run, and the core
 - **Commands and cancel:** `app.pause`, `app.resume`, `app.unblock`, `app.fail`, `app.cancel`, `app.moveToVersion`, and their context forms
 - **Rerun:** `app.rerun`, `app.rerunKeyed`, and caller-transaction `tx.rerun` / `tx.rerunKeyed` (both on the horsies database and in an app outbox, where the relay locates the run by id and keeps the workflow form from the ref's type)
 
-A call by an id-only ref does not check the definition of the run, and it reads the values of the run left encoded. Inside a durable function, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run.
+An id-only ref names no definition, so its calls check no name. A workflow ref names the form of the run, and a read, a wait or a rerun by a ref of the other form answers `RUN_OF_ANOTHER_DEFINITION`: `found` names the workflow of the run.
+
+The values that a call by an id-only ref reads are left encoded. Inside a durable function, a replay takes the recorded answer of each read. So the replay stays valid after retention removed the target run.
 
 ```ts
 import {

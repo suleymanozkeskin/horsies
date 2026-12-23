@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 use super::child_exits::Dispatched;
 use super::claimed_ahead::ClaimedAhead;
 use crate::broker::core_rows::StatementLog;
+use crate::core::config::worker_profile::is_valid_profile_name;
 use crate::core::config::worker_profile::WorkerProfile;
 use crate::core::history::purge::read_pinned_ranges;
 use crate::db::{CorePool, OversizedEvictions};
@@ -42,9 +43,8 @@ use crate::worker::liveness::LivenessState;
 use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::worker::WorkerCoordinator;
 use crate::worker::worker_state::{
-    collect_resource_metrics, is_valid_profile_name, write_worker_state_snapshot, ChildrenRss,
-    ClassCounts, HandlerChildSnapshotState, ParentRss, ResourceMetrics, TelemetryState,
-    WorkerStateSnapshot,
+    collect_resource_metrics, write_worker_state_snapshot, ChildrenRss, ClassCounts,
+    HandlerChildSnapshotState, ParentRss, ResourceMetrics, TelemetryState, WorkerStateSnapshot,
 };
 
 /// What the snapshot loop of a worker holds.
@@ -121,6 +121,7 @@ pub(super) async fn write_first_snapshot(
     let board = BoardFacts {
         seats: declared_seats_of(profile),
         seats_down: ClassCounts::default(),
+        slots_down: ClassCounts::default(),
         children: Vec::new(),
     };
     let held = HeldWork {
@@ -385,7 +386,8 @@ impl SnapshotLoop {
 
     /// The snapshot gauges with the values of the row.
     fn record_gauges(&self, board: &BoardFacts, held: HeldWork, resources: ResourceMetrics) {
-        self.telemetry.slots_read(board.seats, board.seats_down);
+        self.telemetry
+            .slots_read(board.seats_in_service(), board.slots_down);
         self.telemetry
             .held_rows_read(crate::telemetry::worker::SeatsInUse::Counted(held.attempts));
         self.telemetry
@@ -447,17 +449,15 @@ mod tests {
 
     #[test]
     fn a_snapshot_holds_the_seats_the_children_the_held_work_and_the_endpoint_state() {
+        let counts = |isolated, shared_async| ClassCounts {
+            isolated,
+            shared_async,
+            shared_thread: 0,
+        };
         let board = BoardFacts {
-            seats: ClassCounts {
-                isolated: 2,
-                shared_async: 8,
-                shared_thread: 0,
-            },
-            seats_down: ClassCounts {
-                isolated: 1,
-                shared_async: 0,
-                shared_thread: 0,
-            },
+            seats: counts(2, 8),
+            seats_down: counts(1, 0),
+            slots_down: counts(1, 0),
             children: vec![ChildProcessFact {
                 pid: 4242,
                 mode: ExecutionMode::SharedAsync,
@@ -471,11 +471,7 @@ mod tests {
             }],
         };
         let held = HeldWork {
-            attempts: ClassCounts {
-                isolated: 1,
-                shared_async: 2,
-                shared_thread: 0,
-            },
+            attempts: counts(1, 2),
             wake_ups: 4,
             claimed_ahead: 2,
         };
@@ -547,7 +543,7 @@ mod tests {
 
     #[test]
     fn a_profile_name_outside_the_column_rule_is_no_profile_name() {
-        let facts = StaticFacts::of_process("bad name!", Vec::new(), Utc::now());
+        let facts = StaticFacts::of_process("bad\0name", Vec::new(), Utc::now());
         assert_eq!(facts.profile_name, None);
         let facts = StaticFacts::of_process("default", Vec::new(), Utc::now());
         assert_eq!(facts.profile_name.as_deref(), Some("default"));

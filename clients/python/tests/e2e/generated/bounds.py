@@ -95,6 +95,12 @@ SETTLE_ZONE_SECONDS: Final[int] = 20 * 60
 # Source: design 3.2 (the grid assert): the real time of one window. A window that takes longer is off the grid.
 WINDOW_REAL_SECONDS_MAXIMUM: Final[int] = 5 * 60
 
+# Source: derived. The outside events of a window are sent this long before its start. A wait that ends in window `w` ends at
+# the start of `w` plus the real seconds that passed before it opened, and a signal that arrives at or after that moment is
+# buffered. The real time of the sends counts toward the window, so the bound of a window is enough. A longer send ends in a
+# `clock_behind` grid violation, never in a wrong delivery word.
+EVENT_HEADROOM_SECONDS: Final[int] = WINDOW_REAL_SECONDS_MAXIMUM
+
 # Source: design 3.2 (the death span of the test runtime, core/src/test_runtime/engine.rs:74). Real time adds to the engine
 # clock: a run to idle that takes this long in real time lets the engine declare a worker dead without a fault. A run to idle
 # that took longer left the grid (a harness result), and no check judges its case.

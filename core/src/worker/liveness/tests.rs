@@ -10,6 +10,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::migrations::expected_schema_version;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
+    TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
 };
 use crate::core::config::recovery::RecoveryConfig;
 use crate::db::{
@@ -38,6 +39,8 @@ fn registration_request(name: &str) -> RegistrationRequest {
             hostname: "liveness-test-host".to_owned(),
             process_name: name.to_owned(),
             capabilities: vec![1],
+            death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: vec![],
@@ -683,22 +686,19 @@ async fn an_end_path_stop_request_stops_the_worker_by_the_liveness_rule_with_exi
     .expect("start beat runtime");
     let ends = crate::worker::held_ends::test_held_ends_bounded(
         std::num::NonZeroUsize::MIN,
-        crate::worker::held_ends::HeldEndsBounds::of(
-            std::num::NonZeroUsize::MIN,
-            crate::core::config::ByteSize::from_bytes(1_024),
-        ),
+        crate::core::config::ByteSize::from_bytes(8),
         runtime.gate(),
     );
-    let _first = ends
-        .hold(
-            EndSubject::TaskRun(uuid::Uuid::new_v4()),
-            crate::core::config::ByteSize::from_bytes(8),
-        )
-        .expect("the first end fits");
+    let first = ends.hold(
+        EndSubject::TaskRun(uuid::Uuid::new_v4()),
+        crate::core::config::ByteSize::from_bytes(8),
+    );
+    let _kept = first.keep_for_resend().expect("the first end fits");
     let subject = EndSubject::TaskRun(uuid::Uuid::new_v4());
-    let refused = ends
-        .hold(subject, crate::core::config::ByteSize::from_bytes(8))
-        .expect_err("the second end passes the count bound");
+    let second = ends.hold(subject, crate::core::config::ByteSize::from_bytes(8));
+    let refused = second
+        .keep_for_resend()
+        .expect_err("the second end passes the byte bound");
 
     let trigger = tokio::task::spawn_blocking(move || {
         stop_rx

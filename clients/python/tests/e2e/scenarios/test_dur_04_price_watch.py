@@ -22,6 +22,7 @@ from tests.e2e.scenarios.helpers_a import (
     describe_run,
     live_worker_id,
     wait_for_end,
+    wait_for_open_step,
 )
 from tests.e2e.scenarios.helpers_g import ended_steps_of_kind, kinds_of_steps, pids_of
 from tests.e2e.scenarios.programs.common import Mode
@@ -47,8 +48,9 @@ MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in (Mode.ISOLAT
 
 SKU: Final = 's1'
 OVERSIZE_SKU: Final = 'big'
-EXPECTED_BAND: Final = BAND_BASE + len(SKU)
-"""The band of the scenario's specification: 100 plus the length of the sku."""
+EXPECTED_BAND: Final = BAND_BASE + len(SKU) + 1
+"""The band of the scenario's specification: 100, plus the length of the sku, plus 1: the recorded function is called
+once, however often the body is replayed."""
 
 
 @pytest.mark.e2e
@@ -63,7 +65,6 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
     async with open_app(prog.definitions, scenario.url) as app:
         killed_worker = await live_worker_id(app, first.pid)
         started = await when_range_open(lambda: app.start(prog.price_watch, WatchIn(sku=SKU, oversize=False)))
-        # guarantee: D29p
         assert isinstance(started, horsies.Started), started
         run = started.run
 
@@ -72,7 +73,11 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
             return True if await ended_steps_of_kind(app, run, horsies.StepKind.WAIT_FOR_FIRST) >= count else None
 
         await wait_until(lambda: waits_ended(1), bound=STEP_BOUND, what='the wait for quote 1 ended')
+        progress = await app.wait_published(run, WATCH, max_wait=timedelta(0))
+        assert isinstance(progress, horsies.Seen) and progress.value == 1, progress
         for number in range(2, QUOTE_COUNT + 1):
+            # The wait is open before its quote comes: a later wake-up ends it, and replays the body from its first line.
+            await wait_for_open_step(app, run, horsies.StepKind.WAIT_FOR_FIRST, what=f'the wait for quote {number} open')
             ledger.open_gate(scenario.url, quote_gate(number))
             try:
                 await wait_until(lambda number=number: waits_ended(number), bound=STEP_BOUND, what=f'the wait for quote {number} ended')
@@ -85,8 +90,18 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
 
         await wait_until(persist_stands, bound=STEP_BOUND + timedelta(seconds=10), what='persist standing at its gate')
         first_try = ledger.body_starts(scenario.url, 'persist')
-        # guarantee: D28p
         assert len(first_try) == 1 and first_try[0].pid in pids_of(first), first_try
+
+        # The wake-ups that ended the waits for quotes 2 and 3 replayed the record and the publish of the first wake-up.
+        # The body stands in persist, before its second publish.
+        ended_wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
+        assert len(ended_wake_ups) >= QUOTE_COUNT - 1, ended_wake_ups
+        band_calls = ledger.body_starts(scenario.url, 'band')
+        # guarantee: D29p
+        assert [call.key for call in band_calls] == [SKU], f'a replay called the recorded function: {band_calls}'
+        after_replays = await app.wait_published(run, WATCH, after=progress.token, max_wait=timedelta(0))
+        # guarantee: D28p
+        assert isinstance(after_replays, horsies.NoNewValueYet), f'a replay published again: {after_replays}'
         first.kill_tree()
         second = scenario.workers.start(locator, name='w2')
         await live_worker_id(app, second.pid)
@@ -101,6 +116,7 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
 
         # The specification: the sku, the band, the quotes in order, the peer's output; t0 and the id are recorded
         # values that no replay changes, so both tries of persist received exactly these.
+        # guarantee: D29p
         # guarantee: T03p
         assert watch.sku == SKU and watch.band == EXPECTED_BAND, watch
         # guarantee: D30p
@@ -117,11 +133,14 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         await inv.check_workflow_end(app, run, horsies.RunEndKind.COMPLETED, end)
         await check_fresh_app_reads(prog.definitions, scenario.url, [(run, end)])
 
-        # effects_once, bodies_bounded: persist started twice (one try lost), each try with the same recorded values.
+        # effects_once, bodies_bounded: persist started twice (one try lost), each try with the same recorded values; the
+        # recorded function ran once, over the replay in the process of the new worker too.
         inv.check_effects_once(
             scenario.url, {'persist': {SKU}, 'quotes': {f'{SKU}-{n}' for n in range(1, QUOTE_COUNT + 1)}}
         )
-        expected_starts: dict[tuple[str, str], int] = {('persist', SKU): 2, ('persist_args', args_key(received)): 2}
+        expected_starts: dict[tuple[str, str], int] = {
+            ('band', SKU): 1, ('persist', SKU): 2, ('persist_args', args_key(received)): 2,
+        }
         expected_starts.update({('quotes', f'{SKU}-{n}'): 1 for n in range(1, QUOTE_COUNT + 1)})
         inv.check_body_starts(scenario.url, expected_starts)
 
@@ -142,6 +161,11 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
             assert isinstance(step.run, horsies.StepHasNoRun), step
         published = await app.published(run, WATCH)
         assert published == horsies.Published(2), published
+        last_progress = await app.wait_published(run, WATCH, after=progress.token, max_wait=timedelta(0))
+        # guarantee: D28p
+        assert isinstance(last_progress, horsies.Seen) and (last_progress.value, last_progress.skipped) == (2, 0), (
+            f'the second publish of the body is not the next one after the first: {last_progress}'
+        )
         inline_numbers = [s.number for s in await inv.steps(app, run) if s.kind is horsies.StepKind.INLINE_TASK]
         lost_step = await app.step(run, inline_numbers[0], prog.persist)
         assert isinstance(lost_step, horsies.Found), lost_step

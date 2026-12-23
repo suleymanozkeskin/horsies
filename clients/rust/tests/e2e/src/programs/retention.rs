@@ -2,7 +2,8 @@
 //!
 //! The short task and workflow classes keep one day, the keyed workflow class two days and the forever task class
 //! forever. The workflow `ret01_parent` starts `ret01_hold` with `ChildAtParentEnd::KeepRunning` and ends while its
-//! child waits for the signal `ret01_go`.
+//! child waits for the signal `ret01_go`. The workflow `ret01_lone` of the short class has no child: it ends in the
+//! same range as the parent. The task `ret01_keyed_task` records its start in the ledger.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -101,6 +102,62 @@ impl Task for ProbeTask {
     }
 }
 
+pub struct KeyedTask;
+
+#[horsies::task]
+impl Task for KeyedTask {
+    const NAME: &'static str = "ret01_keyed_task";
+    type Input = RetIn;
+    type Output = RetOut;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, BODY_TIMEOUT).retention(SHORT)
+    }
+
+    async fn run(attempt: Attempt, value: RetIn) -> Result<RetOut, AttemptStop<NoError>> {
+        start_only("ret01_keyed_task", &value.label, &attempt).await;
+        Ok(RetOut { label: value.label })
+    }
+}
+
+pub struct QuickTask;
+
+#[horsies::task]
+impl Task for QuickTask {
+    const NAME: &'static str = "ret01_quick_task";
+    type Input = RetIn;
+    type Output = RetOut;
+    type Error = NoError;
+
+    fn spec() -> TaskSpec<Self> {
+        TaskSpec::new(Execution::Shared, BODY_TIMEOUT).retention(PROBE_CLASS)
+    }
+
+    async fn run(_attempt: Attempt, value: RetIn) -> Result<RetOut, AttemptStop<NoError>> {
+        Ok(RetOut { label: value.label })
+    }
+}
+
+pub struct LoneFlow;
+
+#[horsies::workflow]
+impl DurableFunction for LoneFlow {
+    const NAME: &'static str = "ret01_lone";
+    const VERSION: u16 = 1;
+    type Input = RetIn;
+    type Output = RetOut;
+    type Error = NoError;
+
+    fn spec() -> DurableFunctionSpec<Self> {
+        DurableFunctionSpec::new(Execution::Shared, WORKFLOW_DEADLINE).retention(SHORT)
+    }
+
+    async fn run(_ctx: WorkflowContext, value: RetIn) -> Result<RetOut, RunStop<NoError>> {
+        Ok(RetOut { label: value.label })
+    }
+}
+
 pub struct KeyedFlow;
 
 #[horsies::workflow]
@@ -178,6 +235,9 @@ pub fn definitions() -> Definitions {
         .task::<ShortTask>()
         .task::<ForeverTask>()
         .task::<ProbeTask>()
+        .task::<KeyedTask>()
+        .task::<QuickTask>()
+        .durable_function::<LoneFlow>()
         .durable_function::<KeyedFlow>()
         .durable_function::<Hold>()
         .durable_function::<Parent>()
@@ -201,6 +261,24 @@ pub fn forever_task_call(label: impl Into<String>) -> TaskCall<RetIn, RetOut, No
 
 pub fn probe_task_call(label: impl Into<String>) -> TaskCall<RetIn, RetOut, NoError> {
     ProbeTask::call(RetIn {
+        label: label.into(),
+    })
+}
+
+pub fn keyed_task_call(label: impl Into<String>) -> TaskCall<RetIn, RetOut, NoError> {
+    KeyedTask::call(RetIn {
+        label: label.into(),
+    })
+}
+
+pub fn quick_task_call(label: impl Into<String>) -> TaskCall<RetIn, RetOut, NoError> {
+    QuickTask::call(RetIn {
+        label: label.into(),
+    })
+}
+
+pub fn lone_flow_call(label: impl Into<String>) -> DurableFunctionCall<RetIn, RetOut, NoError> {
+    LoneFlow::call(RetIn {
         label: label.into(),
     })
 }

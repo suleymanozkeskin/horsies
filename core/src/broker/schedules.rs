@@ -39,6 +39,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, query_unnamed_in,
     required_column, roll_back, RowDecodeError, StatementLog,
@@ -51,6 +52,7 @@ use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::{RetentionFamily, WorkflowForm};
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
+use crate::broker::schedules::over_days::OverDays;
 use crate::core::config::SchedulePattern;
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, LOCK_NS_REGISTRY_ORDER, MAX_CLIENT_CLOCK_SKEW_SECS,
@@ -63,6 +65,7 @@ use crate::core::history::identity::fingerprint::{
     schedule_codec_root, schedule_task_request_digest, schedule_workflow_request_digest,
 };
 use crate::core::history::identity::uuid7::{is_client_uuid7, try_mint_schedule_fire_id};
+use crate::core::history::partitions::call_ranges::RunOfCall;
 use crate::core::history::reads::{validate_page_size, PageRequestError};
 use crate::core::task::DeadlineScope;
 use crate::core::value_codec::{
@@ -80,10 +83,23 @@ use crate::worker::scheduler::calculator::{
 };
 use crate::worker::scheduler::config_digest::config_digest;
 
+#[cfg(test)]
+mod broken_row_tests;
+#[cfg(test)]
+mod fire_batch_tests;
 mod fire_list;
 mod fire_targets;
 #[cfg(test)]
+mod first_fire_tests;
+#[cfg(test)]
+mod id_range_tests;
+mod over_days;
+#[cfg(test)]
+mod removed_code_schedule_tests;
+#[cfg(test)]
 mod target_change_tests;
+#[cfg(test)]
+mod target_kind_tests;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -258,11 +274,11 @@ impl ScheduleFiredBy {
     }
 }
 
-/// Closed list of all 7 causes of a refused scheduled fire
-/// (`horsies_schedule_fire_refusals.refusal_cause` `1..=7`).
+/// Closed list of all 8 causes of a refused scheduled fire
+/// (`horsies_schedule_fire_refusals.refusal_cause` `1..=8`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum ScheduleRefusalCause {
-    /// `1`: The partition id range covering the fire time is closed or absent.
+    /// `1`: The period of the fire time ended, and its id range takes no new run: it is closed, or it was never made.
     IdRangeClosed,
     /// `2`: The target task's `REFUSE` run limit is full.
     RunLimitFull,
@@ -276,11 +292,13 @@ pub enum ScheduleRefusalCause {
     LimitKeyInvalid,
     /// `7`: The stored schedule input cannot be read (codec decode refused, invalid UTF-8, invalid strict JSON, or not a JSON object).
     StoredInputUnreadable,
+    /// `8`: The target task is a database step task now, and no fire can send it.
+    TargetIsNotAQueuedTask,
 }
 
 impl ScheduleRefusalCause {
-    /// All 7 refused-fire causes in schema-code order (`1..=7`).
-    pub const ALL: [Self; 7] = [
+    /// All 8 refused-fire causes in schema-code order (`1..=8`).
+    pub const ALL: [Self; 8] = [
         Self::IdRangeClosed,
         Self::RunLimitFull,
         Self::QueueNotServedForTaskMode,
@@ -288,6 +306,7 @@ impl ScheduleRefusalCause {
         Self::FireTimeTakenByAnotherRun,
         Self::LimitKeyInvalid,
         Self::StoredInputUnreadable,
+        Self::TargetIsNotAQueuedTask,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -299,6 +318,7 @@ impl ScheduleRefusalCause {
             Self::FireTimeTakenByAnotherRun => "FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
             Self::LimitKeyInvalid => "LIMIT_KEY_INVALID",
             Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
+            Self::TargetIsNotAQueuedTask => "TARGET_IS_NOT_A_QUEUED_TASK",
         }
     }
 
@@ -311,6 +331,7 @@ impl ScheduleRefusalCause {
             Self::FireTimeTakenByAnotherRun => 5,
             Self::LimitKeyInvalid => 6,
             Self::StoredInputUnreadable => 7,
+            Self::TargetIsNotAQueuedTask => 8,
         }
     }
 
@@ -323,6 +344,7 @@ impl ScheduleRefusalCause {
             5 => Some(Self::FireTimeTakenByAnotherRun),
             6 => Some(Self::LimitKeyInvalid),
             7 => Some(Self::StoredInputUnreadable),
+            8 => Some(Self::TargetIsNotAQueuedTask),
             _ => None,
         }
     }
@@ -795,15 +817,18 @@ enum FireTargetKind {
 }
 
 impl FireTargetKind {
-    /// The kind of a stored `target_kind`. Panics on another code: the
-    /// definitions table's CHECK keeps it to 1 and 2.
-    fn of_stored(target_kind: i16, schedule: &str) -> Self {
+    /// The kind of the stored `target_kind` of the schedule `schedule`. Pure.
+    ///
+    /// Errors: a code outside the CHECK of the definitions table.
+    fn of_stored(target_kind: i16, schedule: &str) -> Result<Self, ContractBreach> {
         match target_kind {
-            SCHEDULE_TARGET_TASK => Self::Task,
-            SCHEDULE_TARGET_WORKFLOW => Self::Workflow,
-            other => panic!(
-                "schedule {schedule:?} has target_kind {other}, outside its definition CHECK"
-            ),
+            SCHEDULE_TARGET_TASK => Ok(Self::Task),
+            SCHEDULE_TARGET_WORKFLOW => Ok(Self::Workflow),
+            other => Err(ContractBreach::outside_its_set(
+                format!("schedule {schedule:?}"),
+                "target kind",
+                other,
+            )),
         }
     }
 
@@ -850,10 +875,24 @@ pub enum FireSlotOutcome {
         skipped_before: i32,
         refused_at: DateTime<Utc>,
     },
-    /// The fire time is not lost: the id range is not open yet, so no
+    /// The fire time is not lost: its id range is not open yet, so no
     /// refused-fire row was written and the schedule stays due at `fire_time`
-    /// for a later tick.
-    Deferred { fire_time: DateTime<Utc> },
+    /// for a later tick. The later tick fires it, or refuses it when the period
+    /// of the range ended first.
+    Deferred {
+        fire_time: DateTime<Utc>,
+        deferral: FireDeferral,
+    },
+}
+
+/// Whether a fire transaction is the first one that deferred its fire time.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FireDeferral {
+    /// The fire time was not deferred before.
+    Begun,
+    /// An earlier fire transaction deferred it, and its id range is still not
+    /// open.
+    Continued,
 }
 
 /// Outcome of one [`fire_schedule_slot`] transaction.
@@ -976,6 +1015,9 @@ pub enum ScheduleError {
     #[error("schedule target {target_name:?} is not registered or not a valid target")]
     ScheduleTargetNotRegistered { target_name: String },
 
+    #[error("schedule {schedule_name:?} fires a task that is a database step task now")]
+    ScheduleTargetNotQueued { schedule_name: String },
+
     #[error("retention class {retention_class_id} is not registered for this target family")]
     RetentionClassNotRegistered { retention_class_id: i16 },
 
@@ -1006,13 +1048,17 @@ pub enum ScheduleError {
         existing_run: FiredRun,
     },
 
-    #[error("partition id range for fire time {fire_time} of schedule {name:?} is not open")]
+    #[error(
+        "the id range of fire time {fire_time} of schedule {name:?} takes no new run any more"
+    )]
     IdRangeClosed {
         name: String,
         fire_time: DateTime<Utc>,
+        /// The class of the run that the fire time would make.
+        retention_class_id: i16,
     },
 
-    #[error("no partition id range covers fire time {fire_time} of schedule {name:?} yet")]
+    #[error("the id range of fire time {fire_time} of schedule {name:?} is not open yet")]
     IdRangeNotOpen {
         name: String,
         fire_time: DateTime<Utc>,
@@ -1093,6 +1139,12 @@ pub enum ScheduleError {
     Broker(#[from] BrokerError),
 }
 
+impl From<ContractBreach> for ScheduleError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(breach.into())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Prepared SQL statements
 // ---------------------------------------------------------------------------
@@ -1106,10 +1158,14 @@ static ACQUIRE_REGISTRY_ORDER_LOCK: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
+/// The time of the database and the stored value limit, for a create, a change
+/// and a sync of schedules. Each reads them after its wait for a lock, so the
+/// time is the time of the read and not the start of the transaction: the first
+/// fire time of a schedule is after the wait.
 static READ_CLOCK_AND_VALUE_LIMIT: TypedStatement = TypedStatement::new(
     "schedules_read_clock_and_value_limit",
     "SELECT \
-         horsies.horsies_now() AS db_now, \
+         horsies.horsies_clock_timestamp() AS db_now, \
          (SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1) AS stored_value_limit",
     &[],
 );
@@ -1334,13 +1390,6 @@ static LIST_UNLISTED_CODE_SCHEDULES: TypedStatement = TypedStatement::new(
      WHERE d.owner = 1 \
        AND d.schedule_name_id <> ALL($1::int4[]) \
      ORDER BY d.schedule_name_id ASC",
-    &[ParameterType::Int4Array],
-);
-
-static DELETE_UNLISTED_CODE_STATES: TypedStatement = TypedStatement::new(
-    "schedules_delete_unlisted_code_states",
-    "DELETE FROM horsies.horsies_schedule_state \
-     WHERE schedule_name_id = ANY($1::int4[])",
     &[ParameterType::Int4Array],
 );
 
@@ -1876,6 +1925,17 @@ pub(crate) fn prepare_schedule_definition(
     })
 }
 
+/// The fixed id of the run that the schedule `schedule` makes at `fire_time`.
+/// Pure.
+///
+/// Errors: no id carries the time (before 1970, or after the year 10889).
+fn fire_id_of(schedule: &str, fire_time: DateTime<Utc>) -> Result<Uuid, ContractBreach> {
+    try_mint_schedule_fire_id(schedule, fire_time).map_err(|cause| {
+        let id = format!("the fire id of schedule {schedule:?} at {fire_time}");
+        ContractBreach::does_not_encode(id, cause)
+    })
+}
+
 fn check_cluster_value_limit(
     encoded_len: usize,
     cluster_limit: Option<i64>,
@@ -1888,11 +1948,7 @@ fn check_cluster_value_limit(
         .ok()
         .filter(|_| in_range)
         .ok_or_else(|| {
-            ScheduleError::Broker(BrokerError::HistoryReadContract(format!(
-                "the stored value limit of the cluster is {limit} bytes, outside \
-                 {STORED_VALUE_MIN_BYTES}..={STORED_VALUE_MAXIMUM} (CHECK \
-                 horsies_cluster_settings_stored_value_limit_range)"
-            )))
+            ContractBreach::outside_its_set("the cluster", "stored value limit", limit)
         })?;
     if encoded_len > max_bytes {
         return Err(ScheduleError::ValueOverRegisteredLimit {
@@ -2450,10 +2506,11 @@ fn decode_schedule_record(
 /// 2. Locks existing `horsies_schedule_state` rows in ascending `schedule_name_id` order.
 /// 3. Upserts every listed schedule (`owner = 1`), refusing with
 ///    [`ScheduleError::ScheduleNameOwnedByData`] if any listed name is owned by data.
-/// 4. Recalculates `next_fire_at` ONLY when `config_hash` changed (preserving
-///    `firing_state`, pause facts, and `fire_count`).
-/// 5. Deletes unlisted code-owned definitions and state rows while keeping
-///    `horsies_schedule_names` intact.
+/// 4. Recalculates `next_fire_at` ONLY when `config_hash` changed or the
+///    schedule had no definition (preserving `firing_state`, pause facts, and
+///    `fire_count`).
+/// 5. Deletes unlisted code-owned definitions while keeping
+///    `horsies_schedule_names` and `horsies_schedule_state` intact.
 pub(crate) async fn sync_code_schedules(
     pool: &CorePool,
     log: StatementLog,
@@ -2520,6 +2577,16 @@ async fn sync_code_schedules_in_tx(
     .await
     .map_err(BrokerError::from)?;
 
+    // Lock existing schedule state rows in ascending schedule_name_id order before writes.
+    let _ = query_in(
+        tx,
+        log,
+        &LOCK_ALL_SCHEDULE_STATES_ASC.bind().finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
     let clock_rows = query_in(
         tx,
         log,
@@ -2536,16 +2603,6 @@ async fn sync_code_schedules_in_tx(
         &READ_CLOCK_AND_VALUE_LIMIT,
         "stored_value_limit",
     )
-    .map_err(BrokerError::from)?;
-
-    // Lock existing schedule state rows in ascending schedule_name_id order before writes.
-    let _ = query_in(
-        tx,
-        log,
-        &LOCK_ALL_SCHEDULE_STATES_ASC.bind().finish(),
-        deadline,
-    )
-    .await
     .map_err(BrokerError::from)?;
 
     let mut upserted = Vec::with_capacity(prepared.len());
@@ -2602,9 +2659,10 @@ async fn sync_code_schedules_in_tx(
         )
         .await
         .map_err(BrokerError::from)?;
-        if let Some(owner_row) = first_row(owner_rows) {
+        let stored_definition = first_row(owner_rows);
+        if let Some(owner_row) = &stored_definition {
             let owner: i16 =
-                column(&owner_row, &LOOKUP_SCHEDULE_OWNER, "owner").map_err(BrokerError::from)?;
+                column(owner_row, &LOOKUP_SCHEDULE_OWNER, "owner").map_err(BrokerError::from)?;
             if owner == SCHEDULE_OWNER_DATA {
                 return Err(ScheduleError::ScheduleNameOwnedByData {
                     name: def.name.clone(),
@@ -2678,7 +2736,9 @@ async fn sync_code_schedules_in_tx(
             Some(row) => {
                 let stored_hash: Vec<u8> = column(&row, &READ_SCHEDULE_CONFIG_HASH, "config_hash")
                     .map_err(BrokerError::from)?;
-                if stored_hash.as_slice() != def.config_hash.as_slice() {
+                if stored_definition.is_none()
+                    || stored_hash.as_slice() != def.config_hash.as_slice()
+                {
                     let _ = execute_in(
                         tx,
                         log,
@@ -2701,7 +2761,8 @@ async fn sync_code_schedules_in_tx(
         listed_ids.push(schedule_name_id);
     }
 
-    // Remove unlisted code-owned schedules (keeping horsies_schedule_names rows).
+    // Remove the definitions of unlisted code-owned schedules (keeping their
+    // horsies_schedule_names and horsies_schedule_state rows).
     let unlisted_rows = query_in(
         tx,
         log,
@@ -2724,17 +2785,6 @@ async fn sync_code_schedules_in_tx(
         removed_names.push(name);
     }
     if !removed_ids.is_empty() {
-        let _ = execute_in(
-            tx,
-            log,
-            &DELETE_UNLISTED_CODE_STATES
-                .bind()
-                .value(&removed_ids)
-                .finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
         let _ = execute_in(
             tx,
             log,
@@ -2905,6 +2955,19 @@ pub(crate) async fn create_data_schedule(
                         existing_owner,
                     });
                 }
+                // A code schedule that the registry does not list keeps its state row. The
+                // data schedule that takes the name starts with a state of its own.
+                let _ = execute_in(
+                    &mut tx,
+                    log,
+                    &DELETE_SCHEDULE_STATE_BY_ID
+                        .bind()
+                        .value(&existing_id)
+                        .finish(),
+                    deadline,
+                )
+                .await
+                .map_err(BrokerError::from)?;
                 existing_id
             }
             None => {
@@ -3458,6 +3521,33 @@ pub(crate) async fn remove_data_schedule(
 // 3. Inline pause & resume (both code-owned and data-owned schedules)
 // ---------------------------------------------------------------------------
 
+/// Refuses a command on a schedule that has a state row and no definition: a
+/// code schedule that the registry does not list. The caller holds the lock of
+/// the state row.
+///
+/// Errors: [`ScheduleError::ScheduleWasRemoved`]; [`ScheduleError::Broker`].
+async fn refuse_schedule_with_no_definition_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    schedule_name_id: i32,
+    name: &str,
+    deadline: WorkDeadline,
+) -> Result<(), ScheduleError> {
+    let owner = LOOKUP_SCHEDULE_OWNER
+        .bind()
+        .value(&schedule_name_id)
+        .finish();
+    let rows = query_in(tx, log, &owner, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    match first_row(rows) {
+        Some(_definition) => Ok(()),
+        None => Err(ScheduleError::ScheduleWasRemoved {
+            name: name.to_owned(),
+        }),
+    }
+}
+
 /// Pause a live schedule (operator command kind `14`), setting inline
 /// `horsies_schedule_state.firing_state = 2`. Allowed for both code-owned and
 /// data-owned schedules.
@@ -3529,6 +3619,14 @@ pub(crate) async fn pause_schedule(
                 name: request.name.clone(),
             });
         };
+        refuse_schedule_with_no_definition_in_tx(
+            &mut tx,
+            log,
+            schedule_name_id,
+            &request.name,
+            deadline,
+        )
+        .await?;
         let firing_state: i16 = column(&state_row, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "firing_state")
             .map_err(BrokerError::from)?;
         if firing_state == SCHEDULE_FIRING_STATE_PAUSED {
@@ -3686,6 +3784,14 @@ pub(crate) async fn resume_schedule(
                 name: request.name.clone(),
             });
         };
+        refuse_schedule_with_no_definition_in_tx(
+            &mut tx,
+            log,
+            schedule_name_id,
+            &request.name,
+            deadline,
+        )
+        .await?;
         let firing_state: i16 = column(&state_row, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "firing_state")
             .map_err(BrokerError::from)?;
         if firing_state == SCHEDULE_FIRING_STATE_FIRING {
@@ -4030,9 +4136,11 @@ async fn load_task_fire_metadata_in_tx(
     )
     .await
     .map_err(BrokerError::from)?;
+    // The foreign key of the definition holds the task row, so a read of its
+    // queued registration that finds none met a database step task.
     let Some(row) = first_row(rows) else {
-        return Err(ScheduleError::ScheduleTargetNotRegistered {
-            target_name: format!("task_name_id={task_name_id}"),
+        return Err(ScheduleError::ScheduleTargetNotQueued {
+            schedule_name: schedule_name.to_owned(),
         });
     };
     let task_name: String =
@@ -4335,8 +4443,32 @@ async fn record_refused_fire_in_tx(
 // 6. Automatic firing: fire_schedule_slot
 // ---------------------------------------------------------------------------
 
+/// Where a fire transaction leaves the planned fire times of its schedule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BatchEnd {
+    /// Each planned fire time fired or was refused.
+    AllDecided,
+    /// The fire at this time is deferred: the schedule stays due at it.
+    DeferredAt(DateTime<Utc>),
+    /// The transaction used its share of time before this planned fire time:
+    /// the next transaction goes on with it.
+    LeftFrom(DateTime<Utc>),
+}
+
+/// Whether a fire transaction that decided at least one fire time decides one
+/// more: while half of its time is left. The statements of one more fire time
+/// take no longer than the statements of all fire times before it, so it ends
+/// before the deadline. A batch that passes its deadline commits nothing, and
+/// the next one would start at the same fire time again.
+fn has_time_for_one_more(deadline: WorkDeadline) -> bool {
+    deadline.half_is_left()
+}
+
 /// Fire up to `max_batch` due slots (clamped to `1..=MAX_SCHEDULE_FIRE_BATCH`)
 /// for `schedule_name_id` in one synchronous `READ COMMITTED` transaction.
+///
+/// A transaction that used half of its time commits the slots that it decided
+/// and leaves the rest due, so each transaction moves the schedule on.
 ///
 /// Multi-scheduler safety:
 /// - Acquires `horsies_schedule_state WHERE schedule_name_id = $1 FOR UPDATE`
@@ -4348,6 +4480,10 @@ async fn record_refused_fire_in_tx(
 ///   and checks `request_digest` idempotency across task retention classes,
 ///   guaranteeing at most one run per `(schedule, fire_time)` across any number
 ///   of concurrent schedulers.
+///
+/// A fire time of a day that is over gets its id range back first (the
+/// `over_days` module): the transaction that met it commits nothing, and a second
+/// one fires.
 pub(crate) async fn fire_schedule_slot(
     pool: &CorePool,
     log: StatementLog,
@@ -4368,7 +4504,51 @@ pub(crate) async fn fire_schedule_slot_with_codec(
     max_batch: usize,
     codec: Option<&dyn crate::core::value_codec::ValueCodec>,
 ) -> Result<FireScheduleSlotOutcome, ScheduleError> {
-    let batch_cap = max_batch.clamp(1, MAX_SCHEDULE_FIRE_BATCH);
+    let batch = FireBatch {
+        schedule_name_id,
+        batch_cap: max_batch.clamp(1, MAX_SCHEDULE_FIRE_BATCH),
+        codec,
+    };
+    let first = fire_batch(pool, log, notice_pump, batch, OverDays::Name).await?;
+    let runs = match first {
+        FireBatchEnd::Ended(outcome) => return Ok(outcome),
+        FireBatchEnd::MetOverDays(runs) => runs,
+    };
+    over_days::make_ranges(pool, log, &runs).await;
+    match fire_batch(pool, log, notice_pump, batch, OverDays::Open(&runs)).await? {
+        FireBatchEnd::Ended(outcome) => Ok(outcome),
+        FireBatchEnd::MetOverDays(runs) => {
+            unreachable!("a fire that opens the ranges of its days answered days again: {runs:?}")
+        }
+    }
+}
+
+/// The due fire times of one schedule that one transaction decides.
+#[derive(Clone, Copy)]
+struct FireBatch<'a> {
+    schedule_name_id: i32,
+    batch_cap: usize,
+    codec: Option<&'a dyn crate::core::value_codec::ValueCodec>,
+}
+
+/// How a transaction of [`fire_batch`] ended.
+enum FireBatchEnd {
+    Ended(FireScheduleSlotOutcome),
+    /// Nothing committed: these runs of due fire times have a day that is over and
+    /// takes no run. Only with [`OverDays::Name`].
+    MetOverDays(Vec<RunOfCall>),
+}
+
+/// One transaction of [`fire_schedule_slot_with_codec`].
+///
+/// Errors: as [`fire_schedule_slot_with_codec`].
+async fn fire_batch(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    batch: FireBatch<'_>,
+    days: OverDays<'_>,
+) -> Result<FireBatchEnd, ScheduleError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &SCHEDULE_CHECKOUT_TAG, deadline).await?;
     let mut tx = conn
@@ -4376,17 +4556,19 @@ pub(crate) async fn fire_schedule_slot_with_codec(
         .await
         .map_err(BrokerError::from)?;
 
-    let res = fire_schedule_slot_in_tx_with_codec(
-        &mut tx,
-        log,
-        schedule_name_id,
-        batch_cap,
-        codec,
-        deadline,
-    )
-    .await;
+    let res = fire_schedule_slot_in_tx_with_codec(&mut tx, log, batch, days, deadline).await;
     match res {
-        Ok((outcome, should_commit, notify)) => {
+        Ok(FireBatchTurn {
+            outcome,
+            should_commit,
+            notify,
+            over_days,
+        }) => {
+            let names_days = matches!(days, OverDays::Name) && !over_days.is_empty();
+            if names_days {
+                let _ = roll_back(tx, deadline).await;
+                return Ok(FireBatchEnd::MetOverDays(over_days));
+            }
             if should_commit {
                 commit_or_outcome_unknown(tx, deadline).await?;
                 if notify {
@@ -4397,7 +4579,7 @@ pub(crate) async fn fire_schedule_slot_with_codec(
             } else {
                 let _ = roll_back(tx, deadline).await;
             }
-            Ok(outcome)
+            Ok(FireBatchEnd::Ended(outcome))
         }
         Err(err) => {
             let _ = roll_back(tx, deadline).await;
@@ -4406,9 +4588,33 @@ pub(crate) async fn fire_schedule_slot_with_codec(
     }
 }
 
-/// The fire of [`fire_schedule_slot`] inside the caller's transaction: the
-/// state row lock, the due fire times and their runs. Returns the outcome,
-/// whether the caller commits, and whether it pokes the notice pump.
+/// What the statements of one [`fire_batch`] did in its open transaction.
+struct FireBatchTurn {
+    outcome: FireScheduleSlotOutcome,
+    should_commit: bool,
+    /// The caller pokes the notice pump after the commit.
+    notify: bool,
+    /// The runs of the fire times that were refused because their day is over.
+    over_days: Vec<RunOfCall>,
+}
+
+impl FireBatchTurn {
+    /// A turn that decided no fire time.
+    fn without_fire(outcome: FireScheduleSlotOutcome, should_commit: bool) -> Self {
+        Self {
+            outcome,
+            should_commit,
+            notify: false,
+            over_days: Vec::new(),
+        }
+    }
+}
+
+/// The fire of [`fire_schedule_slot`] inside the caller's transaction, with the
+/// days that are over as they are: the state row lock, the due fire times and
+/// their runs. Returns the outcome, whether the caller commits, and whether it
+/// pokes the notice pump.
+#[cfg(test)]
 pub(crate) async fn fire_schedule_slot_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -4416,17 +4622,28 @@ pub(crate) async fn fire_schedule_slot_in_tx(
     batch_cap: usize,
     deadline: WorkDeadline,
 ) -> Result<(FireScheduleSlotOutcome, bool, bool), ScheduleError> {
-    fire_schedule_slot_in_tx_with_codec(tx, log, schedule_name_id, batch_cap, None, deadline).await
+    let batch = FireBatch {
+        schedule_name_id,
+        batch_cap,
+        codec: None,
+    };
+    let turn =
+        fire_schedule_slot_in_tx_with_codec(tx, log, batch, OverDays::Open(&[]), deadline).await?;
+    Ok((turn.outcome, turn.should_commit, turn.notify))
 }
 
-pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
+async fn fire_schedule_slot_in_tx_with_codec(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    schedule_name_id: i32,
-    batch_cap: usize,
-    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    batch: FireBatch<'_>,
+    days: OverDays<'_>,
     deadline: WorkDeadline,
-) -> Result<(FireScheduleSlotOutcome, bool, bool), ScheduleError> {
+) -> Result<FireBatchTurn, ScheduleError> {
+    let FireBatch {
+        schedule_name_id,
+        batch_cap,
+        codec,
+    } = batch;
     // 1. Lock horsies_schedule_state FOR UPDATE first.
     let state_rows = query_in(
         tx,
@@ -4440,7 +4657,10 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
     .await
     .map_err(BrokerError::from)?;
     let Some(state_row) = first_row(state_rows) else {
-        return Ok((FireScheduleSlotOutcome::NotFoundOrRemoved, false, false));
+        return Ok(FireBatchTurn::without_fire(
+            FireScheduleSlotOutcome::NotFoundOrRemoved,
+            false,
+        ));
     };
 
     let current_next_fire_at: DateTime<Utc> =
@@ -4462,11 +4682,10 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
         column(&state_row, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "db_now").map_err(BrokerError::from)?;
 
     if current_next_fire_at > db_now {
-        return Ok((
+        return Ok(FireBatchTurn::without_fire(
             FireScheduleSlotOutcome::NotDueYet {
                 next_fire_at: current_next_fire_at,
             },
-            false,
             false,
         ));
     }
@@ -4474,11 +4693,10 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
     // A paused schedule keeps its `next_fire_at`: the fire times that pass during the pause are
     // planned at the resume by `compute_due_slots`, under `catch_up`.
     if firing_state == SCHEDULE_FIRING_STATE_PAUSED {
-        return Ok((
+        return Ok(FireBatchTurn::without_fire(
             FireScheduleSlotOutcome::Paused {
                 next_fire_at: current_next_fire_at,
             },
-            false,
             false,
         ));
     }
@@ -4486,7 +4704,10 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
     // 2. Read horsies_schedule_definitions in a separate query AFTER acquiring the row lock.
     let Some(def) = read_schedule_definition_row_in_tx(tx, log, schedule_name_id, deadline).await?
     else {
-        return Ok((FireScheduleSlotOutcome::NotFoundOrRemoved, false, false));
+        return Ok(FireBatchTurn::without_fire(
+            FireScheduleSlotOutcome::NotFoundOrRemoved,
+            false,
+        ));
     };
 
     // 4. Plan due slots (respecting catch_up >= 1 and batch_cap). A deferred
@@ -4516,11 +4737,10 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
             reason: err.to_string(),
         })?
         else {
-            return Ok((
+            return Ok(FireBatchTurn::without_fire(
                 FireScheduleSlotOutcome::NotDueYet {
                     next_fire_at: current_next_fire_at,
                 },
-                false,
                 false,
             ));
         };
@@ -4541,7 +4761,7 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
             )
             .await
             .map_err(BrokerError::from)?;
-            return Ok((
+            return Ok(FireBatchTurn::without_fire(
                 FireScheduleSlotOutcome::Processed {
                     slots: Vec::new(),
                     skipped_without_fire: plan.skipped,
@@ -4549,7 +4769,6 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
                     has_more_due: plan.next_fire_at <= db_now,
                 },
                 true,
-                false,
             ));
         }
         (plan.slots_to_fire, Some(plan.next_fire_at), pending)
@@ -4564,17 +4783,26 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
         Err(ScheduleError::InvalidInput { .. } | ScheduleError::Codec(_)) => {
             Err(ScheduleRefusalCause::StoredInputUnreadable)
         }
+        Err(ScheduleError::ScheduleTargetNotQueued { .. }) => {
+            Err(ScheduleRefusalCause::TargetIsNotAQueuedTask)
+        }
         Err(other) => return Err(other),
     };
 
+    over_days::open_ranges_in(tx, log, days, deadline).await?;
+    let mut over_day_runs = Vec::new();
     let mut slot_outcomes = Vec::with_capacity(slots_to_fire.len());
     let mut created_count: i32 = 0;
     let mut last_created_fire_time: Option<DateTime<Utc>> = None;
     let mut last_created_run_id: Option<Uuid> = None;
     let mut should_poke_notice = false;
-    let mut deferred_fire_time: Option<DateTime<Utc>> = None;
+    let mut batch_end = BatchEnd::AllDecided;
 
     for fire_time in slots_to_fire {
+        if !slot_outcomes.is_empty() && !has_time_for_one_more(deadline) {
+            batch_end = BatchEnd::LeftFrom(fire_time);
+            break;
+        }
         let target = match &target {
             Ok(target) => target,
             Err(cause) => {
@@ -4600,12 +4828,7 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
                 continue;
             }
         };
-        let fire_id = try_mint_schedule_fire_id(&def.name, fire_time).map_err(|err| {
-            BrokerError::HistoryReadContract(format!(
-                "cannot mint fire_id for schedule {:?} at {fire_time}: {err}",
-                def.name
-            ))
-        })?;
+        let fire_id = fire_id_of(&def.name, fire_time)?;
         let slot = fire_targets::SlotToFire {
             schedule_name_id,
             fire_id,
@@ -4645,6 +4868,12 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
                 slot_outcomes.push(FireSlotOutcome::AlreadyFired { fire_time, run });
             }
             fire_targets::SlotFired::Refused(cause) => {
+                if cause == ScheduleRefusalCause::IdRangeClosed {
+                    over_day_runs.push(RunOfCall {
+                        retention_class_id: def.retention_class_id,
+                        run_id: fire_id,
+                    });
+                }
                 let skipped_for_row = pending_skipped;
                 record_refused_fire_in_tx(
                     tx,
@@ -4666,22 +4895,34 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
                 });
             }
             fire_targets::SlotFired::Deferred => {
-                deferred_fire_time = Some(fire_time);
-                slot_outcomes.push(FireSlotOutcome::Deferred { fire_time });
+                batch_end = BatchEnd::DeferredAt(fire_time);
+                slot_outcomes.push(FireSlotOutcome::Deferred {
+                    fire_time,
+                    deferral: match deferred_fire {
+                        true => FireDeferral::Continued,
+                        false => FireDeferral::Begun,
+                    },
+                });
                 break;
             }
         }
     }
 
     // A deferred fire leaves the schedule due at that fire time: the skipped
-    // older slots are counted once, and a later tick fires the deferred time.
+    // older slots are counted once, and a later tick decides the deferred time.
     // When a deferred fire resolved and the pattern has no next fire time,
     // `next_fire_at` stays at the fired time with `fire_deferred = false` and
     // `has_more_due = false`.
-    let state_next_fire_at =
-        deferred_fire_time.unwrap_or(plan_next_fire_at.unwrap_or(current_next_fire_at));
+    let (state_next_fire_at, state_deferred, has_more_due) = match batch_end {
+        BatchEnd::AllDecided => (
+            plan_next_fire_at.unwrap_or(current_next_fire_at),
+            false,
+            plan_next_fire_at.is_some_and(|next| next <= db_now),
+        ),
+        BatchEnd::DeferredAt(fire_time) => (fire_time, true, false),
+        BatchEnd::LeftFrom(fire_time) => (fire_time, false, true),
+    };
     let state_skipped = pending_skipped;
-    let state_deferred = deferred_fire_time.is_some();
     // 5. Advance horsies_schedule_state preserving last_fire CHECK invariants.
     if let (Some(fire_at), Some(subject_id)) = (last_created_fire_time, last_created_run_id) {
         let new_fire_count = old_fire_count.saturating_add(created_count);
@@ -4721,16 +4962,17 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
         .map_err(BrokerError::from)?;
     }
 
-    Ok((
-        FireScheduleSlotOutcome::Processed {
+    Ok(FireBatchTurn {
+        outcome: FireScheduleSlotOutcome::Processed {
             slots: slot_outcomes,
             skipped_without_fire: 0,
             next_fire_at: state_next_fire_at,
-            has_more_due: !state_deferred && plan_next_fire_at.is_some_and(|next| next <= db_now),
+            has_more_due,
         },
-        true,
-        should_poke_notice,
-    ))
+        should_commit: true,
+        notify: should_poke_notice,
+        over_days: over_day_runs,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -4763,7 +5005,35 @@ pub(crate) async fn fire_schedule_now_with_codec(
     codec: Option<&dyn crate::core::value_codec::ValueCodec>,
 ) -> Result<FireScheduleNowOutcome, ScheduleError> {
     validate_operator_command_fields(&request.name, request.command_id, &request.operator_reason)?;
+    let first = fire_now(pool, log, notice_pump, request, codec, OverDays::Name).await;
+    let Err(ScheduleError::IdRangeClosed {
+        name,
+        fire_time,
+        retention_class_id,
+    }) = first
+    else {
+        return first;
+    };
+    let runs = [RunOfCall {
+        retention_class_id,
+        run_id: fire_id_of(&name, fire_time)?,
+    }];
+    over_days::make_ranges(pool, log, &runs).await;
+    let days = OverDays::Open(&runs);
+    fire_now(pool, log, notice_pump, request, codec, days).await
+}
 
+/// One transaction of [`fire_schedule_now_with_codec`].
+///
+/// Errors: as [`fire_schedule_now_with_codec`].
+async fn fire_now(
+    pool: &CorePool,
+    log: StatementLog,
+    notice_pump: Option<&Arc<OpenPools>>,
+    request: &FireScheduleNowRequest,
+    codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    days: OverDays<'_>,
+) -> Result<FireScheduleNowOutcome, ScheduleError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &SCHEDULE_CHECKOUT_TAG, deadline).await?;
     let mut tx = conn
@@ -4771,7 +5041,7 @@ pub(crate) async fn fire_schedule_now_with_codec(
         .await
         .map_err(BrokerError::from)?;
 
-    let res = fire_schedule_now_in_tx(&mut tx, log, request, codec, deadline).await;
+    let res = fire_schedule_now_in_tx(&mut tx, log, request, codec, days, deadline).await;
     match res {
         Ok((outcome, true, notify)) => {
             commit_or_outcome_unknown(tx, deadline).await?;
@@ -4799,6 +5069,7 @@ async fn fire_schedule_now_in_tx(
     log: StatementLog,
     request: &FireScheduleNowRequest,
     codec: Option<&dyn crate::core::value_codec::ValueCodec>,
+    days: OverDays<'_>,
     deadline: WorkDeadline,
 ) -> Result<(FireScheduleNowOutcome, bool, bool), ScheduleError> {
     let name_rows = query_in(
@@ -4901,13 +5172,7 @@ async fn fire_schedule_now_in_tx(
         });
     }
 
-    let fire_id = try_mint_schedule_fire_id(&def.name, request.fire_time.get()).map_err(|err| {
-        BrokerError::HistoryReadContract(format!(
-            "cannot mint fire_id for schedule {:?} at {}: {err}",
-            def.name,
-            request.fire_time.get()
-        ))
-    })?;
+    let fire_id = fire_id_of(&def.name, request.fire_time.get())?;
     let slot = fire_targets::SlotToFire {
         schedule_name_id,
         fire_id,
@@ -4921,6 +5186,7 @@ async fn fire_schedule_now_in_tx(
             fire_time: request.fire_time.get(),
         },
     };
+    over_days::open_ranges_in(tx, log, days, deadline).await?;
     let (run, route_id, should_poke_notice) =
         match fire_targets::fire_slot_of_command_in_tx(tx, log, &def, &slot, codec, deadline)
             .await?

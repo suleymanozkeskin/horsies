@@ -14,6 +14,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.helpers_a import check_fresh_app_reads
+from tests.e2e.scenarios.helpers_feed import feed_since, watch_feed
 from tests.e2e.scenarios.harness import live_worker_id, open_app, wait_until, when_range_open
 from tests.e2e.scenarios.programs.common import DEATH_SPAN, Mode
 from tests.e2e.scenarios.programs.limits import (
@@ -67,14 +68,14 @@ async def places_held(app: horsies.AsyncHorsies) -> tuple[horsies.RunSummary, ..
 
 
 async def wait_suspended_waiting(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> None:
-    """The run waits for its Resume signal: a WAIT_FOR_FIRST step is open and its last wake-up ended SUSPENDED."""
+    """The run waits for its Resume signal: a WAIT_FOR_FIRST step is open and its last wake-up ended RE_ARMED: the wait has a time."""
 
     async def read() -> bool | None:
         waiting = any(
             isinstance(s, horsies.StepOpen) and s.kind is horsies.StepKind.WAIT_FOR_FIRST for s in await inv.steps(app, run)
         )
         wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
-        return True if waiting and wake_ups and wake_ups[-1].ended_how is horsies.WakeUpEndCode.SUSPENDED else None
+        return True if waiting and wake_ups and wake_ups[-1].ended_how is horsies.WakeUpEndCode.RE_ARMED else None
 
     await wait_until(read, bound=STEP_BOUND, what='the orchestrating run suspended at its Resume wait')
 
@@ -123,6 +124,14 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
         assert isinstance(batch, horsies.NotSent) and isinstance(batch.reason, horsies.BatchItemRunLimitFull), batch
         assert batch.reason.item == 1 and batch.reason.limit == LIMIT_NAME, batch.reason
         assert await places_held(app) == (), 'the refused batch holds a place'
+
+        # A start batch that meets the limit on its second item starts no item.
+        start_items = (horsies.StartItem(SessionIn(ref='sb-0')), horsies.StartItem(SessionIn(ref='sb-1')))
+        start_batch = await app.start_batch(prog.vendor_session, start_items)
+        # guarantee: S1
+        assert isinstance(start_batch, horsies.NotStarted) and isinstance(start_batch.reason, horsies.BatchItemRunLimitFull), start_batch
+        assert start_batch.reason.item == 1 and start_batch.reason.limit == LIMIT_NAME, start_batch.reason
+        assert await places_held(app) == (), 'the refused start batch holds a place'
 
         # One run holds the only place at the gate.
         sent = await app.send(prog.call_vendor, CallIn(ref='holder', hold=True))
@@ -241,3 +250,64 @@ async def test_lim_01_a_full_refuse_limit_refuses_every_way_of_making_a_run_and_
         )
         await inv.check_no_stuck_run(app)
         await inv.check_lost_wake_ups(app, orchestrated.run, killed_worker, require_loss=False)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_lim_01_a_key_answers_before_the_run_limit(scenario: Scenario) -> None:
+    prog = program(Mode.SHARED_ASYNC)
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.limits:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        key = horsies.Once('lim01-key-first', keep=timedelta(minutes=1))
+        first = await when_range_open(lambda: app.send_keyed(prog.call_vendor, CallIn(ref='holder-key', hold=True), key=key))
+        assert isinstance(first, horsies.Sent) and not first.already_sent, first
+
+        async def holder_at_gate() -> bool | None:
+            return True if any(s.key == 'holder-key' for s in ledger.body_starts(scenario.url, 'vendor')) else None
+
+        await wait_until(holder_at_gate, bound=STEP_BOUND, what='the keyed holder at its gate')
+        replay = await app.send_keyed(prog.call_vendor, CallIn(ref='holder-key', hold=True), key=key)
+        # guarantee: R03p
+        assert isinstance(replay, horsies.Sent) and replay.already_sent and replay.run == first.run, replay
+        conflict = await app.send_keyed(prog.call_vendor, CallIn(ref='other-input', hold=False), key=key)
+        # guarantee: R03p
+        assert isinstance(conflict, horsies.KeyConflict) and conflict.run == first.run, conflict
+        refused = await app.send_keyed(
+            prog.call_vendor, CallIn(ref='new-key', hold=False), key=horsies.Once('lim01-key-second', keep=timedelta(minutes=1))
+        )
+        assert is_run_limit_full(refused), refused
+        ledger.open_gate(scenario.url, VENDOR_GATE)
+        assert await app.wait(first.run, max_wait=STEP_BOUND) == horsies.Completed('holder-key')
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_lim_01_the_feed_holds_the_end_of_a_refused_task_step(scenario: Scenario) -> None:
+    prog = program(Mode.SHARED_ASYNC)
+    worker = scenario.workers.start('tests.e2e.scenarios.programs.limits:app_shared_async', name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        feed_start = await watch_feed(app, 'refused_step')
+        started = await when_range_open(lambda: app.start(prog.two_steps, SessionIn(ref='two')))
+        assert isinstance(started, horsies.Started), started
+        run = started.run
+
+        async def first_step_at_gate() -> bool | None:
+            return True if any(s.key == 'two-first' for s in ledger.body_starts(scenario.url, 'vendor')) else None
+
+        await wait_until(first_step_at_gate, bound=STEP_BOUND, what='the body of the first step at its gate')
+        ledger.open_gate(scenario.url, VENDOR_GATE)
+        end = await app.wait(run, max_wait=STEP_BOUND)
+        assert end == horsies.Completed('RUN_LIMIT_FULL'), end
+        fed = await feed_since(app, 'refused_step', feed_start)
+        # Step 1 has a task run and step 2 has none; the later steps are the wait of the function.
+        recorded = [
+            (e.step, e.kind, e.state)
+            for e in fed
+            if isinstance(e, horsies.StepRecordedEvent) and e.run == run.id and e.step in (1, 2)
+        ]
+        # guarantee: E11p
+        assert recorded == [(2, horsies.StepKind.TASK, horsies.StepStateCode.FAILED)], f'feed end of the refused step: {recorded}'
+        await inv.check_no_stuck_run(app)

@@ -28,12 +28,13 @@ use uuid::Uuid;
 
 use super::ddl::PartitionDdl;
 use super::deadline::WorkDeadline;
-use super::failure::{NotSentCause, StatementFailure};
+use super::failure::{AbortedBy, NotSentCause, StatementFailure};
 use super::feed_tap::{FeedTap, TappedGroup, READ_OWN_GROUPS};
-use super::pool::PooledConnection;
-use super::statement::{BoundStatement, ParameterType, SqlScript};
+use super::pool::{CancelTarget, LateCancel, PooledConnection};
+use super::statement::{BoundStatement, CountedFirstRows, CountedRows, ParameterType, SqlScript};
 use crate::broker::migrations::proof::{InstallLockHeld, SchemaChange};
 use crate::broker::retention_class_cache::RetentionClassCache;
+use crate::core::history::rerun::SqlStateOf;
 
 /// The isolation level of a transaction.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -86,6 +87,10 @@ impl FailedTransactionOutcome {
     }
 }
 
+/// The feed groups that a transaction wrote, and the tap that keeps them when
+/// it commits.
+type OwnFeedGroups = (Arc<FeedTap>, Vec<TappedGroup>);
+
 /// A transaction-control command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum TransactionCommand {
@@ -127,9 +132,9 @@ impl TransactionCommand {
 enum TransactionState {
     /// Statements may run.
     Open,
-    /// A statement failed; the server aborted the transaction. Only a
-    /// rollback is possible.
-    Aborted { failed_statement: &'static str },
+    /// Only a rollback is possible: the server refused a statement of the
+    /// transaction, or a call of horsies in it was refused.
+    Aborted { by: AbortedBy },
     /// The connection was discarded; the server ends the transaction when
     /// the socket closes.
     Broken,
@@ -202,6 +207,24 @@ impl Transaction<'_> {
         self.connection.retention_class_cache()
     }
 
+    /// Where a cancel request for the statements of this transaction goes.
+    pub(crate) fn cancel_target(&self) -> CancelTarget {
+        self.connection.cancel_target()
+    }
+
+    /// Records that another task sent a cancel request to the
+    /// [`Transaction::cancel_target`] of this transaction
+    /// ([`LateCancel::Possible`]): the connection serves no later checkout.
+    pub(crate) fn expect_late_cancel(&mut self) {
+        self.connection.expect_late_cancel();
+    }
+
+    /// Whether a cancel request of another task can still end a statement of
+    /// this transaction.
+    pub(crate) fn late_cancel(&self) -> LateCancel {
+        self.connection.late_cancel()
+    }
+
     /// Runs one statement in the transaction and reads every row.
     ///
     /// A failure aborts the transaction (`StatementRefused`) or breaks it
@@ -233,7 +256,8 @@ impl Transaction<'_> {
     }
 
     /// Runs a leaf-targeted query in the transaction using the unnamed
-    /// statement protocol. Failures as in [`Transaction::query`].
+    /// statement protocol, and reads every row and the count of the command.
+    /// Failures as in [`Transaction::query`].
     pub(crate) async fn query_unnamed(
         &mut self,
         name: &'static str,
@@ -241,11 +265,31 @@ impl Transaction<'_> {
         parameter_types: &[ParameterType],
         values: &[&(dyn tokio_postgres::types::ToSql + Sync)],
         deadline: WorkDeadline,
-    ) -> Result<Vec<Row>, StatementFailure> {
+    ) -> Result<CountedRows, StatementFailure> {
         self.ensure_open(name)?;
         let result = self
             .connection
             .query_unnamed(name, sql, parameter_types, values, deadline)
+            .await;
+        self.observe(name, &result);
+        result
+    }
+
+    /// Runs a statement in the transaction as [`Transaction::query_unnamed`]
+    /// and keeps the first `most` rows of its answer. It reads the answer to
+    /// its end and counts every row, so the transaction stays open.
+    pub(crate) async fn query_first_rows_unnamed(
+        &mut self,
+        name: &'static str,
+        sql: &str,
+        parameters: &[(ParameterType, &(dyn tokio_postgres::types::ToSql + Sync))],
+        most: usize,
+        deadline: WorkDeadline,
+    ) -> Result<CountedFirstRows, StatementFailure> {
+        self.ensure_open(name)?;
+        let result = self
+            .connection
+            .query_first_rows_unnamed(name, sql, parameters, most, deadline)
             .await;
         self.observe(name, &result);
         result
@@ -311,10 +355,37 @@ impl Transaction<'_> {
         result
     }
 
+    /// Makes the transaction able only to roll back, because a call of
+    /// horsies in it was refused: no later statement is sent, and a commit
+    /// rolls back. It sends nothing itself. A transaction that is not open
+    /// stays as it is.
+    pub(crate) fn abort_for_refused_call(&mut self) {
+        match self.state {
+            TransactionState::Open => {
+                self.state = TransactionState::Aborted {
+                    by: AbortedBy::RefusedCall,
+                };
+            }
+            TransactionState::Aborted { .. }
+            | TransactionState::Broken
+            | TransactionState::Ended => {}
+        }
+    }
+
+    /// What made the transaction able only to roll back. `None` for a
+    /// transaction whose statements may run, and for one whose connection is
+    /// gone or that ended.
+    pub(crate) fn aborted_by(&self) -> Option<AbortedBy> {
+        match self.state {
+            TransactionState::Aborted { by } => Some(by),
+            TransactionState::Open | TransactionState::Broken | TransactionState::Ended => None,
+        }
+    }
+
     /// Rolls back to a previously established savepoint using `script` (e.g.
     /// `ROLLBACK TO SAVEPOINT <name>`), recovering the outer transaction from
-    /// either `Open` or `Aborted` (after a statement error inside the
-    /// savepoint) back to `Open`.
+    /// either `Open` or `Aborted` (after a statement error or a refused call
+    /// inside the savepoint) back to `Open`.
     ///
     /// A `Broken` or `Ended` transaction cannot recover and fails with
     /// [`NotSentCause::ConnectionDiscarded`].
@@ -361,10 +432,20 @@ impl Transaction<'_> {
 
     /// Commits the transaction within `deadline`. The outcomes are in the
     /// module documentation; a `COMMIT` with no reply at its deadline and its
-    /// cancel grace is `OutcomeUnknown`.
+    /// cancel grace is `OutcomeUnknown`. The failure of the read of a feed tap
+    /// is the failure of the commit: nothing committed, and the cause of the
+    /// read says whether it may clear.
     pub async fn commit(mut self, deadline: WorkDeadline) -> Result<(), StatementFailure> {
         let name = TransactionCommand::Commit.name();
-        let tapped = self.read_feed_groups(deadline).await;
+        let tapped = match self.read_feed_groups(deadline).await {
+            Ok(tapped) => tapped,
+            Err(failure) => {
+                // A failed ROLLBACK discards the connection, and the server
+                // ends the transaction when the socket closes.
+                let _rollback = self.rollback(deadline).await;
+                return Err(failure);
+            }
+        };
         let span_rows = self.read_span_rows(deadline).await;
         match self.state {
             TransactionState::Open => {
@@ -373,6 +454,11 @@ impl Transaction<'_> {
                     .command(TransactionCommand::Commit, deadline)
                     .await;
                 self.state = TransactionState::Ended;
+                if let (Some(bell), Ok(()) | Err(StatementFailure::OutcomeUnknown { .. })) =
+                    (&self.connection.commit_bell, &result)
+                {
+                    bell.notify_one();
+                }
                 if let (Ok(()), Some((tap, groups))) = (&result, tapped) {
                     tap.keep(groups);
                 }
@@ -390,14 +476,14 @@ impl Transaction<'_> {
                 }
                 result
             }
-            TransactionState::Aborted { failed_statement } => {
+            TransactionState::Aborted { by } => {
                 // A failed ROLLBACK discards the connection, and the server
                 // ends the transaction when the socket closes; the answer to
                 // the caller is the same either way.
                 let _rollback = self.finish_with_rollback(deadline).await;
                 Err(StatementFailure::NotSent {
                     statement: name,
-                    cause: NotSentCause::TransactionAborted { failed_statement },
+                    cause: NotSentCause::TransactionAborted { by },
                 })
             }
             TransactionState::Broken | TransactionState::Ended => {
@@ -442,22 +528,23 @@ impl Transaction<'_> {
     /// With a feed tap on the connection, reads the feed groups that this
     /// transaction wrote, in the transaction, for the tap to keep when the
     /// `COMMIT` succeeds. Without a tap, or when the transaction is not open,
-    /// it reads nothing. A failed read fails the transaction like any other
-    /// statement of it.
+    /// it reads nothing.
+    ///
+    /// Errors: the failure of the read, which failed the transaction like any
+    /// other statement of it.
     async fn read_feed_groups(
         &mut self,
         deadline: WorkDeadline,
-    ) -> Option<(Arc<FeedTap>, Vec<TappedGroup>)> {
-        let tap = self.connection.feed_tap.clone()?;
+    ) -> Result<Option<OwnFeedGroups>, StatementFailure> {
+        let Some(tap) = self.connection.feed_tap.clone() else {
+            return Ok(None);
+        };
         let TransactionState::Open = self.state else {
-            return None;
+            return Ok(None);
         };
-        let rows = match self.query(&READ_OWN_GROUPS.bind().finish(), deadline).await {
-            Ok(rows) => rows,
-            // The failure is in the state of the transaction: the commit
-            // that follows reports it.
-            Err(_recorded_in_state) => return None,
-        };
+        let rows = self
+            .query(&READ_OWN_GROUPS.bind().finish(), deadline)
+            .await?;
         let mut groups = Vec::with_capacity(rows.len());
         for row in &rows {
             match (
@@ -476,7 +563,7 @@ impl Transaction<'_> {
                 }
             }
         }
-        Some((tap, groups))
+        Ok(Some((tap, groups)))
     }
 
     /// Rolls the transaction back within `deadline`. Nothing of it commits in
@@ -512,9 +599,9 @@ impl Transaction<'_> {
     fn ensure_open(&self, statement: &'static str) -> Result<(), StatementFailure> {
         match self.state {
             TransactionState::Open => Ok(()),
-            TransactionState::Aborted { failed_statement } => Err(StatementFailure::NotSent {
+            TransactionState::Aborted { by } => Err(StatementFailure::NotSent {
                 statement,
-                cause: NotSentCause::TransactionAborted { failed_statement },
+                cause: NotSentCause::TransactionAborted { by },
             }),
             TransactionState::Broken | TransactionState::Ended => Err(StatementFailure::NotSent {
                 statement,
@@ -528,9 +615,13 @@ impl Transaction<'_> {
     fn observe<T>(&mut self, statement: &'static str, result: &Result<T, StatementFailure>) {
         match result {
             Ok(_) => {}
-            Err(StatementFailure::StatementRefused { .. }) => {
+            Err(StatementFailure::StatementRefused { cause, .. }) => {
+                let code = cause.server_error().code().code();
                 self.state = TransactionState::Aborted {
-                    failed_statement: statement,
+                    by: AbortedBy::Statement {
+                        name: statement,
+                        state: SqlStateOf::of_database_error_code(Some(code)),
+                    },
                 };
             }
             // The transaction is open on the server, or may be: a statement
@@ -625,7 +716,10 @@ mod tests {
         let failure = StatementFailure::NotSent {
             statement: COMMIT_STATEMENT_NAME,
             cause: NotSentCause::TransactionAborted {
-                failed_statement: "rerun_enqueue",
+                by: AbortedBy::Statement {
+                    name: "rerun_enqueue",
+                    state: SqlStateOf::DatabaseCodeAbsent,
+                },
             },
         };
         assert_eq!(

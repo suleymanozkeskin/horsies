@@ -12,21 +12,31 @@
 )]
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::time::Instant;
 
 use uuid::Uuid;
 
-use super::{bound, LiveCheckInputs, LiveFinding};
-use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
+use super::problems::owner_subject;
+use super::samples::{
+    batches, read_batch, scan, short_samples, SampleIds, SampledTable, ScanBounds,
+    PENDING_CHILD_RUNS,
+};
+use super::{bound, LiveCheckInputs, LiveFinding, ShortSample, StoredValueReader};
+use crate::broker::contract_breach::ContractBreach;
+use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
-use crate::broker::registries::{WaitTarget, WorkflowVersionBody};
+use crate::broker::registries::{
+    TaskPlacement, WaitTarget, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
+};
 use crate::catalog::WorkflowOrigin;
 use crate::core::history::identity::fingerprint::schedule_codec_root;
 use crate::core::value_codec::{
-    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, CodecRoot,
+    decode_stored_bytes, value_tree_root, CodecContext, CodecRole, ValueCodecError,
 };
 use crate::core::workflow::WorkflowVersionNumber;
-use crate::db::{CorePool, ParameterType, PooledConnection, TypedStatement, WorkDeadline};
-use crate::host::{StoredValueOwner, WorkflowCodeKey};
+use crate::db::{CorePool, ParameterType, Row, TypedStatement};
+use crate::host::{StoredValueOwner, StoredValueTypeCheck, WorkflowCodeKey};
 use crate::refusal::RegisteredName;
 use crate::workflow_engine::durable::origin::{OriginFacts, RunLineage};
 use crate::workflow_engine::graph_runtime::GraphBuilder;
@@ -34,61 +44,6 @@ use crate::workflow_engine::graph_runtime::{
     encode_graph_shape, GraphBlueprint, GraphBuildContext, GraphNodeKind, ShapeNodeMeta,
 };
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
-
-static TASK_OUTCOME_SAMPLE: TypedStatement = TypedStatement::new(
-    "check_live_task_outcome_sample",
-    concat!(
-        "SELECT ",
-        stored_result_sample_columns!(),
-        stored_result_sample_from!(),
-        "JOIN horsies.horsies_task_names n ON n.task_name_id = e.task_name_id \
-         WHERE n.name = $1::text AND e.outcome = 1 AND e.result IS NOT NULL \
-         ORDER BY e.task_run_id DESC LIMIT $2::bigint"
-    ),
-    &[ParameterType::Text, ParameterType::Int8],
-);
-
-static DURABLE_STEP_OUTCOME_SAMPLE: TypedStatement = TypedStatement::new(
-    "check_live_durable_step_outcome_sample",
-    "SELECT r.id, r.root_workflow_run_id, o.envelope \
-     FROM horsies.horsies_workflow_run_step_outcomes o \
-     JOIN horsies.horsies_workflow_run_steps s \
-       ON s.workflow_run_id = o.workflow_run_id AND s.step_seq = o.step_seq \
-       AND s.retention_class_id = o.retention_class_id \
-     JOIN horsies.horsies_task_runs t \
-       ON t.id = s.task_run_id AND t.retention_class_id = s.retention_class_id \
-     JOIN horsies.horsies_task_names n ON n.task_name_id = t.task_name_id \
-     JOIN horsies.horsies_workflow_runs r \
-       ON r.id = o.workflow_run_id AND r.retention_class_id = o.retention_class_id \
-     JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
-     JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
-     WHERE f.name = $1 AND v.version = $2 AND f.form = 2 \
-       AND s.kind IN (1, 2, 3) AND n.name = $3 \
-       AND o.outcome_kind = 1 AND o.envelope IS NOT NULL \
-     ORDER BY r.id DESC LIMIT $4::bigint",
-    &[
-        ParameterType::Text,
-        ParameterType::Int2,
-        ParameterType::Text,
-        ParameterType::Int8,
-    ],
-);
-
-static WORKFLOW_OUTCOME_SAMPLE: TypedStatement = TypedStatement::new(
-    "check_live_workflow_outcome_sample",
-    "SELECT r.id, r.root_workflow_run_id, r.result_or_error \
-     FROM horsies.horsies_workflow_runs r \
-     JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
-     JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
-     WHERE f.name = $1::text AND v.version = $2::smallint AND r.state = 7 \
-       AND r.result_or_error IS NOT NULL \
-     ORDER BY r.id DESC LIMIT $3::bigint",
-    &[
-        ParameterType::Text,
-        ParameterType::Int2,
-        ParameterType::Int8,
-    ],
-);
 
 static DATA_SCHEDULE_INPUTS: TypedStatement = TypedStatement::new(
     "check_live_data_schedule_inputs",
@@ -102,175 +57,279 @@ static DATA_SCHEDULE_INPUTS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int8],
 );
 
-static PENDING_CHILD_RUNS: TypedStatement = TypedStatement::new(
-    "check_live_pending_child_runs",
-    "SELECT r.id, r.root_workflow_run_id, r.parent_workflow_run_id, r.origin, r.depth, \
-            r.parent_step_seq, r.started_by_workflow_run_id, r.started_by_step_seq, \
-            r.rerun_of_workflow_run_id, r.hook_of_workflow_run_id, r.hook_of_step_seq, \
-            r.input, sn.name AS schedule_name, \
-            rr.origin AS root_origin, rr.parent_workflow_run_id AS root_parent_workflow_run_id, \
-            rr.parent_step_seq AS root_parent_step_seq, \
-            rr.started_by_workflow_run_id AS root_started_by_workflow_run_id, \
-            rr.started_by_step_seq AS root_started_by_step_seq, \
-            rr.rerun_of_workflow_run_id AS root_rerun_of_workflow_run_id, \
-            rr.hook_of_workflow_run_id AS root_hook_of_workflow_run_id, \
-            rr.hook_of_step_seq AS root_hook_of_step_seq, \
-            rsn.name AS root_schedule_name, \
-            s.nodes, s.edges, s.policy \
-     FROM horsies.horsies_workflow_runs r \
-     JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = r.workflow_version_id \
-     JOIN horsies.horsies_workflows f ON f.workflow_id = v.workflow_id \
-     JOIN horsies.horsies_graph_shapes s ON s.shape_id = r.shape_id \
-     LEFT JOIN horsies.horsies_schedule_names sn ON sn.schedule_name_id = r.schedule_name_id \
-     LEFT JOIN horsies.horsies_workflow_runs rr \
-       ON rr.id = r.root_workflow_run_id AND rr.retention_class_id = r.retention_class_id \
-     LEFT JOIN horsies.horsies_schedule_names rsn ON rsn.schedule_name_id = rr.schedule_name_id \
-     WHERE f.name = $1::text AND v.version = $2::smallint AND f.form = 1 \
-       AND r.ended_at IS NULL AND r.origin <> 6 \
-       AND EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_steps st \
-                   WHERE st.workflow_run_id = r.id AND st.kind = 4 AND st.ended_at IS NULL) \
-     ORDER BY r.id DESC LIMIT $3::bigint",
-    &[
-        ParameterType::Text,
-        ParameterType::Int2,
-        ParameterType::Int8,
-    ],
+static TASK_NAME_IDS: TypedStatement = TypedStatement::new(
+    "check_live_task_name_ids",
+    "SELECT n.name, n.task_name_id FROM horsies.horsies_task_names n \
+     WHERE n.name = ANY ($1::text[])",
+    &[ParameterType::TextArray],
 );
 
+static VERSION_IDS: TypedStatement = TypedStatement::new(
+    "check_live_version_ids",
+    "SELECT f.name AS workflow, v.version, f.form, v.workflow_version_id \
+     FROM unnest($1::text[], $2::smallint[]) AS d(workflow, version) \
+     JOIN horsies.horsies_workflows f ON f.name = d.workflow \
+     JOIN horsies.horsies_workflow_versions v \
+       ON v.workflow_id = f.workflow_id AND v.version = d.version",
+    &[ParameterType::TextArray, ParameterType::Int2Array],
+);
+
+/// A workflow version that the database holds.
+struct StoredVersion {
+    id: i32,
+    /// The stored code of the form of its workflow.
+    form: i16,
+}
+
+/// The declared tasks and workflow versions that the database holds. A name
+/// that it does not hold has no stored row, so it has no sample.
+struct StoredIds {
+    tasks: BTreeMap<String, i32>,
+    /// By workflow name and version.
+    versions: BTreeMap<(String, i16), StoredVersion>,
+}
+
+impl StoredIds {
+    async fn read(
+        pool: &CorePool,
+        log: StatementLog,
+        inputs: &LiveCheckInputs<'_>,
+    ) -> Result<Self, BrokerError> {
+        let deadline = pool.caller_work_deadline();
+        let mut conn = checkout_batch(pool, &TASK_NAME_IDS, deadline).await?;
+        let declared = inputs.declared;
+        let names: Vec<&str> = declared
+            .tasks
+            .iter()
+            .map(|task| task.name.as_str())
+            .collect();
+        let read = TASK_NAME_IDS.bind().value(&names).finish();
+        let mut tasks = BTreeMap::new();
+        for row in &query_on(&mut conn, log, &read, deadline).await? {
+            let name: String = column(row, &TASK_NAME_IDS, "name")?;
+            let id: i32 = column(row, &TASK_NAME_IDS, "task_name_id")?;
+            let _new = tasks.insert(name, id);
+        }
+        let (workflows, numbers): (Vec<&str>, Vec<i16>) = declared
+            .workflow_versions
+            .iter()
+            .map(|version| (version.workflow_name.as_str(), version.version))
+            .unzip();
+        let read = VERSION_IDS
+            .bind()
+            .value(&workflows)
+            .value(&numbers)
+            .finish();
+        let mut versions = BTreeMap::new();
+        for row in &query_on(&mut conn, log, &read, deadline).await? {
+            let workflow: String = column(row, &VERSION_IDS, "workflow")?;
+            let version: i16 = column(row, &VERSION_IDS, "version")?;
+            let stored = StoredVersion {
+                id: column(row, &VERSION_IDS, "workflow_version_id")?,
+                form: column(row, &VERSION_IDS, "form")?,
+            };
+            let _new = versions.insert((workflow, version), stored);
+        }
+        Ok(Self { tasks, versions })
+    }
+
+    fn task(&self, name: &str) -> Option<i32> {
+        self.tasks.get(name).copied()
+    }
+
+    fn version(&self, version: &WorkflowVersionDeclaration) -> Option<&StoredVersion> {
+        self.versions
+            .get(&(version.workflow_name.clone(), version.version))
+    }
+
+    /// The id of `version`, when the stored form of its workflow is `form`.
+    fn version_of_form(
+        &self,
+        version: &WorkflowVersionDeclaration,
+        form: WorkflowForm,
+    ) -> Option<i32> {
+        self.version(version)
+            .filter(|stored| stored.form == form.as_i16())
+            .map(|stored| stored.id)
+    }
+}
+
+/// What the scans of the stored values found.
+#[derive(Debug, Default)]
+pub(super) struct JudgedValues {
+    pub(super) findings: Vec<LiveFinding>,
+    /// The samples that the time bound of a scan left short.
+    pub(super) short_samples: Vec<ShortSample>,
+}
+
+impl JudgedValues {
+    /// Adds what a later scan found.
+    fn add(&mut self, later: Self) {
+        self.findings.extend(later.findings);
+        self.short_samples.extend(later.short_samples);
+    }
+}
+
+/// The findings of the codec: stored results of tasks that the codec of the app
+/// cannot decode, among the newest results of any task. A result whose key was
+/// erased is not a problem.
+pub(super) async fn codec_findings(
+    pool: &CorePool,
+    log: StatementLog,
+    inputs: &LiveCheckInputs<'_>,
+    bounds: ScanBounds,
+) -> Result<JudgedValues, BrokerError> {
+    let table = SampledTable::EveryTaskResult;
+    let found = scan(
+        pool,
+        log,
+        table,
+        &[SampleIds::EVERY_ROW],
+        inputs.sample,
+        bounds,
+        Instant::now(),
+    )
+    .await?;
+    let mut findings = Vec::new();
+    for batch in batches(&found.chosen) {
+        for sampled in read_batch(pool, log, table, batch).await? {
+            let value = StoredOutput::of_row(&sampled.row, table)?;
+            match decode_stored_bytes(inputs.codec, &value.stored, &value.context) {
+                Ok(_plain) => {}
+                Err(ValueCodecError::Erased(_)) => {}
+                Err(cause) => findings.push(LiveFinding::ValueCodecCannotDecode {
+                    task_run_id: value.run_id,
+                    cause,
+                }),
+            }
+        }
+    }
+    let owners = ["the value codec (results of any task)".to_owned()];
+    Ok(JudgedValues {
+        findings,
+        short_samples: short_samples(table, &found, inputs.sample, bounds, &owners),
+    })
+}
+
 /// The findings that need the code of the host: the stored outcomes, the
-/// stored schedule inputs, and the open graph runs with a pending child.
+/// stored schedule inputs, and the open graph runs with a pending child. Each
+/// scan has the time of `bounds`.
 pub(super) async fn host_findings(
     pool: &CorePool,
     log: StatementLog,
     inputs: &LiveCheckInputs<'_>,
-) -> Result<Vec<LiveFinding>, BrokerError> {
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &TASK_OUTCOME_SAMPLE, deadline).await?;
-    let mut findings = outcome_findings(&mut conn, log, inputs, deadline).await?;
-    findings.extend(schedule_input_findings(&mut conn, log, inputs, deadline).await?);
-    findings.extend(pending_child_findings(&mut conn, log, inputs, deadline).await?);
-    Ok(findings)
+    bounds: ScanBounds,
+) -> Result<JudgedValues, BrokerError> {
+    let ids = StoredIds::read(pool, log, inputs).await?;
+    let mut judged = JudgedValues::default();
+    for (table, samples) in [
+        (SampledTable::TaskResults, task_samples(inputs, &ids)?),
+        (
+            SampledTable::WorkflowResults,
+            workflow_samples(inputs, &ids)?,
+        ),
+        (SampledTable::StepOutcomes, step_samples(inputs, &ids)?),
+    ] {
+        judged.add(outcome_findings(pool, log, inputs, table, &samples, bounds).await?);
+    }
+    judged
+        .findings
+        .extend(schedule_input_findings(pool, log, inputs).await?);
+    judged.add(pending_child_findings(pool, log, inputs, &ids, bounds).await?);
+    Ok(judged)
 }
 
-fn registered(name: &str) -> Result<RegisteredName, BrokerError> {
+/// `name`, a name that this build declares, as a registered name. Pure.
+///
+/// Errors: the name breaks the rules of a name.
+fn registered(name: &str) -> Result<RegisteredName, ContractBreach> {
     RegisteredName::new(name.to_owned()).map_err(|refused| {
-        BrokerError::HistoryReadContract(format!("a declared name is refused: {refused}"))
+        ContractBreach::does_not_decode(format!("the declared name {name:?}"), refused)
     })
 }
 
-async fn outcome_findings(
-    conn: &mut PooledConnection,
-    log: StatementLog,
-    inputs: &LiveCheckInputs<'_>,
-    deadline: WorkDeadline,
-) -> Result<Vec<LiveFinding>, BrokerError> {
-    let sample = bound(inputs.sample.values());
-    let mut findings = task_outcome_findings(conn, log, inputs, sample, deadline).await?;
-    findings.extend(workflow_outcome_findings(conn, log, inputs, sample, deadline).await?);
-    findings.extend(durable_step_outcome_findings(conn, log, inputs, sample, deadline).await?);
-    Ok(findings)
+/// A sample of stored outcomes, and the type of this build that judges them.
+struct TypedSample {
+    owner: StoredValueOwner,
+    check: Arc<dyn StoredValueTypeCheck>,
+    ids: SampleIds,
 }
 
-async fn task_outcome_findings(
-    conn: &mut PooledConnection,
-    log: StatementLog,
+impl TypedSample {
+    /// The sample of `owner`. `None`: this build has no type for it.
+    fn of(inputs: &LiveCheckInputs<'_>, owner: StoredValueOwner, ids: SampleIds) -> Option<Self> {
+        let check = inputs.host.value_type_check(&owner)?;
+        Some(Self { owner, check, ids })
+    }
+}
+
+/// The samples of the results of tasks. A task of a database step has none: it
+/// runs only as a step, and the end of a step holds no result.
+fn task_samples(
     inputs: &LiveCheckInputs<'_>,
-    sample: i64,
-    deadline: WorkDeadline,
-) -> Result<Vec<LiveFinding>, BrokerError> {
-    let mut findings = Vec::new();
+    ids: &StoredIds,
+) -> Result<Vec<TypedSample>, BrokerError> {
+    let mut samples = Vec::new();
     for task in &inputs.declared.tasks {
-        let owner = StoredValueOwner::TaskOutcome(registered(&task.name)?);
-        let Some(check) = inputs.host.value_type_check(&owner) else {
+        match task.placement {
+            TaskPlacement::Queued { .. } => {}
+            TaskPlacement::DatabaseStep => continue,
+        }
+        let Some(task_name_id) = ids.task(&task.name) else {
             continue;
         };
-        let read = TASK_OUTCOME_SAMPLE
-            .bind()
-            .value(&task.name)
-            .value(&sample)
-            .finish();
-        for row in &query_on(conn, log, &read, deadline).await? {
-            let run_id: Uuid = column(row, &TASK_OUTCOME_SAMPLE, "task_run_id")?;
-            let stored: Vec<u8> = column(row, &TASK_OUTCOME_SAMPLE, "result")?;
-            let owner_root: Option<Uuid> =
-                column(row, &TASK_OUTCOME_SAMPLE, "owner_root_workflow_run_id")?;
-            let chain_root: Option<Uuid> =
-                column(row, &TASK_OUTCOME_SAMPLE, "rerun_root_task_run_id")?;
-            let codec_root = value_tree_root(owner_root, chain_root, run_id);
-            let context = CodecContext::new(CodecRole::Output, codec_root);
-            findings.extend(mismatch_finding(
-                inputs,
-                &*check,
-                owner.clone(),
-                run_id,
-                &stored,
-                &context,
-            ));
-        }
+        let owner = StoredValueOwner::TaskOutcome(registered(&task.name)?);
+        samples.extend(TypedSample::of(
+            inputs,
+            owner,
+            SampleIds::of_task(task_name_id),
+        ));
     }
-    Ok(findings)
+    Ok(samples)
 }
 
-async fn workflow_outcome_findings(
-    conn: &mut PooledConnection,
-    log: StatementLog,
+fn workflow_samples(
     inputs: &LiveCheckInputs<'_>,
-    sample: i64,
-    deadline: WorkDeadline,
-) -> Result<Vec<LiveFinding>, BrokerError> {
-    let mut findings = Vec::new();
+    ids: &StoredIds,
+) -> Result<Vec<TypedSample>, BrokerError> {
+    let mut samples = Vec::new();
     for version in &inputs.declared.workflow_versions {
-        let Ok(number) = WorkflowVersionNumber::new(version.version) else {
+        let number = WorkflowVersionNumber::new(version.version);
+        let (Some(stored), Ok(number)) = (ids.version(version), number) else {
             continue;
         };
         let owner = StoredValueOwner::WorkflowOutcome {
             name: registered(&version.workflow_name)?,
             version: number,
         };
-        let Some(check) = inputs.host.value_type_check(&owner) else {
-            continue;
-        };
-        let read = WORKFLOW_OUTCOME_SAMPLE
-            .bind()
-            .value(&version.workflow_name)
-            .value(&version.version)
-            .value(&sample)
-            .finish();
-        for row in &query_on(conn, log, &read, deadline).await? {
-            let run_id: Uuid = column(row, &WORKFLOW_OUTCOME_SAMPLE, "id")?;
-            let root: Uuid = column(row, &WORKFLOW_OUTCOME_SAMPLE, "root_workflow_run_id")?;
-            let stored: Vec<u8> = column(row, &WORKFLOW_OUTCOME_SAMPLE, "result_or_error")?;
-            let context = CodecContext::new(CodecRole::Output, CodecRoot::workflow_run(root));
-            findings.extend(mismatch_finding(
-                inputs,
-                &*check,
-                owner.clone(),
-                run_id,
-                &stored,
-                &context,
-            ));
-        }
+        samples.extend(TypedSample::of(
+            inputs,
+            owner,
+            SampleIds::of_version(stored.id),
+        ));
     }
-    Ok(findings)
+    Ok(samples)
 }
 
-async fn durable_step_outcome_findings(
-    conn: &mut PooledConnection,
-    log: StatementLog,
+fn step_samples(
     inputs: &LiveCheckInputs<'_>,
-    sample: i64,
-    deadline: WorkDeadline,
-) -> Result<Vec<LiveFinding>, BrokerError> {
-    let mut findings = Vec::new();
+    ids: &StoredIds,
+) -> Result<Vec<TypedSample>, BrokerError> {
+    let mut samples = Vec::new();
     for version in &inputs.declared.workflow_versions {
         if !matches!(version.body, WorkflowVersionBody::DurableFunction { .. }) {
             continue;
         }
-        let Ok(number) = WorkflowVersionNumber::new(version.version) else {
+        let stored = ids.version_of_form(version, WorkflowForm::DurableFunction);
+        let number = WorkflowVersionNumber::new(version.version);
+        let (Some(version_id), Ok(number)) = (stored, number) else {
             continue;
         };
         for target in &version.step_definitions {
             let WaitTarget::Task(step) = target else {
+                continue;
+            };
+            let Some(task_name_id) = ids.task(step) else {
                 continue;
             };
             let owner = StoredValueOwner::DurableStepOutcome {
@@ -278,33 +337,75 @@ async fn durable_step_outcome_findings(
                 version: number,
                 step: registered(step)?,
             };
-            let Some(check) = inputs.host.value_type_check(&owner) else {
-                continue;
-            };
-            let read = DURABLE_STEP_OUTCOME_SAMPLE
-                .bind()
-                .value(&version.workflow_name)
-                .value(&version.version)
-                .value(step)
-                .value(&sample)
-                .finish();
-            for row in &query_on(conn, log, &read, deadline).await? {
-                let run_id: Uuid = column(row, &DURABLE_STEP_OUTCOME_SAMPLE, "id")?;
-                let root: Uuid = column(row, &DURABLE_STEP_OUTCOME_SAMPLE, "root_workflow_run_id")?;
-                let stored: Vec<u8> = column(row, &DURABLE_STEP_OUTCOME_SAMPLE, "envelope")?;
-                let context = CodecContext::new(CodecRole::Output, CodecRoot::workflow_run(root));
-                findings.extend(mismatch_finding(
-                    inputs,
-                    &*check,
-                    owner.clone(),
-                    run_id,
-                    &stored,
-                    &context,
-                ));
-            }
+            samples.extend(TypedSample::of(
+                inputs,
+                owner,
+                SampleIds::of_step(version_id, task_name_id),
+            ));
         }
     }
-    Ok(findings)
+    Ok(samples)
+}
+
+/// The findings of the stored outcomes of `samples`, which `table` holds, in
+/// the order of the samples.
+async fn outcome_findings(
+    pool: &CorePool,
+    log: StatementLog,
+    inputs: &LiveCheckInputs<'_>,
+    table: SampledTable,
+    samples: &[TypedSample],
+    bounds: ScanBounds,
+) -> Result<JudgedValues, BrokerError> {
+    let ids: Vec<SampleIds> = samples.iter().map(|sample| sample.ids).collect();
+    let started = Instant::now();
+    let found = scan(pool, log, table, &ids, inputs.sample, bounds, started).await?;
+    let mut findings = Vec::new();
+    for batch in batches(&found.chosen) {
+        for sampled in read_batch(pool, log, table, batch).await? {
+            let value = StoredOutput::of_row(&sampled.row, table)?;
+            findings.extend(mismatch_finding(inputs, &samples[sampled.sample], &value));
+        }
+    }
+    let owners: Vec<String> = samples
+        .iter()
+        .map(|sample| owner_subject(&sample.owner))
+        .collect();
+    Ok(JudgedValues {
+        findings,
+        short_samples: short_samples(table, &found, inputs.sample, bounds, &owners),
+    })
+}
+
+/// A stored output: the result of a task run or of a workflow run, or the
+/// outcome of a step.
+struct StoredOutput {
+    run_id: Uuid,
+    reader: StoredValueReader,
+    stored: Vec<u8>,
+    context: CodecContext,
+}
+
+impl StoredOutput {
+    /// The output that `row` of the values statement of `table` holds.
+    fn of_row(row: &Row, table: SampledTable) -> Result<Self, RowDecodeError> {
+        let statement = table.values();
+        let run_id: Uuid = column(row, statement, "run_id")?;
+        let owner_root: Option<Uuid> = column(row, statement, "owner_root_workflow_run_id")?;
+        let chain_root: Option<Uuid> = column(row, statement, "rerun_root_task_run_id")?;
+        let codec_root = value_tree_root(owner_root, chain_root, run_id);
+        let open_run_reads_it: bool = column(row, statement, "open_run_reads_it")?;
+        let reader = match open_run_reads_it {
+            true => StoredValueReader::OpenRun,
+            false => StoredValueReader::NoOpenRun,
+        };
+        Ok(Self {
+            run_id,
+            reader,
+            stored: column(row, statement, "stored")?,
+            context: CodecContext::new(CodecRole::Output, codec_root),
+        })
+    }
 }
 
 /// The finding for one stored outcome that the type of this build does not
@@ -312,17 +413,15 @@ async fn durable_step_outcome_findings(
 /// this one.
 fn mismatch_finding(
     inputs: &LiveCheckInputs<'_>,
-    check: &dyn crate::host::StoredValueTypeCheck,
-    owner: StoredValueOwner,
-    run_id: Uuid,
-    stored: &[u8],
-    context: &CodecContext,
+    sample: &TypedSample,
+    value: &StoredOutput,
 ) -> Option<LiveFinding> {
-    let plain = decode_stored_bytes(inputs.codec, stored, context).ok()?;
-    let mismatch = check.check(&plain).err()?;
+    let plain = decode_stored_bytes(inputs.codec, &value.stored, &value.context).ok()?;
+    let mismatch = sample.check.check(&plain).err()?;
     Some(LiveFinding::StoredOutcomeTypeChanged {
-        owner,
-        run_id,
+        owner: sample.owner.clone(),
+        run_id: value.run_id,
+        reader: value.reader,
         detail: mismatch.detail,
     })
 }
@@ -333,17 +432,21 @@ enum DataScheduleTarget {
     Workflow(String),
 }
 
-/// The target of a stored schedule row. The row has a task name or a workflow
-/// name, never both (its shape CHECK).
+/// The target of the stored schedule `schedule`: its row has a task name or a
+/// workflow name. Pure.
+///
+/// Errors: the row has both names or none, against its shape CHECK.
 fn data_schedule_target(
+    schedule: &str,
     task: Option<String>,
     workflow: Option<String>,
-) -> Result<DataScheduleTarget, BrokerError> {
+) -> Result<DataScheduleTarget, ContractBreach> {
     match (task, workflow) {
         (Some(task), None) => Ok(DataScheduleTarget::Task(task)),
         (None, Some(workflow)) => Ok(DataScheduleTarget::Workflow(workflow)),
-        (Some(_), Some(_)) | (None, None) => Err(BrokerError::HistoryReadContract(
-            "a schedule definition row names no target or two".to_owned(),
+        (task, workflow) => Err(ContractBreach::impossible(
+            format!("schedule {schedule:?}"),
+            format!("its target is the task {task:?} and the workflow {workflow:?}"),
         )),
     }
 }
@@ -387,19 +490,21 @@ fn input_owner_of(
 /// its target in this build does not accept. A schedule of code is not read:
 /// its registration writes its input again.
 async fn schedule_input_findings(
-    conn: &mut PooledConnection,
+    pool: &CorePool,
     log: StatementLog,
     inputs: &LiveCheckInputs<'_>,
-    deadline: WorkDeadline,
 ) -> Result<Vec<LiveFinding>, BrokerError> {
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &DATA_SCHEDULE_INPUTS, deadline).await?;
     let limit = bound(inputs.sample.values());
     let read = DATA_SCHEDULE_INPUTS.bind().value(&limit).finish();
     let mut findings = Vec::new();
-    for row in &query_on(conn, log, &read, deadline).await? {
+    for row in &query_on(&mut conn, log, &read, deadline).await? {
         let schedule: String = column(row, &DATA_SCHEDULE_INPUTS, "schedule_name")?;
         let task: Option<String> = column(row, &DATA_SCHEDULE_INPUTS, "task_name")?;
         let workflow: Option<String> = column(row, &DATA_SCHEDULE_INPUTS, "workflow_name")?;
-        let Some(owner) = input_owner_of(data_schedule_target(task, workflow)?, inputs)? else {
+        let target = data_schedule_target(&schedule, task, workflow)?;
+        let Some(owner) = input_owner_of(target, inputs)? else {
             continue;
         };
         let Some(check) = inputs.host.value_type_check(&owner) else {
@@ -423,19 +528,21 @@ async fn schedule_input_findings(
     Ok(findings)
 }
 
-/// The shape of `blueprint` and the stored shape, compared without two
-/// registry facts that the blueprint does not hold: the hook target ids, and
-/// the version that the build pinned into a child node that names no version
-/// (the newest registered version at the build). A child node that names its
-/// version compares that version. `true`: the shapes are equal.
+/// The shape of `blueprint` and the stored shape of the graph run `run_id`,
+/// compared without two registry facts that the blueprint does not hold: the
+/// hook target ids, and the version that the build pinned into a child node
+/// that names no version (the newest registered version at the build). A child
+/// node that names its version compares that version. `true`: the shapes are
+/// equal.
 fn shape_equals_blueprint(
+    run_id: Uuid,
     blueprint: &GraphBlueprint,
     stored: (&[u8], &[u8], &[u8]),
 ) -> Result<bool, BrokerError> {
+    let shape = format!("the graph shape of workflow run {run_id}");
     let rebuilt = encode_graph_shape(blueprint, &BTreeMap::new())?;
-    let mut nodes: Vec<ShapeNodeMeta> = serde_json::from_slice(stored.0).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!("a stored graph shape does not decode: {cause}"))
-    })?;
+    let mut nodes: Vec<ShapeNodeMeta> = serde_json::from_slice(stored.0)
+        .map_err(|cause| ContractBreach::does_not_decode(&shape, cause))?;
     let children_with_no_version = children_with_no_version(blueprint);
     for node in &mut nodes {
         node.hook_target_ids.clear();
@@ -452,9 +559,8 @@ fn shape_equals_blueprint(
             | GraphNodeKind::Join => {}
         }
     }
-    let stored_nodes = serde_json::to_vec(&nodes).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!("a stored graph shape does not encode: {cause}"))
-    })?;
+    let stored_nodes = serde_json::to_vec(&nodes)
+        .map_err(|cause| ContractBreach::does_not_encode(&shape, cause))?;
     Ok(rebuilt.nodes == stored_nodes && rebuilt.edges == stored.1 && rebuilt.policy == stored.2)
 }
 
@@ -513,7 +619,7 @@ fn root_origin_of_row(
         parent_workflow_run_id: column(row, &PENDING_CHILD_RUNS, "root_parent_workflow_run_id")?,
         lineage: root_lineage,
     }
-    .origin())
+    .origin()?)
 }
 
 /// Whether the builder of this build gives another shape than the stored one
@@ -539,7 +645,7 @@ async fn run_shape_changed(
         segment: None,
         schedule_name: schedule.as_deref(),
     };
-    let StoredInputForm::Value(context) = owner.input_form() else {
+    let StoredInputForm::Value(context) = owner.input_form()? else {
         return Ok(None);
     };
     let stored_input: Vec<u8> = column(row, &PENDING_CHILD_RUNS, "input")?;
@@ -556,7 +662,7 @@ async fn run_shape_changed(
         parent_workflow_run_id,
         lineage,
     }
-    .origin();
+    .origin()?;
     let root_origin = root_origin_of_row(row, root, run_id, &typed_origin)?;
     let build_context = GraphBuildContext {
         workflow_run_id: run_id,
@@ -576,22 +682,29 @@ async fn run_shape_changed(
             let nodes: Vec<u8> = column(row, &PENDING_CHILD_RUNS, "nodes")?;
             let edges: Vec<u8> = column(row, &PENDING_CHILD_RUNS, "edges")?;
             let policy: Vec<u8> = column(row, &PENDING_CHILD_RUNS, "policy")?;
-            !shape_equals_blueprint(&blueprint, (&nodes, &edges, &policy))?
+            !shape_equals_blueprint(run_id, &blueprint, (&nodes, &edges, &policy))?
         }
     };
     Ok(Some((run_id, changed)))
 }
 
+/// The findings of the open runs with a pending child, for each graph version
+/// that this build has a builder of. The scans of the versions share the time of
+/// `bounds`; each reads at least one page.
 async fn pending_child_findings(
-    conn: &mut PooledConnection,
+    pool: &CorePool,
     log: StatementLog,
     inputs: &LiveCheckInputs<'_>,
-    deadline: WorkDeadline,
-) -> Result<Vec<LiveFinding>, BrokerError> {
-    let sample = bound(inputs.sample.values());
-    let mut findings = Vec::new();
+    ids: &StoredIds,
+    bounds: ScanBounds,
+) -> Result<JudgedValues, BrokerError> {
+    let table = SampledTable::PendingChildRuns;
+    let started = Instant::now();
+    let mut judged = JudgedValues::default();
     for version in &inputs.declared.workflow_versions {
-        let Ok(number) = WorkflowVersionNumber::new(version.version) else {
+        let stored = ids.version_of_form(version, WorkflowForm::Graph);
+        let number = WorkflowVersionNumber::new(version.version);
+        let (Some(version_id), Ok(number)) = (stored, number) else {
             continue;
         };
         let key = WorkflowCodeKey {
@@ -601,23 +714,30 @@ async fn pending_child_findings(
         let Some(builder) = inputs.host.workflows().graph_builder(&key) else {
             continue;
         };
-        let read = PENDING_CHILD_RUNS
-            .bind()
-            .value(&version.workflow_name)
-            .value(&version.version)
-            .value(&sample)
-            .finish();
-        for row in &query_on(conn, log, &read, deadline).await? {
-            if let Some((run_id, true)) =
-                run_shape_changed(row, version, &*builder, inputs.codec).await?
-            {
-                findings.push(LiveFinding::BuilderWithPendingChildChanged {
-                    workflow: version.workflow_name.clone(),
-                    version: version.version,
-                    workflow_run_id: run_id,
-                });
+        let sample = [SampleIds::of_version(version_id)];
+        let found = scan(pool, log, table, &sample, inputs.sample, bounds, started).await?;
+        for batch in batches(&found.chosen) {
+            for sampled in read_batch(pool, log, table, batch).await? {
+                if let Some((run_id, true)) =
+                    run_shape_changed(&sampled.row, version, &*builder, inputs.codec).await?
+                {
+                    judged
+                        .findings
+                        .push(LiveFinding::BuilderWithPendingChildChanged {
+                            workflow: version.workflow_name.clone(),
+                            version: version.version,
+                            workflow_run_id: run_id,
+                        });
+                }
             }
         }
+        let owner = [format!(
+            "workflow {} version {} (runs with a pending child)",
+            version.workflow_name, version.version
+        )];
+        judged
+            .short_samples
+            .extend(short_samples(table, &found, inputs.sample, bounds, &owner));
     }
-    Ok(findings)
+    Ok(judged)
 }

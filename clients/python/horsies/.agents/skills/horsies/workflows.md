@@ -159,7 +159,7 @@ Rules of a durable function:
 | `await ctx.run_step(task, input)` | Run a queued task, wait for its end. Returns `StepOutcome`: `Completed`, a declared error, or `NotCompleted(...)`. |
 | `await ctx.start_step(task, input)` | Start a step with no wait. Returns `Pending`. |
 | `await ctx.run_inline_step(task, input)` | Run a short task in the seat of the wake-up. No queue, no deadline. It follows the retry policy of the task. `check` refuses a task with a run limit (`INLINE_STEP_OF_LIMITED_TASK`), a task that publishes a value (`INLINE_STEP_TASK_PUBLISHES_VALUE`), a task whose mode the seat of the wake-up cannot run (`INLINE_STEP_ISOLATION_REFUSED`), and a task whose timeout is not below `wake_up_time_limit` (`INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). |
-| `await ctx.run_database_step(db_task, input)` | Run a `@horsies.database_step_task` inside the step transaction. Its writes commit once, together with the record of the step. It follows the retry policy of the task. |
+| `await ctx.run_database_step(db_task, input)` | Run a `@horsies.database_step_task` inside the step transaction. Its writes commit once, together with the record of the step. It follows the retry policy of the task. A shared group with `database_step_connections=0` runs none; with no setting the group has the connections that it needs. |
 | `await ctx.run_child(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |
 | `await ctx.start_child(workflow, input, when_parent_ends=ChildAtParentEnd.CANCEL)` | Start a child with no wait. Gives a `ChildPending` (a `Pending` with `run`, the child's typed run ref). `KEEP_RUNNING` lets it outlive the parent. A signal to the parent is never routed to the child; forward with `ctx.signal(pending.run, payload)`. |
 | `await ctx.wait_first(m1, m2, ..., until=...)` | The first of 1 to 8 members, or `until`. The answer is `First(x)`, `Second(x)`, ..., or `TimeReached`. |
@@ -167,7 +167,7 @@ Rules of a durable function:
 | `await ctx.wait_all_list(pendings)` | A list of 1 to 10,000 members. |
 | `await ctx.sleep(until)` | Suspend with no worker seat. `until` is a `timedelta` or a `datetime`. |
 | `await ctx.stop_steps(*pendings)` | Ask open steps and children to stop. |
-| `await ctx.now()`, `await ctx.new_id()`, `await ctx.record(fn)` | Recorded time, UUID and value. `fn` does no I/O and calls no horsies. |
+| `await ctx.now()`, `await ctx.new_id()`, `await ctx.record(fn)` | Recorded time, UUID and value. `fn` does no I/O and calls no horsies. Name its return type: a `lambda` gives plain JSON (a dataclass comes back as a `dict`). |
 | `await ctx.patch_applies(PATCH)` | True in a run that reaches this call for the first time on a build with the patch. False in a run whose record already goes past it. |
 | `ctx.new_segment(workflow, input)` | Gives `Ok(NewSegment)` or `Err(...)`. `return` the `NewSegment`: the run continues in a fresh record with the same run id (long-lived loops). Called alone it does nothing, and the segment fills (`SEGMENT_FULL`). |
 
@@ -267,7 +267,7 @@ def wrapped_order(g: GraphBuilder, input: Basket) -> GraphEnd[int]:
 
 A child outcome adds `NotCompleted(EndJoinNotMet)` when the child is a graph whose end join was not met. A child runs the version that the call names, and it has the retention of the root run of its tree.
 `check` refuses two kinds of cycle. `GRAPH_NESTS_ITSELF_WITHOUT_WAITS_FOR`: a graph node starts the same graph with the same input and waits for nothing. `RUN_LIMIT_WAIT_CYCLE`: definitions that hold run limits wait for each other in a cycle.
-A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets in `waits_on=(...)`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waits_on`.
+A body with a step or child call whose target the engine cannot name, an unreadable body, or a context passed on must declare its possible targets in `waits_on=(...)`; `check` refuses it otherwise (`WAIT_TARGETS_NOT_DECLARED`). The wait edges are the named call sites plus `waits_on`. A body that reads another run or waits on it (`ctx.state`, `ctx.published`, each `ChangeOf`) also lists the definition of that run in `waits_on`: `check` does not report a missing one, and the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
 ## Start, command and wait
 

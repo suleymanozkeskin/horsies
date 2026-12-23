@@ -5,8 +5,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import { OutcomeLedger } from "../../horsies/src/api/outcomes.ts";
-import { createWorkflowContext, decodeStepOutcome } from "../../horsies/src/engine/context.ts";
+import { createWorkflowContext, decodeStepOutcome, DurableLedger } from "../../horsies/src/engine/context.ts";
 import type { WorkflowContextWithLedger } from "../../horsies/src/engine/context.ts";
 import { defineDurableFunction, defineError, defineTask, EndRequest, Once, Queue } from "../../horsies/src/engine/definitions.ts";
 import { makeTaskRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
@@ -60,7 +59,7 @@ type StepError = { readonly kind: "OUT_OF_STOCK"; readonly sku: string };
 function decode(
   answer: never,
   errors: readonly (typeof OUT_OF_STOCK)[],
-  ledger?: OutcomeLedger,
+  ledger?: DurableLedger,
 ): ReturnType<typeof decodeStepOutcome<StepValue, StepError>> {
   return decodeStepOutcome<StepValue, StepError>(answer, stepOutput, errors, undefined, undefined, ledger);
 }
@@ -156,7 +155,7 @@ describe("the outcome of a step", () => {
   });
 
   it("an undeclared failure is NOT_COMPLETED with a SYSTEM_FAILURE and is tracked in the ledger", () => {
-    const ledger = new OutcomeLedger();
+    const ledger = new DurableLedger();
 
     const failed = wire({
       kind: "failed",

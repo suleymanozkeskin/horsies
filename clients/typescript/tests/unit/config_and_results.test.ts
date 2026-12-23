@@ -29,6 +29,7 @@ import type { RefusalRecord, WireJsonObject } from "../../horsies/src/_catalog/w
 import { getAddon, unwrapSync } from "../../horsies/src/engine/bridge.ts";
 import { refusalFromRecord } from "../../horsies/src/engine/results.ts";
 import { brand } from "../../horsies/src/engine/types.ts";
+import { refusalRecordOf } from "../support/refusal_records.ts";
 
 const VALID_DB_URL = "postgresql://postgres:secret@127.0.0.1:5432/horsies_test";
 const VALID_SESSION_URL = "postgresql://postgres:secret@127.0.0.1:5433/horsies_test";
@@ -79,28 +80,9 @@ function createBundle(withWorkflow: boolean) {
   });
 }
 
-function makeRecord(
-  refusalClass: string,
-  code: string,
-  payload: WireJsonObject = {},
-  overrides?: {
-    readonly retry?: string;
-    readonly call?: string;
-    readonly field?: string | null;
-    readonly detail?: string;
-    readonly target?: WireJsonObject | null;
-  },
-): RefusalRecord {
-  return {
-    refusalClass,
-    code,
-    retry: overrides?.retry ?? "NEVER",
-    call: overrides?.call ?? "SEND",
-    target: overrides?.target ?? null,
-    detail: overrides?.detail ?? `detail for ${code}`,
-    field: overrides?.field ?? null,
-    payload,
-  };
+/** A refusal of the core with a code of its own. */
+function domainRecord(code: string, payload: WireJsonObject = {}): RefusalRecord {
+  return refusalRecordOf({ code, payload });
 }
 
 describe("Horsies.create pure configuration validation", () => {
@@ -288,7 +270,7 @@ describe("Horsies.create pure configuration validation", () => {
     });
 
     assert.equal(negativePoll.kind, "ERR");
-    assert.ok(negativePoll.error.problems.some((p) => p.code === "VALUE_OUT_OF_BOUND" && p.subject.text === "config app_databases.ledger.relay_wake.every_micros"));
+    assert.ok(negativePoll.error.problems.some((p) => p.code === "DURATION_NOT_ABOVE_ZERO" && p.subject.text === "config appDatabases[0].relayWake.every"));
 
     const wideQueue = Queue("wide", { priority: 32_768 });
 
@@ -463,7 +445,9 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
 
   it("decodes infrastructure refusal classes: TransientError, DeployError, InvalidCall", () => {
     const transient = refusalFromRecord(
-      makeRecord("Transient", "DATABASE_UNREACHABLE", {}, {
+      refusalRecordOf({
+        refusalClass: "Transient",
+        code: "DATABASE_UNREACHABLE",
         target: { kind: "named", named: { name_kind: "TASK", name: "sample_task" } },
       }),
     );
@@ -473,14 +457,14 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(transient.retry, "LATER");
     assert.deepEqual(transient.subject.target, { kind: "TASK", name: "sample_task" });
 
-    const deploy = refusalFromRecord(makeRecord("Deploy", "TASK_NOT_REGISTERED"));
+    const deploy = refusalFromRecord(refusalRecordOf({ refusalClass: "Deploy", code: "TASK_NOT_REGISTERED" }));
 
     assert.equal(deploy.kind, "DEPLOY_ERROR");
     assert.equal(deploy.code, "TASK_NOT_REGISTERED");
     assert.equal(deploy.retry, "AFTER_DEPLOYMENT_CHANGE");
 
     const invalid = refusalFromRecord(
-      makeRecord("InvalidCall", "INPUT_REFUSED", {}, { field: "input" }),
+      refusalRecordOf({ refusalClass: "InvalidCall", code: "INPUT_REFUSED", field: "input" }),
     );
 
     assert.equal(invalid.kind, "INVALID_CALL");
@@ -511,7 +495,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     const tsUs = 1_780_000_000_000_000;
 
     const keyConflict = refusalFromRecord(
-      makeRecord("Domain", "KEY_CONFLICT", { existing: { kind: "task", id: SAMPLE_UUID } }),
+      domainRecord("KEY_CONFLICT", { existing: { kind: "task", id: SAMPLE_UUID } }),
     );
 
     assert.equal(keyConflict.kind, "KEY_CONFLICT");
@@ -521,7 +505,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const otherDef = refusalFromRecord(
-      makeRecord("Domain", "RUN_OF_ANOTHER_DEFINITION", {
+      domainRecord("RUN_OF_ANOTHER_DEFINITION", {
         found: { name_kind: "WORKFLOW", name: "other_wf" },
       }),
     );
@@ -534,7 +518,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const stepOfWf = refusalFromRecord(
-      makeRecord("Domain", "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN", { workflow_run: SAMPLE_UUID }),
+      domainRecord("TASK_RUN_IS_STEP_OF_WORKFLOW_RUN", { workflow_run: SAMPLE_UUID }),
     );
 
     assert.equal(stepOfWf.kind, "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN");
@@ -544,12 +528,8 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       assert.equal(stepOfWf.workflowRun.toText(), wfIdText);
     }
 
-    const graphEndReq = refusalFromRecord(makeRecord("Domain", "GRAPH_RUN_REFUSES_END_REQUEST"));
-    assert.equal(graphEndReq.kind, "DEFECT");
-    assert.equal(graphEndReq.kind === "DEFECT" ? graphEndReq.wireCode : "", "GRAPH_RUN_REFUSES_END_REQUEST");
-
     const sigDedup = refusalFromRecord(
-      makeRecord("Domain", "SIGNAL_DEDUP_KEY_CONFLICT", { first_sent_at: tsUs }),
+      domainRecord("SIGNAL_DEDUP_KEY_CONFLICT", { first_sent_at: tsUs }),
     );
 
     assert.equal(sigDedup.kind, "SIGNAL_DEDUP_KEY_CONFLICT");
@@ -559,10 +539,10 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       assert.equal(sigDedup.firstSentAt.getTime(), Math.trunc(tsUs / 1_000));
     }
 
-    const schedTaken = refusalFromRecord(makeRecord("Domain", "SCHEDULE_NAME_TAKEN"));
+    const schedTaken = refusalFromRecord(domainRecord("SCHEDULE_NAME_TAKEN"));
     assert.equal(schedTaken.kind, "SCHEDULE_NAME_TAKEN");
 
-    const stepLimit = refusalFromRecord(makeRecord("Domain", "STEP_LIMIT_REACHED", { steps: 1000 }));
+    const stepLimit = refusalFromRecord(domainRecord("STEP_LIMIT_REACHED", { steps: 1000 }));
     assert.equal(stepLimit.kind, "STEP_LIMIT_REACHED");
 
     if (stepLimit.kind === "STEP_LIMIT_REACHED") {
@@ -570,7 +550,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const rerunChild = refusalFromRecord(
-      makeRecord("Domain", "RERUN_SOURCE_IS_CHILD", { root: SAMPLE_UUID }),
+      domainRecord("RERUN_SOURCE_IS_CHILD", { root: SAMPLE_UUID }),
     );
 
     assert.equal(rerunChild.kind, "RERUN_SOURCE_IS_CHILD");
@@ -580,7 +560,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const fireTaken = refusalFromRecord(
-      makeRecord("Domain", "FIRE_TIME_TAKEN_BY_ANOTHER_RUN", { run: { kind: "task", id: SAMPLE_UUID } }),
+      domainRecord("FIRE_TIME_TAKEN_BY_ANOTHER_RUN", { run: { kind: "task", id: SAMPLE_UUID } }),
     );
 
     assert.equal(fireTaken.kind, "FIRE_TIME_TAKEN_BY_ANOTHER_RUN");
@@ -590,7 +570,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const newSegOpen = refusalFromRecord(
-      makeRecord("Domain", "NEW_SEGMENT_WITH_OPEN_STEPS", { open_steps: 3 }),
+      domainRecord("NEW_SEGMENT_WITH_OPEN_STEPS", { open_steps: 3 }),
     );
 
     assert.equal(newSegOpen.kind, "NEW_SEGMENT_WITH_OPEN_STEPS");
@@ -600,7 +580,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const verDropsSig = refusalFromRecord(
-      makeRecord("Domain", "VERSION_MOVE_DROPS_BUFFERED_SIGNAL", { signal: "approved" }),
+      domainRecord("VERSION_MOVE_DROPS_BUFFERED_SIGNAL", { signal: "approved" }),
     );
 
     assert.equal(verDropsSig.kind, "VERSION_MOVE_DROPS_BUFFERED_SIGNAL");
@@ -610,7 +590,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const batchItemKeyConflict = refusalFromRecord(
-      makeRecord("Domain", "BATCH_ITEM_KEY_CONFLICT", {
+      domainRecord("BATCH_ITEM_KEY_CONFLICT", {
         item: 2,
         existing: { kind: "task", id: SAMPLE_UUID },
       }),
@@ -624,7 +604,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const batchItemInvalid = refusalFromRecord(
-      makeRecord("Domain", "BATCH_ITEM_REFUSED", {
+      domainRecord("BATCH_ITEM_REFUSED", {
         item: 1,
         cause: { class: "InvalidCall", code: "INPUT_REFUSED", field: "items" },
       }),
@@ -638,7 +618,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const alreadyEnded = refusalFromRecord(
-      makeRecord("Domain", "RUN_ALREADY_ENDED", { end: "COMPLETED", ended_at: tsUs }),
+      domainRecord("RUN_ALREADY_ENDED", { end: "COMPLETED", ended_at: tsUs }),
     );
 
     assert.equal(alreadyEnded.kind, "RUN_ALREADY_ENDED");
@@ -650,7 +630,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const sigReplied = refusalFromRecord(
-      makeRecord("Domain", "SIGNAL_ALREADY_REPLIED", { replied_at: tsUs }),
+      domainRecord("SIGNAL_ALREADY_REPLIED", { replied_at: tsUs }),
     );
 
     // v10: a second reply is a defect of the code, not a reason.
@@ -658,12 +638,11 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(sigReplied.kind === "DEFECT" ? sigReplied.wireCode : "", "SIGNAL_ALREADY_REPLIED");
 
     const qNotCurrent = refusalFromRecord(
-      makeRecord(
-        "Domain",
-        "QUARANTINE_NOT_CURRENT",
-        { current: { kind: "quarantine", quarantine_id: "9" } },
-        { target: { kind: "run", run: { kind: "workflow", id: SAMPLE_UUID } } },
-      ),
+      refusalRecordOf({
+        code: "QUARANTINE_NOT_CURRENT",
+        payload: { current: { kind: "quarantine", quarantine_id: "9" } },
+        target: { kind: "run", run: { kind: "workflow", id: SAMPLE_UUID } },
+      }),
     );
 
     assert.equal(qNotCurrent.kind, "QUARANTINE_NOT_CURRENT");
@@ -673,7 +652,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const feedGap = refusalFromRecord(
-      makeRecord("Domain", "FEED_GAP", { lowest_position: { text: fpText } }),
+      domainRecord("FEED_GAP", { lowest_position: { text: fpText } }),
     );
 
     assert.equal(feedGap.kind, "FEED_GAP");
@@ -684,7 +663,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const workerDead = refusalFromRecord(
-      makeRecord("Domain", "WORKER_ALREADY_DECLARED_DEAD", { dead_at: tsUs }),
+      domainRecord("WORKER_ALREADY_DECLARED_DEAD", { dead_at: tsUs }),
     );
 
     assert.equal(workerDead.kind, "WORKER_ALREADY_DECLARED_DEAD");
@@ -695,7 +674,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const limitFull = refusalFromRecord(
-      makeRecord("Domain", "RUN_LIMIT_FULL", { limit: "api_limit", max_open: 5 }),
+      domainRecord("RUN_LIMIT_FULL", { limit: "api_limit", max_open: 5 }),
     );
 
     assert.equal(limitFull.kind, "RUN_LIMIT_FULL");
@@ -707,7 +686,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const batchLimitFull = refusalFromRecord(
-      makeRecord("Domain", "BATCH_ITEM_RUN_LIMIT_FULL", { item: 3, limit: "api_limit" }),
+      domainRecord("BATCH_ITEM_RUN_LIMIT_FULL", { item: 3, limit: "api_limit" }),
     );
 
     assert.equal(batchLimitFull.kind, "BATCH_ITEM_RUN_LIMIT_FULL");
@@ -719,7 +698,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const cmdState = refusalFromRecord(
-      makeRecord("Domain", "COMMAND_NOT_ALLOWED_IN_STATE", { state: { run_kind: "workflow", state: "PAUSED" } }),
+      domainRecord("COMMAND_NOT_ALLOWED_IN_STATE", { state: { run_kind: "workflow", state: "PAUSED" } }),
     );
 
     assert.equal(cmdState.kind, "COMMAND_NOT_ALLOWED_IN_STATE");
@@ -729,7 +708,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const sigBufFull = refusalFromRecord(
-      makeRecord("Domain", "SIGNAL_BUFFER_FULL", { buffer_limit: 16 }),
+      domainRecord("SIGNAL_BUFFER_FULL", { buffer_limit: 16 }),
     );
 
     assert.equal(sigBufFull.kind, "SIGNAL_BUFFER_FULL");
@@ -739,7 +718,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       assert.equal(sigBufFull.bufferLimit, 16);
     }
 
-    const keyEnding = refusalFromRecord(makeRecord("Domain", "KEY_RUN_ENDING", { run: SAMPLE_UUID }));
+    const keyEnding = refusalFromRecord(domainRecord("KEY_RUN_ENDING", { run: SAMPLE_UUID }));
     assert.equal(keyEnding.kind, "KEY_RUN_ENDING");
 
     if (keyEnding.kind === "KEY_RUN_ENDING") {
@@ -747,7 +726,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const keyWindow = refusalFromRecord(
-      makeRecord("Domain", "KEY_RUN_ENDED_INSIDE_WINDOW", {
+      domainRecord("KEY_RUN_ENDED_INSIDE_WINDOW", {
         ended_run: SAMPLE_UUID,
         window_ends_at: tsUs,
       }),
@@ -762,7 +741,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const keyForever = refusalFromRecord(
-      makeRecord("Domain", "KEY_RUN_ENDED_KEY_KEPT_FOREVER", { ended_run: SAMPLE_UUID }),
+      domainRecord("KEY_RUN_ENDED_KEY_KEPT_FOREVER", { ended_run: SAMPLE_UUID }),
     );
 
     assert.equal(keyForever.kind, "KEY_RUN_ENDED_KEY_KEPT_FOREVER");
@@ -773,7 +752,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const applyRefusedDeploy = refusalFromRecord(
-      makeRecord("Domain", "APPLY_REFUSED", {
+      domainRecord("APPLY_REFUSED", {
         cause: { class: "Deploy", code: "TASK_NOT_REGISTERED" },
       }),
     );
@@ -786,7 +765,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const applyRefusedInvalid = refusalFromRecord(
-      makeRecord("Domain", "APPLY_REFUSED", {
+      domainRecord("APPLY_REFUSED", {
         cause: { class: "InvalidCall", code: "INPUT_REFUSED", field: "input" },
       }),
     );
@@ -798,7 +777,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const outcomeUnknown = refusalFromRecord(
-      makeRecord("Domain", "OUTCOME_UNKNOWN", {
+      domainRecord("OUTCOME_UNKNOWN", {
         lost_call: { keying: "UNKEYED", text: "ou_test", new_runs: [{ kind: "task", id: SAMPLE_UUID }] },
       }),
     );
@@ -806,12 +785,12 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     assert.equal(outcomeUnknown.kind, "LOST_REPLY");
     assert.equal(outcomeUnknown.kind === "LOST_REPLY" ? outcomeUnknown.retry : "", "ONLY_AS_REPEAT");
 
-    const outcomeAgain = refusalFromRecord(makeRecord("Domain", "OUTCOME_UNKNOWN_CALL_AGAIN"));
+    const outcomeAgain = refusalFromRecord(domainRecord("OUTCOME_UNKNOWN_CALL_AGAIN"));
     assert.equal(outcomeAgain.kind, "LOST_REPLY");
     assert.equal(outcomeAgain.kind === "LOST_REPLY" ? outcomeAgain.retry : "", "SAME_CALL_AGAIN");
 
     const outcomeUnknowable = refusalFromRecord(
-      makeRecord("Domain", "OUTCOME_UNKNOWABLE", {
+      domainRecord("OUTCOME_UNKNOWABLE", {
         run_ids: { kind: "runs", runs: [{ kind: "task", id: SAMPLE_UUID }, { kind: "workflow", id: SAMPLE_UUID }] },
       }),
     );
@@ -824,7 +803,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     }
 
     const callerTxFailed = refusalFromRecord(
-      makeRecord("Domain", "CALLER_TRANSACTION_FAILED", {
+      domainRecord("CALLER_TRANSACTION_FAILED", {
         cause: { class: "Transient", code: "DATABASE_TRANSACTION_CONFLICT" },
       }),
     );
@@ -863,7 +842,7 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
     ];
 
     for (const [code, expectedRetry] of simpleCases) {
-      const refusal = refusalFromRecord(makeRecord("Domain", code));
+      const refusal = refusalFromRecord(domainRecord(code));
 
       // SAFETY: every code of this table decodes to a `Reason`, which has `code` and `retry`.
       const reason = refusal as unknown as { readonly kind: string; readonly code: string; readonly retry: string };
@@ -873,16 +852,16 @@ describe("ok, err, HorsiesDefect, and refusalFromRecord exhaustive coverage", ()
       assert.equal(reason.retry, expectedRetry);
     }
 
-    for (const wireCode of ["ATTEMPT_LOST_CLAIM", "OUTPUT_AFTER_LIMIT", "INLINE_STEP_HAS_NO_OUTPUT", "VERSION_MOVE_OF_GRAPH_RUN"]) {
-      const defect = refusalFromRecord(makeRecord("Domain", wireCode));
+    for (const wireCode of ["ATTEMPT_LOST_CLAIM", "OUTPUT_AFTER_LIMIT", "INLINE_STEP_HAS_NO_OUTPUT"]) {
+      const defect = refusalFromRecord(domainRecord(wireCode));
 
       assert.equal(defect.kind, "DEFECT");
       assert.equal(defect.kind === "DEFECT" ? defect.wireCode : "", wireCode);
     }
 
     assert.throws(
-      () => refusalFromRecord(makeRecord("Domain", "NOT_A_REAL_CODE")),
-      { name: "HorsiesDefect", subject: "refusalFromRecord" },
+      () => refusalFromRecord(domainRecord("NOT_A_REAL_CODE")),
+      { name: "WireDecodeError", subject: "wire decode" },
     );
   });
 });

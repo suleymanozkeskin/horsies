@@ -1,6 +1,7 @@
 //! The attempt relay under load, on PostgreSQL: 200 seats that call at once
-//! cannot take the connections that a `begin` needs, and the measurement of
-//! the two constants of the relay.
+//! cannot take the connections that a `begin` needs, a call that waits for its
+//! place never runs after the end of its run, and the measurement of the two
+//! constants of the relay.
 
 #![deny(
     clippy::too_many_lines,
@@ -19,7 +20,7 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::relay::{Accepted, Admissions, AttemptRoute, ChannelRelay, ReplyLine, ReplyNotSent};
-use super::{AttemptCalls, WorkerAttemptCalls};
+use super::{AdmittedRun, AttemptCalls, WorkerAttemptCalls};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::pools::{CoreHandle, OpenPools};
@@ -32,6 +33,7 @@ use crate::core::value_codec::NoValueCodec;
 use crate::db::{CheckoutClass, ConnectionEnvironment};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::QueuedAttempt;
+use crate::telemetry::logged_step::LoggedStep;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::executor::protocol::{
@@ -60,6 +62,9 @@ const LOCK_WINDOW: Duration = Duration::from_millis(1200);
 const DEFAULT_POOL_PLACES: usize = 3;
 /// The calls of the default pool test: the most that a worker relays at once.
 const DEFAULT_POOL_CALLS: u64 = ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER as u64;
+/// The connections of a worker pool that gives the relayed calls one place: that
+/// one and the 2 that batch work leaves free.
+const ONE_PLACE_CONNECTIONS: u32 = 3;
 /// The name of the value that the load reads.
 const VALUE_NAME: &str = "progress";
 
@@ -266,7 +271,13 @@ fn flood_on(load: &LoadFixture, pools: Arc<OpenPools>, connections: u32) -> Floo
         4242,
     );
     let held: Vec<_> = (1..=SEATS)
-        .map(|index| admissions.admit(seat(index), load.attempt))
+        .map(|index| {
+            let run = AdmittedRun {
+                attempt: load.attempt,
+                step: LoggedStep::NotAStep,
+            };
+            admissions.admit(seat(index), run)
+        })
         .collect();
     Flood {
         pools,
@@ -445,6 +456,109 @@ async fn a_worker_with_the_default_pool_relays_eight_calls_at_once_and_fails_non
     assert!(
         unanswered.is_empty(),
         "no call fails on the default pool: {unanswered:?}"
+    );
+}
+
+/// The write of one output chunk by the attempt of `load`, from the seat
+/// `occupant`.
+fn output_frame(load: &LoadFixture, occupant: AttemptOccupant) -> AttemptCallFrame {
+    let chunk = b"written by a relayed call";
+    let call = WireCall {
+        meta: serde_json::to_vec(&json!({
+            "op": "write_output",
+            "args": {
+                "run": load.run_json,
+                "chunk": {"offset": 0, "length": chunk.len()},
+            },
+        }))
+        .expect("the call writes"),
+        values: chunk.to_vec(),
+    };
+    AttemptCallFrame::new(AttemptCallId::new(1).expect("a number"), occupant, &call)
+        .expect("a call")
+}
+
+/// How many output chunks the run of `load` has.
+async fn output_chunks(load: &LoadFixture) -> i64 {
+    sql::query_scalar("SELECT count(*) FROM horsies.horsies_task_run_output WHERE task_run_id = $1")
+        .bind(load.attempt.fence.task_run_id)
+        .fetch_one(&load.fixture.pool)
+        .await
+        .expect("read the output of the run")
+}
+
+/// Waits until `line` has `count` replies.
+async fn until_replies(line: &CountingLine, count: usize) {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while line.count() < count {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the calls are answered");
+}
+
+/// A run can end while its call waits for a place: its deadline killed its
+/// child, or an operator cancelled it. The call never runs, so it writes
+/// nothing after the end of its run.
+///
+/// The one place goes to the calls in their order: the read of seat 1 holds it
+/// and waits for a lock, the write of seat 2 waits next, and the read of seat 3
+/// behind it. So the call of seat 2 is over once seat 3 has its reply.
+#[tokio::test]
+async fn a_call_whose_run_ended_while_it_waited_for_its_place_never_runs() {
+    let load = load_fixture().await;
+    let pools = worker_pools(load.fixture.pool.url(), POOL_CONNECTIONS);
+    let Flood {
+        runner,
+        relay,
+        line,
+        _held: mut held,
+        ..
+    } = flood_on(&load, pools, ONE_PLACE_CONNECTIONS);
+    let locker = crate::test_support::connect(load.fixture.pool.url()).await;
+    locker
+        .batch_execute("BEGIN; LOCK TABLE horsies.horsies_value_names IN ACCESS EXCLUSIVE MODE")
+        .await
+        .expect("lock the value names");
+    let watcher = crate::test_support::connect(load.fixture.pool.url()).await;
+
+    assert_eq!(
+        relay.accept(frame(&load, 1, seat(1))),
+        Accepted::Started,
+        "seat 1"
+    );
+    tokio::time::timeout(Duration::from_secs(20), async {
+        while lock_waiters(&watcher).await < 1 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the read of seat 1 waits for the lock");
+    assert_eq!(runner.free_places(), 0, "seat 1 holds the one place");
+    for waiting in [output_frame(&load, seat(2)), frame(&load, 1, seat(3))] {
+        assert_eq!(relay.accept(waiting), Accepted::Started);
+    }
+    assert_eq!(lock_waiters(&watcher).await, 1, "the two calls wait");
+
+    drop(held.remove(1));
+    locker.batch_execute("COMMIT").await.expect("unlock");
+    until_replies(&line, 2).await;
+    assert_eq!(
+        output_chunks(&load).await,
+        0,
+        "the call of the run that ended did not run"
+    );
+
+    assert_eq!(
+        relay.accept(output_frame(&load, seat(4))),
+        Accepted::Started
+    );
+    until_replies(&line, 3).await;
+    assert_eq!(
+        output_chunks(&load).await,
+        1,
+        "the same call of a run that goes on writes"
     );
 }
 

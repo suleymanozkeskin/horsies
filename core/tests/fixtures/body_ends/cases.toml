@@ -1,0 +1,587 @@
+# How a body ends, and what may start after it. One suite for each client runs every case against live workers.
+#
+# The rule: a seat stays held until the host reports that the body ended, or until the child process is gone. So no
+# attempt, no later wake-up and no other run starts on a seat, or for the same work, beside a body that still runs. And no
+# end is written before that, whatever stopped the body. Only a durable body that ends its run itself has its end first:
+# that end is written, and the child holds the seat until the work that the body left has ended.
+#
+# The rule holds for the worker that holds the claim of the run. After a lost claim two bodies of one run can overlap, and
+# the fencing token guards the work.
+#
+# A body of a case appends one line to a file at its start, every 50 ms while it runs, and at its end: the case, its run,
+# the number of the body in its run, the process id and the time. A case passes when
+#   - no line of a later body of the same run is older than the last line of an earlier one, unless the process of the
+#     earlier one was gone before;
+#   - no other run starts on the seat of a body before the last line of that body, and another one starts there soon after
+#     it. A seat that no other run asks for proves nothing, so runs that wait for a seat come to each seat of a case;
+#   - no line of the first body, or of the work that it left, is later than its recorded end (but for the one exception of
+#     the rule);
+#   - the body did what `does` says. Its lines hold what it saw (the stop request, a cancel) and when it returned: a body
+#     that ends at its first cancel proves nothing about one that goes on;
+#   - the first body ends with `end`, and what `then` names happens;
+#   - the child process does what `child` names.
+# One more test for each suite: a shared child with two seats never runs more bodies at once than it has seats.
+#
+# [[case]]
+# id      The name of the case, the same in every suite.
+# body    SHARED_ASYNC_TASK, SHARED_THREAD_TASK, ISOLATED_TASK, INLINE_STEP, BLOCKING_INLINE_STEP, DATABASE_STEP,
+#         DURABLE_BODY, BLOCKING_DURABLE_BODY.
+# stop    What asks the body to stop, or the call at which a durable body leaves its wake-up:
+#         NOTHING, TIMEOUT, WAKE_UP_TIME_LIMIT;
+#         OPERATOR_CANCEL       an operator cancels the task run, or the workflow run of a durable body. The next call of
+#                               the durable body then stops it;
+#         WORKER_DRAIN          the worker gets its signal to stop while the body runs. The next call of a durable body
+#                               then stops it. The worker waits longer than a body goes on for a time. A second worker of
+#                               the app serves before the signal, so a second body starts there;
+#         SUSPEND               the durable body sleeps;
+#         WAIT_FOR_A_STEP       it waits for a task step that ends at once;
+#         NEW_SEGMENT           it returns a new segment.
+# does    What the body does:
+#         RETURNS, RAISES;
+#         ENDS_ITS_PROCESS      in a new child: one that ran something before gives
+#                               ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED;
+#         STOPS_AT_THE_REQUEST  it reads the stop request and returns within its grace;
+#         ENDS_AT_THE_CANCEL    it does not read the request and ends when its host cancels it;
+#         GOES_ON_FOR_A_TIME    it ignores the request and the cancels, and ends by itself about 3 s later;
+#                               (in Rust: the drop of its future runs a destructor that needs this time)
+#         NEVER_ENDS            it ignores them, and only the end of its process ends it;
+#         BLOCKS_ITS_LOOP       it holds the event loop of its child and gives no turn;
+#         LEAVES_WORK           it returns or raises while work that it started runs on for about 3 s, which is longer
+#                               than the shortest delay of a retry (1 s): a task, a timer or a call in a thread;
+#         LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL  the same, and that work runs until its host cancels it;
+#         LEAVES_WORK_THAT_NEVER_ENDS          the same, and only the end of the process ends that work. Nothing cancels a
+#                               call in a thread.
+# beside  What else runs in the child of the first body: NOTHING, or A_RUN_WITH_TIME, a run that has time left and goes on
+#         for longer than the body. It keeps the child alive, so a body that does not stop ends by itself.
+# end     The code of the first attempt or of the first wake-up. A wake-up that ends its run has the end of the run:
+#         COMPLETED or CANCELLED.
+# then    NOTHING;
+#         RETRY                 attempt 2 returns;
+#         NEXT_WAKE_UP          the run goes on in another wake-up and completes;
+#         NEXT_WAKE_UP_WITH_NO_BODY  another wake-up runs no code of the function and ends the run: CANCELLED. It runs on
+#                               a worker with no linger: a wake-up that lingers ends the run itself, after the body too;
+#         SAME_WAKE_UP          the wake-up keeps its claim and its seat, runs the body again and completes the run, so
+#                               `end` is the one end of both bodies. It does this only while its time slice has time left:
+#                               the slice of the suite is longer than a body goes on for a time. And only while no other
+#                               run waits for the seat.
+# child   STAYS, or REPLACED: the worker starts another child for the seat. An isolated child is replaced after each body
+#         that left work, and a shared one when the left work needed a cancel: cancelled code can leave a broken state.
+#         A child that drains ends with its worker: it stays when the body reached its end in it.
+# not_in  The clients that do not have the case, each with the reason.
+
+# --- a task on a seat of a shared async child -------------------------------------------------------------------------
+
+[[case]]
+id = "shared_async_task_returns"
+body = "SHARED_ASYNC_TASK"
+stop = "NOTHING"
+does = "RETURNS"
+beside = "NOTHING"
+end = "COMPLETED"
+then = "NOTHING"
+child = "STAYS"
+
+[[case]]
+id = "shared_async_task_raises"
+body = "SHARED_ASYNC_TASK"
+stop = "NOTHING"
+does = "RAISES"
+beside = "NOTHING"
+end = "UNHANDLED_EXCEPTION"
+then = "RETRY"
+child = "STAYS"
+
+[[case]]
+id = "shared_async_task_stops_at_the_request_of_its_timeout"
+body = "SHARED_ASYNC_TASK"
+stop = "TIMEOUT"
+does = "STOPS_AT_THE_REQUEST"
+beside = "NOTHING"
+end = "TASK_TIMEOUT"
+then = "RETRY"
+child = "STAYS"
+
+[[case]]
+id = "shared_async_task_ends_at_the_cancel_after_its_timeout"
+body = "SHARED_ASYNC_TASK"
+stop = "TIMEOUT"
+does = "ENDS_AT_THE_CANCEL"
+beside = "NOTHING"
+end = "TASK_TIMEOUT"
+then = "RETRY"
+child = "REPLACED"
+not_in = { typescript = "a promise takes no cancel: such a body goes on" }
+
+[[case]]
+id = "shared_async_task_goes_on_after_its_timeout"
+body = "SHARED_ASYNC_TASK"
+stop = "TIMEOUT"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "TASK_STUCK"
+then = "RETRY"
+child = "REPLACED"
+
+[[case]]
+id = "shared_async_task_goes_on_after_its_timeout_beside_a_neighbour"
+body = "SHARED_ASYNC_TASK"
+stop = "TIMEOUT"
+does = "GOES_ON_FOR_A_TIME"
+beside = "A_RUN_WITH_TIME"
+end = "TASK_TIMEOUT"
+then = "RETRY"
+child = "REPLACED"
+
+[[case]]
+id = "shared_async_task_never_ends_after_its_timeout"
+body = "SHARED_ASYNC_TASK"
+stop = "TIMEOUT"
+does = "NEVER_ENDS"
+beside = "NOTHING"
+end = "TASK_STUCK"
+then = "RETRY"
+child = "REPLACED"
+
+[[case]]
+id = "shared_async_task_stops_at_the_request_of_an_operator"
+body = "SHARED_ASYNC_TASK"
+stop = "OPERATOR_CANCEL"
+does = "STOPS_AT_THE_REQUEST"
+beside = "NOTHING"
+end = "CANCELLED"
+then = "NOTHING"
+child = "STAYS"
+
+[[case]]
+id = "shared_async_task_goes_on_after_the_cancel_of_an_operator"
+body = "SHARED_ASYNC_TASK"
+stop = "OPERATOR_CANCEL"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "CANCELLED"
+then = "NOTHING"
+child = "REPLACED"
+
+[[case]]
+id = "shared_async_task_goes_on_after_the_cancel_of_an_operator_beside_a_neighbour"
+body = "SHARED_ASYNC_TASK"
+stop = "OPERATOR_CANCEL"
+does = "GOES_ON_FOR_A_TIME"
+beside = "A_RUN_WITH_TIME"
+end = "CANCELLED"
+then = "NOTHING"
+child = "REPLACED"
+
+[[case]]
+id = "shared_async_task_blocks_its_loop"
+body = "SHARED_ASYNC_TASK"
+stop = "NOTHING"
+does = "BLOCKS_ITS_LOOP"
+beside = "NOTHING"
+end = "TASK_BLOCKED_EVENT_LOOP"
+then = "RETRY"
+child = "REPLACED"
+
+[[case]]
+id = "shared_async_task_leaves_work"
+body = "SHARED_ASYNC_TASK"
+stop = "NOTHING"
+does = "LEAVES_WORK"
+beside = "NOTHING"
+end = "COMPLETED"
+then = "NOTHING"
+child = "STAYS"
+not_in = { rust = "the client has no call that starts work of its run" }
+
+[[case]]
+id = "shared_async_task_leaves_work_that_ends_at_its_cancel"
+body = "SHARED_ASYNC_TASK"
+stop = "NOTHING"
+does = "LEAVES_WORK_THAT_ENDS_AT_ITS_CANCEL"
+beside = "NOTHING"
+end = "COMPLETED"
+then = "NOTHING"
+child = "REPLACED"
+not_in = { rust = "the client has no call that starts work of its run" }
+
+[[case]]
+id = "shared_async_task_gives_up_a_call_in_a_thread"
+body = "SHARED_ASYNC_TASK"
+stop = "NOTHING"
+does = "LEAVES_WORK_THAT_NEVER_ENDS"
+beside = "NOTHING"
+end = "UNHANDLED_EXCEPTION"
+then = "RETRY"
+child = "REPLACED"
+[case.not_in]
+typescript = "a body starts no call in a thread of its child"
+rust = "the client has no call that starts work of its run"
+
+[[case]]
+id = "shared_async_task_ends_while_its_worker_drains"
+body = "SHARED_ASYNC_TASK"
+stop = "WORKER_DRAIN"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "COMPLETED"
+then = "NOTHING"
+child = "STAYS"
+
+[[case]]
+id = "shared_async_task_never_ends_while_its_worker_drains"
+body = "SHARED_ASYNC_TASK"
+stop = "WORKER_DRAIN"
+does = "NEVER_ENDS"
+beside = "NOTHING"
+end = "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
+then = "RETRY"
+child = "REPLACED"
+
+# --- a task on a seat of a shared thread child ------------------------------------------------------------------------
+
+[[case]]
+id = "shared_thread_task_returns"
+body = "SHARED_THREAD_TASK"
+stop = "NOTHING"
+does = "RETURNS"
+beside = "NOTHING"
+end = "COMPLETED"
+then = "NOTHING"
+child = "STAYS"
+
+[[case]]
+id = "shared_thread_task_goes_on_after_its_timeout"
+body = "SHARED_THREAD_TASK"
+stop = "TIMEOUT"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "TASK_STUCK"
+then = "RETRY"
+child = "REPLACED"
+
+[[case]]
+id = "shared_thread_task_goes_on_after_its_timeout_beside_a_neighbour"
+body = "SHARED_THREAD_TASK"
+stop = "TIMEOUT"
+does = "GOES_ON_FOR_A_TIME"
+beside = "A_RUN_WITH_TIME"
+end = "TASK_TIMEOUT"
+then = "RETRY"
+child = "REPLACED"
+
+[[case]]
+id = "shared_thread_task_goes_on_after_the_cancel_of_an_operator"
+body = "SHARED_THREAD_TASK"
+stop = "OPERATOR_CANCEL"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "CANCELLED"
+then = "NOTHING"
+child = "STAYS"
+
+[[case]]
+id = "shared_thread_task_never_ends_while_its_worker_drains"
+body = "SHARED_THREAD_TASK"
+stop = "WORKER_DRAIN"
+does = "NEVER_ENDS"
+beside = "NOTHING"
+end = "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
+then = "RETRY"
+child = "REPLACED"
+
+# --- a task in a child process of its own ------------------------------------------------------------------------------
+
+[[case]]
+id = "isolated_task_returns"
+body = "ISOLATED_TASK"
+stop = "NOTHING"
+does = "RETURNS"
+beside = "NOTHING"
+end = "COMPLETED"
+then = "NOTHING"
+child = "STAYS"
+
+[[case]]
+id = "isolated_task_ends_its_process"
+body = "ISOLATED_TASK"
+stop = "NOTHING"
+does = "ENDS_ITS_PROCESS"
+beside = "NOTHING"
+end = "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+then = "RETRY"
+child = "REPLACED"
+
+[[case]]
+id = "isolated_task_stops_at_the_request_of_an_operator"
+body = "ISOLATED_TASK"
+stop = "OPERATOR_CANCEL"
+does = "STOPS_AT_THE_REQUEST"
+beside = "NOTHING"
+end = "CANCELLED"
+then = "NOTHING"
+child = "STAYS"
+
+[[case]]
+id = "isolated_task_gives_up_a_call_in_a_thread"
+body = "ISOLATED_TASK"
+stop = "NOTHING"
+does = "LEAVES_WORK"
+beside = "NOTHING"
+end = "UNHANDLED_EXCEPTION"
+then = "RETRY"
+child = "REPLACED"
+not_in = { typescript = "a body starts no call in a thread of its child", rust = "the client has no call that starts work of its run" }
+
+[[case]]
+id = "isolated_task_stops_at_the_request_of_its_timeout"
+body = "ISOLATED_TASK"
+stop = "TIMEOUT"
+does = "STOPS_AT_THE_REQUEST"
+beside = "NOTHING"
+end = "TASK_TIMEOUT"
+then = "RETRY"
+child = "STAYS"
+
+# The worker ends the process of the child when the grace after the timeout has passed.
+[[case]]
+id = "isolated_task_never_ends_after_its_timeout"
+body = "ISOLATED_TASK"
+stop = "TIMEOUT"
+does = "NEVER_ENDS"
+beside = "NOTHING"
+end = "TASK_TIMEOUT"
+then = "RETRY"
+child = "REPLACED"
+
+# --- a step that runs inside a wake-up ---------------------------------------------------------------------------------
+
+[[case]]
+id = "inline_step_stops_at_the_request_of_its_timeout"
+body = "INLINE_STEP"
+stop = "TIMEOUT"
+does = "STOPS_AT_THE_REQUEST"
+beside = "NOTHING"
+end = "TASK_TIMEOUT"
+then = "RETRY"
+child = "STAYS"
+
+[[case]]
+id = "inline_step_goes_on_after_its_timeout"
+body = "INLINE_STEP"
+stop = "TIMEOUT"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "TASK_TIMEOUT"
+then = "RETRY"
+child = "STAYS"
+
+[[case]]
+id = "inline_step_goes_on_after_the_time_limit_of_its_wake_up"
+body = "INLINE_STEP"
+stop = "WAKE_UP_TIME_LIMIT"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+then = "RETRY"
+child = "STAYS"
+
+[[case]]
+id = "inline_step_never_ends_after_the_time_limit_of_its_wake_up"
+body = "INLINE_STEP"
+stop = "WAKE_UP_TIME_LIMIT"
+does = "NEVER_ENDS"
+beside = "NOTHING"
+end = "TASK_STUCK"
+then = "RETRY"
+child = "REPLACED"
+[case.not_in]
+rust = "a destructor that never ends blocks the loop of its child, and the wake-up ends BLOCKED_SHARED_EVENT_LOOP"
+
+[[case]]
+id = "blocking_inline_step_goes_on_after_its_timeout"
+body = "BLOCKING_INLINE_STEP"
+stop = "TIMEOUT"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "TASK_TIMEOUT"
+then = "RETRY"
+child = "STAYS"
+not_in = { typescript = "an inline step has an async body" }
+
+# The step ends with its value at once, and its work runs on. The durable body suspends right after the step: the next
+# wake-up starts when that work ended.
+[[case]]
+id = "inline_step_leaves_work"
+body = "INLINE_STEP"
+stop = "NOTHING"
+does = "LEAVES_WORK"
+beside = "NOTHING"
+end = "COMPLETED"
+then = "NEXT_WAKE_UP"
+child = "STAYS"
+not_in = { rust = "the client has no call that starts work of its run" }
+
+[[case]]
+id = "database_step_goes_on_after_its_timeout"
+body = "DATABASE_STEP"
+stop = "TIMEOUT"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "TASK_TIMEOUT"
+then = "RETRY"
+child = "STAYS"
+
+# --- the body of a durable function ------------------------------------------------------------------------------------
+
+[[case]]
+id = "durable_body_leaves_work"
+body = "DURABLE_BODY"
+stop = "NOTHING"
+does = "LEAVES_WORK"
+beside = "NOTHING"
+end = "COMPLETED"
+then = "NOTHING"
+child = "STAYS"
+not_in = { rust = "the client has no call that starts work of its run" }
+
+# The body suspends while work that it started runs on. The next wake-up starts when that work ended.
+[[case]]
+id = "durable_body_leaves_work_at_a_suspend"
+body = "DURABLE_BODY"
+stop = "SUSPEND"
+does = "LEAVES_WORK"
+beside = "NOTHING"
+end = "RE_ARMED"
+then = "NEXT_WAKE_UP"
+child = "STAYS"
+not_in = { rust = "the client has no call that starts work of its run" }
+
+[[case]]
+id = "durable_body_leaves_work_at_a_wait_for_a_step"
+body = "DURABLE_BODY"
+stop = "WAIT_FOR_A_STEP"
+does = "LEAVES_WORK"
+beside = "NOTHING"
+end = "COMPLETED"
+then = "SAME_WAKE_UP"
+child = "STAYS"
+[case.not_in]
+rust = "the client has no call that starts work of its run"
+
+[[case]]
+id = "durable_body_leaves_work_at_a_new_segment"
+body = "DURABLE_BODY"
+stop = "NEW_SEGMENT"
+does = "LEAVES_WORK"
+beside = "NOTHING"
+end = "NEW_SEGMENT"
+then = "NEXT_WAKE_UP"
+child = "STAYS"
+[case.not_in]
+rust = "the client has no call that starts work of its run"
+
+[[case]]
+id = "durable_body_ends_at_a_suspend"
+body = "DURABLE_BODY"
+stop = "SUSPEND"
+does = "ENDS_AT_THE_CANCEL"
+beside = "NOTHING"
+end = "RE_ARMED"
+then = "NEXT_WAKE_UP"
+child = "STAYS"
+
+[[case]]
+id = "durable_body_goes_on_after_a_suspend"
+body = "DURABLE_BODY"
+stop = "SUSPEND"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "RE_ARMED"
+then = "NEXT_WAKE_UP"
+child = "STAYS"
+
+[[case]]
+id = "durable_body_goes_on_after_a_wait_for_a_step"
+body = "DURABLE_BODY"
+stop = "WAIT_FOR_A_STEP"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "COMPLETED"
+then = "SAME_WAKE_UP"
+child = "STAYS"
+
+[[case]]
+id = "blocking_durable_body_goes_on_after_a_suspend"
+body = "BLOCKING_DURABLE_BODY"
+stop = "SUSPEND"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "RE_ARMED"
+then = "NEXT_WAKE_UP"
+child = "STAYS"
+not_in = { typescript = "a durable function has an async body" }
+
+[[case]]
+id = "durable_body_never_ends_after_a_suspend"
+body = "DURABLE_BODY"
+stop = "SUSPEND"
+does = "NEVER_ENDS"
+beside = "NOTHING"
+end = "STUCK_CHILD_KILLED"
+then = "NEXT_WAKE_UP"
+child = "REPLACED"
+not_in = { rust = "a destructor that never ends blocks the loop of its child, and the wake-up ends BLOCKED_SHARED_EVENT_LOOP" }
+
+# The time limit of a wake-up passes while the body is in a call of its context, for example an inline step. The body takes the
+# signal of that call and goes on. It has 5 s: when it ends in that time, the wake-up ends with the limit, and the next
+# wake-up runs in an isolated child, so the worker of the suite needs one. (A body that gives its value in that time
+# completes its run.)
+[[case]]
+id = "durable_body_goes_on_after_the_time_limit_of_its_wake_up"
+body = "DURABLE_BODY"
+stop = "WAKE_UP_TIME_LIMIT"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "TIME_LIMIT_ON_SHARED_SEAT"
+then = "NEXT_WAKE_UP"
+child = "STAYS"
+
+[[case]]
+id = "durable_body_never_ends_after_the_time_limit_of_its_wake_up"
+body = "DURABLE_BODY"
+stop = "WAKE_UP_TIME_LIMIT"
+does = "NEVER_ENDS"
+beside = "NOTHING"
+end = "STUCK_CHILD_KILLED"
+then = "NEXT_WAKE_UP"
+child = "REPLACED"
+
+[[case]]
+id = "durable_body_goes_on_after_the_cancel_of_its_run"
+body = "DURABLE_BODY"
+stop = "OPERATOR_CANCEL"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "SUSPENDED"
+then = "NEXT_WAKE_UP_WITH_NO_BODY"
+child = "STAYS"
+
+[[case]]
+id = "durable_body_goes_on_while_its_worker_drains"
+body = "DURABLE_BODY"
+stop = "WORKER_DRAIN"
+does = "GOES_ON_FOR_A_TIME"
+beside = "NOTHING"
+end = "YIELDED"
+then = "NEXT_WAKE_UP"
+child = "STAYS"
+
+[[case]]
+id = "durable_body_never_ends_while_its_worker_drains"
+body = "DURABLE_BODY"
+stop = "WORKER_DRAIN"
+does = "NEVER_ENDS"
+beside = "NOTHING"
+end = "WORKER_SHUTDOWN_DRAIN_BOUND"
+then = "NEXT_WAKE_UP"
+child = "REPLACED"

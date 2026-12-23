@@ -56,7 +56,7 @@ async def _wait_for_id_ranges_ahead(app: horsies.AsyncHorsies, *, timeout_s: flo
 
     A worker is visible in `ops.health()` before its boot pass has opened the id ranges of a fresh database (it
     registers first, opens the ranges next). The pass opens, for each registered retention class, the range of the
-    current leaf and the two leaves ahead. A call whose id lies in a range that is not open yet is refused: a send
+    current leaf and the three leaves ahead. A call whose id lies in a range that is not open yet is refused: a send
     with the transient `ID_RANGE_NOT_OPEN`, a hand fire with `ID_RANGE_CLOSED`. The check passes while no retention
     class is registered. A worker registers its classes before it is visible, so call this after
     `_wait_for_live_worker`."""
@@ -248,7 +248,7 @@ async def test_a_return_that_does_not_fit_its_declared_type_ends_as_return_type_
     assert ended.reason.code is horsies.BuiltInCode.RETURN_TYPE_MISMATCH, ended
     if detail is not None:
         # guarantee: K14
-        assert ended.reason.detail == detail, ended.reason.detail
+        assert ended.reason.detail == detail, f'detail of the wrong return type: {ended.reason.detail}'
     assert neighbour_end == horsies.Completed('next')
 
 
@@ -313,7 +313,7 @@ async def test_a_send_of_a_typed_dict_with_a_key_its_type_does_not_name_is_refus
             assert isinstance(sent, horsies.Sent), sent
             ended = await app.wait(sent.run, max_wait=WAIT)
     # guarantee: K4
-    assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), refused
+    assert isinstance(refused, horsies.NotSent) and isinstance(refused.reason, horsies.InvalidCall), f'refusal of the member that the type does not name: {refused}'
     assert refused.reason.code is horsies.InvalidCallCode.INPUT_REFUSED
     assert 'note' in refused.reason.detail, refused.reason.detail
     assert isinstance(listed, horsies.Found) and listed.value.items == (), listed

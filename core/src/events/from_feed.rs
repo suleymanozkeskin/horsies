@@ -24,11 +24,11 @@
 use uuid::Uuid;
 
 use super::feed_values::{
-    CommandIssuerNotice, CommandNotice, DeclaredCodeText, FailureNotice, FeedEventNotice,
-    FireRefusalNotice, HookNotStartedNotice, HookNumber, InboxItemNotice, IncidentModeNotice,
-    IncidentSuspectsNotice, NoticeName, OptionalCount, OptionalExitKind, OptionalReason,
-    OptionalStep, OriginNotice, ReasonText, RunRefNotice, SignalDeliveryNotice, SmallNumber,
-    StepKindNotice, StepNumber, StepStateNotice, SuspectGroupList, SuspectGroupNotice,
+    CommandIssuerNotice, CommandNotice, DeclaredCodeText, EndRequestReasonNotice, FailureNotice,
+    FeedEventNotice, FireRefusalNotice, HookNotStartedNotice, HookNumber, InboxItemNotice,
+    IncidentModeNotice, IncidentSuspectsNotice, NoticeName, OptionalCount, OptionalExitKind,
+    OptionalReason, OptionalStep, OriginNotice, ReasonText, RunRefNotice, SignalDeliveryNotice,
+    SmallNumber, StepKindNotice, StepNumber, StepStateNotice, SuspectGroupList, SuspectGroupNotice,
     SuspectRunIds, TaskEndCauseNotice, TaskRunNotice, WorkflowEndCauseNotice, WorkflowRunNotice,
     MAX_EVENT_HOOK,
 };
@@ -38,8 +38,8 @@ use crate::broker::workflow_reads::{WorkflowStepKind, WorkflowStepState};
 use crate::core::config::bounded::BoundedU32;
 use crate::core::task::error::ErrorCodeText;
 use crate::feed::event::{
-    AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, FeedEvent,
-    FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects, RunOrigin,
+    AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, EndRequestReason,
+    FeedEvent, FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects, RunOrigin,
     ScheduleFireRefused, SignalDelivery, SuspectGroup, TaskRunEndCause, TaskRunEvent,
     WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
 };
@@ -131,6 +131,18 @@ fn optional_reason(
         Some(text_value) => Ok(OptionalReason::Present {
             value: reason_text(field, text_value)?,
         }),
+    }
+}
+
+fn end_request_reason(
+    field: &'static str,
+    value: &EndRequestReason,
+) -> Result<EndRequestReasonNotice, NoticeRefusal> {
+    match value {
+        EndRequestReason::Given(text_value) => Ok(EndRequestReasonNotice::Given {
+            value: reason_text(field, text_value)?,
+        }),
+        EndRequestReason::Erased => Ok(EndRequestReasonNotice::Erased),
     }
 }
 
@@ -380,7 +392,7 @@ fn workflow_run(source: &WorkflowRunEvent) -> Result<WorkflowRunNotice, NoticeRe
         } => Ok(WorkflowRunNotice::EndRequested {
             run: *run,
             window_ends_at: *window_ends_at,
-            reason: reason_text("reason", reason)?,
+            reason: end_request_reason("reason", reason)?,
         }),
         WorkflowRunEvent::SignalConsumed {
             run,
@@ -635,6 +647,7 @@ fn fire_refused(source: &ScheduleFireRefused) -> Result<FeedEventNotice, NoticeR
             }
             FireRefusalCode::LimitKeyInvalid => FireRefusalNotice::LimitKeyInvalid,
             FireRefusalCode::StoredInputUnreadable => FireRefusalNotice::StoredInputUnreadable,
+            FireRefusalCode::TargetIsNotAQueuedTask => FireRefusalNotice::TargetIsNotAQueuedTask,
         },
         refused_at: source.refused_at,
         skipped_before: number("skipped_before", source.skipped_before)?,

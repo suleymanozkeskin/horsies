@@ -4,11 +4,14 @@ use std::fmt::Debug;
 use std::time::Duration;
 
 use horsies::{
-    AttemptEnd, BatchSendOutcome, BatchSendReason, Client, GraphRunEndReason, LimitKey, LimitRole,
+    AttemptEnd, BatchSendOutcome, BatchSendReason, BatchStartOutcome, BatchStartReason, Client,
+    FeedEvent, GraphRunEndReason, KeyedSendOutcome, KeyedSendReason, LimitKey, LimitRole, Once,
     PageRequest, Reason, ReasonCode, RunEndKind, RunFilter, RunId, RunSummary, SendOutcome,
     SendReason, SignalOutcome, StartOutcome, StartReason, StepError, StepFacts, StepKind, StepRun,
-    StepState, TaskRunStatus, WaitAnswer, WaitError, WakeUpEndCode, WorkflowRef,
+    StepState, StepStateCode, TaskRunStatus, WaitAnswer, WaitError, WakeUpEndCode, WorkflowRef,
+    WorkflowRunEvent,
 };
+use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use horsies_e2e::invariants::{self, completed_text, effect_set};
 use horsies_e2e::ledger;
@@ -16,6 +19,7 @@ use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::mix;
 use horsies_e2e::mix_helpers::wake_up_ends;
 use horsies_e2e::mod_helpers::ended_attempt;
+use horsies_e2e::obs_ver_helpers::{feed_since, watch_feed};
 use horsies_e2e::programs::limits::{
     self as program, CallIn, CallRef, LIMIT_MAX_OPEN, LIMIT_NAME, OrchestrateIn, OrchestrateRef,
     RESUME, Refusals, Resume, SessionIn, SessionRef, VENDOR_GATE, VendorGraphRef,
@@ -80,7 +84,7 @@ async fn wait_suspended_waiting<W: WorkflowRef>(app: &Client, run: &W) {
             let wake_ups = wake_up_ends(&invariants::history(app, run).await);
             let suspended = wake_ups
                 .last()
-                .is_some_and(|(_, _, ended_how)| *ended_how == WakeUpEndCode::Suspended);
+                .is_some_and(|(_, _, ended_how)| *ended_how == WakeUpEndCode::ReArmed);
             (waiting && suspended).then_some(())
         },
         STEP_BOUND,
@@ -167,6 +171,35 @@ async fn scenario(mode: Mode) {
         places_held(&app).await,
         Vec::<RunId>::new(),
         "the refused batch holds a place"
+    );
+
+    // A start batch that meets the limit on its second item starts no item.
+    let sessions = (0..2)
+        .map(|n| {
+            program::vendor_session_call(
+                mode,
+                SessionIn {
+                    r#ref: format!("sb-{n}"),
+                },
+            )
+        })
+        .collect();
+    match app.start_batch(sessions).await {
+        BatchStartOutcome::NotStarted(BatchStartReason::BatchItemRunLimitFull(full)) => {
+            // guarantee: S1
+            assert_eq!(full.item, 1, "{full:?}");
+            assert_eq!(full.limit, LIMIT_NAME, "{full:?}");
+        }
+        BatchStartOutcome::NotStarted(_)
+        | BatchStartOutcome::BatchStarted(_)
+        | BatchStartOutcome::MaybeBatchStarted(_) => {
+            panic!("the start batch was not refused at its second item")
+        }
+    }
+    assert_eq!(
+        places_held(&app).await,
+        Vec::<RunId>::new(),
+        "the refused start batch holds a place"
     );
 
     // One run holds the only place at the gate.
@@ -513,6 +546,82 @@ async fn scenario(mode: Mode) {
     scenario.finish().expect("the scenario finishes clean");
 }
 
+/// A call with the key of the run that holds the only place answers from the key, not from the full limit.
+async fn key_before_limit() {
+    let mode = Mode::SharedAsync;
+    let mut scenario = Scenario::start(WORKER, "lim01_key")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let selection = Selection::standard(Program::Limits, mode);
+    let worker = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the worker starts");
+    let worker_pid = scenario.workers.pid(worker);
+    let app = producer(program::definitions(mode), &url).expect("the producer");
+    let _worker_id = live_worker_id(&app, worker_pid).await;
+
+    let call = |reference: &str, hold: bool| {
+        program::call_vendor_call(
+            mode,
+            CallIn {
+                r#ref: reference.to_owned(),
+                hold,
+            },
+        )
+    };
+    let key = || Once::keep("lim01-key-first", Duration::from_secs(60));
+    let first = match app.send_keyed(call("holder-key", true), key()).await {
+        KeyedSendOutcome::Sent(sent) => sent,
+        other => panic!("the first keyed send: {other:?}"),
+    };
+    let _holder_starts = mix::wait_body_starts(&url, "vendor", "holder-key", 1).await;
+    match app.send_keyed(call("holder-key", true), key()).await {
+        KeyedSendOutcome::Sent(replay) => {
+            // guarantee: R03p
+            assert!(replay.already_sent, "{replay:?}");
+            assert_eq!(replay.run.id(), first.run.id());
+        }
+        other => panic!("the replay at a full limit: {other:?}"),
+    }
+    match app.send_keyed(call("other-input", false), key()).await {
+        KeyedSendOutcome::KeyConflict(conflict) => {
+            // guarantee: R03p
+            assert_eq!(conflict.run.id(), first.run.id());
+        }
+        other => panic!("another input with the key at a full limit: {other:?}"),
+    }
+    let refused = app
+        .send_keyed(
+            call("new-key", false),
+            Once::keep("lim01-key-second", Duration::from_secs(60)),
+        )
+        .await;
+    assert!(
+        matches!(
+            &refused,
+            KeyedSendOutcome::NotSent(KeyedSendReason::RunLimitFull(full)) if full.limit == LIMIT_NAME
+        ),
+        "a new key at a full limit: {refused:?}"
+    );
+    ledger::open_gate(&url, VENDOR_GATE)
+        .await
+        .expect("open the gate");
+    assert!(matches!(
+        app.wait(&first.run, STEP_BOUND).await,
+        Ok(WaitAnswer::Completed(_))
+    ));
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lim_01_a_key_answers_before_the_run_limit() {
+    key_before_limit().await;
+}
+
 #[derive(Debug)]
 enum WorkflowFilter {
     Session,
@@ -527,3 +636,64 @@ scenario_per_mode!(
         SharedAsync => lim_01_shared_async,
     ]
 );
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lim_01_the_feed_holds_the_end_of_a_refused_task_step() {
+    let mode = Mode::SharedAsync;
+    let mut scenario = Scenario::start(WORKER, "lim01_refused_step")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let selection = Selection::standard(Program::Limits, mode);
+    let worker = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the worker starts");
+    let worker_pid = scenario.workers.pid(worker);
+    let app = producer(program::definitions(mode), &url).expect("the producer");
+    let _worker_id = live_worker_id(&app, worker_pid).await;
+    let feed_start = watch_feed(&app, "refused_step").await;
+    let run = start_run(&app, || {
+        program::two_steps_call(
+            mode,
+            SessionIn {
+                r#ref: "two".to_owned(),
+            },
+        )
+    })
+    .await;
+    let _starts = mix::wait_body_starts(&url, "vendor", "two-first", 1).await;
+    ledger::open_gate(&url, VENDOR_GATE)
+        .await
+        .expect("open the gate");
+    let end = app.wait(&run, STEP_BOUND).await;
+    assert!(
+        matches!(&end, Ok(WaitAnswer::Completed(code)) if code == "RUN_LIMIT_FULL"),
+        "{end:?}"
+    );
+    // Step 1 has a task run and step 2 has none; the later steps are the wait of the function.
+    let recorded: Vec<(u32, StepKind, StepStateCode)> =
+        feed_since(&app, "refused_step", &feed_start)
+            .await
+            .into_iter()
+            .filter_map(|event| match event {
+                FeedEvent::WorkflowRun(WorkflowRunEvent::StepRecorded {
+                    run: of,
+                    step,
+                    kind,
+                    state,
+                    ..
+                }) if &of == run.id() && step <= 2 => Some((step, kind, state)),
+                _ => None,
+            })
+            .collect();
+    // guarantee: E11p
+    assert_eq!(
+        recorded,
+        vec![(2, StepKind::Task, StepStateCode::Failed)],
+        "feed end of the refused step"
+    );
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("the scenario finishes clean");
+}

@@ -24,7 +24,7 @@ use crate::broker::outbox::call_names::{decode_outbox_start, OutboxRetention};
 use crate::broker::outbox::{
     call_answer_horsies, call_answer_outbox, decode_held_workflow_payload,
     ensure_app_outbox_schema, outbox_start_row, AppOutbox, AppliedCommandOutcome,
-    CallAnswerOutcome, HeldCallOrigin, HeldWorkflowKind,
+    CallAnswerOutcome, HeldCallOrigin, HeldWorkflowKind, OutboxError,
 };
 use crate::broker::pools::{open_pools_for_test_url, session_core_pool_for_test_url};
 use crate::broker::registries::WorkflowForm;
@@ -48,6 +48,7 @@ use crate::operations::sends::workflow_start::fixture::{
 };
 use crate::operations::{dispatch_caller, CallerOperation};
 use crate::refusal::{CallerStatementCause, Refusal, RefusalCode, RefusalKind};
+use crate::test_support::broken_rows::{breach_text, change_one_row, lift_checks};
 use crate::test_support::TestDatabase;
 use crate::worker::relay::{relay_app_outbox, relay_same_db_commands};
 use crate::workflow_engine::port_tests::support::GraphTestHarness;
@@ -220,6 +221,45 @@ async fn an_unkeyed_rerun_writes_its_run_inline_and_commits_or_rolls_back_with_t
     h.teardown().await;
 }
 
+/// The run of an inline rerun stores no lineage, which its CHECK does not allow.
+/// The answer of its call is an error that names the run.
+#[tokio::test]
+async fn the_answer_of_an_inline_rerun_whose_run_has_no_lineage_is_an_error_that_names_the_run() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let source = failed_run(&h).await;
+    let (op, run) = rerun_op(&h, source, RerunKey::Unkeyed);
+    let written = run_driver(&h, &on, op, true).await.expect("written");
+    let client = crate::test_support::connect(h.db.url()).await;
+    let checks = ["horsies_workflow_runs_origin_shape"];
+    lift_checks(&client, "horsies_workflow_runs", &checks).await;
+    change_one_row(
+        &client,
+        "UPDATE horsies.horsies_workflow_runs \
+         SET rerun_of_workflow_run_id = NULL, rerun_root_workflow_run_id = NULL WHERE id = $1",
+        &[&run],
+    )
+    .await;
+
+    let refused = call_answer_horsies(
+        &h.pool,
+        StatementLog::Off,
+        &main_database(),
+        call_of(&written),
+    )
+    .await
+    .expect_err("a rerun with no lineage has no answer");
+
+    let OutboxError::Broker(refused) = &refused else {
+        panic!("expected a broken row, got {refused:?}");
+    };
+    assert_eq!(
+        breach_text(refused),
+        format!("the run of the inline workflow rerun {run} has no rerun lineage")
+    );
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn the_driver_adapter_and_the_core_transaction_write_the_same_rows_for_a_rerun() {
     let h = harness().await;
@@ -388,11 +428,11 @@ async fn a_statement_that_conflicts_answers_the_transaction_failure_and_the_core
     let (op, run) = rerun_op(&h, source, RerunKey::Unkeyed);
     let mut driver = ConflictingDriver {
         inner: TestCallerTransaction::begin(h.db.url()).await,
-        failing: "wf_start_insert_wake_up_queue",
+        failing: "wf_start_owe_route_notices",
     };
     let refusal = dispatch_caller(&on, op, &mut driver, &FaultSeam::Production)
         .await
-        .expect_err("the wake-up insert conflicts");
+        .expect_err("the statement after the insert conflicts");
     assert_eq!(
         refusal.kind,
         RefusalKind::CallerTransactionFailed {

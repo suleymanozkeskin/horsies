@@ -1,14 +1,20 @@
 //! The supervision of the service loops of a serving worker.
 //!
 //! A worker that serves runs its service loops beside each other: the claim
-//! loop, the recovery turns, the claim renewal, the registry refresh, the
-//! relays, the scheduler, the linger wake router, the stop notice router,
-//! the notice pump, the worker state snapshots and the feed sequencer. A loop that ends while the worker serves, or that
-//! panics, leaves the worker without the work of that loop (no claims, no
-//! recovery, no lease renewal, no relays). Such a worker stops with the
-//! first loop that died ([`ServiceLoopDeath`]), so that the process
-//! supervisor restarts it. A stop of the worker (the stop token or the
-//! drain) ends every loop and is no death.
+//! loop, the recovery turns, the purge turns, the claim renewal, the registry
+//! refresh, the relays, the wakes of the waiting runs, the scheduler, the
+//! linger wake router, the stop notice router, the notice pump, the worker
+//! state snapshots and the feed sequencer. A loop that ends while the worker
+//! serves, or that panics, leaves the worker without the work of that loop
+//! (no claims, no recovery, no lease renewal, no relays). Such a worker
+//! stops with the first loop that died ([`ServiceLoopDeath`]), so that the
+//! process supervisor restarts it. A stop of the worker (the stop token or
+//! the drain) ends every loop and is no death.
+//!
+//! The tasks that settle the ends of the attempts and of the wake-ups run
+//! beside the loops, one for each ([`SettleTasks`]). A task that panics leaves
+//! its run begun or claimed by this worker, and nothing else ends a run that a
+//! live worker holds. So its panic is a death too, also while the worker stops.
 
 #![deny(
     clippy::too_many_lines,
@@ -21,14 +27,16 @@
 
 use std::fmt;
 use std::future::Future;
-use std::sync::{Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
 
 use crate::caught_future::{caught, Panicked};
 use crate::worker::error::WorkerError;
+use crate::worker::held_ends::EndSubject;
 
-/// One service loop of a serving worker.
+/// One service of a serving worker: a loop, or the tasks that settle the ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ServiceLoop {
     /// The claim of wake-ups and attempts, and their dispatch.
@@ -37,15 +45,20 @@ pub enum ServiceLoop {
     ClaimWakeListener,
     /// The recovery turns (reaper, expiry, deadlines, maintenance).
     RecoveryTurns,
+    /// The purge turns (the deletes of the ended runs of pinned ranges).
+    PurgeTurns,
     /// The lease renewal of the claimed attempts that wait for a seat or a
     /// fresh child.
     ClaimRenewal,
-    /// The takeover of the registry rows of dead registrants.
+    /// The refresh of the registry when its last writer is gone.
     RegistryRefresh,
     /// The relays of the separate app databases.
     AppOutboxRelays,
     /// The relay of the held commands at each relay notice.
     HeldCommandRelay,
+    /// The wake of the waiters of a changed run, and the arrival of the due
+    /// runs of a run limit.
+    WaitingRunWakes,
     /// The scheduler.
     Scheduler,
     /// The router of the wake notices of lingering wake-ups.
@@ -58,20 +71,26 @@ pub enum ServiceLoop {
     WorkerStateSnapshots,
     /// The sequencer of the feed.
     FeedSequencer,
+    /// The tasks that settle the ends of the attempts and of the wake-ups, and
+    /// release claims ([`SettleTasks`]). Only a panic of one is a death.
+    EndSettlement,
 }
 
 impl ServiceLoop {
     /// Every service loop that runs under [`Supervision::run`]: a test makes
     /// each of them panic. The claim wake listener is no loop of its own: the
-    /// claim loop reports its stop.
+    /// claim loop reports its stop. The end settlement is no loop: it has one
+    /// task for each end.
     #[cfg(test)]
-    pub(super) const SUPERVISED: [ServiceLoop; 12] = [
+    pub(super) const SUPERVISED: [ServiceLoop; 14] = [
         Self::ClaimLoop,
         Self::RecoveryTurns,
+        Self::PurgeTurns,
         Self::ClaimRenewal,
         Self::RegistryRefresh,
         Self::AppOutboxRelays,
         Self::HeldCommandRelay,
+        Self::WaitingRunWakes,
         Self::Scheduler,
         Self::LingerWakes,
         Self::StopNoticeRouter,
@@ -86,28 +105,31 @@ impl ServiceLoop {
             Self::ClaimLoop => "claim loop",
             Self::ClaimWakeListener => "claim wake listener",
             Self::RecoveryTurns => "recovery turns",
+            Self::PurgeTurns => "purge turns",
             Self::ClaimRenewal => "claim renewal",
             Self::RegistryRefresh => "registry refresh",
             Self::AppOutboxRelays => "app outbox relays",
             Self::HeldCommandRelay => "held command relay",
+            Self::WaitingRunWakes => "waiting run wakes",
             Self::Scheduler => "scheduler",
             Self::LingerWakes => "linger wakes",
             Self::StopNoticeRouter => "stop notice router",
             Self::NoticePump => "notice pump",
             Self::WorkerStateSnapshots => "worker state snapshots",
             Self::FeedSequencer => "feed sequencer",
+            Self::EndSettlement => "end settlement",
         }
     }
 }
 
-/// Why a service loop is gone.
+/// Why a service is gone.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServiceLoopCause {
     /// The loop returned while the worker served.
     EndedWhileServing,
     /// The listener of the loop's subscription stopped.
     ListenerStopped,
-    /// The loop panicked, with the text of its panic.
+    /// The loop or the task panicked, with the text of its panic.
     Panicked(String),
 }
 
@@ -121,7 +143,7 @@ impl fmt::Display for ServiceLoopCause {
     }
 }
 
-/// The first service loop that died: the loop and why.
+/// The first service that died: which one and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServiceLoopDeath {
     pub service: ServiceLoop,
@@ -138,7 +160,8 @@ impl ServiceLoopDeath {
     }
 }
 
-/// A fault that a test plants: the named loop panics when it starts.
+/// A fault that a test plants: the named service panics when it starts (for
+/// the end settlement: each of its tasks).
 /// Present in test builds only; a production build has no fault.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct LoopFault {
@@ -174,7 +197,7 @@ impl LoopFault {
     fn trip(self, _service: ServiceLoop) {}
 }
 
-/// The first death of a service loop, and the signal that a death raised.
+/// The first death of a service, and the signal that a death raised.
 #[derive(Debug, Default)]
 pub(super) struct ServiceDeaths {
     first: Mutex<Option<ServiceLoopDeath>>,
@@ -188,7 +211,7 @@ impl ServiceDeaths {
         tracing::error!(
             service = death.service.name(),
             cause = %death.cause,
-            "a service loop of the worker died ({}: {}); the worker stops",
+            "a service of the worker died ({}: {}); the worker stops",
             death.service.name(),
             death.cause
         );
@@ -219,6 +242,65 @@ impl ServiceDeaths {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .clone()
+    }
+}
+
+/// The tasks of a serving worker that settle the ends: each waits for the end
+/// of one dispatched attempt or wake-up and writes it, writes the end of an
+/// attempt that no child runs, or releases one claim. Clones share one set.
+///
+/// A task that panics is a defect. Its run stays begun or claimed by this
+/// worker, which skips it at each claim, and no recovery pass takes a run that
+/// a live worker holds. So the panic is recorded as a death of
+/// [`ServiceLoop::EndSettlement`] with the run and the text: the worker stops,
+/// and the reaper takes its runs.
+#[derive(Clone)]
+pub(super) struct SettleTasks {
+    tasks: TaskTracker,
+    deaths: Arc<ServiceDeaths>,
+    fault: LoopFault,
+}
+
+impl SettleTasks {
+    /// An empty set whose panics go to `deaths`.
+    pub(super) fn new(deaths: Arc<ServiceDeaths>, fault: LoopFault) -> Self {
+        Self {
+            tasks: TaskTracker::new(),
+            deaths,
+            fault,
+        }
+    }
+
+    /// Starts `settle`, which settles `subject`, on a task of its own on the
+    /// current runtime.
+    pub(super) fn spawn<F>(&self, subject: EndSubject, settle: F)
+    where
+        F: Future<Output = ()> + Send + 'static,
+    {
+        let deaths = Arc::clone(&self.deaths);
+        let fault = self.fault;
+        let guarded = async move {
+            fault.trip(ServiceLoop::EndSettlement);
+            settle.await;
+        };
+        let _task = self.tasks.spawn(async move {
+            match caught(guarded).await {
+                Ok(()) => {}
+                Err(Panicked(text)) => deaths.record(ServiceLoopDeath {
+                    service: ServiceLoop::EndSettlement,
+                    cause: ServiceLoopCause::Panicked(format!(
+                        "the settlement of {subject}: {text}"
+                    )),
+                }),
+            }
+        });
+    }
+
+    /// Waits until every task ended, also those that a task of this set
+    /// started.
+    pub(super) async fn finish(&self) {
+        let _closed = self.tasks.close();
+        self.tasks.wait().await;
     }
 }
 
@@ -363,6 +445,34 @@ mod tests {
             Some(ServiceLoopDeath {
                 service: ServiceLoop::ClaimRenewal,
                 cause: ServiceLoopCause::Panicked("the renewal broke".to_owned()),
+            })
+        );
+        assert!(deaths.raised.is_cancelled());
+    }
+
+    /// A task that settles an end and panics is a death that names its run and
+    /// the text of the panic; one that ends is none. The set waits for both.
+    #[tokio::test]
+    async fn a_settle_task_that_panics_is_a_death_that_names_its_run() {
+        let deaths = Arc::new(ServiceDeaths::default());
+        let tasks = SettleTasks::new(Arc::clone(&deaths), LoopFault::default());
+        let run = uuid::Uuid::from_u128(7);
+        tasks.spawn(EndSubject::WakeUp(uuid::Uuid::from_u128(8)), async {});
+        tasks.finish().await;
+        assert_eq!(deaths.first(), None);
+
+        tasks.spawn(EndSubject::TaskRun(run), async {
+            std::panic::resume_unwind(Box::new("no record of the run"));
+        });
+        tasks.finish().await;
+
+        assert_eq!(
+            deaths.first(),
+            Some(ServiceLoopDeath {
+                service: ServiceLoop::EndSettlement,
+                cause: ServiceLoopCause::Panicked(format!(
+                    "the settlement of task run {run}: no record of the run"
+                )),
             })
         );
         assert!(deaths.raised.is_cancelled());

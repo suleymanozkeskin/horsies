@@ -490,10 +490,8 @@ BEGIN
     PERFORM bench_plan(p_phase, 'the fire locks its state row and reads its firing state (state primary key)', 'horsies_schedule_state_pkey',
         $q$SELECT firing_state, next_fire_at, skipped_since_fire FROM horsies_schedule_state WHERE schedule_name_id = $1
            FOR UPDATE$q$);
-    -- the source reads of horsies_limit_wait_cycle: the newest version of
-    -- each workflow and every served version (no open-run seed, no hook closure, no join to the live workers)
-    PERFORM bench_plan(p_phase, 'the cycle check sources: the newest version of each workflow (the registry; recorded, not checked)', '',
-        $q$SELECT DISTINCT ON (workflow_id) workflow_version_id FROM horsies_workflow_versions ORDER BY workflow_id, version DESC$q$);
+    -- the source read of horsies_limit_wait_cycle: every served version (no open-run seed, no hook closure, no join to
+    -- the live workers)
     PERFORM bench_plan(p_phase, 'the cycle check sources: every served version (a few pages; recorded, not checked)', '',
         $q$SELECT workflow_version_id FROM horsies_worker_workflow_versions$q$);
     PERFORM bench_plan(p_phase, 'the reaper deletes the served versions of a reaped worker (a few pages; recorded, not checked)', '',
@@ -574,8 +572,8 @@ FROM generate_series(1, 20000) k;
 INSERT INTO horsies_feed_readers VALUES (1, 0, horsies_now(), interval '30 days', 'reader-1');
 -- workers: the 200 live workers of v5_setup.sql, 2,000 dead and reaped ones (rows are kept), 2 dead, not yet reaped
 INSERT INTO horsies_workers (worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, drain_requested_at,
-    drain_command_id, pid, hostname, process_name, capabilities, schema_version)
-SELECT w, 0, horsies_now(), horsies_now(), horsies_now(), CASE WHEN w <= 2200 THEN horsies_now() END, NULL, NULL, 1, 'h', 'p', '\x00', 1
+    drain_command_id, pid, hostname, process_name, capabilities, schema_version, death_span, claim_lease)
+SELECT w, 0, horsies_now(), horsies_now(), horsies_now(), CASE WHEN w <= 2200 THEN horsies_now() END, NULL, NULL, 1, 'h', 'p', '\x00', 1, interval '185 seconds', interval '60 seconds'
 FROM generate_series(201, 2202) w;
 -- (plans_v53_mix.sql, inserted by before the ANALYZE of the mix): 20,000 durable steps and 20,000 step
 -- task runs in today's leaf of class 3, 20,000 inbox items of 1,000 runs, 2,000 open waits, 5,000 current quarantines

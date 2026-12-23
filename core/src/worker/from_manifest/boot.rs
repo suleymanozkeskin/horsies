@@ -32,6 +32,7 @@ use super::services::{
     check_app_database_installations, start_app_outbox_relays, RelayStart, RouterStart,
     SchedulerPlan, SchedulerRun, StopNoticeRouter,
 };
+use super::stop_grace::log_stop_grace;
 use super::worker_telemetry::{telemetry_parts_of, HandlerChildNeed, WorkerTelemetryParts};
 use super::workflows::{
     wake_up_claim_setup_of, wake_up_policy_of, WakeUpClaimSetup, WakeUpSetupInputs,
@@ -43,6 +44,7 @@ use super::{
 use crate::broker::claims::ClaimRouteInput;
 use crate::broker::connect::{ConnectingProcess, ProcessConnection};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::outbox::{AppDatabaseInstallationCheck, AppDatabaseInstallationOutcome};
 use crate::broker::partition_maintenance::ensure_partition_coverage_at_boot;
 use crate::broker::pools::OpenPools;
 use crate::broker::pools::PoolSettingsError;
@@ -55,7 +57,9 @@ use crate::broker::terminalization::EndBatchOptions;
 use crate::broker::PoolProfile;
 use crate::catalog::engine_written_error_codes;
 use crate::client::connect_stage::value_codec_of;
-use crate::client::{ConnectInputs, Connected, ConnectedScope, FaultSeam};
+use crate::client::{
+    AttemptApp, ConnectInputs, Connected, ConnectedScope, FaultSeam, SendsAndStarts,
+};
 use crate::core::config::app_databases::AppDatabases;
 use crate::core::config::payload::PayloadPolicy;
 use crate::core::config::recovery::RecoveryConfig;
@@ -69,8 +73,8 @@ use crate::worker::cancel_router::{
     BeatBell, HeldOccupants, HeldOccupantsAfterBeat, LiveDispatches, LiveWakeUps,
 };
 use crate::worker::children::{
-    child_layout, claim_budget, finalize_queue_bound, pending_task_limit, plan_placement,
-    ChildLaunch, PoolFacts, PreloadProgram, WorkerChildren,
+    child_layout, claim_budget, claim_plan_of, finalize_queue_bound, pending_task_limit,
+    plan_placement, ChildLaunch, PoolFacts, PreloadProgram, WorkerChildren,
 };
 use crate::worker::claim_pass::RegisteredTaskBodies;
 use crate::worker::config::ServedQueues;
@@ -81,12 +85,15 @@ use crate::worker::executor::protocol::{
     PythonProgram, StartHookLimit, StartHookMicros, StoredValueLimitBytes,
 };
 use crate::worker::executor::slots::route::ClaimPlan;
-use crate::worker::executor::slots::{ChildrenStart, OutcomeWriter};
+use crate::worker::executor::slots::{
+    ChildrenStart, OutcomeWriter, SeatLeaseBound, WaitWithoutChild,
+};
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::{AttemptRoute, WorkerAttemptCalls};
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
-use crate::worker::held_ends::{HeldEnds, HeldEndsBounds, HeldEndsCapacity};
+use crate::worker::held_ends::{HeldEnds, HeldEndsCapacity};
 use crate::worker::liveness::{LivenessState, WorkerLivenessTiming};
+use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::profile_fit::{log_connection_fit_at_boot, log_memory_fit_at_boot};
 use crate::worker::reconnect_flush::LockRegains;
 use crate::worker::recovery::ReaperPassOptions;
@@ -328,6 +335,8 @@ pub(super) fn registration_of(
             hostname: gethostname::gethostname().to_string_lossy().into_owned(),
             process_name: WORKER_PROCESS_NAME.to_owned(),
             capabilities: capabilities_of(&plan.selected),
+            death_span: plan.timing.death_span(),
+            claim_lease: plan.claim_lease,
         },
         prefetch_buffer: plan.prefetch_buffer,
         retention_classes: definitions.retention_classes.clone(),
@@ -359,7 +368,9 @@ fn error_codes_of(definitions: &AppDefinitions) -> Vec<String> {
 /// The capabilities of a worker of `selected`: the stored code of each
 /// execution mode of its child processes, one byte each, in the order
 /// isolated, shared async, shared thread. Its task names and workflow
-/// versions are registered in their own rows. Pure.
+/// versions are registered in their own rows. The isolated child that a worker
+/// with shared children only starts on demand is no capability: the reads of the
+/// coverage report the work that waits for it. Pure.
 pub(super) fn capabilities_of(selected: &SelectedProfile) -> Vec<u8> {
     let layout = child_layout(&selected.profile);
     [
@@ -425,9 +436,7 @@ pub(super) fn claim_setup_of(
     plan: &BootPlan,
     definitions: &AppDefinitions,
 ) -> ClaimSetup {
-    let layout = child_layout(&plan.selected.profile);
-    let claim_plan =
-        ClaimPlan::for_children(layout.isolated, layout.shared_async, layout.shared_thread);
+    let claim_plan = claim_plan_of(&plan.selected.profile);
     let served_classes = claim_plan.served_classes();
     let priorities: HashMap<String, i16> = plan
         .served
@@ -542,6 +551,7 @@ impl StartedBeats {
         };
         let liveness = LivenessState::new(CancellationToken::new());
         let held = HeldOccupants::default();
+        held.give_lease(Some(plan.timing.self_stop_after));
         let beat_bell = BeatBell::new();
         let regains = LockRegains::new();
         let config = WorkerBeatRuntimeConfig {
@@ -633,21 +643,15 @@ impl RecoveryCadence {
 }
 
 /// The held ends of a worker of `plan` on `beats`: the claim gate closes
-/// at its seats; at most its seats plus its claim budget are held; each end
-/// is held at most `T_self`.
+/// at its seats; each end is held at most `T_self` with no answer of the
+/// database about it.
 fn held_ends_of(
     plan: &BootPlan,
     beats: &StartedBeats,
     telemetry: crate::telemetry::worker::WorkerTelemetry,
 ) -> HeldEnds {
-    let capacity = HeldEndsCapacity::of_profile(&plan.selected.profile);
-    let budget = std::num::NonZeroUsize::new(
-        claim_budget(&plan.selected.profile, plan.prefetch_buffer).get(),
-    )
-    .expect("ClaimLimit is >= 1");
     HeldEnds::new(
-        capacity,
-        HeldEndsBounds::of_worker(capacity, budget),
+        HeldEndsCapacity::of_profile(&plan.selected.profile),
         plan.timing.self_stop_after,
         beats.liveness.gate(),
         beats.regains.clone(),
@@ -694,7 +698,6 @@ fn coordinator_of(
             isolated_routes: setup.isolated_routes.clone(),
             registered_bodies: setup.bodies.clone(),
             wake_up_routes: setup.wake_up.routes.clone(),
-            wake_up_isolated_routes: setup.wake_up.isolated_routes.clone(),
             registered_workflow_versions: setup.wake_up.versions.clone(),
             segment_limits: setup.wake_up.segment_limits.clone(),
             wake_up_policy: plan.wake_up_policy,
@@ -706,7 +709,7 @@ fn coordinator_of(
             end_batch_options: end_batch_options_of(plan),
             held_ends,
             owner_death_span: plan.timing.death_span(),
-            reaper_options: ReaperPassOptions::default(),
+            reaper_options: ReaperPassOptions::of_a_served_worker(),
             live_wake_ups,
         },
     )
@@ -750,8 +753,8 @@ pub(crate) struct ServingParts {
     pub(super) snapshot_every: Duration,
     /// The facts of the worker that its snapshots repeat.
     pub(super) snapshot_facts: super::snapshots::StaticFacts,
-    /// The takeover of the registry rows of dead registrants, at each
-    /// registry refresh.
+    /// What the worker writes into the registry again when the worker that
+    /// wrote it last is gone.
     pub(super) registry_refresh: RegistryRefresh,
 }
 
@@ -768,8 +771,9 @@ pub(super) enum Booted {
     StoppedDuringBoot(Box<StoppedDuringBoot>),
 }
 
-/// Runs the boot steps of `start`: the plan, the memory fit log, the
-/// database start by `schedule`, then [`boot_connected`].
+/// Runs the boot steps of `start`: the plan, the logs of the memory fit and of
+/// the stop grace, the database start by `schedule`, then [`boot_connected`].
+/// `endpoint`, the metrics endpoint of the worker, runs already.
 ///
 /// Errors: [`WorkerStartRefused`] of the first step that refuses; what the
 /// boot opened is closed.
@@ -777,6 +781,7 @@ pub(super) async fn boot_worker(
     start: WorkerStart,
     schedule: &StartRetrySchedule,
     stop: &CancellationToken,
+    endpoint: &WorkerEndpoint,
 ) -> Result<Booted, WorkerStartRefused> {
     if let crate::worker_manifest::WorkerEndedSpans::MakeSpans { endpoint } =
         &start.manifest.worker_ended_spans
@@ -786,6 +791,7 @@ pub(super) async fn boot_worker(
     let plan = plan_of(&start.manifest, &start.definitions)?;
     log_boot_step(BootStep::MemoryFit);
     let _memory = log_memory_fit_at_boot(&plan.selected);
+    log_stop_grace(&plan.timing, plan.selected.profile.drain_timeout.get());
     log_boot_step(BootStep::DatabaseStart);
     let loops = LoopWork::WorkerParent {
         beat_interval: plan.timing.beat_interval,
@@ -796,13 +802,18 @@ pub(super) async fn boot_worker(
         .map_err(WorkerStartRefused::DatabaseStart)?;
     let connection = match connected {
         DatabaseStart::Connected(connection) => connection,
+        DatabaseStart::StoppedDuringAttempt => {
+            return Ok(Booted::StoppedDuringBoot(Box::new(
+                StoppedDuringBoot::DatabaseConnect,
+            )));
+        }
         DatabaseStart::StoppedDuringWait { last } => {
             return Ok(Booted::StoppedDuringBoot(Box::new(
                 StoppedDuringBoot::DatabaseStart { last },
             )));
         }
     };
-    match boot_connected(&start, &plan, &connection, stop).await {
+    match boot_connected(&start, &plan, &connection, stop, endpoint).await {
         Ok((beats, ServingStart::Serving(serving))) => {
             Ok(Booted::Serving(Box::new(BootedWorker {
                 connection,
@@ -816,7 +827,7 @@ pub(super) async fn boot_worker(
                 beats,
                 serving,
             };
-            let stopped = super::serve::stop_worker(booted).await;
+            let stopped = Box::pin(super::serve::stop_worker(booted)).await;
             Ok(Booted::StoppedDuringBoot(Box::new(
                 StoppedDuringBoot::Children(stopped),
             )))
@@ -845,6 +856,7 @@ async fn boot_connected(
     plan: &BootPlan,
     connection: &ProcessConnection,
     stop: &CancellationToken,
+    endpoint: &WorkerEndpoint,
 ) -> Result<(StartedBeats, ServingStart), WorkerStartRefused> {
     let log = connection.statement_log();
     let pools = connection
@@ -874,7 +886,7 @@ async fn boot_connected(
     .map_err(WorkerStartRefused::Registration)?;
     log_boot_step(BootStep::BeatRuntime);
     let beats = StartedBeats::start(plan, ids.worker_id, &start.self_stop, log)?;
-    let booted_telemetry = telemetry_parts_of(start, plan, ids.worker_id);
+    let booted_telemetry = telemetry_parts_of(start, plan, ids.worker_id, endpoint.clone());
     let context = BootContext {
         start,
         plan,
@@ -922,6 +934,17 @@ async fn cover_and_report_first_state(
             units_wait_timed_out = covered.units_wait_timed_out,
             units_held_by_another_worker = covered.units_held_by_another_worker,
             "worker boot: partition coverage deferred units held past the boot work deadline"
+        );
+    }
+    for failure in &covered.failures {
+        tracing::warn!(
+            target: crate::WORKER_BOOT,
+            unit = ?failure.unit,
+            error = %failure.error,
+            "worker boot: the partition coverage of {:?} failed, and the next coverage pass tries \
+             it again: {}",
+            failure.unit,
+            failure.error
         );
     }
     let facts = super::snapshots::StaticFacts::of_process(
@@ -977,7 +1000,7 @@ async fn boot_serving(
         ids.worker_id,
         beats,
         stop,
-        notices_pipeline.route(),
+        notices_pipeline.route(Arc::clone(context.pools) as _),
     )
     .await
     {
@@ -1047,22 +1070,10 @@ async fn start_relays_and_notices(
         .await,
     };
     super::log_boot_report(&report);
-    if let Some(check) = report.app_databases.iter().find(|check| {
-        matches!(
-            &check.outcome,
-            crate::broker::outbox::AppDatabaseInstallationOutcome::Same { .. }
-        )
-    }) {
-        let crate::broker::outbox::AppDatabaseInstallationOutcome::Same { installation_id } =
-            &check.outcome
-        else {
-            unreachable!("the filter keeps only a same installation")
-        };
-        return Err(WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase {
-            database: check.database.clone(),
-            installation_id: *installation_id,
-        });
-    }
+    report
+        .app_databases
+        .iter()
+        .try_for_each(accept_app_database)?;
     let relays = start_app_outbox_relays(&relay_start)
         .await
         .map_err(WorkerStartRefused::AppOutboxRelays)?;
@@ -1079,6 +1090,32 @@ async fn start_relays_and_notices(
         Err(refused) => {
             relays.close();
             Err(WorkerStartRefused::Notices(refused))
+        }
+    }
+}
+
+/// Whether the worker starts with the app database of `check`. An app database
+/// that could not be read does not stop the start. Pure.
+///
+/// Errors: [`WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase`],
+/// [`WorkerStartRefused::AppOutboxOfAnotherInstallation`].
+fn accept_app_database(check: &AppDatabaseInstallationCheck) -> Result<(), WorkerStartRefused> {
+    let database = check.database.clone();
+    match &check.outcome {
+        AppDatabaseInstallationOutcome::Distinct
+        | AppDatabaseInstallationOutcome::NotRecorded
+        | AppDatabaseInstallationOutcome::Unreachable { .. } => Ok(()),
+        AppDatabaseInstallationOutcome::Same { installation_id } => {
+            Err(WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase {
+                database,
+                installation_id: *installation_id,
+            })
+        }
+        AppDatabaseInstallationOutcome::OutboxOfAnotherInstallation { detail } => {
+            Err(WorkerStartRefused::AppOutboxOfAnotherInstallation {
+                database,
+                detail: detail.clone(),
+            })
         }
     }
 }
@@ -1101,6 +1138,15 @@ pub(crate) struct HandlerParts {
     pub(super) child: HandlerChildParts,
 }
 
+/// The sends and starts setting of the client that serves the worker. A worker
+/// that a test starts with no client turned nothing off. Pure.
+fn sends_and_starts_of(app: &AttemptApp) -> SendsAndStarts {
+    match app {
+        AttemptApp::OfClient(facts) => facts.build_facts().sends_and_starts,
+        AttemptApp::NoClient => SendsAndStarts::Allowed,
+    }
+}
+
 /// The handler child of the worker, started on `spawner` when the telemetry
 /// boot asked for one.
 fn start_handler_child(
@@ -1113,6 +1159,7 @@ fn start_handler_child(
         need,
         launch: &context.plan.launch,
         stored_value_limit: context.plan.stored_value_limit,
+        sends_and_starts: sends_and_starts_of(&context.start.app),
         cpus: children.child_cpus(),
         spawner: spawner.handle(),
     })
@@ -1180,9 +1227,10 @@ fn serving_parts_of(
         snapshot_facts,
         registry_refresh: RegistryRefresh {
             main: context.pools.pools().main_shared(),
+            log: context.log,
             worker_id: ids.worker_id,
-            tasks: context.start.definitions.tasks.clone(),
-            cluster_settings: context.start.definitions.cluster_settings.clone(),
+            declaration: Arc::new(registration_of(&context.start.definitions, context.plan)),
+            codec: context.start.codec.as_coordinator_codec(),
         },
     }
 }
@@ -1240,7 +1288,10 @@ async fn start_children(
         workload: plan.workload,
         telemetry: context.telemetry.telemetry.clone(),
         stored_value_limit: plan.stored_value_limit,
+        sends_and_starts: sends_and_starts_of(&context.start.app),
         notices,
+        seat_lease_bound: SeatLeaseBound::of(&plan.timing),
+        wait_without_child: WaitWithoutChild::of(&plan.timing),
     };
     let children = WorkerChildren::start(
         profile,

@@ -73,11 +73,14 @@ A command is a write on an open run. Each command takes a `reason` of 1 to 1,024
 
 `state.allowed_commands` (TypeScript: `state.allowedCommands`, a `ReadonlySet`) lists the commands that the current state allows. A graph takes no `request_end`, no `move_to_version`, and only signals with no reply.
 
+- A pause and a resume of a run reach its open child runs. The resume of the parent ends only a pause that came from the parent: a child that you paused yourself stays paused until you resume it. When a paused parent ends and a child keeps running (`KEEP_RUNNING`), the child goes on, unless you paused it yourself.
 - A command that the state does not allow gives `NotApplied(CommandNotAllowedInState)`. A command on a run that holds the target state already gives `AlreadyInTargetState`. A command on an ended run gives `NotApplied(RunAlreadyEnded)`.
 - An `ENDING` run takes only a cancel. The cancel keeps the end of the run, and it can only widen the policy: `STOP_RUNNING_STEPS` stops the steps that `LET_RUNNING_STEPS_FINISH` let run. A pause, a resume and a fail of an `ENDING` run give `NotApplied(CommandNotAllowedInState)`.
 - A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end of the run.
 - A body can command other runs with the same calls on `ctx`, but never its own run (`CommandOnOwnRun`).
 - A lost reply gives `MaybeApplied` with `retry` `ONLY_AS_REPEAT`, and `app.repeat` does not take it. A command sets a state, so the same call again is safe, and its answer shows whether the first call was applied. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+
+The cancel of a parent does not lift the quarantine of its child: a child that is `QUARANTINED_WHILE_ENDING` stays so, and the parent stays `ENDING`, until an operator unblocks or cancels the child.
 
 During a pause, a signal that arrives is stored, and a timer that passes is recorded. A step that a worker claimed and did not begin before the pause waits as `WAITS_FOR_WORKFLOW_RUN` until the resume.
 
@@ -319,6 +322,15 @@ The engine quarantines a run when a wake-up of the run cannot go on. The cause i
 - `app.unblock(run, quarantine=id, reason=)` returns the run to the state that it had before, after the cause is fixed: a deployment of the missing task, or a fixed body. If the cause is still there, the next wake-up quarantines the run again with a new id.
 - `app.fail` and `app.cancel` end a quarantined run.
 
+The `detail` of a quarantine says what to look for. For a replay that differs from the record, it names the step and the difference:
+
+| Reason | Example of the detail |
+|--------|-----------------------|
+| `JOURNAL_MISMATCH` | `step 2: the record has the task step "assess_claim", and the code now has the task step "review_claim"` |
+| `STEP_INPUT_CHANGED` | `step 2: the task step "assess_claim" has another input than in the record. Changed: rules.` |
+
+The detail of a changed input names the fields that changed, that are new and that are missing. It never holds a value. With a [value codec](/horsies/configuration/app-config/#the-value-codec) it names only the fields at the top of the input.
+
 ## Deadlines
 
 A workflow definition has a `deadline`: a `timedelta` from the due time of a run, or `None` as a written choice for no deadline. A run that is open at its deadline ends `DEADLINE_PASSED`. Its open steps and children are cancelled. A start can replace the deadline for one run: `app.start(workflow, input, deadline=timedelta(...))`.
@@ -348,7 +360,7 @@ A task run that is a step has the state `WAITS_FOR_WORKFLOW_RUN` while its workf
 | `WAITS_FOR_WORKFLOW_RUN` | The run is a step, and its workflow run is paused. |
 | `CLAIMED` | A worker claimed the run. Its body has not begun. |
 | `RUNNING` | An attempt runs. |
-| `CANCELLING` | A stop request reached the running attempt. |
+| `CANCELLING` | A cancel was recorded while an attempt runs. The run ends cancelled when the body has ended, or when its child process is gone. |
 | `ENDED` | The run ended with one of the four end kinds. |
 
 ## Rules for Both Forms

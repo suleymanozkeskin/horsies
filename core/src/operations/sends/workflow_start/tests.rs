@@ -35,7 +35,7 @@ use crate::operations::{
     CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
-use crate::refusal::{Failure, RefusalCode, RefusalKind, RefusalOf};
+use crate::refusal::{Failure, RefusalCode, RefusalKind, RefusalOf, WorkflowRunId};
 use crate::text_forms::workflow_rerun::LostWorkflowRerun;
 use crate::workflow_engine::start::{
     PrepareWorkflowStartConfig, WorkflowStartBatch, WorkflowStartItem, WorkflowStartValidationError,
@@ -77,6 +77,7 @@ async fn a_task_attempt_start_records_sender_task_run_and_decodes_sent_by_task_r
         crate::operations::reads::ReadWorkflowState {
             run: crate::refusal::WorkflowRunId::new(id),
             expected: crate::operations::reads::ExpectedDefinition::Any,
+            form: crate::operations::reads::ExpectedForm::Any,
         },
         CallMode::FIRST_FROM_APP,
         &FaultSeam::Production,
@@ -621,6 +622,23 @@ fn the_lost_reply_of_a_keyed_start_repeats_the_same_call_and_of_an_unkeyed_start
 }
 
 #[test]
+fn the_lost_reply_of_a_keyed_workflow_rerun_repeats_the_same_call_and_of_an_unkeyed_one_only_as_a_repeat(
+) {
+    let retry_of = |key: RerunKey| {
+        let command = crate::core::history::identity::uuid7::mint_workflow_id().expect("an id");
+        let mut request = rerun_request_for_unit(command);
+        request.key = key;
+        let rerun = RerunWorkflowRun::new(request, rerun_definition()).expect("a rerun");
+        let LostReplyRepair::Repeat(record) = rerun.lost_reply() else {
+            panic!("a rerun is repaired by a repeat");
+        };
+        RefusalKind::OutcomeUnknown { lost_call: record }.retry()
+    };
+    assert_eq!(retry_of(rerun_key()), RetryCondition::SameCallAgain);
+    assert_eq!(retry_of(RerunKey::Unkeyed), RetryCondition::OnlyAsRepeat);
+}
+
+#[test]
 fn the_text_of_a_lost_start_and_a_lost_start_batch_round_trips() {
     let item = WorkflowStartItem::new(GRAPH, Some(1), 1, b"{}".to_vec());
     let config = PrepareWorkflowStartConfig::default();
@@ -944,6 +962,40 @@ async fn a_repeat_after_the_id_window_closed_answers_first_call_not_committed_th
     h.teardown().await;
 }
 
+/// The range closes only when no copy of the call is open, and the repeat
+/// finds no command: the first call did not commit, and no copy can commit any
+/// more. The first copy meets the same range before it can know that.
+#[tokio::test]
+async fn a_repeat_of_a_rerun_whose_id_window_closed_answers_first_call_not_committed() {
+    let h = harness().await;
+    let on = connected(&h).await;
+    let source = failed_run(&h).await;
+    let request = rerun_request(&h, source, RerunKey::Unkeyed);
+    let closed = crate::test_support::connect(h.db.url())
+        .await
+        .execute(
+            "UPDATE horsies.horsies_partition_ranges \
+             SET state = 2, closed_at = horsies.horsies_now() \
+             WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+            &[&h.workflow_class_id, &request.command_id],
+        )
+        .await
+        .expect("close the range");
+    assert_eq!(closed, 1);
+    let rerun = RerunWorkflowRun::new(request, rerun_definition()).expect("a rerun");
+    let first = rerun.clone().apply(&on, CallMode::FIRST_FROM_APP).await;
+    assert_eq!(
+        code_of(first.expect_err("closed")),
+        RefusalCode::IdRangeNotOpen
+    );
+    let repeat = rerun.apply(&on, REPEAT).await.expect_err("closed");
+    assert_eq!(
+        code_of(repeat),
+        RefusalCode::RepeatRefusedFirstCallNotCommitted
+    );
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn a_rerun_starts_the_new_run_and_its_repeat_finds_the_first_copy() {
     let h = harness().await;
@@ -1047,11 +1099,12 @@ async fn the_definition_of_a_rerun_source_is_its_workflow_version_and_form() {
     let h = harness().await;
     let on = connected(&h).await;
     let source = failed_run(&h).await;
-    let request = rerun_request(&h, source, RerunKey::Unkeyed);
+    let pools = on.open_pools().expect("the pools are open");
     let definition = crate::operations::wire::families::sends::resolve::workflow_definition(
-        &on,
+        pools.main(),
+        on.statement_log(),
         CallName::Rerun,
-        &request.source,
+        rerun_request(&h, source, RerunKey::Unkeyed).source,
     )
     .await
     .expect("the source is read");

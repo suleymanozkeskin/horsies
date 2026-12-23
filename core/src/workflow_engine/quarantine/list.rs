@@ -26,6 +26,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::{QuarantineDetail, QuarantineId, QuarantineStanding, QuarantinedState};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, query_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
@@ -104,6 +105,19 @@ static LIST_QUARANTINED_OF_VERSIONS: TypedStatement = TypedStatement::new(
         ParameterType::Uuid,
         ParameterType::Int8,
     ],
+);
+
+/// The first of the runs `$1`, in the order of the array, that is quarantined
+/// now. The table has one narrow row per current quarantine and no index that
+/// starts with the run, so the plan reads it once, whatever the length of the
+/// array.
+static FIRST_QUARANTINED_OF: TypedStatement = TypedStatement::new(
+    "quarantined_runs_first_of",
+    "SELECT given.id \
+     FROM unnest($1::uuid[]) WITH ORDINALITY AS given(id, place) \
+     JOIN horsies.horsies_workflow_run_quarantines q ON q.workflow_run_id = given.id \
+     ORDER BY given.place LIMIT 1",
+    &[ParameterType::UuidArray],
 );
 
 static LIST_QUARANTINED_OF_EVERY_VERSION: TypedStatement = TypedStatement::new(
@@ -273,10 +287,8 @@ pub struct QuarantinedRunPage {
 ///
 /// Errors: a failed statement or a row that does not decode
 /// ([`BrokerError`]); a stored detail that does not decode is a row that does
-/// not decode.
-///
-/// Panics (defects, with the run and the cause): a quarantine row whose run
-/// row is absent or holds another quarantine.
+/// not decode. A quarantine row whose run row is absent or holds another
+/// quarantine ([`BrokerError::ReadContract`], with the quarantine and the run).
 pub async fn list_quarantined_runs(
     pool: &CorePool,
     log: StatementLog,
@@ -332,6 +344,30 @@ pub async fn list_quarantined_runs(
     page_of(statement, &rows, request.size)
 }
 
+/// The first of `runs`, in their order, that is quarantined now; `None` when
+/// none is. One statement, and none for an empty list.
+///
+/// Errors: a failed statement or a row that does not decode
+/// ([`BrokerError`]).
+pub(crate) async fn first_quarantined_of(
+    pool: &CorePool,
+    log: StatementLog,
+    runs: &[Uuid],
+) -> Result<Option<Uuid>, BrokerError> {
+    if runs.is_empty() {
+        return Ok(None);
+    }
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &FIRST_QUARANTINED_OF, deadline).await?;
+    let bound = FIRST_QUARANTINED_OF.bind().value(&runs).finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let first = rows
+        .first()
+        .map(|row| column(row, &FIRST_QUARANTINED_OF, "id"))
+        .transpose()?;
+    Ok(first)
+}
+
 /// The version ids of a version filter: `None` for every version.
 async fn version_ids(
     conn: &mut crate::db::PooledConnection,
@@ -357,7 +393,7 @@ async fn version_ids(
 }
 
 /// Where a page starts: after its cursor, or before every row (reason 0 is
-/// below every stored reason, whose CHECK is 1 to 16, so the row comparison
+/// below every stored reason, whose CHECK is 1 to 19, so the row comparison
 /// passes every row whatever the other three values are).
 struct PageStart {
     reason: i16,
@@ -425,29 +461,30 @@ fn page_of(
     })
 }
 
-/// One row of a page.
+/// One row of a page. Pure.
 ///
-/// Panics (defects, with the run and the cause): an absent run row, a run row
-/// that is not in a quarantined state or holds another quarantine, a stored
-/// detail whose reason is not the row's reason.
+/// Errors: a column that does not decode; an absent run row, a run row that is
+/// not in a quarantined state or holds another quarantine, a stored detail
+/// whose reason is not the row's reason ([`BrokerError::ReadContract`]).
 fn listed_run(statement: &TypedStatement, row: &Row) -> Result<QuarantinedRun, BrokerError> {
     let run_id: Uuid = column(row, statement, "workflow_run_id")?;
     let event_seq: i64 = column(row, statement, "quarantine_event_seq")?;
     let reason_code: i16 = column(row, statement, "quarantine_reason")?;
-    let reason = QuarantineReason::from_db_code(reason_code).unwrap_or_else(|| {
-        panic!("quarantine {event_seq} of workflow run {run_id}: reason code {reason_code} is outside its CHECK")
-    });
+    let quarantine = || format!("quarantine {event_seq} of workflow run {run_id}");
+    let reason = QuarantineReason::from_db_code(reason_code)
+        .ok_or_else(|| ContractBreach::outside_its_set(quarantine(), "reason", reason_code))?;
     let state_code: Option<i16> = column(row, statement, "state")?;
     let run_event_seq: Option<i64> = column(row, statement, "run_quarantine_event_seq")?;
-    let Some(state_code) = state_code else {
-        panic!("quarantine {event_seq} of workflow run {run_id} has no run row")
-    };
-    assert_eq!(
-        run_event_seq,
-        Some(event_seq),
-        "workflow run {run_id} holds quarantine {run_event_seq:?}, while its current quarantine row names {event_seq}"
-    );
-    let state = quarantined_state(run_id, state_code);
+    let state_code =
+        state_code.ok_or_else(|| ContractBreach::fact_missing(quarantine(), "run row"))?;
+    if run_event_seq != Some(event_seq) {
+        return Err(ContractBreach::impossible(
+            quarantine(),
+            format!("it is the current one, and the run row names {run_event_seq:?}"),
+        )
+        .into());
+    }
+    let state = quarantined_state(run_id, state_code)?;
     let stored: Vec<u8> = column(row, statement, "quarantine_detail")?;
     let detail = QuarantineDetail::decode(&stored).map_err(|cause| {
         BrokerError::RowDecode(RowDecodeError::Shape {
@@ -455,11 +492,16 @@ fn listed_run(statement: &TypedStatement, row: &Row) -> Result<QuarantinedRun, B
             reason: format!("workflow run {run_id}: {cause}"),
         })
     })?;
-    assert_eq!(
-        detail.reason(),
-        reason,
-        "workflow run {run_id}: the stored detail of quarantine {event_seq} is of another reason than its row"
-    );
+    if detail.reason() != reason {
+        return Err(ContractBreach::impossible(
+            quarantine(),
+            format!(
+                "its row has the reason {reason:?} and its stored detail {:?}",
+                detail.reason()
+            ),
+        )
+        .into());
+    }
     Ok(QuarantinedRun {
         run: WorkflowRunLocation {
             workflow_run_id: run_id,
@@ -513,17 +555,21 @@ fn stored_pause_reason(
     }
 }
 
-/// The quarantined state of a listed run's state code.
+/// The quarantined state of a listed run's state code. Pure.
 ///
-/// Panics (a defect): a code that is no run state, or a state that is not
-/// quarantined while its current quarantine row exists.
-fn quarantined_state(run_id: Uuid, code: i16) -> QuarantinedState {
+/// Errors: a code that is no run state, or a state that is not quarantined
+/// while its current quarantine row exists.
+fn quarantined_state(run_id: Uuid, code: i16) -> Result<QuarantinedState, ContractBreach> {
+    let run = || format!("workflow run {run_id}");
     let state = WorkflowRunState::from_db_code(code)
-        .unwrap_or_else(|| panic!("workflow run {run_id}: state code {code} is no run state"));
+        .ok_or_else(|| ContractBreach::outside_its_set(run(), "state", code))?;
     match QuarantineStanding::of(state) {
-        QuarantineStanding::Quarantined(quarantined) => quarantined,
+        QuarantineStanding::Quarantined(quarantined) => Ok(quarantined),
         QuarantineStanding::RunsWakeUps(_) | QuarantineStanding::Ended(_) => {
-            panic!("workflow run {run_id} is {state:?} while its current quarantine row exists")
+            Err(ContractBreach::impossible(
+                run(),
+                format!("it is {state:?} and has a current quarantine row"),
+            ))
         }
     }
 }

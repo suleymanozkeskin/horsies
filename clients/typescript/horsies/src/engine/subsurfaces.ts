@@ -81,6 +81,7 @@ import type {
   NativeNoticeAnswer,
   NativeNoticeInvocation,
   NativeSegmentLimit,
+  NativeWebVerdict,
 } from "./bridge.ts";
 import type {
   DefinitionsInternal,
@@ -105,6 +106,8 @@ import {
 } from "./ids.ts";
 import { makeOutcome } from "../api/outcomes.ts";
 import type { LedgerSlot } from "../api/outcomes.ts";
+import { firstRefusedArgument } from "./call_arguments.ts";
+import type { CheckedArguments } from "./call_arguments.ts";
 import { firstTextNotUtf8 } from "./text_utf8.ts";
 import { HorsiesDefect, isWireReason, makeInvalidCall, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
@@ -145,6 +148,7 @@ import type {
   ReplayCouldNotTestGroup,
   ReplayQuarantineGroup,
   ReplayReport,
+  Retention,
   RunEndKind,
   RunFilter as RunFilterType,
   RunFilterApi,
@@ -335,6 +339,20 @@ export function decodeFeedEventJson(rawJson: string): FeedEvent {
   return decodeFeedEventRaw(parsed);
 }
 
+/** Gives the event `eventJson` to a notice handler of the program (`app.ops.onNotice`). A handler that throws, and an
+ * `async` handler whose promise rejects, is a failure of the handler: the core counts it and logs it, and the handler
+ * takes its next event. */
+export async function runNoticeHandler(handler: (event: FeedEvent) => void | Promise<void>, eventJson: string): Promise<NativeNoticeAnswer> {
+  try {
+    // The type of a handler of the program takes an `async` function too: its promise is a part of the call.
+    await handler(decodeFeedEventJson(eventJson));
+
+    return { ok: true };
+  } catch (cause) {
+    return { ok: false, message: cause instanceof Error ? cause.message : String(cause) };
+  }
+}
+
 /** Decode a raw wire JSON notice (from `read_history`) into a v9 `WorkflowRunEvent`. */
 export function decodeWorkflowRunEventRaw(rawWire: WireJson): WorkflowRunEvent {
   const decoded = decodeEvent(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ rawWire as unknown as EventWireValue);
@@ -355,6 +373,7 @@ export function decodeWorkflowRunEventRaw(rawWire: WireJson): WorkflowRunEvent {
 
 interface WireRunSummaryLike {
   readonly run: { readonly kind: "task" | "workflow"; readonly id: string };
+  readonly form: "TASK" | "DURABLE_FUNCTION" | "GRAPH";
   readonly name: string;
   readonly pauseReason: PauseReason | null;
   readonly workflowVersion: number | null;
@@ -371,21 +390,9 @@ interface WireRunSummaryLike {
   } | null;
 }
 
-/** The workflow form of a registered workflow name and version, or `undefined` when this build registers none. */
-export type WorkflowFormLookup = (name: string, version: number | null) => "DURABLE_FUNCTION" | "GRAPH" | undefined;
-
-/** The lookup over the implementations of `definitions`. The core's run summary names no form, so a workflow that
- * this build does not register has no known form: listing its run is a defect. */
-export function workflowFormLookup(definitions: Definitions): WorkflowFormLookup {
-  // SAFETY: a `Definitions` value is built by this package with its internal fields.
-  const internal = definitions as unknown as DefinitionsInternal;
-  const workflows = internal._workflows;
-
-  return (name, version) =>
-    workflows.find((w) => w.name === name && (version === null || w.version === version))?._kind;
-}
-
-function decodeRunSummary(item: WireRunSummaryLike, formOf: WorkflowFormLookup): RunSummary {
+/** One run of a list. The core gives the form of the run, so the list also shows a run whose workflow this build does
+ * not register. */
+function decodeRunSummary(item: WireRunSummaryLike): RunSummary {
   let quarantine: Quarantine | undefined;
 
   if (item.quarantine !== null) {
@@ -411,20 +418,14 @@ function decodeRunSummary(item: WireRunSummaryLike, formOf: WorkflowFormLookup):
     };
   }
 
-  if (item.run.kind !== "workflow" || item.state.kind !== "workflow" || item.workflowVersion === null) {
-    throw new HorsiesDefect("ops.listRuns", "the core listed a run whose kind, state and version do not agree");
-  }
-
-  const form = formOf(item.name, item.workflowVersion);
-
-  if (form === undefined) {
-    throw new HorsiesDefect("ops.listRuns", `core fact missing: the core listed a run of workflow ${item.name}, which this build does not register, so its form is unknown`);
+  if (item.run.kind !== "workflow" || item.state.kind !== "workflow" || item.workflowVersion === null || item.form === "TASK") {
+    throw new HorsiesDefect("ops.listRuns", "the core listed a run whose kind, form, state and version do not agree");
   }
 
   return {
     kind: "WORKFLOW",
     run: makeWorkflowRunIdFromUuid(item.run.id),
-    form,
+    form: item.form,
     name: item.name,
     workflowVersion: item.workflowVersion,
     state: workflowRunStatus(
@@ -456,12 +457,33 @@ export function appliedOutcome(
   return makeOutcome("ALREADY_IN_TARGET_STATE", {}, ledger, "command");
 }
 
+/** The outcome kind of a call of a surface that the core refused. */
+export type SurfaceNotKind =
+  | "NOT_APPLIED"
+  | "NOT_CREATED"
+  | "NOT_FIRED"
+  | "NOT_READ"
+  | "NOT_REGISTERED"
+  | "NOT_REMOVED"
+  | "NOT_CHECKED"
+  | "NOT_TESTED"
+  | "OUTBOX_NOT_INSTALLED";
+
+/** The outcome kind of a write of a surface whose reply was lost. */
+export type SurfaceMaybeKind =
+  | "MAYBE_APPLIED"
+  | "MAYBE_CREATED"
+  | "MAYBE_FIRED"
+  | "MAYBE_REGISTERED"
+  | "MAYBE_REMOVED"
+  | "MAYBE_READ";
+
 /**
  * The expected `LostReply.retry` value for a subsurface `MAYBE_...` outcome.
  * Commands and schedule create/fire use the core's unkeyed command record (`ONLY_AS_REPEAT`);
  * feed writes use `OutcomeUnknownCallAgain` (`SAME_CALL_AGAIN`).
  */
-function expectedMaybeRetry(maybeKind: string, subject: string): "ONLY_AS_REPEAT" | "SAME_CALL_AGAIN" {
+function expectedMaybeRetry(maybeKind: SurfaceMaybeKind): "ONLY_AS_REPEAT" | "SAME_CALL_AGAIN" {
   switch (maybeKind) {
     case "MAYBE_APPLIED":
     case "MAYBE_CREATED":
@@ -471,8 +493,6 @@ function expectedMaybeRetry(maybeKind: string, subject: string): "ONLY_AS_REPEAT
     case "MAYBE_REMOVED":
     case "MAYBE_READ":
       return "SAME_CALL_AGAIN";
-    default:
-      throw new HorsiesDefect(subject, `unknown maybe outcome kind ${maybeKind}`);
   }
 }
 
@@ -484,8 +504,8 @@ function expectedMaybeRetry(maybeKind: string, subject: string): "ONLY_AS_REPEAT
  */
 export function failedOutcome(
   refusal: WireRefusal,
-  notKind: string,
-  maybeKind: string | undefined,
+  notKind: SurfaceNotKind,
+  maybeKind: SurfaceMaybeKind | undefined,
   ledger: LedgerSlot,
   subject: string,
 ): never {
@@ -505,7 +525,7 @@ export function failedOutcome(
       throw new HorsiesDefect(subject, "the core lost the reply of a call that writes nothing");
     }
 
-    const expected = expectedMaybeRetry(maybeKind, subject);
+    const expected = expectedMaybeRetry(maybeKind);
 
     if (refusal.retry !== expected) {
       throw new HorsiesDefect(
@@ -584,6 +604,22 @@ function extractWireFilter(filter: RunFilterType): ListRunsReqFilter {
   }
 
   return internal._wireFilter;
+}
+
+/** The name of the task or the workflow whose runs the filter asks for, or `undefined` for a filter that has no name. */
+function targetNameOf(filter: ListRunsReqFilter): string | undefined {
+  switch (filter.kind) {
+    case "task_runs":
+    case "live_task_runs":
+    case "workflow_runs":
+    case "quarantined":
+    case "not_completed_workflow_runs":
+      return "name" in filter.target ? filter.target.name : undefined;
+    case "children_of":
+    case "steps_of":
+    case "reruns_of":
+      return undefined;
+  }
 }
 
 function toTaskTarget(
@@ -780,6 +816,24 @@ function parseSchedulePatternDoc(pattern: SchedulePattern): WireJson {
   return JSON.parse(internal._patternJson) as WireJson;
 }
 
+/** The texts and the counts of a schedule that a call checks before it is built. */
+function scheduleArguments(declaration: {
+  readonly name: string;
+  readonly reason: string;
+  readonly timezone: string;
+  readonly catchUp: number;
+  readonly priority?: number | undefined;
+  readonly retention?: Retention | undefined;
+}): CheckedArguments {
+  // SAFETY: a retention is made by `Retention`, which builds a `RetentionInternal`.
+  const retention = declaration.retention as RetentionInternal | undefined;
+
+  return {
+    texts: { name: declaration.name, reason: declaration.reason, timezone: declaration.timezone },
+    counts: { catchUp: declaration.catchUp, priority: declaration.priority, retention: retention?._days },
+  };
+}
+
 export function createSchedules(
   client: NativeCoreClient,
   _options: { readonly valueCodec?: ValueCodec | undefined },
@@ -787,11 +841,11 @@ export function createSchedules(
 ): Schedules {
   return {
     async create(declaration) {
-      const notUtf8 = firstTextNotUtf8({ name: declaration.name, reason: declaration.reason });
+      const refused = firstRefusedArgument(scheduleArguments(declaration));
 
-      if (notUtf8 !== undefined) {
+      if (refused !== undefined) {
         return failedOutcome(
-          makeInvalidCall("TEXT_NOT_UTF8", "CREATE_SCHEDULE", notUtf8.message, notUtf8.field),
+          makeInvalidCall(refused.code, "CREATE_SCHEDULE", refused.message, refused.field),
           "NOT_CREATED",
           "MAYBE_CREATED",
           ledger,
@@ -888,11 +942,11 @@ export function createSchedules(
     },
 
     async change(declaration) {
-      const notUtf8 = firstTextNotUtf8({ name: declaration.name, reason: declaration.reason });
+      const refused = firstRefusedArgument(scheduleArguments(declaration));
 
-      if (notUtf8 !== undefined) {
+      if (refused !== undefined) {
         return failedOutcome(
-          makeInvalidCall("TEXT_NOT_UTF8", "CHANGE_SCHEDULE", notUtf8.message, notUtf8.field),
+          makeInvalidCall(refused.code, "CHANGE_SCHEDULE", refused.message, refused.field),
           "NOT_APPLIED",
           "MAYBE_APPLIED",
           ledger,
@@ -1143,11 +1197,11 @@ export function createSchedules(
     },
 
     async fires(name, options) {
-      const notUtf8 = firstTextNotUtf8({ name });
+      const refused = firstRefusedArgument({ texts: { name }, counts: { pageSize: options.pageSize } });
 
-      if (notUtf8 !== undefined) {
+      if (refused !== undefined) {
         return failedOutcome(
-          makeInvalidCall("TEXT_NOT_UTF8", "SCHEDULE_FIRES", notUtf8.message, notUtf8.field),
+          makeInvalidCall(refused.code, "SCHEDULE_FIRES", refused.message, refused.field),
           "NOT_READ",
           undefined,
           ledger,
@@ -1339,16 +1393,18 @@ function encodeLimitKey(
   return { kind: "creating_run", run: { kind: "workflow", id: workflowRunIdToUuid(key) } };
 }
 
-/** The limits of the app: `definitions` names the form of each workflow run that a limit lists; `ledger` is the body
- * ledger of an app inside a body (`undefined` outside a body). */
-export function createLimits(client: NativeCoreClient, definitions: Definitions, ledger: LedgerSlot): Limits {
+/** The limits of the app; `ledger` is the body ledger of an app inside a body (`undefined` outside a body). */
+export function createLimits(client: NativeCoreClient, ledger: LedgerSlot): Limits {
   return {
     async setMaxOpen(name, options) {
-      const notUtf8 = firstTextNotUtf8({ name, reason: options.reason });
+      const refused = firstRefusedArgument({
+        texts: { name, reason: options.reason },
+        counts: { maxOpen: options.maxOpen },
+      });
 
-      if (notUtf8 !== undefined) {
+      if (refused !== undefined) {
         return failedOutcome(
-          makeInvalidCall("TEXT_NOT_UTF8", "SET_MAX_OPEN", notUtf8.message, notUtf8.field),
+          makeInvalidCall(refused.code, "SET_MAX_OPEN", refused.message, refused.field),
           "NOT_APPLIED",
           "MAYBE_APPLIED",
           ledger,
@@ -1417,11 +1473,14 @@ export function createLimits(client: NativeCoreClient, definitions: Definitions,
     },
 
     async listRuns(name, options) {
-      const notUtf8 = firstTextNotUtf8({ name, key: typeof options.key === "string" ? options.key : undefined });
+      const refused = firstRefusedArgument({
+        texts: { name, key: typeof options.key === "string" ? options.key : undefined },
+        counts: { pageSize: options.pageSize },
+      });
 
-      if (notUtf8 !== undefined) {
+      if (refused !== undefined) {
         return failedOutcome(
-          makeInvalidCall("TEXT_NOT_UTF8", "LIMIT_RUNS", notUtf8.message, notUtf8.field),
+          makeInvalidCall(refused.code, "LIMIT_RUNS", refused.message, refused.field),
           "NOT_READ",
           undefined,
           ledger,
@@ -1447,7 +1506,7 @@ export function createLimits(client: NativeCoreClient, definitions: Definitions,
       }
 
       const ans = decodeListLimitRunsAnswer(reply.meta, reply.values);
-      const items: RunSummary[] = ans.runs.map((r) => decodeRunSummary(r.summary, workflowFormLookup(definitions)));
+      const items: RunSummary[] = ans.runs.map((r) => decodeRunSummary(r.summary));
 
       const page: RunPage = {
         items,
@@ -1668,7 +1727,7 @@ function segmentLimitsOf(definitions: Definitions): readonly NativeSegmentLimit[
 
   for (const workflow of internal._workflows) {
     if (workflow._kind === "DURABLE_FUNCTION") {
-      // SAFETY: a workflow of the kind DURABLE_FUNCTION holds a durable function definition of this package.
+      // SAFETY: the definition of a workflow of the kind `DURABLE_FUNCTION` is a durable function definition.
       const durable = workflow._definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
 
       limits.push({ name: durable.name, version: durable.version, stepLimit: durable._maxStepsPerSegment });
@@ -1676,6 +1735,23 @@ function segmentLimitsOf(definitions: Definitions): readonly NativeSegmentLimit[
   }
 
   return limits;
+}
+
+/** The verdicts for a request of a route that needs `access`. The program that serves the web interface decides who
+ * reaches it, so a view is allowed; a command is allowed when the interface allows commands. Defect: an access that this
+ * client does not know. Pure. */
+export function webVerdictsOf(access: string, allowCommands: boolean): { readonly view: NativeWebVerdict; readonly act: NativeWebVerdict } {
+  switch (access) {
+    case "PUBLIC":
+      return { view: "NOT_ASKED", act: "NOT_ASKED" };
+    case "VIEW":
+      return { view: "ALLOWED", act: "NOT_ASKED" };
+    case "VIEW_REPORT_ACT":
+    case "VIEW_AND_ACT":
+      return { view: "ALLOWED", act: allowCommands ? "ALLOWED" : "REFUSED" };
+    default:
+      throw new HorsiesDefect("webUi.handle", `core fact unknown: a route needs the access ${JSON.stringify(access)}`);
+  }
 }
 
 export function createWebUi(
@@ -1708,19 +1784,7 @@ export function createWebUi(
         handler.routeAccess(request.method, pathOnly),
       );
 
-      let viewVerdict: string;
-      let actVerdict: string;
-
-      if (access.kind === "PUBLIC") {
-        viewVerdict = "NOT_ASKED";
-        actVerdict = "NOT_ASKED";
-      } else if (access.kind === "VIEW") {
-        viewVerdict = "ALLOWED";
-        actVerdict = "NOT_ASKED";
-      } else {
-        viewVerdict = "ALLOWED";
-        actVerdict = options.allowCommands ? "ALLOWED" : "REFUSED";
-      }
+      const verdicts = webVerdictsOf(access.kind, options.allowCommands);
 
       const intentHeader = findHeaderCaseInsensitive(request.headers, "x-horsies-intent");
       const contentType = findHeaderCaseInsensitive(request.headers, "content-type");
@@ -1734,8 +1798,8 @@ export function createWebUi(
           ...(contentType !== null ? { contentType } : {}),
           body: request.body,
           basePath: "",
-          viewVerdict,
-          actVerdict,
+          viewVerdict: verdicts.view,
+          actVerdict: verdicts.act,
         }),
       );
 
@@ -1797,8 +1861,25 @@ export function createOps(
 
   return {
     async listRuns(filter, pageOptions) {
+      const wireFilter = extractWireFilter(filter);
+
+      const refused = firstRefusedArgument({
+        texts: { filter: targetNameOf(wireFilter) },
+        counts: { pageSize: pageOptions.pageSize },
+      });
+
+      if (refused !== undefined) {
+        return failedOutcome(
+          makeInvalidCall(refused.code, "LIST_RUNS", refused.message, refused.field),
+          "NOT_READ",
+          undefined,
+          ledger,
+          "ops.listRuns",
+        );
+      }
+
       const call = encodeListRuns({
-        filter: extractWireFilter(filter),
+        filter: wireFilter,
         pageSize: pageOptions.pageSize,
         after: pageOptions.after?.toText() ?? null,
       });
@@ -1813,7 +1894,7 @@ export function createOps(
       }
 
       const ans = decodeListRunsAnswer(reply.meta, reply.values);
-      const items: RunSummary[] = ans.items.map((item) => decodeRunSummary(item, workflowFormLookup(_definitions)));
+      const items: RunSummary[] = ans.items.map((item) => decodeRunSummary(item));
 
       const page: RunPage = {
         items,
@@ -1912,6 +1993,18 @@ export function createOps(
     },
 
     async drainWorker(worker, drainOptions) {
+      const refused = firstRefusedArgument({ texts: { reason: drainOptions.reason } });
+
+      if (refused !== undefined) {
+        return failedOutcome(
+          makeInvalidCall(refused.code, "DRAIN_WORKER", refused.message, refused.field),
+          "NOT_APPLIED",
+          "MAYBE_APPLIED",
+          ledger,
+          "ops.drainWorker",
+        );
+      }
+
       const call = encodeDrainWorker({
         worker: worker.toText(),
         reason: drainOptions.reason,
@@ -1930,11 +2023,11 @@ export function createOps(
     },
 
     async registeredWorkflow(name, wfOptions) {
-      const notUtf8 = firstTextNotUtf8({ name });
+      const refused = firstRefusedArgument({ texts: { name }, counts: { version: wfOptions?.version } });
 
-      if (notUtf8 !== undefined) {
+      if (refused !== undefined) {
         return failedOutcome(
-          makeInvalidCall("TEXT_NOT_UTF8", "REGISTERED_WORKFLOW", notUtf8.message, notUtf8.field),
+          makeInvalidCall(refused.code, "REGISTERED_WORKFLOW", refused.message, refused.field),
           "NOT_READ",
           undefined,
           ledger,
@@ -2003,7 +2096,12 @@ export function createOps(
       const ans = decodeCheckLiveAnswer(reply.meta, reply.values);
 
       if (ans.kind === "passed") {
-        return makeOutcome("LIVE_CHECK_PASSED", { installation: ans.installation }, ledger, "ops.checkLive");
+        return makeOutcome(
+          "LIVE_CHECK_PASSED",
+          { installation: ans.installation, shortSamples: ans.shortSamples },
+          ledger,
+          "ops.checkLive",
+        );
       }
 
       const problems: ConfigProblem[] = ans.problems.map((p) => ({
@@ -2025,13 +2123,29 @@ export function createOps(
 
       return makeOutcome(
         "LIVE_CHECK_FOUND_PROBLEMS",
-        { problems: [first, ...problems.slice(1)] as const, installation: ans.installation },
+        {
+          problems: [first, ...problems.slice(1)] as const,
+          installation: ans.installation,
+          shortSamples: ans.shortSamples,
+        },
         ledger,
         "ops.checkLive",
       );
     },
 
     async installOutbox(database): Promise<OutboxInstallOutcome> {
+      const refused = firstRefusedArgument({ texts: { database } });
+
+      if (refused !== undefined) {
+        return failedOutcome(
+          makeInvalidCall(refused.code, "INSTALL_OUTBOX", refused.message, refused.field),
+          "OUTBOX_NOT_INSTALLED",
+          undefined,
+          ledger,
+          "ops.installOutbox",
+        );
+      }
+
       const call = encodeInstallOutbox({ database });
 
       const reply = await unwrapAsync("ops.installOutbox", () =>
@@ -2053,6 +2167,18 @@ export function createOps(
     },
 
     async replayTest(replayOptions) {
+      const refused = firstRefusedArgument({ counts: { maxRuns: replayOptions.maxRuns } });
+
+      if (refused !== undefined) {
+        return failedOutcome(
+          makeInvalidCall(refused.code, "REPLAY_TEST", refused.message, refused.field),
+          "NOT_TESTED",
+          undefined,
+          ledger,
+          "ops.replayTest",
+        );
+      }
+
       if (options.replayTestFn !== undefined) {
         return options.replayTestFn(replayOptions.maxRuns);
       }
@@ -2114,20 +2240,9 @@ export function createOps(
 
       const name = `notice_handler_${noticeCount + 1}`;
 
-      const wrapped = wrapNativeCallback<NativeNoticeInvocation, NativeNoticeAnswer>((inv) => {
-        try {
-          const event = decodeFeedEventJson(inv.eventJson);
-
-          handler(event);
-
-          return { ok: true };
-        } catch (err) {
-          return {
-            ok: false,
-            message: err instanceof Error ? err.message : String(err),
-          };
-        }
-      });
+      const wrapped = wrapNativeCallback<NativeNoticeInvocation, NativeNoticeAnswer>((inv) =>
+        runNoticeHandler(handler, inv.eventJson),
+      );
 
       unwrapSync("ops.onNotice", () => client.registerNoticeHandler(name, wrapped));
       noticeCount += 1;

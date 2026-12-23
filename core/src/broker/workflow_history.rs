@@ -33,15 +33,19 @@ use std::collections::HashMap;
 
 use chrono::{DateTime, Utc};
 use tokio_postgres::types::ToSql;
+use uuid::Uuid;
 
 use crate::broker::core_rows::{checkout_batch, query_unnamed_in, roll_back, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
-    WorkflowAbsenceReason, WorkflowReadError, WorkflowReadOutcome, WorkflowRunLocation,
-    WorkflowStepKind,
+    is_valid_workflow_uuid, look_up_run_in, RunLookup, WorkflowAbsenceReason, WorkflowReadError,
+    WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation, WorkflowStepKind,
 };
 use crate::catalog::{ChildProcessExitKind, WakeUpEndCode, WorkflowEventKind};
-use crate::db::{CorePool, IsolationLevel, ParameterType, Row, TypedStatement, WorkDeadline};
+use crate::core::value_codec::ValueCodec;
+use crate::db::{
+    CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
+};
 use crate::workflow_engine::signals::{workflow_run_leaves_in, WorkflowRunLeaves};
 
 static HISTORY_CHECKOUT: TypedStatement =
@@ -138,6 +142,8 @@ pub struct SignalRow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WakeUpRow {
     pub generation: i64,
+    /// The span of the wake-up: each step that it recorded names it.
+    pub span_id: i64,
     pub began_at: DateTime<Utc>,
     pub ended_at: DateTime<Utc>,
     pub worker_id: i32,
@@ -156,6 +162,16 @@ pub struct StateEventRow {
     pub code: i16,
 }
 
+/// The version with which a run started, as its stored events show it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StartedVersion {
+    /// No version move changed the run: its row holds the version.
+    InTheRunRow,
+    /// The version that the first version move of the run replaced. The run
+    /// row holds the version that the run has now.
+    ReplacedByFirstMove(i16),
+}
+
 /// The rows of one page of the history of a run, each source after the
 /// position that the page names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -167,6 +183,7 @@ pub struct HistorySourceRows {
     pub wake_ups: Vec<WakeUpRow>,
     /// Every state change and quarantine event of the run, in seq order.
     pub state_events: Vec<StateEventRow>,
+    pub started_version: StartedVersion,
 }
 
 /// How a source is cut after a position.
@@ -248,6 +265,61 @@ fn col<'a, T: tokio_postgres::types::FromSql<'a>>(
     })
 }
 
+/// A run and one page of its history sources, as of one moment.
+pub(crate) struct RunHistory {
+    pub(crate) detail: WorkflowRunDetail,
+    pub(crate) sources: HistorySourceRows,
+}
+
+/// Reads the run `workflow_run_id` and one page of its history sources, after
+/// `after`, in one snapshot. A run can end while a caller reads it: its row
+/// and its events then both hold the end, or neither does.
+///
+/// Reads only. Each list holds at most `size + 1` rows. `Absent`: the run was
+/// not found, or retention dropped it.
+///
+/// Errors: [`WorkflowReadError`] for a failed statement, a row outside its
+/// check, or a value that `codec` cannot decode.
+pub(crate) async fn read_run_history(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    after: Option<HistoryPosition>,
+    size: usize,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<WorkflowReadOutcome<RunHistory>, WorkflowReadError> {
+    if !is_valid_workflow_uuid(workflow_run_id) {
+        return Ok(WorkflowReadOutcome::Absent(
+            WorkflowAbsenceReason::RunNotFound,
+        ));
+    }
+    let deadline = pool.caller_work_deadline();
+    let mut conn = checkout_batch(pool, &HISTORY_CHECKOUT, deadline).await?;
+    let mut tx = conn
+        .begin(IsolationLevel::RepeatableRead, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let run = match look_up_run_in(&mut tx, log, workflow_run_id, None, codec, deadline).await? {
+        RunLookup::Found(run) => run,
+        RunLookup::NotInLeaves(missing) => {
+            roll_back(tx, deadline).await?;
+            let reason = missing.reason(&mut conn, log, deadline).await?;
+            return Ok(WorkflowReadOutcome::Absent(reason));
+        }
+    };
+    let sources = read_sources_in(&mut tx, log, run.location(), after, size, deadline).await?;
+    roll_back(tx, deadline).await?;
+    match sources {
+        Some(sources) => Ok(WorkflowReadOutcome::Found(RunHistory {
+            detail: run.into_detail(codec)?,
+            sources,
+        })),
+        None => Ok(WorkflowReadOutcome::Absent(
+            WorkflowAbsenceReason::RunDroppedByRetention,
+        )),
+    }
+}
+
 /// Reads one page of the history sources of the run at `location`, after
 /// `after`, in one snapshot.
 ///
@@ -269,30 +341,41 @@ pub async fn read_history_sources(
         .begin(IsolationLevel::RepeatableRead, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let Some(leaves) = workflow_run_leaves_in(&mut tx, log, location, deadline).await? else {
-        roll_back(tx, deadline).await?;
-        return Ok(WorkflowReadOutcome::Absent(
-            WorkflowAbsenceReason::RunDroppedByRetention,
-        ));
+    let sources = read_sources_in(&mut tx, log, location, after, size, deadline).await?;
+    roll_back(tx, deadline).await?;
+    Ok(match sources {
+        Some(sources) => WorkflowReadOutcome::Found(sources),
+        None => WorkflowReadOutcome::Absent(WorkflowAbsenceReason::RunDroppedByRetention),
+    })
+}
+
+/// Reads one page of the history sources in the snapshot of `tx`. `None`: the
+/// leaves of the run are gone.
+async fn read_sources_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: WorkflowRunLocation,
+    after: Option<HistoryPosition>,
+    size: usize,
+    deadline: WorkDeadline,
+) -> Result<Option<HistorySourceRows>, WorkflowReadError> {
+    let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
+        return Ok(None);
     };
     let limit = i64::try_from(size.saturating_add(1)).unwrap_or(i64::MAX);
-    let read = async {
-        let events = read_events(&mut tx, log, &leaves, location, after, limit, deadline).await?;
-        let signals = read_signals(&mut tx, log, &leaves, location, after, limit, deadline).await?;
-        let wake_ups =
-            read_wake_ups(&mut tx, log, &leaves, location, after, limit, deadline).await?;
-        let state_events = read_state_events(&mut tx, log, &leaves, location, deadline).await?;
-        Ok::<_, WorkflowReadError>(HistorySourceRows {
-            location,
-            events,
-            signals,
-            wake_ups,
-            state_events,
-        })
-    }
-    .await;
-    roll_back(tx, deadline).await?;
-    read.map(WorkflowReadOutcome::Found)
+    let events = read_events(tx, log, &leaves, location, after, limit, deadline).await?;
+    let signals = read_signals(tx, log, &leaves, location, after, limit, deadline).await?;
+    let wake_ups = read_wake_ups(tx, log, &leaves, location, after, limit, deadline).await?;
+    let (state_events, started_version) =
+        read_state_events(tx, log, &leaves, location, deadline).await?;
+    Ok(Some(HistorySourceRows {
+        location,
+        events,
+        signals,
+        wake_ups,
+        state_events,
+        started_version,
+    }))
 }
 
 /// Runs `sql` with the run, the class, the limit and the keyset values.
@@ -422,60 +505,84 @@ async fn read_wake_ups(
     let Some(keyset) = Keyset::of(after, HistorySource::WakeUp) else {
         return Ok(Vec::new());
     };
-    let wake_ups = leaves.events.replacen(
-        "horsies_workflow_run_events",
-        "horsies_workflow_run_wake_ups",
-        1,
-    );
     let (condition, types) = keyset.condition("w.ended_at", "w.wake_up_generation", 4);
     let sql = format!(
-        "SELECT w.wake_up_generation, w.began_at, w.ended_at, w.worker_id, w.steps_recorded, \
+        "SELECT w.wake_up_generation, w.span_id, w.began_at, w.ended_at, w.worker_id, w.steps_recorded, \
                 w.ended_how, w.exit_kind, w.exit_value \
-         FROM horsies.{wake_ups} w \
+         FROM horsies.{} w \
          WHERE w.workflow_run_id = $1 AND w.retention_class_id = $2{condition} \
-         ORDER BY w.ended_at, w.wake_up_generation LIMIT $3"
+         ORDER BY w.ended_at, w.wake_up_generation LIMIT $3",
+        leaves.wake_ups
     );
     let rows = run_keyset_query(
         tx, log, STMT, &sql, location, limit, &keyset, types, deadline,
     )
     .await?;
-    rows.iter()
-        .map(|row| {
-            let how_raw: i16 = col(row, STMT, "ended_how")?;
-            let ended_how = WakeUpEndCode::from_db_code(how_raw)
-                .ok_or_else(|| shape(STMT, format!("unknown ended_how {how_raw}")))?;
-            let kind_raw: Option<i16> = col(row, STMT, "exit_kind")?;
-            let exit_kind = kind_raw
-                .map(|code| {
-                    ChildProcessExitKind::from_db_code(code)
-                        .ok_or_else(|| shape(STMT, format!("unknown exit_kind {code}")))
-                })
-                .transpose()?;
-            Ok(WakeUpRow {
-                generation: col(row, STMT, "wake_up_generation")?,
-                began_at: col(row, STMT, "began_at")?,
-                ended_at: col(row, STMT, "ended_at")?,
-                worker_id: col(row, STMT, "worker_id")?,
-                steps_recorded: col(row, STMT, "steps_recorded")?,
-                ended_how,
-                exit_kind,
-                exit_value: col(row, STMT, "exit_value")?,
-            })
-        })
-        .collect()
+    rows.iter().map(|row| wake_up_row(row, STMT)).collect()
 }
 
+/// The wake-up of a row of `statement`, which selects the columns of
+/// [`WakeUpRow`] by their names.
+pub(crate) fn wake_up_row(
+    row: &Row,
+    statement: &'static str,
+) -> Result<WakeUpRow, WorkflowReadError> {
+    let how_raw: i16 = col(row, statement, "ended_how")?;
+    let ended_how = WakeUpEndCode::from_db_code(how_raw)
+        .ok_or_else(|| shape(statement, format!("unknown ended_how {how_raw}")))?;
+    let kind_raw: Option<i16> = col(row, statement, "exit_kind")?;
+    let exit_kind = kind_raw
+        .map(|code| {
+            ChildProcessExitKind::from_db_code(code)
+                .ok_or_else(|| shape(statement, format!("unknown exit_kind {code}")))
+        })
+        .transpose()?;
+    Ok(WakeUpRow {
+        span_id: col(row, statement, "span_id")?,
+        generation: col(row, statement, "wake_up_generation")?,
+        began_at: col(row, statement, "began_at")?,
+        ended_at: col(row, statement, "ended_at")?,
+        worker_id: col(row, statement, "worker_id")?,
+        steps_recorded: col(row, statement, "steps_recorded")?,
+        ended_how,
+        exit_kind,
+        exit_value: col(row, statement, "exit_value")?,
+    })
+}
+
+/// The version that the version move `row` replaced.
+fn replaced_version(
+    row: &Row,
+    statement: &'static str,
+) -> Result<StartedVersion, WorkflowReadError> {
+    let version: Option<i16> = col(row, statement, "replaced_version")?;
+    version
+        .map(StartedVersion::ReplacedByFirstMove)
+        .ok_or_else(|| {
+            let reason = "a version move replaced no registered version";
+            shape(statement, reason.to_owned())
+        })
+}
+
+/// Reads the events that change what the run is, over the whole run: every
+/// state change and quarantine, in seq order, and the version that its first
+/// version move replaced. The data of a move starts with the id of that
+/// version (four bytes, most significant first).
 async fn read_state_events(
     tx: &mut crate::db::Transaction<'_>,
     log: StatementLog,
     leaves: &WorkflowRunLeaves,
     location: WorkflowRunLocation,
     deadline: WorkDeadline,
-) -> Result<Vec<StateEventRow>, WorkflowReadError> {
+) -> Result<(Vec<StateEventRow>, StartedVersion), WorkflowReadError> {
     const STMT: &str = "workflow_history_state_events";
     let sql = format!(
-        "SELECT e.seq, e.kind, e.code FROM horsies.{} e \
-         WHERE e.workflow_run_id = $1 AND e.retention_class_id = $2 AND e.kind IN (1, 2) \
+        "SELECT e.seq, e.kind, e.code, replaced.version AS replaced_version \
+         FROM horsies.{} e \
+         LEFT JOIN horsies.horsies_workflow_versions replaced \
+           ON e.kind = 9 AND replaced.workflow_version_id = \
+              ('x' || encode(substr(e.data, 1, 4), 'hex'))::bit(32)::integer \
+         WHERE e.workflow_run_id = $1 AND e.retention_class_id = $2 AND e.kind IN (1, 2, 9) \
          ORDER BY e.seq",
         leaves.events
     );
@@ -490,17 +597,24 @@ async fn read_state_events(
     )
     .await
     .map_err(BrokerError::from)?;
-    rows.iter()
-        .map(|row| {
-            let kind_raw: i16 = col(row, STMT, "kind")?;
-            let kind = WorkflowEventKind::from_db_code(kind_raw)
-                .ok_or_else(|| shape(STMT, format!("unknown workflow event kind {kind_raw}")))?;
-            let code: Option<i16> = col(row, STMT, "code")?;
-            Ok(StateEventRow {
-                seq: col(row, STMT, "seq")?,
-                kind,
-                code: code.ok_or_else(|| shape(STMT, "a state event has no code".to_owned()))?,
-            })
-        })
-        .collect()
+    let mut state_events = Vec::with_capacity(rows.len());
+    let mut started_version = StartedVersion::InTheRunRow;
+    for row in &rows {
+        let kind_raw: i16 = col(row, STMT, "kind")?;
+        let kind = WorkflowEventKind::from_db_code(kind_raw)
+            .ok_or_else(|| shape(STMT, format!("unknown workflow event kind {kind_raw}")))?;
+        if kind == WorkflowEventKind::VersionMoved {
+            if started_version == StartedVersion::InTheRunRow {
+                started_version = replaced_version(row, STMT)?;
+            }
+            continue;
+        }
+        let code: Option<i16> = col(row, STMT, "code")?;
+        state_events.push(StateEventRow {
+            seq: col(row, STMT, "seq")?,
+            kind,
+            code: code.ok_or_else(|| shape(STMT, "a state event has no code".to_owned()))?,
+        });
+    }
+    Ok((state_events, started_version))
 }

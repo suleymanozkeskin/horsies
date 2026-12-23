@@ -28,10 +28,15 @@ use crate::operations::wire::families::sends::test_support::{
     key, outbox_definitions, slot, task, task_item, whole, workflow_item,
 };
 use crate::operations::wire::test_support::{answered, refused};
+use crate::test_support::broken_rows::change_one_row;
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::test_support::TestDatabase;
-use crate::worker::relay::{fetch_app_outbox_page, relay_app_outbox, PassPosition};
+use crate::worker::relay::{
+    fetch_app_outbox_page, relay_app_outbox, PassPosition, RelayPassReport,
+};
+use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
+use crate::workflow_engine::hooks::run_by_id_tests::{failed_hook_run, hooked_harness};
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
@@ -47,6 +52,19 @@ impl ValueCodec for NeverDecodesCodec {
 
     fn decode(&self, _stored: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
         None
+    }
+}
+
+/// A codec that encodes plainly and decodes every custom value to `{}`.
+struct EmptyObjectCodec;
+
+impl ValueCodec for EmptyObjectCodec {
+    fn encode(&self, plain: &[u8], _context: &CodecContext) -> Vec<u8> {
+        plain.to_vec()
+    }
+
+    fn decode(&self, _stored: &[u8], _context: &CodecContext) -> Option<Vec<u8>> {
+        Some(b"{}".to_vec())
     }
 }
 
@@ -277,6 +295,56 @@ async fn a_names_form_outbox_send_of_an_unknown_task_is_refused_at_apply_and_rea
             code: DeployCode::TaskNotRegistered,
         })
     );
+    app.close().await;
+}
+
+/// The stored options of the task of one send do not read. The send stays queued
+/// with an error that names the task, and the relay applies the call behind it.
+#[tokio::test]
+async fn an_outbox_send_of_a_task_with_broken_options_stays_queued_and_the_next_call_applies() {
+    if !in_own_process() {
+        return;
+    }
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let mut defs = outbox_definitions();
+    let mut behind = defs.tasks[0].clone();
+    behind.name = "shared_task".to_owned();
+    defs.tasks.push(behind);
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let input = b"{}";
+    for name in ["plain_task", "shared_task"] {
+        let call = json!({ "task": task(name), "item": task_item(whole(input)) });
+        let (_record, answer) = app
+            .call_wire(&client, "send_task_in_caller", call, input)
+            .await;
+        assert_eq!(answer["kind"], "queued", "{answer}");
+    }
+    sql::query(
+        "WITH broken AS ( \
+             INSERT INTO horsies.horsies_task_options (options_id, options_digest, options) \
+             VALUES (9999, gen_random_uuid(), convert_to('no options', 'UTF8')) \
+             RETURNING options_id \
+         ) \
+         UPDATE horsies.horsies_task_names SET options_id = (SELECT options_id FROM broken) \
+         WHERE name = 'plain_task'",
+    )
+    .execute(&fx.pool)
+    .await
+    .expect("break the stored options of the task");
+
+    let report = relay_pass(&fx.core, &app).await;
+
+    assert_eq!(report.applied, 1, "the call behind the broken one applies");
+    let [failure] = report.failed.as_slice() else {
+        panic!("one send has broken options: {:?}", report.failed);
+    };
+    let text = failure.cause.to_string();
+    assert!(
+        text.starts_with("the options row of task \"plain_task\" does not decode"),
+        "{text}"
+    );
+    assert_eq!(app.row_count().await, 1, "the broken send stays queued");
     app.close().await;
 }
 
@@ -677,6 +745,70 @@ async fn names_form_outbox_start_signal_and_signal_or_start_resolve_names_and_ap
         ),
         "{sos_state:?}"
     );
+    app.close().await;
+    h.teardown().await;
+}
+
+/// The key of a signal-or-start names a run whose row is gone. The call stays
+/// queued with an error that names the run, and the relay applies the call behind
+/// it.
+#[tokio::test]
+async fn an_outbox_signal_or_start_whose_key_names_a_lost_run_stays_queued_and_the_next_applies() {
+    if !in_own_process() {
+        return;
+    }
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph(DURABLE)
+    }
+    .with_signal("approval", 4);
+    let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
+    let app = AppOutboxFixture::new().await;
+    let definitions = durable_definitions();
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), definitions);
+    let mut item = workflow_item(slot(0, 2));
+    item["key"] = key("one-key");
+    let signal_or_start = json!({
+        "workflow": durable_target(),
+        "item": item,
+        "signal": { "name": "approval", "payload": slot(2, 4) },
+    });
+    let operation = "signal_or_start_workflow_in_caller";
+    let values = b"{}\"go\"";
+    let (first, _answer) = app
+        .call_wire(&client, operation, signal_or_start.clone(), values)
+        .await;
+    assert_eq!(relay_pass(&h.pool, &app).await.applied, 1);
+    let lost = first.command_id;
+    change_one_row(
+        h.db.client(),
+        "DELETE FROM horsies.horsies_workflow_runs WHERE id = $1",
+        &[&lost],
+    )
+    .await;
+    let (broken, _answer) = app
+        .call_wire(&client, operation, signal_or_start, values)
+        .await;
+    let start = json!({ "workflow": durable_target(), "item": workflow_item(whole(b"{}")) });
+    let _behind = app
+        .call_wire(&client, "start_workflow_in_caller", start, b"{}")
+        .await;
+
+    let report = relay_pass(&h.pool, &app).await;
+
+    assert_eq!(report.applied, 1, "the call behind the broken one applies");
+    let [failure] = report.failed.as_slice() else {
+        panic!("one key names a lost run: {:?}", report.failed);
+    };
+    assert_eq!(
+        failure.cause.to_string(),
+        format!(
+            "workflow run {lost}, which the key of command {} names, has no row in \
+             horsies_workflow_runs",
+            broken.command_id
+        )
+    );
+    assert_eq!(app.row_count().await, 1, "the broken call stays queued");
     app.close().await;
     h.teardown().await;
 }
@@ -1083,7 +1215,8 @@ async fn an_outbox_workflow_rerun_of_an_open_absent_source_answers_run_not_found
 }
 
 #[tokio::test]
-async fn an_outbox_workflow_rerun_with_an_input_its_codec_cannot_decode_answers_apply_refused() {
+async fn an_outbox_workflow_rerun_whose_source_input_a_relay_cannot_decode_waits_for_one_that_can()
+{
     if !in_own_process() {
         return;
     }
@@ -1108,26 +1241,32 @@ async fn an_outbox_workflow_rerun_with_an_input_its_codec_cannot_decode_answers_
         .call_wire(&client, "rerun_workflow_run_in_caller", rerun, &[])
         .await;
     assert_eq!(answer["kind"], "deferred", "{answer}");
-    let report = relay_app_outbox(
-        &h.pool,
-        &app.pool,
-        &app.outbox,
-        StatementLog::Off,
-        None,
-        None,
-        RELAY_BATCH,
-    )
-    .await
-    .expect("the relay answers the undecodable input");
-    assert_eq!((report.applied, report.refused), (0, 1));
-    let answer_client = answer_client(h.db.url(), app.manifest.clone());
-    let refusal = wire_answer_refusal(&answer_client, &record).await;
-    assert_eq!(refusal["class"], "ApplyRefused", "{refusal}");
-    assert_eq!(
-        refusal["cause"],
-        json!({ "class": "Deploy", "code": "RUN_VALUE_UNREADABLE" }),
-        "{refusal}"
-    );
+    let relay_with = |codec: Option<&'static dyn ValueCodec>| {
+        relay_app_outbox(
+            &h.pool,
+            &app.pool,
+            &app.outbox,
+            StatementLog::Off,
+            None,
+            codec,
+            RELAY_BATCH,
+        )
+    };
+    let without_codec = relay_with(None).await.expect("a pass without the codec");
+    assert_eq!((without_codec.applied, without_codec.refused), (0, 0));
+    let failed: Vec<Uuid> = without_codec
+        .failed
+        .iter()
+        .map(|failure| failure.command_id)
+        .collect();
+    assert_eq!(failed, [record.command_id], "{without_codec:?}");
+    assert_eq!(app.row_count().await, 1, "the rerun stays in the outbox");
+
+    let with_codec = relay_with(Some(&EmptyObjectCodec))
+        .await
+        .expect("a pass with the codec");
+    assert_eq!((with_codec.applied, with_codec.refused), (1, 0));
+    assert_eq!(app.row_count().await, 0);
     app.close().await;
     h.teardown().await;
 }
@@ -1186,6 +1325,120 @@ async fn an_outbox_workflow_rerun_whose_prepare_refuses_the_input_answers_apply_
     );
     app.close().await;
     h.teardown().await;
+}
+
+/// One relay pass over the outbox of `app`, on the horsies pool `horsies`.
+async fn relay_pass(horsies: &CorePool, app: &AppOutboxFixture) -> RelayPassReport {
+    relay_app_outbox(
+        horsies,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("a relay pass")
+}
+
+#[tokio::test]
+async fn an_outbox_task_rerun_that_names_another_task_is_refused_and_its_answer_names_the_task() {
+    if !in_own_process() {
+        return;
+    }
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let mut defs = outbox_definitions();
+    defs.tasks[0].name = "another_task".to_owned();
+    let client = client_with_definitions(UNREACHABLE_HORSIES, app.manifest.clone(), defs);
+    let source = failed_task_run(&fx).await;
+    let call = json!({ "source": source.to_string(), "reason": "again", "task": "another_task" });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_task_run_in_caller", call, &[])
+        .await;
+    assert_eq!(answer["kind"], "queued", "{answer}");
+    let report = relay_pass(&fx.core, &app).await;
+    assert_eq!((report.applied, report.refused), (0, 1), "{report:?}");
+    let reader = answer_client(fx.pool.url(), app.manifest.clone());
+    let refusal = wire_answer_refusal(&reader, &record).await;
+    assert_eq!(refusal["class"], "RunOfAnotherDefinition", "{refusal}");
+    assert_eq!(refusal["found"]["name"], "plain_task", "{refusal}");
+    app.close().await;
+}
+
+#[tokio::test]
+async fn an_outbox_workflow_rerun_that_names_another_workflow_is_refused_and_its_answer_names_the_workflow(
+) {
+    if !in_own_process() {
+        return;
+    }
+    let h = crate::operations::sends::workflow_start::fixture::harness().await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        outbox_definitions(),
+    );
+    let source = failed_run(&h).await;
+    let call = json!({
+        "source": source.to_string(),
+        "reason": "again",
+        "workflow": { "name": "wf.app", "version": 1, "form": { "kind": "graph" } },
+        "form": { "kind": "graph" },
+    });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_workflow_run_in_caller", call, &[])
+        .await;
+    assert_eq!(answer["kind"], "deferred", "{answer}");
+    let report = relay_pass(&h.pool, &app).await;
+    assert_eq!((report.applied, report.refused), (0, 1), "{report:?}");
+    let reader = answer_client(h.db.url(), app.manifest.clone());
+    let refusal = wire_answer_refusal(&reader, &record).await;
+    assert_eq!(refusal["class"], "RunOfAnotherDefinition", "{refusal}");
+    assert_eq!(refusal["found"]["name"], DURABLE, "{refusal}");
+    app.close().await;
+}
+
+#[tokio::test]
+async fn an_outbox_task_rerun_stays_queued_when_the_read_of_its_source_loses_its_connection() {
+    if !in_own_process() {
+        return;
+    }
+    let fx = TaskSendFixture::new().await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        outbox_definitions(),
+    );
+    let source = failed_task_run(&fx).await;
+    let call = json!({ "source": source.to_string(), "reason": "again" });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_task_run_in_caller", call, &[])
+        .await;
+    assert_eq!(answer["kind"], "queued", "{answer}");
+    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
+    let through_proxy = session_core_pool_for_test_url(&proxy.proxy_url_for(fx.pool.url()), 4);
+    // The first reply that holds the name of the task is the reply of the read of the source.
+    proxy.arm(WireFaultRule::ResetOnNextReplyContaining(b"plain_task"));
+    let cut = relay_pass(&through_proxy, &app).await;
+    assert_eq!(proxy.fired().0, 1, "the read of the source lost its reply");
+    assert_eq!((cut.applied, cut.refused), (0, 0), "{cut:?}");
+    assert_eq!(app.row_count().await, 1, "the call stays queued");
+    let next = relay_pass(&fx.core, &app).await;
+    assert_eq!((next.applied, next.refused), (1, 0), "{next:?}");
+    assert_eq!(
+        call_answer_outbox(&fx.core, &app.pool, StatementLog::Off, &app.outbox, &record)
+            .await
+            .expect("call_answer after the next pass"),
+        CallAnswerOutcome::Applied(AppliedCommandOutcome::TaskRerunApplied {
+            new_task_run_id: record.command_id,
+            source_task_run_id: source,
+            rerun_root_task_run_id: source,
+        })
+    );
+    app.close().await;
 }
 
 #[tokio::test]
@@ -1265,6 +1518,52 @@ async fn an_id_only_outbox_task_rerun_applies_and_an_absent_one_refuses_may_stil
     app.close().await;
 }
 
+/// The hook run is in the class of its workflow run, which cannot hold the new
+/// run.
+#[tokio::test]
+async fn an_outbox_rerun_of_a_failed_hook_task_run_takes_the_class_of_its_task() {
+    if !in_own_process() {
+        return;
+    }
+    let h = hooked_harness().await;
+    let source = failed_hook_run(&h).await;
+    let app = AppOutboxFixture::new().await;
+    let client = client_with_definitions(
+        UNREACHABLE_HORSIES,
+        app.manifest.clone(),
+        outbox_definitions(),
+    );
+    let rerun = json!({ "source": source.to_string(), "reason": "again" });
+    let (record, answer) = app
+        .call_wire(&client, "rerun_task_run_in_caller", rerun, &[])
+        .await;
+    assert_eq!(answer["kind"], "queued", "{answer}");
+    let report = relay_app_outbox(
+        &h.pool,
+        &app.pool,
+        &app.outbox,
+        StatementLog::Off,
+        None,
+        None,
+        RELAY_BATCH,
+    )
+    .await
+    .expect("the relay answers the rerun of a hook run");
+    assert_eq!((report.applied, report.refused), (1, 0));
+    let class: i16 =
+        h.db.client()
+            .query_one(
+                "SELECT retention_class_id FROM horsies.horsies_task_runs WHERE id = $1",
+                &[&record.command_id],
+            )
+            .await
+            .expect("the new run")
+            .get(0);
+    assert_eq!(class, h.task_class_id);
+    app.close().await;
+    h.teardown().await;
+}
+
 #[tokio::test]
 async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_refuses_may_still_commit() {
     if !in_own_process() {
@@ -1290,12 +1589,27 @@ async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_refuses_may_
             json!({
                 "source": source.to_string(),
                 "reason": "id-only-wf-ok",
-                "form": { "kind": "graph" },
+                "form": { "kind": "durable_function" },
             }),
             &[],
         )
         .await;
     assert_eq!(ok_answer["kind"], "deferred", "{ok_answer}");
+    // A ref made from an id names the form of its run and no workflow: a source
+    // of the other form is refused.
+    let (graph_record, graph_answer) = app
+        .call_wire(
+            &client,
+            "rerun_workflow_run_in_caller",
+            json!({
+                "source": source.to_string(),
+                "reason": "id-only-wf-graph",
+                "form": { "kind": "graph" },
+            }),
+            &[],
+        )
+        .await;
+    assert_eq!(graph_answer["kind"], "deferred", "{graph_answer}");
     let (absent_record, absent_answer) = app
         .call_wire(
             &client,
@@ -1319,8 +1633,22 @@ async fn an_id_only_outbox_workflow_rerun_applies_and_an_absent_one_refuses_may_
         RELAY_BATCH,
     )
     .await
-    .expect("the relay handles both id-only workflow reruns");
-    assert_eq!((report.applied, report.refused), (1, 1));
+    .expect("the relay handles the id-only workflow reruns");
+    assert_eq!((report.applied, report.refused), (1, 2));
+    assert_eq!(
+        call_answer_outbox(
+            &h.pool,
+            &app.pool,
+            StatementLog::Off,
+            &app.outbox,
+            &graph_record
+        )
+        .await
+        .expect("call_answer of the rerun by a graph ref"),
+        CallAnswerOutcome::RefusedAtApply(CallRefusedAtApply::RunOfAnotherDefinition {
+            target_id: source,
+        })
+    );
     assert_eq!(
         call_answer_outbox(
             &h.pool,

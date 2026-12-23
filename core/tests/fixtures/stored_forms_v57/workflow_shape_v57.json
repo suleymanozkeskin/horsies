@@ -138,6 +138,18 @@
     {
       "code": 16,
       "name": "SENT_RUN_NOT_IN_DEFINITIONS"
+    },
+    {
+      "code": 17,
+      "name": "DATABASE_STATEMENT_REFUSED"
+    },
+    {
+      "code": 18,
+      "name": "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL"
+    },
+    {
+      "code": 19,
+      "name": "NEW_SEGMENT_CHANGES_RUN_LIMIT"
     }
   ],
   "run_states": [
@@ -192,7 +204,7 @@
       -1,
       0,
       8,
-      17
+      18
     ],
     "run_state": [
       0,

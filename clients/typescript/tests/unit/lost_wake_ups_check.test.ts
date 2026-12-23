@@ -12,6 +12,7 @@ function makeIds(): {
   readonly workerC: WorkerId;
 } {
   const addon = getAddon();
+
   const formatWorker = (value: number): WorkerId => {
     const text = unwrapSync("formatWorkerId", () => addon.formatWorkerId(value)).value;
 
@@ -22,6 +23,7 @@ function makeIds(): {
 
     return parsed.value;
   };
+
   const runText = unwrapSync("formatWorkflowRunId", () => addon.formatWorkflowRunId("00000000-0000-0000-0000-000000000001")).value;
 
   assert.ok(typeof runText === "string", `formatWorkflowRunId returned ${String(runText)}`);
@@ -59,6 +61,7 @@ function wakeUpLoss(runId: WorkflowRunId, worker: WorkerId, generation: number):
 describe("checkLostWakeUpsInRecords", () => {
   it("accepts losses on any killed worker and rejects workers outside the set", () => {
     const { runId, workerA, workerB, workerC } = makeIds();
+
     const entries: HistoryEntry[] = [
       wakeUpLoss(runId, workerA, 1),
       wakeUpLoss(runId, workerB, 2),

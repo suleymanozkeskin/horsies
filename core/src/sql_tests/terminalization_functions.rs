@@ -17,14 +17,17 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::enqueue_task::{
+    send_task, send_task_with_lineage, DurableSendLineage, NoticeDrain, RerunLineage,
+    SendItemOutcome, SendMode, SendTaskLineage,
+};
 use crate::broker::registries::ExecutionMode;
 use crate::catalog::{AttemptEndedBy, BuiltInCode, ChildProcessExitKind, RunEndKind, SeatEndCode};
 use crate::core::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
 use crate::core::history::identity::uuid7::mint_task_id;
-use crate::core::task::SendOnce;
+use crate::core::task::{SendOnce, TaskRunOrigin};
 use crate::test_support::sql;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
@@ -482,6 +485,110 @@ async fn once_idempotency_transitions_timed_keep_and_once_forever_infinity() {
     .await
     .unwrap();
     assert!(forever_ok);
+}
+
+/// The lineage that writes a task run of `origin`, with `source` as the run
+/// that the lineage names. `None`: a plain send, which has no lineage.
+///
+/// Panics for an origin that holds no idempotency key: no keyed send writes it.
+fn lineage_of_keyed_origin(origin: TaskRunOrigin, source: Uuid) -> Option<SendTaskLineage> {
+    match origin {
+        TaskRunOrigin::Send => None,
+        TaskRunOrigin::Rerun => Some(SendTaskLineage::Rerun(RerunLineage {
+            rerun_of_task_run_id: source,
+            rerun_root_task_run_id: source,
+        })),
+        TaskRunOrigin::SentByDurableFunction => {
+            Some(SendTaskLineage::SentByDurableRun(DurableSendLineage {
+                sent_by_workflow_run_id: source,
+                sent_by_step_seq: 1,
+            }))
+        }
+        TaskRunOrigin::SentByTaskRun => Some(SendTaskLineage::SentByTaskRun {
+            task_run_id: source,
+        }),
+        TaskRunOrigin::ScheduleFire
+        | TaskRunOrigin::WorkflowStep
+        | TaskRunOrigin::StepHook
+        | TaskRunOrigin::RunHook => {
+            panic!("a run of origin {} holds no key", origin.as_str())
+        }
+    }
+}
+
+/// Every origin that may hold an idempotency key closes its key row when its
+/// run ends: the keep window starts at the end, whoever sent the run.
+#[tokio::test]
+async fn the_key_of_each_origin_that_may_hold_one_closes_at_the_end_of_its_run() {
+    let fx = TaskSendFixture::new().await;
+    seed_all_codes(&fx).await;
+    let source = send_task_plain(&fx, "plain_task", 1, None, None).await;
+
+    let mut open_after_end = Vec::new();
+    for origin in TaskRunOrigin::ALL
+        .into_iter()
+        .filter(|origin| origin.allows_idempotency_key())
+    {
+        let mut item = TaskSendItem::new("plain_task", fx.period_14d_class, b"{\"k\":1}".to_vec());
+        item.once = Some(SendOnce::new(format!("key-of-{}", origin.as_str()), 120).unwrap());
+        let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).unwrap();
+        let answer = send_task_with_lineage(
+            &fx.core,
+            StatementLog::Off,
+            NoticeDrain::LeaveInOutbox,
+            &prepared,
+            lineage_of_keyed_origin(origin, source),
+            SendMode::Fresh,
+        )
+        .await
+        .unwrap();
+        let run = match answer.item {
+            SendItemOutcome::Sent { task_run_id, .. } => task_run_id,
+            other => panic!("{}: expected Sent, got {other:?}", origin.as_str()),
+        };
+        let stored_origin: i16 =
+            sql::query_scalar("SELECT origin FROM horsies.horsies_task_runs WHERE id = $1")
+                .bind(run)
+                .fetch_one(&fx.pool)
+                .await
+                .unwrap();
+        assert_eq!(stored_origin, origin.to_db_code());
+
+        let generation = mark_begun(&fx, run).await;
+        let status: String = sql::query_scalar(
+            "SELECT write_status FROM horsies.horsies_end_task_run( \
+                 p_task_run_id => $1, p_retention_class_id => $2, \
+                 p_ended_by => 1::smallint, p_outcome => 1::smallint, \
+                 p_worker_id => $3, p_claim_generation => $4, p_attempt => 1::smallint, \
+                 p_ended_how => 19::smallint \
+             )",
+        )
+        .bind(run)
+        .bind(fx.period_14d_class)
+        .bind(fx.ids.worker_id)
+        .bind(generation)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(status, "APPLIED", "{}", origin.as_str());
+
+        let closed: bool = sql::query_scalar(
+            "SELECT state = 2 AND end_kind = 1 AND isfinite(expires_at) \
+             FROM horsies.horsies_idempotency_keys WHERE subject_id = $1",
+        )
+        .bind(run)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        if !closed {
+            open_after_end.push(origin.as_str());
+        }
+    }
+    assert_eq!(
+        open_after_end,
+        Vec::<&str>::new(),
+        "origins whose key row stayed open after the end of the run"
+    );
 }
 
 #[tokio::test]

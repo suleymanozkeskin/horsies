@@ -23,6 +23,7 @@ fn init_frame_round_trips_with_database_none_for_plain_task_child() {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         child_kind: ChildKind::Isolated(IsolatedChild {
             pool: ChildPool {
                 min_size: PoolMinSize::new(0).unwrap(),
@@ -103,7 +104,7 @@ fn begun_run_and_shared_run_frames_round_trip_with_fence_fields() {
 }
 
 #[test]
-fn cancel_run_round_trips_all_seven_causes() {
+fn cancel_run_of_an_isolated_run_round_trips_each_cause() {
     for cause in [
         CancelRunCause::Operator,
         CancelRunCause::WorkflowEnding,
@@ -112,6 +113,7 @@ fn cancel_run_round_trips_all_seven_causes() {
         CancelRunCause::ClaimLost,
         CancelRunCause::WakeUpTimeLimit,
         CancelRunCause::WorkerDraining,
+        CancelRunCause::Timeout,
     ] {
         let frame = ParentFrame::CancelRun {
             target: CancelTarget::Isolated {

@@ -28,6 +28,7 @@ use crate::broker::registries::HookTargetSpec;
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::enqueue::TaskSendItem;
+use crate::host::call_name::ContextCallName;
 use crate::host::context_handle::{CallError, CallFuture, DurableContextHandle};
 use crate::host::hosted_steps::{
     run_hosted_database_step, run_hosted_inline_step, DatabaseStepCall, HostServices,
@@ -127,6 +128,41 @@ pub enum ContextCall {
     },
 }
 
+impl ContextCall {
+    /// The name of the call. Pure.
+    pub const fn name(&self) -> ContextCallName {
+        match self {
+            Self::RunStep(_) => ContextCallName::RunStep,
+            Self::StartStep(_) => ContextCallName::StartStep,
+            Self::AwaitStep(_) => ContextCallName::AwaitStep,
+            Self::RunInlineStep(_) => ContextCallName::RunInlineStep,
+            Self::RunDatabaseStep(_) => ContextCallName::RunDatabaseStep,
+            Self::StepStatement { .. } => ContextCallName::StepStatement,
+            Self::RunChild(_) => ContextCallName::RunChild,
+            Self::StartChild(_) => ContextCallName::StartChild,
+            Self::Sleep(_) => ContextCallName::Sleep,
+            Self::StopSteps(_) => ContextCallName::StopSteps,
+            Self::RecordBegin => ContextCallName::RecordBegin,
+            Self::RecordFinish { .. } => ContextCallName::RecordFinish,
+            Self::PatchApplies(_) => ContextCallName::PatchApplies,
+            Self::Now => ContextCallName::Now,
+            Self::NewId => ContextCallName::NewId,
+            Self::Publish { .. } => ContextCallName::Publish,
+            Self::Send(_) => ContextCallName::Send,
+            Self::Start(_) => ContextCallName::Start,
+            Self::Signal(_) => ContextCallName::Signal,
+            Self::SignalOrStart(_) => ContextCallName::SignalOrStart,
+            Self::Reply { .. } => ContextCallName::Reply,
+            Self::RequestEnd { .. } => ContextCallName::RequestEnd,
+            Self::CommandWorkflowRun { .. } => ContextCallName::CommandWorkflowRun,
+            Self::CancelTaskRun { .. } => ContextCallName::CancelTaskRun,
+            Self::ReadOtherRun { .. } => ContextCallName::ReadOtherRun,
+            Self::WaitFirst { .. } => ContextCallName::WaitFirst,
+            Self::WaitAll { .. } => ContextCallName::WaitAll,
+        }
+    }
+}
+
 /// What a call answers when it succeeds: one variant for each answer type.
 #[derive(Debug)]
 pub enum ContextAnswer {
@@ -170,7 +206,9 @@ pub enum ContextReply {
     Defect(HorsiesDefect),
 }
 
-/// Runs `call` over the context behind its lock.
+/// Runs `call` over the context behind its lock. The whole call is a database
+/// call of horsies, its waits for a connection and for a lock included; the
+/// body of an inline step or of a database step enters its own phase.
 #[expect(
     clippy::too_many_lines,
     reason = "one arm for each call of the closed set; a split would hide a missing call"
@@ -181,6 +219,7 @@ pub(crate) fn execute(
     services: HostServices,
 ) -> CallFuture<'_, ContextAnswer> {
     Box::pin(async move {
+        let _database_call = context.enter_database_call();
         match call {
             ContextCall::RunInlineStep(step) => run_hosted_inline_step(context, &services, step)
                 .await
@@ -324,8 +363,11 @@ impl ContextReply {
 
 /// The answer of a call that answered another type than its own: a defect of
 /// the core.
-fn answer_of_another_call(call: &str, answer: &ContextAnswer) -> ! {
-    panic!("the context call {call} answered {answer:?}, which is the answer of another call")
+fn answer_of_another_call(call: ContextCallName, answer: &ContextAnswer) -> ! {
+    panic!(
+        "the context call {} answered {answer:?}, which is the answer of another call",
+        call.text()
+    )
 }
 
 /// A publish gives the body no outcome: a value over the stored limit is a
@@ -349,32 +391,22 @@ fn published_without_outcome(outcome: &DurablePublishOutcome) -> Result<(), Dura
 }
 
 macro_rules! typed_call {
-    ($handle:expr, $call:expr, $name:literal, $variant:ident) => {
-        match $handle
-            .run_call({
-                let services = $handle.services();
-                move |context| execute(context, $call, services)
-            })
-            .await
-            .map_err(CallError::into_body_error)?
-        {
+    ($handle:expr, $call:expr, $variant:ident) => {{
+        let call = $call;
+        let name = call.name();
+        match $handle.run_typed(call).await? {
             ContextAnswer::$variant(value) => Ok(value),
-            other => answer_of_another_call($name, &other),
+            other => answer_of_another_call(name, &other),
         }
-    };
-    ($handle:expr, $call:expr, $name:literal) => {
-        match $handle
-            .run_call({
-                let services = $handle.services();
-                move |context| execute(context, $call, services)
-            })
-            .await
-            .map_err(CallError::into_body_error)?
-        {
+    }};
+    ($handle:expr, $call:expr) => {{
+        let call = $call;
+        let name = call.name();
+        match $handle.run_typed(call).await? {
             ContextAnswer::Done => Ok(()),
-            other => answer_of_another_call($name, &other),
+            other => answer_of_another_call(name, &other),
         }
-    };
+    }};
 }
 
 impl DurableContextHandle {
@@ -390,9 +422,17 @@ impl DurableContextHandle {
         }
         let services = self.services();
         reply_of(
-            self.run_call(move |context| execute(context, call, services))
+            self.run_call(call.name(), move |context| execute(context, call, services))
                 .await,
         )
+    }
+
+    /// Runs `call` for a typed method.
+    async fn run_typed(&self, call: ContextCall) -> Result<ContextAnswer, DurableBodyError> {
+        let services = self.services();
+        self.run_call(call.name(), move |context| execute(context, call, services))
+            .await
+            .map_err(CallError::into_body_error)
     }
 
     /// Runs the registered task body `task_name` as an inline step.
@@ -400,12 +440,7 @@ impl DurableContextHandle {
         &self,
         step: InlineStepCall,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
-        typed_call!(
-            self,
-            ContextCall::RunInlineStep(step),
-            "run_inline_step",
-            StepOutcome
-        )
+        typed_call!(self, ContextCall::RunInlineStep(step), StepOutcome)
     }
 
     /// Runs the registered database step body `task_name` as a database step.
@@ -413,12 +448,7 @@ impl DurableContextHandle {
         &self,
         step: DatabaseStepCall,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
-        typed_call!(
-            self,
-            ContextCall::RunDatabaseStep(step),
-            "run_database_step",
-            StepOutcome
-        )
+        typed_call!(self, ContextCall::RunDatabaseStep(step), StepOutcome)
     }
 
     /// Runs one statement on the transaction of the open database step. It
@@ -451,7 +481,7 @@ impl DurableContextHandle {
         &self,
         request: DurableTaskRequest,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
-        typed_call!(self, ContextCall::RunStep(request), "run_step", StepOutcome)
+        typed_call!(self, ContextCall::RunStep(request), StepOutcome)
     }
 
     /// Starts a task as a step and answers its handle.
@@ -459,7 +489,7 @@ impl DurableContextHandle {
         &self,
         request: DurableTaskRequest,
     ) -> Result<DurableHandle, DurableBodyError> {
-        typed_call!(self, ContextCall::StartStep(request), "start_step", Handle)
+        typed_call!(self, ContextCall::StartStep(request), Handle)
     }
 
     /// Waits for the end of a started step.
@@ -467,12 +497,7 @@ impl DurableContextHandle {
         &self,
         handle: DurableHandle,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
-        typed_call!(
-            self,
-            ContextCall::AwaitStep(handle),
-            "await_step",
-            StepOutcome
-        )
+        typed_call!(self, ContextCall::AwaitStep(handle), StepOutcome)
     }
 
     /// Runs a child workflow and waits for its end.
@@ -480,12 +505,7 @@ impl DurableContextHandle {
         &self,
         request: DurableChildRequest,
     ) -> Result<DurableStepOutcome, DurableBodyError> {
-        typed_call!(
-            self,
-            ContextCall::RunChild(request),
-            "run_child",
-            StepOutcome
-        )
+        typed_call!(self, ContextCall::RunChild(request), StepOutcome)
     }
 
     /// Starts a child workflow and answers its handle.
@@ -493,22 +513,17 @@ impl DurableContextHandle {
         &self,
         request: DurableChildRequest,
     ) -> Result<DurableHandle, DurableBodyError> {
-        typed_call!(
-            self,
-            ContextCall::StartChild(request),
-            "start_child",
-            Handle
-        )
+        typed_call!(self, ContextCall::StartChild(request), Handle)
     }
 
     /// Sleeps until the request's instant.
     pub async fn sleep(&self, request: DurableSleepRequest) -> Result<(), DurableBodyError> {
-        typed_call!(self, ContextCall::Sleep(request), "sleep")
+        typed_call!(self, ContextCall::Sleep(request))
     }
 
     /// Stops the steps of `handles` (1 to 1,000 members).
     pub async fn stop_steps(&self, handles: Vec<DurableHandle>) -> Result<(), DurableBodyError> {
-        typed_call!(self, ContextCall::StopSteps(handles), "stop_steps")
+        typed_call!(self, ContextCall::StopSteps(handles))
     }
 
     /// Records the value that `compute` gives, once: a replay answers the
@@ -540,20 +555,23 @@ impl DurableContextHandle {
         F: FnMut(Vec<u8>) -> Fut + Send + 'static,
         Fut: Future<Output = Result<Vec<u8>, InlineStepBodyError>> + Send + 'static,
     {
-        self.run_call(move |context| -> CallFuture<'_, DurableStepOutcome> {
-            Box::pin(async move {
-                context
-                    .inline_step(&task_name, plain_input, config, &end_hooks, body)
-                    .await
-            })
-        })
+        self.run_call(
+            ContextCallName::RunInlineStep,
+            move |context| -> CallFuture<'_, DurableStepOutcome> {
+                Box::pin(async move {
+                    context
+                        .inline_step(&task_name, plain_input, config, &end_hooks, body)
+                        .await
+                })
+            },
+        )
         .await
         .map_err(CallError::into_body_error)
     }
 
     /// Begins a recorded value: the stored value, or the slot to compute for.
     pub async fn record_begin(&self) -> Result<RecordBegun, DurableBodyError> {
-        typed_call!(self, ContextCall::RecordBegin, "record_begin", RecordBegun)
+        typed_call!(self, ContextCall::RecordBegin, RecordBegun)
     }
 
     /// Ends a recorded value with what the host computed.
@@ -565,29 +583,23 @@ impl DurableContextHandle {
         typed_call!(
             self,
             ContextCall::RecordFinish { slot, computed },
-            "record_finish",
             StepOutcome
         )
     }
 
     /// Whether the patch `patch_id` applies to this run.
     pub async fn patch_applies(&self, patch_id: String) -> Result<bool, DurableBodyError> {
-        typed_call!(
-            self,
-            ContextCall::PatchApplies(patch_id),
-            "patch_applies",
-            Bool
-        )
+        typed_call!(self, ContextCall::PatchApplies(patch_id), Bool)
     }
 
     /// The recorded time of the run.
     pub async fn now(&self) -> Result<DateTime<Utc>, DurableBodyError> {
-        typed_call!(self, ContextCall::Now, "now", Time)
+        typed_call!(self, ContextCall::Now, Time)
     }
 
     /// A recorded new id.
     pub async fn new_id(&self) -> Result<Uuid, DurableBodyError> {
-        typed_call!(self, ContextCall::NewId, "new_id", Id)
+        typed_call!(self, ContextCall::NewId, Id)
     }
 
     /// Publishes a value of the run.
@@ -596,17 +608,17 @@ impl DurableContextHandle {
         name: String,
         plain_value: Vec<u8>,
     ) -> Result<(), DurableBodyError> {
-        typed_call!(self, ContextCall::Publish { name, plain_value }, "publish")
+        typed_call!(self, ContextCall::Publish { name, plain_value })
     }
 
     /// Sends a task run.
     pub async fn send(&self, item: TaskSendItem) -> Result<RecordedSend, DurableBodyError> {
-        typed_call!(self, ContextCall::Send(item), "send", Sent)
+        typed_call!(self, ContextCall::Send(item), Sent)
     }
 
     /// Starts a workflow run.
     pub async fn start(&self, item: WorkflowStartItem) -> Result<RecordedStart, DurableBodyError> {
-        typed_call!(self, ContextCall::Start(item), "start", Started)
+        typed_call!(self, ContextCall::Start(item), Started)
     }
 
     /// Sends a signal.
@@ -614,12 +626,7 @@ impl DurableContextHandle {
         &self,
         request: SignalSendRequest,
     ) -> Result<RecordedSignal, DurableBodyError> {
-        typed_call!(
-            self,
-            ContextCall::Signal(request.into()),
-            "signal",
-            Signalled
-        )
+        typed_call!(self, ContextCall::Signal(request.into()), Signalled)
     }
 
     /// Sends a signal to the run of a key, or starts it.
@@ -627,12 +634,7 @@ impl DurableContextHandle {
         &self,
         request: DurableSignalOrStartRequest,
     ) -> Result<RecordedSignalOrStart, DurableBodyError> {
-        typed_call!(
-            self,
-            ContextCall::SignalOrStart(request),
-            "signal_or_start",
-            SignalOrStarted
-        )
+        typed_call!(self, ContextCall::SignalOrStart(request), SignalOrStarted)
     }
 
     /// Replies to a received signal.
@@ -647,7 +649,6 @@ impl DurableContextHandle {
                 received,
                 plain_value
             },
-            "reply",
             Replied
         )
     }
@@ -666,7 +667,6 @@ impl DurableContextHandle {
                 window,
                 reason
             },
-            "request_end",
             EndRequested
         )
     }
@@ -685,7 +685,6 @@ impl DurableContextHandle {
                 action,
                 reason
             },
-            "command_workflow_run",
             Commanded
         )
     }
@@ -704,7 +703,6 @@ impl DurableContextHandle {
                 scope,
                 reason
             },
-            "cancel_task_run",
             TaskCancelled
         )
     }
@@ -721,7 +719,6 @@ impl DurableContextHandle {
                 target: target.into(),
                 what
             },
-            "read_other_run",
             Read
         )
     }
@@ -733,12 +730,7 @@ impl DurableContextHandle {
         until: WaitUntil,
     ) -> Result<WaitFirstAnswer, DurableBodyError> {
         let members: Vec<WaitMemberRequest> = members.into_iter().map(Into::into).collect();
-        typed_call!(
-            self,
-            ContextCall::WaitFirst { members, until },
-            "wait_first",
-            WaitFirst
-        )
+        typed_call!(self, ContextCall::WaitFirst { members, until }, WaitFirst)
     }
 
     /// Waits for all members.
@@ -756,7 +748,6 @@ impl DurableContextHandle {
                 early,
                 until
             },
-            "wait_all",
             WaitAll
         )
     }

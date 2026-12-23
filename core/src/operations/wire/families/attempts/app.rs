@@ -2,10 +2,11 @@
 //! calls on the app (a send, a start, a published read, a command), each with
 //! its typed request and its typed answer.
 //!
-//! A direct attempt builds the operation from the request with the client of
-//! the attempt and runs it with the origin of the attempt. A relayed attempt
-//! writes the request, relays it, and reads the answer with the reader of the
-//! answer type: the type that the answer writer of the operation writes.
+//! A direct attempt builds the operation from the request with the facts of the
+//! client that serves its worker, and runs it with the origin of the attempt. A
+//! relayed attempt writes the request, relays it, and reads the answer with the
+//! reader of the answer type: the type that the answer writer of the operation
+//! writes.
 //! The operations are one list, [`attempt_app_operations!`], which gives each
 //! its [`AttemptAppOperation`] impl and the list of their wire names.
 //!
@@ -37,8 +38,8 @@ use crate::operations::repeat::Repeat;
 use crate::operations::sends::signals::{SignalOrStartWorkflow, SignalWorkflow};
 use crate::operations::sends::task_send::{SendTask, SendTaskBatch};
 use crate::operations::sends::workflow_start::{StartWorkflow, StartWorkflowBatch};
-use crate::operations::wire::operation::{AttemptAppOperation, BuildContext, WireOperation};
-use crate::operations::wire::run::refusal_of_build;
+use crate::operations::wire::operation::{AttemptAppOperation, WireOperation};
+use crate::operations::wire::run::{read_back, refusal_of_build};
 use crate::refusal::{
     ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect, Refusal,
     SubjectTarget,
@@ -81,8 +82,12 @@ attempt_app_operations!(
 );
 
 /// Runs the operation `O` built from `request`, in this process, as the
-/// attempt of `handle`: the client of the attempt builds it, and the origin of
-/// the attempt is the origin of the call.
+/// attempt of `handle`.
+///
+/// Steps, in order: the request passes the reader of the wire, as the request
+/// of a relayed call does; the checks of the client that serves the worker of
+/// the attempt; the build from the facts of that client; the run, with the
+/// origin of the attempt as the origin of the call.
 ///
 /// Errors: the refusal of the call, or of its build. A handle that no client
 /// serves raises the defect `AttemptServesNoApp`.
@@ -90,8 +95,8 @@ pub(crate) async fn run_app_here<O: AttemptAppOperation>(
     handle: &AttemptHandle,
     request: O::Request,
 ) -> Result<O::Answer, Refusal> {
-    let (connected, app) = handle.here();
-    let AttemptApp::OfClient(facts) = app else {
+    let here = handle.here();
+    let AttemptApp::OfClient(facts) = here.app else {
         HorsiesDefect {
             subject: DefectSubject::Component(CoreComponent::Dispatch),
             cause: DefectCause::ContractBroken {
@@ -101,17 +106,9 @@ pub(crate) async fn run_app_here<O: AttemptAppOperation>(
         .raise()
     };
     let target = O::target_of(&request);
+    let request = read_back(O::CALL, target.clone(), O::REFUSALS, &request)?;
     facts.admitted_subject(O::CALL, target.clone())?;
-    let (checked, ids) = facts.wire_facts();
-    let context = BuildContext {
-        connected: &connected,
-        checked,
-        ids,
-        creating_run: match handle.fence() {
-            crate::client::HeldFence::Here(origin) => origin.creating_run(),
-            crate::client::HeldFence::InWorkerParent => None,
-        },
-    };
+    let context = facts.build_context(here.origin, here.connected);
     let operation = O::build(request, &context)
         .await
         .map_err(|failure| refusal_of_build(O::CALL, target, failure, O::REFUSALS))?;

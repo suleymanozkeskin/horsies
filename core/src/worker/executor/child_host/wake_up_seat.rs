@@ -11,15 +11,19 @@
 //!   client, so the child fails loud.
 //!   The builder runs in the user code phase of the wake-up, the rest of
 //!   the graph engine in its database phase.
+//! - The code of a host program can leave work behind. A wake-up is over when
+//!   nothing of its code runs any more, nor the work that the code left
+//!   ([`WakeUpBodyScope`]).
 //! - A durable wake-up may linger: the engine keeps its claim at a suspend
 //!   whose awaited steps are in flight, and the host runs the engine again
 //!   at the wake that the worker routes, or commits the suspend at the end
 //!   of its linger time.
 //!
 //! - The database of the child ([`WakeUpDatabase`]): one pool and one
-//!   cache of hook target ids, shared by its wake-ups. A child whose init
-//!   frame gives no database runs task attempts only; a wake-up sent to it
-//!   is a bad parent frame.
+//!   cache of hook target ids, shared by its wake-ups, and in a shared child
+//!   with connections for database steps a second pool, which only those steps
+//!   use. A child whose init frame gives no database runs task attempts only;
+//!   a wake-up sent to it is a bad parent frame.
 //! - The last transaction: the durable engine commits the end of each
 //!   wake-up that it runs to its end (the suspend, the yield, the end of the
 //!   run, the quarantine, the new segment); the host commits only the ends
@@ -27,12 +31,13 @@
 //!   a transient database failure). One commit per wake-up
 //!   ([`LastTransaction`]).
 //! - The report: `wake_up_ended` after a committed end, `wake_up_stuck`
-//!   when the body did not stop within its cancel grace, and
-//!   `wake_up_end_not_written` when the host's commit failed: the worker
-//!   then writes the end it names. A panic of the engine outside the body
-//!   (a defect of the core; the body's own panic is caught in the engine)
-//!   sends no report: the child ends itself, and the worker settles the
-//!   wake-up by the exit of the child, with its exit facts.
+//!   when the body did not stop within its cancel grace after the time limit
+//!   (its work can still run, so the wake-up counts for the run lease until the
+//!   process ends), and `wake_up_end_not_written` when the host's commit
+//!   failed: the worker then writes the end it names. A panic of the engine
+//!   outside the body (a defect of the core; the body's own panic is caught in
+//!   the engine) sends no report: the child ends itself, and the worker settles
+//!   the wake-up by the exit of the child, with its exit facts.
 //! - The frames that the parent sends while a wake-up runs: `cancel_wake_up`
 //!   and the linger frames of this wake-up go to its host; the same frames of
 //!   another wake-up are ignored (that wake-up ended); any other frame is
@@ -47,30 +52,37 @@
     clippy::unused_result_ok
 )]
 
+use std::convert::Infallible;
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Notify};
 use uuid::Uuid;
 
 use super::link::FrameWriter;
 use super::rss::read_rss;
 use super::run::HostContext;
-use super::workflows::{engine_codec_of, wake_up_code_of, WakeUpCode};
+use super::wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};
+use super::workflows::{engine_codec_of, wake_up_code_of, CodeMissing, WakeUpCode};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
 use crate::broker::registries::SegmentStepLimit;
 use crate::catalog::SeatEndCode;
+use crate::caught_future::{caught, Panicked};
+use crate::client::{AttemptAppFacts, FaultSeam};
+use crate::core::defaults::FEED_SEQUENCE_INTERVAL_MS;
 use crate::core::PostgresConfig;
 use crate::db::{CorePool, FeedTap, KeptOpen, LoopWork, TapFeedOutcome};
 use crate::host::DurableBody;
 use crate::host::{AppCode, HostedCode};
 use crate::worker::executor::protocol::{
     ChildFrame, DispatchNumber, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame,
-    WakeUpEndNotWrittenFrame, WakeUpFrame, WakeUpPhase,
+    WakeUpCodeMissingFrame, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpPhase,
+    WakeUpStuckFrame,
 };
 use crate::worker::executor::wake_up_host::{
     BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, SuspendLinger, WakeUpBodyDecision,
@@ -80,7 +92,11 @@ use crate::worker::executor::wake_up_host::{
 };
 use crate::workflow_engine::durable::database_step_app_database;
 use crate::workflow_engine::durable::{
-    run_hosted_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome, DurableWakeUpReport,
+    drive_hosted_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome,
+    DurableWakeUpReport, KeptFront, RunEndNote, StepPool,
+};
+use crate::workflow_engine::engine_failure::{
+    end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd, StoppedEngine,
 };
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError, GraphBuilder,
@@ -88,11 +104,9 @@ use crate::workflow_engine::graph_runtime::{
 };
 use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::steps::{
-    execute_graph_wake_up, GraphWakeUpOptions, GraphWakeUpOutcome,
+    run_graph_wake_up, GraphWakeUpOptions, GraphWakeUpOutcome, GraphWakeUpReport,
 };
-use crate::workflow_engine::wake_up::{
-    is_transient_wake_up_db_error, BegunWakeUp, LostReplyResolution, WakeUpPolicy,
-};
+use crate::workflow_engine::wake_up::{BegunWakeUp, LostReplyResolution, WakeUpPolicy};
 
 /// The most control signals of the parent that wait for the host of one
 /// wake-up: a cancel and the linger frames of one wake-up. A signal past
@@ -109,6 +123,16 @@ pub(super) enum WakeUpDatabase {
     Open(Arc<ChildWakeUpCore>),
 }
 
+/// The connections of a child that only its database steps use
+/// (`database_step_connections` of its init frame).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StepConnections {
+    /// It has none: a database step uses the pool of the wake-ups.
+    NoneOfTheirOwn,
+    /// It has this many, in a pool of their own.
+    Own(NonZeroU32),
+}
+
 /// The core that the wake-ups of one child share: its pool, the pump of the
 /// notices that their writes owe, and the hook target ids of its database
 /// (one cache per child database, shared across its wake-ups, isolated or
@@ -118,13 +142,19 @@ pub(super) struct ChildWakeUpCore {
     _handle: CoreHandle,
     pools: Arc<OpenPools>,
     pool: Arc<CorePool>,
+    step_pool: StepPool,
     log: StatementLog,
     hook_targets: Arc<HookTargetCache>,
     registry_cache: Arc<crate::workflow_engine::durable::registry_cache::DurableRegistryCache>,
+    /// The facts of the client that serves the worker, for the calls that the
+    /// steps of the wake-ups make.
+    app_facts: AttemptAppFacts,
     /// The feed events that the transactions of the pool committed and the
     /// parent has not got yet; none when the parent does not forward
     /// notices.
     notice_tap: NoticeTap,
+    /// Rung by each commit of the pool and of the pool of the steps.
+    committed: Arc<Notify>,
 }
 
 /// Whether the pool of a child taps the feed events that it commits.
@@ -141,6 +171,18 @@ impl ChildWakeUpCore {
     #[cfg(test)]
     pub(super) fn pool(&self) -> &Arc<CorePool> {
         &self.pool
+    }
+
+    /// The pool of the database steps.
+    #[cfg(test)]
+    pub(super) fn step_pool(&self) -> &StepPool {
+        &self.step_pool
+    }
+
+    /// Resolves after the next commit of a pool of the child.
+    #[cfg(test)]
+    pub(super) async fn next_commit(&self) {
+        self.committed.notified().await;
     }
 
     /// The `notice_events` frames of the feed events that the pool committed
@@ -183,8 +225,10 @@ impl ChildWakeUpCore {
 }
 
 /// Builds the pool of the wake-ups of a child from `config`, keeping
-/// `kept_open` connections open and pinging each at checkout with `check`.
-/// Must run inside the child's runtime when it keeps connections open.
+/// `kept_open` connections open and pinging each at checkout with `check`, and
+/// the pool of its database steps when `step_connections` gives them some. The
+/// calls that the steps of the wake-ups make read `app_facts`. Must run inside
+/// the child's runtime when it keeps connections open.
 ///
 /// Errors: [`PoolSettingsError`] when the settings are refused; no
 /// connection is open then.
@@ -193,37 +237,92 @@ pub(super) fn open_wake_up_database(
     kept_open: KeptOpen,
     check: bool,
     forwarding: NoticeForwarding,
+    step_connections: StepConnections,
+    app_facts: AttemptAppFacts,
 ) -> Result<WakeUpDatabase, PoolSettingsError> {
     let handle = CoreHandle::open(
         config,
         PoolProfile::Child { kept_open, check },
         LoopWork::NoLoops,
     )?;
+    let step_pool = match step_connections {
+        StepConnections::NoneOfTheirOwn => StepPool::SameAsWakeUp,
+        StepConnections::Own(connections) => StepPool::Separate {
+            pool: Arc::new(handle.database_step_pool(connections, check)?),
+        },
+    };
     let pools = handle.pools()?;
     let pool = pools.pools().main_shared();
     let notice_tap = match forwarding {
         NoticeForwarding::NotForwarded => NoticeTap::NotTapped,
         NoticeForwarding::Forwarded => {
             let tap = Arc::new(FeedTap::new());
-            match pool.tap_feed(Arc::clone(&tap)) {
-                TapFeedOutcome::Tapped => NoticeTap::Tapped(tap),
-                TapFeedOutcome::AlreadyTapped => {
-                    unreachable!("the pool of a child is made here and tapped once")
-                }
+            tap_new_pool(&pool, &tap);
+            match &step_pool {
+                StepPool::SameAsWakeUp => {}
+                StepPool::Separate { pool } => tap_new_pool(pool, &tap),
             }
+            NoticeTap::Tapped(tap)
         }
     };
+    let committed = Arc::new(Notify::new());
+    ring_at_commits_of_new_pool(&pool, &committed);
+    match &step_pool {
+        StepPool::SameAsWakeUp => {}
+        StepPool::Separate { pool } => ring_at_commits_of_new_pool(pool, &committed),
+    }
     Ok(WakeUpDatabase::Open(Arc::new(ChildWakeUpCore {
         _handle: handle,
         pools,
         pool,
+        step_pool,
         log: StatementLog::from_echo(config.echo),
         hook_targets: Arc::new(HookTargetCache::new()),
         registry_cache: Arc::new(
             crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
         ),
+        app_facts,
         notice_tap,
+        committed,
     })))
+}
+
+/// Gives the feed events that `pool` commits to `tap`.
+///
+/// # Panics
+///
+/// When `pool` has a tap: it was built for this child just before.
+fn tap_new_pool(pool: &CorePool, tap: &Arc<FeedTap>) {
+    match pool.tap_feed(Arc::clone(tap)) {
+        TapFeedOutcome::Tapped => {}
+        TapFeedOutcome::AlreadyTapped => {
+            unreachable!("a pool of a child is made here and tapped once")
+        }
+    }
+}
+
+/// Lets each commit of `pool` ring `bell`.
+///
+/// # Panics
+///
+/// When `pool` has a bell: it was built for this child just before.
+fn ring_at_commits_of_new_pool(pool: &CorePool, bell: &Arc<Notify>) {
+    if pool.ring_at_commits(Arc::clone(bell)).is_err() {
+        unreachable!("a pool of a child is made here and gets its bell once");
+    }
+}
+
+/// Tells the parent of the commits of the wake-ups of `core` while a wake-up
+/// runs: one `feed_written` frame for all commits since the last one, at most
+/// one for each shortest time between two looks of the sequencer. The frame
+/// that reports the end of the wake-up tells of the commits after the last
+/// one.
+pub(super) async fn tell_commits(core: &ChildWakeUpCore, writer: &FrameWriter) -> Infallible {
+    loop {
+        core.committed.notified().await;
+        writer.send(ChildFrame::FeedWritten).await;
+        tokio::time::sleep(Duration::from_millis(FEED_SEQUENCE_INTERVAL_MS)).await;
+    }
 }
 
 /// How the serve loop of an isolated child goes on after a wake-up.
@@ -244,8 +343,13 @@ pub(super) enum WakeUpServed {
 
 /// How a wake-up on a seat ended for the child.
 pub(super) enum TurnEnd {
-    /// The frame that reports the end to the worker.
+    /// The frame that reports the end to the worker. Nothing of the wake-up
+    /// runs any more.
     Report(ChildFrame),
+    /// The body did not stop within its cancel grace. Its work can still run,
+    /// so the wake-up keeps its seat and counts for the run lease until the
+    /// process ends: the worker kills the child.
+    Stuck(WakeUpStuckFrame),
     /// The engine panicked outside the body: the child ends itself, and
     /// the worker settles the wake-up by the exit of the child.
     EnginePanicked(WakeUpEnginePanic),
@@ -263,8 +367,9 @@ pub(super) async fn serve_isolated_wake_up(
         WakeUpDatabase::NoDatabase => return WakeUpServed::NoDatabase,
         WakeUpDatabase::Open(core) => Arc::clone(core),
     };
-    // The wake-up counts for the run lease until its end frame is queued.
-    let _held = context.held_runs.hold_one();
+    // The wake-up counts for the run lease until its end frame is queued, and
+    // until the process ends when its body did not stop.
+    let held = context.held_runs.hold_one();
     let key = WakeUpKey::of(&frame);
     let (signals, mut control) = mpsc::channel(WAKE_UP_CONTROL_SIGNALS);
     let turn = run_wake_up_turn(
@@ -276,9 +381,12 @@ pub(super) async fn serve_isolated_wake_up(
         &mut control,
     );
     tokio::pin!(turn);
+    let telling = tell_commits(&core, &context.writer);
+    tokio::pin!(telling);
     let (end, next) = loop {
         tokio::select! {
             end = &mut turn => break (end, WakeUpServed::ReadOn),
+            never = &mut telling => match never {},
             parent = frames.recv() => match route_frame(parent, key, &signals) {
                 FrameRoute::Routed => {}
                 FrameRoute::Held(held) => {
@@ -288,14 +396,17 @@ pub(super) async fn serve_isolated_wake_up(
             },
         }
     };
-    match end {
-        TurnEnd::Report(frame) => {
-            core.send_notices(&context.writer).await;
-            context.writer.send(frame).await;
-            next
+    let frame = match end {
+        TurnEnd::Report(frame) => frame,
+        TurnEnd::Stuck(stuck) => {
+            held.keep_until_the_process_ends();
+            ChildFrame::WakeUpStuck(stuck)
         }
-        TurnEnd::EnginePanicked(panic) => WakeUpServed::EnginePanicked(panic),
-    }
+        TurnEnd::EnginePanicked(panic) => return WakeUpServed::EnginePanicked(panic),
+    };
+    core.send_notices(&context.writer).await;
+    context.writer.send(frame).await;
+    next
 }
 
 /// The seat that runs a wake-up.
@@ -426,7 +537,7 @@ fn route_frame(
         true => give_signal(signals, signal, key),
         false => tracing::debug!(
             workflow_run_id = %run,
-            claim_generation = generation,
+            wake_up_generation = generation,
             "a wake-up control frame names a wake-up that this child does not run; it is ignored"
         ),
     }
@@ -443,15 +554,15 @@ pub(super) fn give_signal(
     if let Err(refused) = signals.try_send(signal) {
         tracing::warn!(
             workflow_run_id = %key.workflow_run_id,
-            claim_generation = key.claim_generation,
+            wake_up_generation = key.claim_generation,
             "the control signal {signal:?} of the running wake-up was dropped ({refused}); its \
              time limit ends it"
         );
     }
 }
 
-/// Runs one wake-up on `seat` and gives its end: the frame of its end, or
-/// the panic of its engine.
+/// Runs one wake-up on `seat` and gives its end: the frame of its end, the
+/// report of a body that did not stop, or the panic of its engine.
 pub(super) async fn run_wake_up_turn(
     core: &Arc<ChildWakeUpCore>,
     hosting: &BodyHosting,
@@ -460,6 +571,21 @@ pub(super) async fn run_wake_up_turn(
     seat: WakeUpSeat,
     control: &mut mpsc::Receiver<WakeUpControlSignal>,
 ) -> TurnEnd {
+    let wake_up_code = match wake_up_code_of(
+        code,
+        &frame.workflow_name,
+        frame.workflow_version,
+        frame.form,
+    ) {
+        Ok(found) => found,
+        Err(CodeMissing) => {
+            return TurnEnd::Report(ChildFrame::WakeUpCodeMissing(WakeUpCodeMissingFrame {
+                dispatch: seat.dispatch(),
+                workflow_run_id: frame.workflow_run_id,
+                claim_generation: frame.claim_generation,
+            }));
+        }
+    };
     let hosted = hosted_of(&frame, seat, hosting);
     let max_steps_per_segment = frame.max_steps_per_segment;
     let last = LastTransaction::default();
@@ -470,30 +596,29 @@ pub(super) async fn run_wake_up_turn(
     let turn = WakeUpTurn {
         core: Arc::clone(core),
         begun: begun_of(&frame),
-        code: wake_up_code_of(
-            code,
-            &frame.workflow_name,
-            frame.workflow_version,
-            frame.form,
-        ),
+        code: wake_up_code,
         max_steps_per_segment,
         code_name: frame.workflow_name.clone(),
         code_version: frame.workflow_version,
         app_code: Arc::clone(code),
         codec: engine_codec_of(code),
+        crash_limit: frame.wake_up_crash_limit,
+        cancel_grace: hosted.policy.cancel_grace,
         last: last.clone(),
+        kept_front: KeptFront::default(),
     };
     let factory = |context: WakeUpTurnContext| engine_turn(turn.clone(), context);
     match WakeUpHost::run_turn(&hosted, &committer, control, factory).await {
         Ok(WakeUpTurnOutcome::Ended { mut frame, .. }) => {
             frame.rss = read_rss();
+            last.name_the_committed_end(&mut frame);
             TurnEnd::Report(ChildFrame::WakeUpEnded(frame))
         }
-        Ok(WakeUpTurnOutcome::Stuck(frame)) => TurnEnd::Report(ChildFrame::WakeUpStuck(frame)),
+        Ok(WakeUpTurnOutcome::Stuck(frame)) => TurnEnd::Stuck(frame),
         Ok(WakeUpTurnOutcome::EnginePanicked(panic)) => {
             tracing::error!(
                 workflow_run_id = %panic.workflow_run_id,
-                claim_generation = panic.claim_generation,
+                wake_up_generation = panic.claim_generation,
                 cause = panic.cause.as_str(),
                 "the workflow engine of the wake-up panicked outside its body ({}); no end is \
                  sent, and the child ends itself",
@@ -569,8 +694,8 @@ fn begun_of(frame: &WakeUpFrame) -> BegunWakeUp {
 enum LastTransactionState {
     /// No end was reached yet.
     NotReached,
-    /// The engine committed the end of the wake-up.
-    CommittedByEngine,
+    /// The engine committed the end `ended_how` of the wake-up.
+    CommittedByEngine { ended_how: SeatEndCode },
     /// The host owes the end `ended_how`, with `steps_recorded`.
     OwedByHost {
         ended_how: SeatEndCode,
@@ -595,8 +720,24 @@ impl LastTransaction {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn committed_by_engine(&self) {
-        *self.lock() = LastTransactionState::CommittedByEngine;
+    /// The engine committed the end that `decision` tells.
+    fn committed_by_engine(&self, decision: &WakeUpBodyDecision) {
+        *self.lock() = LastTransactionState::CommittedByEngine {
+            ended_how: decision.seat_end(),
+        };
+    }
+
+    /// Names in `frame` the end that the engine committed, if it committed one. After
+    /// that end the wake-up can still wait for work that its code left. A time limit
+    /// or a stop of the worker in that wait makes the host name an end of its own,
+    /// which nobody wrote.
+    fn name_the_committed_end(&self, frame: &mut WakeUpEndedFrame) {
+        match self.state() {
+            LastTransactionState::CommittedByEngine { ended_how } => {
+                frame.ended_how = ended_how.to_db_code();
+            }
+            LastTransactionState::NotReached | LastTransactionState::OwedByHost { .. } => {}
+        }
     }
 
     fn state(&self) -> LastTransactionState {
@@ -627,7 +768,7 @@ type ReconcileFuture<'a> =
 impl WakeUpCommitter for TurnCommitter {
     fn commit<'a>(&'a self, request: &'a WakeUpCommitRequest) -> CommitFuture<'a> {
         match self.last.state() {
-            LastTransactionState::CommittedByEngine => {
+            LastTransactionState::CommittedByEngine { .. } => {
                 Box::pin(async { Ok(WakeUpCommitOutcome::AlreadyCommittedByBody) })
             }
             LastTransactionState::NotReached | LastTransactionState::OwedByHost { .. } => {
@@ -660,7 +801,14 @@ struct WakeUpTurn {
     /// wake-up frame's checked declaration.
     max_steps_per_segment: Option<SegmentStepLimit>,
     codec: Arc<dyn crate::core::value_codec::ValueCodec>,
+    /// The crash limit of the worker, from the wake-up frame.
+    crash_limit: i16,
+    /// The cancel grace of the wake-up policy: the time that the work which the
+    /// code of the wake-up left has to end.
+    cancel_grace: Duration,
     last: LastTransaction,
+    /// The ended steps that the turns of this wake-up read.
+    kept_front: KeptFront,
 }
 
 /// Runs the engine of the wake-up's form for one run of its body.
@@ -694,13 +842,17 @@ async fn durable_turn(
         wake_up_time_limit: context.remaining_wake_up_time(),
         phase: context.phase.clone(),
         cancel: context.cancel.clone(),
+        cancel_grace: turn.cancel_grace,
         notice_pump: Arc::clone(&turn.core.pools),
         hook_targets: Arc::clone(&turn.core.hook_targets),
         registry_cache: Arc::clone(&turn.core.registry_cache),
+        step_pool: turn.core.step_pool.clone(),
         linger: context.linger,
         steps_recorded_before: context.steps_recorded_before,
+        run_end: RunEndNote::default(),
+        kept_front: turn.kept_front.clone(),
     };
-    let report = run_hosted_wake_up(
+    let report = drive_hosted_wake_up(
         Arc::clone(&turn.core.pool),
         turn.core.log,
         &turn.begun,
@@ -708,7 +860,8 @@ async fn durable_turn(
         HostedCode {
             code: Arc::clone(&turn.app_code),
             database_app: database_step_app_database(),
-            ids: crate::client::IdClock::Wall,
+            app_facts: turn.core.app_facts.clone(),
+            faults: FaultSeam::Production,
         },
         body.as_ref(),
     )
@@ -717,34 +870,18 @@ async fn durable_turn(
 }
 
 /// The host's decision for the engine's `report`.
-///
-/// # Panics
-///
-/// When the engine failed with an error that is not a transient database
-/// failure: a defect of the engine, with its subject and cause.
 async fn decision_of(
-    report: Result<DurableWakeUpReport, BrokerError>,
+    report: Result<DurableWakeUpReport, StoppedEngine>,
     turn: &WakeUpTurn,
     context: &WakeUpTurnContext,
 ) -> WakeUpBodyDecision {
     let report = match report {
         Ok(report) => report,
-        Err(error) => match is_transient_wake_up_db_error(&error) {
-            true => {
-                return WakeUpBodyDecision::TransientDbFailure {
-                    steps_recorded: context.steps_recorded_before,
-                    retry_due_at: None,
-                }
-            }
-            false => panic!(
-                "the durable engine failed the wake-up of workflow run {} generation {}: {error}",
-                turn.begun.workflow_run_id, turn.begun.claim_generation
-            ),
-        },
+        Err(stopped) => return Box::pin(decision_of_failure(stopped, turn, context)).await,
     };
     match report.outcome.to_turn_end() {
         DurableTurnEnd::CommittedByEngine(decision) => {
-            turn.last.committed_by_engine();
+            turn.last.committed_by_engine(&decision);
             decision
         }
         // The engine kept the claim: the host lingers, and commits the
@@ -752,6 +889,42 @@ async fn decision_of(
         DurableTurnEnd::Lingering(decision) => decision,
         DurableTurnEnd::NotReached => decision_without_end(&report.outcome, context).await,
     }
+}
+
+/// The host's decision for a wake-up whose engine stopped with an error, for
+/// both forms of a workflow: the run is due again, or it is quarantined
+/// ([`end_failed_wake_up`]). The quarantine is written beside work that does not
+/// stop, and the decision comes when that work ended. The child goes on with its
+/// other runs.
+async fn decision_of_failure(
+    stopped: StoppedEngine,
+    turn: &WakeUpTurn,
+    context: &WakeUpTurnContext,
+) -> WakeUpBodyDecision {
+    let steps_recorded = context.steps_recorded_before;
+    let failed = FailedWakeUp {
+        pool: &turn.core.pool,
+        log: turn.core.log,
+        begun: &turn.begun,
+        crash_limit: turn.crash_limit,
+        notice_pump: &turn.core.pools,
+    };
+    let end = {
+        let _database = context.phase.enter(WakeUpPhase::HorsiesDbCall);
+        end_failed_wake_up(&failed, &stopped.error).await
+    };
+    let decision = match end {
+        FailedWakeUpEnd::DueAgain => WakeUpBodyDecision::TransientDbFailure { steps_recorded },
+        FailedWakeUpEnd::Settled => {
+            let quarantined = WakeUpBodyDecision::QuarantinedWorkflowRun { steps_recorded };
+            turn.last.committed_by_engine(&quarantined);
+            quarantined
+        }
+    };
+    // A time limit that passes in this wait passed in the code of the run.
+    let _user = context.phase.enter(WakeUpPhase::ReplayOrUserCode);
+    stopped.left_work.all_ended().await;
+    decision
 }
 
 /// The decision for an outcome whose end the engine did not commit.
@@ -801,22 +974,31 @@ async fn decision_without_end(
 /// Runs the graph engine for the wake-up of `turn`, with the graph builder
 /// of the child for the version (`builder`), and gives the host its
 /// decision. The engine runs in the database phase of the wake-up; the
-/// builder, at the run's first wake-up, in its user code phase.
+/// builder, at the run's first wake-up, in its user code phase. The graph goes
+/// on beside the work that its builder left; the decision waits for that work.
 async fn graph_turn(
     turn: WakeUpTurn,
     builder: Arc<dyn GraphBuilder>,
     context: WakeUpTurnContext,
 ) -> WakeUpBodyDecision {
-    let builders = builders_of(&turn, builder, &context.phase);
+    let work = Arc::new(WakeUpBodyScope::new(
+        turn.begun.workflow_run_id,
+        WakeUpTime {
+            left: context.remaining_wake_up_time(),
+            cancel_grace: turn.cancel_grace,
+        },
+        context.cancel.clone(),
+    ));
+    let builders = builders_of(&turn, builder, &context.phase, &work);
     let options = GraphWakeUpOptions {
         hook_targets: Arc::clone(&turn.core.hook_targets),
         ..GraphWakeUpOptions::default()
     };
-    let outcome = {
+    let report = {
         let _database = context.phase.enter(WakeUpPhase::HorsiesDbCall);
         // Boxed: the future of a wake-up is large, and a debug build keeps a stack slot
         // for it in this frame.
-        Box::pin(execute_graph_wake_up(
+        Box::pin(run_graph_wake_up(
             &turn.core.pool,
             turn.core.log,
             Some(turn.codec.as_ref()),
@@ -827,71 +1009,97 @@ async fn graph_turn(
         ))
         .await
     };
-    match outcome {
-        Ok(outcome) => graph_decision(&outcome, &turn, &context),
-        Err(error) => match is_transient_wake_up_db_error(&error) {
-            true => WakeUpBodyDecision::TransientDbFailure {
-                steps_recorded: context.steps_recorded_before,
-                retry_due_at: None,
-            },
-            false => panic!(
-                "the graph engine failed the wake-up of workflow run {} generation {}: {error}",
-                turn.begun.workflow_run_id, turn.begun.claim_generation
-            ),
-        },
+    // A time limit that passes in these waits passed in the code of the run.
+    let user = context.phase.enter(WakeUpPhase::ReplayOrUserCode);
+    match report {
+        Ok(report) => {
+            work.all_ended().await;
+            graph_decision(&report, &turn, &context)
+        }
+        Err(error) => {
+            work.rounds_over().await;
+            drop(user);
+            let stopped = StoppedEngine {
+                error,
+                left_work: work,
+            };
+            Box::pin(decision_of_failure(stopped, &turn, &context)).await
+        }
     }
 }
 
 /// The builders that the graph engine reads for the wake-up of `turn`:
-/// the child's builder of the version, run in the user code phase of
-/// `phase`.
+/// the child's builder of the version, run as the code of the wake-up of the
+/// scope `work`, in the user code phase of `phase`.
 fn builders_of(
     turn: &WakeUpTurn,
     builder: Arc<dyn GraphBuilder>,
     phase: &WakeUpPhaseTracker,
+    work: &Arc<WakeUpBodyScope>,
 ) -> GraphBuilderRegistry {
     let mut builders = GraphBuilderRegistry::new();
-    let phased = UserCodePhase {
+    let of_wake_up = BuilderOfWakeUp {
         builder,
         phase: phase.clone(),
+        work: Arc::clone(work),
     };
-    builders.register(turn.code_name.clone(), turn.code_version, Arc::new(phased));
+    let of_wake_up = Arc::new(of_wake_up);
+    builders.register(turn.code_name.clone(), turn.code_version, of_wake_up);
     builders
 }
 
-/// A graph builder that runs in the user code phase of its wake-up, so a
-/// time limit in the builder names the user code.
-struct UserCodePhase {
+/// A graph builder that runs as the code of its wake-up: in the user code
+/// phase, so a time limit in the builder names the user code, and in the scope
+/// of the wake-up, which waits for the work that the builder left.
+struct BuilderOfWakeUp {
     builder: Arc<dyn GraphBuilder>,
     phase: WakeUpPhaseTracker,
+    work: Arc<WakeUpBodyScope>,
 }
 
-impl GraphBuilder for UserCodePhase {
+impl GraphBuilder for BuilderOfWakeUp {
+    /// A build that fails quarantines the run, and an operator can let it build
+    /// again. So its end waits for the work of the builder, but not for work
+    /// that does not stop after its cancel rounds.
     fn build<'a>(&'a self, ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
         Box::pin(async move {
             let _user = self.phase.enter(WakeUpPhase::ReplayOrUserCode);
-            self.builder.build(ctx).await
+            let building = caught(async { self.builder.build(ctx).await });
+            match self.work.run_body(building).await {
+                Ok(Ok(blueprint)) => Ok(blueprint),
+                Ok(Err(failure)) => {
+                    self.work.rounds_over().await;
+                    Err(failure)
+                }
+                // The panic goes on to the engine, which quarantines the run.
+                Err(Panicked(text)) => {
+                    self.work.rounds_over().await;
+                    std::panic::resume_unwind(Box::new(text))
+                }
+            }
         })
     }
 }
 
-/// The host's decision for the graph engine's `outcome`. Every end but a
+/// The host's decision for the graph engine's `report`. Every end but a
 /// lost claim, an absent entry or run, or a run that the engine found ended
 /// (at its read or at its release) was committed by the engine; those end as
 /// a yield that the host commits, which writes nothing for a claim, an entry
 /// or a run that is gone and puts the entry of an ended run back for its end
 /// hooks.
 fn graph_decision(
-    outcome: &GraphWakeUpOutcome,
+    report: &GraphWakeUpReport,
     turn: &WakeUpTurn,
     context: &WakeUpTurnContext,
 ) -> WakeUpBodyDecision {
-    let steps_recorded = context.steps_recorded_before;
+    let steps_recorded = context
+        .steps_recorded_before
+        .saturating_add(report.steps_recorded);
     let committed = |decision: WakeUpBodyDecision| {
-        turn.last.committed_by_engine();
+        turn.last.committed_by_engine(&decision);
         decision
     };
-    match outcome {
+    match &report.outcome {
         GraphWakeUpOutcome::Completed { .. }
         | GraphWakeUpOutcome::Failed { .. }
         | GraphWakeUpOutcome::Cancelled { .. }
@@ -936,7 +1144,8 @@ fn not_written(
             ended_how,
             steps_recorded,
         } => (ended_how, steps_recorded),
-        state @ (LastTransactionState::NotReached | LastTransactionState::CommittedByEngine) => {
+        state @ (LastTransactionState::NotReached
+        | LastTransactionState::CommittedByEngine { .. }) => {
             panic!(
                 "the wake-up host of workflow run {} failed ({error}) with no end that it owed \
                  ({state:?})",
@@ -946,7 +1155,7 @@ fn not_written(
     };
     tracing::error!(
         workflow_run_id = %hosted.workflow_run_id,
-        claim_generation = hosted.claim_generation,
+        wake_up_generation = hosted.claim_generation,
         %error,
         "the end of the wake-up was not committed ({error}); the worker writes it"
     );
@@ -964,10 +1173,94 @@ fn not_written(
 
 #[cfg(test)]
 mod tests {
+    use tokio_util::sync::CancellationToken;
+
     use super::*;
     use crate::broker::registries::WorkflowForm;
     use crate::catalog::WorkflowRunState;
-    use crate::worker::executor::protocol::WakeUpCancelCause;
+    use crate::worker::executor::child_host::{current_run, HostWork};
+    use crate::worker::executor::protocol::{ChildAfterFrame, RssReading, WakeUpCancelCause};
+    use crate::workflow_engine::durable::WorkflowRunOrigin;
+    use crate::workflow_engine::graph_runtime::GraphEndRule;
+
+    /// A graph builder that leaves host code, and builds a graph or fails.
+    struct LeavesCode {
+        kept: Arc<Mutex<Vec<HostWork>>>,
+        answer: Result<GraphBlueprint, GraphBuildUserError>,
+    }
+
+    impl GraphBuilder for LeavesCode {
+        fn build<'a>(&'a self, _ctx: &'a GraphBuildContext) -> GraphBuildFuture<'a> {
+            Box::pin(async move {
+                let code = current_run()
+                    .expect("a builder is code of its wake-up")
+                    .register_host_work("host code")
+                    .expect("the wake-up takes work");
+                self.kept.lock().expect("the host code").push(code);
+                Ok(self.answer.clone()?)
+            })
+        }
+    }
+
+    fn build_context() -> GraphBuildContext {
+        GraphBuildContext {
+            workflow_run_id: Uuid::from_u128(7),
+            root_workflow_run_id: Uuid::from_u128(7),
+            parent_workflow_run_id: None,
+            workflow_name: "app.flows.order".to_owned(),
+            version: 1,
+            origin: WorkflowRunOrigin::SentByCaller,
+            root_origin: WorkflowRunOrigin::SentByCaller,
+            depth: 0,
+            plain_input: Some(b"{}".to_vec()),
+            stored_input: vec![0, b'{', b'}'],
+        }
+    }
+
+    /// The code that a builder left never ends. A graph that was built starts
+    /// beside it, and a build that failed ends after the cancel rounds. The
+    /// wake-up is over when the code ended.
+    #[tokio::test(start_paused = true)]
+    async fn a_wake_up_waits_for_the_code_that_its_graph_builder_left() {
+        const GRACE: Duration = Duration::from_secs(5);
+        let empty = GraphBlueprint {
+            nodes: Vec::new(),
+            end: GraphEndRule::all_of(None, Vec::new()),
+        };
+        for (answer, waits) in [
+            (Ok(empty), false),
+            (Err(GraphBuildUserError::new("the order is gone")), true),
+        ] {
+            let kept = Arc::new(Mutex::new(Vec::new()));
+            let stop = CancellationToken::new();
+            let time = WakeUpTime {
+                left: GRACE * 100,
+                cancel_grace: GRACE,
+            };
+            let work = Arc::new(WakeUpBodyScope::new(Uuid::from_u128(7), time, stop));
+            let is_built = answer.is_ok();
+            let builder = BuilderOfWakeUp {
+                builder: Arc::new(LeavesCode {
+                    kept: Arc::clone(&kept),
+                    answer,
+                }),
+                phase: WakeUpPhaseTracker::default(),
+                work: Arc::clone(&work),
+            };
+            let started = tokio::time::Instant::now();
+            let built = builder.build(&build_context()).await;
+            assert_eq!(built.is_ok(), is_built);
+            assert_eq!(started.elapsed() >= GRACE, waits, "built: {is_built}");
+            let over = work.all_ended();
+            tokio::pin!(over);
+            assert!(
+                tokio::time::timeout(GRACE * 10, &mut over).await.is_err(),
+                "built: {is_built}: the wake-up is over while the code runs"
+            );
+            kept.lock().expect("the host code").clear();
+            over.await;
+        }
+    }
 
     fn frame() -> WakeUpFrame {
         WakeUpFrame {
@@ -1111,7 +1404,7 @@ mod tests {
             retention_class_id: 2,
             worker_id: 5,
             claim_generation: 3,
-            ended_how: SeatEndCode::TimeLimitInDatabaseCall,
+            ended_how: SeatEndCode::DatabaseCallFailed,
             steps_recorded: 2,
             next_due_at: None,
             next_route_id: None,
@@ -1121,11 +1414,41 @@ mod tests {
         assert_eq!(
             last.state(),
             LastTransactionState::OwedByHost {
-                ended_how: SeatEndCode::TimeLimitInDatabaseCall,
+                ended_how: SeatEndCode::DatabaseCallFailed,
                 steps_recorded: 2,
             }
         );
-        last.committed_by_engine();
-        assert_eq!(last.state(), LastTransactionState::CommittedByEngine);
+        last.committed_by_engine(&WakeUpBodyDecision::Yield { steps_recorded: 2 });
+        assert_eq!(
+            last.state(),
+            LastTransactionState::CommittedByEngine {
+                ended_how: SeatEndCode::Yielded
+            }
+        );
+    }
+
+    /// A run ended, and the time limit of its wake-up passed while the wake-up waited
+    /// for work that the body left. The frame names the end that the engine committed.
+    /// With no such end it keeps the one of the host.
+    #[test]
+    fn the_frame_of_a_wake_up_names_the_end_that_its_engine_committed() {
+        let of_the_host = SeatEndCode::TimeLimitAloneInOwnCode.to_db_code();
+        let mut frame = WakeUpEndedFrame {
+            dispatch: None,
+            workflow_run_id: Uuid::from_u128(7),
+            claim_generation: 3,
+            ended_how: of_the_host,
+            steps_recorded: 2,
+            phase_at_end: WakeUpPhase::ReplayOrUserCode,
+            body_dropped_before_commit: true,
+            rss: RssReading::Unreadable,
+            child: ChildAfterFrame::ServesOn,
+        };
+        let last = LastTransaction::default();
+        last.name_the_committed_end(&mut frame);
+        assert_eq!(frame.ended_how, of_the_host);
+        last.committed_by_engine(&WakeUpBodyDecision::WorkflowRunEnded { steps_recorded: 2 });
+        last.name_the_committed_end(&mut frame);
+        assert_eq!(frame.ended_how, SeatEndCode::WorkflowRunEnded.to_db_code());
     }
 }

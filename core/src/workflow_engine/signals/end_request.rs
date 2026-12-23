@@ -22,6 +22,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, first_row, query_in, query_unnamed_in, roll_back, RowDecodeError,
     StatementLog,
@@ -129,10 +130,13 @@ pub enum EndRequestAnswer {
 }
 
 /// An end request that the run refuses; nothing is written.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum EndRequestRefusal {
-    /// A graph run takes no end request (a graph's graceful stop is a cancel).
-    GraphRunRefusesEndRequest,
+    /// The run is a run of the graph `found`. An end request names a run of a
+    /// durable function (a graph's graceful stop is a cancel).
+    RunOfAnotherDefinition {
+        found: crate::refusal::RegisteredName,
+    },
     /// The run is paused, quarantined or ending.
     NotAllowedInState { state: WorkflowRunState },
     /// The run has ended.
@@ -203,6 +207,28 @@ impl From<StatementFailure> for EndRequestError {
     }
 }
 
+impl From<ContractBreach> for EndRequestError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(BrokerError::from(breach))
+    }
+}
+
+impl From<SignalSendError> for EndRequestError {
+    /// A broker error keeps its own cause, so a caller still sees whether a
+    /// failed statement may clear. Every other variant is an answer of the
+    /// send path that the write of an end request signal does not expect.
+    fn from(error: SignalSendError) -> Self {
+        match error {
+            SignalSendError::Broker(broker) => Self::Broker(broker),
+            other @ (SignalSendError::Refused(_)
+            | SignalSendError::Absent(_)
+            | SignalSendError::NotEncodable(_)
+            | SignalSendError::ClusterSettingsNotRegistered
+            | SignalSendError::OutcomeUnknown { .. }) => Self::Signal(other),
+        }
+    }
+}
+
 /// The received end request, as a wait answers it: who asked, when, and the
 /// time at which the engine ends the run cancelled when the code has not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -255,15 +281,16 @@ struct EndRequestPayload {
     window_ends_at_micros: i64,
 }
 
-fn encode_end_request_payload(requested: &EndRequested) -> Result<Vec<u8>, BrokerError> {
+fn encode_end_request_payload(requested: &EndRequested) -> Result<Vec<u8>, ContractBreach> {
     let payload = EndRequestPayload {
         command_id: requested.command_id,
         reason: requested.reason.clone(),
         requested_at_micros: requested.requested_at.timestamp_micros(),
         window_ends_at_micros: requested.window_ends_at.timestamp_micros(),
     };
-    serde_json::to_vec(&payload).map_err(|err| {
-        BrokerError::HistoryReadContract(format!("end request payload did not encode: {err}"))
+    serde_json::to_vec(&payload).map_err(|cause| {
+        let payload = format!("the payload of the end request {}", requested.command_id);
+        ContractBreach::does_not_encode(payload, cause)
     })
 }
 
@@ -283,20 +310,28 @@ pub(crate) fn decode_end_request_payload(plain: &[u8]) -> Result<EndRequested, S
     })
 }
 
-/// Validates an end request command. Pure.
-pub fn validate_end_request(command: &EndRequestCommand) -> Result<(), EndRequestValidationError> {
-    if command.window.is_zero() {
+/// Checks the window and the reason of an end request, whoever requests it.
+/// Pure.
+pub(crate) fn check_end_request_arguments(
+    window: Duration,
+    reason: &str,
+) -> Result<(), EndRequestValidationError> {
+    if window.is_zero() {
         return Err(EndRequestValidationError::WindowNotPositive);
     }
-    if chrono::Duration::from_std(command.window).is_err() {
-        return Err(EndRequestValidationError::WindowNotRepresentable {
-            window: command.window,
-        });
+    if chrono::Duration::from_std(window).is_err() {
+        return Err(EndRequestValidationError::WindowNotRepresentable { window });
     }
-    let bytes = command.operator_reason.len();
-    if !(1..=OPERATOR_REASON_MAXIMUM).contains(&bytes) {
-        return Err(EndRequestValidationError::ReasonLength { bytes });
+    let bytes = reason.len();
+    match (1..=OPERATOR_REASON_MAXIMUM).contains(&bytes) {
+        true => Ok(()),
+        false => Err(EndRequestValidationError::ReasonLength { bytes }),
     }
+}
+
+/// Validates an end request command. Pure.
+pub fn validate_end_request(command: &EndRequestCommand) -> Result<(), EndRequestValidationError> {
+    check_end_request_arguments(command.window, &command.operator_reason)?;
     let needs_client_id = match command.issuer {
         EndRequestIssuer::Operator | EndRequestIssuer::TaskRun { .. } => true,
         EndRequestIssuer::DurableRun { .. } => false,
@@ -397,12 +432,14 @@ pub(crate) async fn request_end_locked_in_tx(
                 EndWindow::EndsAt(window_ends_at) => {
                     Ok(EndRequestAnswer::AlreadyApplied { window_ends_at })
                 }
-                EndWindow::NotRequested => Err(EndRequestError::Broker(
-                    BrokerError::HistoryReadContract(format!(
-                        "end request command {} applied but the run has no end window",
-                        command.command_id
-                    )),
-                )),
+                EndWindow::NotRequested => Err(ContractBreach::fact_missing(
+                    format!(
+                        "workflow run {}, whose end request {} is applied,",
+                        command.target.workflow_run_id, command.command_id
+                    ),
+                    "end window",
+                )
+                .into()),
             };
             return Ok(EndRequestOutcome::NothingWritten(answer));
         }
@@ -410,7 +447,7 @@ pub(crate) async fn request_end_locked_in_tx(
             return refuse(EndRequestRefusal::RequestRecordLostToRetention { deleted_below });
         }
     }
-    match static_refusal(command, &facts) {
+    match static_refusal(command, &facts)? {
         Some(StaticRefusal::Refusal(refusal)) => return refuse(refusal),
         Some(StaticRefusal::RunEnded { state }) => {
             let ended_at = read_ended_at(tx, log, &leaves, command.target, deadline).await?;
@@ -471,8 +508,10 @@ async fn read_and_lock_target(
     let unlocked =
         read_target_run_facts_in(tx, log, &leaves, location, RunRowLock::NoRowLock, deadline)
             .await?;
-    if let Some(refusal) = unlocked.and_then(|facts| form_refusal(facts.form)) {
-        return Ok(LockedTarget::FormRefuses(refusal));
+    if let Some(facts) = unlocked {
+        if let Some(refusal) = form_refusal(location.workflow_run_id, &facts)? {
+            return Ok(LockedTarget::FormRefuses(refusal));
+        }
     }
     let facts =
         read_target_run_facts_in(tx, log, &leaves, location, RunRowLock::ForUpdate, deadline)
@@ -486,12 +525,21 @@ async fn read_and_lock_target(
     Ok(LockedTarget::Found(Box::new(LockedRun { leaves, facts })))
 }
 
-/// The refusal that a run's form gives an end request: a graph run takes
-/// none (a graph's graceful stop is a cancel). Pure.
-const fn form_refusal(form: WorkflowForm) -> Option<EndRequestRefusal> {
-    match form {
-        WorkflowForm::Graph => Some(EndRequestRefusal::GraphRunRefusesEndRequest),
-        WorkflowForm::DurableFunction => None,
+/// The refusal that the form of the run `workflow_run_id` gives an end
+/// request: a graph run takes none (a graph's graceful stop is a cancel).
+/// Pure.
+///
+/// Errors: as [`TargetRunFacts::definition_name`].
+fn form_refusal(
+    workflow_run_id: Uuid,
+    facts: &TargetRunFacts,
+) -> Result<Option<EndRequestRefusal>, BrokerError> {
+    match facts.form {
+        WorkflowForm::Graph => {
+            let found = facts.definition_name(workflow_run_id)?;
+            Ok(Some(EndRequestRefusal::RunOfAnotherDefinition { found }))
+        }
+        WorkflowForm::DurableFunction => Ok(None),
     }
 }
 
@@ -506,19 +554,26 @@ enum StaticRefusal {
 }
 
 /// The refusals that the run's form, state and the issuer give. Pure.
-fn static_refusal(command: &EndRequestCommand, facts: &TargetRunFacts) -> Option<StaticRefusal> {
+///
+/// Errors: as [`form_refusal`].
+fn static_refusal(
+    command: &EndRequestCommand,
+    facts: &TargetRunFacts,
+) -> Result<Option<StaticRefusal>, BrokerError> {
     if let EndRequestIssuer::DurableRun {
         workflow_run_id, ..
     } = command.issuer
     {
         if workflow_run_id == command.target.workflow_run_id {
-            return Some(StaticRefusal::Refusal(EndRequestRefusal::CommandOnOwnRun));
+            return Ok(Some(StaticRefusal::Refusal(
+                EndRequestRefusal::CommandOnOwnRun,
+            )));
         }
     }
-    if let Some(refusal) = form_refusal(facts.form) {
-        return Some(StaticRefusal::Refusal(refusal));
+    if let Some(refusal) = form_refusal(command.target.workflow_run_id, facts)? {
+        return Ok(Some(StaticRefusal::Refusal(refusal)));
     }
-    match facts.state {
+    Ok(match facts.state {
         WorkflowRunState::Active => None,
         WorkflowRunState::Paused
         | WorkflowRunState::Quarantined
@@ -531,7 +586,7 @@ fn static_refusal(command: &EndRequestCommand, facts: &TargetRunFacts) -> Option
         | WorkflowRunState::Failed
         | WorkflowRunState::Cancelled
         | WorkflowRunState::Expired => Some(StaticRefusal::RunEnded { state: facts.state }),
-    }
+    })
 }
 
 /// The time at which the run ended. The run row is locked and its state is an
@@ -557,12 +612,11 @@ async fn read_ended_at(
         deadline,
     )
     .await?;
-    let row = first_row(rows).ok_or_else(|| {
-        EndRequestError::Broker(BrokerError::HistoryReadContract(format!(
-            "run {} has an end state and no row",
-            location.workflow_run_id
-        )))
-    })?;
+    let run = format!(
+        "workflow run {}, which has an end state,",
+        location.workflow_run_id
+    );
+    let row = first_row(rows).ok_or_else(|| ContractBreach::row_missing(&run, &leaves.run))?;
     let ended_at: Option<DateTime<Utc>> = row.try_get("ended_at").map_err(|cause| {
         BrokerError::from(RowDecodeError::Column {
             statement: "end_request_read_ended_at",
@@ -570,12 +624,7 @@ async fn read_ended_at(
             cause,
         })
     })?;
-    ended_at.ok_or_else(|| {
-        EndRequestError::Broker(BrokerError::HistoryReadContract(format!(
-            "run {} has an end state and no end time",
-            location.workflow_run_id
-        )))
-    })
+    ended_at.ok_or_else(|| ContractBreach::fact_missing(run, "end time").into())
 }
 
 enum CommandProbe {
@@ -670,10 +719,13 @@ async fn write_end_window(
     )
     .await?;
     let row = first_row(rows).ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "end window CAS of run {} changed no row under its row lock",
-            command.target.workflow_run_id
-        ))
+        ContractBreach::impossible(
+            format!(
+                "the end window of workflow run {}",
+                command.target.workflow_run_id
+            ),
+            "its write changed no row under the lock of the run row",
+        )
     })?;
     let column_of = |name: &'static str| {
         row.try_get::<_, DateTime<Utc>>(name)
@@ -726,9 +778,7 @@ async fn send_end_request_signal(
         request_id: command.command_id,
         sender,
     };
-    let outcome = apply_signal_locked_in_tx(tx, log, codec, &prepared, deadline)
-        .await
-        .map_err(EndRequestError::Signal)?;
+    let outcome = apply_signal_locked_in_tx(tx, log, codec, &prepared, deadline).await?;
     match outcome {
         SignalApplyOutcome::Written(_) => Ok(()),
         SignalApplyOutcome::Refused(SignalRefusal::NotDeclared) => {
@@ -737,12 +787,14 @@ async fn send_end_request_signal(
             })
         }
         SignalApplyOutcome::Refused(refusal) => Err(EndRequestError::SignalRefused(refusal)),
-        SignalApplyOutcome::DedupRowFound { .. } => Err(EndRequestError::Broker(
-            BrokerError::HistoryReadContract(format!(
-                "run {} has an end request signal but no end window",
+        SignalApplyOutcome::DedupRowFound { .. } => Err(ContractBreach::fact_missing(
+            format!(
+                "workflow run {}, which has an end request signal,",
                 command.target.workflow_run_id
-            )),
-        )),
+            ),
+            "end window",
+        )
+        .into()),
         SignalApplyOutcome::Absent(reason) => Err(EndRequestError::Absent(reason)),
     }
 }
@@ -774,4 +826,48 @@ async fn insert_command_row(
         .finish();
     let _inserted = query_in(tx, log, &statement, deadline).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::core::value_codec::ValueCodecError;
+    use crate::db::NotSentCause;
+
+    fn lost_connection() -> StatementFailure {
+        StatementFailure::NotSent {
+            statement: "signal",
+            cause: NotSentCause::ConnectionClosed,
+        }
+    }
+
+    /// The error of a failed signal write says whether it may clear: a failed
+    /// statement is a broker error with its class, and each other answer of
+    /// the send path stays a signal error.
+    #[test]
+    fn a_failed_signal_write_keeps_the_class_of_its_cause() {
+        let lost = EndRequestError::from(SignalSendError::from(lost_connection()));
+        assert!(
+            matches!(&lost, EndRequestError::Broker(broker) if broker.is_retryable()),
+            "{lost:?}"
+        );
+
+        for answer in [
+            SignalSendError::Refused(SignalRefusal::NotDeclared),
+            SignalSendError::Absent(WorkflowAbsenceReason::RunNotFound),
+            SignalSendError::NotEncodable(ValueCodecError::MalformedHeader { header: None }),
+            SignalSendError::ClusterSettingsNotRegistered,
+            SignalSendError::OutcomeUnknown {
+                statement: "commit",
+                source: lost_connection(),
+            },
+        ] {
+            let text = answer.to_string();
+            let error = EndRequestError::from(answer);
+            assert!(
+                matches!(&error, EndRequestError::Signal(kept) if kept.to_string() == text),
+                "{text}: {error:?}"
+            );
+        }
+    }
 }

@@ -14,7 +14,40 @@
 //! Nothing is pickled: each frame is built from a fixed set of fields, and a
 //! field outside that set makes the frame malformed.
 //!
-//! Version 21 ([`PROTOCOL_VERSION`]) keeps the framing of version 20.
+//! Version 23 ([`PROTOCOL_VERSION`]) keeps the framing and the content of
+//! version 22, and adds the child frame `feed_written`, which has no member:
+//! a wake-up of the child committed, so the worker orders the feed soon. A
+//! peer of version 22 is refused at boot.
+//!
+//! Version 22 ([`PROTOCOL_VERSION`] before version 23) keeps the framing and the content of
+//! version 21, and adds:
+//!
+//! - The child frame `attempt_call` carries `claim_generation`: the claim
+//!   generation of the run of an isolated child, and `null` for a run of a
+//!   shared child, which its `dispatch` names. One isolated child can run two
+//!   attempts of one task run after each other, so the parent does not take a
+//!   call that the first one left behind for a call of the second. A frame that
+//!   names both numbers, or none of them, is malformed.
+//! - A `boot_failed` frame can carry the cause `start_hook_failed`: a start
+//!   hook of the child returned an error, panicked or ran past its bound, and
+//!   `detail` is its cause. The child writes its last log lines after the
+//!   frame and ends itself with the exit code of a failed start hook.
+//! - The init frame carries `sends_and_starts`: `allowed` or `turned_off`, the
+//!   setting of the client that serves the worker. A child that runs a wake-up
+//!   refuses the creating calls of its inline steps by it. An init frame
+//!   without the member is malformed.
+//! - A `cancel_run` frame can carry the cause `timeout`: the timeout of the
+//!   run of an isolated child passed, and its body has the cancel grace of the
+//!   task to stop. The parent holds that deadline, so only this frame tells the
+//!   child of it. A shared child holds the deadlines of its runs itself: a
+//!   frame with this cause for a run of a shared child is malformed.
+//! - The frame `wake_up_code_missing` of a child: it has no code of the workflow
+//!   version that a wake-up names, and ran nothing of it. The worker gives the
+//!   wake-up back.
+//!
+//! A peer of version 21 is refused at boot.
+//!
+//! Version 21 ([`PROTOCOL_VERSION`] before version 22) keeps the framing of version 20.
 //! `IsolatedWork::Run` carries `cancel_grace_micros`, so an isolated child
 //! waits the task's declared cancel grace (or `DEFAULT_CANCEL_GRACE_MICROS`
 //! when none is declared) for left work before cancelling it, matching shared
@@ -36,7 +69,7 @@
 //! version 17, and carries the workflow node of a run. The run frames `run`
 //! and `shared_run` and the frame `worker_ended_span` have a member
 //! `workflow`: `{"kind":"not_in_workflow"}` or `{"kind":"in_workflow",
-//! "workflow_id":..,"node_index":..,"root_workflow_id":..}`. The member
+//! "workflow_id":..,"step_seq":..,"root_workflow_id":..}`. The member
 //! `origin` of `worker_ended_span` is gone: `workflow` says more. The task
 //! child reads the member `ended_spans` of the init frame as the handler
 //! child does: it exports the span of each attempt that it ends. A peer of
@@ -163,8 +196,8 @@
 //!
 //! - The parent frame `cancel_run` with its `target`: `isolated` with the
 //!   `task_id`, or `shared` with the `dispatch` and the `task_id`. The
-//!   cancel statement has moved the row to history and recorded the
-//!   attempt as `CANCELLED`; the child gives the cancel to the task code. A
+//!   cancel statement left a stop request on the entry of the attempt; the
+//!   child gives the cancel to the task code. A
 //!   `cancel_run` for a run that the child does not run is ignored: the end
 //!   of the run and the cancel can cross.
 //! - The child frame `cancel_fired` (`dispatch`, `task_id`): a shared child
@@ -243,8 +276,8 @@ mod tests;
 
 pub use attempt_frames::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
-    CallMetaRefused, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT, ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER,
-    ATTEMPT_CALL_META_MAXIMUM,
+    CallMetaRefused, CallNotFramed, ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT,
+    ATTEMPT_CALLS_IN_FLIGHT_PER_WORKER, ATTEMPT_CALL_BODY_MAXIMUM, ATTEMPT_CALL_META_MAXIMUM,
 };
 pub use bounds::{
     AsyncSeats, CancelGraceMicros, DatabaseStepConnections, ExecutorThreads, MaxDrainTimeMicros,
@@ -265,7 +298,8 @@ pub use child_frames::{
     IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
     LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ReadyFrame, ReportedBootCause,
     ResultFrame, RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
-    ShortageErrno, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
+    ShortageErrno, WakeUpCodeMissingFrame, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpPhase,
+    WakeUpStuckFrame,
 };
 pub use event_batch::{EventBatch, EventCountOutOfBounds, WireEvent, WireEventRefusal};
 pub use exit_codes::{
@@ -286,11 +320,12 @@ pub use notice_frames::{
 };
 pub(crate) use parent_frames::is_carrier_object;
 pub use parent_frames::{
-    decode_parent_frame, encode_parent_frame, CancelRunCause, CancelTarget, ChildConnection,
-    ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool, ChildProgram, DatabaseUrl, EventsFrame,
-    InitFrame, IsolatedChild, IsolatedWork, ParentFrame, ParentFrameRefusal, PythonProgram,
-    RunFrame, RunLease, ServerSessions, SharedAsyncChild, SharedRunFrame, SharedThreadChild,
-    SharedWork, StartHookLimit, StoredOptionsRefusal, WakeUpCancelCause, WakeUpFrame,
+    decode_parent_frame, encode_parent_frame, encode_waited_parent_frame, CancelRunCause,
+    CancelTarget, ChildConnection, ChildDatabaseInit, ChildKind, ChildLogLevel, ChildPool,
+    ChildProgram, DatabaseUrl, EventsFrame, InitFrame, IsolatedChild, IsolatedWork, ParentFrame,
+    ParentFrameRefusal, PythonProgram, RunFrame, RunLease, ServerSessions, SharedAsyncChild,
+    SharedRunFrame, SharedThreadChild, SharedWork, StartHookLimit, StoredOptionsRefusal,
+    WakeUpCancelCause, WakeUpFrame,
 };
 pub use preload_frames::{
     decode_preload_frame, encode_preload_frame, PreloadFrame, SPAWN_REQUEST_BYTE,
@@ -299,8 +334,11 @@ pub use reader::{
     next_step, plan_read, FrameReader, FrameStep, RawFrame, ReadPlan, DIRECT_BODY_BYTES,
     FRAME_READ_BUFFER_BYTES, READ_BUFFER_BOUND,
 };
-pub use run_workflow::{NegativeWorkflowNodeIndex, RunWorkflow, WorkflowNodeIndex};
-pub use timing::{END_PROGRESS_INTERVAL, END_WORK_PER_BYTE, LOOP_BLOCK_LIMIT, STUCK_REPORT_DELAY};
+pub use run_workflow::RunWorkflow;
+pub use timing::{
+    END_PROGRESS_INTERVAL, END_WORK_PER_BYTE, LOOP_BLOCK_LIMIT, STOOD_STILL_AFTER,
+    STUCK_REPORT_DELAY,
+};
 pub use values::MemoryLimit;
 pub use values::{
     BlockedWhere, BootDetail, BootErrorName, BoundedCount, BoundedText, DispatchNumber,
@@ -311,4 +349,4 @@ pub use values::{
 
 /// The version of the frame content. `init` and `ready` carry it; a child
 /// or a parent that reads another number stops with a named mismatch.
-pub const PROTOCOL_VERSION: u32 = 21;
+pub const PROTOCOL_VERSION: u32 = 23;

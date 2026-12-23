@@ -26,8 +26,8 @@ The names in this table are the names of the Python client. The names of the oth
 | `execution=Execution.SHARED_ASYNC`, `SHARED_THREAD` or `ISOLATED` | `execution=Execution.SHARED` or `Execution.ISOLATED`. The kind of the body (`async def` or `def`) chooses the seat. See [Choosing an Execution Mode](/horsies/workers/execution-modes/). |
 | A `SHARED_ASYNC` body gets `asyncio.CancelledError` at its timeout or at a cancel, and a second one after `cancel_grace_ms` | The body gets a stop request (`attempt.stop_request()`) and runs on. `asyncio.CancelledError` comes when `cancel_grace` (default 5 s) passes. See [Shared Async Tasks](/horsies/workers/shared-async-tasks/). |
 | An async task whose body left asyncio tasks on the loop waited 1 s for them | It waits up to `cancel_grace`, 5 s by default. See [Tasks That the Body Leaves](/horsies/workers/shared-async-tasks/#tasks-that-the-body-leaves). |
-| `cancel_grace_ms`; an `ISOLATED` task with none was never killed after a cancel | `cancel_grace=` (default 5 s) and `on_stop_request=`. An `ISOLATED` task is killed 5 s after a cancel (`OnStopRequest.KILL_AFTER_GRACE`), and at once at its timeout, as before. Set `on_stop_request=OnStopRequest.LEAVE_TO_BODY` to keep the cooperative cancel; the body reads the stop request. |
-| `WorkerProfile`, `worker_profiles` | `Worker(name, shared_async=, shared_thread=, isolated=, workflows=)` |
+| `cancel_grace_ms`; an `ISOLATED` task with none was never killed after a cancel | `cancel_grace=` (default 5 s) and `on_stop_request=`. An `ISOLATED` task is killed 5 s after a cancel or after its timeout (`OnStopRequest.KILL_AFTER_GRACE`). In 0.8.2 its timeout killed it at once. Set `on_stop_request=OnStopRequest.LEAVE_TO_BODY` to keep the cooperative cancel; the body reads the stop request. |
+| `WorkerProfile`, `worker_profiles` | `Worker(name, shared_async=, shared_thread=, isolated=, workflows=)`. There is no `preload` option: each child process is a new process that imports the app |
 | `drain_timeout=` of `WorkerProfile`, at most 24 hours | `Worker(shutdown_wait_limit=)`, at most 1 hour |
 | `pool=`, `task_send_pool=`, `claim=` and `executor=` of `WorkerProfile` | No 0.9.0 form. The worker derives its pools from its seats: see [Connections of a Worker](/horsies/workers/worker-architecture/#connections-of-a-worker). The threads of `asyncio.to_thread` are the default of Python: see [Shared Async Tasks](/horsies/workers/shared-async-tasks/#what-the-runs-of-a-child-share). |
 | `preload=` of `WorkerProfile` | No 0.9.0 form. Each child process starts from the command line of its worker. |
@@ -56,7 +56,7 @@ The names in this table are the names of the Python client. The names of the oth
 | `TaskStatus`: `PENDING`, `CLAIMED`, `RUNNING`, `COMPLETED`, `FAILED`, `CANCELLED`, `EXPIRED` | The states `WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING` and `ENDED`. The state `ENDED` holds the end: completed, failed, cancelled or deadline passed. See [Task Lifecycle](/horsies/concepts/task-lifecycle/). |
 | `rerun_task_in_async`, `app.rerun_task_in` | `app.rerun(run, reason=)`, and `tx.rerun(...)` in a caller transaction |
 | `HORSIES_SUPPRESS_SENDS=1` in the environment, `TaskSendSuppressed` | The variable is gone. **A process that relied on it now sends.** Build the app of such a process with `refuse_sends_and_starts=True`: each send and each start answers `SENDS_AND_STARTS_TURNED_OFF`. In a test, use `TestRuntime`. |
-| `PostgresConfig` | `Database(url=, pool_size=, ...)`. See [Database Config](/horsies/configuration/broker-config/). |
+| `PostgresConfig` | `Database(url=, pool_size=, ...)`. `pool_timeout_seconds` is `acquire_timeout=`, a `timedelta` above zero: `0`, a checkout that does not wait, has no 0.9.0 form. See [Database Config](/horsies/configuration/broker-config/). |
 | `pgbouncer_transaction_mode=True` with `session_database` | `Database(url=, pooler_session_url=)`: `url` is the pooled URL, and `pooler_session_url` is the direct one. See [PgBouncer](/horsies/troubleshooting/pgbouncer/). |
 | `max_overflow`, `pool_pre_ping`, `worker_pool_pre_ping`, `tcp_keepalives` | No 0.9.0 form. horsies uses fixed values. |
 | `retain_rerun_input_default` and `retain_rerun_input`, off by default: the input was dropped at the end of a task | The record of a run keeps its input until retention removes the record. So each run that did not complete can be rerun. For inputs that must not stay, set a short `retention=`, or use a `value_codec` whose key you destroy. |
@@ -76,6 +76,7 @@ The names in this table are the names of the Python client. The names of the oth
 | `cluster_wide_cap` | `Cluster(cluster_cap=Cap.at_most(n))` in `Worker` |
 | `prefetch_buffer` in `AppConfig` | `Worker(prefetch_buffer=n)` |
 | `@app.on_child_start`, `@app.on_shared_async_child_start`, `@app.on_handler_child_start` | `Worker(child_process_start=ChildProcessStart(function, max_duration=))`. See [Child-Process Hooks](/horsies/workers/child-process-hooks/). |
+| `@app.on_event(EventType)` | `app.ops.on_notice(handler)` with a `def` function (an `async def` function is refused), and `app.feed` for events that must not be lost. See [Event Handlers](/horsies/workers/event-handlers/). |
 | No 0.8.2 form | `app.transaction(connection)`. See [Send in Your Transaction](/horsies/operations/send-in-your-transaction/). |
 | `TaskRuntime.for_test`, a direct call of a task | `TestRuntime`. See [Testing](/horsies/operations/testing/). |
 
@@ -144,6 +145,8 @@ The metrics that keep their name have other label values: a state is `WAITING` i
 | Worker exit codes | The codes name the cause: 0 stopped, 1 invalid configuration or definition, 2 no worker configuration in the app, 3 a deployment problem (schema, registration, rights), 4 database unreachable, 5 stopped itself before its lease expired, 6 module import failed, 64 wrong command line. A newer schema that refuses a start or stops a running worker exits 3. See [CLI Reference](/horsies/cli/). |
 
 The first worker of a build installs the schema. There is no `upgrade` command.
+
+`horsies get-docs` refuses a `.horsies-docs` folder that 0.8 wrote, because that copy has no list of its files. Remove the folder once, then run the command again.
 
 ## The Database
 

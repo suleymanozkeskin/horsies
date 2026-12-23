@@ -16,15 +16,17 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowForm;
-use crate::broker::workflow_reads::WorkflowRunLocation;
+use crate::broker::workflow_reads::{hold_leaf_in, LeafPresence, WorkflowRunLocation};
 use crate::catalog::WorkflowRunState;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
+use crate::refusal::RegisteredName;
 
 static LOCK_RUN_EXCLUSIVE: TypedStatement = TypedStatement::new(
     "signals_lock_run_exclusive",
@@ -51,16 +53,17 @@ static RUN_LOCK_KEYS: TypedStatement = TypedStatement::new(
     &[ParameterType::UuidArray],
 );
 
-static LEAF_PRESENT: TypedStatement = TypedStatement::new(
-    "signals_run_leaf_present",
-    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS present",
-    &[ParameterType::Text],
-);
-
+/// Arms the wake of a run ([`WakeDue`]). `$7`: whether the entry keeps the
+/// time of the run's start; then `$8`, the end of an end window, or none, is
+/// the one time that can come before it. An entry that keeps its time is never
+/// inserted here: the answer `ARMED` then is a run with no entry of its start.
+/// `$9`: the priority that the start of the run gave, or none.
 static ARM_RUN_WAKE: TypedStatement = TypedStatement::new(
     "signals_arm_run_wake",
-    "SELECT horsies.horsies_arm_wake_up($1, $2, r.route_id, v.wake_up_priority, horsies.horsies_now(), $5, $6) \
-         AS status \
+    "SELECT horsies.horsies_arm_wake_up($1, $2, r.route_id, \
+         coalesce($9::smallint, v.wake_up_priority), \
+         CASE WHEN $7::boolean THEN coalesce($8::timestamptz, 'infinity'::timestamptz) \
+              ELSE horsies.horsies_now() END, $5, $6) AS status \
      FROM horsies.horsies_workflow_versions v \
      JOIN horsies.horsies_claim_routes r \
        ON r.kind = 2 \
@@ -75,6 +78,32 @@ static ARM_RUN_WAKE: TypedStatement = TypedStatement::new(
         ParameterType::Int2,
         ParameterType::Int4,
         ParameterType::Uuid,
+        ParameterType::Bool,
+        ParameterType::Timestamptz,
+        ParameterType::Int2,
+    ],
+);
+
+/// Puts the waiting entry of a run on the route of version `$3` and keeps its
+/// time. No row: the run has no waiting entry, and it gets none.
+static REROUTE_WAITING_ENTRY: TypedStatement = TypedStatement::new(
+    "signals_reroute_waiting_entry",
+    "SELECT horsies.horsies_arm_wake_up($1, $2, r.route_id, \
+         coalesce($5::smallint, v.wake_up_priority), q.due_at) AS status \
+     FROM horsies.horsies_wake_up_queue q \
+     JOIN horsies.horsies_workflow_versions v ON v.workflow_version_id = $3 \
+     JOIN horsies.horsies_claim_routes r \
+       ON r.kind = 2 \
+      AND r.workflow_version_id = v.workflow_version_id \
+      AND r.queue_id = v.wake_up_queue_id \
+      AND r.execution_mode = CASE WHEN $4::smallint = 2 THEN 1::smallint ELSE v.execution_mode END \
+     WHERE q.workflow_run_id = $1 AND q.state = 1",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int4,
+        ParameterType::Int2,
+        ParameterType::Int2,
     ],
 );
 
@@ -136,9 +165,8 @@ pub(crate) async fn lock_runs_in_key_order_in(
     let mut mode_by_key: BTreeMap<i32, RunLockMode> = BTreeMap::new();
     for (id, mode) in runs {
         let Some(&key) = key_of.get(id) else {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "workflow run lock key of run {id} was not computed"
-            )));
+            let key = format!("the lock key of workflow run {id}");
+            return Err(ContractBreach::impossible(key, "its read answered no row").into());
         };
         let entry = mode_by_key.entry(key).or_insert(*mode);
         *entry = (*entry).max(*mode);
@@ -168,10 +196,13 @@ pub(crate) struct WorkflowRunLeaves {
     pub replies: String,
     pub events: String,
     pub published: String,
+    pub wake_ups: String,
 }
 
-/// The leaves of one workflow run. `None`: its class is not registered or its
-/// run leaf no longer exists (the range was dropped by retention).
+/// The leaves of one workflow run, whose run leaf `tx` holds from here on
+/// ([`hold_leaf_in`]): no later read of `tx` finds one of them gone. `None`:
+/// its class is not registered or its run leaf no longer exists (the range was
+/// dropped by retention).
 pub(crate) async fn workflow_run_leaves_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -193,14 +224,12 @@ pub(crate) async fn workflow_run_leaves_in(
         replies: leaf("horsies_workflow_run_signal_replies")?,
         events: leaf("horsies_workflow_run_events")?,
         published: leaf("horsies_workflow_run_published_values")?,
+        wake_ups: leaf("horsies_workflow_run_wake_ups")?,
     };
-    let probe = LEAF_PRESENT.bind().value(&leaves.run).finish();
-    let rows = query_in(tx, log, &probe, deadline).await?;
-    let present = match first_row(rows) {
-        Some(row) => column::<bool>(&row, &LEAF_PRESENT, "present")?,
-        None => false,
-    };
-    Ok(present.then_some(leaves))
+    match hold_leaf_in(tx, log, &leaves.run, deadline).await? {
+        LeafPresence::Present => Ok(Some(leaves)),
+        LeafPresence::Missing => Ok(None),
+    }
 }
 
 /// Where the wake-ups of a run claim: its declared route, or its isolated route.
@@ -263,12 +292,27 @@ pub(crate) struct TargetRunFacts {
     pub form: WorkflowForm,
     pub workflow_id: i32,
     pub workflow_name: String,
+    /// The version that the run runs.
+    pub workflow_version_id: i32,
     /// The version whose route wakes the run: the pending version of a move, else the current one.
     pub wake_version_id: i32,
     pub root_workflow_run_id: Uuid,
     pub placement: WakeUpPlacement,
+    /// The priority that the start gave (`None`: the one of the version).
+    pub start_priority: Option<i16>,
     pub run_limit: RunLimitHold,
     pub end_window: EndWindow,
+    pub begin: RunBegin,
+}
+
+/// Whether a wake-up of the run began.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunBegin {
+    /// No wake-up began: the entry of the run holds the time of its start,
+    /// the end of a start delay or the time from which its run limit place
+    /// may be used.
+    NotBegun,
+    Begun,
 }
 
 /// Reads the facts of one run from its leaf. `None`: no row.
@@ -286,9 +330,11 @@ pub(crate) async fn read_target_run_facts_in(
     };
     let sql = format!(
         "SELECT w.state, w.form, wv.workflow_id, wf.name AS workflow_name, \
+                w.workflow_version_id, \
                 coalesce(w.pending_version_id, w.workflow_version_id) AS wake_version_id, \
-                w.root_workflow_run_id, w.wake_up_placement, w.run_limit_id, \
-                w.limit_key_digest, w.end_window_ends_at, w.ended_at \
+                w.root_workflow_run_id, w.wake_up_placement, w.start_priority, w.run_limit_id, \
+                w.limit_key_digest, w.end_window_ends_at, w.ended_at, \
+                w.wake_up_generation IS NOT NULL AS began \
          FROM horsies.{} w \
          JOIN horsies.horsies_workflow_versions wv ON wv.workflow_version_id = w.workflow_version_id \
          JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
@@ -332,9 +378,11 @@ pub(crate) fn decode_target_run_facts(
         },
         workflow_id: row_value(row, "workflow_id")?,
         workflow_name: row_value(row, "workflow_name")?,
+        workflow_version_id: row_value(row, "workflow_version_id")?,
         wake_version_id: row_value(row, "wake_version_id")?,
         root_workflow_run_id: row_value(row, "root_workflow_run_id")?,
         placement: WakeUpPlacement::from_db_code(row_value(row, "wake_up_placement")?)?,
+        start_priority: row_value(row, "start_priority")?,
         run_limit: match (limit_id, limit_key) {
             (Some(run_limit_id), Some(limit_key_digest)) => RunLimitHold::Limited {
                 run_limit_id,
@@ -351,7 +399,27 @@ pub(crate) fn decode_target_run_facts(
             Some(at) => EndWindow::EndsAt(at),
             None => EndWindow::NotRequested,
         },
+        begin: match row_value::<bool>(row, "began")? {
+            true => RunBegin::Begun,
+            false => RunBegin::NotBegun,
+        },
     })
+}
+
+impl TargetRunFacts {
+    /// The definition that the run `workflow_run_id` is a run of, as a refusal
+    /// names it. Pure.
+    ///
+    /// Errors: the stored workflow name is no registered name.
+    pub(crate) fn definition_name(
+        &self,
+        workflow_run_id: Uuid,
+    ) -> Result<RegisteredName, ContractBreach> {
+        RegisteredName::new(self.workflow_name.clone()).map_err(|cause| {
+            let name = format!("the stored workflow name of workflow run {workflow_run_id}");
+            ContractBreach::does_not_decode(name, cause)
+        })
+    }
 }
 
 fn row_value<'row, T: tokio_postgres::types::FromSql<'row>>(
@@ -377,12 +445,73 @@ fn shape(reason: String) -> RowDecodeError {
 pub(crate) enum RunWake {
     /// The run's wake-up entry is due now (inserted or pulled forward).
     Armed,
+    /// No wake-up of the run began: its entry keeps the time of its start,
+    /// or the end of its end window when that comes first.
+    WaitsForItsStart,
     /// No wake-up may run in this state (quarantined or ended): no entry.
     NoWakeInState,
 }
 
+/// When the wake that a call arms is due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WakeDue {
+    Now,
+    /// The entry keeps its time; the end of the end window can come first.
+    AtItsStart(EndWindow),
+}
+
+impl WakeDue {
+    /// What reaches a run before its start waits with it. Only an ending runs
+    /// at once: its wake-up ends the run and starts nothing. Pure.
+    const fn of(facts: &TargetRunFacts) -> Self {
+        match (facts.begin, facts.state) {
+            (RunBegin::Begun, _) | (RunBegin::NotBegun, WorkflowRunState::Ending) => Self::Now,
+            (
+                RunBegin::NotBegun,
+                WorkflowRunState::Active
+                | WorkflowRunState::Paused
+                | WorkflowRunState::Quarantined
+                | WorkflowRunState::QuarantinedWhileEnding
+                | WorkflowRunState::QuarantinedWhilePaused
+                | WorkflowRunState::Completed
+                | WorkflowRunState::Failed
+                | WorkflowRunState::Cancelled
+                | WorkflowRunState::Expired,
+            ) => Self::AtItsStart(facts.end_window),
+        }
+    }
+}
+
+/// Puts the waiting entry of a run on the route of its wake version; the entry
+/// keeps its time. For a run that runs no wake-up ([`RunWake::NoWakeInState`]):
+/// a quarantined run keeps one entry, for its deadline or its end window, and
+/// has none when it has neither. The caller holds lock X of the run.
+pub(crate) async fn reroute_waiting_entry_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: WorkflowRunLocation,
+    facts: &TargetRunFacts,
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let placement = facts.placement.to_db_code();
+    let statement = REROUTE_WAITING_ENTRY
+        .bind()
+        .value(&location.workflow_run_id)
+        .value(&location.retention_class_id)
+        .value(&facts.wake_version_id)
+        .value(&placement)
+        .value(&facts.start_priority)
+        .finish();
+    let _status_or_no_entry = query_in(tx, log, &statement, deadline).await?;
+    Ok(())
+}
+
 /// Arms the wake of a run on the route of its wake version: an entry insert that
-/// a live entry absorbs. Only the states whose wake-ups run get a wake.
+/// a live entry absorbs. Only the states whose wake-ups run get a wake, and a run
+/// that never began keeps the time of its start ([`WakeDue`]).
+///
+/// Errors: a version with no wake-up route; a run that never began and has no
+/// entry (its start writes one).
 pub(crate) async fn arm_run_wake_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -410,6 +539,12 @@ pub(crate) async fn arm_run_wake_in_tx(
         } => (Some(run_limit_id), Some(limit_key_digest)),
     };
     let placement = facts.placement.to_db_code();
+    let due = WakeDue::of(facts);
+    let (keeps_its_time, window_end) = match due {
+        WakeDue::Now => (false, None),
+        WakeDue::AtItsStart(EndWindow::NotRequested) => (true, None),
+        WakeDue::AtItsStart(EndWindow::EndsAt(at)) => (true, Some(at)),
+    };
     let statement = ARM_RUN_WAKE
         .bind()
         .value(&location.workflow_run_id)
@@ -418,15 +553,70 @@ pub(crate) async fn arm_run_wake_in_tx(
         .value(&placement)
         .value(&limit_id)
         .value(&limit_key)
+        .value(&keeps_its_time)
+        .value(&window_end)
+        .value(&facts.start_priority)
         .finish();
     let rows = query_in(tx, log, &statement, deadline).await?;
-    if rows.is_empty() {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "workflow version {} of run {} has no wake-up route",
-            facts.wake_version_id, location.workflow_run_id
-        )));
+    let run = location.workflow_run_id;
+    let Some(row) = first_row(rows) else {
+        let version = format!("version {} of workflow run {run}", facts.wake_version_id);
+        return Err(ContractBreach::fact_missing(version, "wake-up route").into());
+    };
+    match (due, ArmAnswer::of_row(&row)?) {
+        (WakeDue::AtItsStart(_), ArmAnswer::Inserted) => {
+            let run = format!("workflow run {run}, which never began,");
+            Err(ContractBreach::fact_missing(run, "wake-up entry of its start").into())
+        }
+        (
+            WakeDue::AtItsStart(_),
+            ArmAnswer::Moved
+            | ArmAnswer::Unchanged
+            | ArmAnswer::Claimed
+            | ArmAnswer::WaitsForLimitPlace,
+        ) => Ok(RunWake::WaitsForItsStart),
+        (
+            WakeDue::Now,
+            ArmAnswer::Inserted
+            | ArmAnswer::Moved
+            | ArmAnswer::Unchanged
+            | ArmAnswer::Claimed
+            | ArmAnswer::WaitsForLimitPlace,
+        ) => Ok(RunWake::Armed),
     }
-    Ok(RunWake::Armed)
+}
+
+/// The answer of `horsies_arm_wake_up`: what the call did to the run's entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ArmAnswer {
+    /// The run had no entry: one was inserted.
+    Inserted,
+    /// The waiting entry took an earlier time, another route or priority.
+    Moved,
+    /// The waiting entry was due by then on that route.
+    Unchanged,
+    /// A worker holds the entry; its worker gets a notice.
+    Claimed,
+    /// The entry waits for a limit place or for its arrival at the limit.
+    WaitsForLimitPlace,
+}
+
+impl ArmAnswer {
+    /// Errors: a status that the function never answers.
+    fn of_row(row: &crate::db::Row) -> Result<Self, RowDecodeError> {
+        let status: String = column(row, &ARM_RUN_WAKE, "status")?;
+        match status.as_str() {
+            "ARMED" => Ok(Self::Inserted),
+            "UPDATED" => Ok(Self::Moved),
+            "ALREADY_ARMED" => Ok(Self::Unchanged),
+            "ALREADY_CLAIMED" => Ok(Self::Claimed),
+            "PARKED_FOR_LIMIT" => Ok(Self::WaitsForLimitPlace),
+            other => Err(RowDecodeError::Shape {
+                statement: ARM_RUN_WAKE.name(),
+                reason: format!("unknown horsies_arm_wake_up status {other:?}"),
+            }),
+        }
+    }
 }
 
 static WORKFLOW_FAMILY_CLASSES: TypedStatement = TypedStatement::new(

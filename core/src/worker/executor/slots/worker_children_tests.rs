@@ -4,6 +4,7 @@
 //! route of each claimed attempt to the pool of its kind (Python
 //! `clients/python/tests/unit/test_claim_plan.py::TestClaimPassWithClasses::test_the_pass_sends_the_budgets_and_the_routes`).
 
+use super::on_demand::WaitingWork;
 use super::scripted::{
     act_on_runs, boot_any_kind, ended, idle_child_of_any_kind, process_ended, read_frame, reported,
     result_frame, run_ref, send, serving, shared_result, shell, task, until, Shown, TestDir,
@@ -18,7 +19,8 @@ use crate::worker::children::{
 use crate::worker::connection_fit::WorkerWorkloadKind;
 use crate::worker::executor::placement::{CpuPlacement, WorkerThreads};
 use crate::worker::executor::protocol::{
-    ChildConnection, ChildDatabaseInit, ChildLogLevel, ChildProgram, DatabaseUrl, TaskInputText,
+    ChildConnection, ChildDatabaseInit, ChildFrame, ChildLogLevel, ChildProgram, DatabaseUrl,
+    ReadyFrame, RssMb, RssReading, TaskInputText,
 };
 use crate::worker::executor::supervisor::{ChildCommand, Spawner, SpawnerStopReport};
 use crate::worker::retry::read_stored_options;
@@ -61,8 +63,15 @@ fn facts() -> PoolFacts {
             1_048_576,
         )
         .unwrap(),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         notices: crate::worker::executor::supervisor::notice_route::NoticeRoute::Dropped,
         attempts: crate::worker::executor::supervisor::AttemptRoute::NotServed,
+        seat_lease_bound: SeatLeaseBound::of(
+            &crate::worker::liveness::WorkerLivenessTiming::default(),
+        ),
+        wait_without_child: WaitWithoutChild::of(
+            &crate::worker::liveness::WorkerLivenessTiming::default(),
+        ),
     }
 }
 
@@ -241,7 +250,7 @@ async fn each_route_goes_to_the_pool_of_its_kind() {
 }
 
 /// An attempt of a class that the worker does not serve never reaches a
-/// child: a worker of shared async children only takes no `ISOLATED`
+/// child: a worker of shared async children only takes no `SHARED_THREAD`
 /// attempt.
 #[tokio::test]
 async fn an_attempt_of_an_unserved_class_never_reaches_a_child() {
@@ -251,7 +260,7 @@ async fn an_attempt_of_an_unserved_class_never_reaches_a_child() {
     }));
     let children = start(&profile, idle_child_of_any_kind(), &spawner);
 
-    let end = attempt_end(submit(&children, &task(4, ExecutionMode::Isolated))).await;
+    let end = attempt_end(submit(&children, &task(4, ExecutionMode::SharedThread))).await;
 
     assert_eq!(
         end,
@@ -259,6 +268,90 @@ async fn an_attempt_of_an_unserved_class_never_reaches_a_child() {
     );
     assert_eq!(
         stop(children, spawner, SHORT_DRAIN).await.report,
+        PoolStopReport::Drained
+    );
+}
+
+/// A worker of shared children only has no process for isolated work until work
+/// waits for one: one isolated child then starts in the place of one shared
+/// seat, runs the attempt, and ends when no work waits any more. The board
+/// declares no isolated seat for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_isolated_child_starts_on_demand_in_the_place_of_a_shared_seat_and_ends_when_no_work_waits(
+) {
+    let spawner = Spawner::start().unwrap();
+    let dir = TestDir::new();
+    let pids = dir.file("pids");
+    let profile = profile(serde_json::json!({
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 2}
+    }));
+    let isolated = task(1, ExecutionMode::Isolated);
+    let script = format!(
+        "echo $$ >> '{pids}'; {}{}",
+        boot_any_kind(),
+        act_on_runs(&[(&isolated, send(&[result_frame(&isolated, 1)]))], 1),
+    );
+    let children = start(&profile, shell(&script), &spawner);
+    let free = |isolated, shared_async| FreeCapacity {
+        isolated,
+        shared_async,
+        shared_thread: 0,
+    };
+    let shown = [Shown::Board(children.board())];
+    until("the shared child serves", STATE_WAIT, &shown, || {
+        children.free_capacity() == free(0, 2)
+    })
+    .await;
+    assert_eq!(
+        dir.lines("pids").len(),
+        1,
+        "no isolated process at the start"
+    );
+    let on_demand = children
+        .on_demand()
+        .expect("a worker with no isolated child");
+
+    assert_eq!(on_demand.work_waits(), WaitingWork::New);
+    children.start_on_demand_child_in_a_free_seat();
+    until(
+        "the isolated child waits for work",
+        STATE_WAIT,
+        &shown,
+        || children.free_capacity() == free(1, 1),
+    )
+    .await;
+    let end = tokio::time::timeout(ANSWER_WAIT, attempt_end(submit(&children, &isolated)))
+        .await
+        .expect("the end of the task comes within the bound");
+    assert_eq!(end, reported(1));
+    assert_eq!(
+        children
+            .view()
+            .board_facts()
+            .seats
+            .of(ExecutionMode::Isolated),
+        0
+    );
+    let isolated_pid: libc::pid_t = dir.lines("pids")[1].parse().expect("a pid line");
+    on_demand.seat().offered();
+    until("the child holds no attempt", STATE_WAIT, &shown, || {
+        children.free_capacity() == free(1, 2)
+    })
+    .await;
+    on_demand.no_work_waits();
+
+    ended(isolated_pid).await;
+    until("the slot has no child", STATE_WAIT, &shown, || {
+        children.free_capacity() == free(0, 2)
+    })
+    .await;
+    assert_eq!(
+        dir.lines("pids").len(),
+        2,
+        "one child on demand, and no replacement"
+    );
+    assert_eq!(
+        stop(children.clone(), spawner, SHORT_DRAIN).await.report,
         PoolStopReport::Drained
     );
 }
@@ -345,6 +438,97 @@ async fn the_free_capacity_counts_the_waiting_children_and_the_free_seats_of_eac
     }
 }
 
+/// The occupants of each child in the facts of the worker snapshot: none on
+/// a child that waits for work, one on a child that has a run, and none again
+/// after the run ended.
+#[tokio::test]
+async fn the_snapshot_facts_count_the_run_on_each_serving_child_until_it_ends() {
+    let spawner = Spawner::start().unwrap();
+    let dir = TestDir::new();
+    let gate = dir.file("gate");
+    let profile = profile(serde_json::json!({
+        "isolated": {"kind": "isolated_children", "count": 1},
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 2},
+        "shared_thread": {"kind": "shared_thread_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 2}
+    }));
+    let isolated = task(1, ExecutionMode::Isolated);
+    let shared_async = ClaimedTask {
+        options: read_stored_options(Some(
+            r#"{"timeout_micros": 60000000, "cancel_grace_micros": 500000}"#,
+        )),
+        ..task(2, ExecutionMode::SharedAsync)
+    };
+    let shared_thread = ClaimedTask {
+        options: read_stored_options(Some(r#"{"timeout_micros": 60000000}"#)),
+        ..task(3, ExecutionMode::SharedThread)
+    };
+    let end_at_gate = |end: ChildFrame| {
+        format!(
+            "while [ ! -e '{gate}' ]; do sleep 0.02; done; {}",
+            send(&[end])
+        )
+    };
+    let actions = [
+        (&isolated, end_at_gate(result_frame(&isolated, 1))),
+        (
+            &shared_async,
+            end_at_gate(shared_result(run_ref(&shared_async, 1), 2)),
+        ),
+        (
+            &shared_thread,
+            end_at_gate(shared_result(run_ref(&shared_thread, 1), 3)),
+        ),
+    ];
+    let script = format!("{}{}", boot_any_kind(), act_on_runs(&actions, 1));
+    let children = start(&profile, shell(&script), &spawner);
+    let occupants = || -> Vec<(ExecutionMode, i16)> {
+        let facts = children.view().board_facts();
+        facts
+            .children
+            .iter()
+            .map(|child| (child.mode, child.occupants))
+            .collect()
+    };
+    let one_child_of_each_kind_with = |runs: i16| ExecutionMode::ALL.map(|mode| (mode, runs));
+    until(
+        "every child serves with no occupant",
+        STATE_WAIT,
+        &[Shown::Board(children.board())],
+        || occupants() == one_child_of_each_kind_with(0),
+    )
+    .await;
+
+    let runs: Vec<Submitted> = [&isolated, &shared_async, &shared_thread]
+        .into_iter()
+        .map(|task| submit(&children, task))
+        .collect();
+    until(
+        "every child has one occupant",
+        STATE_WAIT,
+        &[Shown::Board(children.board())],
+        || occupants() == one_child_of_each_kind_with(1),
+    )
+    .await;
+
+    std::fs::write(&gate, "").unwrap();
+    for run in runs {
+        let _end = tokio::time::timeout(ANSWER_WAIT, attempt_end(run))
+            .await
+            .expect("the end of the run comes within the bound");
+    }
+    until(
+        "every child serves with no occupant again",
+        STATE_WAIT,
+        &[Shown::Board(children.board())],
+        || occupants() == one_child_of_each_kind_with(0),
+    )
+    .await;
+    assert_eq!(
+        stop(children, spawner, SHORT_DRAIN).await.report,
+        PoolStopReport::Drained
+    );
+}
+
 /// A run that must start alone in a fresh child never starts on a child
 /// that ran a task: the isolated slot retires its used child and runs it on
 /// a new process. A run of a shared class that must start fresh goes to the
@@ -401,6 +585,129 @@ async fn a_run_that_needs_a_fresh_child_starts_on_a_new_process_of_the_isolated_
         PoolStopReport::Drained
     );
     ended(pids[1]).await;
+}
+
+/// One slot boots a fresh child for a run that needs one. The other slot
+/// keeps its used child and runs the next task on it: the pool starts one
+/// process for the fresh run, not one for each slot.
+#[tokio::test]
+async fn one_slot_boots_a_fresh_child_for_a_run_and_the_other_slot_serves_on() {
+    let spawner = Spawner::start().unwrap();
+    let dir = TestDir::new();
+    let pids = dir.file("pids");
+    let [first, second, fresh, next] = [1, 2, 3, 4].map(|n| task(n, ExecutionMode::Isolated));
+    // The first two runs wait for each other, so each child runs one.
+    let beside = |own: &str, other: &str, frame: ChildFrame| {
+        format!(
+            "touch '{}'; while [ ! -e '{}' ]; do sleep 0.05; done; {}",
+            dir.file(own),
+            dir.file(other),
+            send(&[frame])
+        )
+    };
+    let answers = [
+        (&first, beside("first", "second", result_frame(&first, 1))),
+        (&second, beside("second", "first", result_frame(&second, 2))),
+        (&fresh, send(&[result_frame(&fresh, 3)])),
+        (&next, send(&[result_frame(&next, 4)])),
+    ];
+    let script = format!(
+        "echo $$ >> '{pids}'; {}{}",
+        boot_any_kind(),
+        act_on_runs(&answers, 2)
+    );
+    let profile = profile(serde_json::json!({
+        "isolated": {"kind": "isolated_children", "count": 2}
+    }));
+    let children = start(&profile, shell(&script), &spawner);
+    let end_of = |submitted: Submitted| async move {
+        tokio::time::timeout(ANSWER_WAIT, attempt_end(submitted))
+            .await
+            .expect("the run ends within the bound")
+    };
+
+    let both_used = [submit(&children, &first), submit(&children, &second)];
+    for (submitted, value) in both_used.into_iter().zip([1, 2]) {
+        assert_eq!(end_of(submitted).await, reported(value));
+    }
+    let on_a_fresh_child = submit_on(&children, &fresh, ChildOfRun::FreshChild);
+    let behind_it = submit(&children, &next);
+    assert_eq!(end_of(behind_it).await, reported(4));
+    assert_eq!(end_of(on_a_fresh_child).await, reported(3));
+
+    assert_eq!(
+        dir.lines("pids").len(),
+        3,
+        "two first children and one fresh child"
+    );
+    assert_eq!(
+        stop(children, spawner, SHORT_DRAIN).await.report,
+        PoolStopReport::Drained
+    );
+}
+
+/// The wait of a serving worker for a failure of its children ends when the
+/// first ready child of a kind that was down at the start is over the memory
+/// limit of its kind: the shared async slot is down at the start (its child is
+/// short of descriptors), and its first ready child, which boots after the
+/// start, reads 120 MiB against a limit of 100 MiB.
+#[tokio::test]
+async fn a_late_kind_over_its_memory_limit_is_a_failure_of_the_serving_children() {
+    let spawner = Spawner::start().unwrap();
+    let dir = TestDir::new();
+    let started = dir.file("started");
+    let ready = |rss: RssReading| {
+        send(&[ChildFrame::Ready(ReadyFrame {
+            pid: crate::worker::executor::protocol::ProcessId::new(1).unwrap(),
+            rss,
+        })])
+    };
+    let shared_async = format!(
+        "{ticket}if [ \"$n\" -eq 1 ]; then {short}exit 75; fi; \
+         while [ ! -e '{started}' ]; do sleep 0.05; done; {ready}",
+        ticket = super::scripted::ticket(&dir),
+        short = send(&[super::scripted::short_of_descriptors()]),
+        ready = ready(RssReading::Mb(RssMb::new(120.0).unwrap())),
+    );
+    let script = format!(
+        "{init}case $meta in *'\"kind\":\"shared_async\"'*) {shared_async};; *) {idle};; esac; {next}exit 3",
+        init = read_frame(),
+        idle = ready(RssReading::Unreadable),
+        next = read_frame(),
+    );
+    let profile = profile(serde_json::json!({
+        "isolated": {"kind": "isolated_children", "count": 1},
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000,
+                         "count": 1, "seats": 2,
+                         "recycle": {"above": {"kind": "memory_limit", "bytes": 104_857_600}}}
+    }));
+    let children = start(&profile, shell(&script), &spawner);
+    let first = tokio::time::timeout(
+        STATE_WAIT,
+        children.wait_first_generation(&WorkerThreads::of_this_process()),
+    )
+    .await
+    .expect("the first generation comes within the bound")
+    .expect("the worker starts degraded");
+    match first {
+        ChildrenStart::Started { baselines } => assert_eq!(baselines.len(), 1, "{baselines:?}"),
+        ChildrenStart::Stopped => panic!("no stop was asked"),
+    }
+
+    std::fs::write(&started, "").expect("let the shared async child boot");
+    let failure = tokio::time::timeout(STATE_WAIT, children.failed_while_serving())
+        .await
+        .expect("the wait ends at the baseline over the limit");
+
+    let ChildrenServeFailed::BaselineOverLimit(over) = failure else {
+        panic!("the late kind is over its limit: {failure:?}");
+    };
+    assert_eq!(over.class, ExecutionMode::SharedAsync);
+    assert_eq!(over.baseline_bytes, 120 * 1_048_576);
+    assert_eq!(
+        stop(children, spawner, SHORT_DRAIN).await.report,
+        PoolStopReport::Drained
+    );
 }
 
 /// A run that must start fresh starts at once on a child that ran no task.

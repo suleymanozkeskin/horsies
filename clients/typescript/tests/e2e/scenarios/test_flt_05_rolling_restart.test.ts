@@ -6,13 +6,14 @@ import { describe, test } from "bun:test";
 import * as H from "../../../horsies/src/index.ts";
 
 import * as helpers from "./helpers.ts";
+import * as helpersG from "./helpers_g.ts";
 import * as helpersH from "./helpers_h.ts";
 import * as helpersI from "./helpers_i.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
 import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
-import { MODES } from "./programs/common.ts";
+import { BEAT_INTERVAL, MODES, SHUTDOWN_WAIT_LIMIT } from "./programs/common.ts";
 import {
   DRAIN_KEY,
   HELD_KEYS,
@@ -29,6 +30,13 @@ import {
 
 const BATCH = "batch-1";
 const CLEAN_EXIT = 0;
+
+/** Longer than one claim poll of a worker (5 s): a worker that still claims takes a waiting run within it. */
+const NEW_WORK_WAIT_MS = 6_000;
+
+/** The bound that a worker waits for killed child processes to exit: `CHILD_KILL_WAIT_MICROS` of
+ * core/src/core/defaults.rs. */
+const CHILD_KILL_WAIT_MS = 5_000;
 
 const NOT_LOST_WAKE_UP_ENDS: ReadonlySet<H.WakeUpEndCode> = new Set([
   "SUSPENDED",
@@ -334,3 +342,130 @@ describe("FLT-05 rolling restart", () => {
     }, 240_000);
   }
 });
+
+/**
+ * A worker learns of a remote drain from its next beat; `ops.health` shows DRAIN_REQUESTED before that. A beat after the
+ * request carries it, and the beat after that one shows that the worker ran with it.
+ */
+async function waitUntilWorkerReadDrain(app: H.Horsies, worker: H.WorkerId, requestedAt: Date): Promise<void> {
+  let seen = requestedAt;
+
+  for (let beatNumber = 0; beatNumber < 2; beatNumber += 1) {
+    const after = seen;
+
+    seen = await harness.waitUntil(
+      async () => {
+        const beat = (await helpersI.workerFacts(app, worker)).lastBeatAt;
+
+        return beat.getTime() > after.getTime() ? beat : undefined;
+      },
+      { bound: harness.STEP_BOUND, what: `a beat of the worker after ${after.toISOString()}` },
+    );
+  }
+}
+
+for (const stop of ["sigterm", "remote_drain"] as const) {
+  test(`flt_05_a_stopping_worker_claims_nothing_and_ends_within_its_shutdown_wait_limit [${stop}]`, async () => {
+    await harness.withScenario(`flt05_stop_${stop}`, async ({ url, workers }) => {
+      const prog = program("shared_async");
+      const locator = "rolling_restart:shared_async";
+      const worker = workers.start(locator, { name: "w1" });
+
+      await harness.openApp(prog.definitions, url, async (app) => {
+        const workerId = await helpersH.liveWorkerId(app, worker.pid);
+        const held = await harness.whenRangeOpen(() => app.send(prog.held, { batchId: BATCH, key: "stop-held" }));
+
+        assert.equal(held.kind, "SENT", JSON.stringify(held));
+
+        if (held.kind !== "SENT") {
+          throw new Error(JSON.stringify(held));
+        }
+
+        // The gate stays closed: only the limit ends the body.
+        await mix.waitBodyStarts(url, "held", "stop-held", 1);
+        let stoppedAt: Date;
+
+        switch (stop) {
+          case "sigterm":
+            stoppedAt = await helpersG.databaseTime(app);
+            worker.child.kill("SIGTERM");
+            break;
+          case "remote_drain": {
+            const drained = await app.ops.drainWorker(workerId, { reason: "flt05: drain with a body at its gate" });
+
+            assert.equal(drained.kind, "APPLIED", JSON.stringify(drained));
+
+            if (drained.kind !== "APPLIED") {
+              throw new Error(JSON.stringify(drained));
+            }
+
+            stoppedAt = drained.appliedAt;
+            await helpersI.waitWorkerState(app, worker.pid, "DRAIN_REQUESTED", { what: "draining" });
+            await waitUntilWorkerReadDrain(app, workerId, drained.appliedAt);
+            break;
+          }
+
+          default:
+            stop satisfies never;
+            throw new Error(String(stop));
+        }
+
+        // The only worker is stopping and still alive, so a run that is sent now has no other worker.
+        const quick = await app.send(prog.quick, { batchId: BATCH, key: "stop-quick" });
+
+        assert.equal(quick.kind, "SENT", JSON.stringify(quick));
+
+        if (quick.kind !== "SENT") {
+          throw new Error(JSON.stringify(quick));
+        }
+
+        await harness.sleepMs(NEW_WORK_WAIT_MS);
+        assert.ok(worker.alive(), `the worker stopped before its limit: ${worker.logTail()}`);
+        const state = await app.state(quick.run);
+        const quickAttempts = await invariants.attempts(app, quick.run);
+
+        // guarantee: L12
+        assert.ok(
+          state.kind === "FOUND" && state.value.state.kind === "OPEN" && state.value.state.code === "WAITING"
+            && quickAttempts.length === 0,
+          `new run during the stop: ${JSON.stringify([state, quickAttempts])}`,
+        );
+        const exitCode = await worker.waitForExit();
+
+        assert.equal(exitCode, CLEAN_EXIT, `worker exit code ${String(exitCode)}: ${worker.logTail()}`);
+        const first = helpersH.must((await invariants.attempts(app, held.run))[0], "no attempt of the held run");
+
+        assert.ok(
+          first.kind === "ENDED" && first.end.kind === "ATTEMPT_ENDED_BY_HORSIES"
+            && first.end.code === "ATTEMPT_LOST_AT_WORKER_SHUTDOWN",
+          JSON.stringify(first),
+        );
+
+        if (first.kind !== "ENDED") {
+          throw new Error(JSON.stringify(first));
+        }
+
+        assert.ok(first.end.kind === "ATTEMPT_ENDED_BY_HORSIES", JSON.stringify(first));
+        const drainTook = first.end.endedAt.getTime() - stoppedAt.getTime();
+        const limit = harness.durationMs(SHUTDOWN_WAIT_LIMIT);
+
+        // The killed child may take CHILD_KILL_WAIT to exit, and the end is written within one beat.
+        // guarantee: L12
+        assert.ok(
+          limit <= drainTook && drainTook <= limit + CHILD_KILL_WAIT_MS + harness.durationMs(BEAT_INTERVAL),
+          `drain within the wait limit: the drain took ${String(drainTook)} ms`,
+        );
+        workers.start(locator, { name: "w2" });
+        await ledger.openGate(url, holdGate("stop-held"));
+
+        for (const [run, key] of [[quick.run, "stop-quick"], [held.run, "stop-held"]] as const) {
+          const end = await app.wait(run, { maxWait: helpersI.RECOVERED_WORK_BOUND });
+
+          assert.deepEqual(end, { kind: "COMPLETED", value: { key } }, JSON.stringify(end));
+        }
+
+        await invariants.checkNoStuckRun(app);
+      });
+    });
+  }, 240_000);
+}

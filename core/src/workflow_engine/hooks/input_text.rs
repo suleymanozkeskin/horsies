@@ -52,6 +52,7 @@
 use chrono::{DateTime, SecondsFormat, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::catalog::RunEndKind;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
@@ -98,16 +99,52 @@ pub enum EndHookInputTextError {
     },
 }
 
+/// Why no text of an end was built.
+enum NoText {
+    /// The codec does not give a value of the end.
+    Value(EndHookInputTextError),
+    /// The end breaks its contract.
+    Broken(ContractBreach),
+}
+
+impl From<EndHookInputTextError> for NoText {
+    fn from(refused: EndHookInputTextError) -> Self {
+        Self::Value(refused)
+    }
+}
+
+impl From<ContractBreach> for NoText {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broken(breach)
+    }
+}
+
 /// The JSON text of `resolved`, its values decoded with `codec`. A run end
 /// whose input is another end holds that end's text as its `input`; the
-/// texts are built from the innermost end out.
+/// texts are built from the innermost end out. Pure.
+///
+/// Errors (outer): a stored end that breaks its contract: a stored value on a
+/// cancelled or expired end, an outcome with no envelope, a stored error that
+/// is no error envelope. The inner one is a value that the codec does not give.
 ///
 /// Panics (a defect) on a chain of run ends deeper than
 /// [`HOOK_SUBJECT_CHAIN_MAXIMUM`], which the resolve never builds.
 pub fn end_hook_input_text(
     resolved: &ResolvedEndHookInput,
     codec: Option<&dyn ValueCodec>,
-) -> Result<Vec<u8>, EndHookInputTextError> {
+) -> Result<Result<Vec<u8>, EndHookInputTextError>, ContractBreach> {
+    match text_of(resolved, codec) {
+        Ok(text) => Ok(Ok(text)),
+        Err(NoText::Value(refused)) => Ok(Err(refused)),
+        Err(NoText::Broken(breach)) => Err(breach),
+    }
+}
+
+/// The text of [`end_hook_input_text`].
+fn text_of(
+    resolved: &ResolvedEndHookInput,
+    codec: Option<&dyn ValueCodec>,
+) -> Result<Vec<u8>, NoText> {
     let mut hook_subjects: Vec<&ResolvedRunEnd> = Vec::new();
     let mut current = resolved;
     let innermost = loop {
@@ -154,7 +191,7 @@ fn run_end_text(
     end: &ResolvedRunEnd,
     input: &[u8],
     codec: Option<&dyn ValueCodec>,
-) -> Result<Vec<u8>, EndHookInputTextError> {
+) -> Result<Vec<u8>, NoText> {
     let values = Values {
         codec,
         root: CodecRoot::workflow_run(end.root_workflow_run_id),
@@ -186,26 +223,23 @@ fn run_end_text(
 
 /// The outcome of a run: its stored result or error, by its end kind. The
 /// table's CHECK keeps a stored value to the completed and failed ends.
-fn run_outcome(
-    end: &ResolvedRunEnd,
-    values: &Values<'_>,
-) -> Result<Vec<u8>, EndHookInputTextError> {
-    let run = end.run.workflow_run_id;
+fn run_outcome(end: &ResolvedRunEnd, values: &Values<'_>) -> Result<Vec<u8>, NoText> {
+    let subject = format!("workflow run {}", end.run.workflow_run_id);
     match (&end.stored_result_or_error, end.end) {
         (None, _) => Ok(br#"{"kind":"NONE"}"#.to_vec()),
-        (Some(stored), RunEndKind::Completed) => values.value_outcome(stored),
-        (Some(stored), RunEndKind::Failed) => values.error_outcome(stored, &format!("run {run}")),
-        (Some(_), RunEndKind::Cancelled | RunEndKind::DeadlinePassed) => panic!(
-            "end hook input: run {run} ended {} with a stored result or error, outside its CHECK",
-            end.end.as_str()
-        ),
+        (Some(stored), RunEndKind::Completed) => Ok(values.value_outcome(stored)?),
+        (Some(stored), RunEndKind::Failed) => values.error_outcome(stored, &subject),
+        (Some(_), RunEndKind::Cancelled | RunEndKind::DeadlinePassed) => {
+            let what = format!(
+                "it ended {} with a stored result or error",
+                end.end.as_str()
+            );
+            Err(ContractBreach::impossible(subject, what).into())
+        }
     }
 }
 
-fn step_end_text(
-    end: &ResolvedStepEnd,
-    codec: Option<&dyn ValueCodec>,
-) -> Result<Vec<u8>, EndHookInputTextError> {
+fn step_end_text(end: &ResolvedStepEnd, codec: Option<&dyn ValueCodec>) -> Result<Vec<u8>, NoText> {
     let values = Values {
         codec,
         root: CodecRoot::workflow_run(end.root_workflow_run_id),
@@ -268,16 +302,16 @@ fn end_cause_json(cause: &ResolvedEndCause) -> String {
 
 /// The outcome of a step with work. Its outcome row always stores the
 /// envelope (the row's CHECK: only a signal wait names a signal instead).
-fn step_outcome(
-    end: &ResolvedStepEnd,
-    values: &Values<'_>,
-) -> Result<Vec<u8>, EndHookInputTextError> {
-    let subject = format!("step {} of run {}", end.step_seq, end.run.workflow_run_id);
+fn step_outcome(end: &ResolvedStepEnd, values: &Values<'_>) -> Result<Vec<u8>, NoText> {
+    let subject = format!(
+        "step {} of workflow run {}",
+        end.step_seq, end.run.workflow_run_id
+    );
     match &end.outcome {
         ResolvedStepOutcome::NoOutcomeRow => Ok(br#"{"kind":"NONE"}"#.to_vec()),
         ResolvedStepOutcome::Succeeded {
             stored_envelope: Some(stored),
-        } => values.value_outcome(stored),
+        } => Ok(values.value_outcome(stored)?),
         ResolvedStepOutcome::Failed {
             stored_envelope: Some(stored),
             ..
@@ -288,7 +322,10 @@ fn step_outcome(
         | ResolvedStepOutcome::Failed {
             stored_envelope: None,
             ..
-        } => panic!("end hook input: {subject} has an outcome row with no envelope"),
+        } => {
+            let outcome = format!("the outcome of {subject}");
+            Err(ContractBreach::fact_missing(outcome, "envelope").into())
+        }
     }
 }
 
@@ -346,14 +383,10 @@ impl Values<'_> {
     }
 
     /// `{"kind":"ERROR",..}` of a stored error envelope of `subject`.
-    fn error_outcome(
-        &self,
-        stored: &[u8],
-        subject: &str,
-    ) -> Result<Vec<u8>, EndHookInputTextError> {
-        let envelope = decode_step_error_envelope(stored).unwrap_or_else(|cause| {
-            panic!("end hook input: the stored error of {subject} is no error envelope: {cause}")
-        });
+    fn error_outcome(&self, stored: &[u8], subject: &str) -> Result<Vec<u8>, NoText> {
+        let envelope = decode_step_error_envelope(stored).map_err(|cause| {
+            ContractBreach::does_not_decode(format!("the stored error of {subject}"), cause)
+        })?;
         let mut out =
             format!(r#"{{"kind":"ERROR","code":{}"#, json_string(&envelope.code)).into_bytes();
         if let Some(message) = &envelope.message {

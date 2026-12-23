@@ -378,9 +378,11 @@ pub struct TaskOptions {
     /// - `SHARED_ASYNC`: the time from the cancel (at the deadline, or at an
     ///   operator cancel) to the second cancel (Rust: the drop of its
     ///   future). The task carries one, and it must.
-    /// - `ISOLATED`: the time from an operator cancel to the kill of the
-    ///   child when the run has not ended. The task may carry one (none: an
-    ///   operator cancel kills nothing).
+    /// - `ISOLATED`: the time from the timeout or an operator cancel to the
+    ///   kill of the child when the run has not ended. The task may carry one
+    ///   (none: an operator cancel kills nothing, and the kill comes
+    ///   [`DEFAULT_CANCEL_GRACE_MICROS`](super::DEFAULT_CANCEL_GRACE_MICROS)
+    ///   after the timeout).
     /// - `SHARED_THREAD`: the task carries none.
     ///
     /// The client checks the bounds once, when it registers the task

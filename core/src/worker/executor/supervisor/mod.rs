@@ -32,6 +32,8 @@ mod relay_load_tests;
 #[cfg(test)]
 mod relay_tests;
 #[cfg(test)]
+mod reply_line_tests;
+#[cfg(test)]
 mod tests;
 
 pub use boot::{
@@ -45,8 +47,9 @@ pub(crate) use channel::test_shared_writer;
 #[cfg(test)]
 pub use channel::PartialFrame;
 pub use channel::{
-    ChildChannel, ChildLost, FrameWait, LossCause, MailboxBound, RunLeaseLine, SendFailure,
-    WorkerKillMark, CHANNEL_LOST_GRACE, CHILD_KILL_WAIT, CHILD_STOP_TIMEOUT,
+    ChildChannel, ChildLost, FrameWait, LeaseRenewal, LossCause, MailboxBound, RunLeaseLine,
+    SendFailure, WorkerKillMark, CHANNEL_LOST_GRACE, CHILD_KILL_WAIT, CHILD_STOP_TIMEOUT,
+    FRAME_WRITE_BOUND,
 };
 #[cfg(test)]
 pub(crate) use exit::RUN_LEASE_ENDED_TEXT;
@@ -57,8 +60,8 @@ pub use exit::{ExitMeaning, ReapedExit};
 pub use exit_watch::POLLED_EXIT_INTERVAL;
 pub use reception::{Reception, ReceptionState};
 pub use relay::{
-    admit_run, attempt_of_frame, Admission, Admissions, AttemptCallFuture, AttemptCalls,
-    AttemptRoute, RunFenceFacts, WorkerAttemptCalls,
+    admit_run, attempt_of_frame, Admission, Admissions, AdmittedRun, AttemptCallFuture,
+    AttemptCalls, AttemptRoute, RelayEnd, RunFenceFacts, WorkerAttemptCalls,
 };
 #[cfg(test)]
 pub use socket::SOCKET_BUFFER_BYTES;

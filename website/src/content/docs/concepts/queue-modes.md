@@ -30,7 +30,7 @@ A task, a durable function or a graph names its queue with `queue=`. A send can 
 A worker claims the runs that it can serve in this order:
 
 1. The priority of the queue, lowest number first.
-2. The priority of the run, lowest number first. The default is the priority of the queue.
+2. The priority of the run, lowest number first. The default is the priority of the queue. The priority that a start of a workflow gives holds for every wake-up of its run.
 3. The due time, earliest first.
 4. The run id, which is not the order of the sends.
 
@@ -49,10 +49,12 @@ A cap bounds the attempts and the workflow wake-ups of one queue that are claime
 | Seats | `seats_per_process`, `count` | What one worker holds at once. |
 | Run limit | `RunLimit(...)` | Open runs that name the limit. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/). |
 
+The newest registration of a worker sets each cap. A lower cap ends no run: no new run is claimed until fewer runs than the new cap are claimed or running. A registration with no cap removes the cap. A new cap counts the runs that are claimed or running.
+
 ## Pause and Resume
 
 `app.queues.pause(name, reason=...)` stops new claims from a queue. Running attempts go on. Sends still succeed, and the runs wait. `app.queues.resume(name, reason=...)` ends the pause. A run with a deadline can pass its deadline while its queue is paused: it ends as `DEADLINE_PASSED` with the cause `DEADLINE_PASSED_WHILE_QUEUE_PAUSED`.
 
 ## Which Queues a Worker Serves
 
-A worker serves the queues of the definitions that it registers. A queue with no worker that serves it keeps its runs waiting. `horsies check --live` reports waiting work on a route that no worker serves (`WAITING_WORK_ON_UNSERVED_ROUTE`). The static check (`horsies check` and `create`) reports a worker that serves no queue (`WORKER_SERVES_NO_QUEUE`) and a worker with no seat for the execution mode of a task (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). A send of a task whose queue has no route for the execution mode of the task is refused with the deploy code `QUEUE_NOT_SERVED_FOR_TASK_MODE`.
+A worker serves the queues of the definitions that it registers. It also claims the runs that an older build sent to these queues with another execution mode, when its seats can run them. A run stays in its queue when a deploy moves its task to another queue, so keep the old queue declared until its runs have ended. A queue with no worker that serves it keeps its runs waiting. `horsies check --live` reports waiting work on a route that no worker serves (`WAITING_WORK_ON_UNSERVED_ROUTE`). The static check (`horsies check` and `create`) reports a worker that serves no queue (`WORKER_SERVES_NO_QUEUE`) and a worker with no seat for the execution mode of a task (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). A send of a task whose queue has no route for the execution mode of the task is refused with the deploy code `QUEUE_NOT_SERVED_FOR_TASK_MODE`.

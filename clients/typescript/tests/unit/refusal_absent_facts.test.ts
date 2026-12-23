@@ -4,14 +4,20 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
-import type { RefusalRecord } from "../../horsies/src/_catalog/wire_common.ts";
+import { decodeRefusalRecord } from "../../horsies/src/_catalog/wire_common.ts";
+import type { RefusalRecord, WireJsonObject } from "../../horsies/src/_catalog/wire_common.ts";
 import "../../horsies/src/engine/ids.ts";
-import { HorsiesDefect, refusalFromRecord } from "../../horsies/src/engine/results.ts";
+import { HorsiesDefect, isWireReason, refusalFromRecord } from "../../horsies/src/engine/results.ts";
+import { refusalRecords } from "../support/recorded_outcomes.ts";
+import { refusalRecordOf } from "../support/refusal_records.ts";
 
 const RUN_UUID = "01945a2b-7c3d-7e8f-9a0b-1c2d3e4f5a6b";
 
-function record(code: string, payload: RefusalRecord["payload"], field: string | null = null): RefusalRecord {
-  return { refusalClass: "Refusal", code, retry: "NEVER", call: "SEND", target: null, detail: "detail text", field, payload };
+/** The codes that the core refuses no call with: how a step ended, and a cause of `CALLER_TRANSACTION_FAILED`. */
+const NO_REFUSAL_OF_A_CALL = ["CHILD_STEP_RELEASED", "TRANSACTION_ALREADY_ABORTED"];
+
+function record(code: string, payload: WireJsonObject): RefusalRecord {
+  return refusalRecordOf({ code, payload });
 }
 
 function defectCause(action: () => unknown): string {
@@ -62,9 +68,7 @@ describe("a refusal record that lacks a member of its class is a defect", () => 
   });
 
   it("an InvalidCall record without its field", () => {
-    const invalid = { ...record("INPUT_REFUSED", {}), refusalClass: "InvalidCall" };
-
-    assert.match(defectCause(() => refusalFromRecord(invalid)), /InvalidCall record has no field/);
+    assert.match(defectCause(() => refusalRecordOf({ refusalClass: "InvalidCall", code: "INPUT_REFUSED" })), /^refusal\.field: expected string/);
   });
 
   it("a quarantine that is not current names its kind", () => {
@@ -79,7 +83,46 @@ describe("a refusal record that lacks a member of its class is a defect", () => 
   });
 });
 
+describe("a refusal record with a text that the client does not know is a defect", () => {
+  it("a code", () => {
+    assert.match(defectCause(() => refusalRecordOf({ code: "NOT_A_CODE" })), /^refusal\.code: unexpected choice "NOT_A_CODE"/);
+  });
+
+  it("a code of a shared list under a class that is not the one of its list", () => {
+    assert.match(
+      defectCause(() => refusalRecordOf({ refusalClass: "TRANSIENT_ERROR", code: "DATABASE_UNREACHABLE" })),
+      /^refusal\.code: unexpected choice "DATABASE_UNREACHABLE"/,
+    );
+  });
+
+  it("the end kind of a run that ended", () => {
+    assert.match(defectCause(() => refusalFromRecord(record("RUN_ALREADY_ENDED", { end: "SIDEWAYS", ended_at: 1 }))), /end kind "SIDEWAYS"/);
+  });
+
+  for (const code of NO_REFUSAL_OF_A_CALL) {
+    it(`${code}, which is no refusal of a call`, () => {
+      assert.match(defectCause(() => refusalFromRecord(record(code, {}))), new RegExp(`refused with ${code}`, "u"));
+    });
+  }
+});
+
 describe("a refusal record of the core shape decodes", () => {
+  it("each recorded refusal of a call, with the retry condition of the core", () => {
+    const encoder = new TextEncoder();
+    const refusals = refusalRecords().filter(({ code }) => !NO_REFUSAL_OF_A_CALL.includes(code));
+
+    assert.ok(refusals.length > 200, `only ${String(refusals.length)} records`);
+
+    for (const refusal of refusals) {
+      const read = refusalFromRecord(decodeRefusalRecord(encoder.encode(JSON.stringify(refusal))));
+
+      // A call turns the other facts (a key conflict, a schedule name in use, a defect) into its own outcome: they have no retry.
+      if (isWireReason(read)) {
+        assert.equal(read.retry, refusal["retry"], refusal.code);
+      }
+    }
+  });
+
   it("a key conflict of a batch item has its own class with item and existing run", () => {
     const reason = refusalFromRecord(record("BATCH_ITEM_KEY_CONFLICT", { item: 4, existing: { kind: "workflow", id: RUN_UUID } }));
 

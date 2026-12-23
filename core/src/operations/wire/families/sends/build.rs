@@ -19,11 +19,12 @@
 use uuid::Uuid;
 
 use crate::broker::outbox::WorkflowDefinition;
-use crate::broker::registries::RetentionFamily;
+use crate::broker::registries::{RetentionFamily, WorkflowForm};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::history::enqueue::{TaskSendBatch, TaskSendItem, TaskSendTrace};
+use crate::core::history::enqueue::{OptionSource, TaskSendBatch, TaskSendItem, TaskSendTrace};
 use crate::core::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
 use crate::operations::prepare::refusal_at_prepare;
+use crate::operations::reads::{ExpectedDefinition, ExpectedForm, ExpectedWorkflow};
 use crate::operations::sends::task_send::refusals::RERUN_TASK_REFUSALS;
 use crate::operations::sends::task_send::{RerunTaskRun, SendTask, SendTaskBatch};
 use crate::operations::wire::families::sends::requests::{
@@ -42,7 +43,7 @@ use crate::operations::wire::families::sends::values::TraceWire;
 use crate::operations::wire::operation::{BuildContext, BuildFailure};
 use crate::operations::CallName;
 use crate::refusal::{
-    Failure, RefusalCode, RefusalKind, RefusalOf, RunId, SubjectTarget, WorkflowRunId,
+    Failure, NameKind, RefusalCode, RefusalKind, RefusalOf, RunId, SubjectTarget, WorkflowRunId,
 };
 use crate::workflow_engine::signals::{
     SignalDedup, SignalMatchKey, SignalOrStartRequest, SignalSendRequest, SignalTargetKnowledge,
@@ -99,6 +100,7 @@ pub(crate) fn task_send_item(
     task_run_id: Option<Uuid>,
 ) -> TaskSendItem {
     let queue_override = item.queue.map(String::from);
+    let priority_source = OptionSource::of(item.priority.is_some());
     let priority = defaults.priority_of(
         queue_override.as_deref(),
         item.priority.map(|priority| narrow(priority.0)),
@@ -108,8 +110,10 @@ pub(crate) fn task_send_item(
         task_name: task.name.as_str().to_owned(),
         queue_override,
         priority,
+        priority_source,
         max_attempts: defaults.max_attempts,
         retention_class_id,
+        retention_source: OptionSource::of(item.retention.is_some()),
         plain_input: item.input.0,
         due: item.due.0,
         deadline: item.deadline.map(|deadline| deadline.0),
@@ -135,6 +139,7 @@ pub(crate) fn workflow_start_item(
         version: Some(narrow(workflow.version.0)),
         priority_override: item.priority.map(|priority| narrow(priority.0)),
         retention_class_id,
+        retention_source: OptionSource::of(item.retention.is_some()),
         plain_input: item.input.0,
         due: item.due.of_workflow(),
         deadline: item.deadline.0,
@@ -200,7 +205,7 @@ pub(crate) async fn task_send(
         request.trace.as_ref(),
         request.item,
         &defaults,
-        context.creating_run,
+        context.creating_run(),
         class,
         run,
     );
@@ -241,7 +246,7 @@ pub(crate) async fn task_send_batch(
             request.trace.as_ref(),
             item,
             &defaults,
-            context.creating_run,
+            context.creating_run(),
             class,
             run,
         ));
@@ -303,7 +308,7 @@ async fn start_of(
         &workflow,
         trace.as_ref(),
         item,
-        context.creating_run,
+        context.creating_run(),
         class,
         run,
     );
@@ -339,7 +344,7 @@ pub(crate) async fn workflow_start_batch(
             &request.workflow,
             trace,
             item,
-            context.creating_run,
+            context.creating_run(),
             class,
             run,
         ));
@@ -352,50 +357,66 @@ pub(crate) async fn workflow_start_batch(
 /// The task rerun of `request`, prepared. The id of the new run is also the
 /// id of its operator command.
 ///
-/// Errors: as [`task_send`].
+/// Errors: as [`task_send`], and `RunOfAnotherDefinition` for a source of
+/// another task than the ref of the call names.
 pub(crate) async fn task_rerun(
     request: RerunTaskRunRequest,
     context: &BuildContext<'_>,
 ) -> Result<RerunTaskRun, BuildFailure> {
     let call = CallName::Rerun;
     let ids = id_source(context, call).await?;
+    let refused = |failure| {
+        BuildFailure::Refused(refusal_at_prepare(
+            call,
+            SubjectTarget::Run(RunId::Task(request.source)),
+            failure,
+            RERUN_TASK_REFUSALS,
+        ))
+    };
     let source = task_rerun_source(context.connected, call, request.source.uuid())
         .await
-        .map_err(|failure| {
-            BuildFailure::Refused(refusal_at_prepare(
-                call,
-                SubjectTarget::Run(RunId::Task(request.source)),
-                failure,
-                RERUN_TASK_REFUSALS,
-            ))
-        })?;
+        .map_err(refused)?;
+    ExpectedDefinition::from(request.task)
+        .check(NameKind::Task, &source.task_name)
+        .map_err(refused)?;
     let mut rerun = TaskRerunRequest::new(
         request.source.uuid(),
         source.retention_class_id,
-        request.reason.0,
+        request.reason.into_string(),
     );
     rerun.command_id = item_id(ids, request.run.map(|run| run.uuid()), call)?;
     rerun.once = request.key.map(|key| key.0);
-    rerun.declared_run_limit = source.run_limit;
     rerun.trace = request.trace.as_ref().map(task_trace);
     RerunTaskRun::prepare(rerun, source.task_name).map_err(BuildFailure::Refused)
 }
 
 /// The workflow rerun request of `request`: its source located, its command
-/// id assigned.
+/// id assigned. With it, what the new run is a run of: the workflow, the
+/// version and the form of the source.
 ///
-/// Errors: the absence of the source and a failed read, as refusals of
-/// `contract` on the source run.
+/// Errors, as refusals of `contract` on the source run: the absence of the
+/// source, a failed read, and `RunOfAnotherDefinition` for a source of another
+/// workflow than the ref of the call names.
 pub(crate) async fn workflow_rerun(
     request: RerunWorkflowRunRequest,
     context: &BuildContext<'_>,
     contract: CallContract,
-) -> Result<WorkflowRerunRequest, BuildFailure> {
+) -> Result<(WorkflowRerunRequest, WorkflowDefinition), BuildFailure> {
     let call = contract.call;
-    let target = SubjectTarget::Run(RunId::Workflow(request.source));
+    let refused =
+        |failure| contract.refused(SubjectTarget::Run(RunId::Workflow(request.source)), failure);
     let source = workflow_location(context.connected, call, request.source)
         .await
-        .map_err(|failure| contract.refused(target.clone(), failure))?;
+        .map_err(refused)?;
+    let pools = context
+        .connected
+        .open_pools()
+        .map_err(|error| refused(error.failure(&build_site(call))))?;
+    let log = context.connected.statement_log();
+    let definition = workflow_definition(pools.main(), log, call, source)
+        .await
+        .map_err(refused)?;
+    check_rerun_workflow(request.workflow.as_ref(), request.form, &definition).map_err(refused)?;
     let ids = id_source(context, call).await?;
     let command_id = ids
         .required_id(request.run.map(|run| run.uuid()))
@@ -404,30 +425,34 @@ pub(crate) async fn workflow_rerun(
         Some(key) => RerunKey::Keyed(key.0),
         None => RerunKey::Unkeyed,
     };
-    Ok(WorkflowRerunRequest {
+    let rerun = WorkflowRerunRequest {
         command_id,
         source,
-        operator_reason: request.reason.0,
+        operator_reason: request.reason.into_string(),
         key,
         trace: request.trace.as_ref().map(workflow_trace),
-    })
+    };
+    Ok((rerun, definition))
 }
 
-/// What the new run of a rerun of `source` is a run of: the workflow, the
-/// version and the form of the source.
+/// Checks that the source of a rerun, a run of `found`, is the run that the
+/// ref of the call names: a run of the workflow `named` (`None`: a ref made
+/// from an id names no workflow) in the form `form` (`None`: the call names no
+/// form). The version is not compared: a run keeps its workflow when it moves
+/// to another version. Pure.
 ///
-/// Errors: as [`workflow_rerun`].
-pub(crate) async fn workflow_rerun_definition(
-    source: &WorkflowRerunRequest,
-    context: &BuildContext<'_>,
-    contract: CallContract,
-) -> Result<WorkflowDefinition, BuildFailure> {
-    let target = SubjectTarget::Run(RunId::Workflow(WorkflowRunId::new(
-        source.source.workflow_run_id,
-    )));
-    workflow_definition(context.connected, contract.call, &source.source)
-        .await
-        .map_err(|failure| contract.refused(target, failure))
+/// Errors: as [`ExpectedWorkflow::check`].
+pub(crate) fn check_rerun_workflow(
+    named: Option<&WorkflowTarget>,
+    form: Option<WorkflowForm>,
+    found: &WorkflowDefinition,
+) -> Result<(), Failure> {
+    let definition = ExpectedDefinition::from(named.map(|workflow| workflow.name.clone()));
+    let expected = ExpectedWorkflow {
+        definition: &definition,
+        form: ExpectedForm::of(form),
+    };
+    expected.check(&found.workflow_name, found.form)
 }
 
 /// The match key and the dedup rule of `signal`.
@@ -480,10 +505,12 @@ pub(crate) async fn signal(
 /// located when the call finds it. A run that the call does not find may
 /// start in the caller's own transaction, so the signal is held with no
 /// location and the relay finds the run when it applies the signal; the class
-/// of the request is then the class that holds the call.
+/// of the request is then the class that holds the call. A run that retention
+/// dropped is held in the same way: the answer of the held call names the
+/// drop.
 ///
-/// Errors: as [`workflow_rerun`], except that a run that is not found
-/// (`RunNotFound`, `RunNotFoundMayStillCommit`) is no refusal.
+/// Errors: as [`workflow_rerun`], except that an absent run (`RunNotFound`,
+/// `RunNotFoundMayStillCommit`, `RunDroppedByRetention`) is no refusal.
 pub(crate) async fn signal_in_caller(
     request: SignalWorkflowRequest,
     context: &BuildContext<'_>,
@@ -495,7 +522,10 @@ pub(crate) async fn signal_in_caller(
     let (location, knowledge) = match located {
         Ok(location) => (location, SignalTargetKnowledge::Located),
         Err(Failure::Refused {
-            kind: RefusalKind::RunNotFound | RefusalKind::RunNotFoundMayStillCommit,
+            kind:
+                RefusalKind::RunNotFound
+                | RefusalKind::RunNotFoundMayStillCommit
+                | RefusalKind::RunDroppedByRetention,
             ..
         }) => {
             let holding = holding_class_of_workflow_calls(context.connected, call)

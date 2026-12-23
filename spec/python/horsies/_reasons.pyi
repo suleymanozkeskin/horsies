@@ -143,6 +143,7 @@ class DeployCode(StrEnum):
     DATABASE_DATA_CORRUPTED = "DATABASE_DATA_CORRUPTED"
     APP_DATABASE_IS_HORSIES_DATABASE = "APP_DATABASE_IS_HORSIES_DATABASE"
     APP_DATABASE_OUTBOX_SCHEMA_OLD = "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+    APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION = "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
     DATABASE_AUTHORIZATION_SPECIFICATION_INVALID = "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID"
     DATABASE_TABLE_MISSING = "DATABASE_TABLE_MISSING"
     DATABASE_COLUMN_MISSING = "DATABASE_COLUMN_MISSING"
@@ -281,6 +282,8 @@ class BuiltInCode(StrEnum):
     TASK_TIMEOUT = "TASK_TIMEOUT"
     TASK_STUCK = "TASK_STUCK"
     INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT = "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+    INLINE_STEP_STOPPED_BY_DATABASE_FAILURE = "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
+    """The end of an inline step was not written, because a database call of its wake-up failed."""
     ATTEMPT_CRASHED_ITS_CHILD_PROCESS = "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
     ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS = "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
     ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED = "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
@@ -378,12 +381,17 @@ class QuarantineReason(StrEnum):
     OBSERVED_RUN_NOT_IN_DEFINITIONS = "OBSERVED_RUN_NOT_IN_DEFINITIONS"
     SEGMENT_FULL = "SEGMENT_FULL"
     RECORD_UNREADABLE = "RECORD_UNREADABLE"
+    """A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a step outcome, a signal payload, a reply; or a row that horsies keeps for the run breaks its contract. The detail names the record."""
     GRAPH_BUILD_REFUSED = "GRAPH_BUILD_REFUSED"
     WAKE_UP_END_NOT_RECORDED = "WAKE_UP_END_NOT_RECORDED"
     END_HOOK_TARGET_NOT_IN_DEFINITIONS = "END_HOOK_TARGET_NOT_IN_DEFINITIONS"
     NEW_SEGMENT_VERSION_NOT_REGISTERED = "NEW_SEGMENT_VERSION_NOT_REGISTERED"
     DURABLE_SUSPEND_SWALLOWED = "DURABLE_SUSPEND_SWALLOWED"
     STEP_START_DEPLOYMENT_PROBLEM = "STEP_START_DEPLOYMENT_PROBLEM"
+    DATABASE_STATEMENT_REFUSED = "DATABASE_STATEMENT_REFUSED"
+    """The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail names the statement, the SQLSTATE and the text of the server."""
+    NEW_SEGMENT_DROPS_BUFFERED_SIGNAL = "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL"
+    NEW_SEGMENT_CHANGES_RUN_LIMIT = "NEW_SEGMENT_CHANGES_RUN_LIMIT"
 class CallName(Enum):
     """The call named by a reason subject, or targeted by `TestRuntime.lose_next_reply`. A refusal of `create` or
     `check` names `CREATE` or `CHECK`."""
@@ -648,7 +656,7 @@ class RunNotFoundMayStillCommit(_RetryAfterTargetStateChange):
 
 @final
 class RunOfAnotherDefinition(_RetryAfterCallChange):
-    """The typed ref names a run of another definition (`found`)."""
+    """The ref names a run of another definition, or of the other workflow form (`found`)."""
     @property
     def code(self) -> Literal[ReasonCode.RUN_OF_ANOTHER_DEFINITION]: ...
     @property

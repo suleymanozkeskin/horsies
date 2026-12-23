@@ -3,8 +3,7 @@
 //
 // The failing steps that run today are one run of the durable; the four whose return value fails type or size checks
 // are one run each, in a test beside it. The TypeScript client runs isolated and shared_async; shared_thread is listed,
-// not ported: it needs SHARED_THREAD workflow wake-ups, which the TypeScript client refuses, so the thread-only
-// TASK_STUCK outcome of times_out is omitted.
+// not ported: it needs SHARED_THREAD workflow wake-ups, which the TypeScript client refuses.
 
 import assert from "node:assert/strict";
 import { describe, test } from "bun:test";
@@ -14,8 +13,9 @@ import * as H from "../../../horsies/src/index.ts";
 import * as helpers from "./helpers.ts";
 import * as harness from "./harness.ts";
 import * as invariants from "./invariants.ts";
+import * as ledger from "./ledger.ts";
 import * as mix from "./mix.ts";
-import { MODES } from "./programs/common.ts";
+import { MODES, type Mode } from "./programs/common.ts";
 import {
   EXHAUST_ATTEMPTS,
   describe as describeOutcome,
@@ -37,6 +37,7 @@ const EXPECTED_ENDS: Readonly<Record<string, string>> = {
   too_large: "RESULT_TOO_LARGE",
   drops_refusal: "UNHANDLED_FAILED_OUTCOME",
   returns_refusal: "FAILED_OUTCOME_RETURNED",
+  drops_maybe: "UNHANDLED_MAYBE_OUTCOME",
   exhausts: "FLAKY",
   blocked_by_deadline: "LATE",
 };
@@ -52,6 +53,7 @@ const EXPECTED_ATTEMPTS: Readonly<Record<string, number>> = {
   too_large: 1,
   drops_refusal: 1,
   returns_refusal: 1,
+  drops_maybe: 1,
   exhausts: EXHAUST_ATTEMPTS,
   blocked_by_deadline: 1,
 };
@@ -67,7 +69,14 @@ const WORKING_STEPS = [
 
 const TYPE_STEPS = ["wrong_type", "unencodable", "returns_none", "too_large"] as const;
 
-function expectedEnd(name: string): string {
+/** The end of a step by the specification. The process of an isolated body is killed at the timeout: TASK_TIMEOUT.
+ * JavaScript cannot stop a running function, so a body on a shared seat that sleeps past its timeout and its grace ends
+ * TASK_STUCK (promise R16). */
+function expectedEnd(name: string, mode: Mode): string {
+  if (name === "times_out" && mode === "shared_async") {
+    return "TASK_STUCK";
+  }
+
   const expected = EXPECTED_ENDS[name];
 
   // guarantee: B07
@@ -103,6 +112,7 @@ async function checkSteps(
   prog: Program,
   run: H.DurableRunRef<CatalogueIn, Catalogue, never>,
   names: readonly string[],
+  mode: Mode,
 ): Promise<Record<string, number>> {
   /** The attempts and the step reads of each step of `run`; gives the body starts that the steps make. */
   const taskNumbers = (await invariants.steps(app, run))
@@ -136,7 +146,7 @@ async function checkSteps(
     assert.equal(attempts.length, expectedAttempts, `${name}: ${JSON.stringify(attempts)}`);
     // guarantee: R1
     assert.ok(attempts.every((attempt) => attempt.kind === "ENDED"), `${name}: ${JSON.stringify(attempts)}`);
-    const endCode = expectedEnd(name);
+    const endCode = expectedEnd(name, mode);
 
     for (const attempt of attempts) {
       assert.equal(attempt.kind, "ENDED", `${name}: ${JSON.stringify(attempt)}`);
@@ -174,7 +184,7 @@ async function checkSteps(
     assert.equal(found.value.facts.state, "ENDED", `${name}: ${JSON.stringify(found.value.facts)}`);
     assert.equal(
       describeOutcome(found.value.outcome as unknown as StepOutcomeSummary),
-      expectedEnd(name),
+      expectedEnd(name, mode),
       `${name}: ${JSON.stringify(found.value.outcome)}`,
     );
   }
@@ -198,7 +208,7 @@ describe("DUR-06 every built-in end of a step body reaches the durable body type
             bound: H.Duration.microseconds(harness.STEP_BOUND.microseconds * 2),
           });
 
-          const expected: Catalogue = { ends: WORKING_STEPS.map(expectedEnd) };
+          const expected: Catalogue = { ends: WORKING_STEPS.map((name) => expectedEnd(name, mode)) };
 
           assert.deepEqual(
             end,
@@ -212,7 +222,7 @@ describe("DUR-06 every built-in end of a step body reaches the durable body type
 
           // bodies_bounded and history_matches_effects: the attempts of each step run and its step read equal the
           // specification, and no body applied an effect.
-          const starts = await checkSteps(app, prog, run, WORKING_STEPS);
+          const starts = await checkSteps(app, prog, run, WORKING_STEPS, mode);
 
           await invariants.checkEffectsOnce(url, {});
           await invariants.checkBodyStarts(url, starts);
@@ -232,10 +242,15 @@ describe("DUR-06 every built-in end of a step body reaches the durable body type
         await harness.openApp(prog.definitions, url, async (app) => {
           await harness.liveWorkerId(app, worker.pid);
           const problems: string[] = [];
+          let tooLargeRun: H.DurableRunRef<CatalogueIn, Catalogue, never> | undefined;
 
           for (const name of TYPE_STEPS) {
             try {
               const { run, end } = await runNames(app, prog, [name], { bound: harness.STEP_BOUND });
+
+              if (name === "too_large") {
+                tooLargeRun = run;
+              }
 
               const value = end as {
                 readonly kind: string;
@@ -243,7 +258,7 @@ describe("DUR-06 every built-in end of a step body reaches the durable body type
               };
 
               const ends = value.value?.ends ?? [];
-              const expected = expectedEnd(name);
+              const expected = expectedEnd(name, mode);
 
               if (value.kind !== "COMPLETED" || ends.length !== 1 || ends[0] !== expected) {
                 problems.push(`${name}: ${JSON.stringify(end)}: ${await helpers.describeRun(app, run)}`);
@@ -256,9 +271,60 @@ describe("DUR-06 every built-in end of a step body reaches the durable body type
           }
 
           assert.deepEqual(problems, [], JSON.stringify(problems));
+          assert.ok(tooLargeRun !== undefined, "no run of too_large");
+          // The retry rule of too_large names RESULT_TOO_LARGE, and the step still has one attempt.
+          const tooLargeStarts = await checkSteps(app, prog, tooLargeRun as H.DurableRunRef<CatalogueIn, Catalogue, never>, ["too_large"], mode);
+
+          // guarantee: T04p
+          assert.deepEqual(tooLargeStarts, { [invariants.pairKey("too_large", "step")]: 1 }, `starts of the oversized result: ${JSON.stringify(tooLargeStarts)}`);
+          await invariants.checkBodyStarts(url, Object.fromEntries(TYPE_STEPS.map((name) => [invariants.pairKey(name, "step"), 1])));
           await invariants.checkNoStuckRun(app);
         });
       });
     }, 360_000);
+
+    test(`dur_06_an_unhandled_maybe_outcome_in_a_step_body_ends_the_step_and_the_run [${mode}]`, async () => {
+      await harness.withScenario(`dur06_maybe_${mode}`, async ({ url }) => {
+        const prog = program(mode);
+        const before = process.env[ledger.DATABASE_URL_VARIABLE];
+
+        process.env[ledger.DATABASE_URL_VARIABLE] = url;
+
+        try {
+          const created = await H.TestRuntime.create(prog.definitions, { url });
+
+          assert.equal(created.kind, "OK", JSON.stringify(created));
+
+          if (created.kind !== "OK") {
+            return;
+          }
+
+          await using runtime = created.value;
+          const started = await runtime.app.start(prog.failureCatalogue, { names: ["drops_maybe"] });
+
+          assert.equal(started.kind, "STARTED", JSON.stringify(started));
+
+          if (started.kind !== "STARTED") {
+            return;
+          }
+
+          runtime.loseNextReply("SEND");
+          const idle = await runtime.runUntilIdle({ maxSteps: 500 });
+
+          assert.equal(idle.kind, "OK", JSON.stringify(idle));
+          const end = await helpers.waitForEnd(runtime.app, started.run, { bound: harness.STEP_BOUND });
+
+          // guarantee: B07
+          assert.deepEqual(end, { kind: "COMPLETED", value: { ends: ["UNHANDLED_MAYBE_OUTCOME"] } }, `end for an unhandled maybe outcome: ${JSON.stringify(end)}`);
+          await checkSteps(runtime.app, prog, started.run, ["drops_maybe"], mode);
+        } finally {
+          if (before === undefined) {
+            delete process.env[ledger.DATABASE_URL_VARIABLE];
+          } else {
+            process.env[ledger.DATABASE_URL_VARIABLE] = before;
+          }
+        }
+      });
+    }, 120_000);
   }
 });

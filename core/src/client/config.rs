@@ -14,6 +14,7 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 use crate::broker::pools::main_pool_plan;
@@ -21,7 +22,7 @@ use crate::broker::PoolProfile;
 use crate::client::defaults::CLIENT_DEFAULTS;
 use crate::client::give_up::GiveUpAfter;
 use crate::client::worker_settings::{SchedulerSettings, WorkerSettings};
-use crate::core::config::app_databases::AppDatabasesManifest;
+use crate::core::config::app_databases::{AppDatabaseManifest, AppDatabasesManifest};
 use crate::core::config::socket::input::TcpUserTimeoutConfig;
 use crate::core::PostgresConfig;
 use crate::core::PostgresConfigError;
@@ -234,6 +235,9 @@ pub enum DurationSettingRefused {
     /// The length in microseconds is above its bound.
     #[error("it is above {maximum} microseconds")]
     AboveMaximum { maximum: u64 },
+    /// The length is zero: no call could get a connection.
+    #[error("it is not above zero")]
+    NotAboveZero,
 }
 
 /// A named configuration part and the site of its declaration.
@@ -284,7 +288,10 @@ impl ConfigSites {
 /// check parses it.
 pub struct ClientConfigData {
     pub database: DatabaseSettings,
-    pub app_databases: AppDatabasesManifest,
+    /// The app databases by name, as the client declares them: a name of any
+    /// text, a URL of any text and any number of entries. The check parses
+    /// them.
+    pub app_databases: BTreeMap<String, AppDatabaseManifest>,
     pub worker: WorkerChoice,
     /// Read when the config has a worker: a process with no worker runs no
     /// scheduler.
@@ -347,7 +354,7 @@ fn whole_micros_u64(
 /// defaults of a config with that URL and session connection.
 ///
 /// Errors: [`ConnectInputsRefused::Duration`] for a length of time with no
-/// form in the config. Pure.
+/// form in the config, and for an `acquire_timeout` of zero. Pure.
 fn postgres_config_of(settings: &DatabaseSettings) -> Result<PostgresConfig, ConnectInputsRefused> {
     let url = settings.url.expose().to_owned();
     let mut config = match &settings.session {
@@ -357,6 +364,12 @@ fn postgres_config_of(settings: &DatabaseSettings) -> Result<PostgresConfig, Con
         }
     };
     config.pool_size = settings.pool_size;
+    if settings.acquire_timeout.is_zero() {
+        return Err(ConnectInputsRefused::Duration {
+            field: DatabaseDurationField::AcquireTimeout,
+            cause: DurationSettingRefused::NotAboveZero,
+        });
+    }
     config.pool_timeout = WholeMicroseconds::from_micros(whole_micros_u64(
         settings.acquire_timeout,
         DatabaseDurationField::AcquireTimeout,
@@ -452,15 +465,17 @@ pub struct ClientConfig {
 
 impl ClientConfig {
     /// The configuration of `data` with its database settings parsed as
-    /// `connect` and its worker built as `worker`.
+    /// `connect`, its app databases parsed as `app_databases` and its worker
+    /// built as `worker`.
     pub(crate) fn of_checked(
         data: ClientConfigData,
         connect: ConnectInputs,
+        app_databases: AppDatabasesManifest,
         worker: CheckedWorker,
     ) -> ClientConfig {
         ClientConfig {
             connect,
-            app_databases: data.app_databases,
+            app_databases,
             worker,
             telemetry: data.telemetry,
             codec: data.codec,

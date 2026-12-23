@@ -16,7 +16,10 @@ use crate::worker::backoff::DatabaseStartFailed;
 use crate::worker::config::ServedQueuesRefused as Served;
 use crate::worker::executor::placement::{PlacementRefused, WorkerNotPlaced};
 use crate::worker::executor::slots::board::PoolFailure;
-use crate::worker::executor::slots::start::ChildrenStartFailed;
+use crate::worker::executor::slots::start::{
+    BaselineOverLimit, ChildrenServeFailed, ChildrenStartFailed,
+};
+use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::from_manifest::{RegistrationRefused, WorkerStartRefused};
 use crate::worker::scheduler::service::SchedulerConfigError;
 
@@ -25,6 +28,13 @@ fn serve_site() -> CallSite {
         call: CallName::Serve,
         access: StatementAccess::Writes,
         lost_reply: LostReplyRepair::ReadOnly,
+    }
+}
+
+/// The failure of the children after a start hook of a child failed.
+fn hook_failed() -> PoolFailure {
+    PoolFailure::ChildHookFailed {
+        detail: BootFailureDetail::cut("it panicked: no cache"),
     }
 }
 
@@ -79,6 +89,19 @@ fn a_separate_app_database_that_is_the_horsies_database_is_a_deploy_error_with_i
 }
 
 #[test]
+fn an_outbox_of_another_installation_is_a_deploy_error_with_its_own_code() {
+    let refused = WorkerStartRefused::AppOutboxOfAnotherInstallation {
+        database: crate::core::config::app_databases::AppDatabaseName::parse("orders")
+            .expect("a name"),
+        detail: "the outbox belongs to another installation".to_owned(),
+    };
+    assert_eq!(
+        deploy_code_of(refused),
+        DeployCode::AppDatabaseOutboxOfAnotherInstallation
+    );
+}
+
+#[test]
 fn a_registration_that_ran_past_its_bound_is_a_transient_error() {
     let refused = WorkerStartRefused::Registration(RegistrationRefused::TimeLimitPassed {
         bound: Duration::from_secs(30),
@@ -100,6 +123,45 @@ fn a_setting_that_the_check_passes_and_the_start_refuses_is_a_defect() {
             what: ContractDefect::WorkerSettingsRefusedAfterCheck
         }
     );
+}
+
+#[test]
+fn the_text_of_a_refused_start_is_logged_when_its_answer_is_a_defect_and_only_then() {
+    let capture = crate::test_support::LogCapture::new();
+    let _guard = capture.set_default();
+    let cases = [
+        (
+            registry(RegistrationError::InvalidDeclaration(
+                "schedule `s` invalid pattern".to_owned(),
+            )),
+            "schedule `s` invalid pattern",
+        ),
+        (
+            WorkerStartRefused::Scheduler(SchedulerConfigError::CheckIntervalOutOfRange {
+                seconds: 0,
+            }),
+            "check_interval_seconds must be within",
+        ),
+        (
+            WorkerStartRefused::BeatThreads(std::io::Error::other("no more threads")),
+            "no more threads",
+        ),
+    ];
+    let expected: Vec<&str> = cases.iter().map(|(_, text)| *text).collect();
+    for (refused, _) in cases {
+        let _defect = defect_cause_of(refused);
+    }
+    let _code = deploy_code_of(registry(RegistrationError::HostNameInvalid {
+        bytes: 0,
+        maximum: 255,
+    }));
+    let records = capture.events();
+    assert_eq!(records.len(), expected.len(), "{records:?}");
+    for (record, text) in records.iter().zip(expected) {
+        assert_eq!(record.level, tracing::Level::ERROR);
+        let cause = record.field("cause").expect("the record has the cause");
+        assert!(cause.contains(text), "{cause}");
+    }
 }
 
 /// The deploy code of a refused start.
@@ -382,7 +444,7 @@ fn each_cause_of_a_failed_children_start_has_its_own_deploy_code() {
             DeployCode::WorkerThreadCpusRefused,
         ),
         (
-            ChildrenStartFailed::Pool(PoolFailure::ChildHookFailed),
+            ChildrenStartFailed::Pool(hook_failed()),
             DeployCode::ChildStartHookFailed,
         ),
     ];
@@ -391,6 +453,20 @@ fn each_cause_of_a_failed_children_start_has_its_own_deploy_code() {
             deploy_code_of(WorkerStartRefused::ChildrenStart(cause)),
             expected
         );
+    }
+}
+
+/// The refusal of a worker whose start hook failed names the cause of the
+/// hook, so the reader needs no log of the child.
+#[test]
+fn the_refusal_of_a_failed_start_hook_names_the_cause_of_the_hook() {
+    let refused = WorkerStartRefused::ChildrenStart(ChildrenStartFailed::Pool(hook_failed()));
+    match refused.failure(&serve_site()) {
+        Failure::Refused { detail, .. } => assert_eq!(
+            detail.as_str(),
+            "the child_process_start hook failed: it panicked: no cache"
+        ),
+        Failure::Defect(defect) => panic!("a refusal was expected, not {defect:?}"),
     }
 }
 
@@ -429,6 +505,65 @@ fn a_child_baseline_over_its_memory_limit_has_its_own_deploy_code() {
         deploy_code_of(WorkerStartRefused::ChildrenStart(over)),
         DeployCode::ChildBaselineOverLimit
     );
+}
+
+/// The children of a serving worker that cannot serve on answer the code
+/// that the same cause has at a start.
+#[test]
+fn a_failure_of_the_children_while_the_worker_serves_has_the_deploy_code_of_its_cause() {
+    use crate::worker::executor::supervisor::{BootFailure, BootFailureCause};
+    let last = BootFailure::new(BootFailureCause::AppLoadFailed, "no module `app`");
+    let cases = [
+        (
+            ChildrenServeFailed::Pool(hook_failed()),
+            DeployCode::ChildStartHookFailed,
+        ),
+        (
+            ChildrenServeFailed::Pool(PoolFailure::SlotDefectsRepeated {
+                slot: 0,
+                detail: last.detail.clone(),
+            }),
+            DeployCode::ChildSlotDefectsRepeated,
+        ),
+        (
+            ChildrenServeFailed::Pool(PoolFailure::BootAttemptsExhausted { attempts: 3, last }),
+            DeployCode::ChildBootAttemptsExhausted,
+        ),
+        (
+            ChildrenServeFailed::BaselineOverLimit(BaselineOverLimit {
+                class: crate::worker::executor::slots::dispatch::ExecutionMode::SharedAsync,
+                baseline_bytes: 900 * 1_048_576,
+                limit_bytes: NonZeroU64::new(512 * 1_048_576).expect("a limit"),
+            }),
+            DeployCode::ChildBaselineOverLimit,
+        ),
+    ];
+    for (cause, expected) in cases {
+        match cause.failure(&serve_site()) {
+            Failure::Refused { kind, .. } => assert_eq!(kind, RefusalKind::Deploy(expected)),
+            Failure::Defect(defect) => panic!("a refusal was expected, not {defect:?}"),
+        }
+    }
+}
+
+/// A slot task that panicked is a defect of horsies, as a service loop that
+/// died: no deploy code names it.
+#[test]
+fn a_panic_of_a_slot_task_is_a_defect_of_the_worker() {
+    use crate::worker::executor::supervisor::{BootFailure, BootFailureCause};
+    let panicked = ChildrenServeFailed::Pool(PoolFailure::SlotTaskPanicked {
+        slot: 1,
+        detail: BootFailure::new(BootFailureCause::SpawnFailed, "the slot is broken").detail,
+    });
+    match panicked.failure(&serve_site()) {
+        Failure::Defect(defect) => assert_eq!(
+            defect.cause,
+            DefectCause::ContractBroken {
+                what: ContractDefect::WorkerServiceLoopDied
+            }
+        ),
+        Failure::Refused { kind, .. } => panic!("a defect was expected, not {kind:?}"),
+    }
 }
 
 #[test]

@@ -11,6 +11,10 @@
 // Every task body applies one effect: `rollup`, `sync` and `quota` are keyed by the fire time of the schedule (or
 // `hand` for a run that the test starts), `report` by the id of the ended `quota_check` run.
 
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import {
   AllOf,
   Duration,
@@ -25,6 +29,7 @@ import {
   h,
   implement,
   ok,
+  Queue,
   type Attempt,
   type Definitions as DefinitionsType,
   type DurableFunctionDefinition,
@@ -46,6 +51,21 @@ import {
 } from "./common.ts";
 
 export const EVERY = Duration.seconds(2);
+
+/** The queue of the `daily_rollup` wake-ups: a pause of it keeps a fired graph unbuilt. */
+export const ROLLUP_QUEUE = Queue("sch01_rollup", { priority: 50 });
+
+/** The file that records the process of each `daily_rollup` graph build of one scenario database. */
+function rollupBuildFile(url: string): string {
+  return join(tmpdir(), `sch01_rollup_builds_${new URL(url).pathname.slice(1)}`);
+}
+
+export function rollupBuildPids(url: string): number[] {
+  const file = rollupBuildFile(url);
+
+  return existsSync(file) ? readFileSync(file, "utf8").split("\n").filter((line) => line !== "").map(Number) : [];
+}
+
 export const SYNC_CATCH_UP = 2;
 export const QUOTA_LIMIT_NAME = "sch01_quota";
 export const QUOTA_HOLD_GATE = "quota_hold";
@@ -158,6 +178,7 @@ export function program(mode: Mode): Program {
   const dailyRollup = defineGraph({
     name: "sch01_daily_rollup",
     version: 1,
+    queue: ROLLUP_QUEUE,
     input: LabelSchema,
     output: DoneSchema,
     execution: "SHARED_ASYNC",
@@ -248,6 +269,12 @@ export function program(mode: Mode): Program {
   const dailyRollupBody = implement(dailyRollup, {
     checkInputs: [{ label: "check" }],
     build(g, value) {
+      const url = process.env[ledger.DATABASE_URL_VARIABLE];
+
+      if (value.label !== "check" && url !== undefined) {
+        appendFileSync(rollupBuildFile(url), `${String(process.pid)}\n`);
+      }
+
       const roll = g.task("roll", rollupNode, { label: value.label });
 
       return g.end({ output: roll, completesWhen: AllOf([roll]) });

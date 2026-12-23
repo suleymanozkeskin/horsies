@@ -6,6 +6,7 @@ The live caller-transaction tests (`tests/e2e/test_caller_transactions_live.py`)
 
 from __future__ import annotations
 
+import json
 import typing
 import uuid
 from typing import Any, Literal
@@ -21,6 +22,7 @@ from horsies.core.held_calls import (
     SignalTargetRunsOf,
     TaskRunsOf,
     WorkflowRunsOf,
+    decode_rerun_in_caller_reply,
     deferred_call_of,
     held_facts,
 )
@@ -228,6 +230,7 @@ def test_an_applied_signal_gives_signaled_with_the_delivery_of_the_core() -> Non
     answer = _apply(HeldVerb.SIGNAL).applied(applied)
     assert isinstance(answer, horsies.Signaled)
     assert isinstance(answer.sent, horsies.SignalSent) and answer.sent.delivery is horsies.SignalDelivery.DELIVERED
+    assert answer.sent.buffered is None
 
 
 def test_an_applied_signal_or_start_gives_started_with_signal_or_signaled_open_run() -> None:
@@ -244,6 +247,7 @@ def test_an_applied_signal_or_start_gives_started_with_signal_or_signaled_open_r
     first = _apply(HeldVerb.SIGNAL_OR_START).applied(started)
     assert isinstance(first, horsies.StartedWithSignal)
     assert first.sent.delivery is horsies.SignalDelivery.BUFFERED
+    assert first.sent.buffered == 1
     open_run = wo.CallAnswerAnsAppliedOutcomeSignaledOpenRun(
         run=wo.CallAnswerAnsAppliedOutcomeSignaledOpenRunRun(run=_RUN_A, retention_class_id=3),
         answer=wo.CallAnswerAnsAppliedOutcomeSignaledOpenRunAnswerAccepted(
@@ -260,6 +264,7 @@ def test_an_applied_signal_or_start_gives_started_with_signal_or_signaled_open_r
     )
     second = _apply(HeldVerb.SIGNAL_OR_START).applied(open_run)
     assert isinstance(second, horsies.SignaledOpenRun)
+    assert second.sent.buffered is None
 
 
 # --- The answer of each verb for the refusal that the apply stored
@@ -314,6 +319,62 @@ def test_a_maybe_outcome_with_no_run_to_name_is_a_defect() -> None:
     unknowable = horsies.OutcomeUnknowable(run_ids=(), subject=_SUBJECT, detail='swept')
     with pytest.raises(horsies.HorsiesDefect, match='names no run'):
         _apply(HeldVerb.TASK_SEND, ()).refused(unknowable)
+
+
+# --- A rerun of a workflow run in a caller transaction
+
+
+def _workflow_rerun_answer(*, keyed: bool, workflow_name: str, version: int, form: str) -> bytes:
+    """The answer of the core for a workflow rerun on the horsies database: a run of the workflow, the version and the
+    form of the source. The core holds a keyed rerun and writes an unkeyed one."""
+    call = {
+        'text': 'dc_text',
+        'app_database': 'horsies',
+        'storage': {'kind': 'same_database_held' if keyed else 'same_database_inline'},
+        'verb': {'kind': 'workflow_rerun_keyed' if keyed else 'workflow_rerun'},
+        'command_id': str(_RUN_A),
+        'runs': [{'kind': 'in_class', 'run': str(_RUN_A), 'retention_class_id': 1}],
+        'definition': {'kind': 'workflow', 'workflow_name': workflow_name, 'version': version, 'form': {'kind': form}},
+    }
+    written = {
+        'kind': 'written',
+        'run': str(_RUN_A),
+        'rerun_root': str(_RUN_B),
+        'due_at': 1_700_000_000_000_000,
+        'limit': {'kind': 'unlimited'},
+        'call': call,
+        'notice_routes': [1],
+    }
+    held = {'kind': 'held', 'call': call, 'runs': [str(_RUN_A)], 'caller_transaction_xid': '1'}
+    return json.dumps({'answer': held if keyed else written}).encode()
+
+
+def _flow_ref(version: int) -> horsies.DurableRunRef[Any, Any, Any]:
+    return horsies.DurableRunRef(WorkflowRunId(_RUN_B), 'flow', version, None)
+
+
+@pytest.mark.parametrize('keyed', [False, True], ids=['unkeyed', 'keyed'])
+@pytest.mark.parametrize('version_of_the_ref', [1, 2, 3])
+def test_a_workflow_rerun_takes_the_version_of_its_source_whatever_version_the_ref_names(
+    keyed: bool, version_of_the_ref: int
+) -> None:
+    meta = _workflow_rerun_answer(keyed=keyed, workflow_name='flow', version=2, form='durable_function')
+    answer = decode_rerun_in_caller_reply(True, meta, b'', _flow_ref(version_of_the_ref), keyed=keyed)
+    assert isinstance(answer, horsies.RerunHeld if keyed else horsies.RerunOnCommit), answer
+    assert answer.run == horsies.DurableRunRef(WorkflowRunId(_RUN_A), 'flow', 2, None)
+
+
+@pytest.mark.parametrize('keyed', [False, True], ids=['unkeyed', 'keyed'])
+@pytest.mark.parametrize(
+    ('workflow_name', 'form'),
+    [pytest.param('another', 'durable_function', id='another-workflow'), pytest.param('flow', 'graph', id='another-form')],
+)
+def test_a_workflow_rerun_that_the_core_made_of_another_workflow_or_form_is_a_defect(
+    keyed: bool, workflow_name: str, form: str
+) -> None:
+    meta = _workflow_rerun_answer(keyed=keyed, workflow_name=workflow_name, version=1, form=form)
+    with pytest.raises(horsies.HorsiesDefect, match='rerun'):
+        _ = decode_rerun_in_caller_reply(True, meta, b'', _flow_ref(1), keyed=keyed)
 
 
 # --- The deferred call of each verb

@@ -21,9 +21,10 @@ use super::cancel_tests::{
     LONG_TIMEOUT_MICROS,
 };
 use super::run::result_end;
+use super::run_work::test_run::{with_test_run_scope, TestRunFacts};
 use super::run_work::{entry_counts, in_end_path, RunCancelSignal, RunScope, Watched};
 use super::seats::{serve_shared_async, PollWatch, TaskServeEnd};
-use crate::core::task::fencing::TaskAttempt;
+use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
 use crate::core::task::fn_trait::{AsyncTaskFn, RawTaskResult};
 use crate::core::task::ResultBlocks;
 use crate::events::{AttemptNumber, MaxRetries};
@@ -48,13 +49,19 @@ fn test_run() -> RunRef {
     }
 }
 
-fn test_attempt(run: RunRef) -> TaskAttempt {
+/// The attempt of `run` as a child makes it from a frame of its worker.
+fn claimed_attempt(run: RunRef) -> TaskAttempt {
     TaskAttempt::new(
         run.task_id,
         run.task_id,
         AttemptNumber::SMALLEST,
         MaxRetries::SMALLEST,
     )
+    .placed(AttemptPlace::Claimed(ClaimedPlace {
+        worker_id: 1,
+        retention_class_id: 1,
+        origin_code: 1,
+    }))
 }
 
 /// The run of one body in a poll watch: the watch, and the scope that times
@@ -64,7 +71,7 @@ fn timed_run() -> (PollWatch, RunRef, RunScope) {
     let run = test_run();
     let scope = RunScope::timed(
         watch.register(run),
-        test_attempt(run),
+        claimed_attempt(run),
         RunCancelSignal::new(),
     );
     (watch, run, scope)
@@ -207,6 +214,26 @@ async fn the_timer_of_another_run_fires_during_the_end_of_a_64_mib_result() {
 #[tokio::test]
 async fn the_end_path_runs_in_place_on_a_current_thread_runtime() {
     assert_eq!(in_end_path(|| 41 + 1), 42);
+}
+
+/// The end path of a test run runs in place, also on a multi-thread
+/// runtime: the test may poll the body in a `LocalSet`, where
+/// `block_in_place` panics.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_end_path_of_a_test_run_runs_in_place_in_a_local_set() {
+    let facts = TestRunFacts::new(
+        test_run().task_id,
+        AttemptNumber::SMALLEST,
+        MaxRetries::SMALLEST,
+    );
+    let body = with_test_run_scope(facts, async { in_end_path(|| 41 + 1) });
+    let value = tokio::task::LocalSet::new().run_until(body).await;
+    assert_eq!(value, 42);
+    assert_eq!(
+        entry_counts::on(tokio::runtime::Handle::current().id()),
+        0,
+        "the end path of a test run left the runtime worker"
+    );
 }
 
 /// Outside any runtime the end path runs in place.

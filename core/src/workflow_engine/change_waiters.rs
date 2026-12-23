@@ -3,13 +3,19 @@
 //!
 //! - The registration: under the target's lock, the frontier reads the
 //!   target's fact ([`read_change_fact_in_tx`]); a fact past the member's token
-//!   answers at once, else one waiter row ([`register_change_waiter_in_tx`]).
+//!   answers at once, else one waiter row ([`register_change_waiters_in_tx`]).
+//!   A wait on more targets than one transaction locks commits its waiter rows
+//!   first and reads the facts after that ([`confirm`]).
 //! - The writers of each fact write one notice in a statement after their
 //!   write (the end of a run, a state change, a publish).
-//! - The change-waiter pass ([`run_change_waiter_pass`]): the oldest notices,
-//!   each with a bounded batch of its waiter rows; for each deleted waiter row
-//!   one inbox item of kind 5 and the waiter's wake. A notice is deleted only by
-//!   a statement that states that no waiter row of its fact is left.
+//! - A task run has no lock that holds back its purge: one statement reads its
+//!   row, its entry and its end ([`find_task_target_in`]).
+//! - The change-waiter pass ([`run_change_waiter_pass`]): the oldest notices
+//!   and a bounded batch of their waiter rows; for each deleted waiter row one
+//!   inbox item of kind 5, and each waiter's wake. A notice is deleted when no
+//!   waiter row of its fact is left. A writer that finds the live notice adds
+//!   none, so the pass looks at the waiter rows again after it deleted the
+//!   notice, and inserts it again for a waiter that registered in between.
 
 #![deny(
     clippy::too_many_lines,
@@ -20,6 +26,9 @@
     clippy::unused_result_ok
 )]
 
+pub(crate) mod confirm;
+pub(crate) mod leaves;
+
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
@@ -27,23 +36,30 @@ use uuid::Uuid;
 
 use crate::broker::claims::RetentionClassMeta;
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_reserved, column, first_row, query_in, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::history_reads::read_stored_task_run_state_in_tx;
+use crate::broker::history_reads::{read_stored_task_run_state_in_tx, tree_root_in};
+use crate::broker::published_values::stored_role;
+use crate::broker::value_tree_root::TaskRunTreeFacts;
 use crate::broker::workflow_reads::{
-    classify_absent_run_in, read_stored_workflow_run_state_in_tx, LeafPresence, StepFailureCode,
-    WorkflowAbsenceReason, WorkflowRunLocation,
+    classify_absent_run_in, hold_leaf_in, read_stored_workflow_run_state_in_tx, LeafPresence,
+    StepFailureCode, WorkflowAbsenceReason, WorkflowRunLocation,
 };
 use crate::catalog::{
     AttemptEndedBy, CancelCause, DeadlineCause, RunEndKind, WorkflowFailureCause, WorkflowRunState,
 };
 use crate::core::defaults::{CHANGE_NOTICE_BATCH, CHANGE_WAITER_BATCH};
+use crate::core::lifecycle::MAX_TASK_ATTEMPTS;
+use crate::core::value_codec::{CodecRole, CodecRoot};
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, Row, Transaction, TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterBinder, ParameterType, Row, Transaction, TypedStatement,
+    WorkDeadline,
 };
 use crate::operations::reads::public_state::{PublicTaskRunLifecycle, PublicWorkflowRunState};
+use crate::workflow_engine::args_merge::decode_step_error_envelope;
 use crate::workflow_engine::durable::journal_state::{
     StoredObservedFact, StoredTaskRunState, StoredWorkflowRunEnd,
 };
@@ -198,10 +214,7 @@ impl TaskEndOutcome {
             2 => Ok(Self::Failed),
             3 => Ok(Self::Cancelled),
             4 => Ok(Self::Expired),
-            other => Err(shape(
-                "change_waiters_read_task_end",
-                format!("unknown task outcome {other}"),
-            )),
+            other => Err(shape(TASK_FACT, format!("unknown task outcome {other}"))),
         }
     }
 }
@@ -254,6 +267,8 @@ pub enum ObservedFact {
         deadline_cause: Option<DeadlineCause>,
         /// Held exactly when `state` is `Failed`.
         failure: Option<EndFailure>,
+        /// The output of a completed run, or the error data of a failed one: both codec-framed, under `codec_root`.
+        /// `None` for a run that stored neither.
         stored_result: Option<Vec<u8>>,
         codec_root: Uuid,
     },
@@ -269,6 +284,8 @@ pub enum ObservedFact {
         /// The registered name id of the value: the other part of the token of the member's next wait.
         value_name_id: i32,
         stored_value: Vec<u8>,
+        /// The role that `stored_value` was encoded under: the kind of the step that published it decides it.
+        codec_role: CodecRole,
         codec_root: Uuid,
     },
     TaskEnded {
@@ -279,12 +296,17 @@ pub enum ObservedFact {
         /// Held exactly when `outcome` is `Failed`.
         failure: Option<TaskEndFailure>,
         stored_result: Option<Vec<u8>>,
+        /// The codec root of `stored_result` and of the error data: the root of the tree of the task run, which can be
+        /// another run.
+        codec_root: CodecRoot,
     },
     TaskPublished {
         publish_count: i32,
         /// The registered name id of the value: the other part of the token of the member's next wait.
         value_name_id: i32,
         stored_value: Vec<u8>,
+        /// The root of the tree of the task run, which can be another run.
+        codec_root: CodecRoot,
     },
 }
 
@@ -539,7 +561,7 @@ async fn read_workflow_end_causes_in(
         WorkflowRunState::Cancelled => {
             let event =
                 read_run_ending_event_in(tx, log, &leaves.events, location, deadline).await?;
-            match run_end_cause(location.workflow_run_id, RunEndKind::Cancelled, event) {
+            match run_end_cause(location.workflow_run_id, RunEndKind::Cancelled, event)? {
                 ResolvedEndCause::Cancel(cause) => Ok((Some(cause), None)),
                 other @ (ResolvedEndCause::NoCause
                 | ResolvedEndCause::StoredError
@@ -554,7 +576,7 @@ async fn read_workflow_end_causes_in(
         WorkflowRunState::Expired => {
             let event =
                 read_run_ending_event_in(tx, log, &leaves.events, location, deadline).await?;
-            match run_end_cause(location.workflow_run_id, RunEndKind::DeadlinePassed, event) {
+            match run_end_cause(location.workflow_run_id, RunEndKind::DeadlinePassed, event)? {
                 ResolvedEndCause::Deadline(cause) => Ok((None, Some(cause))),
                 other @ (ResolvedEndCause::NoCause
                 | ResolvedEndCause::StoredError
@@ -581,10 +603,13 @@ fn workflow_fact_sql(leaves: &WorkflowRunLeaves) -> String {
     format!(
         "SELECT w.state, w.state_change_seq, w.root_workflow_run_id, w.ended_at, w.result_or_error, \
                 pv.step_seq AS published_step, pv.publish_count AS published_count, \
+                ps.kind AS published_kind, \
                 coalesce(o.envelope, sg.payload) AS published_value \
          FROM horsies.{runs} w \
          LEFT JOIN horsies.{published} pv \
            ON pv.workflow_run_id = w.id AND pv.value_name_id = $3 AND pv.retention_class_id = $2 \
+         LEFT JOIN horsies.{steps} ps \
+           ON ps.workflow_run_id = w.id AND ps.step_seq = pv.step_seq AND ps.retention_class_id = $2 \
          LEFT JOIN horsies.{outcomes} o \
            ON o.workflow_run_id = w.id AND o.step_seq = pv.step_seq AND o.retention_class_id = $2 \
          LEFT JOIN horsies.{signals} sg \
@@ -592,6 +617,7 @@ fn workflow_fact_sql(leaves: &WorkflowRunLeaves) -> String {
          WHERE w.id = $1 AND w.retention_class_id = $2",
         runs = leaves.run,
         published = leaves.published,
+        steps = leaves.steps,
         outcomes = leaves.outcomes,
         signals = leaves.signals,
     )
@@ -612,9 +638,10 @@ struct PublishedFact {
     step_seq: i32,
     publish_count: i32,
     stored_value: Vec<u8>,
+    codec_role: CodecRole,
 }
 
-fn decode_workflow_fact(row: &Row) -> Result<WorkflowFactRow, RowDecodeError> {
+fn decode_workflow_fact(row: &Row) -> Result<WorkflowFactRow, BrokerError> {
     let state_code: i16 = value(row, WORKFLOW_FACT, "state")?;
     let state = WorkflowRunState::from_db_code(state_code).ok_or_else(|| {
         shape(
@@ -624,19 +651,24 @@ fn decode_workflow_fact(row: &Row) -> Result<WorkflowFactRow, RowDecodeError> {
     })?;
     let step: Option<i32> = value(row, WORKFLOW_FACT, "published_step")?;
     let count: Option<i32> = value(row, WORKFLOW_FACT, "published_count")?;
+    let kind: Option<i16> = value(row, WORKFLOW_FACT, "published_kind")?;
     let stored: Option<Vec<u8>> = value(row, WORKFLOW_FACT, "published_value")?;
-    let published = match (step, count, stored) {
-        (Some(step_seq), Some(publish_count), Some(stored_value)) => Some(PublishedFact {
-            step_seq,
-            publish_count,
-            stored_value,
-        }),
-        (None, _, _) => None,
-        (Some(step_seq), _, _) => {
+    let published = match (step, count, kind, stored) {
+        (Some(step_seq), Some(publish_count), Some(kind), Some(stored_value)) => {
+            Some(PublishedFact {
+                step_seq,
+                publish_count,
+                stored_value,
+                codec_role: stored_role(&format!("the published step {step_seq}"), kind)?,
+            })
+        }
+        (None, _, _, _) => None,
+        (Some(step_seq), _, _, _) => {
             return Err(shape(
                 WORKFLOW_FACT,
-                format!("published step {step_seq} has no count or no value"),
-            ));
+                format!("published step {step_seq} has no count, no kind or no value"),
+            )
+            .into());
         }
     };
     Ok(WorkflowFactRow {
@@ -671,6 +703,24 @@ struct EndedCauses {
     failure: Option<EndFailure>,
 }
 
+/// The codec-framed error data of a run that ended FAILED. Its result column holds an envelope (code, message, data)
+/// that no codec reads, so a reader of the end gets the data alone. `None` for a run that stored no error data, and for
+/// one that a fail command ended (its column is NULL). Pure.
+///
+/// Errors: a column that holds no such envelope.
+fn stored_error_data_of(result: Option<&[u8]>) -> Result<Option<Vec<u8>>, RowDecodeError> {
+    let Some(envelope) = result else {
+        return Ok(None);
+    };
+    match decode_step_error_envelope(envelope) {
+        Ok(read) => Ok(read.data_stored),
+        Err(cause) => Err(shape(
+            WORKFLOW_FACT,
+            format!("the error envelope of a failed workflow run does not read: {cause}"),
+        )),
+    }
+}
+
 /// Compares a workflow run's end or published-value fact with the member's
 /// token (`WorkflowRunFact::State` is handled directly in `read_workflow_fact`
 /// so the full state is loaded only past the token). Pure.
@@ -702,13 +752,17 @@ fn compare_workflow_fact(
                     "ended workflow run has NULL ended_at".to_owned(),
                 )
             })?;
+            let stored_result = match &failure {
+                Some(_) => stored_error_data_of(row.result.as_deref())?,
+                None => row.result.clone(),
+            };
             MemberFactRead::Changed(StoredObservedFact::WorkflowEnded {
                 state: row.state,
                 ended_at,
                 cancel_cause,
                 deadline_cause,
                 failure,
-                stored_result: row.result.clone(),
+                stored_result,
                 codec_root: row.root,
             })
         }
@@ -731,6 +785,7 @@ fn compare_workflow_fact(
                         publish_count: published.publish_count,
                         value_name_id,
                         stored_value: published.stored_value.clone(),
+                        codec_role: published.codec_role,
                         codec_root: row.root,
                     })
                 }
@@ -750,17 +805,147 @@ fn state_wait_changed(state_change_seq: i32, token: SeenToken) -> bool {
 
 const TASK_FACT: &str = "change_waiters_read_task_fact";
 
-static LEAF_PRESENT: TypedStatement = TypedStatement::new(
-    "change_waiters_task_leaf_present",
-    "SELECT to_regclass('horsies.' || $1) IS NOT NULL AS present",
-    &[ParameterType::Text],
-);
+/// One task run as a change wait reads it: its row, its attempt entry, its end
+/// and its published value `$3`.
+///
+/// `held`: the statement holds the entry `FOR SHARE`. `seen`: an entry was
+/// there at the start of the statement; with no `held`, the end of that attempt
+/// deleted it while the statement waited for its lock.
+///
+/// All parts come from one snapshot, which shows every row of a run or none:
+/// the purge deletes them in one transaction. That snapshot is older than the
+/// hold, so with `held` a publish can have committed after it. The stored
+/// result is read for the end only (`$3` = 0): a value wait does not use it.
+fn task_fact_sql(leaves: &TaskRunLeaves) -> String {
+    format!(
+        "WITH entry AS ( \
+             SELECT task_run_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE \
+         ) \
+         SELECT r.invocation, r.workflow_run_id, r.rerun_root_task_run_id, r.step_seq, \
+                EXISTS (SELECT 1 FROM entry) AS held, \
+                EXISTS ( \
+                    SELECT 1 FROM horsies.horsies_attempt_queue q WHERE q.task_run_id = $1 \
+                ) AS seen, \
+                e.origin, e.outcome, e.ended_at, e.ended_by, c.code AS error_code, \
+                CASE WHEN $3 = 0 THEN e.result END AS result, \
+                pv.publish_count, pv.value \
+         FROM horsies.{runs} r \
+         LEFT JOIN horsies.{ends} e \
+           ON e.task_run_id = r.id AND e.retention_class_id = $2 \
+         LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+         LEFT JOIN horsies.{published} pv \
+           ON pv.task_run_id = r.id AND pv.value_name_id = $3 AND pv.retention_class_id = $2 \
+         WHERE r.id = $1 AND r.retention_class_id = $2",
+        runs = leaves.runs,
+        ends = leaves.ends,
+        published = leaves.published,
+    )
+}
 
-static LOCK_TASK_ENTRY_FOR_SHARE: TypedStatement = TypedStatement::new(
-    "change_waiters_lock_task_entry",
-    "SELECT state FROM horsies.horsies_attempt_queue WHERE task_run_id = $1 FOR SHARE",
-    &[ParameterType::Uuid],
-);
+/// The task run that a change wait watches, as [`find_task_target_in`] finds
+/// it.
+enum TaskTarget {
+    /// The run has no row in its class.
+    NoRow,
+    /// An inline or a database step: it has no entry, and runs inside a
+    /// wake-up.
+    RunsInsideWakeUp,
+    /// The run has not ended, and its entry is held `FOR SHARE`: up to the end
+    /// of the transaction it does not end and publishes no value.
+    LiveAndHeld(TaskRunTreeFacts),
+    /// The run ended: its row of [`task_fact_sql`], with its end and its
+    /// published value.
+    Ended(TaskRunTreeFacts, Row),
+}
+
+/// The columns of the row of a task run that decide its codec root.
+fn tree_facts_of_row(row: &Row) -> Result<TaskRunTreeFacts, RowDecodeError> {
+    Ok(TaskRunTreeFacts {
+        workflow_run_id: value(row, TASK_FACT, "workflow_run_id")?,
+        rerun_root_task_run_id: value(row, TASK_FACT, "rerun_root_task_run_id")?,
+        step_seq: value(row, TASK_FACT, "step_seq")?,
+    })
+}
+
+/// Reads the task run of `location` with its end and the published value
+/// `value_name_id` ([`task_fact_sql`]), and holds its entry `FOR SHARE` when it
+/// has one.
+///
+/// The end of an attempt deletes its entry, and a retry inserts the entry of
+/// the next attempt in the same transaction. A statement that waited for that
+/// transaction holds nothing and does not see the new entry; the next round
+/// does. Such a round saw one attempt end, so a task run has at most
+/// [`MAX_TASK_ATTEMPTS`] of them.
+///
+/// Errors: a failed statement; a row outside its contract; more rounds than a
+/// task run has attempts.
+async fn find_task_target_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &TaskRunLeaves,
+    location: TaskRunLocation,
+    value_name_id: i32,
+    deadline: WorkDeadline,
+) -> Result<TaskTarget, BrokerError> {
+    let sql = task_fact_sql(leaves);
+    for _round in 0..MAX_TASK_ATTEMPTS {
+        let rows = query_unnamed_in(
+            tx,
+            log,
+            TASK_FACT,
+            &sql,
+            &[
+                ParameterType::Uuid,
+                ParameterType::Int2,
+                ParameterType::Int4,
+            ],
+            &[
+                &location.task_run_id,
+                &location.retention_class_id,
+                &value_name_id,
+            ],
+            deadline,
+        )
+        .await?;
+        let Some(row) = first_row(rows) else {
+            return Ok(TaskTarget::NoRow);
+        };
+        match value::<i16>(&row, TASK_FACT, "invocation")? {
+            1 => {}
+            2 | 3 => return Ok(TaskTarget::RunsInsideWakeUp),
+            other => {
+                return Err(shape(TASK_FACT, format!("unknown task invocation {other}")).into())
+            }
+        }
+        let held: bool = value(&row, TASK_FACT, "held")?;
+        let seen: bool = value(&row, TASK_FACT, "seen")?;
+        match (held, seen) {
+            (true, _) => return Ok(TaskTarget::LiveAndHeld(tree_facts_of_row(&row)?)),
+            (false, false) => return ended_target(row, location),
+            (false, true) => {}
+        }
+    }
+    Err(ContractBreach::impossible(
+        format!("the entry of task run {}", location.task_run_id),
+        format!("it was replaced {MAX_TASK_ATTEMPTS} times before a change wait held it"),
+    )
+    .into())
+}
+
+/// The target of `row`, a task run with no entry: it ended.
+///
+/// Errors: the run has no end, a defect of the stored data
+/// ([`BrokerError::ReadContract`]). Pure.
+fn ended_target(row: Row, location: TaskRunLocation) -> Result<TaskTarget, BrokerError> {
+    match value::<Option<i16>>(&row, TASK_FACT, "outcome")? {
+        Some(_) => Ok(TaskTarget::Ended(tree_facts_of_row(&row)?, row)),
+        None => Err(ContractBreach::fact_missing(
+            format!("task run {}", location.task_run_id),
+            "attempt entry and no end",
+        )
+        .into()),
+    }
+}
 
 /// The leaf tables of one task run's facts.
 struct TaskRunLeaves {
@@ -770,6 +955,9 @@ struct TaskRunLeaves {
     meta: RetentionClassMeta,
 }
 
+/// The leaves of one task run, whose run leaf `tx` holds from here on
+/// ([`hold_leaf_in`]): no later read of `tx` finds one of them gone. `None`:
+/// its class is not registered or its run leaf does not exist.
 async fn task_run_leaves_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -782,12 +970,16 @@ async fn task_run_leaves_in(
         return Ok(None);
     };
     let leaf = |table: &str| retention_leaf_name(table, location.task_run_id, class_id, meta);
-    Ok(Some(TaskRunLeaves {
+    let leaves = TaskRunLeaves {
         runs: leaf("horsies_task_runs")?,
         ends: leaf("horsies_task_run_ends")?,
         published: leaf("horsies_task_run_published_values")?,
         meta,
-    }))
+    };
+    match hold_leaf_in(tx, log, &leaves.runs, deadline).await? {
+        LeafPresence::Present => Ok(Some(leaves)),
+        LeafPresence::Missing => Ok(None),
+    }
 }
 
 async fn read_task_fact(
@@ -802,69 +994,84 @@ async fn read_task_fact(
     let Some(leaves) = task_run_leaves_in(tx, log, location, deadline).await? else {
         return absent_member(tx, log, absent_id, LeafPresence::Missing, deadline).await;
     };
-    let present_rows = query_in(
-        tx,
-        log,
-        &LEAF_PRESENT.bind().value(&leaves.runs).finish(),
-        deadline,
-    )
-    .await?;
-    let present = match first_row(present_rows) {
-        Some(row) => column::<bool>(&row, &LEAF_PRESENT, "present")?,
-        None => false,
-    };
-    if !present {
-        return absent_member(tx, log, absent_id, LeafPresence::Missing, deadline).await;
+    let value_name_id = WatchedFact::TaskRun {
+        run: location,
+        fact,
     }
-    let invocation_sql = format!(
-        "SELECT invocation FROM horsies.{} WHERE id = $1 AND retention_class_id = $2",
-        leaves.runs
-    );
-    let rows = query_unnamed_in(
-        tx,
-        log,
-        TASK_FACT,
-        &invocation_sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&location.task_run_id, &location.retention_class_id],
-        deadline,
-    )
-    .await?;
-    let Some(row) = first_row(rows) else {
-        return absent_member(tx, log, absent_id, LeafPresence::Present, deadline).await;
-    };
-    let invocation: i16 = value(&row, TASK_FACT, "invocation")?;
-    match invocation {
-        1 => {}
-        2 | 3 => {
-            return Ok(MemberFactRead::Refused(
+    .value_name_id();
+    let target = find_task_target_in(tx, log, &leaves, location, value_name_id, deadline).await?;
+    match (target, fact) {
+        (TaskTarget::NoRow, TaskRunFact::End | TaskRunFact::PublishedValue { .. }) => {
+            absent_member(tx, log, absent_id, LeafPresence::Present, deadline).await
+        }
+        (TaskTarget::RunsInsideWakeUp, TaskRunFact::End | TaskRunFact::PublishedValue { .. }) => {
+            Ok(MemberFactRead::Refused(
                 ChangeMemberRefusal::WaitTargetRunsInsideWakeUp,
-            ));
+            ))
         }
-        other => return Err(shape(TASK_FACT, format!("unknown task invocation {other}")).into()),
-    }
-    let entry = query_in(
-        tx,
-        log,
-        &LOCK_TASK_ENTRY_FOR_SHARE
-            .bind()
-            .value(&location.task_run_id)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    match fact {
-        TaskRunFact::End if entry.is_empty() => {
-            read_task_end(tx, log, &leaves, location, deadline).await
+        (TaskTarget::LiveAndHeld(_), TaskRunFact::End) => {
+            Ok(MemberFactRead::Unchanged(SeenToken::NotSeenYet))
         }
-        TaskRunFact::End => Ok(MemberFactRead::Unchanged(SeenToken::NotSeenYet)),
-        TaskRunFact::PublishedValue { value_name_id } => {
-            read_task_published(tx, log, &leaves, location, value_name_id, token, deadline).await
+        (TaskTarget::LiveAndHeld(facts), TaskRunFact::PublishedValue { value_name_id }) => {
+            let published =
+                read_task_published_in(tx, log, &leaves, location, value_name_id, deadline).await?;
+            let run = TaskRunInTree {
+                location,
+                meta: leaves.meta,
+                facts,
+            };
+            answer_task_published_in(tx, log, &run, published, value_name_id, token, deadline).await
+        }
+        (TaskTarget::Ended(facts, row), TaskRunFact::End) => {
+            let run = TaskRunInTree {
+                location,
+                meta: leaves.meta,
+                facts,
+            };
+            read_task_end(tx, log, &run, &row, deadline).await
+        }
+        (TaskTarget::Ended(facts, row), TaskRunFact::PublishedValue { value_name_id }) => {
+            let run = TaskRunInTree {
+                location,
+                meta: leaves.meta,
+                facts,
+            };
+            let published = published_of_row(&row)?;
+            answer_task_published_in(tx, log, &run, published, value_name_id, token, deadline).await
         }
     }
 }
 
-const TASK_END: &str = "change_waiters_read_task_end";
+/// A task run with the facts that decide the codec root of its values.
+struct TaskRunInTree {
+    location: TaskRunLocation,
+    meta: RetentionClassMeta,
+    facts: TaskRunTreeFacts,
+}
+
+impl TaskRunInTree {
+    /// The codec root of the values of the task run. It costs a statement only for a
+    /// run that a workflow run owns.
+    ///
+    /// Errors: as [`tree_root_in`].
+    async fn codec_root_in(
+        &self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        deadline: WorkDeadline,
+    ) -> Result<CodecRoot, BrokerError> {
+        tree_root_in(
+            tx,
+            log,
+            self.location.task_run_id,
+            self.location.retention_class_id,
+            self.meta,
+            self.facts,
+            deadline,
+        )
+        .await
+    }
+}
 
 /// The cancel cause or the deadline cause of a task run that ended `outcome`,
 /// from its stopper and its stored code. Pure.
@@ -877,7 +1084,7 @@ fn task_end_causes(
         TaskEndOutcome::Cancelled => {
             let cause = cancel_cause_of_stopper(ended_by).ok_or_else(|| {
                 shape(
-                    TASK_END,
+                    TASK_FACT,
                     format!(
                         "cancelled task run ended by {}, which writes no cancel cause",
                         ended_by.as_str()
@@ -891,7 +1098,7 @@ fn task_end_causes(
                 .and_then(DeadlineCause::from_str_code)
                 .ok_or_else(|| {
                     shape(
-                        TASK_END,
+                        TASK_FACT,
                         format!("expired task run error_code {error_code:?} is no deadline cause"),
                     )
                 })?;
@@ -901,47 +1108,47 @@ fn task_end_causes(
     }
 }
 
+/// The end fact of an ended task run, from its row of [`task_fact_sql`].
+///
+/// The failure of a failed run and the result of a completed step are in its
+/// full stored state (a workflow step keeps its values on its outcome row),
+/// which later statements read. The purge can delete the run before them: the
+/// answer is then the refusal of a run with no row.
+///
+/// Errors: a failed statement; an end outside its contract.
 async fn read_task_end(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    leaves: &TaskRunLeaves,
-    location: TaskRunLocation,
+    run: &TaskRunInTree,
+    row: &Row,
     deadline: WorkDeadline,
 ) -> Result<MemberFactRead, BrokerError> {
-    let sql = format!(
-        "SELECT e.outcome, e.ended_at, e.ended_by, c.code AS error_code, e.result \
-         FROM horsies.{} e LEFT JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
-         WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
-        leaves.ends
-    );
-    let rows = query_unnamed_in(
-        tx,
-        log,
-        TASK_END,
-        &sql,
-        &[ParameterType::Uuid, ParameterType::Int2],
-        &[&location.task_run_id, &location.retention_class_id],
-        deadline,
-    )
-    .await?;
-    let Some(row) = first_row(rows) else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "task run {} has neither an attempt entry nor an end",
-            location.task_run_id
-        )));
-    };
-    let outcome = TaskEndOutcome::from_db_code(value(&row, TASK_END, "outcome")?)?;
-    let ended_at: DateTime<Utc> = value(&row, TASK_END, "ended_at")?;
-    let ended_by_raw: i16 = value(&row, TASK_END, "ended_by")?;
+    let location = run.location;
+    let outcome = TaskEndOutcome::from_db_code(value(row, TASK_FACT, "outcome")?)?;
+    let ended_at: DateTime<Utc> = value(row, TASK_FACT, "ended_at")?;
+    let ended_by_raw: i16 = value(row, TASK_FACT, "ended_by")?;
     let ended_by = AttemptEndedBy::from_db_code(ended_by_raw)
-        .ok_or_else(|| shape(TASK_END, format!("unknown task ended_by {ended_by_raw}")))?;
-    let error_code: Option<String> = value(&row, TASK_END, "error_code")?;
+        .ok_or_else(|| shape(TASK_FACT, format!("unknown task ended_by {ended_by_raw}")))?;
+    let error_code: Option<String> = value(row, TASK_FACT, "error_code")?;
     let (cancel_cause, deadline_cause) = task_end_causes(outcome, ended_by, error_code.as_deref())?;
-    let failure = match outcome {
-        TaskEndOutcome::Failed => {
-            Some(read_task_failure_in(tx, log, leaves, location, deadline).await?)
+    let origin: i16 = value(row, TASK_FACT, "origin")?;
+    let (failure, stored_result, codec_root) = match (outcome, origin) {
+        (TaskEndOutcome::Failed, _) | (TaskEndOutcome::Completed, STEP_ORIGIN) => {
+            let Some(stored) =
+                read_stored_task_run_state_in_tx(tx, log, location, run.meta, deadline).await?
+            else {
+                let absent_id = (location.task_run_id, location.retention_class_id);
+                return absent_member(tx, log, absent_id, LeafPresence::Present, deadline).await;
+            };
+            let codec_root = stored.value_codec_root;
+            let (failure, stored_result) = values_of_stored_end(outcome, stored)?;
+            (failure, stored_result, codec_root)
         }
-        TaskEndOutcome::Completed | TaskEndOutcome::Cancelled | TaskEndOutcome::Expired => None,
+        (TaskEndOutcome::Completed | TaskEndOutcome::Cancelled | TaskEndOutcome::Expired, _) => (
+            None,
+            value(row, TASK_FACT, "result")?,
+            run.codec_root_in(tx, log, deadline).await?,
+        ),
     };
     Ok(MemberFactRead::Changed(StoredObservedFact::TaskEnded {
         outcome,
@@ -949,56 +1156,72 @@ async fn read_task_end(
         cancel_cause,
         deadline_cause,
         failure,
-        stored_result: value(&row, TASK_END, "result")?,
+        stored_result,
+        codec_root,
     }))
 }
 
-/// The failure of a task run that ended FAILED: its code, its message and its
-/// stored error data, from the full stored state (a workflow step keeps its
-/// message and its error data on its outcome row).
-async fn read_task_failure_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    leaves: &TaskRunLeaves,
-    location: TaskRunLocation,
-    deadline: WorkDeadline,
-) -> Result<TaskEndFailure, BrokerError> {
-    let stored = read_stored_task_run_state_in_tx(tx, log, location, leaves.meta, deadline).await?;
-    let (ended, stored_error_data) = match stored {
-        Some(StoredTaskRunState {
-            state: PublicTaskRunLifecycle::Ended(ended),
-            stored_error_data,
-            ..
-        }) => (ended, stored_error_data),
-        other => {
+/// The origin of a step task run.
+const STEP_ORIGIN: i16 = crate::core::task::TaskRunOrigin::WorkflowStep.to_db_code();
+
+/// The failure and the result of a task run that ended `outcome`, from its full
+/// stored state: a failure exactly for a failed run. Pure.
+///
+/// Errors: a failed run whose stored state holds no end or no error code.
+fn values_of_stored_end(
+    outcome: TaskEndOutcome,
+    stored: StoredTaskRunState,
+) -> Result<(Option<TaskEndFailure>, Option<Vec<u8>>), RowDecodeError> {
+    match outcome {
+        TaskEndOutcome::Completed | TaskEndOutcome::Cancelled | TaskEndOutcome::Expired => {
+            return Ok((None, stored.stored_result));
+        }
+        TaskEndOutcome::Failed => {}
+    }
+    let ended = match stored.state {
+        PublicTaskRunLifecycle::Ended(ended) => ended,
+        PublicTaskRunLifecycle::Live(live) => {
             return Err(shape(
-                TASK_END,
-                format!("a failed task run has no stored end: {other:?}"),
-            )
-            .into())
+                TASK_FACT,
+                format!("a failed task run has the stored state {live:?}"),
+            ));
         }
     };
-    match ended.error_code {
-        Some(code) => Ok(TaskEndFailure {
-            failure: EndFailure {
-                code,
-                message: FailureMessage::of_stored(ended.error_message),
-            },
-            stored_error_data,
-        }),
-        None => Err(shape(TASK_END, "a failed task run has no error code".to_owned()).into()),
-    }
+    let Some(code) = ended.error_code else {
+        return Err(shape(
+            TASK_FACT,
+            "a failed task run has no error code".to_owned(),
+        ));
+    };
+    let failure = TaskEndFailure {
+        failure: EndFailure {
+            code,
+            message: FailureMessage::of_stored(ended.error_message),
+        },
+        stored_error_data: stored.stored_error_data,
+    };
+    Ok((Some(failure), stored.stored_result))
 }
 
-async fn read_task_published(
+/// A published value of a task run: how many times it was published, and its
+/// stored form.
+struct TaskPublishedValue {
+    publish_count: i32,
+    stored_value: Vec<u8>,
+}
+
+/// The published value `value_name_id` of a task run whose entry `tx` holds
+/// ([`TaskTarget::LiveAndHeld`]), or none. It is a statement of its own after
+/// the hold: its snapshot has a publish that committed while the hold waited
+/// for the entry, and no publish commits after it.
+async fn read_task_published_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     leaves: &TaskRunLeaves,
     location: TaskRunLocation,
     value_name_id: i32,
-    token: SeenToken,
     deadline: WorkDeadline,
-) -> Result<MemberFactRead, BrokerError> {
+) -> Result<Option<TaskPublishedValue>, BrokerError> {
     let sql = format!(
         "SELECT publish_count, value FROM horsies.{} \
          WHERE task_run_id = $1 AND value_name_id = $2 AND retention_class_id = $3",
@@ -1022,26 +1245,61 @@ async fn read_task_published(
         deadline,
     )
     .await?;
+    match first_row(rows) {
+        Some(row) => published_of_row(&row).map_err(Into::into),
+        None => Ok(None),
+    }
+}
+
+/// The published value in the columns `publish_count` and `value` of `row`, or
+/// none when both are NULL. Pure.
+fn published_of_row(row: &Row) -> Result<Option<TaskPublishedValue>, RowDecodeError> {
+    let publish_count: Option<i32> = value(row, TASK_FACT, "publish_count")?;
+    let stored_value: Option<Vec<u8>> = value(row, TASK_FACT, "value")?;
+    match (publish_count, stored_value) {
+        (Some(publish_count), Some(stored_value)) => Ok(Some(TaskPublishedValue {
+            publish_count,
+            stored_value,
+        })),
+        (None, None) => Ok(None),
+        (Some(_), None) | (None, Some(_)) => Err(shape(
+            TASK_FACT,
+            "a published value has only one of its count and its value".to_owned(),
+        )),
+    }
+}
+
+/// The published value of a task run against the token of the member: changed
+/// when it was published more times than the member saw.
+///
+/// Errors: as [`TaskRunInTree::codec_root_in`].
+async fn answer_task_published_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: &TaskRunInTree,
+    published: Option<TaskPublishedValue>,
+    value_name_id: i32,
+    token: SeenToken,
+    deadline: WorkDeadline,
+) -> Result<MemberFactRead, BrokerError> {
     let seen_count = match token {
         SeenToken::PublishCount(count) => count,
         SeenToken::NotSeenYet | SeenToken::StateChangeSeq(_) => 0,
     };
-    let Some(row) = first_row(rows) else {
-        return Ok(MemberFactRead::Unchanged(SeenToken::PublishCount(
-            seen_count,
-        )));
-    };
-    let publish_count: i32 = value(&row, TASK_FACT, "publish_count")?;
-    if publish_count <= seen_count {
-        return Ok(MemberFactRead::Unchanged(SeenToken::PublishCount(
-            seen_count,
-        )));
-    }
-    Ok(MemberFactRead::Changed(StoredObservedFact::TaskPublished {
-        publish_count,
-        value_name_id,
-        stored_value: value(&row, TASK_FACT, "value")?,
-    }))
+    Ok(match published {
+        Some(TaskPublishedValue {
+            publish_count,
+            stored_value,
+        }) if publish_count > seen_count => {
+            MemberFactRead::Changed(StoredObservedFact::TaskPublished {
+                publish_count,
+                value_name_id,
+                stored_value,
+                codec_root: run.codec_root_in(tx, log, deadline).await?,
+            })
+        }
+        Some(_) | None => MemberFactRead::Unchanged(SeenToken::PublishCount(seen_count)),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1057,26 +1315,37 @@ pub(crate) struct ChangeWaiterRegistration {
     pub waiter_step_seq: i32,
 }
 
-static REGISTER_WAITER: TypedStatement = TypedStatement::new(
+/// Inserts the waiter rows of `$1` to `$9`, one array for each column, in key
+/// order. A row that is there gets the wait step and the token of its new
+/// registration.
+static REGISTER_WAITERS: TypedStatement = TypedStatement::new(
     "change_waiters_register",
     "INSERT INTO horsies.horsies_run_change_waiters ( \
          target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_state_change_seq, \
          seen_publish_count, waiter_retention_class_id, target_kind, fact_kind \
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) \
+     ) \
+     SELECT t.target_id, t.waiter_run_id, t.waiter_step_seq, t.value_name_id, \
+            t.seen_state_change_seq, t.seen_publish_count, t.waiter_retention_class_id, \
+            t.target_kind, t.fact_kind \
+     FROM unnest($1::uuid[], $2::uuid[], $3::integer[], $4::integer[], $5::integer[], \
+                 $6::integer[], $7::smallint[], $8::smallint[], $9::smallint[]) \
+          AS t(target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_state_change_seq, \
+               seen_publish_count, waiter_retention_class_id, target_kind, fact_kind) \
+     ORDER BY t.target_id, t.fact_kind, t.value_name_id, t.waiter_run_id \
      ON CONFLICT (target_id, fact_kind, value_name_id, waiter_run_id) DO UPDATE \
      SET waiter_step_seq = EXCLUDED.waiter_step_seq, \
          seen_state_change_seq = EXCLUDED.seen_state_change_seq, \
          seen_publish_count = EXCLUDED.seen_publish_count",
     &[
-        ParameterType::Uuid,
-        ParameterType::Uuid,
-        ParameterType::Int4,
-        ParameterType::Int4,
-        ParameterType::Int4,
-        ParameterType::Int4,
-        ParameterType::Int2,
-        ParameterType::Int2,
-        ParameterType::Int2,
+        ParameterType::UuidArray,
+        ParameterType::UuidArray,
+        ParameterType::Int4Array,
+        ParameterType::Int4Array,
+        ParameterType::Int4Array,
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
+        ParameterType::Int2Array,
     ],
 );
 
@@ -1140,29 +1409,114 @@ fn token_columns(registration: &ChangeWaiterRegistration) -> TokenColumns {
     }
 }
 
-/// Inserts or refreshes one waiter row (a loop that waits again adds no row).
-pub(crate) async fn register_change_waiter_in_tx(
+/// Whether `registration` gets a waiter row. A state of which the member has
+/// seen nothing gets none: the first read of the run answers the member (CHECK
+/// `horsies_run_change_waiters_fact_shape`: a state token is 1 or more). Pure.
+fn has_a_waiter_row(registration: &ChangeWaiterRegistration) -> bool {
+    match (registration.watched, registration.token) {
+        (
+            WatchedFact::WorkflowRun {
+                fact: WorkflowRunFact::State,
+                ..
+            },
+            SeenToken::StateChangeSeq(seen),
+        ) => seen >= 1,
+        (
+            WatchedFact::WorkflowRun {
+                fact: WorkflowRunFact::State,
+                ..
+            },
+            SeenToken::NotSeenYet | SeenToken::PublishCount(_),
+        ) => false,
+        (
+            WatchedFact::WorkflowRun {
+                fact: WorkflowRunFact::End | WorkflowRunFact::PublishedValue { .. },
+                ..
+            }
+            | WatchedFact::TaskRun { .. },
+            _,
+        ) => true,
+    }
+}
+
+/// Waiter rows to insert, one array for each column.
+#[derive(Default)]
+struct WaiterRowColumns {
+    target_ids: Vec<Uuid>,
+    waiter_run_ids: Vec<Uuid>,
+    waiter_step_seqs: Vec<i32>,
+    value_name_ids: Vec<i32>,
+    seen_state_change_seqs: Vec<Option<i32>>,
+    seen_publish_counts: Vec<Option<i32>>,
+    waiter_retention_class_ids: Vec<i16>,
+    target_kinds: Vec<i16>,
+    fact_kinds: Vec<i16>,
+}
+
+impl WaiterRowColumns {
+    /// The rows of `registrations`, one for each key: one statement updates a
+    /// row once, so the last registration of a key gives its token. Pure.
+    fn of(registrations: &[ChangeWaiterRegistration]) -> Self {
+        let mut by_key: BTreeMap<(Uuid, i16, i32, Uuid), &ChangeWaiterRegistration> =
+            BTreeMap::new();
+        for registration in registrations
+            .iter()
+            .filter(|registration| has_a_waiter_row(registration))
+        {
+            let watched = registration.watched;
+            let key = (
+                watched.target_id(),
+                watched.fact_code(),
+                watched.value_name_id(),
+                registration.waiter.workflow_run_id,
+            );
+            by_key.insert(key, registration);
+        }
+        let mut rows = Self::default();
+        for ((target_id, fact_kind, value_name_id, waiter_run_id), registration) in by_key {
+            let token = token_columns(registration);
+            rows.target_ids.push(target_id);
+            rows.waiter_run_ids.push(waiter_run_id);
+            rows.waiter_step_seqs.push(registration.waiter_step_seq);
+            rows.value_name_ids.push(value_name_id);
+            rows.seen_state_change_seqs
+                .push(token.seen_state_change_seq);
+            rows.seen_publish_counts.push(token.seen_publish_count);
+            rows.waiter_retention_class_ids
+                .push(registration.waiter.retention_class_id);
+            rows.target_kinds
+                .push(registration.watched.target_kind_code());
+            rows.fact_kinds.push(fact_kind);
+        }
+        rows
+    }
+}
+
+/// Inserts or refreshes the waiter rows of `registrations` in one statement (a
+/// loop that waits again adds no row).
+///
+/// Errors: a failed statement; it wrote nothing.
+pub(crate) async fn register_change_waiters_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    registration: &ChangeWaiterRegistration,
+    registrations: &[ChangeWaiterRegistration],
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
-    let columns = token_columns(registration);
-    let target_id = registration.watched.target_id();
-    let value_name_id = registration.watched.value_name_id();
-    let target_kind = registration.watched.target_kind_code();
-    let fact_kind = registration.watched.fact_code();
-    let statement = REGISTER_WAITER
+    let rows = WaiterRowColumns::of(registrations);
+    if rows.target_ids.is_empty() {
+        return Ok(());
+    }
+    let statement = REGISTER_WAITERS
         .bind()
-        .value(&target_id)
-        .value(&registration.waiter.workflow_run_id)
-        .value(&registration.waiter_step_seq)
-        .value(&value_name_id)
-        .value(&columns.seen_state_change_seq)
-        .value(&columns.seen_publish_count)
-        .value(&registration.waiter.retention_class_id)
-        .value(&target_kind)
-        .value(&fact_kind)
+        .value(&rows.target_ids)
+        .value(&rows.waiter_run_ids)
+        .value(&rows.waiter_step_seqs)
+        .value(&rows.value_name_ids)
+        .value(&rows.seen_state_change_seqs)
+        .value(&rows.seen_publish_counts)
+        .value(&rows.waiter_retention_class_ids)
+        .value(&rows.target_kinds)
+        .value(&rows.fact_kinds)
         .finish();
     let _registered = query_in(tx, log, &statement, deadline).await?;
     Ok(())
@@ -1195,205 +1549,284 @@ pub(crate) async fn delete_waiter_rows_of_step_in_tx(
 // The change-waiter pass
 // ---------------------------------------------------------------------------
 
-static OLDEST_NOTICES: TypedStatement = TypedStatement::new(
-    "change_waiters_oldest_notices",
+/// Takes the oldest change notices for one pass. A notice that another pass
+/// holds is passed over: that pass delivers it.
+static TAKE_OLDEST_NOTICES: TypedStatement = TypedStatement::new(
+    "change_waiters_take_oldest_notices",
     "SELECT target_id, fact_kind, value_name_id FROM horsies.horsies_run_change_notices \
-     ORDER BY noticed_at, target_id LIMIT $1",
+     ORDER BY noticed_at, target_id LIMIT $1 FOR UPDATE SKIP LOCKED",
     &[ParameterType::Int8],
 );
 
-static WAITERS_OF_NOTICE: TypedStatement = TypedStatement::new(
-    "change_waiters_of_notice",
-    "SELECT waiter_run_id, waiter_retention_class_id FROM horsies.horsies_run_change_waiters \
-     WHERE target_id = $1 AND fact_kind = $2 AND value_name_id = $3 \
-     ORDER BY waiter_run_id LIMIT $4",
+/// The waiter rows of the notices `$1`, `$2`, `$3`, in the order of the
+/// notices, at most `$4` in all. It reads at most `$4` rows of each notice.
+static WAITERS_OF_NOTICES: TypedStatement = TypedStatement::new(
+    "change_waiters_of_notices",
+    "SELECT n.target_id, n.fact_kind, n.value_name_id, w.waiter_run_id \
+     FROM unnest($1::uuid[], $2::smallint[], $3::integer[]) WITH ORDINALITY \
+          AS n(target_id, fact_kind, value_name_id, notice_order) \
+     CROSS JOIN LATERAL ( \
+         SELECT c.waiter_run_id FROM horsies.horsies_run_change_waiters c \
+         WHERE c.target_id = n.target_id AND c.fact_kind = n.fact_kind \
+           AND c.value_name_id = n.value_name_id \
+         ORDER BY c.waiter_run_id LIMIT $4 \
+     ) AS w \
+     ORDER BY n.notice_order, w.waiter_run_id LIMIT $4",
     &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int4,
+        ParameterType::UuidArray,
+        ParameterType::Int2Array,
+        ParameterType::Int4Array,
         ParameterType::Int8,
     ],
 );
 
-static DELETE_WAITERS_OF_NOTICE: TypedStatement = TypedStatement::new(
-    "change_waiters_delete_of_notice",
-    "DELETE FROM horsies.horsies_run_change_waiters \
-     WHERE target_id = $1 AND fact_kind = $2 AND value_name_id = $3 \
-       AND waiter_run_id = ANY($4::uuid[]) \
-     RETURNING waiter_run_id, waiter_retention_class_id",
+/// Deletes the waiter rows `$1` to `$4` that are still there and writes one
+/// inbox item of kind 5 for each. One row for each waiter run, in ascending
+/// run id, with the count of its items.
+static DELIVER_CHANGES: TypedStatement = TypedStatement::new(
+    "change_waiters_deliver",
+    "WITH delivered AS ( \
+         DELETE FROM horsies.horsies_run_change_waiters w \
+         USING unnest($1::uuid[], $2::smallint[], $3::integer[], $4::uuid[]) \
+               AS t(target_id, fact_kind, value_name_id, waiter_run_id) \
+         WHERE w.target_id = t.target_id AND w.fact_kind = t.fact_kind \
+           AND w.value_name_id = t.value_name_id AND w.waiter_run_id = t.waiter_run_id \
+         RETURNING w.target_id, w.fact_kind, w.waiter_run_id, w.waiter_retention_class_id \
+     ), \
+     items AS ( \
+         INSERT INTO horsies.horsies_workflow_run_inbox ( \
+             workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
+             kind, outcome_kind, command, fact_kind, ending_task_policy \
+         ) \
+         SELECT d.waiter_run_id, nextval('horsies.horsies_workflow_run_inbox_seq'), d.target_id, \
+                NULL, NULL, 5::smallint, NULL, NULL, d.fact_kind, NULL \
+         FROM delivered d \
+     ) \
+     SELECT waiter_run_id, waiter_retention_class_id, count(*) AS items \
+     FROM delivered \
+     GROUP BY waiter_run_id, waiter_retention_class_id \
+     ORDER BY waiter_run_id",
     &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int4,
+        ParameterType::UuidArray,
+        ParameterType::Int2Array,
+        ParameterType::Int4Array,
         ParameterType::UuidArray,
     ],
 );
 
-static INSERT_CHANGE_ITEM: TypedStatement = TypedStatement::new(
-    "change_waiters_insert_inbox_item",
-    "INSERT INTO horsies.horsies_workflow_run_inbox ( \
-         workflow_run_id, seq, other_run_id, signal_seq, step_seq, \
-         kind, outcome_kind, command, fact_kind, ending_task_policy \
-     ) VALUES ($1, nextval('horsies.horsies_workflow_run_inbox_seq'), $2, NULL, NULL, \
-               5::smallint, NULL, NULL, $3, NULL)",
+/// Deletes the notices `$1`, `$2`, `$3` whose fact has no waiter row in the
+/// snapshot of the statement.
+static DELETE_SPENT_NOTICES: TypedStatement = TypedStatement::new(
+    "change_waiters_delete_spent_notices",
+    "DELETE FROM horsies.horsies_run_change_notices n \
+     USING unnest($1::uuid[], $2::smallint[], $3::integer[]) \
+           AS t(target_id, fact_kind, value_name_id) \
+     WHERE n.target_id = t.target_id AND n.fact_kind = t.fact_kind \
+       AND n.value_name_id = t.value_name_id \
+       AND NOT EXISTS (SELECT 1 FROM horsies.horsies_run_change_waiters w \
+                       WHERE w.target_id = n.target_id AND w.fact_kind = n.fact_kind \
+                         AND w.value_name_id = n.value_name_id) \
+     RETURNING n.target_id, n.fact_kind, n.value_name_id",
     &[
-        ParameterType::Uuid,
-        ParameterType::Uuid,
-        ParameterType::Int2,
+        ParameterType::UuidArray,
+        ParameterType::Int2Array,
+        ParameterType::Int4Array,
     ],
 );
 
-static DELETE_SPENT_NOTICE: TypedStatement = TypedStatement::new(
-    "change_waiters_delete_spent_notice",
-    "DELETE FROM horsies.horsies_run_change_notices n \
-     WHERE n.target_id = $1 AND n.fact_kind = $2 AND n.value_name_id = $3 \
-       AND NOT EXISTS (SELECT 1 FROM horsies.horsies_run_change_waiters w \
-                       WHERE w.target_id = n.target_id AND w.fact_kind = n.fact_kind \
-                         AND w.value_name_id = n.value_name_id)",
+/// Inserts each notice of `$1`, `$2`, `$3` whose fact has a waiter row: the
+/// notices that this transaction deleted, for a waiter that registered since
+/// the snapshot of [`DELETE_SPENT_NOTICES`]. A change after that registration
+/// can have found the notice still live, and then its writer added none. A
+/// writer that comes after the delete waits for this transaction and inserts
+/// its own notice.
+static KEEP_NOTICES_OF_NEW_WAITERS: TypedStatement = TypedStatement::new(
+    "change_waiters_keep_notices_of_new_waiters",
+    "INSERT INTO horsies.horsies_run_change_notices ( \
+         target_id, noticed_at, value_name_id, target_kind, fact_kind \
+     ) \
+     SELECT DISTINCT w.target_id, horsies.horsies_now(), w.value_name_id, w.target_kind, w.fact_kind \
+     FROM unnest($1::uuid[], $2::smallint[], $3::integer[]) \
+          AS t(target_id, fact_kind, value_name_id) \
+     JOIN horsies.horsies_run_change_waiters w \
+       ON w.target_id = t.target_id AND w.fact_kind = t.fact_kind \
+      AND w.value_name_id = t.value_name_id \
+     ON CONFLICT (target_id, fact_kind, value_name_id) DO NOTHING",
     &[
-        ParameterType::Uuid,
-        ParameterType::Int2,
-        ParameterType::Int4,
+        ParameterType::UuidArray,
+        ParameterType::Int2Array,
+        ParameterType::Int4Array,
     ],
 );
 
 /// What one pass did.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct ChangeWaiterPassReport {
+    /// The notices that the pass took.
     pub notices_read: usize,
+    /// The waiter rows that the pass deleted, each with one inbox item.
     pub waiters_woken: usize,
+    /// The taken notices with no waiter left, which the pass deleted.
     pub notices_deleted: usize,
 }
 
-/// One notice of the pass with the waiter runs it owes an item.
-struct NoticeBatch {
-    target_id: Uuid,
-    fact_kind: i16,
-    value_name_id: i32,
-    waiters: Vec<WorkflowRunLocation>,
+impl ChangeWaiterPassReport {
+    /// Whether a pass that follows at once can find work: this pass changed a
+    /// row, and it ended at a bound or left a notice for its waiters. A pass
+    /// that changed nothing never asks, so a loop over passes ends. Pure.
+    pub(crate) const fn asks_for_another_pass(&self) -> bool {
+        let changed = self.waiters_woken > 0 || self.notices_deleted > 0;
+        let notice_bound_reached = self.notices_read >= CHANGE_NOTICE_BATCH;
+        let notice_left = self.notices_deleted < self.notices_read;
+        changed && (notice_bound_reached || notice_left)
+    }
+}
+
+/// Facts of target runs, one array for each key column of the waiter rows and
+/// the notices.
+#[derive(Default)]
+struct FactKeys {
+    target_ids: Vec<Uuid>,
+    fact_kinds: Vec<i16>,
+    value_name_ids: Vec<i32>,
+}
+
+impl FactKeys {
+    /// The facts of `rows`, rows of `statement` with the columns `target_id`,
+    /// `fact_kind` and `value_name_id`. Pure.
+    ///
+    /// Errors: a column that does not decode.
+    fn of_rows(rows: &[Row], statement: &TypedStatement) -> Result<Self, RowDecodeError> {
+        let mut keys = Self::default();
+        for row in rows {
+            keys.target_ids.push(column(row, statement, "target_id")?);
+            keys.fact_kinds.push(column(row, statement, "fact_kind")?);
+            keys.value_name_ids
+                .push(column(row, statement, "value_name_id")?);
+        }
+        Ok(keys)
+    }
+
+    fn len(&self) -> usize {
+        self.target_ids.len()
+    }
+
+    /// `statement` with the facts as its first three parameters.
+    fn bind_to<'a>(&'a self, statement: &'a TypedStatement) -> ParameterBinder<'a> {
+        statement
+            .bind()
+            .value(&self.target_ids)
+            .value(&self.fact_kinds)
+            .value(&self.value_name_ids)
+    }
 }
 
 /// Runs one bounded change-waiter pass in one transaction: at most
-/// `CHANGE_NOTICE_BATCH` notices, each with at most `CHANGE_WAITER_BATCH`
-/// waiter rows. Locks: S(W) of every waiter in ascending key, before any row.
-/// A crash before the commit leaves the notices and the rows: the next pass
-/// repeats, and an item is never written twice (the row delete and the item
-/// commit together).
+/// `CHANGE_NOTICE_BATCH` notices and at most `CHANGE_WAITER_BATCH` waiter rows
+/// of them. Several passes run at the same time: each takes notices that no
+/// other pass holds.
+///
+/// Locks, in this order: the taken notices; S(W) of every waiter in ascending
+/// key; the waiter rows; the wake-up entries in ascending run id; the deleted
+/// notices last, because a writer of the same notice waits for that delete
+/// while it holds the lock of the target. A crash before the commit leaves the
+/// notices and the waiter rows: the next pass repeats, and an item is never
+/// written twice (the row delete and the item commit together).
+///
+/// Errors: a failed statement, or a waiter whose wake-up has no route; the
+/// pass wrote nothing.
 pub async fn run_change_waiter_pass(
     pool: &CorePool,
     log: StatementLog,
 ) -> Result<ChangeWaiterPassReport, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_reserved(pool, &OLDEST_NOTICES, deadline).await?;
+    let mut conn = checkout_reserved(pool, &TAKE_OLDEST_NOTICES, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-    let batches = read_notice_batches(&mut tx, log, deadline).await?;
-    let mut report = ChangeWaiterPassReport {
-        notices_read: batches.len(),
-        ..ChangeWaiterPassReport::default()
-    };
-    let locks: Vec<(Uuid, RunLockMode)> = batches
-        .iter()
-        .flat_map(|batch| batch.waiters.iter())
-        .map(|waiter| (waiter.workflow_run_id, RunLockMode::Shared))
-        .collect();
-    lock_runs_in_key_order_in(&mut tx, log, &locks, deadline).await?;
-    for batch in &batches {
-        report.waiters_woken += deliver_notice_batch(&mut tx, log, batch, deadline).await?;
-        let spent = DELETE_SPENT_NOTICE
-            .bind()
-            .value(&batch.target_id)
-            .value(&batch.fact_kind)
-            .value(&batch.value_name_id)
-            .finish();
-        let deleted = crate::broker::core_rows::execute_in(&mut tx, log, &spent, deadline).await?;
-        report.notices_deleted += usize::try_from(deleted).unwrap_or(usize::MAX);
-    }
-    tx.commit(deadline).await?;
-    Ok(report)
-}
-
-async fn read_notice_batches(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    deadline: WorkDeadline,
-) -> Result<Vec<NoticeBatch>, BrokerError> {
     let notice_limit = i64::try_from(CHANGE_NOTICE_BATCH).unwrap_or(i64::MAX);
-    let waiter_limit = i64::try_from(CHANGE_WAITER_BATCH).unwrap_or(i64::MAX);
-    let notices = query_in(
-        tx,
-        log,
-        &OLDEST_NOTICES.bind().value(&notice_limit).finish(),
-        deadline,
-    )
-    .await?;
-    let mut batches = Vec::with_capacity(notices.len());
-    for notice in &notices {
-        let mut batch = NoticeBatch {
-            target_id: column(notice, &OLDEST_NOTICES, "target_id")?,
-            fact_kind: column(notice, &OLDEST_NOTICES, "fact_kind")?,
-            value_name_id: column(notice, &OLDEST_NOTICES, "value_name_id")?,
-            waiters: Vec::new(),
-        };
-        let statement = WAITERS_OF_NOTICE
-            .bind()
-            .value(&batch.target_id)
-            .value(&batch.fact_kind)
-            .value(&batch.value_name_id)
-            .value(&waiter_limit)
-            .finish();
-        for row in &query_in(tx, log, &statement, deadline).await? {
-            batch.waiters.push(WorkflowRunLocation {
-                workflow_run_id: column(row, &WAITERS_OF_NOTICE, "waiter_run_id")?,
-                retention_class_id: column(row, &WAITERS_OF_NOTICE, "waiter_retention_class_id")?,
-            });
-        }
-        batches.push(batch);
+    let take = TAKE_OLDEST_NOTICES.bind().value(&notice_limit).finish();
+    let taken = query_in(&mut tx, log, &take, deadline).await?;
+    if taken.is_empty() {
+        crate::broker::core_rows::roll_back(tx, deadline).await?;
+        return Ok(ChangeWaiterPassReport::default());
     }
-    Ok(batches)
+    let notices = FactKeys::of_rows(&taken, &TAKE_OLDEST_NOTICES)?;
+    let waiters_woken = deliver_notices(&mut tx, log, &notices, deadline).await?;
+    let notices_deleted = delete_spent_notices(&mut tx, log, &notices, deadline).await?;
+    tx.commit(deadline).await?;
+    Ok(ChangeWaiterPassReport {
+        notices_read: notices.len(),
+        waiters_woken,
+        notices_deleted,
+    })
 }
 
-/// Deletes the batch's waiter rows by key; for each deleted row, the inbox item
-/// of kind 5 and the wake of the waiter. Returns the count of woken waiters.
-async fn deliver_notice_batch(
+/// Deletes at most `CHANGE_WAITER_BATCH` waiter rows of `notices` under the
+/// lock S of each waiter, writes the inbox item of each, and wakes each waiter
+/// once, in ascending run id. Returns the count of deleted rows.
+///
+/// Errors: as [`run_change_waiter_pass`].
+async fn deliver_notices(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    batch: &NoticeBatch,
+    notices: &FactKeys,
     deadline: WorkDeadline,
 ) -> Result<usize, BrokerError> {
-    if batch.waiters.is_empty() {
+    let waiter_limit = i64::try_from(CHANGE_WAITER_BATCH).unwrap_or(i64::MAX);
+    let read = notices
+        .bind_to(&WAITERS_OF_NOTICES)
+        .value(&waiter_limit)
+        .finish();
+    let rows = query_in(tx, log, &read, deadline).await?;
+    if rows.is_empty() {
         return Ok(0);
     }
-    let ids: Vec<Uuid> = batch.waiters.iter().map(|w| w.workflow_run_id).collect();
-    let statement = DELETE_WAITERS_OF_NOTICE
-        .bind()
-        .value(&batch.target_id)
-        .value(&batch.fact_kind)
-        .value(&batch.value_name_id)
-        .value(&ids)
-        .finish();
-    let deleted = query_in(tx, log, &statement, deadline).await?;
-    let mut woken: BTreeMap<Uuid, i16> = BTreeMap::new();
-    for row in &deleted {
-        woken.insert(
-            column(row, &DELETE_WAITERS_OF_NOTICE, "waiter_run_id")?,
-            column(row, &DELETE_WAITERS_OF_NOTICE, "waiter_retention_class_id")?,
-        );
+    let facts = FactKeys::of_rows(&rows, &WAITERS_OF_NOTICES)?;
+    let mut waiter_ids: Vec<Uuid> = Vec::with_capacity(rows.len());
+    for row in &rows {
+        waiter_ids.push(column(row, &WAITERS_OF_NOTICES, "waiter_run_id")?);
     }
-    for (&workflow_run_id, &retention_class_id) in &woken {
+    let locks: Vec<(Uuid, RunLockMode)> = waiter_ids
+        .iter()
+        .map(|waiter| (*waiter, RunLockMode::Shared))
+        .collect();
+    lock_runs_in_key_order_in(tx, log, &locks, deadline).await?;
+
+    let deliver = facts.bind_to(&DELIVER_CHANGES).value(&waiter_ids).finish();
+    let mut woken = 0_usize;
+    for row in &query_in(tx, log, &deliver, deadline).await? {
         let waiter = WorkflowRunLocation {
-            workflow_run_id,
-            retention_class_id,
+            workflow_run_id: column(row, &DELIVER_CHANGES, "waiter_run_id")?,
+            retention_class_id: column(row, &DELIVER_CHANGES, "waiter_retention_class_id")?,
         };
-        let item = INSERT_CHANGE_ITEM
-            .bind()
-            .value(&workflow_run_id)
-            .value(&batch.target_id)
-            .value(&batch.fact_kind)
-            .finish();
-        let _inserted = query_in(tx, log, &item, deadline).await?;
         wake_waiter(tx, log, waiter, deadline).await?;
+        let items: i64 = column(row, &DELIVER_CHANGES, "items")?;
+        woken = woken.saturating_add(usize::try_from(items).unwrap_or(usize::MAX));
     }
-    Ok(woken.len())
+    Ok(woken)
+}
+
+/// Deletes the notices of `notices` whose fact has no waiter row left, and
+/// inserts again the notice of a waiter that registered meanwhile
+/// ([`KEEP_NOTICES_OF_NEW_WAITERS`]). Returns the count of notices that are
+/// gone.
+///
+/// Errors: a failed statement.
+async fn delete_spent_notices(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    notices: &FactKeys,
+    deadline: WorkDeadline,
+) -> Result<usize, BrokerError> {
+    let spent = notices.bind_to(&DELETE_SPENT_NOTICES).finish();
+    let rows = query_in(tx, log, &spent, deadline).await?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let deleted = FactKeys::of_rows(&rows, &DELETE_SPENT_NOTICES)?;
+    let keep = deleted.bind_to(&KEEP_NOTICES_OF_NEW_WAITERS).finish();
+    let kept = crate::broker::core_rows::execute_in(tx, log, &keep, deadline).await?;
+    let kept = usize::try_from(kept).unwrap_or(usize::MAX);
+    Ok(deleted.len().saturating_sub(kept))
 }
 
 async fn wake_waiter(
@@ -1432,6 +1865,10 @@ fn shape(statement: &'static str, reason: String) -> RowDecodeError {
 #[cfg(test)]
 mod pure_tests {
     use super::*;
+    use crate::core::value_codec::CODEC_HEADER_PLAIN;
+    use crate::workflow_engine::args_merge::{
+        encode_end_join_not_met_envelope, encode_step_error_envelope, EndJoinNotMetDetail,
+    };
 
     fn no_causes() -> EndedCauses {
         EndedCauses {
@@ -1473,6 +1910,7 @@ mod pure_tests {
             step_seq,
             publish_count,
             stored_value: b"v".to_vec(),
+            codec_role: CodecRole::PublishedValue,
         }
     }
 
@@ -1564,5 +2002,87 @@ mod pure_tests {
             .is_err(),
             "a failed workflow run without its failure is a shape failure"
         );
+    }
+
+    /// The stored result in the end fact of a FAILED run whose result column holds `column`.
+    fn stored_result_of_failed_end(
+        column: Option<Vec<u8>>,
+        code: &str,
+        message: FailureMessage,
+    ) -> Option<Vec<u8>> {
+        let mut failed = row(WorkflowRunState::Failed, 3, None);
+        failed.result = column;
+        let causes = EndedCauses {
+            cancel_cause: None,
+            deadline_cause: None,
+            failure: Some(EndFailure {
+                code: code.to_owned(),
+                message,
+            }),
+        };
+        let read =
+            compare_workflow_fact(&failed, WorkflowRunFact::End, SeenToken::NotSeenYet, causes)
+                .expect("compare");
+        let MemberFactRead::Changed(StoredObservedFact::WorkflowEnded { stored_result, .. }) =
+            &read
+        else {
+            panic!("a failed run gives no end fact: {read:?}");
+        };
+        stored_result.clone()
+    }
+
+    #[test]
+    fn the_end_of_a_run_that_failed_with_a_declared_error_gives_its_data_and_not_the_envelope() {
+        let data = b"\x00{\"why\":\"no funds\"}".to_vec();
+        let column = encode_step_error_envelope("MY_ERROR", Some("declined"), Some(&data));
+        let given = stored_result_of_failed_end(
+            Some(column),
+            "MY_ERROR",
+            FailureMessage::Given("declined".to_owned()),
+        );
+        assert_eq!(given, Some(data));
+    }
+
+    #[test]
+    fn the_end_of_a_graph_whose_end_join_cannot_hold_gives_the_open_nodes_and_their_total() {
+        let detail = EndJoinNotMetDetail::bounded(
+            vec!["pay".to_owned(), "ship".to_owned()],
+            Some("DECLINED".to_owned()),
+            None,
+        );
+        let given = stored_result_of_failed_end(
+            Some(encode_end_join_not_met_envelope(&detail)),
+            WorkflowFailureCause::EndJoinNotMet.as_str(),
+            FailureMessage::NotGiven,
+        )
+        .expect("the detail of the end join");
+        let (header, json) = given.split_first().expect("a codec header");
+        assert_eq!(*header, CODEC_HEADER_PLAIN);
+        let read: EndJoinNotMetDetail = serde_json::from_slice(json).expect("the detail");
+        assert_eq!(read, detail);
+        assert_eq!(read.total_not_completed, 2);
+    }
+
+    #[test]
+    fn the_end_of_a_run_that_an_operator_failed_gives_no_stored_result() {
+        let given = stored_result_of_failed_end(
+            None,
+            WorkflowFailureCause::FailedByOperator.as_str(),
+            FailureMessage::Given("the order is broken".to_owned()),
+        );
+        assert_eq!(given, None);
+    }
+
+    #[test]
+    fn the_end_of_a_failed_run_whose_error_envelope_does_not_read_is_a_shape_failure() {
+        let mut failed = row(WorkflowRunState::Failed, 3, None);
+        failed.result = Some(b"\x00{}".to_vec());
+        assert!(compare_workflow_fact(
+            &failed,
+            WorkflowRunFact::End,
+            SeenToken::NotSeenYet,
+            a_failure()
+        )
+        .is_err());
     }
 }

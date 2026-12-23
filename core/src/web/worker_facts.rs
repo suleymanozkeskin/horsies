@@ -13,24 +13,16 @@
     clippy::unused_result_ok
 )]
 
+use std::time::Duration;
+
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::ops::worker_facts as ops;
-use crate::broker::BrokerError;
 use crate::core::task::ExecutionMode;
-use crate::db::{CorePool, ParameterType, TypedStatement};
 use crate::worker::worker_state as stored;
 
 use super::time_text::utc;
-
-static LIST_RUN_LIMIT_NAMES: TypedStatement = TypedStatement::new(
-    "web_list_run_limit_names",
-    "SELECT name FROM horsies.horsies_run_limits \
-      WHERE name > $1 ORDER BY name LIMIT $2",
-    &[ParameterType::Text, ParameterType::Int8],
-);
 
 /// Where a worker stands, from its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -200,11 +192,14 @@ pub(crate) struct WorkerFacts {
 }
 
 /// The workers, by worker id, with the database time of the read.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub(crate) struct WorkerFactsRead {
     pub workers: Vec<WorkerFacts>,
     #[serde(serialize_with = "utc")]
     pub database_time: DateTime<Utc>,
+    /// How long the web server waited for the answer to the read of the clock,
+    /// with the checkout of its connection.
+    pub database_round_trip_ms: f64,
 }
 
 /// Whether the list holds the workers that the reaper declared dead.
@@ -265,6 +260,7 @@ pub(crate) fn worker_facts_view(
     read: &ops::WorkerFactsRead,
     dead: DeadWorkers,
     database_time: DateTime<Utc>,
+    database_round_trip: Duration,
 ) -> WorkerFactsRead {
     let mut workers: Vec<WorkerFacts> = read
         .workers
@@ -291,53 +287,8 @@ pub(crate) fn worker_facts_view(
     WorkerFactsRead {
         workers,
         database_time,
+        database_round_trip_ms: database_round_trip.as_secs_f64() * 1_000.0,
     }
-}
-
-/// The row limit of the statement that lists `size` names: one more than
-/// `size`, so that the caller sees whether another page follows. Pure.
-///
-/// Errors: [`BrokerError::HistoryReadContract`] for a size that the statement
-/// cannot count; the web bounds a page far below that, so no size is cut to
-/// the largest limit.
-fn names_statement_limit(size: usize) -> Result<i64, BrokerError> {
-    size.checked_add(1)
-        .and_then(|limit| i64::try_from(limit).ok())
-        .ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "a page of {size} run limit names does not fit the statement limit"
-            ))
-        })
-}
-
-/// The names of up to `size` run limits after `after`, in name order.
-///
-/// Errors: a failed statement or a row that does not decode.
-pub(crate) async fn list_run_limit_names(
-    pool: &CorePool,
-    log: StatementLog,
-    after: &str,
-    size: usize,
-) -> Result<Vec<String>, BrokerError> {
-    let limit = names_statement_limit(size)?;
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &LIST_RUN_LIMIT_NAMES, deadline).await?;
-    let rows = query_on(
-        &mut conn,
-        log,
-        &LIST_RUN_LIMIT_NAMES
-            .bind()
-            .value(&after)
-            .value(&limit)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    let mut names = Vec::with_capacity(rows.len());
-    for row in &rows {
-        names.push(column(row, &LIST_RUN_LIMIT_NAMES, "name")?);
-    }
-    Ok(names)
 }
 
 #[cfg(test)]
@@ -345,24 +296,14 @@ mod tests {
     use super::*;
     use crate::core::python_text::pydantic_json_utc;
 
+    const ROUND_TRIP: Duration = Duration::from_micros(800);
+
     /// When the drain clock of the draining child of the test snapshot
     /// started, in seconds after the base time of [`at`].
     const DRAIN_STARTED_AT_SECONDS: i64 = 100;
 
     /// The deadline of that drain clock, in seconds after the base time.
     const DRAIN_DEADLINE_SECONDS: i64 = 400;
-
-    /// The statement lists one name more than the page; a size that the
-    /// statement cannot count is refused, never cut to the largest limit.
-    #[test]
-    fn a_page_size_that_the_statement_cannot_count_is_refused_and_never_cut() {
-        assert_eq!(names_statement_limit(0).expect("a page"), 1);
-        assert_eq!(names_statement_limit(100).expect("a page"), 101);
-        assert!(matches!(
-            names_statement_limit(usize::MAX),
-            Err(BrokerError::HistoryReadContract(_))
-        ));
-    }
 
     #[test]
     fn a_liveness_serializes_with_its_kind_and_its_time() {
@@ -399,11 +340,11 @@ mod tests {
                 ops::WorkerEntry::NotYetReported(unreported(1, ops::WorkerStateOfRow::Live)),
             ],
         };
-        let left = worker_facts_view(&read, DeadWorkers::Left, at);
+        let left = worker_facts_view(&read, DeadWorkers::Left, at, ROUND_TRIP);
         assert_eq!(left.workers.len(), 1);
         assert_eq!(left.workers[0].worker_id, 1);
         assert!(left.workers[0].snapshot.is_none());
-        let included = worker_facts_view(&read, DeadWorkers::Included, at);
+        let included = worker_facts_view(&read, DeadWorkers::Included, at, ROUND_TRIP);
         let ids: Vec<i32> = included.workers.iter().map(|w| w.worker_id).collect();
         assert_eq!(ids, vec![1, 2]);
     }
@@ -466,7 +407,7 @@ mod tests {
     fn worker_list_ages_are_measured_to_the_read_time() {
         let read_at = at(20);
 
-        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, read_at);
+        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, read_at, ROUND_TRIP);
 
         let json = serde_json::to_value(&view).expect("json");
         assert_eq!(view.database_time, read_at);
@@ -485,7 +426,7 @@ mod tests {
 
     #[test]
     fn worker_list_carries_the_profile_of_each_worker() {
-        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, at(20));
+        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, at(20), ROUND_TRIP);
 
         let json = serde_json::to_value(&view).expect("json");
         let snapshot = &json["workers"][0]["snapshot"];
@@ -505,8 +446,13 @@ mod tests {
             ops::WorkerEntry::NotYetReported(_) => panic!("the fixture reports a snapshot"),
         }
 
-        let json = serde_json::to_value(worker_facts_view(&read, DeadWorkers::Left, at(20)))
-            .expect("json");
+        let json = serde_json::to_value(worker_facts_view(
+            &read,
+            DeadWorkers::Left,
+            at(20),
+            ROUND_TRIP,
+        ))
+        .expect("json");
 
         assert_eq!(
             json["workers"][0]["snapshot"]["profile_name"],
@@ -516,7 +462,7 @@ mod tests {
 
     #[test]
     fn worker_list_carries_the_slot_health() {
-        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, at(20));
+        let view = worker_facts_view(&reported_read(), DeadWorkers::Left, at(20), ROUND_TRIP);
 
         let json = serde_json::to_value(&view).expect("json");
         let snapshot = &json["workers"][0]["snapshot"];

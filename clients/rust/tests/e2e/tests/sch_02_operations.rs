@@ -116,6 +116,57 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
         .await
         .expect("nightly state");
     assert_eq!(state.state, ScheduleStateCode::Paused, "{state:?}");
+    // A restart of both schedulers keeps the paused state and fires nothing.
+    for worker in [first, second] {
+        let _exit = scenario
+            .workers
+            .get(worker)
+            .terminate()
+            .expect("a worker stops");
+    }
+    for name in ["w3", "w4"] {
+        let restarted = scenario
+            .workers
+            .start(selection, name, &[])
+            .expect("a restarted worker starts");
+        let pid = scenario.workers.pid(restarted);
+        let _id = live_worker_id(&app, pid).await;
+    }
+    let restarted_at = database_time(&app).await;
+    wait_until(
+        async || {
+            fires_of(&app, "tick", &base_allowed())
+                .await
+                .iter()
+                .any(|fire| fire.fire_time > restarted_at)
+                .then_some(())
+        },
+        STEP_BOUND,
+        "a tick fire by a restarted scheduler",
+    )
+    .await;
+    let _passed = pass_database_time(&app, nightly_every() * 3, "paused across a restart").await;
+    let restarted_state = app
+        .schedules()
+        .state("nightly")
+        .await
+        .expect("nightly state after the restart");
+    // guarantee: SC11
+    assert_eq!(
+        restarted_state.state,
+        ScheduleStateCode::Paused,
+        "{restarted_state:?}"
+    );
+    let after_restart = fires_of(&app, "nightly", &base_allowed()).await;
+    // guarantee: SC11
+    assert_eq!(
+        after_restart
+            .iter()
+            .map(|fire| fire.fire_time)
+            .collect::<Vec<_>>(),
+        before_times,
+        "a fire after the restart while paused"
+    );
     let resumed = app.schedules().resume("nightly", "scenario").await;
     // guarantee: SC3
     assert!(
@@ -129,7 +180,7 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
                 .into_iter()
                 .filter(|fire| fire.fire_time > last_before)
                 .collect();
-            (after.len() >= NIGHTLY_CATCH_UP as usize).then_some(after)
+            (after.len() > NIGHTLY_CATCH_UP as usize).then_some(after)
         },
         STEP_BOUND,
         "the catch-up fires of nightly after the resume",
@@ -352,6 +403,36 @@ async fn sch_02_two_schedulers_pause_resume_fire_by_hand_and_a_data_schedule_thr
             .insert(canonical_key(&effect.key));
     }
     assert_eq!(applied, expected);
+    // No run is made before its fire time.
+    for fire in &tick_fires {
+        let id = match &fire.run {
+            RunId::Task(id) => id.clone(),
+            RunId::Workflow(id) => panic!("the tick run is a workflow run: {id}"),
+        };
+        let state = app.state(&program::tick_ref(id)).await.expect("a tick run");
+        // guarantee: SC11
+        assert!(
+            state.sent_at >= fire.fire_time,
+            "{fire:?}: sent {}",
+            state.sent_at
+        );
+    }
+    for fire in &nightly_fires {
+        let id = match &fire.run {
+            RunId::Workflow(id) => id.clone(),
+            RunId::Task(id) => panic!("the nightly run is a task run: {id}"),
+        };
+        let state = app
+            .state(&program::nightly_ref(id))
+            .await
+            .expect("a nightly run");
+        // guarantee: SC11
+        assert!(
+            state.started_at >= fire.fire_time,
+            "{fire:?}: started {}",
+            state.started_at
+        );
+    }
     assert!(
         ledger::repeats(&url)
             .await

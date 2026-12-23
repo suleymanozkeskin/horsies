@@ -55,7 +55,7 @@ def build_app() -> Ok[AsyncHorsies] | Err[InvalidConfig]:
     )
 ```
 
-- `create` does no I/O. It checks the settings and the definitions and gives `Ok(app)` or `Err(InvalidConfig)` with every problem at once (`error.problems`), each with its place in the code.
+- `create` opens no connection. It reads no file but the source of the bodies. It checks the settings and the definitions and gives `Ok(app)` or `Err(InvalidConfig)` with every problem at once (`error.problems`), each with its place in the code.
 - An app with no `worker` only sends, reads and commands. An app with a `worker` can also `await app.serve()`.
   `horsies worker module:attr` needs `attr` to be the app object. Unwrap the `Ok(app)` of `create` at module level (see `SKILL.md`).
   Start a serving program as a script file or with `python -m`. Every child runs the program again up to `serve()`, so put no side effect before `serve()`.
@@ -76,7 +76,8 @@ A worker profile has up to three groups of child processes. A task needs the gro
 | `SharedThreadProcesses` | `Execution.SHARED` + `def` | `count`, `seats_per_process` 1 to 256, `max_drain_time`, `database_step_connections` |
 | `IsolatedProcesses` | `Execution.ISOLATED` | `count` 1 to 1,024 |
 
-`database_step_connections` (default 0, at most `Database.pool_size`) is a number that `horsies check --live` adds to the connections of each shared child. `ctx.run_database_step` uses the pool of its child with every value, also with 0.
+`database_step_connections` is the number of database connections of each shared child for database steps (`ctx.run_database_step`). Not set, a child has as many as its pool for wake-ups when a workflow of the mode runs a database step. 0 disables database steps, and the check refuses a workflow that runs one (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
+The test runtime runs database steps with the default, a worker does not.
 
 ```python
 from horsies import ChildProcessStart, Cluster, IsolatedProcesses, ParentCpu, SharedThreadProcesses
@@ -102,8 +103,9 @@ FULL_WORKER = Worker(
   It needs `workflows=WorkflowPolicy(...)` when `Definitions.workflows` is not empty (`WORKFLOW_POLICY_MISSING`).
 - Worker timing, all with defaults: `claim_lease` 60 s, `beat_interval` 30 s, `self_stop_after` 120 s, `liveness_margin` 30 s, `shutdown_wait_limit` 300 s, `prefetch_buffer=None`.
   `prefetch_buffer` is not compatible with `Cluster(cluster_cap=...)`.
-- `WorkflowPolicy`: `wake_up_crash_limit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine), `wake_up_time_limit` 60 s,
+- `WorkflowPolicy`: `wake_up_crash_limit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine; also the wake-ups in a row of a run whose statement the database refuses), `wake_up_time_limit` 60 s,
   `wake_up_time_slice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
+  `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `Cluster` holds the settings that all workers must agree on: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days,
   `incident_records` 30 days, `batches_at_once` 4, `cluster_cap`. Workers that disagree are a finding of the live check.
 - `await app.serve()` runs the worker until a stop signal or a drain. It gives `Ok(WorkerStopped(cause, stopped_at))` or `Err(...)`.
@@ -132,7 +134,7 @@ WITH_SCHEDULE = Definitions(tasks=(ping,), schedules=(NIGHTLY_PING,))
 - A pattern is `interval(every)`, `hourly(minute=)`, `daily(hour=, minute=)`, `weekly(days=frozenset({Weekday.MONDAY}), hour=, minute=)`,
   `monthly(day=, hour=, minute=)` or `cron('5-field expression')`. It fires in the IANA zone that you give.
   `create` refuses an unknown zone (`TIME_ZONE_UNKNOWN`), a malformed cron expression (`CRON_EXPRESSION_MALFORMED`) and an interval that is not a whole number of seconds (`DURATION_NOT_WHOLE_SECONDS`).
-- `catch_up` (1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted.
+- `catch_up` (1 to 2,147,483,647): after downtime, the newest `catch_up` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph. A task target may take `priority=` and `deadline_after=`. A workflow target starts the version that the schedule names.
 - Run schedules by giving an app that serves (a worker) a `scheduler=Scheduler()` (or `check_interval=`). Several schedulers never fire one slot twice.
 - Give every worker of one database the same code schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list, with its pause.
@@ -160,7 +162,7 @@ async def run_fire_times_example(url: str) -> None:
 
 | Argument | Purpose |
 |---|---|
-| `telemetry=Telemetry(logs=LogFormat.JSON, metrics_port=9464, otlp_trace_endpoint='http://collector:4318')` | Logs, a Prometheus port (bound on localhost), OTLP traces. The default is text logs, no port and no traces. |
+| `telemetry=Telemetry(logs=LogFormat.JSON, metrics_port=9464, otlp_trace_endpoint='http://collector:4318/v1/traces')` | Logs, a Prometheus port (bound on localhost), OTLP traces. The default is text logs, no port and no traces. |
 | `value_codec=` | A `ValueCodec` with `encode(data, context)` and `decode(data, context)`. It encrypts or compresses stored values. Every process must use the same codec. `decode` returns `None` when the key was destroyed: the value reads as `ValueErased`. |
 | `app_databases=(AppDatabase('billing', url=..., relay_wake=RelayWake.listen_on_database_url()),)` | A separate application database. A caller transaction on it writes an outbox row, and a worker relays it after the commit. Install the outbox table once with `await app.ops.install_outbox('billing')`; the live check reports `APP_DATABASE_OUTBOX_MISSING` without it. `relay_wake` is required: `listen_on_database_url()`, `listen_on_session_url(url)` or `poll(every)`. |
 | `give_up_after=timedelta(seconds=5)` | How long the app's calls repeat a lost write or retry a passing fault before they give `Not...` or `Maybe...`. |
@@ -207,7 +209,7 @@ async def run_check_example(url: str) -> None:
         case Err(InvalidConfig(problems=problems)):
             raise AssertionError(problems)
     built = AsyncHorsies.create(DEFINITIONS, database=Database(url=url), worker=FULL_WORKER)
-    assert isinstance(built, Ok)  # create does no I/O, so nothing needs closing
+    assert isinstance(built, Ok)  # create opens no connection, so nothing needs closing
 ```
 
 - `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the defaults that each definition uses). A finding is a thing that the check could not verify (for example `BODY_SOURCE_NOT_AVAILABLE`). A finding never refuses `create`.
@@ -223,6 +225,7 @@ async def run_check_example(url: str) -> None:
 ## Test runtime
 
 `TestRuntime` runs the engine in the process on a real PostgreSQL test database. It has a clock that the test moves and fault switches.
+A task body has the timeout, the stop request and the cancel grace that a worker gives it. These times pass in real time, not on the test clock.
 Use a database that holds nothing else: `create` makes a fresh schema, refuses a production schema (`TEST_DATABASE_IS_PRODUCTION`)
 and a database that another live runtime holds (`TEST_DATABASE_IN_USE`). `async with runtime:` drops the schema.
 

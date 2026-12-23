@@ -208,6 +208,7 @@ export type DeployCode =
   | "DATABASE_DATA_CORRUPTED"
   | "APP_DATABASE_IS_HORSIES_DATABASE"
   | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
   | "DATABASE_SERVER_VERSION_UNSUPPORTED";
 
 /** The causes of `InvalidCall`: a value refused at the call boundary. Each call gives only the codes of its own set. */
@@ -273,6 +274,7 @@ export type BuiltInCode =
   | "TASK_TIMEOUT"
   | "TASK_STUCK"
   | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
   | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
   | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
@@ -607,7 +609,7 @@ export interface RunDroppedByRetention extends FlatReason<"RUN_DROPPED_BY_RETENT
 /** No run has this id yet, and its id window is still open (a transaction can still commit it). */
 export interface RunNotFoundMayStillCommit
   extends FlatReason<"RUN_NOT_FOUND_MAY_STILL_COMMIT", "AFTER_TARGET_STATE_CHANGE"> {}
-/** The typed ref names a run of another definition (or of the other workflow form). `found` names it. */
+/** The ref names a run of another definition, or of the other workflow form. `found` names it. */
 export interface RunOfAnotherDefinition extends FlatReason<"RUN_OF_ANOTHER_DEFINITION", "AFTER_CALL_CHANGE"> {
   readonly found: NamedTarget;
 }
@@ -1064,7 +1066,9 @@ export type QuarantineReason =
   | "OBSERVED_RUN_NOT_IN_DEFINITIONS"
   /** The segment reached `maxStepsPerSegment` without rolling over via `ctx.newSegment`. */
   | "SEGMENT_FULL"
-  /** A stored record for this run could not be decoded against the current schema. */
+  /** A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a
+   * step outcome, a signal payload, a reply; or a row that horsies keeps for the run breaks its contract. The detail
+   * names the record. */
   | "RECORD_UNREADABLE"
   /** The graph builder threw or returned an invalid graph at run time. */
   | "GRAPH_BUILD_REFUSED"
@@ -1077,7 +1081,12 @@ export type QuarantineReason =
   /** User code caught and suppressed a durable suspend control signal inside a wake-up. */
   | "DURABLE_SUSPEND_SWALLOWED"
   /** A step or recorded call encountered a deployment problem (for example a missing registration or codec refusal). */
-  | "STEP_START_DEPLOYMENT_PROBLEM";
+  | "STEP_START_DEPLOYMENT_PROBLEM"
+  /** The database refused a statement of horsies for this run, in `WorkflowPolicy.wakeUpCrashLimit` wake-ups in a row.
+   * The detail names the statement, the SQLSTATE and the text of the server. */
+  | "DATABASE_STATEMENT_REFUSED"
+  | "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL"
+  | "NEW_SEGMENT_CHANGES_RUN_LIMIT";
 
 /** Why the engine stopped the run, and what is needed to fix it. */
 export interface Quarantine {
@@ -1509,7 +1518,9 @@ export type HealthCheckName =
   /** Reports tasks claimed and released because no worker registered their body. */
   | "TASK_BODY_MISSING"
   /** Reports workflow runs remaining in `ENDING` beyond expected drain bounds. */
-  | "ENDING_RUNS";
+  | "ENDING_RUNS"
+  /** Reports due work on a queue and execution mode that no live worker serves. */
+  | "UNSERVED_ROUTES";
 export type HealthCheckStatus = "PASSING" | "FAILING";
 export interface HealthCheck {
   readonly name: HealthCheckName;
@@ -1602,7 +1613,7 @@ export interface SignalNotConsumedAtEndEvent {
   readonly run: WorkflowRunId;
   readonly signal: string;
 }
-/** How a workflow wake-up ended (21 codes). */
+/** How a workflow wake-up ended (22 codes). */
 export type WakeUpEndCode =
   /** The body waited; the run suspends until its next wake-up. */
   | "SUSPENDED"
@@ -1645,7 +1656,10 @@ export type WakeUpEndCode =
   /** The seat lease of the wake-up expired. */
   | "SEAT_OCCUPANT_LEASE_EXPIRED"
   /** The seat failed with a defect. */
-  | "SEAT_DEFECT";
+  | "SEAT_DEFECT"
+  /** A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody is
+   * blamed. */
+  | "DATABASE_CALL_FAILED";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";
   readonly run: WorkflowRunId;
@@ -4848,6 +4862,7 @@ export type CheckProblemCode =
   | "BUILDER_WITH_PENDING_CHILD_CHANGED"
   | "APP_DATABASE_OUTBOX_MISSING"
   | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
   | "CONNECTIONS_ABOVE_SERVER_LIMIT"
   | "WORKERS_DISAGREE_ON_TASK_MODE"
   | "WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS"
@@ -4874,6 +4889,7 @@ export type CheckProblemCode =
   | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE"
   | "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK"
   | "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
+  | "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS"
   | "TIME_ZONE_UNKNOWN"
   | "CRON_EXPRESSION_MALFORMED"
   | "DURATION_NOT_WHOLE_SECONDS"
@@ -5309,7 +5325,9 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
   readonly feed: Feed;
   readonly ops: Ops;
   /** Makes a new run from the input of a run that failed, was cancelled or passed its deadline (origin `RERUN_OF`). A
-   * rerun keeps the run limit of its source. A lost reply is repaired by `app.repeat`. */
+   * rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now.
+   * A rerun of a workflow run keeps the version and the run limit of its source. A lost reply is repaired by
+   * `app.repeat`. */
   rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<RerunTaskOutcome<TaskRunRef<I, O, E>>>;
   rerun<I, O, E>(
     source: DurableRunRef<I, O, E>,
@@ -5474,8 +5492,9 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
    * oldest served schema version is above this build stops at once (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with
    * `SchemaVersions` as `subject.target`). */
   serve(): Promise<Ok<WorkerStopped> | Err<ServeFaults>>;
-  /** Closes the connections of the app. A call of the app after it is a defect. `await using app = ...` closes it at
-   * the end of the block. */
+  /** Closes the connections of the app. A call of the app after it is a defect. A worker of the app that still drains
+   * has connections of its own: the calls of its running attempts go on. `await using app = ...` closes it at the end of
+   * the block. */
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }
@@ -5517,11 +5536,15 @@ export type CrashPoint =
   | "AFTER_SEND_COMMIT"
   | "AFTER_CLAIM_COMMIT"
   | "AFTER_BEGIN_COMMIT"
+  /** The body of an attempt runs to its end, then its child process dies: the attempt is lost, and its effects stay. */
   | "CHILD_PROCESS_DIES_IN_BODY"
   | "BEFORE_END_COMMIT"
   | "AFTER_END_COMMIT"
   | "AFTER_WAKE_UP_CLAIM_COMMIT"
   | "AFTER_WAKE_UP_BEGIN_COMMIT"
+  /** The child process of a wake-up dies before the wake-up commits its end: it counts as a crash of the run, up to the
+   * crash limit, and the worker lives on. */
+  | "CHILD_PROCESS_DIES_IN_WAKE_UP"
   | "BEFORE_WAKE_UP_SLICE_COMMIT"
   | "AFTER_WAKE_UP_SLICE_COMMIT"
   /** Right after a graph commits its newly ready nodes, before it dispatches them. */
@@ -7039,7 +7062,8 @@ export type OutboxInstallDeploy =
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "APP_DATABASE_READ_REFUSED"
-  | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD";
+  | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION";
 export type OutboxInstallInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "APP_DATABASE_NOT_IN_CONFIG" | "TEXT_NOT_UTF8";
 export type OutboxInstallFaults =
   | TransientError<OutboxInstallTransient> | DeployError<OutboxInstallDeploy> | InvalidCall<OutboxInstallInvalid>;
@@ -7227,7 +7251,8 @@ export type RecordedValueFaults = InvalidCall<RecordedValueInvalid>;
 export type TaskRunEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME"
   | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE"
-  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
   | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
   | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP";
@@ -7243,7 +7268,8 @@ export type TaskRunEndReason =
 export type StepEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME"
   | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE"
-  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
   | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
   | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"
@@ -7287,7 +7313,8 @@ export type ChildEndReason =
 export type NodeEndFailure =
   | "UNHANDLED_EXCEPTION" | "UNHANDLED_FAILED_OUTCOME" | "FAILED_OUTCOME_RETURNED" | "UNHANDLED_MAYBE_OUTCOME"
   | "RETURN_TYPE_MISMATCH" | "RETURN_NOT_A_TASK_RESULT" | "STORED_INPUT_UNREADABLE" | "RESULT_TOO_LARGE"
-  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
+  | "TASK_TIMEOUT" | "TASK_STUCK" | "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
+  | "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" | "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
   | "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" | "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
   | "ATTEMPT_LOST_WITH_WORKER" | "ATTEMPT_LOST_AT_WORKER_SHUTDOWN" | "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
   | "ATTEMPT_LOST_SEAT_DEFECT" | "NEIGHBOUR_BLOCKED_LOOP" | "NEIGHBOUR_STUCK" | "TASK_BLOCKED_EVENT_LOOP"

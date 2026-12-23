@@ -135,7 +135,13 @@ fn a_replaced_child_takes_its_reading_with_it() {
             rss: mib(40.0),
         },
     );
-    board.set(1, SlotPhase::Serving { pid: pid(102) });
+    board.set(
+        1,
+        SlotPhase::Serving {
+            pid: pid(102),
+            runs: 0,
+        },
+    );
     board.set(
         1,
         SlotPhase::Closing {
@@ -189,6 +195,12 @@ fn a_phase_of_another_child_drops_the_reading() {
             rss: mib(30.0),
         },
     );
-    board.set(2, SlotPhase::Serving { pid: pid(303) });
+    board.set(
+        2,
+        SlotPhase::Serving {
+            pid: pid(303),
+            runs: 0,
+        },
+    );
     assert_eq!(board.child_rss(), Vec::new());
 }

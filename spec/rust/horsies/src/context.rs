@@ -34,6 +34,9 @@ use crate::sealed::Sealed;
 /// The live output of one attempt: an ordered history of byte chunks (at most 65,536 bytes per chunk). Chunk
 /// numbers start again at 1 in every attempt. A write gives no outcome: horsies records a failed write (a lost claim,
 /// the output bound, an inline step), and the attempt goes on.
+///
+/// Writes that run at once are stored one after the other, in the order in which they started. A write that the body
+/// drops before it ends may be stored or not.
 #[derive(Debug)]
 pub struct OutputWriter {
     attempt: u32,
@@ -239,7 +242,8 @@ impl Attempt {
     pub fn root_origin(&self) -> &Origin {
         unimplemented!("API design crate")
     }
-    /// The stop request that reached the attempt, or none.
+    /// The stop request that reached the attempt, or none. The work that the body starts (a spawned task, a thread)
+    /// reads the same answer as the body.
     pub fn stop_request(&self) -> StopRequestAnswer {
         unimplemented!("API design crate")
     }
@@ -1068,8 +1072,8 @@ impl WorkflowContext {
     ) -> Result<PublishedAnswer<V>, RecordedValueReadReason> {
         unimplemented!("API design crate")
     }
-    /// Publishes the latest value of a declared name. No outcome: horsies records a failed publish (above the
-    /// protocol maximum; above `Cluster::stored_value_limit_bytes`), and the run goes on.
+    /// Publishes the latest value of a declared name. No outcome. A value over the registered limit
+    /// (`Cluster::stored_value_limit_bytes`) quarantines the run.
     pub async fn publish<V: Value>(&self, value: PublishedValue<V>, current: V) {
         unimplemented!("API design crate")
     }
@@ -1119,6 +1123,7 @@ impl WorkflowContext {
         unimplemented!("API design crate")
     }
     /// Waits for every pending step or child member of one type (1 to 10,000).
+    #[must_use = "each member of the list ended with its own outcome"]
     pub async fn wait_all_list<P: WaitAllMember>(&self, pending: Vec<P>) -> Vec<P::Answer> {
         unimplemented!("API design crate")
     }

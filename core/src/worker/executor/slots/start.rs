@@ -3,9 +3,11 @@
 //! baseline guard of each kind of child.
 //!
 //! The caller starts the pools on one [`PoolBoard`], then calls
-//! [`start_children`]. After a start, [`guard_new_kind_baselines`] runs as a
-//! service of the worker: a kind whose every slot was down at the first
-//! start gets the guard at its first ready child.
+//! [`start_children`]. After a start, [`children_failure_while_serving`]
+//! runs beside the service loops of the worker: it ends when no replacement
+//! child can start, or when a kind whose every slot was down at the first
+//! start gets a first ready child that is over its memory limit
+//! ([`guard_new_kind_baselines`]).
 
 use std::fmt;
 use std::num::NonZeroU64;
@@ -217,7 +219,38 @@ pub async fn start_children(
     Ok(ChildrenStart::Started { baselines })
 }
 
-#[cfg(test)]
+/// Why the children of a serving worker cannot serve on. The worker stops as
+/// for any stop, and its process ends with a non-zero exit, so that its
+/// supervisor sees it.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum ChildrenServeFailed {
+    /// No replacement child can start: every slot stopped taking work.
+    #[error("the child pool of the serving worker failed: {0}")]
+    Pool(PoolFailure),
+    /// The first ready child of a kind that was down at the first start is
+    /// at or above the memory limit of its kind.
+    #[error(transparent)]
+    BaselineOverLimit(BaselineOverLimit),
+}
+
+/// Wait until the children on `board` cannot serve on, and return why: the
+/// pools failed, or the memory baseline guard of a late kind found a
+/// baseline at or above its limit of `limits`. Waits forever while the
+/// children serve; the caller drops it at the stop of the worker. Changes
+/// nothing: the caller stops the worker.
+pub async fn children_failure_while_serving(
+    board: &PoolBoard,
+    limits: &BaselineLimits,
+) -> ChildrenServeFailed {
+    tokio::select! {
+        biased;
+        failure = board.wait_failed() => ChildrenServeFailed::Pool(failure),
+        over = guard_new_kind_baselines(board, limits) => {
+            ChildrenServeFailed::BaselineOverLimit(over)
+        }
+    }
+}
+
 /// Run the memory baseline guard on the first ready child of each kind
 /// that had no ready child at the first start (Python
 /// `_new_kind_baseline_loop`). Returns the first baseline at or above its

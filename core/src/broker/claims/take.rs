@@ -26,8 +26,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use tokio::time::Instant;
 use uuid::Uuid;
 
+use super::left::{LeftInRoutes, NextDue};
 use super::take_sql::{
     not_held_by_worker, CLAIM_ATTEMPTS_CAPPED, CLAIM_ATTEMPTS_SIMPLE, CLAIM_WAKE_UPS_CAPPED,
     CLAIM_WAKE_UPS_SIMPLE,
@@ -48,6 +50,9 @@ use crate::db::{
     TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::wake_up::release_wake_up_unhosted;
+
+#[cfg(test)]
+mod order_tests;
 
 /// The most stripes that one statement of more stripes locks.
 const MORE_STRIPES_PER_STATEMENT: usize = 64;
@@ -180,9 +185,19 @@ impl TakeBindings {
 
 /// What the rows of one take statement hold.
 pub(super) struct TakeRows<C> {
+    flags: TakeFlags,
+    claimed: Vec<C>,
+}
+
+/// What each row of a take statement tells about the whole take.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct TakeFlags {
     worker_found: bool,
     pools_exist: bool,
-    claimed: Vec<C>,
+    /// How far the first later due time is away on the clock of the database;
+    /// none when no entry waits for one, or when the statement claimed as many
+    /// entries as it may.
+    next_due_seconds: Option<f64>,
 }
 
 /// What a claim pass found, before it is put in the outcome of its kind.
@@ -191,6 +206,7 @@ pub(super) struct PassParts<C> {
     worker_live: bool,
     cluster_permits_exhausted: bool,
     exhausted_queue_ids: Vec<i16>,
+    left: LeftInRoutes,
 }
 
 impl<C> PassParts<C> {
@@ -200,6 +216,7 @@ impl<C> PassParts<C> {
             worker_live: false,
             cluster_permits_exhausted: false,
             exhausted_queue_ids: Vec::new(),
+            left: LeftInRoutes::NotRead,
         }
     }
 
@@ -209,6 +226,7 @@ impl<C> PassParts<C> {
             worker_live,
             cluster_permits_exhausted: false,
             exhausted_queue_ids: Vec::new(),
+            left: LeftInRoutes::NotRead,
         }
     }
 }
@@ -238,18 +256,17 @@ pub(super) trait ClaimKind {
     async fn give_back(&self, pool: &CorePool, log: StatementLog, rows: &[Row]);
 }
 
-/// The two flags of the first row of a take.
-fn take_flags(
-    statement: &'static TypedStatement,
-    rows: &[Row],
-) -> Result<(bool, bool), BrokerError> {
+/// The flags of a take, read from its first row.
+fn take_flags(statement: &'static TypedStatement, rows: &[Row]) -> Result<TakeFlags, BrokerError> {
     let first = rows.first().ok_or_else(|| RowDecodeError::Shape {
         statement: statement.name(),
         reason: "a take statement answers at least one row".to_owned(),
     })?;
-    let worker_found: bool = column(first, statement, "worker_found")?;
-    let pools_exist: bool = column(first, statement, "pools_exist")?;
-    Ok((worker_found, pools_exist))
+    Ok(TakeFlags {
+        worker_found: column(first, statement, "worker_found")?,
+        pools_exist: column(first, statement, "pools_exist")?,
+        next_due_seconds: column(first, statement, "next_due_seconds")?,
+    })
 }
 
 fn execution_mode_of(
@@ -366,7 +383,7 @@ impl ClaimKind for AttemptsPass<'_> {
         statement: &'static TypedStatement,
         rows: &[Row],
     ) -> Result<TakeRows<ClaimedAttempt>, BrokerError> {
-        let (worker_found, pools_exist) = take_flags(statement, rows)?;
+        let flags = take_flags(statement, rows)?;
         let mut claimed = Vec::new();
         for row in rows {
             let task_run_id: Option<Uuid> = column(row, statement, "task_run_id")?;
@@ -398,11 +415,7 @@ impl ClaimKind for AttemptsPass<'_> {
                 cluster_stripe: column(row, statement, "cluster_stripe")?,
             });
         }
-        Ok(TakeRows {
-            worker_found,
-            pools_exist,
-            claimed,
-        })
+        Ok(TakeRows { flags, claimed })
     }
 
     async fn give_back(&self, pool: &CorePool, log: StatementLog, rows: &[Row]) {
@@ -424,8 +437,11 @@ impl ClaimKind for AttemptsPass<'_> {
             )
             .await;
             if let Err(error) = released {
+                // The claim row holds no step position: the record names the
+                // task run and its attempt.
                 tracing::warn!(
                     %task_run_id,
+                    attempt = column::<i16>(row, statement, "attempt").ok(),
                     %error,
                     "a claimed attempt that a refused claim pass read could not be given back: {error}"
                 );
@@ -516,7 +532,7 @@ impl ClaimKind for WakeUpsPass<'_> {
         statement: &'static TypedStatement,
         rows: &[Row],
     ) -> Result<TakeRows<ClaimedWakeUp>, BrokerError> {
-        let (worker_found, pools_exist) = take_flags(statement, rows)?;
+        let flags = take_flags(statement, rows)?;
         let mut claimed = Vec::new();
         for row in rows {
             let workflow_run_id: Option<Uuid> = column(row, statement, "workflow_run_id")?;
@@ -542,11 +558,7 @@ impl ClaimKind for WakeUpsPass<'_> {
                 cluster_stripe: column(row, statement, "cluster_stripe")?,
             });
         }
-        Ok(TakeRows {
-            worker_found,
-            pools_exist,
-            claimed,
-        })
+        Ok(TakeRows { flags, claimed })
     }
 
     async fn give_back(&self, pool: &CorePool, log: StatementLog, rows: &[Row]) {
@@ -578,6 +590,7 @@ impl ClaimKind for WakeUpsPass<'_> {
             if let Err(error) = released {
                 tracing::warn!(
                     %workflow_run_id,
+                    wake_up_generation = claim_generation,
                     %error,
                     "a claimed wake-up that a refused claim pass read could not be given back: {error}"
                 );
@@ -603,6 +616,7 @@ pub(super) async fn run_claim_pass<K: ClaimKind>(
     let first = TakeBindings::without_permits(&routes, kind.limit());
     let (statement, bound) = kind.bound(&first);
     let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let answered_at = Instant::now();
     let taken = match kind.decode(statement, &rows) {
         Ok(taken) => taken,
         Err(refused) => {
@@ -610,9 +624,10 @@ pub(super) async fn run_claim_pass<K: ClaimKind>(
             return Err(refused);
         }
     };
-    match (taken.worker_found, taken.pools_exist) {
+    match (taken.flags.worker_found, taken.flags.pools_exist) {
         (false, _) => Ok(PassParts::worker_gone()),
         (true, false) => Ok(PassParts {
+            left: left_without_permits(&taken, kind.limit(), answered_at),
             claimed: taken.claimed,
             worker_live: true,
             cluster_permits_exhausted: false,
@@ -653,18 +668,49 @@ async fn claim_under_permits<K: ClaimKind>(
     };
     let (statement, bound) = kind.bound(&bindings);
     let rows = query_in(&mut tx, log, &bound, deadline).await?;
+    let answered_at = Instant::now();
     let taken = kind.decode(statement, &rows)?;
-    if !taken.worker_found {
+    if !taken.flags.worker_found {
         roll_back(tx, deadline).await?;
         return Ok(PassParts::worker_gone());
     }
     commit_or_error(tx, deadline).await?;
     Ok(PassParts {
+        left: left_under_permits(&taken, answered_at),
         claimed: taken.claimed,
         worker_live: true,
         cluster_permits_exhausted: false,
         exhausted_queue_ids: bindings.exhausted_queue_ids,
     })
+}
+
+/// What a take of at most `limit` entries, answered at `answered_at`, left in
+/// its routes when no permit bounds it. Pure.
+fn left_without_permits<C>(
+    taken: &TakeRows<C>,
+    limit: ClaimLimit,
+    answered_at: Instant,
+) -> LeftInRoutes {
+    if taken.claimed.len() >= limit.get() {
+        return LeftInRoutes::MoreCanBeDue;
+    }
+    LeftInRoutes::NoneDue(NextDue::from_seconds_away(
+        taken.flags.next_due_seconds,
+        answered_at,
+    ))
+}
+
+/// What a take under permits, answered at `answered_at`, left in its routes. A
+/// take that claimed an entry can have left a due one: the pass claims only
+/// under the stripes that no other session had locked. Pure.
+fn left_under_permits<C>(taken: &TakeRows<C>, answered_at: Instant) -> LeftInRoutes {
+    match taken.claimed.is_empty() {
+        true => LeftInRoutes::NoneDue(NextDue::from_seconds_away(
+            taken.flags.next_due_seconds,
+            answered_at,
+        )),
+        false => LeftInRoutes::MoreCanBeDue,
+    }
 }
 
 /// Locks the live worker row of `worker_id` for share: whether it is live.
@@ -970,6 +1016,7 @@ impl From<PassParts<ClaimedAttempt>> for ClaimAttemptsOutcome {
             worker_live: parts.worker_live,
             cluster_permits_exhausted: parts.cluster_permits_exhausted,
             exhausted_queue_ids: parts.exhausted_queue_ids,
+            left: parts.left,
         }
     }
 }
@@ -981,6 +1028,7 @@ impl From<PassParts<ClaimedWakeUp>> for ClaimWakeUpsOutcome {
             worker_live: parts.worker_live,
             cluster_permits_exhausted: parts.cluster_permits_exhausted,
             exhausted_queue_ids: parts.exhausted_queue_ids,
+            left: parts.left,
         }
     }
 }
@@ -1081,6 +1129,68 @@ pub(crate) async fn has_due_unclaimed_attempt(
     let rows = query_on(&mut conn, log, &bound, deadline).await?;
     let row = one_row(rows, &HAS_DUE_UNCLAIMED_ATTEMPT)?;
     Ok(column(&row, &HAS_DUE_UNCLAIMED_ATTEMPT, "has_due")?)
+}
+
+/// Whether any due, unclaimed, unparked wake-up of the given routes is ready to
+/// claim right now (the eligibility predicates of the simple take of wake-ups,
+/// minus permit pools and worker liveness).
+static HAS_DUE_UNCLAIMED_WAKE_UP: TypedStatement = TypedStatement::new(
+    "claims_has_due_unclaimed_wake_up",
+    "SELECT EXISTS ( \
+         SELECT 1 \
+         FROM unnest($1::int4[], $2::int2[]) AS r(route_id, queue_id) \
+         JOIN horsies.horsies_route_priorities rp \
+           ON rp.route_id = r.route_id \
+         WHERE NOT EXISTS ( \
+             SELECT 1 \
+             FROM horsies.horsies_queue_pauses qp \
+             WHERE qp.queue_id = r.queue_id \
+         ) \
+         AND EXISTS ( \
+             SELECT 1 \
+             FROM horsies.horsies_wake_up_queue e \
+             WHERE e.route_id = r.route_id \
+               AND e.priority = rp.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at <= horsies.horsies_now() \
+               AND e.workflow_run_id <> ALL($3::uuid[]) \
+         ) \
+     ) AS has_due",
+    &[
+        ParameterType::Int4Array,
+        ParameterType::Int2Array,
+        ParameterType::UuidArray,
+    ],
+);
+
+/// Whether at least one due wake-up of `routes` (not paused, not parked, and not
+/// of `runs_held_by_worker`, the runs whose earlier wake-up the claiming worker
+/// still holds) is still unclaimed.
+///
+/// Errors: [`BrokerError`] of the checkout or the statement; nothing was written.
+pub(crate) async fn has_due_unclaimed_wake_up(
+    pool: &CorePool,
+    log: StatementLog,
+    routes: &[WakeUpClaimRouteInput],
+    runs_held_by_worker: &[Uuid],
+) -> Result<bool, BrokerError> {
+    if routes.is_empty() {
+        return Ok(false);
+    }
+    let route_ids: Vec<i32> = routes.iter().map(|route| route.route_id).collect();
+    let queue_ids: Vec<i16> = routes.iter().map(|route| route.queue_id).collect();
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, &HAS_DUE_UNCLAIMED_WAKE_UP, deadline).await?;
+    let bound = HAS_DUE_UNCLAIMED_WAKE_UP
+        .bind()
+        .value(&route_ids)
+        .value(&queue_ids)
+        .value(&runs_held_by_worker)
+        .finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    let row = one_row(rows, &HAS_DUE_UNCLAIMED_WAKE_UP)?;
+    Ok(column(&row, &HAS_DUE_UNCLAIMED_WAKE_UP, "has_due")?)
 }
 
 /// Claims up to `request.limit` due waiting wake-ups for `request.worker_id`,

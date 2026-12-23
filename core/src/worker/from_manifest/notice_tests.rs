@@ -7,12 +7,17 @@
 //! - a send to a paused queue waits while another queue claims, and the
 //!   resume claims it at its notice;
 //! - a held send of a caller's transaction is relayed at its relay notice,
-//!   well before the recovery turn: the notice that the test drains, the
-//!   notice that the commit watch of a client's dispatch sends, and, with no
-//!   watch, the notice that the next claim turn drains; a held send whose
+//!   well before the safety pass of the relay loop: the notice that the test
+//!   drains, the notice that the commit watch of a client's dispatch sends,
+//!   and, with no watch, the notice that the next claim turn drains; a held send whose
 //!   notice went out while no worker listened is relayed by the pass at the
-//!   start of the next worker's relay loop, before its first full recovery
-//!   turn;
+//!   start of the next worker's relay loop, and one whose notice was lost by
+//!   the safety pass of that loop;
+//! - a limited send of a caller's transaction arrives at its limit and is
+//!   claimed at the notice of its arrival, and a delayed limited run within
+//!   one poll after its due time;
+//! - the runs that wait for the changes of other runs are woken at the notice
+//!   of the changes, also when one pass does not take all of them;
 //! - the stop of a running task reaches its child by its notice; with the
 //!   notice lost by a cut of the listener's connection, by the stop poll at
 //!   the reconnect; with the notice never sent, by the stop poll after the
@@ -42,8 +47,8 @@ use super::serve_tests::{
     RunningWorker, ANSWER,
 };
 use super::tests::{
-    definitions, ended_run, parsed, registered_class, send_named_when_open, send_when_open, until,
-    worker_document_on, END_WAIT, TASK_NAME,
+    definitions, ended_run, parsed, registered_class, send_item_when_open, send_named_when_open,
+    send_when_open, until, worker_document_on, END_WAIT, TASK_NAME,
 };
 use super::*;
 use crate::broker::core_rows::{checkout_batch, StatementLog};
@@ -55,14 +60,18 @@ use crate::broker::queue_pauses::{
     QueueResumeRequest,
 };
 use crate::broker::registries::{
-    ExecutionMode, RetentionKind, TaskKind, TaskOptionsSpec, TaskPlacement,
+    ExecutionMode, RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
+    RunLimitWhenFull, TaskKind, TaskOptionsSpec, TaskPlacement,
 };
 use crate::broker::task_run_cancel::{cancel_task_run, CancelTaskRunOutcome};
 use crate::catalog::RunEndKind;
 use crate::client::{Connected, FaultSeam};
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
-use crate::core::history::identity::uuid7::mint_task_id;
+use crate::core::defaults::{CHANGE_NOTICE_BATCH, RELAY_NOTICE_CHANNEL};
+use crate::core::history::enqueue::{
+    prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendDue, TaskSendItem,
+};
+use crate::core::history::identity::uuid7::{mint_task_id, mint_workflow_id};
 use crate::core::task::SendOnce;
 use crate::db::{CorePool, IsolationLevel, TypedStatement};
 use crate::operations::caller::task_send::{CallerSendAnswer, SendTaskInCaller};
@@ -76,6 +85,7 @@ use crate::worker::executor::slots::scripted::{
     child_answering_every_run, child_ending_its_run_at_a_cancel, taken_runs_log, TestDir,
 };
 use crate::worker::executor::supervisor::ChildCommand;
+use crate::worker::relay::RELAY_LISTEN_SAFETY_PASS_EVERY;
 use crate::worker::task_path_fault_tests::TaskFaultProxy;
 
 static TEST_CHECKOUT: TypedStatement =
@@ -92,6 +102,10 @@ const PAUSED_QUEUE: &str = "paused";
 const OPEN_QUEUE: &str = "open";
 const PAUSED_QUEUE_TASK: &str = "app.tasks.on_paused";
 const OPEN_QUEUE_TASK: &str = "app.tasks.on_open";
+/// The task of [`definitions_with_a_limited_task`] that takes a place of the
+/// run limit [`LIMIT`].
+const LIMITED_TASK: &str = "app.tasks.limited";
+const LIMIT: &str = "app.limits.shared";
 
 /// The longest delay from a notice to the claim or the relay that it
 /// wakes: a quarter of the safety poll, so a claim at the safety poll fails
@@ -110,10 +124,9 @@ async fn database_now(database: &TestDatabase) -> DateTime<Utc> {
         .get(0)
 }
 
-/// The time from `from` to the claim of the final attempt of the ended
-/// `task_run_id`, on the database clock.
-async fn claim_delay(database: &TestDatabase, task_run_id: Uuid, from: DateTime<Utc>) -> Duration {
-    let claimed_at: DateTime<Utc> = database
+/// The time of the claim of the final attempt of the ended `task_run_id`.
+async fn claimed_at(database: &TestDatabase, task_run_id: Uuid) -> DateTime<Utc> {
+    database
         .client()
         .query_one(
             "SELECT claimed_at FROM horsies.horsies_task_run_ends WHERE task_run_id = $1",
@@ -121,8 +134,13 @@ async fn claim_delay(database: &TestDatabase, task_run_id: Uuid, from: DateTime<
         )
         .await
         .expect("read the claim time")
-        .get(0);
-    (claimed_at - from)
+        .get(0)
+}
+
+/// The time from `from` to the claim of the final attempt of the ended
+/// `task_run_id`, on the database clock.
+async fn claim_delay(database: &TestDatabase, task_run_id: Uuid, from: DateTime<Utc>) -> Duration {
+    (claimed_at(database, task_run_id).await - from)
         .to_std()
         .expect("the claim follows the send")
 }
@@ -284,12 +302,13 @@ async fn a_send_to_a_paused_queue_waits_while_another_queue_claims_and_its_resum
     database.drop().await;
 }
 
-/// Holds one keyed send of [`TASK_NAME`] in a caller's transaction on the
-/// horsies database and commits it; returns its task run.
-async fn commit_held_send(pool: &CorePool, class: i16) -> Uuid {
-    let mut item = TaskSendItem::new(TASK_NAME, class, br#"{"held":1}"#.to_vec());
-    item.once = Some(SendOnce::forever("a-held-send").expect("a key"));
-    let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
+/// Sends `item` in a caller's transaction on the horsies database and commits
+/// it; returns its task run and what the call did.
+async fn commit_send_in_caller_tx(
+    pool: &CorePool,
+    item: &TaskSendItem,
+) -> (Uuid, CallerSendOutcome) {
+    let prepared = prepare_task_send(item, &PrepareSendConfig::default()).expect("prepare");
     let deadline = pool.caller_work_deadline();
     let mut connection = checkout_batch(pool, &TEST_CHECKOUT, deadline)
         .await
@@ -298,7 +317,7 @@ async fn commit_held_send(pool: &CorePool, class: i16) -> Uuid {
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .expect("begin");
-    let held = send_in_caller_tx(
+    let outcome = send_in_caller_tx(
         &mut transaction,
         StatementLog::Off,
         AppDatabaseName::parse("main").expect("a name"),
@@ -307,13 +326,22 @@ async fn commit_held_send(pool: &CorePool, class: i16) -> Uuid {
         deadline,
     )
     .await
-    .expect("the held send");
+    .expect("the send in the caller's transaction");
+    transaction.commit(deadline).await.expect("commit");
+    (prepared.task_run_id, outcome)
+}
+
+/// Holds one keyed send of [`TASK_NAME`] in a caller's transaction on the
+/// horsies database and commits it; returns its task run.
+async fn commit_held_send(pool: &CorePool, class: i16) -> Uuid {
+    let mut item = TaskSendItem::new(TASK_NAME, class, br#"{"held":1}"#.to_vec());
+    item.once = Some(SendOnce::forever("a-held-send").expect("a key"));
+    let (task_run_id, held) = commit_send_in_caller_tx(pool, &item).await;
     assert!(
         matches!(held, CallerSendOutcome::Deferred { .. }),
         "a keyed send is held"
     );
-    transaction.commit(deadline).await.expect("commit");
-    prepared.task_run_id
+    task_run_id
 }
 
 /// The apply time of the held command `command_id`.
@@ -354,7 +382,8 @@ async fn a_held_send_is_relayed_at_its_relay_notice_well_before_the_recovery_tur
         .expect("the relay follows the hold");
     assert!(
         relayed_after < notice_bound(),
-        "relayed {relayed_after:?} after the hold; the recovery turn relays every 30 s"
+        "relayed {relayed_after:?} after the hold; the safety pass of the relay loop comes \
+         every {RELAY_LISTEN_SAFETY_PASS_EVERY:?}"
     );
 
     let stopped = worker.stop().await;
@@ -424,10 +453,20 @@ async fn idle_worker(
     database: &TestDatabase,
     dir: &TestDir,
 ) -> (RunningWorker, String, i16, CorePool) {
+    idle_worker_of(definitions(), database, dir).await
+}
+
+/// As [`idle_worker`], for an app with the definitions `definitions`, one of
+/// them the task [`TASK_NAME`].
+async fn idle_worker_of(
+    definitions: AppDefinitions,
+    database: &TestDatabase,
+    dir: &TestDir,
+) -> (RunningWorker, String, i16, CorePool) {
     let pid_file = dir.file("child.pid");
     let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
     let manifest = parsed(&worker_document_on(database.url(), &command));
-    let worker = RunningWorker::start(manifest, definitions());
+    let worker = RunningWorker::start(manifest, definitions);
     let class = registered_class(database).await;
     let pool = session_core_pool_for_test_url(database.url(), 2);
     let opened = send_when_open(&pool, class, br#"{"n":1}"#).await;
@@ -455,7 +494,7 @@ async fn relay_delay(
 /// The relay notice of a held call is owed in the caller's transaction; the
 /// client's dispatch watches that transaction, and its commit drains the
 /// notice. No drain of the test runs: the worker relays the call at that
-/// notice, well before its safety poll and its recovery turn.
+/// notice, well before its safety poll.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_call_of_a_clients_transaction_is_relayed_at_the_notice_that_its_commit_sends() {
     let database = TestDatabase::create_empty().await;
@@ -470,7 +509,7 @@ async fn a_held_call_of_a_clients_transaction_is_relayed_at_the_notice_that_its_
     assert!(
         relayed_after < notice_bound(),
         "relayed {relayed_after:?} after the hold; the claim poll is {CLAIM_POLL_INTERVAL:?} and \
-         the recovery turn relays every 30 s"
+         the safety pass of the relay loop comes every {RELAY_LISTEN_SAFETY_PASS_EVERY:?}"
     );
 
     let stopped = worker.stop().await;
@@ -483,7 +522,7 @@ async fn a_held_call_of_a_clients_transaction_is_relayed_at_the_notice_that_its_
 /// transaction, which no client dispatch watches) keeps its relay notice
 /// owed. Each claim turn of the worker drains the owed notices of every
 /// process, so the worker relays the call at its next claim turn: within
-/// one claim poll, well before its recovery turn.
+/// one claim poll.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_call_whose_commit_no_watch_saw_is_relayed_after_the_next_claim_turn() {
     let database = TestDatabase::create_empty().await;
@@ -498,7 +537,7 @@ async fn a_held_call_whose_commit_no_watch_saw_is_relayed_after_the_next_claim_t
     assert!(
         relayed_after < bound,
         "relayed {relayed_after:?} after the hold; a claim turn drains the owed notices within \
-         {bound:?}, and the recovery turn relays every 30 s"
+         {bound:?}"
     );
 
     let stopped = worker.stop().await;
@@ -539,8 +578,8 @@ async fn is_queued(database: &TestDatabase, command_id: Uuid) -> bool {
 /// its client sends the relay notice, and no listener hears it. The next
 /// worker LISTENs the relay channel at its boot, after that notice, so no
 /// notice wakes its relay loop for this call. The loop passes once when it
-/// starts: the worker relays the call when it serves, before its first full
-/// recovery turn (one check interval after it serves).
+/// starts: the worker relays the call when it claims its first task, before
+/// the first safety pass of the loop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_held_call_whose_notice_went_out_before_the_worker_listened_is_relayed_when_its_relay_loop_starts(
 ) {
@@ -550,6 +589,7 @@ async fn a_held_call_whose_notice_went_out_before_the_worker_listened_is_relayed
     let first_stopped = first.stop().await;
     assert_stopped_clean(&first_stopped);
 
+    let waiting = send_when_open(&pool, class, br#"{"n":2}"#).await;
     let (task_run_id, client) = commit_held_send_of_a_client(database.url(), class).await;
     until_owed_notices_sent(&database).await;
     let _closed = client.close_own_pools().await;
@@ -561,22 +601,245 @@ async fn a_held_call_whose_notice_went_out_before_the_worker_listened_is_relayed
     let second_pid_file = dir.file("second.pid");
     let command = child_answering_every_run(Path::new(&second_pid_file), ANSWER);
     let manifest = parsed(&worker_document_on(database.url(), &command));
-    let check_interval = Duration::from_micros(manifest.recovery.check_interval_micros.0.get());
-    let started_from = database_now(&database).await;
     let second = RunningWorker::start(manifest, definitions());
-    let relayed_after = relay_delay(&database, &pool, task_run_id, started_from).await;
+    for run in [waiting, task_run_id] {
+        assert_eq!(ended_run(&pool, run).await.outcome, RunEndKind::Completed);
+    }
     pool.close();
+    let first_claim = claimed_at(&database, waiting).await;
+    let relayed_after = applied_at(&database, task_run_id).await - first_claim;
+    let bound = chrono::Duration::from_std(notice_bound()).expect("a bound");
     assert!(
-        relayed_after < check_interval,
-        "relayed {relayed_after:?} after the start of the worker; its first full recovery turn \
-         comes one check interval ({check_interval:?}) after it serves, and the pass at the start \
-         of its relay loop comes when it serves"
+        relayed_after < bound,
+        "relayed {relayed_after} after the first claim of the worker; the first safety pass of \
+         its relay loop comes {RELAY_LISTEN_SAFETY_PASS_EVERY:?} after the pass at the start"
     );
 
     let second_stopped = second.stop().await;
     assert_stopped_clean(&second_stopped);
     assert_nothing_left(Path::new(&first_pid_file), &[]).await;
     assert_nothing_left(Path::new(&second_pid_file), &[&database]).await;
+    database.drop().await;
+}
+
+/// The relay notice of a held call is lost: the database records no owed
+/// notice of the relay channel, so no process ever sends one. The safety pass
+/// of the relay loop relays the call.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_call_with_no_relay_notice_is_relayed_at_the_safety_pass_of_the_relay_loop() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let (worker, pid_file, class, pool) = idle_worker(&database, &dir).await;
+
+    block_the_notices_of(&database, RELAY_NOTICE_CHANNEL).await;
+    let held_from = database_now(&database).await;
+    let task_run_id = commit_held_send(&pool, class).await;
+    let relayed_after = relay_delay(&database, &pool, task_run_id, held_from).await;
+    pool.close();
+    let bound = RELAY_LISTEN_SAFETY_PASS_EVERY + notice_bound();
+    assert!(
+        relayed_after < bound,
+        "relayed {relayed_after:?} after the hold; the safety pass comes within {bound:?}"
+    );
+
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    assert_nothing_left(Path::new(&pid_file), &[&database]).await;
+    database.drop().await;
+}
+
+/// The definitions of [`definitions`], with a second task that takes a place
+/// of a run limit with room for every run of a test.
+fn definitions_with_a_limited_task() -> AppDefinitions {
+    let mut limited = task_on(LIMITED_TASK, "default");
+    limited.placement = TaskPlacement::Queued {
+        queue_name: "default".to_owned(),
+        execution_mode: ExecutionMode::Isolated,
+        run_limit: Some(RunLimitBinding {
+            limit_name: LIMIT.to_owned(),
+            scope: RunLimitScope::WholeLimit,
+        }),
+        retention: Some(RetentionKind::Period { days: 14 }),
+    };
+    let mut app = definitions();
+    app.tasks.push(limited);
+    app.run_limits = vec![RunLimitDeclaration {
+        name: LIMIT.to_owned(),
+        initial_max_open: 8,
+        place_reuse_after: None,
+        when_full: RunLimitWhenFull::Wait,
+        key_field: None,
+        scope: RunLimitScope::WholeLimit,
+    }];
+    app
+}
+
+/// A send of [`LIMITED_TASK`].
+fn limited_send(class: i16) -> TaskSendItem {
+    let mut item = TaskSendItem::new(LIMITED_TASK, class, br#"{"limited":1}"#.to_vec());
+    item.declared_run_limit = Some(DeclaredRunLimitBinding::whole(LIMIT));
+    item
+}
+
+/// A limited run takes no place of its limit in a caller's transaction: a
+/// worker arrives it at the limit after the commit. The transaction owes the
+/// notice of that arrival, and the worker claims the run at it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limited_send_of_a_callers_transaction_is_claimed_at_the_notice_of_its_arrival() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let app = definitions_with_a_limited_task();
+    let (worker, pid_file, class, pool) = idle_worker_of(app, &database, &dir).await;
+
+    let sent_from = database_now(&database).await;
+    let (task_run_id, sent) = commit_send_in_caller_tx(&pool, &limited_send(class)).await;
+    assert!(
+        matches!(sent, CallerSendOutcome::Written { .. }),
+        "an unkeyed send is written: {sent:?}"
+    );
+    send_owed_notices(&database).await;
+    let record = ended_run(&pool, task_run_id).await;
+    pool.close();
+    assert_eq!(record.outcome, RunEndKind::Completed);
+    let delay = claim_delay(&database, task_run_id, sent_from).await;
+    assert!(
+        delay < notice_bound(),
+        "claimed {delay:?} after the send; the claim poll is {CLAIM_POLL_INTERVAL:?} and the \
+         recovery turn arrives the due runs every 30 s"
+    );
+
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    assert_nothing_left(Path::new(&pid_file), &[&database]).await;
+    database.drop().await;
+}
+
+/// Sends `item`, due after one second, to a worker of `app` that has nothing
+/// else to do, and asserts that the worker claims it at its due time. No notice
+/// comes at a due time: the notice of the send goes out at once.
+async fn assert_claimed_at_its_due_time(
+    app: AppDefinitions,
+    item: impl FnOnce(i16) -> TaskSendItem,
+) {
+    const DELAY: Duration = Duration::from_secs(1);
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let (worker, pid_file, class, pool) = idle_worker_of(app, &database, &dir).await;
+
+    let mut item = item(class);
+    item.due = TaskSendDue::AfterDelay(DELAY);
+    let sent_from = database_now(&database).await;
+    let task_run_id = send_item_when_open(&pool, &item).await;
+    send_owed_notices(&database).await;
+    let record = ended_run(&pool, task_run_id).await;
+    pool.close();
+    assert_eq!(record.outcome, RunEndKind::Completed);
+    let delay = claim_delay(&database, task_run_id, sent_from).await;
+    let bound = DELAY + notice_bound();
+    assert!(
+        (DELAY..bound).contains(&delay),
+        "claimed {delay:?} after the send, due after {DELAY:?}; the safety poll is \
+         {CLAIM_POLL_INTERVAL:?}"
+    );
+
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    assert_nothing_left(Path::new(&pid_file), &[&database]).await;
+    database.drop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delayed_run_is_claimed_at_its_due_time_by_a_worker_with_nothing_else_to_do() {
+    let send = |class| TaskSendItem::new(TASK_NAME, class, br#"{"n":1}"#.to_vec());
+    assert_claimed_at_its_due_time(definitions(), send).await;
+}
+
+/// A worker arrives the run at its run limit when it is due, then claims it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_delayed_limited_run_is_claimed_at_its_due_time_by_a_worker_with_nothing_else_to_do() {
+    assert_claimed_at_its_due_time(definitions_with_a_limited_task(), limited_send).await;
+}
+
+/// Writes, in one transaction, the end notice of `count` made-up workflow runs
+/// with one made-up waiter each, and owes the notice of each change as the
+/// writer of a change does. The retention class `class` of the waiters is not
+/// read: no waiter has a run.
+async fn commit_changes_with_waiters(database: &TestDatabase, class: i16, count: usize) {
+    let ids = |count: usize| -> Vec<Uuid> {
+        (0..count)
+            .map(|_| mint_workflow_id().expect("a run id"))
+            .collect()
+    };
+    let (targets, waiters) = (ids(count), ids(count));
+    let mut client = database.connect().await;
+    let transaction = client.transaction().await.expect("begin");
+    let _registered = transaction
+        .execute(
+            "INSERT INTO horsies.horsies_run_change_waiters ( \
+                 target_id, waiter_run_id, waiter_step_seq, value_name_id, seen_state_change_seq, \
+                 seen_publish_count, waiter_retention_class_id, target_kind, fact_kind \
+             ) \
+             SELECT c.target, c.waiter, 1, 0, NULL, NULL, $3, 2, 1 \
+             FROM unnest($1::uuid[], $2::uuid[]) AS c(target, waiter)",
+            &[&targets, &waiters, &class],
+        )
+        .await
+        .expect("the waiter rows");
+    let _noticed = transaction
+        .execute(
+            "INSERT INTO horsies.horsies_run_change_notices ( \
+                 target_id, noticed_at, value_name_id, target_kind, fact_kind \
+             ) \
+             SELECT target, now(), 0, 2, 1 FROM unnest($1::uuid[]) AS target",
+            &[&targets],
+        )
+        .await
+        .expect("the change notices");
+    let _owed = transaction
+        .execute(
+            "SELECT horsies.horsies_owe_run_change(target) FROM unnest($1::uuid[]) AS target",
+            &[&targets],
+        )
+        .await
+        .expect("the owed notices");
+    transaction.commit().await.expect("commit");
+}
+
+/// Many runs change at once, and a run waits for each change: more changes
+/// than one pass takes. The worker delivers all of them at the notice of the
+/// changes, pass after pass, well before its poll.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_waiters_of_more_changes_than_one_pass_takes_are_woken_at_the_notice_of_the_changes() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let (worker, pid_file, class, pool) = idle_worker(&database, &dir).await;
+    pool.close();
+
+    let changes = 3 * CHANGE_NOTICE_BATCH;
+    commit_changes_with_waiters(&database, class, changes).await;
+    send_owed_notices(&database).await;
+    until(
+        "the worker delivers every change at the notice",
+        notice_bound(),
+        || async {
+            let left: i64 = database
+                .client()
+                .query_one(
+                    "SELECT (SELECT count(*) FROM horsies.horsies_run_change_waiters) \
+                          + (SELECT count(*) FROM horsies.horsies_run_change_notices)",
+                    &[],
+                )
+                .await
+                .expect("read the waiters and the change notices")
+                .get(0);
+            left == 0
+        },
+    )
+    .await;
+
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    assert_nothing_left(Path::new(&pid_file), &[&database]).await;
     database.drop().await;
 }
 
@@ -636,28 +899,28 @@ enum StopNotice {
     NeverOwed,
 }
 
-/// The name of the trigger that refuses the owed notice of a stop.
-const BLOCK_STOP_NOTICE_TRIGGER: &str = "horsies_test_block_stop_notice";
+/// The name of the trigger that refuses the owed notices of a channel.
+const BLOCK_NOTICES_TRIGGER: &str = "horsies_test_block_notices";
 
-/// Installs on `database` a trigger that drops each owed notice of the stop
-/// channel before it is recorded in the outbox, so that the notice of a stop
-/// is never sent by any drain. Every other owed notice is recorded as before.
-async fn block_the_stop_notice(database: &TestDatabase) {
+/// Installs on `database` a trigger that drops each owed notice of `channel`
+/// before it is recorded in the outbox, so that no drain ever sends a notice
+/// of that channel. Every other owed notice is recorded as before.
+async fn block_the_notices_of(database: &TestDatabase, channel: &str) {
     let client = database.connect().await;
     client
         .batch_execute(&format!(
-            "CREATE FUNCTION horsies.{BLOCK_STOP_NOTICE_TRIGGER}() RETURNS trigger \
+            "CREATE FUNCTION horsies.{BLOCK_NOTICES_TRIGGER}() RETURNS trigger \
                  LANGUAGE plpgsql AS $$ \
              BEGIN \
-                 IF NEW.channel = '{CANCEL_CHANNEL}' THEN RETURN NULL; END IF; \
+                 IF NEW.channel = '{channel}' THEN RETURN NULL; END IF; \
                  RETURN NEW; \
              END $$; \
-             CREATE TRIGGER {BLOCK_STOP_NOTICE_TRIGGER} BEFORE INSERT \
+             CREATE TRIGGER {BLOCK_NOTICES_TRIGGER} BEFORE INSERT \
                  ON horsies.horsies_notice_outbox \
-                 FOR EACH ROW EXECUTE FUNCTION horsies.{BLOCK_STOP_NOTICE_TRIGGER}();"
+                 FOR EACH ROW EXECUTE FUNCTION horsies.{BLOCK_NOTICES_TRIGGER}();"
         ))
         .await
-        .expect("install the trigger that refuses the owed notice of a stop");
+        .unwrap_or_else(|error| panic!("refuse the owed notices of {channel}: {error}"));
 }
 
 /// The owed notices of the stop channel that the outbox holds.
@@ -696,7 +959,7 @@ where
     let task_run_id = send_until_taken(database, &pool, class, pid_file).await;
     match notice {
         StopNotice::Owed => {}
-        StopNotice::NeverOwed => block_the_stop_notice(database).await,
+        StopNotice::NeverOwed => block_the_notices_of(database, CANCEL_CHANNEL).await,
     }
     request_stop(&pool, class, task_run_id).await;
     between().await;

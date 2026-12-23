@@ -10,6 +10,8 @@
 //!   NOTIFY on [`APP_OUTBOX_NOTICE_CHANNEL`] with the database name as the
 //!   payload, in the caller's transaction, so it arrives at the commit only.
 //!   A database whose relay polls sends none.
+//! - Beside the outbox table stands `horsies_app_outbox_owner`, whose one row
+//!   names the horsies installation that relays the calls (`super::owner`).
 
 #![deny(
     clippy::too_many_lines,
@@ -82,17 +84,25 @@ const NOTIFYING_INSERT_PARAMETERS: &[ParameterType] = &[
 pub(crate) struct AppOutboxStatements {
     pub(crate) create_table: TypedStatement,
     pub(crate) create_queued_index: TypedStatement,
+    pub(crate) create_owner_table: TypedStatement,
+    /// The installation that the outbox belongs to.
+    pub(crate) read_owner: TypedStatement,
+    /// Writes the installation `$1` as the owner of an outbox that has none.
+    pub(crate) take_owner: TypedStatement,
     pub(crate) check_table: TypedStatement,
     /// The insert of one call under the shared call lock; with the NOTIFY
     /// when the relay listens.
     pub(crate) insert: TypedStatement,
     pub(crate) probe_row: TypedStatement,
-    /// The first page of a relay pass: the oldest rows, and the database
-    /// time of the read (the pass reads no row queued after it).
+    /// The first page of a relay pass: the oldest rows, the database time of
+    /// the read (the pass reads no row queued after it), and the owner of the
+    /// outbox.
     pub(crate) fetch_first_page: TypedStatement,
     /// A later page of a relay pass: the rows after the last row the pass
     /// read, queued at or before the time of its first read.
     pub(crate) fetch_page_after: TypedStatement,
+    /// Whether a row that can make one workflow run is queued.
+    pub(crate) start_is_queued: TypedStatement,
     pub(crate) delete_row: TypedStatement,
 }
 
@@ -159,14 +169,15 @@ impl AppOutbox {
         self.notice
     }
 
-    /// The DDL that creates the outbox table and its queue index in the
-    /// schema, each statement idempotent, for an installer that runs SQL
+    /// The DDL that creates the outbox table, its queue index and its owner
+    /// table in the schema, each statement idempotent, for an installer that runs SQL
     /// text. The schema must exist. Pure.
     pub fn install_sql(&self) -> String {
         format!(
-            "{};\n{};",
+            "{};\n{};\n{};",
             self.statements.create_table.sql(),
-            self.statements.create_queued_index.sql()
+            self.statements.create_queued_index.sql(),
+            self.statements.create_owner_table.sql()
         )
     }
 
@@ -180,9 +191,30 @@ fn table_in(schema: &OutboxSchema) -> String {
     format!("{}.horsies_app_outbox", schema.quoted())
 }
 
+/// The name of the owner table in `schema`, the schema quoted. Pure.
+fn owner_table_in(schema: &OutboxSchema) -> String {
+    format!("{}.horsies_app_outbox_owner", schema.quoted())
+}
+
+/// The statement that creates the owner table `owner`: at most one row. Pure.
+fn create_owner_table_statement(owner: &str) -> TypedStatement {
+    TypedStatement::with_text(
+        "ensure_app_outbox_owner_table",
+        format!(
+            "CREATE TABLE IF NOT EXISTS {owner} (\n    \
+             only_row boolean NOT NULL DEFAULT true,\n    \
+             installation_id uuid NOT NULL,\n    \
+             CONSTRAINT horsies_app_outbox_owner_pkey PRIMARY KEY (only_row),\n    \
+             CONSTRAINT horsies_app_outbox_owner_one_row CHECK (only_row)\n)"
+        ),
+        &[],
+    )
+}
+
 /// The statements of the outbox table in `schema`. Pure.
 fn statements_of(schema: &OutboxSchema, notice: OutboxNotice) -> AppOutboxStatements {
     let table = table_in(schema);
+    let owner = owner_table_in(schema);
     AppOutboxStatements {
         create_table: TypedStatement::with_text(
             "ensure_app_outbox_table",
@@ -209,6 +241,20 @@ fn statements_of(schema: &OutboxSchema, notice: OutboxNotice) -> AppOutboxStatem
             ),
             &[],
         ),
+        create_owner_table: create_owner_table_statement(&owner),
+        read_owner: TypedStatement::with_text(
+            "read_app_outbox_owner",
+            format!("SELECT installation_id FROM {owner}"),
+            &[],
+        ),
+        take_owner: TypedStatement::with_text(
+            "take_app_outbox_owner",
+            format!(
+                "INSERT INTO {owner} (installation_id) VALUES ($1) \
+                 ON CONFLICT (only_row) DO NOTHING RETURNING installation_id"
+            ),
+            &[ParameterType::Uuid],
+        ),
         check_table: TypedStatement::with_text(
             "outbox_check_table_exists",
             format!("SELECT 1 AS present FROM {table} LIMIT 0"),
@@ -220,8 +266,9 @@ fn statements_of(schema: &OutboxSchema, notice: OutboxNotice) -> AppOutboxStatem
             format!("SELECT 1 AS present FROM {table} WHERE command_id = $1"),
             &[ParameterType::Uuid],
         ),
-        fetch_first_page: fetch_first_page_statement(&table),
+        fetch_first_page: fetch_first_page_statement(&table, &owner),
         fetch_page_after: fetch_page_after_statement(&table),
+        start_is_queued: start_is_queued_statement(&table),
         delete_row: TypedStatement::with_text(
             "relay_delete_app_outbox_row",
             format!("DELETE FROM {table} WHERE command_id = $1"),
@@ -231,13 +278,15 @@ fn statements_of(schema: &OutboxSchema, notice: OutboxNotice) -> AppOutboxStatem
 }
 
 /// The first page read of a relay pass on `table`: the oldest rows of caller
-/// command kinds 1 to 8 (`$1`: the page size), and the database time of the
-/// read (`read_at`). Pure.
-fn fetch_first_page_statement(table: &str) -> TypedStatement {
+/// command kinds 1 to 8 (`$1`: the page size), the database time of the read
+/// (`read_at`), and the installation in the owner table `owner`
+/// (`owner_installation_id`; NULL when it holds none). Pure.
+fn fetch_first_page_statement(table: &str, owner: &str) -> TypedStatement {
     TypedStatement::with_text(
         "relay_fetch_app_outbox_first_page",
         format!(
-            "SELECT command_id, queued_at, kind, payload, now() AS read_at \
+            "SELECT command_id, queued_at, kind, payload, now() AS read_at, \
+                    (SELECT o.installation_id FROM {owner} o) AS owner_installation_id \
              FROM {table} \
              WHERE kind IN (1, 2, 3, 4, 5, 6, 7, 8) \
              ORDER BY queued_at ASC, command_id ASC \
@@ -268,6 +317,35 @@ fn fetch_page_after_statement(table: &str) -> TypedStatement {
             ParameterType::Uuid,
             ParameterType::Timestamptz,
         ],
+    )
+}
+
+/// Whether a row of `table` that can make the workflow run `$1` is queued. A
+/// start, a signal-or-start and a rerun have the id of their run as their
+/// command id. A start batch holds the 16 bytes of the id of each of its runs
+/// in its payload: the statement searches the oldest `$2` batches, and answers
+/// `true` when at least that many are queued. Pure.
+fn start_is_queued_statement(table: &str) -> TypedStatement {
+    TypedStatement::with_text(
+        "relay_start_is_in_app_outbox",
+        format!(
+            "SELECT CASE \
+                 WHEN EXISTS ( \
+                     SELECT 1 FROM {table} s WHERE s.command_id = $1 AND s.kind IN (1, 5, 8) \
+                 ) THEN true \
+                 ELSE ( \
+                     SELECT count(*) >= $2 \
+                            OR coalesce(bool_or(position(uuid_send($1) IN b.payload) > 0), false) \
+                     FROM ( \
+                         SELECT q.payload FROM {table} q \
+                         WHERE q.kind = 6 \
+                         ORDER BY q.queued_at ASC \
+                         LIMIT $2 \
+                     ) AS b \
+                 ) \
+             END AS start_is_queued"
+        ),
+        &[ParameterType::Uuid, ParameterType::Int8],
     )
 }
 
@@ -338,11 +416,15 @@ mod tests {
         for statement in [
             &statements.create_table,
             &statements.create_queued_index,
+            &statements.create_owner_table,
+            &statements.read_owner,
+            &statements.take_owner,
             &statements.check_table,
             &statements.insert,
             &statements.probe_row,
             &statements.fetch_first_page,
             &statements.fetch_page_after,
+            &statements.start_is_queued,
             &statements.delete_row,
         ] {
             assert!(

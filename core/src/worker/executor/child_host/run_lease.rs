@@ -6,7 +6,9 @@
 //!   receipt plus its `remaining_ms`, on the monotonic clock.
 //! - The serve loop counts the runs that the child holds ([`HeldRuns`]):
 //!   from the moment it takes a run frame until the end of the run is
-//!   queued (a shared seat), or until the run returned (an isolated run).
+//!   queued (a shared seat), or until the run returned (an isolated run). A
+//!   run or a wake-up whose work did not stop counts until the process ends:
+//!   the child reported it as stuck, its work can still run, and no end follows.
 //! - The watch thread reads both every [`LEASE_WATCH_TICK`]. When the lease
 //!   ended while the child holds a run, it ends the process with
 //!   [`RUN_LEASE_ENDED_EXIT_CODE`]: every run of the child ends with it.
@@ -147,6 +149,15 @@ impl HeldRuns {
 
 /// One run counted in [`HeldRuns`]; dropping it frees the count.
 pub(super) struct HeldRun(Arc<AtomicUsize>);
+
+impl HeldRun {
+    /// Keeps the run counted until the process ends. Work of the run did not
+    /// stop and can still run: the parent kills the child, and the run lease
+    /// ends the child when the parent cannot.
+    pub(super) fn keep_until_the_process_ends(self) {
+        std::mem::forget(self);
+    }
+}
 
 impl Drop for HeldRun {
     fn drop(&mut self) {

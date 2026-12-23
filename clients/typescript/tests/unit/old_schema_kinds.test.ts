@@ -88,13 +88,13 @@ describe("objects, arrays and members", () => {
   it("a member named __proto__ is refused as a member that the schema does not name, and sets no prototype", () => {
     assert.equal(
       decodeRefusal(Record, '{"a":1,"__proto__":{"polluted":true}}'),
-      "$.__proto__: expected no member: the schema names a, b",
+      "$[entry 1]: expected no member: the schema names a, b",
     );
     assert.equal(({} as Record<string, unknown>)["polluted"], undefined);
   });
 
   it("a repeated key is refused at decode, as the strict read rule of the core refuses it", () => {
-    assert.equal(decodeRefusal(Record, '{"a":1,"a":2}'), 'a repeated member name "a"');
+    assert.equal(decodeRefusal(Record, '{"a":1,"a":2}'), "a repeated member name at character 7");
   });
 });
 

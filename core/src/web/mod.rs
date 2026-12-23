@@ -5,22 +5,35 @@
 
 mod app;
 mod auth;
+mod child_exits;
 mod codec;
 mod commands;
 mod common;
+mod event_json;
 mod feed_stream;
+mod fleet_now;
 mod fleet_route;
 mod handler;
+mod limit_keys;
+mod limit_load;
+mod name_list;
 mod ops_routes;
+mod recent_tasks;
 mod refusal_answer;
 mod routes;
 mod run_filters;
+mod run_history;
+mod run_parts;
+mod schedule_fires;
 mod schema;
 mod spa;
+mod started_by;
+mod step_timing;
 mod time_text;
 mod trace_link;
 mod view;
 mod worker_facts;
+mod worker_load;
 
 pub use auth::{INTENT_HEADER, INTENT_VALUE};
 /// The body type of the handler's request and response parts, from the
@@ -49,10 +62,40 @@ mod action_tests;
 mod db_tests;
 
 #[cfg(test)]
+mod limit_reads_tests;
+
+#[cfg(test)]
+mod read_count_tests;
+
+#[cfg(test)]
+mod recent_tasks_tests;
+
+#[cfg(test)]
+mod run_history_tests;
+
+#[cfg(test)]
+mod schedule_fires_tests;
+
+#[cfg(test)]
+mod started_by_tests;
+
+#[cfg(test)]
+mod step_timing_tests;
+
+#[cfg(test)]
+mod step_view_tests;
+
+#[cfg(test)]
 mod schema_gate_tests;
 
 #[cfg(test)]
 mod fleet_tests;
 
 #[cfg(test)]
+mod page_contract_tests;
+
+#[cfg(test)]
 mod read_suite_tests;
+
+#[cfg(test)]
+mod run_detail_tests;

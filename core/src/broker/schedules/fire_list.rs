@@ -42,6 +42,7 @@ use super::{
     LOOKUP_SCHEDULE_NAME, RELEASE_SAVEPOINT_LEAF_PROBE, ROLLBACK_SAVEPOINT_LEAF_PROBE,
     SAVEPOINT_LEAF_PROBE, SCHEDULE_CHECKOUT_TAG, SCHEDULE_CURSOR_VERSION,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::repeat::{BinaryReader, PageCursorText, TextFormError, TextFormKind};
 use crate::catalog::{RunEndKind, TaskRunStateCode, WorkflowRunState, WorkflowRunStateCode};
 use crate::core::history::ddl::classes::class_partition_name;
@@ -49,7 +50,7 @@ use crate::core::history::ddl::runtime_names::period_leaf_name;
 use crate::core::history::periods::boundary_uuid_from_millis;
 use crate::core::history::reads::{validate_page_size, PageRequestError};
 use crate::core::lifecycle::AttemptQueueState;
-use crate::db::{CorePool, IsolationLevel, ParameterType, Row, TypedStatement};
+use crate::db::{CorePool, IsolationLevel, ParameterType, Row, SqlIdentifier, TypedStatement};
 
 /// The list tag of a fire list cursor's text form.
 const SCHEDULE_FIRES_CURSOR_LIST_TAG: u8 = 3;
@@ -585,21 +586,13 @@ struct RunLeaf {
 
 impl RunLeaf {
     /// The leaf of `table` (`horsies_task_runs`, `horsies_task_run_ends` or
-    /// `horsies_workflow_runs`) for this class and span.
+    /// `horsies_workflow_runs`) for this class and span. Pure.
     ///
-    /// Panics on a class id that makes no leaf name: the retention classes
-    /// table holds positive ids only.
-    fn name(&self, table: &str) -> String {
-        let name = match self.span {
+    /// Errors: the class id makes no leaf name.
+    fn name(&self, table: &str) -> Result<SqlIdentifier, ContractBreach> {
+        match self.span {
             LeafSpan::Period { lower_date } => period_leaf_name(table, self.class_id, lower_date),
             LeafSpan::Forever => class_partition_name(table, self.class_id),
-        };
-        match name {
-            Ok(name) => name.as_str().to_owned(),
-            Err(cause) => panic!(
-                "the fire list: class {} of {table} makes no leaf name: {cause}",
-                self.class_id
-            ),
         }
     }
 }
@@ -667,10 +660,10 @@ async fn fired_runs_in(
     let mut entries = Vec::new();
     for leaf in leaves {
         let (statement, sql) = match family {
-            RetentionFamily::Task => ("schedules_list_fires_task_leaf", task_leaf_sql(&leaf)),
+            RetentionFamily::Task => ("schedules_list_fires_task_leaf", task_leaf_sql(&leaf)?),
             RetentionFamily::Workflow => (
                 "schedules_list_fires_workflow_leaf",
-                workflow_leaf_sql(&leaf),
+                workflow_leaf_sql(&leaf)?,
             ),
         };
         let leaf_read = LeafRead {
@@ -693,9 +686,11 @@ async fn fired_runs_in(
 }
 
 /// The fired task runs of one leaf: the run, its task name, its live attempt
-/// state and its end.
-fn task_leaf_sql(leaf: &RunLeaf) -> String {
-    format!(
+/// state and its end. Pure.
+///
+/// Errors: as [`RunLeaf::name`].
+fn task_leaf_sql(leaf: &RunLeaf) -> Result<String, ContractBreach> {
+    Ok(format!(
         "SELECT t.id, t.retention_class_id, t.task_name_id, tn.name AS task_name, t.fired_by, \
                 t.fire_command_id, t.skipped_before, t.sent_at, \
                 horsies.horsies_uuid_time(t.id) AS fire_time, q.state AS live_state, \
@@ -709,15 +704,17 @@ fn task_leaf_sql(leaf: &RunLeaf) -> String {
            AND ($3::uuid IS NULL OR t.id >= $3) AND ($4::uuid IS NULL OR t.id < $4) \
          ORDER BY t.id DESC \
          LIMIT $5",
-        runs = leaf.name("horsies_task_runs"),
-        ends = leaf.name("horsies_task_run_ends"),
-    )
+        runs = leaf.name("horsies_task_runs")?,
+        ends = leaf.name("horsies_task_run_ends")?,
+    ))
 }
 
 /// The fired root workflow runs of one leaf: the run, its workflow version
-/// and its state.
-fn workflow_leaf_sql(leaf: &RunLeaf) -> String {
-    format!(
+/// and its state. Pure.
+///
+/// Errors: as [`RunLeaf::name`].
+fn workflow_leaf_sql(leaf: &RunLeaf) -> Result<String, ContractBreach> {
+    Ok(format!(
         "SELECT r.id, r.retention_class_id, r.workflow_version_id, wf.name AS workflow_name, \
                 wv.version, r.fired_by, r.fire_command_id, r.skipped_before, r.started_at, \
                 horsies.horsies_uuid_time(r.id) AS fire_time, r.state, r.ended_at \
@@ -728,8 +725,8 @@ fn workflow_leaf_sql(leaf: &RunLeaf) -> String {
            AND ($3::uuid IS NULL OR r.id >= $3) AND ($4::uuid IS NULL OR r.id < $4) \
          ORDER BY r.id DESC \
          LIMIT $5",
-        runs = leaf.name("horsies_workflow_runs"),
-    )
+        runs = leaf.name("horsies_workflow_runs")?,
+    ))
 }
 
 /// One leaf statement of a page.
@@ -794,22 +791,26 @@ async fn read_leaf_rows_in(
     Ok(found)
 }
 
-/// Who fired the run `run`, from its stored pair.
+/// Who fired the run `run`, from its stored pair. Pure.
 ///
-/// Panics on a pair outside the run table's CHECK `fire_by_origin`.
-fn fire_issuer(run: Uuid, fired_by: i16, fire_command_id: Option<Uuid>) -> FireIssuer {
+/// Errors: a pair outside the CHECK `fire_by_origin` of the run table.
+fn fire_issuer(
+    run: Uuid,
+    fired_by: i16,
+    fire_command_id: Option<Uuid>,
+) -> Result<FireIssuer, ContractBreach> {
     match (
         super::ScheduleFiredBy::from_db_code(fired_by),
         fire_command_id,
     ) {
-        (Some(super::ScheduleFiredBy::Scheduler), None) => FireIssuer::Scheduler,
+        (Some(super::ScheduleFiredBy::Scheduler), None) => Ok(FireIssuer::Scheduler),
         (Some(super::ScheduleFiredBy::FireSlotCommand), Some(command_id)) => {
-            FireIssuer::Command { command_id }
+            Ok(FireIssuer::Command { command_id })
         }
-        (found, command) => panic!(
-            "fired run {run} has fired_by {fired_by} ({found:?}) with fire command {command:?}, \
-             outside its CHECK"
-        ),
+        (found, command) => Err(ContractBreach::impossible(
+            format!("fired run {run}"),
+            format!("it has fired_by {fired_by} ({found:?}) with the fire command {command:?}"),
+        )),
     }
 }
 
@@ -822,7 +823,7 @@ fn task_entry(row: &Row, statement: &'static str) -> Result<ScheduleFireEntry, S
         col_unnamed(row, statement, "live_state")?,
         col_unnamed(row, statement, "end_outcome")?,
         col_unnamed(row, statement, "ended_at")?,
-    );
+    )?;
     Ok(ScheduleFireEntry {
         fire_time: col_unnamed(row, statement, "fire_time")?,
         kind: ScheduleFireEntryKind::FiredTaskRun {
@@ -834,7 +835,7 @@ fn task_entry(row: &Row, statement: &'static str) -> Result<ScheduleFireEntry, S
                 task_run_id,
                 fired_by,
                 col_unnamed(row, statement, "fire_command_id")?,
-            ),
+            )?,
             skipped_before: col_unnamed(row, statement, "skipped_before")?,
             sent_at: col_unnamed(row, statement, "sent_at")?,
             state,
@@ -843,32 +844,34 @@ fn task_entry(row: &Row, statement: &'static str) -> Result<ScheduleFireEntry, S
 }
 
 /// The state of a fired task run: ended by its end row; otherwise by its
-/// attempt queue entry, waiting when it has none.
+/// attempt queue entry, waiting when it has none. Pure.
 ///
-/// Panics on a code or a pair outside the CHECKs of the queue and end rows.
+/// Errors: a code or a pair outside the CHECKs of the queue and end rows.
 fn fired_task_run_state(
     task_run: Uuid,
     live_state: Option<i16>,
     end_outcome: Option<i16>,
     ended_at: Option<DateTime<Utc>>,
-) -> FiredRunState<TaskRunStateCode> {
+) -> Result<FiredRunState<TaskRunStateCode>, ContractBreach> {
+    let run = format!("task run {task_run}");
     match (end_outcome, ended_at) {
         (Some(outcome), Some(ended_at)) => {
-            let Some(end_kind) = RunEndKind::from_db_code(outcome) else {
-                panic!("task run {task_run} has the end outcome {outcome}, outside its CHECK")
-            };
-            return FiredRunState::Ended { end_kind, ended_at };
+            let end_kind = RunEndKind::from_db_code(outcome)
+                .ok_or_else(|| ContractBreach::outside_its_set(&run, "end outcome", outcome))?;
+            return Ok(FiredRunState::Ended { end_kind, ended_at });
         }
         (None, None) => {}
-        (outcome, at) => panic!(
-            "task run {task_run} has the end outcome {outcome:?} and end time {at:?}, outside \
-             the NOT NULL columns of its end row"
-        ),
+        (outcome, at) => {
+            return Err(ContractBreach::impossible(
+                run,
+                format!("it has the end outcome {outcome:?} with the end time {at:?}"),
+            ))
+        }
     }
     let Some(code) = live_state else {
-        return FiredRunState::Open {
+        return Ok(FiredRunState::Open {
             state_code: TaskRunStateCode::Waiting,
-        };
+        });
     };
     let state_code = match AttemptQueueState::from_db_code(code) {
         Some(
@@ -880,9 +883,9 @@ fn fired_task_run_state(
         Some(AttemptQueueState::Begun) => TaskRunStateCode::Running,
         Some(AttemptQueueState::Parked) => TaskRunStateCode::WaitsForWorkflowRun,
         Some(AttemptQueueState::StopRequested) => TaskRunStateCode::Cancelling,
-        None => panic!("task run {task_run} has the attempt state {code}, outside its CHECK"),
+        None => return Err(ContractBreach::outside_its_set(run, "attempt state", code)),
     };
-    FiredRunState::Open { state_code }
+    Ok(FiredRunState::Open { state_code })
 }
 
 /// The entry of one row of a workflow leaf statement.
@@ -893,7 +896,7 @@ fn workflow_entry(row: &Row, statement: &'static str) -> Result<ScheduleFireEntr
         workflow_run_id,
         col_unnamed(row, statement, "state")?,
         col_unnamed(row, statement, "ended_at")?,
-    );
+    )?;
     Ok(ScheduleFireEntry {
         fire_time: col_unnamed(row, statement, "fire_time")?,
         kind: ScheduleFireEntryKind::FiredWorkflowRun {
@@ -906,7 +909,7 @@ fn workflow_entry(row: &Row, statement: &'static str) -> Result<ScheduleFireEntr
                 workflow_run_id,
                 fired_by,
                 col_unnamed(row, statement, "fire_command_id")?,
-            ),
+            )?,
             skipped_before: col_unnamed(row, statement, "skipped_before")?,
             started_at: col_unnamed(row, statement, "started_at")?,
             state,
@@ -914,26 +917,26 @@ fn workflow_entry(row: &Row, statement: &'static str) -> Result<ScheduleFireEntr
     })
 }
 
-/// The state of a fired workflow run from its stored state and end time.
+/// The state of a fired workflow run from its stored state and end time. Pure.
 ///
-/// Panics on a code or a pair outside the run table's CHECKs.
+/// Errors: a code or a pair outside the CHECKs of the run table.
 fn fired_workflow_run_state(
     run: Uuid,
     stored: i16,
     ended_at: Option<DateTime<Utc>>,
-) -> FiredRunState<WorkflowRunStateCode> {
-    let Some(state) = WorkflowRunState::from_db_code(stored) else {
-        panic!("workflow run {run} has the state {stored}, outside its CHECK")
-    };
+) -> Result<FiredRunState<WorkflowRunStateCode>, ContractBreach> {
+    let run = format!("workflow run {run}");
+    let state = WorkflowRunState::from_db_code(stored)
+        .ok_or_else(|| ContractBreach::outside_its_set(&run, "state", stored))?;
     match (state.end_kind(), ended_at) {
-        (Some(end_kind), Some(ended_at)) => FiredRunState::Ended { end_kind, ended_at },
-        (None, None) => FiredRunState::Open {
+        (Some(end_kind), Some(ended_at)) => Ok(FiredRunState::Ended { end_kind, ended_at }),
+        (None, None) => Ok(FiredRunState::Open {
             state_code: state.state_code(),
-        },
-        (end, at) => panic!(
-            "workflow run {run} has the state {stored} (end {end:?}) with the end time {at:?}, \
-             outside its CHECK end_time_by_state"
-        ),
+        }),
+        (end, at) => Err(ContractBreach::impossible(
+            run,
+            format!("it is in the state {stored} (end {end:?}) with the end time {at:?}"),
+        )),
     }
 }
 
@@ -960,13 +963,13 @@ async fn refused_fires_in(
     for row in &rows {
         let fire_time: DateTime<Utc> = get(row, &LIST_SCHEDULE_FIRE_REFUSALS, "fire_time")?;
         let cause_code: i16 = get(row, &LIST_SCHEDULE_FIRE_REFUSALS, "refusal_cause")?;
-        let Some(cause) = ScheduleRefusalCause::from_db_code(cause_code) else {
-            panic!(
-                "the refused fire of schedule {} at {fire_time} has the cause {cause_code}, \
-                 outside its CHECK",
+        let cause = ScheduleRefusalCause::from_db_code(cause_code).ok_or_else(|| {
+            let fire = format!(
+                "the refused fire of schedule {} at {fire_time}",
                 read.schedule_name_id
-            )
-        };
+            );
+            ContractBreach::outside_its_set(fire, "refusal cause", cause_code)
+        })?;
         entries.push(ScheduleFireEntry {
             fire_time,
             kind: ScheduleFireEntryKind::Refused {

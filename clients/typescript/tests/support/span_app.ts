@@ -29,7 +29,7 @@ const ChainedValue = h.object({ upstream: NumberValue });
 export const SpanRejected = defineError("SPAN_REJECTED", h.object({ why: h.string() }));
 
 const TASK_TIMEOUT = Duration.seconds(2);
-const BODY_WAIT_MS = 60_000;
+const STOP_POLL_MS = 50;
 const COMPLETE_TIMEOUT = Duration.seconds(30);
 
 export const spanIsolatedValue = defineTask({
@@ -93,7 +93,7 @@ export const spanAsyncThrows = defineTask({
   retention: Retention.days(7),
 });
 
-/** Outlives its deadline in a shared child: the child ends the attempt at the deadline. */
+/** Outlives its deadline in a shared child and returns at the stop request: the child ends the attempt as a timeout. */
 export const spanAsyncHolds = defineTask({
   name: "span_async_holds",
   input: NumberValue,
@@ -141,8 +141,10 @@ export const definitions = Definitions({
     implement(spanAsyncThrows, async () => {
       throw new Error("the body threw");
     }),
-    implement(spanAsyncHolds, async (_attempt, input) => {
-      await sleep(BODY_WAIT_MS);
+    implement(spanAsyncHolds, async (attempt, input) => {
+      while (attempt.stopRequest().kind === "NO_STOP_REQUEST") {
+        await sleep(STOP_POLL_MS);
+      }
 
       return ok({ n: input.n });
     }),

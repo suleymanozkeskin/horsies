@@ -544,7 +544,8 @@ async fn mix_03_a_run_ending_by_its_deadline_has_no_idle_wake_ups() {
     let idle: Vec<_> = wake_up_ends(&events)
         .into_iter()
         .filter(|(_, steps_recorded, ended_how)| {
-            *steps_recorded == 0 && *ended_how == WakeUpEndCode::Suspended
+            *steps_recorded == 0
+                && matches!(ended_how, WakeUpEndCode::Suspended | WakeUpEndCode::ReArmed)
         })
         .collect();
     assert!(

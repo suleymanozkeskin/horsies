@@ -13,6 +13,9 @@
     clippy::unused_result_ok
 )]
 
+mod ending_runs;
+mod no_isolated_child;
+
 use std::time::Duration;
 
 use serde_json::json;
@@ -22,14 +25,17 @@ use super::exit_tests::{count_of, recorded_pids, send_tasks, until_count};
 #[cfg(feature = "metrics-endpoint")]
 use super::metrics_scrape::free_port;
 use super::metrics_scrape::get;
+use super::own_stop_served_tests::until_serving;
 use super::serve_tests::{assert_stopped_clean, RunningWorker};
 use super::test_child::loss_bodies::{
-    ABORT_ONCE_STEP_FLOW, BLOCKING_STEP_FLOW, BLOCKING_TASK, INLINE_ABORT_ONCE_FLOW, INLINE_TASK,
-    NEIGHBOUR_BLOCKING_TASK, STUCK_ONCE_FLOW, TIMEOUT_ONCE_STEP_FLOW, TIMEOUT_ONCE_TASK,
+    ABORT_ONCE_STEP_FLOW, BLOCKING_STEP_FLOW, BLOCKING_TASK, INLINE_ABORT_ONCE_FLOW,
+    INLINE_STUCK_ONCE_FLOW, INLINE_TASK, NEIGHBOUR_BLOCKING_TASK, RETRIES_A_LOSS_AT_THE_SHUTDOWN,
+    STUCK_ONCE_FLOW, STUCK_ONCE_TASK, TIMEOUT_ONCE_STEP_FLOW, TIMEOUT_ONCE_TASK,
 };
 use super::test_child::{
-    core_test_child_command, recorded_child_pids, ABORT_ONCE_TASK, CRASH_ONCE_FLOW, ECHO_TASK,
-    FLOW_OUTPUT, LEAF_FLOW, PAUSE_TASK,
+    core_test_child_command, hold_the_later_boots, recorded_child_pids,
+    stop_the_host_core_of_the_children, ABORT_ONCE_TASK, CRASH_ONCE_FLOW, ECHO_TASK, FLOW_OUTPUT,
+    LEAF_FLOW, PAUSE_TASK,
 };
 use super::tests::{
     definitions, ended_run, parsed, registered_class, until, worker_manifest_on, BOOT_WAIT,
@@ -54,9 +60,11 @@ use crate::broker::owed_notices::{drain_run, DrainRunEnd, RunDeadline};
 use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, RegistrationRequest,
-    TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowForm,
+    TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowForm, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
 };
-use crate::broker::workflow_reads::{read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail};
+use crate::broker::workflow_reads::{
+    read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation,
+};
 use crate::catalog::{ChildProcessExitKind, RunEndKind, SeatEndCode, WorkflowRunState};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::history::reads::detail::DecodedValue;
@@ -385,7 +393,8 @@ async fn a_transient_probe_failure_after_a_wake_up_claim_does_not_strand_the_wak
 /// A keep-for-fresh-confirmation whose COMMIT reply is lost is not
 /// stranded: its resend answers `LOST_CLAIM` under the new generation, and
 /// the worker reconciles the entry back to its `ISOLATED` route on the same
-/// healthy worker without a listener reconnect or a reaper pass.
+/// healthy worker without a listener reconnect or a reaper pass. The worker has
+/// no isolated child, so it starts one on demand for the run that waits there.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_lost_keep_commit_reply_does_not_strand_the_wake_up() {
     let database = TestDatabase::create_empty().await;
@@ -409,14 +418,16 @@ async fn a_lost_keep_commit_reply_does_not_strand_the_wake_up() {
     std::fs::write(&flag, b"").expect("write the crash flag");
     let input = json!({ "crash_flag": flag }).to_string();
     let run = start_when_open(&pool, CRASH_ONCE_FLOW, class, input.as_bytes()).await;
-    let waiting_isolated = (
-        Some((1, ExecutionMode::Isolated.to_db_code())),
-        vec![SeatEndCode::LostInReusedChildProcess],
+    let detail = ended_workflow_run(&pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    let (_entry, records) = entry_and_records(&database, run).await;
+    assert_eq!(
+        records,
+        [
+            SeatEndCode::LostInReusedChildProcess,
+            SeatEndCode::WorkflowRunEnded
+        ]
     );
-    until("the run waits on its ISOLATED route", END_WAIT, || async {
-        entry_and_records(&database, run).await == waiting_isolated
-    })
-    .await;
     let (fired, _, _) = proxy.fired();
     assert_eq!(fired, 1, "the keep commit reply was lost");
     pool.close();
@@ -467,18 +478,14 @@ async fn until_child_replaced(worker: &TestWorker) {
     .await;
 }
 
-/// A child that reports a failure of its own worker code for a run is a
-/// seat defect: a shared async child gets a blocking task, which no async
-/// seat runs (the child reports it as a failure of its worker code), while
-/// a paused async task holds its other seat. The slot kills the child, and the
-/// one settle of the exit ends both occupants with seat end 25,
-/// `ATTEMPT_LOST_SEAT_DEFECT` and the exit facts of the kill.
+/// A child that reports a failure of its own worker code for a run is a seat
+/// defect: the host core of a shared async child stopped, so the child cannot run
+/// the next task that it takes, while a paused async task holds its other seat.
+/// The one settle of the exit of the child ends both occupants with seat end 25,
+/// `ATTEMPT_LOST_SEAT_DEFECT` and the facts of that exit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_worker_failure_that_a_child_reports_ends_every_occupant_with_the_seat_defect() {
-    let tasks = [
-        (PAUSE_TASK, ExecutionMode::SharedAsync),
-        (BLOCKING_TASK, ExecutionMode::SharedAsync),
-    ];
+    let tasks = [(PAUSE_TASK, ExecutionMode::SharedAsync)];
     let children = Children {
         isolated: 0,
         shared_async: 1,
@@ -490,7 +497,8 @@ async fn a_worker_failure_that_a_child_reports_ends_every_occupant_with_the_seat
     let holder = send_attempts_when_open(&worker.pool, PAUSE_TASK, class, input.as_bytes(), 1);
     let holder = holder.await;
     until_begun(&worker.database, holder).await;
-    let refused = send_attempts_when_open(&worker.pool, BLOCKING_TASK, class, b"{}", 1).await;
+    stop_the_host_core_of_the_children(worker.pid_directory.path());
+    let refused = send_attempts_when_open(&worker.pool, PAUSE_TASK, class, b"{}", 1).await;
 
     for run in [refused, holder] {
         let record = ended_run(&worker.pool, run).await;
@@ -501,15 +509,55 @@ async fn a_worker_failure_that_a_child_reports_ends_every_occupant_with_the_seat
             Some("ATTEMPT_LOST_SEAT_DEFECT"),
             "{run}"
         );
-        assert_eq!(
-            (record.exit_kind, record.exit_value),
-            (Some(ChildProcessExitKind::OsSignal), Some(9)),
-            "the exit facts of the kill: {run}"
-        );
+        assert!(record.exit_kind.is_some(), "the exit of the child: {run}");
     }
     until_child_replaced(&worker).await;
     let (_stopped, children) = worker.stop().await;
-    assert!(children >= 2, "the killed child was replaced");
+    assert!(children >= 2, "the child was replaced");
+}
+
+/// The pause of the async task beside a run whose body does not fit its seat:
+/// it ends after that run.
+const HOLD_BESIDE_AN_UNFIT_BODY_MICROS: u64 = 2_000_000;
+
+/// A run whose body does not fit the seat that it reached fails alone. The
+/// worker declares a task `SHARED_ASYNC` whose body in the child is blocking, as
+/// after a deploy that replaced the code under a running worker: the child loads
+/// the new code. The run ends `WORKER_RESOLUTION_ERROR`, and the paused async
+/// task beside it completes on the same child.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_whose_body_does_not_fit_its_seat_fails_alone_and_its_neighbour_completes() {
+    let tasks = [
+        (PAUSE_TASK, ExecutionMode::SharedAsync),
+        (BLOCKING_TASK, ExecutionMode::SharedAsync),
+    ];
+    let children = Children {
+        isolated: 0,
+        shared_async: 1,
+        shared_thread: 0,
+    };
+    let worker = TestWorker::start(&children, &tasks, Vec::new()).await;
+    let class = registered_class(&worker.database).await;
+    let input = json!({ "micros": HOLD_BESIDE_AN_UNFIT_BODY_MICROS }).to_string();
+    let holder = send_attempts_when_open(&worker.pool, PAUSE_TASK, class, input.as_bytes(), 1);
+    let holder = holder.await;
+    until_begun(&worker.database, holder).await;
+    let unfit = send_attempts_when_open(&worker.pool, BLOCKING_TASK, class, b"{}", 1).await;
+
+    let unfit_end = ended_run(&worker.pool, unfit).await;
+    let holder_end = ended_run(&worker.pool, holder).await;
+
+    assert_eq!(
+        (unfit_end.outcome, unfit_end.error_code.as_deref()),
+        (RunEndKind::Failed, Some("WORKER_RESOLUTION_ERROR"))
+    );
+    assert_eq!(unfit_end.exit_kind, None, "no child ended");
+    assert_eq!(
+        (holder_end.outcome, holder_end.error_code.as_deref()),
+        (RunEndKind::Completed, None)
+    );
+    let (_stopped, children) = worker.stop().await;
+    assert_eq!(children, 1, "one child ran both runs");
 }
 
 /// A task and a durable function run on a shared thread child of a worker
@@ -597,11 +645,6 @@ async fn a_blocking_body_past_its_timeout_ends_only_at_the_kill_of_its_draining_
     let (_stopped, children) = worker.stop().await;
     assert!(children >= 2, "the killed child was replaced");
 }
-
-/// The time that a run lost in a reused child is watched waiting on its
-/// `ISOLATED` route while only a worker with no isolated capacity serves:
-/// past the claim safety poll, so a claim would have taken it.
-const WAIT_ON_THE_ISOLATED_ROUTE: Duration = Duration::from_secs(4);
 
 /// The durable functions of the confirmation test, on shared async
 /// wake-ups: the leaf (to use a child once) and the crash-once function.
@@ -701,26 +744,20 @@ async fn entry_and_records(
     (entry, records)
 }
 
-/// A wake-up lost in a reused child (seat end 16) on a worker whose only
-/// child is shared async: the worker keeps the entry for its fresh
-/// confirmation, runs no isolated child, and releases the claim with no
-/// record, so the run waits on its `ISOLATED` route while that worker
-/// serves (no worker has isolated capacity). After it stops, a later worker
-/// whose isolated child already ran a wake-up claims the run, reads the
-/// record of the loss, and begins the confirmation only on a new, fresh
-/// child, which ends the run. Both workers run in this test process, one
-/// after the other, on one database.
+/// A wake-up lost in a reused child (seat end 16) on a worker whose only child is
+/// shared async: the worker starts one isolated child on demand, and the
+/// confirmation runs there, alone in a fresh child process. The run ends on the
+/// worker on which it lost its child.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_wake_up_lost_in_a_reused_child_waits_on_its_isolated_route_and_runs_in_a_fresh_child_later(
-) {
+async fn a_wake_up_lost_in_a_reused_child_runs_in_a_fresh_child_that_its_worker_starts_on_demand() {
     let database = TestDatabase::create_empty().await;
-    let first_pids = TestDir::new();
+    let pids = TestDir::new();
     let shared_only = Children {
         isolated: 0,
         shared_async: 1,
         shared_thread: 0,
     };
-    let first = confirmation_worker(&database, &first_pids, &shared_only);
+    let worker = confirmation_worker(&database, &pids, &shared_only);
     let class = workflow_class(&database).await;
     let pool = session_core_pool_for_test_url(database.url(), 2);
     use_a_child_once(&pool, class).await;
@@ -728,31 +765,27 @@ async fn a_wake_up_lost_in_a_reused_child_waits_on_its_isolated_route_and_runs_i
     let flag = flags.file("crash-once");
     std::fs::write(&flag, b"").expect("write the crash flag");
     let input = json!({ "crash_flag": flag }).to_string();
+
     let run = start_when_open(&pool, CRASH_ONCE_FLOW, class, input.as_bytes()).await;
-    let waiting_isolated = (
-        Some((1, ExecutionMode::Isolated.to_db_code())),
-        vec![SeatEndCode::LostInReusedChildProcess],
-    );
-    until("the run waits on its ISOLATED route", END_WAIT, || async {
-        entry_and_records(&database, run).await == waiting_isolated
-    })
-    .await;
-    tokio::time::sleep(WAIT_ON_THE_ISOLATED_ROUTE).await;
+
+    let detail = ended_workflow_run(&pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed);
+    let (_entry, records) = entry_and_records(&database, run).await;
     assert_eq!(
-        entry_and_records(&database, run).await,
-        waiting_isolated,
-        "no worker with isolated capacity: the run waits"
+        records,
+        [
+            SeatEndCode::LostInReusedChildProcess,
+            SeatEndCode::WorkflowRunEnded
+        ]
     );
-    let first_stopped = first.stop().await;
-    assert_stopped_clean(&first_stopped);
-    run_the_confirmation_on_a_later_worker(
-        &database,
-        &pool,
-        class,
-        run,
-        &[SeatEndCode::LostInReusedChildProcess],
-    )
-    .await;
+    pool.close();
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    let children = assert_nothing_left(pids.path(), &database).await;
+    assert_eq!(
+        children, 3,
+        "the shared child, its replacement and the isolated child on demand"
+    );
     database.drop().await;
 }
 
@@ -1716,7 +1749,7 @@ async fn record_with_seat_end(
 }
 
 /// The crash count and the placement of the wake-ups of `run`.
-async fn crash_count_and_placement(database: &TestDatabase, run: Uuid) -> (i16, i16) {
+pub(super) async fn crash_count_and_placement(database: &TestDatabase, run: Uuid) -> (i16, i16) {
     let row = database
         .client()
         .query_one(
@@ -1871,6 +1904,8 @@ pub(super) async fn register_lost_worker(database: &TestDatabase) -> i32 {
             hostname: "lost-worker-host".to_owned(),
             process_name: "lost-worker".to_owned(),
             capabilities: vec![1],
+            death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: Vec::new(),
@@ -2219,11 +2254,30 @@ async fn a_task_retry_behind_more_worker_losses_than_the_probe_bound_runs_on_a_f
     database.drop().await;
 }
 
-/// On a first worker whose only child is shared async: a leaf run uses the
-/// child once, then a crash-once run is lost in that reused child (seat end
-/// 16) and waits on its `ISOLATED` route; the worker stops. Returns the
-/// run and the retention class of the workflows.
+/// What the shared child ran before the wake-up that kills it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UseBeforeTheLoss {
+    /// Nothing: the wake-up crashed alone in a fresh child (seat end 15).
+    Nothing,
+    /// A leaf run: the wake-up is lost in a reused child (seat end 16).
+    OneRun,
+}
+
+/// [`lose_a_wake_up`] in a child that ran a leaf run before.
 async fn lose_a_wake_up_in_a_reused_child(database: &TestDatabase, pool: &CorePool) -> (Uuid, i16) {
+    lose_a_wake_up(database, pool, UseBeforeTheLoss::OneRun).await
+}
+
+/// On a first worker whose only child is shared async: a crash-once run kills
+/// that child, after the use `before`. No later child of that worker becomes
+/// ready, so the worker stops with the confirmation not begun, and the run
+/// waits on its `ISOLATED` route. Returns the run and the retention class of
+/// the workflows.
+async fn lose_a_wake_up(
+    database: &TestDatabase,
+    pool: &CorePool,
+    before: UseBeforeTheLoss,
+) -> (Uuid, i16) {
     let pids = TestDir::new();
     let shared_only = Children {
         isolated: 0,
@@ -2232,22 +2286,33 @@ async fn lose_a_wake_up_in_a_reused_child(database: &TestDatabase, pool: &CorePo
     };
     let first = confirmation_worker(database, &pids, &shared_only);
     let class = workflow_class(database).await;
-    use_a_child_once(pool, class).await;
+    let lost = match before {
+        UseBeforeTheLoss::Nothing => {
+            until_serving(database).await;
+            vec![SeatEndCode::CrashedAloneInFreshChildProcess]
+        }
+        UseBeforeTheLoss::OneRun => {
+            use_a_child_once(pool, class).await;
+            vec![SeatEndCode::LostInReusedChildProcess]
+        }
+    };
+    hold_the_later_boots(pids.path());
     let flags = TestDir::new();
     let flag = flags.file("crash-once");
     std::fs::write(&flag, b"").expect("write the crash flag");
     let input = json!({ "crash_flag": flag }).to_string();
     let run = start_when_open(pool, CRASH_ONCE_FLOW, class, input.as_bytes()).await;
-    let waiting_isolated = (
-        Some((1, ExecutionMode::Isolated.to_db_code())),
-        vec![SeatEndCode::LostInReusedChildProcess],
-    );
-    until("the run waits on its ISOLATED route", END_WAIT, || async {
-        entry_and_records(database, run).await == waiting_isolated
+    until("the loss of the wake-up is recorded", END_WAIT, || async {
+        entry_and_records(database, run).await.1 == lost
     })
     .await;
     let first_stopped = first.stop().await;
     assert_stopped_clean(&first_stopped);
+    assert_eq!(
+        entry_and_records(database, run).await,
+        (Some((1, ExecutionMode::Isolated.to_db_code())), lost),
+        "the run waits on its ISOLATED route"
+    );
     (run, class)
 }
 
@@ -2490,11 +2555,16 @@ fn own_stuck_report_bound() -> Duration {
 /// Starts the stuck-once function on `pool` with a flag of `flags`, so its
 /// first wake-up blocks its thread past every bound of the test.
 async fn start_stuck_once(pool: &CorePool, class: i16, flags: &TestDir) -> Uuid {
-    let flag = flags.file("stuck-once");
-    std::fs::write(&flag, b"").expect("write the stuck flag");
+    start_with_a_stuck_flag(pool, STUCK_ONCE_FLOW, class, &flags.file("stuck-once")).await
+}
+
+/// Starts `flow` on `pool` with the new file `flag` as its stuck flag: the
+/// code that takes the flag blocks its thread past every bound of the test.
+async fn start_with_a_stuck_flag(pool: &CorePool, flow: &str, class: i16, flag: &str) -> Uuid {
+    std::fs::write(flag, b"").expect("write the stuck flag");
     let input =
         json!({ "micros": PAUSE_PAST_THE_STUCK_TEST_MICROS, "stuck_flag": flag }).to_string();
-    start_when_open(pool, STUCK_ONCE_FLOW, class, input.as_bytes()).await
+    start_when_open(pool, flow, class, input.as_bytes()).await
 }
 
 /// A wake-up whose durable body blocks its thread on a shared thread seat
@@ -2584,5 +2654,177 @@ async fn a_wake_up_past_its_time_limit_at_a_draining_kill_is_recorded_with_seat_
     let stopped = worker.stop().await;
     assert_stopped_clean(&stopped);
     let _children = assert_nothing_left(pid_directory.path(), &database).await;
+    database.drop().await;
+}
+
+// ---------------------------------------------------------------------------
+// The stop of a worker while the code of a wake-up holds its thread
+// ---------------------------------------------------------------------------
+
+/// The drain time of a worker that stops while the code of a wake-up holds its
+/// thread: 3 s more than the cancel grace of the wake-up host, so a stuck
+/// report of the child at the end of that grace would come before the drain
+/// deadline.
+pub(super) const DRAIN_PAST_THE_CANCEL_GRACE_MICROS: u64 =
+    crate::workflow_engine::wake_up::DEFAULT_WAKE_UP_CANCEL_GRACE_MICROS + 3_000_000;
+
+/// A durable function whose code holds its thread once, and the seats of its
+/// wake-ups.
+#[derive(Debug, Clone, Copy)]
+struct HeldThread {
+    flow: &'static str,
+    mode: ExecutionMode,
+}
+
+impl HeldThread {
+    /// A worker on `database` that serves the function on one child of its mode
+    /// and drains for [`DRAIN_PAST_THE_CANCEL_GRACE_MICROS`]; its children
+    /// record their pids in `pid_directory`.
+    fn worker(self, database: &TestDatabase, pid_directory: &TestDir) -> RunningWorker {
+        let tasks = [(STUCK_ONCE_TASK, self.mode)];
+        let workflows = vec![Workflow {
+            name: self.flow,
+            form: WorkflowForm::DurableFunction,
+            mode: self.mode,
+            steps: vec![WaitTarget::Task(STUCK_ONCE_TASK.to_owned())],
+        }];
+        let mut definitions = app_definitions(&tasks, workflows);
+        for task in &mut definitions.tasks {
+            task.options = TaskOptionsSpec::from_encoded(RETRIES_A_LOSS_AT_THE_SHUTDOWN.to_vec());
+        }
+        let children_of = |mode: ExecutionMode| u32::from(mode == self.mode);
+        let children = Children {
+            isolated: children_of(ExecutionMode::Isolated),
+            shared_async: children_of(ExecutionMode::SharedAsync),
+            shared_thread: children_of(ExecutionMode::SharedThread),
+        };
+        let command = core_test_child_command(pid_directory.path());
+        let mut document = manifest_document_of(database.url(), &command, &children, &tasks);
+        document["profiles"]["one_isolated"]["drain_timeout_micros"] =
+            json!(DRAIN_PAST_THE_CANCEL_GRACE_MICROS);
+        RunningWorker::start(parsed(&document), definitions)
+    }
+}
+
+/// Starts a run of `held` and stops its worker while the run holds its thread.
+/// Asserts that the wake-up is lost at the shutdown, with the exit of the kill
+/// at the drain deadline, and that the run is not blamed. Gives the run, which
+/// waits for its next wake-up.
+async fn run_lost_at_the_stop_of_its_worker(database: &TestDatabase, held: HeldThread) -> Uuid {
+    let pid_directory = TestDir::new();
+    let worker = held.worker(database, &pid_directory);
+    let class = workflow_class(database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let flags = TestDir::new();
+    let flag = flags.file("stuck-once");
+    let run = start_with_a_stuck_flag(&pool, held.flow, class, &flag).await;
+    until("the run holds its thread", END_WAIT, || async {
+        !std::path::Path::new(&flag).exists()
+    })
+    .await;
+    pool.close();
+    let _stopped = worker.stop().await;
+
+    let shutdown = SeatEndCode::WorkerShutdownDrainBound;
+    assert_eq!(
+        wake_up_records(database, run).await,
+        [(shutdown, Some(1))],
+        "{held:?}"
+    );
+    let (.., exit) = record_with_seat_end(database, run, shutdown).await;
+    assert_eq!(exit, (Some(1), Some(9)), "the signal of the kill: {held:?}");
+    assert_eq!(
+        crash_count_and_placement(database, run).await,
+        (0, 1),
+        "the run is not blamed: {held:?}"
+    );
+    let _children = assert_nothing_left(pid_directory.path(), database).await;
+    run
+}
+
+/// Runs `run` to its end on a later worker that serves `held`, and gives its
+/// result.
+async fn result_on_a_later_worker(
+    database: &TestDatabase,
+    held: HeldThread,
+    run: Uuid,
+) -> Option<DecodedValue> {
+    let pid_directory = TestDir::new();
+    let later = held.worker(database, &pid_directory);
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let detail = stuck_run_detail(&pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Completed, "{held:?}");
+    pool.close();
+    let stopped = later.stop().await;
+    assert_stopped_clean(&stopped);
+    let _children = assert_nothing_left(pid_directory.path(), database).await;
+    detail.result_or_error
+}
+
+/// A worker stops while the inline step of a wake-up on a seat of `mode` holds
+/// its thread. The attempt is lost at the shutdown with the wake-up, and the
+/// step runs again on a later worker, because its policy names that loss.
+async fn assert_an_inline_step_survives_a_worker_stop(mode: ExecutionMode) {
+    let held = HeldThread {
+        flow: INLINE_STUCK_ONCE_FLOW,
+        mode,
+    };
+    let database = TestDatabase::create_empty().await;
+    let run = run_lost_at_the_stop_of_its_worker(&database, held).await;
+    let shutdown = SeatEndCode::WorkerShutdownDrainBound;
+    let (worker_id, generation) = record_of(&database, run, shutdown).await;
+
+    let result = result_on_a_later_worker(&database, held, run).await;
+
+    assert_eq!(
+        result,
+        Some(DecodedValue::Decoded(br#"{"step":"succeeded"}"#.to_vec()))
+    );
+    assert_eq!(
+        lost_inline_attempt(&database, run).await,
+        (
+            shutdown.to_db_code(),
+            Some("ATTEMPT_LOST_AT_WORKER_SHUTDOWN".to_owned()),
+            Some(1),
+            Some(9),
+            Some(worker_id),
+            Some(generation),
+            true,
+        )
+    );
+    let (_superseded, end) = step_attempts(&database, run).await;
+    assert_eq!(end.0, Some(2), "the second attempt ended the step");
+    database.drop().await;
+}
+
+/// A worker that stops waits for an inline step that holds a thread of its
+/// isolated child, up to its drain deadline: the child gives no stuck report,
+/// so the run is not blamed for the stop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_inline_step_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown() {
+    assert_an_inline_step_survives_a_worker_stop(ExecutionMode::Isolated).await;
+}
+
+/// The same for a wake-up on a seat of a shared child.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_inline_step_that_holds_its_thread_on_a_shared_child_is_lost_at_the_shutdown() {
+    assert_an_inline_step_survives_a_worker_stop(ExecutionMode::SharedThread).await;
+}
+
+/// A worker that stops waits for a durable function whose own body holds the
+/// thread of its seat, up to its drain deadline: the run is not blamed, and
+/// its next wake-up on a later worker ends it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_durable_body_that_holds_its_thread_at_a_worker_stop_is_lost_at_the_shutdown() {
+    let held = HeldThread {
+        flow: STUCK_ONCE_FLOW,
+        mode: ExecutionMode::SharedThread,
+    };
+    let database = TestDatabase::create_empty().await;
+    let run = run_lost_at_the_stop_of_its_worker(&database, held).await;
+    assert_eq!(
+        result_on_a_later_worker(&database, held, run).await,
+        Some(DecodedValue::Decoded(FLOW_OUTPUT.to_vec()))
+    );
     database.drop().await;
 }

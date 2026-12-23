@@ -20,7 +20,7 @@ use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, DEFAULT_STORED_VALUE_LIMIT_BYTES, DEFINITION_NAME_MAX_BYTES,
     KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
-use crate::core::history::enqueue::{DeclaredRunLimitBinding, PreparedOnceKey};
+use crate::core::history::enqueue::{DeclaredRunLimitBinding, OptionSource, PreparedOnceKey};
 use crate::core::history::identity::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
 use crate::core::history::identity::keys::workflow_key_digest;
 use crate::core::history::identity::uuid7::{
@@ -35,17 +35,15 @@ use crate::core::workflow::definition::{
 };
 use crate::workflow_engine::start_fingerprint::compute_workflow_start_digest;
 
-/// Greatest nesting depth of a child workflow run (`0` = root).
-pub const MAX_SUBWORKFLOW_DEPTH: i32 = 32;
-
 /// When a workflow run's first wake-up becomes due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowStartDue {
-    /// Claimable immediately at the database commit clock (`horsies_now()`).
+    /// Claimable from the time of the call on the database clock.
     Immediate,
     /// Claimable at an explicit UTC timestamp.
     At(DateTime<Utc>),
-    /// Claimable after a non-negative delay computed on the database clock.
+    /// Claimable after a non-negative delay from the time of the call on the
+    /// database clock.
     AfterDelay(Duration),
 }
 
@@ -89,6 +87,7 @@ pub struct WorkflowStartItem {
     /// registered version's `wake_up_priority`.
     pub priority_override: Option<i16>,
     pub retention_class_id: i16,
+    pub retention_source: OptionSource,
     /// Plain canonical input bytes (before any [`ValueCodec`] framing).
     pub plain_input: Vec<u8>,
     pub due: WorkflowStartDue,
@@ -104,7 +103,8 @@ pub struct WorkflowStartItem {
 }
 
 impl WorkflowStartItem {
-    /// Construct a minimal immediate, unkeyed, unlimited root workflow start.
+    /// Construct a minimal immediate, unkeyed, unlimited root workflow start,
+    /// whose caller gave no option.
     pub fn new(
         workflow_name: impl Into<String>,
         version: Option<i16>,
@@ -117,6 +117,7 @@ impl WorkflowStartItem {
             version,
             priority_override: None,
             retention_class_id,
+            retention_source: OptionSource::Definition,
             plain_input,
             due: WorkflowStartDue::Immediate,
             deadline: WorkflowStartDeadline::OfVersion,
@@ -279,6 +280,12 @@ pub enum WorkflowStartValidationError {
     },
     #[error("failed to mint workflow UUIDv7: {0}")]
     IdGenerationFailed(#[from] Uuid7Error),
+    /// The item `item_index` of a batch, from 0, fails the check `source`.
+    #[error("item {item_index}: {source}")]
+    BatchItemRefused {
+        item_index: usize,
+        source: Box<WorkflowStartValidationError>,
+    },
 }
 
 fn prepare_single_item(
@@ -488,7 +495,12 @@ pub fn prepare_workflow_start_batch(
     let mut total_stored_bytes: usize = 0;
 
     for (idx, item) in batch.items.iter().enumerate() {
-        let prepared = prepare_single_item(item, idx, config)?;
+        let prepared = prepare_single_item(item, idx, config).map_err(|refused| {
+            WorkflowStartValidationError::BatchItemRefused {
+                item_index: idx,
+                source: Box::new(refused),
+            }
+        })?;
         if let Some(once) = &prepared.once {
             if let Some(&first_index) = seen_keys.get(&once.key_digest) {
                 return Err(WorkflowStartValidationError::KeyRepeatedInBatch {

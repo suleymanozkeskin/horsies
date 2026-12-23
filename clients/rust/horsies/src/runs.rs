@@ -2,9 +2,9 @@
 //!
 //! A run is named by a ref. A ref holds no client and does no I/O. A task run, a durable-function run and a graph run
 //! have three ref types, so a call that only one kind takes (`request_end`, `wait_output`) refuses the others at build
-//! time. `of_id` makes a ref from the id alone: no definition check, values left encoded. A closed family of facts
-//! with different data per member is one enum with a variant per member (an origin, an attempt end, a fire, a run
-//! event).
+//! time. `of_id` makes a ref from the id alone: it names no definition, and its values are left encoded. A closed
+//! family of facts with different data per member is one enum with a variant per member (an origin, an attempt end, a
+//! fire, a run event).
 
 use std::fmt;
 use std::marker::PhantomData;
@@ -463,6 +463,7 @@ pub trait RunRef:
 /// state waits and the step reads take both.
 pub trait WorkflowRef:
     RunRef<Id = WorkflowRunId, StateCode = WorkflowRunStateCode, State = WorkflowRunState>
+    + crate::run_ops::WorkflowOps
 {
     /// The reasons of `steps`: a graph run adds `GraphNotBuiltYet`.
     type StepsReadReason: Reason + crate::refusal_map::FromAnyRefusal;
@@ -912,7 +913,8 @@ impl<In, T> GraphRunRef<In, T> {
 // A ref by id names the form it expects; a call through a ref of the wrong form answers
 // `RunOfAnotherDefinition` (its `found` names the workflow).
 impl DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
-    /// A ref from the id alone, for a durable-function run: no definition check, values left encoded.
+    /// A ref from the id alone, for a durable-function run: it names no workflow, and its values are left encoded. A
+    /// read, a wait or a rerun by it of a graph run answers `RunOfAnotherDefinition`.
     pub fn of_id(id: WorkflowRunId) -> DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
         DurableRunRef {
             id,
@@ -924,7 +926,8 @@ impl DurableRunRef<EncodedValue, EncodedValue, EncodedError> {
 }
 
 impl GraphRunRef<EncodedValue, EncodedValue> {
-    /// A ref from the id alone, for a graph run: no definition check, values left encoded.
+    /// A ref from the id alone, for a graph run: it names no workflow, and its values are left encoded. A read, a wait
+    /// or a rerun by it of a durable-function run answers `RunOfAnotherDefinition`.
     pub fn of_id(id: WorkflowRunId) -> GraphRunRef<EncodedValue, EncodedValue> {
         GraphRunRef {
             id,
@@ -1437,6 +1440,9 @@ pub enum QuarantineReason {
     SentRunNotInDefinitions,
     ObservedRunNotInDefinitions,
     SegmentFull,
+    /// A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a
+    /// step outcome, a signal payload, a reply; or a row that horsies keeps for the run breaks its contract. The detail
+    /// names the record.
     RecordUnreadable,
     GraphBuildRefused,
     /// The worker process ended before it recorded the wake-up's end.
@@ -1446,6 +1452,11 @@ pub enum QuarantineReason {
     /// Durable code caught or suppressed the engine's suspension point.
     DurableSuspendSwallowed,
     StepStartDeploymentProblem,
+    /// The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail
+    /// names the statement, the SQLSTATE and the text of the server.
+    DatabaseStatementRefused,
+    NewSegmentDropsBufferedSignal,
+    NewSegmentChangesRunLimit,
 }
 
 /// The current quarantine of a run.
@@ -2110,7 +2121,7 @@ pub enum Fire {
     Refused(FireRefused),
 }
 
-/// Why a fire time made no run: one of seven causes.
+/// Why a fire time made no run: one of eight causes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FireRefusalCode {
     IdRangeClosed,
@@ -2120,6 +2131,7 @@ pub enum FireRefusalCode {
     FireTimeTakenByAnotherRun,
     LimitKeyInvalid,
     StoredInputUnreadable,
+    TargetIsNotAQueuedTask,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2271,6 +2283,8 @@ pub enum HealthCheckName {
     PinnedRanges,
     /// Ending workflow runs drain within their end windows.
     EndingRuns,
+    /// A live worker serves each queue and execution mode with due work.
+    UnservedRoutes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2482,10 +2496,13 @@ pub struct SuspectGroup {
     pub runs: Vec<RunId>,
 }
 
-/// How a workflow wake-up ended (21 codes).
+/// How a workflow wake-up ended (22 codes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WakeUpEndCode {
+    /// The run waits, and only an event starts its next wake-up. Its deadline can still end it.
     Suspended,
+    /// The run waits, and its next wake-up is due at a time: the end of a sleep, of a wait or of a
+    /// retry delay.
     ReArmed,
     Yielded,
     WorkflowRunEnded,
@@ -2506,6 +2523,20 @@ pub enum WakeUpEndCode {
     KilledAsNeighbourOfStuckOccupant,
     SeatOccupantLeaseExpired,
     SeatDefect,
+    /// A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay
+    /// that grows with each failure in a row, and nobody is blamed.
+    DatabaseCallFailed,
+}
+
+/// The reason of an end request was erased: the value codec of the app no longer has the key of the run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EndRequestReasonErased;
+
+/// The reason of an end request: the text that the request gave, or erased. Only `history` can give an erased reason.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EndRequestReason {
+    Given(String),
+    Erased(EndRequestReasonErased),
 }
 
 /// An event of a workflow run (its history; the feed holds the same events).
@@ -2570,7 +2601,7 @@ pub enum WorkflowRunEvent {
     EndRequested {
         run: WorkflowRunId,
         window_ends_at: Timestamp,
-        reason: String,
+        reason: EndRequestReason,
     },
     /// `step` is `Some` for a step end hook and `None` for a run end hook; `step` and `hook` are 1-based.
     EndHookNotStarted {

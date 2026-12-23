@@ -1,5 +1,6 @@
 //! Pure tests of the fire list: the cursor's text form, the window of a page
-//! after each cursor entry, and the order and cut of a page.
+//! after each cursor entry, the order and cut of a page, and the errors of a
+//! fired run whose stored facts do not fit.
 
 #![deny(
     clippy::too_many_lines,
@@ -14,8 +15,9 @@ use chrono::{DateTime, TimeZone, Utc};
 use uuid::Uuid;
 
 use super::{
-    first_fire_id_after, first_fire_id_at, page_of, FireCursorEntry, FireIssuer, FiredRun,
-    FiredRunState, PageWindow, ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFiresCursor,
+    fire_issuer, fired_task_run_state, fired_workflow_run_state, first_fire_id_after,
+    first_fire_id_at, page_of, FireCursorEntry, FireIssuer, FiredRun, FiredRunState, LeafSpan,
+    PageWindow, RunLeaf, ScheduleFireEntry, ScheduleFireEntryKind, ScheduleFiresCursor,
     ScheduleFiresPageRequest,
 };
 use crate::broker::repeat::PageCursorText;
@@ -223,4 +225,74 @@ fn a_from_on_a_whole_millisecond_is_kept() {
     let window = PageWindow::of(&windowed);
     assert_eq!(window.refusals.from, Some(whole));
     assert_eq!(window.from_id, Some(first_fire_id_at(whole)));
+}
+
+#[test]
+fn a_fired_task_run_with_broken_facts_is_an_error_that_names_the_run() {
+    let run = fire_id(5, 1);
+    for (live_state, end_outcome, ended_at, text) in [
+        (
+            None,
+            Some(9),
+            Some(at(6)),
+            "has the end outcome 9, outside its CHECK",
+        ),
+        (
+            None,
+            Some(1),
+            None,
+            "breaks its contract: it has the end outcome Some(1) with the end time None",
+        ),
+        (
+            Some(99),
+            None,
+            None,
+            "has the attempt state 99, outside its CHECK",
+        ),
+    ] {
+        let refused = fired_task_run_state(run, live_state, end_outcome, ended_at).expect_err(text);
+        assert_eq!(refused.to_string(), format!("task run {run} {text}"));
+    }
+}
+
+#[test]
+fn a_fired_workflow_run_with_broken_facts_is_an_error_that_names_the_run() {
+    let run = fire_id(5, 1);
+    let unknown = fired_workflow_run_state(run, 99, None).expect_err("no state has this code");
+    assert_eq!(
+        unknown.to_string(),
+        format!("workflow run {run} has the state 99, outside its CHECK")
+    );
+    let open_and_ended = fired_workflow_run_state(run, 1, Some(at(6)))
+        .expect_err("an active run has no end time")
+        .to_string();
+    assert!(
+        open_and_ended.starts_with(&format!(
+            "workflow run {run} breaks its contract: it is in the state 1"
+        )),
+        "{open_and_ended}"
+    );
+}
+
+#[test]
+fn a_fire_with_a_broken_issuer_or_a_class_with_no_leaf_is_an_error_that_names_it() {
+    let run = fire_id(5, 1);
+    let no_issuer = fire_issuer(run, 9, None).expect_err("no issuer has this code");
+    assert_eq!(
+        no_issuer.to_string(),
+        format!(
+            "fired run {run} breaks its contract: it has fired_by 9 (None) with the fire command \
+             None"
+        )
+    );
+    let leaf = RunLeaf {
+        class_id: 0,
+        span: LeafSpan::Forever,
+    };
+    assert_eq!(
+        leaf.name("horsies_task_runs")
+            .expect_err("a class id is positive")
+            .to_string(),
+        "a partition of horsies_task_runs has the retention class 0, outside its CHECK"
+    );
 }

@@ -1,8 +1,9 @@
 """Generate horsies/src/mirror.rs: the pairing of each client enum with its core twin (same member names).
 
-Each pairing is two exhaustive matches, so a member that one side lacks does not compile. The flat `ReasonCode` and
-the core `RefusalCode` have members that only one side lists; their pairing gives `None` for those, by name, with no
-wildcard arm.
+Each pairing is two exhaustive matches, so a member that one side lacks does not compile. Where one side lists members
+that the other side lacks, the match from that side answers an `Option`, with `None` for those members by name and no
+wildcard arm. A match with no such member answers the twin itself: when its side gets a member of its own, the callers
+do not compile until they judge it.
 
 Usage: python3 -I scripts/gen_mirror.py [--check]   (run from clients/rust)
 """
@@ -70,6 +71,19 @@ def core_variants(core_path: str) -> list[str]:
     raise SystemExit(f"no core enum {name}")
 
 
+def one_way(function: str, none_means: str, source: str, target: str, members: list[str], listed: list[str]) -> str:
+    """The match `function` from each of `members` of the enum `source` to its twin in the enum `target`, which lists
+    the names `listed`. `none_means` is the comment of a match that answers `None` for a member with no twin."""
+    if set(members) <= set(listed):
+        arms = "\n".join(f"        {source}::{v} => {target}::{v}," for v in members)
+        return f"pub(crate) fn {function}(value: {source}) -> {target} {{\n    match value {{\n{arms}\n    }}\n}}\n"
+    arms = "\n".join(f"        {source}::{v} => " + (f"Some({target}::{v})," if v in listed else "None,") for v in members)
+    return (
+        f"/// {none_means}\n"
+        f"pub(crate) fn {function}(value: {source}) -> Option<{target}> {{\n    match value {{\n{arms}\n    }}\n}}\n"
+    )
+
+
 def render() -> str:
     text = "\n".join(p.read_text() for p in sorted(SOURCE.glob("*.rs")) if p.name != "mirror.rs")
     out = [
@@ -82,22 +96,14 @@ def render() -> str:
     for client, core in PAIRS:
         names = variants_in(text, client)
         core_names = core_variants(core)
-        if set(names) == set(core_names):
-            arms_to = "\n".join(f"        {client}::{v} => {core}::{v}," for v in names)
-            arms_from = "\n".join(f"        {core}::{v} => {client}::{v}," for v in names)
-            out.append(f"pub(crate) fn {snake(client)}_to_core(value: {client}) -> {core} {{\n    match value {{\n{arms_to}\n    }}\n}}\n")
-            out.append(f"pub(crate) fn {snake(client)}_of_core(value: {core}) -> {client} {{\n    match value {{\n{arms_from}\n    }}\n}}\n")
-            continue
-        # The two enums list different members: the member that only one side has maps to `None`, by name.
-        arms_to = [f"        {client}::{v} => Some({core}::{v})," if v in core_names else f"        {client}::{v} => None," for v in names]
-        arms_from = [f"        {core}::{v} => Some({client}::{v})," if v in names else f"        {core}::{v} => None," for v in core_names]
+        core_members = names if set(names) == set(core_names) else core_names  # equal sets: the order of the client
         out.append(
-            f"/// `None` for a member that the core does not list yet.\n"
-            f"pub(crate) fn {snake(client)}_to_core(value: {client}) -> Option<{core}> {{\n    match value {{\n" + "\n".join(arms_to) + "\n    }\n}\n"
+            one_way(f"{snake(client)}_to_core", "`None` for a member that the core does not list yet.", client, core, names, core_names)
         )
         out.append(
-            f"/// `None` for a member of the core that the client does not list.\n"
-            f"pub(crate) fn {snake(client)}_of_core(value: {core}) -> Option<{client}> {{\n    match value {{\n" + "\n".join(arms_from) + "\n    }\n}\n"
+            one_way(
+                f"{snake(client)}_of_core", "`None` for a member of the core that the client does not list.", core, client, core_members, names
+            )
         )
     client, core = REASON_CODE
     client_names = variants_in(text, client)

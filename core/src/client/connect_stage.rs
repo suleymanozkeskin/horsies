@@ -1,11 +1,14 @@
 //! The stage of a client and the one connect that every waiting call shares.
 //!
 //! A client is `NotConnected`, `Connecting`, `Connected` or `Closed`. The first
-//! call that finds `NotConnected` starts one connect on a task of its own;
-//! every call that comes meanwhile waits for its result on a watch channel.
-//! A caller that drops its future does not stop the connect. A failed connect
-//! is not kept: the stage goes back to `NotConnected`, and the next call starts
-//! a new attempt. `close` stops a connect that runs and closes what it built.
+//! call that finds `NotConnected` starts one connect on a task of its own, on
+//! the runtime of the process: the calls of a client may come from several
+//! runtimes, and the connect goes on when the runtime of its first caller
+//! ends or stands still. Every call that comes meanwhile waits for its result
+//! on a watch channel. A caller that drops its future does not stop the
+//! connect. A connect that failed, or whose task panicked, is not kept: the
+//! stage goes back to `NotConnected`, and the next call starts a new attempt.
+//! `close` stops a connect that runs and closes what it built.
 
 #![deny(
     clippy::too_many_lines,
@@ -31,6 +34,7 @@ use crate::check::CheckedClient;
 use crate::client::{Connected, ConnectedScope};
 use crate::core::value_codec::{NoValueCodec, ValueCodec};
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
+use crate::process_runtime::spawn_on_process_runtime;
 use crate::refusal::convert::{Failure, RefusalOf};
 use crate::worker::from_manifest::{AppCodec, AppDefinitions};
 use crate::worker::liveness::SchemaStop;
@@ -113,7 +117,8 @@ impl ConnectWait {
 /// Why a call has no connected client.
 #[derive(Debug)]
 pub(crate) enum NotConnected {
-    /// The attempt that the call waited for failed.
+    /// The attempt that the call waited for failed, or no attempt started
+    /// because the runtime of the process cannot be used.
     AttemptFailed(Failure),
     /// The attempt that the call waited for met a database that was never
     /// installed.
@@ -122,7 +127,8 @@ pub(crate) enum NotConnected {
     BoundPassed,
     /// `close` ended the call's wait, or the client was closed already.
     Closed,
-    /// The task of the attempt ended with no result: it panicked.
+    /// The task of the attempt ended with no result: it panicked. The stage
+    /// is `NotConnected` again, so a later call connects.
     AttemptLost,
     /// The client connected earlier, and a migration since raised the
     /// minimum of the schema chain above the version of this build. Every
@@ -201,22 +207,54 @@ fn connect_site(call: CallName) -> CallSite {
     }
 }
 
-/// The shared parts of a client that an attempt and a close both read.
+/// The shared parts of a client that a connect attempt and a close both read.
 pub(crate) struct ClientShared {
     pub(crate) checked: CheckedClient,
-    pub(crate) stage: StageCell,
+    /// Shared with the attempts of the worker of the client: their
+    /// `attempt.app` calls need the client open.
+    pub(crate) stage: Arc<StageCell>,
 }
 
 /// Starts the attempt of `call`, when the stage is `NotConnected`, and the
 /// receiver that waits for it.
-fn start_attempt(shared: &Arc<ClientShared>, call: CallName) -> ConnectAttempt {
+///
+/// Errors: the failure of a runtime of the process that cannot be used; no
+/// attempt runs then.
+fn start_attempt(shared: &Arc<ClientShared>, call: CallName) -> Result<ConnectAttempt, Failure> {
     let (sender, receiver) = watch::channel(ConnectResult::Pending);
     let stop = CancellationToken::new();
-    let task = tokio::spawn(run_attempt(Arc::clone(shared), call, stop.clone(), sender));
-    ConnectAttempt {
+    let attempt = run_attempt(Arc::clone(shared), call, stop.clone(), sender);
+    let task = spawn_on_process_runtime(attempt)
+        .map_err(|refusal| refusal.failure(&connect_site(call)))?;
+    Ok(ConnectAttempt {
         stop,
         task,
         result: receiver,
+    })
+}
+
+/// An attempt that runs. Its drop puts the stage back to `NotConnected` when
+/// the stage still holds the attempt: its task ended before it settled the
+/// stage.
+///
+/// The task makes it at its first poll, never before the spawn: a refused
+/// spawn drops the attempt under the stage lock, and this drop takes that lock.
+struct RunningAttempt {
+    stage: Arc<StageCell>,
+    /// The channel of the attempt: each attempt has its own.
+    result: watch::Receiver<ConnectResult>,
+}
+
+impl Drop for RunningAttempt {
+    fn drop(&mut self) {
+        let mut stage = self.stage.lock();
+        let holds_this_attempt = match &*stage {
+            ClientStage::Connecting(attempt) => attempt.result.same_channel(&self.result),
+            ClientStage::NotConnected | ClientStage::Connected(_) | ClientStage::Closed => false,
+        };
+        if holds_this_attempt {
+            *stage = ClientStage::NotConnected;
+        }
     }
 }
 
@@ -228,6 +266,12 @@ async fn run_attempt(
     stop: CancellationToken,
     sender: watch::Sender<ConnectResult>,
 ) -> AttemptEnd {
+    // Dropped before `sender`: a call that sees the attempt lost finds the
+    // stage `NotConnected`.
+    let _running = RunningAttempt {
+        stage: Arc::clone(&shared.stage),
+        result: sender.subscribe(),
+    };
     let connect = shared.checked.config().connect();
     let ended = connect_until_stopped(
         connect,
@@ -348,7 +392,7 @@ async fn connected_stage_for(
             ClientStage::Closed => return Err(NotConnected::Closed),
             ClientStage::Connecting(attempt) => attempt.result.clone(),
             ClientStage::NotConnected => {
-                let attempt = start_attempt(shared, call);
+                let attempt = start_attempt(shared, call).map_err(NotConnected::AttemptFailed)?;
                 let receiver = attempt.result.clone();
                 *stage = ClientStage::Connecting(attempt);
                 receiver

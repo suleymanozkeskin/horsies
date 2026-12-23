@@ -161,6 +161,11 @@ fn other_retry() -> horsies::Retry<Flaky> {
     horsies::Retry::fixed(2, RETRY_DELAY).on(Flaky::DUR06_FLAKY)
 }
 
+/// `too_large` also names RESULT_TOO_LARGE: the worker must not retry a result over the size limit.
+fn too_large_retry() -> horsies::Retry<Flaky> {
+    other_retry().on_built_in(&[horsies::BuiltInCode::ResultTooLarge])
+}
+
 macro_rules! async_catalogue_tasks {
     ($execution:expr) => {
         pub struct Noop;
@@ -294,7 +299,7 @@ macro_rules! async_catalogue_tasks {
             type Error = Flaky;
 
             fn spec() -> TaskSpec<Self> {
-                TaskSpec::new($execution, BODY_TIMEOUT).retry(other_retry())
+                TaskSpec::new($execution, BODY_TIMEOUT).retry(too_large_retry())
             }
 
             async fn run(attempt: Attempt, value: StepIn) -> Result<String, AttemptStop<Flaky>> {
@@ -672,7 +677,7 @@ pub mod shared_thread {
         type Error = Flaky;
 
         fn spec() -> BlockingTaskSpec<Self> {
-            BlockingTaskSpec::new(Execution::Shared, BODY_TIMEOUT).retry(other_retry())
+            BlockingTaskSpec::new(Execution::Shared, BODY_TIMEOUT).retry(too_large_retry())
         }
 
         fn run(attempt: blocking::Attempt, value: StepIn) -> Result<String, AttemptStop<Flaky>> {

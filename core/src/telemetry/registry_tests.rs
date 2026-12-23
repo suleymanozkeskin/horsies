@@ -394,7 +394,7 @@ fn a_fresh_worker_registry_holds_every_closed_label_counter_series_at_zero() {
         "horsies_worker_listener_events_total{event=\"stopped\"} 0\n",
         "horsies_workflow_quarantines_total{reason=\"JOURNAL_MISMATCH\"} 0\n",
         "horsies_recovery_pass_failures_total{step=\"lease_expiry\"} 0\n",
-        "horsies_end_path_held_ends_refused_total{bound=\"bytes\"} 0\n",
+        "horsies_end_path_held_ends_refused_total 0\n",
         "horsies_worker_children_replaced_total{execution=\"SHARED_THREAD\",reason=\"wake_up_stuck\"} 0\n",
     ] {
         assert!(text.contains(line), "{line}{text}");
@@ -436,16 +436,16 @@ fn the_closed_label_counter_series_are_the_stated_bound() {
     let worker = closed_label_counters(Recorder::Worker);
     let fleet = closed_label_counters(Recorder::FleetCollector);
 
-    assert_eq!(worker.len(), 23);
+    assert_eq!(worker.len(), 25);
     assert_eq!(
         worker.iter().map(|(_, product)| *product).sum::<usize>(),
-        177
+        181
     );
     assert_eq!(
         worker.iter().max_by_key(|(_, product)| *product),
         Some(&(MetricId::ChildrenReplaced, 54))
     );
-    assert_eq!(fleet, vec![(MetricId::FleetQueryErrors, 7)]);
+    assert_eq!(fleet, vec![(MetricId::FleetQueryErrors, 8)]);
     for (metric, product) in worker.iter().chain(&fleet) {
         assert!(*product <= MAX_SERIES_PER_METRIC, "{}", metric.spec().name);
     }

@@ -19,9 +19,9 @@ use uuid::Uuid;
 
 use super::{
     RoundTrips, BEGIN_PLAIN, BEGIN_STEP, CLAIM_ONE_CAPPED_POOL, CLAIM_UNCAPPED, END_BATCH_ONE_ITEM,
-    INPUT_READ_PLAIN, INPUT_READ_STEP, SEND_ONE_KEYED, SEND_ONE_UNKEYED, TYPED_WAIT_ENDED,
-    TYPED_WAIT_LIVE, TYPED_WORKFLOW_WAIT_ENDED, TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN,
-    WAKE_UP_CLAIM, WORKFLOW_START,
+    INPUT_READ_PLAIN, INPUT_READ_STEP, PUBLISHED_WORKFLOW_VALUE_READ, SEND_ONE_KEYED,
+    SEND_ONE_UNKEYED, TYPED_WAIT_ENDED, TYPED_WAIT_LIVE, TYPED_WORKFLOW_WAIT_ENDED,
+    TYPED_WORKFLOW_WAIT_LIVE, WAKE_UP_BEGIN, WAKE_UP_CLAIM, WORKFLOW_START,
 };
 use crate::broker::claims::{
     begin_attempt_batch, claim_attempts, claim_wake_ups, read_task_run_inputs, BeginAttemptItem,
@@ -32,10 +32,14 @@ use crate::broker::client_family::ClientFamily;
 use crate::broker::connect::{connect_process, ConnectingProcess};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
+use crate::broker::published_values::{
+    read_workflow_published_value, PublishedValueData, ReadWorkflowPublishedValueOutcome,
+};
 use crate::broker::registries::ExecutionMode;
 use crate::broker::terminalization::{
     end_task_run_batch, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
+use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
     StartWorkflowItemOutcome, WorkflowStartItem,
@@ -48,20 +52,22 @@ use crate::core::lifecycle::AttemptFence;
 use crate::core::task::SendOnce;
 use crate::core::value_codec::{CodecRoot, NoValueCodec};
 use crate::db::CorePool;
-use crate::operations::reads::{ExpectedDefinition, WaitTaskRun, WaitWorkflowRun};
+use crate::operations::reads::{ExpectedDefinition, ExpectedForm, WaitTaskRun, WaitWorkflowRun};
 use crate::operations::{dispatch, CallMode, CoreOperation};
 use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::test_support::task_send_fixture::TaskSendFixture;
-use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
+use crate::workflow_engine::port_tests::support::{
+    GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+};
 use crate::workflow_engine::wake_up::{begin_wake_up, BeginWakeUpOutcome, BeginWakeUpRequest};
 
 /// The statement log of the counted calls: it names the statements in the
 /// report of each count.
 const LOG: StatementLog = StatementLog::Info;
 
-/// The wait that expires at once after its first read: one read, no loop. One
-/// microsecond is the shortest wait that the wire holds.
-const FIRST_READ_ONLY: Duration = Duration::from_micros(1);
+/// The wait that reads once. A longer wait whose limit passes during its first
+/// read reads once more: its last read begins at the limit.
+const FIRST_READ_ONLY: Duration = Duration::ZERO;
 
 /// Runs `work` and gives the statements that the connections of `pool` sent
 /// meanwhile, with its answer.
@@ -499,6 +505,7 @@ fn typed_workflow_wait(run: Uuid) -> WaitWorkflowRun {
     WaitWorkflowRun {
         run: WorkflowRunId::new(run),
         expected: ExpectedDefinition::Named(named("wf.main")),
+        form: ExpectedForm::Any,
         max_wait: crate::operations::wire::families::reads::MaxWait::new(FIRST_READ_ONLY)
             .expect("the first read-only wait is inside the wait bound"),
     }
@@ -540,6 +547,54 @@ async fn a_typed_workflow_wait_on_an_ended_run_stays_within_its_ceiling() {
         count,
         TYPED_WORKFLOW_WAIT_ENDED,
     );
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn the_read_of_a_published_value_of_a_workflow_run_stays_within_its_ceiling() {
+    let spec = WorkflowSpecConfig::graph("wf.pub").with_published_value("status");
+    let mut h = GraphTestHarness::new(HarnessConfig::default().with_workflow(spec)).await;
+    h.on_task("t.a", |_| {
+        crate::workflow_engine::port_tests::support::TaskHandlerOutcome::ok_json(
+            &serde_json::json!({"progress": 50}),
+        )
+    });
+    h.register_builder("wf.pub", 1, |_| {
+        let mut node = crate::workflow_engine::graph_runtime::GraphTaskNodeSpec::new("t.a");
+        node.publish_as = Some("status".to_owned());
+        Ok(crate::workflow_engine::graph_runtime::GraphBlueprint {
+            nodes: vec![crate::workflow_engine::graph_runtime::GraphNodeSpec::task(
+                1,
+                "a",
+                node,
+                vec![],
+            )],
+            end: crate::workflow_engine::graph_runtime::GraphEndRule::all_of(
+                Some(1),
+                vec![crate::workflow_engine::graph_runtime::GraphEdge::succeeded(
+                    1,
+                )],
+            ),
+        })
+    });
+    let location = WorkflowRunLocation {
+        workflow_run_id: h.start_graph("wf.pub", 1, b"{}").await,
+        retention_class_id: h.workflow_class_id,
+    };
+    let _ = h.drive_until_quiescent(None, 50).await;
+    let read = || read_workflow_published_value(&h.pool, LOG, location, "status", None);
+    // The first read fills the class cache of the pool.
+    let _warm = read().await.expect("the first read");
+    let (count, answer) = counted(&h.pool, read()).await;
+    let ReadWorkflowPublishedValueOutcome::Found(found) = answer.expect("the read") else {
+        panic!("the published value reads");
+    };
+    assert_eq!(
+        found.value,
+        PublishedValueData::Decoded(br#"{"progress":50}"#.to_vec())
+    );
+    // guarantee: R17p
+    assert!(count <= PUBLISHED_WORKFLOW_VALUE_READ, "{count} statements");
     h.teardown().await;
 }
 

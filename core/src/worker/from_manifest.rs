@@ -34,8 +34,9 @@
 //! poll), the recovery turn (the reaper, the expiry, deadline, arrival,
 //! grow and idle key passes, the partition maintenance, the relay of the
 //! held commands of the horsies database, the change-waiter pass), the
-//! registry refresh (the takeover of the registry rows of dead
-//! registrants), the relay of the held commands at each relay notice, the
+//! registry refresh (the newest live worker writes its declaration again when
+//! the last writer of the registry is gone), the relay of the held commands
+//! at each relay notice, the
 //! relays of the separate app databases and, when the manifest asks for
 //! it, the scheduler. After a reconnect of the listener the claim loop
 //! releases the wake-ups that the worker claimed and holds nowhere. The graceful stop releases the begun wake-ups that no seat
@@ -58,11 +59,17 @@
 
 mod attempt_confirmations;
 mod boot;
+#[cfg(test)]
+mod changed_mode_tests;
 mod handler_child_boot;
 #[cfg(test)]
 mod handler_child_served_tests;
 pub use handler_child_boot::HandlerChildEnd;
-mod child_exits;
+pub(crate) mod child_exits;
+#[cfg(test)]
+mod children_failure_tests;
+#[cfg(test)]
+mod claim_release_tests;
 pub(crate) mod claimed;
 mod claimed_ahead;
 #[cfg(test)]
@@ -75,18 +82,29 @@ mod death_span_tests;
 #[cfg(test)]
 mod drain_tests;
 #[cfg(test)]
+mod engine_failure_tests;
+#[cfg(test)]
 mod exit_tests;
 mod feed_sequencer;
 #[cfg(test)]
 mod feed_sequencer_tests;
 #[cfg(test)]
 mod forget_hold;
+mod freed_seats;
 #[cfg(test)]
 mod fresh_child_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod isolated_timeout_tests;
+#[cfg(test)]
 mod killed_span_tests;
+#[cfg(test)]
+mod left_call_tests;
+#[cfg(test)]
+mod lingering_wait_tests;
+#[cfg(test)]
+mod locked_run_tests;
 #[cfg(test)]
 pub(crate) mod loop_tasks;
 #[cfg(test)]
@@ -96,10 +114,13 @@ mod metrics_scrape;
 #[cfg(test)]
 mod notice_tests;
 mod notices;
+mod on_demand;
 #[cfg(test)]
 mod ops_drain_tests;
 #[cfg(test)]
 mod own_stop_served_tests;
+#[cfg(test)]
+pub(crate) mod parity_worker;
 mod registry_refresh;
 #[cfg(test)]
 mod registry_refresh_tests;
@@ -121,7 +142,17 @@ mod serve_tests;
 mod services;
 #[cfg(test)]
 mod settle_call_site_tests;
+#[cfg(test)]
+mod site_walk;
 mod snapshots;
+#[cfg(test)]
+mod step_pool_tests;
+mod step_rest;
+#[cfg(test)]
+mod step_stop_tests;
+#[cfg(all(test, feature = "metrics-endpoint"))]
+mod steps_metric_tests;
+mod stop_grace;
 mod supervision;
 #[cfg(test)]
 mod supervision_tests;
@@ -142,10 +173,13 @@ mod worker_telemetry;
 mod workflows;
 
 pub use notices::HeldCommandRelayEnd;
+pub(crate) use serve::log_settlement;
 pub use services::{AppOutboxRelaysEnd, StartRelaysRefused};
 #[cfg(test)]
 pub(crate) use supervision::LoopFault;
 pub use supervision::{ServiceLoop, ServiceLoopCause, ServiceLoopDeath};
+#[cfg(test)]
+pub(crate) use test_child::parity_app;
 pub use wake_ups::UnhostedWakeUps;
 
 use std::sync::Arc;
@@ -175,10 +209,11 @@ use crate::worker::cancel_router::StopRoutes;
 use crate::worker::children::ChildrenStopped;
 use crate::worker::config::ServedQueuesRefused;
 use crate::worker::executor::placement::PlacementRefused;
-use crate::worker::executor::slots::ChildrenStartFailed;
+use crate::worker::executor::slots::{ChildrenServeFailed, ChildrenStartFailed};
 use crate::worker::executor::supervisor::{SpawnerStartError, SpawnerStopReport};
 use crate::worker::linger_wakes::LingerWakeEnd;
 use crate::worker::liveness::{LivenessTimingError, SchemaStop};
+use crate::worker::metrics_endpoint::WorkerEndpoint;
 use crate::worker::own_stop::OwnStopWrite;
 use crate::worker::runner_beats::SelfStopHook;
 use crate::worker::scheduler::service::SchedulerConfigError;
@@ -325,7 +360,7 @@ pub enum RegistrationRefused {
     #[error("no connection for the registration: {0}")]
     Checkout(CheckoutFailure),
     /// The registration ran longer than the caller work bound of the main
-    /// pool (`pool_timeout_seconds`); its connection was discarded.
+    /// pool; its connection was discarded.
     #[error("the registration ran longer than its bound of {bound:?}")]
     TimeLimitPassed { bound: Duration },
     /// The registry refused the definitions, or a statement failed.
@@ -410,6 +445,13 @@ pub enum WorkerStartRefused {
         database: crate::core::config::app_databases::AppDatabaseName,
         installation_id: InstallationId,
     },
+    /// The outbox table of a separate app database belongs to another horsies
+    /// installation: a relay of this worker would refuse and delete its calls.
+    #[error("app database {database}: {detail}")]
+    AppOutboxOfAnotherInstallation {
+        database: crate::core::config::app_databases::AppDatabaseName,
+        detail: String,
+    },
     /// The listener refused the subscription of one of its channels: a
     /// doorbell of a served route, the queue pause notice, the stop notices
     /// or the relay notice.
@@ -436,6 +478,8 @@ pub(crate) struct WorkerBootReport {
 /// The step during which a stop ended the boot.
 #[derive(Debug)]
 pub enum StoppedDuringBoot {
+    /// The stop came during a connect: its connections are closed.
+    DatabaseConnect,
     /// The stop came during a wait between two connects: no connection was
     /// open. `last` is the cause of the last connect.
     DatabaseStart { last: ProcessConnectError },
@@ -479,12 +523,23 @@ pub enum WorkerRunEnd {
     StoppedDuringBoot(StoppedDuringBoot),
     /// The worker served, then stopped.
     Stopped(WorkerStopped),
-    /// A service loop of the worker died while it served ([`ServiceLoop`]):
-    /// the worker stopped gracefully, as for any stop, and `death` names the
-    /// first loop that died and why. The process supervisor restarts the
-    /// process; the error form is [`ServiceLoopDeath::into_error`].
+    /// A service of the worker died ([`ServiceLoop`]): a loop ended or
+    /// panicked while the worker served, or a task that settles an end
+    /// panicked. The worker stopped gracefully, as for any stop, and `death`
+    /// names the first service that died and why. The process supervisor
+    /// restarts the process; the error form is
+    /// [`ServiceLoopDeath::into_error`].
     ServiceLoopDied {
         death: ServiceLoopDeath,
+        stopped: WorkerStopped,
+    },
+    /// The children could not serve on while the worker served: no
+    /// replacement child can start, or the first child of a kind that was
+    /// down at the start is over its memory limit. The worker stopped
+    /// gracefully, as for any stop, and `failure` states the cause. The
+    /// answer of `serve` is the refusal that the same cause has at a start.
+    ChildrenFailed {
+        failure: ChildrenServeFailed,
         stopped: WorkerStopped,
     },
     /// A beat read a schema chain that serves only builds newer than this
@@ -512,8 +567,12 @@ pub enum WorkerRunEnd {
 /// - `Ok(`[`WorkerRunEnd::StoppedDuringBoot`]`)`: the stop came before the
 ///   worker served.
 /// - `Ok(`[`WorkerRunEnd::ServiceLoopDied`]`)`: a service loop ended or
-///   panicked while the worker served; the worker stopped gracefully, and
-///   the end names the first loop that died.
+///   panicked while the worker served, or a task that settles an end
+///   panicked; the worker stopped gracefully, and the end names the first
+///   service that died.
+/// - `Ok(`[`WorkerRunEnd::ChildrenFailed`]`)`: the children could not serve
+///   on: no replacement child can start, or a late kind of child is over its
+///   memory limit. The worker stopped gracefully; the end names the cause.
 /// - `Ok(`[`WorkerRunEnd::SchemaStopped`]`)`: a beat read a schema chain
 ///   whose highest `min_compatible_version` is above the schema version of
 ///   this build. The worker stopped fail-closed at once (it never drains):
@@ -556,14 +615,33 @@ async fn run_worker_with(
     let fault = start.loop_fault;
     #[cfg(not(test))]
     let fault = supervision::LoopFault::default();
-    let booted = match Box::pin(boot::boot_worker(start, schedule, &stop)).await? {
+    // The endpoint answers the probes from the start of the boot to the end of
+    // the drain: a start can take minutes, when the database is away.
+    let endpoint = WorkerEndpoint::of_setting(&start.manifest.metrics_endpoint);
+    let endpoint_thread = endpoint.start();
+    let end = boot_and_serve(start, schedule, &stop, fault, &endpoint).await;
+    endpoint_thread.stop().await;
+    end
+}
+
+/// Boots the worker of `start` and serves it until its stop.
+///
+/// Errors: as [`run_worker`].
+async fn boot_and_serve(
+    start: WorkerStart,
+    schedule: &StartRetrySchedule,
+    stop: &CancellationToken,
+    fault: supervision::LoopFault,
+    endpoint: &WorkerEndpoint,
+) -> Result<WorkerRunEnd, WorkerStartRefused> {
+    let booted = match Box::pin(boot::boot_worker(start, schedule, stop, endpoint)).await? {
         boot::Booted::Serving(booted) => booted,
         boot::Booted::StoppedDuringBoot(stopped) => {
             return Ok(WorkerRunEnd::StoppedDuringBoot(*stopped));
         }
     };
     log_boot_step(BootStep::Serving);
-    Ok(Box::pin(serve::serve_until_stopped(*booted, &stop, fault)).await)
+    Ok(Box::pin(serve::serve_until_stopped(*booted, stop, fault)).await)
 }
 
 /// Logs that the boot reached `step`.
@@ -588,6 +666,9 @@ pub(crate) fn log_boot_report(report: &WorkerBootReport) {
             }
             crate::broker::outbox::AppDatabaseInstallationOutcome::Distinct
             | crate::broker::outbox::AppDatabaseInstallationOutcome::NotRecorded
+            | crate::broker::outbox::AppDatabaseInstallationOutcome::OutboxOfAnotherInstallation {
+                ..
+            }
             | crate::broker::outbox::AppDatabaseInstallationOutcome::Same { .. } => {
                 tracing::info!(
                     target: WORKER_BOOT,

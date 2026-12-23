@@ -1,6 +1,7 @@
-//! The conversion of the refusals of a worker start ([`WorkerStartRefused`])
-//! into the answers of `serve`: `InvalidCall`, `DeployError`,
-//! `TransientError`, or a defect.
+//! The conversion of the refusals of a worker start ([`WorkerStartRefused`]),
+//! and of the failure of the children of a serving worker
+//! ([`ChildrenServeFailed`]), into the answers of `serve`: `InvalidCall`,
+//! `DeployError`, `TransientError`, or a defect.
 //!
 //! One rule decides each cause:
 //! - a cause that the deployment or its environment makes has its own
@@ -10,6 +11,9 @@
 //!   database settings);
 //! - a host thread that the operating system does not start, and a refusal
 //!   that only code can make, are defects.
+//!
+//! A defect holds no free text: the text of a refusal that becomes one goes to
+//! the log.
 
 #![deny(
     clippy::too_many_lines,
@@ -33,7 +37,9 @@ use crate::worker::backoff::DatabaseStartFailed;
 use crate::worker::config::ServedQueuesRefused;
 use crate::worker::executor::placement::{PlacementRefused, WorkerNotPlaced};
 use crate::worker::executor::slots::board::PoolFailure;
-use crate::worker::executor::slots::start::ChildrenStartFailed;
+use crate::worker::executor::slots::start::{
+    BaselineOverLimit, ChildrenServeFailed, ChildrenStartFailed,
+};
 use crate::worker::from_manifest::{
     RegistrationRefused, StartRelaysRefused, WakeUpPolicyRefused, WorkerStartRefused,
 };
@@ -194,7 +200,7 @@ impl RefusalOf for HistoryError {
         match self {
             HistoryError::Statement(failure) => database_failure(&failure, site),
             HistoryError::RowDecode(error) => error.failure(site),
-            HistoryError::Contract(_) | HistoryError::LeafLockNotHeld => defect(
+            HistoryError::ReadContract(_) | HistoryError::LeafLockNotHeld => defect(
                 DefectCause::ContractBroken {
                     what: ContractDefect::HistoryReadContract,
                 },
@@ -208,13 +214,19 @@ impl RefusalOf for PoolFailure {
     fn failure(self, _site: &CallSite) -> Failure {
         let detail = self.to_string();
         match self {
-            PoolFailure::ChildHookFailed => deploy(DeployCode::ChildStartHookFailed, &detail),
+            PoolFailure::ChildHookFailed { .. } => {
+                deploy(DeployCode::ChildStartHookFailed, &detail)
+            }
             PoolFailure::BootAttemptsExhausted { .. } => {
                 deploy(DeployCode::ChildBootAttemptsExhausted, &detail)
             }
             PoolFailure::SlotDefectsRepeated { .. } => {
                 deploy(DeployCode::ChildSlotDefectsRepeated, &detail)
             }
+            PoolFailure::SlotTaskPanicked { .. } => contract_defect(
+                ContractDefect::WorkerServiceLoopDied,
+                CoreComponent::Conversion,
+            ),
         }
     }
 }
@@ -286,25 +298,29 @@ impl RefusalOf for SchedulerConfigError {
     }
 }
 
+impl RefusalOf for BaselineOverLimit {
+    fn failure(self, _site: &CallSite) -> Failure {
+        deploy(DeployCode::ChildBaselineOverLimit, &self.to_string())
+    }
+}
+
 impl RefusalOf for ChildrenStartFailed {
     fn failure(self, site: &CallSite) -> Failure {
-        let detail = self.to_string();
         match self {
             ChildrenStartFailed::Pool(failure) => failure.failure(site),
             ChildrenStartFailed::WorkerNotPlaced(refused) => refused.failure(site),
-            ChildrenStartFailed::BaselineOverLimit(_) => {
-                deploy(DeployCode::ChildBaselineOverLimit, &detail)
-            }
+            ChildrenStartFailed::BaselineOverLimit(over) => over.failure(site),
         }
     }
 }
 
-/// The defect of a host thread that the operating system did not start: the
-/// supervisor of the process restarts the worker. The cause of the system is
-/// logged, because a defect holds no free text.
-fn host_thread_defect(what: ContractDefect, cause: &dyn std::fmt::Display) -> Failure {
-    tracing::error!(defect = ?what, %cause, "the operating system did not start a thread of the worker");
-    contract_defect(what, CoreComponent::Conversion)
+impl RefusalOf for ChildrenServeFailed {
+    fn failure(self, site: &CallSite) -> Failure {
+        match self {
+            ChildrenServeFailed::Pool(failure) => failure.failure(site),
+            ChildrenServeFailed::BaselineOverLimit(over) => over.failure(site),
+        }
+    }
 }
 
 /// A contract defect `what` at the part `component`.
@@ -323,33 +339,59 @@ impl RefusalOf for WakeUpPolicyRefused {
 }
 
 impl RefusalOf for WorkerStartRefused {
+    /// The answer of `serve` for this refusal. When the answer is a defect, the
+    /// text of the refusal is logged: it names the setting, the declaration or
+    /// the cause of the system.
     fn failure(self, site: &CallSite) -> Failure {
-        match self {
-            WorkerStartRefused::Profile(_)
-            | WorkerStartRefused::LivenessTiming(_)
-            | WorkerStartRefused::StoredValueLimit { .. } => refused_after_the_check(),
-            WorkerStartRefused::ChildConnectionSettings(_)
-            | WorkerStartRefused::ConnectionSettings(_) => database_settings_after_the_check(),
-            WorkerStartRefused::WakeUpPolicy(refused) => refused.failure(site),
-            WorkerStartRefused::ServedQueues(refused) => refused.failure(site),
-            WorkerStartRefused::Scheduler(refused) => refused.failure(site),
-            WorkerStartRefused::DatabaseStart(failed) => failed.failure(site),
-            WorkerStartRefused::Registration(refused) => refused.failure(site),
-            WorkerStartRefused::BeatPool(error) => error.failure(site),
-            WorkerStartRefused::BeatThreads(cause) => {
-                host_thread_defect(ContractDefect::BeatThreadsNotStarted, &cause)
-            }
-            WorkerStartRefused::PartitionCoverage(error) => error.failure(site),
-            WorkerStartRefused::AppOutboxRelays(refused) => refused.failure(site),
-            WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase { .. } => {
-                deploy(DeployCode::AppDatabaseIsHorsiesDatabase, &self.to_string())
-            }
-            WorkerStartRefused::Notices(refused) => refused.failure(site),
-            WorkerStartRefused::Spawner(cause) => {
-                host_thread_defect(ContractDefect::ChildSpawnerNotStarted, &cause)
-            }
-            WorkerStartRefused::Placement(refused) => refused.failure(site),
-            WorkerStartRefused::ChildrenStart(failed) => failed.failure(site),
+        let cause = self.to_string();
+        let failure = start_failure(self, site);
+        if let Failure::Defect(defect) = &failure {
+            tracing::error!(
+                defect = ?defect.cause,
+                %cause,
+                "the worker did not start, and no code of serve names the cause"
+            );
         }
+        failure
+    }
+}
+
+/// The answer for the step of the start that refused.
+fn start_failure(refusal: WorkerStartRefused, site: &CallSite) -> Failure {
+    match refusal {
+        WorkerStartRefused::Profile(_)
+        | WorkerStartRefused::LivenessTiming(_)
+        | WorkerStartRefused::StoredValueLimit { .. } => refused_after_the_check(),
+        WorkerStartRefused::ChildConnectionSettings(_)
+        | WorkerStartRefused::ConnectionSettings(_) => database_settings_after_the_check(),
+        WorkerStartRefused::WakeUpPolicy(refused) => refused.failure(site),
+        WorkerStartRefused::ServedQueues(refused) => refused.failure(site),
+        WorkerStartRefused::Scheduler(refused) => refused.failure(site),
+        WorkerStartRefused::DatabaseStart(failed) => failed.failure(site),
+        WorkerStartRefused::Registration(refused) => refused.failure(site),
+        WorkerStartRefused::BeatPool(error) => error.failure(site),
+        // The supervisor of the process restarts a worker whose thread the
+        // operating system did not start.
+        WorkerStartRefused::BeatThreads(_) => contract_defect(
+            ContractDefect::BeatThreadsNotStarted,
+            CoreComponent::Conversion,
+        ),
+        WorkerStartRefused::Spawner(_) => contract_defect(
+            ContractDefect::ChildSpawnerNotStarted,
+            CoreComponent::Conversion,
+        ),
+        WorkerStartRefused::PartitionCoverage(error) => error.failure(site),
+        WorkerStartRefused::AppOutboxRelays(refused) => refused.failure(site),
+        WorkerStartRefused::SeparateAppDatabaseIsHorsiesDatabase { .. } => deploy(
+            DeployCode::AppDatabaseIsHorsiesDatabase,
+            &refusal.to_string(),
+        ),
+        WorkerStartRefused::AppOutboxOfAnotherInstallation { .. } => deploy(
+            DeployCode::AppDatabaseOutboxOfAnotherInstallation,
+            &refusal.to_string(),
+        ),
+        WorkerStartRefused::Notices(refused) => refused.failure(site),
+        WorkerStartRefused::Placement(refused) => refused.failure(site),
+        WorkerStartRefused::ChildrenStart(failed) => failed.failure(site),
     }
 }

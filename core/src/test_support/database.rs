@@ -218,6 +218,22 @@ pub(crate) fn proxied_url(url: &str, proxy_addr: SocketAddr) -> String {
     format!("{scheme}://{host}{path}?{}", parameters.join("&"))
 }
 
+/// Gives every registered worker of the database at `url` the death span
+/// `span`, for a test whose reaper judges after a short time.
+pub(crate) async fn set_death_spans(url: &str, span: std::time::Duration) {
+    let micros = i64::try_from(span.as_micros()).expect("a short span");
+    let changed = connect(url)
+        .await
+        .execute(
+            "UPDATE horsies.horsies_workers \
+             SET death_span = $1::bigint * interval '1 microsecond'",
+            &[&micros],
+        )
+        .await
+        .expect("set the death spans");
+    assert!(changed > 0, "a worker is registered");
+}
+
 /// Opens one direct connection to `url`. Its driver runs as a task of the
 /// current runtime and ends with it.
 ///

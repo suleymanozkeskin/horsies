@@ -76,7 +76,6 @@ impl EndBatchWriter for MockWriter {
                             next_attempt: None,
                             retry_due_at: None,
                             converted_to_result_too_large: false,
-                            dropped_oversized_error_data: false,
                         },
                     )
                 })
@@ -198,7 +197,7 @@ async fn oversized_item_flushes_alone_and_deadline_demotes_multi_row_batch() {
     gate.notify_one();
     assert!(matches!(h0.await.unwrap(), SubmitOutcome::Written(_)));
 
-    // Fail the 2-item batch with CancelledAtDeadline -> both demote to AloneAfterDeadline!
+    // Fail the 2-item batch with CancelledAtDeadline -> both demote to Alone!
     fail_flag.store(true, Ordering::SeqCst);
     gate.notify_one();
     let r1 = h1.await.unwrap();
@@ -207,7 +206,7 @@ async fn oversized_item_flushes_alone_and_deadline_demotes_multi_row_batch() {
         r1,
         SubmitOutcome::Failed {
             error: EndBatchWriteError::CancelledAtDeadline,
-            next_batching: RowBatching::AloneAfterDeadline,
+            next_batching: RowBatching::Alone,
             ..
         }
     ));
@@ -215,7 +214,7 @@ async fn oversized_item_flushes_alone_and_deadline_demotes_multi_row_batch() {
         r2,
         SubmitOutcome::Failed {
             error: EndBatchWriteError::CancelledAtDeadline,
-            next_batching: RowBatching::AloneAfterDeadline,
+            next_batching: RowBatching::Alone,
             ..
         }
     ));
@@ -416,24 +415,24 @@ async fn unified_64_item_finalize_batcher_commits_mixed_outcomes_on_postgres() {
 // Scripted batching, flusher bounds, surge flushers, close and retryability
 // ---------------------------------------------------------------------------
 
-struct ScriptGate {
+pub(super) struct ScriptGate {
     open: tokio::sync::watch::Sender<bool>,
 }
 
 impl ScriptGate {
-    fn shut() -> Arc<Self> {
+    pub(super) fn shut() -> Arc<Self> {
         Arc::new(Self {
             open: tokio::sync::watch::Sender::new(false),
         })
     }
 
-    fn opened() -> Arc<Self> {
+    pub(super) fn opened() -> Arc<Self> {
         Arc::new(Self {
             open: tokio::sync::watch::Sender::new(true),
         })
     }
 
-    fn open(&self) {
+    pub(super) fn open(&self) {
         let _was = self.open.send_replace(true);
     }
 
@@ -441,21 +440,21 @@ impl ScriptGate {
         let _was = self.open.send_replace(false);
     }
 
-    async fn pass(&self) {
+    pub(super) async fn pass(&self) {
         let mut rx = self.open.subscribe();
         let _ = rx.wait_for(|open| *open).await;
     }
 }
 
 #[derive(Default)]
-struct WriteRecord {
+pub(super) struct WriteRecord {
     batches: Mutex<Vec<Vec<Uuid>>>,
     connections_out: AtomicUsize,
     most_connections_out: AtomicUsize,
 }
 
 impl WriteRecord {
-    fn begin(&self, batch: &EndBatch) {
+    pub(super) fn begin(&self, batch: &EndBatch) {
         self.batches
             .lock()
             .expect("record lock")
@@ -464,11 +463,11 @@ impl WriteRecord {
         let _prev = self.most_connections_out.fetch_max(out, Ordering::SeqCst);
     }
 
-    fn end(&self) {
+    pub(super) fn end(&self) {
         let _prev = self.connections_out.fetch_sub(1, Ordering::SeqCst);
     }
 
-    fn batches(&self) -> Vec<Vec<Uuid>> {
+    pub(super) fn batches(&self) -> Vec<Vec<Uuid>> {
         self.batches.lock().expect("record lock").clone()
     }
 
@@ -485,7 +484,7 @@ impl WriteRecord {
     }
 }
 
-fn applied_outcome(batch: &EndBatch) -> EndTaskRunBatchOutcome {
+pub(super) fn applied_outcome(batch: &EndBatch) -> EndTaskRunBatchOutcome {
     let now = Utc::now();
     let results = batch
         .items()
@@ -498,7 +497,6 @@ fn applied_outcome(batch: &EndBatch) -> EndTaskRunBatchOutcome {
                     next_attempt: None,
                     retry_due_at: None,
                     converted_to_result_too_large: false,
-                    dropped_oversized_error_data: false,
                 },
             )
         })
@@ -510,7 +508,7 @@ fn applied_outcome(batch: &EndBatch) -> EndTaskRunBatchOutcome {
     }
 }
 
-struct GatedWriter {
+pub(super) struct GatedWriter {
     record: Arc<WriteRecord>,
     gate: Arc<ScriptGate>,
 }
@@ -576,11 +574,11 @@ impl EndBatchWriter for PerWriteGatedWriter {
     }
 }
 
-fn named_task(name: &str) -> Uuid {
+pub(super) fn named_task(name: &str) -> Uuid {
     Uuid::new_v5(&Uuid::NAMESPACE_OID, name.as_bytes())
 }
 
-fn named_item(name: &str) -> EndTaskRunItem {
+pub(super) fn named_item(name: &str) -> EndTaskRunItem {
     let fence = AttemptFence::new(named_task(name), 1, 1, 1).expect("fence");
     EndTaskRunItem::worker_completed(fence, 1, None)
 }
@@ -595,7 +593,7 @@ async fn yield_turns() {
     }
 }
 
-fn gated_batcher(
+pub(super) fn gated_batcher(
     flusher_bound: usize,
     gate: Arc<ScriptGate>,
 ) -> (FinalizeBatcher<GatedWriter>, Arc<WriteRecord>) {
@@ -613,7 +611,7 @@ fn gated_batcher(
     (batcher, record)
 }
 
-fn spawn_submit<W: EndBatchWriter>(
+pub(super) fn spawn_submit<W: EndBatchWriter>(
     batcher: &FinalizeBatcher<W>,
     name: &str,
 ) -> tokio::task::JoinHandle<SubmitOutcome> {
@@ -623,7 +621,7 @@ fn spawn_submit<W: EndBatchWriter>(
     tokio::spawn(async move { b.submit(item, span, RowBatching::Batchable).await })
 }
 
-async fn submit_alone<W: EndBatchWriter>(
+pub(super) async fn submit_alone<W: EndBatchWriter>(
     batcher: &FinalizeBatcher<W>,
     name: &str,
 ) -> tokio::task::JoinHandle<SubmitOutcome> {
@@ -632,13 +630,28 @@ async fn submit_alone<W: EndBatchWriter>(
     h
 }
 
-async fn submit_together<W: EndBatchWriter>(
+pub(super) async fn submit_together<W: EndBatchWriter>(
     batcher: &FinalizeBatcher<W>,
     names: &[String],
 ) -> Vec<tokio::task::JoinHandle<SubmitOutcome>> {
     let handles: Vec<_> = names.iter().map(|n| spawn_submit(batcher, n)).collect();
     yield_turns().await;
     handles
+}
+
+/// Submits `name`, whose span ends `span_left` from now, behind the rows that
+/// wait.
+async fn submit_with_span<W: EndBatchWriter>(
+    batcher: &FinalizeBatcher<W>,
+    name: &str,
+    span_left: Duration,
+) -> tokio::task::JoinHandle<SubmitOutcome> {
+    let b = batcher.clone();
+    let item = named_item(name);
+    let span = Instant::now() + span_left;
+    let row = tokio::spawn(async move { b.submit(item, span, RowBatching::Batchable).await });
+    yield_turns().await;
+    row
 }
 
 async fn join_all_written(handles: Vec<tokio::task::JoinHandle<SubmitOutcome>>) {
@@ -798,6 +811,64 @@ async fn a_repeated_task_run_id_waits_for_the_next_batch() {
             vec![named_task("lead")],
             vec![named_task("a"), named_task("b")],
             vec![named_task("a"), named_task("c")],
+        ]
+    );
+}
+
+/// A row near its span end shares no send with rows that have time: the send
+/// of those keeps its whole time, and the near row has a send of its own.
+#[tokio::test(start_paused = true)]
+async fn a_row_near_its_span_end_does_not_cut_the_send_of_the_other_rows() {
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(1, Arc::clone(&gate));
+    let far = Duration::from_secs(120);
+    let rows = vec![
+        submit_alone(&batcher, "lead").await,
+        submit_with_span(&batcher, "first", far).await,
+        submit_with_span(&batcher, "near", Duration::from_millis(200)).await,
+        submit_with_span(&batcher, "last", far).await,
+    ];
+
+    gate.open();
+    join_all_written(rows).await;
+
+    assert_eq!(
+        record.batches(),
+        vec![
+            vec![named_task("lead")],
+            vec![named_task("first"), named_task("last")],
+            vec![named_task("near")],
+        ]
+    );
+}
+
+/// Rows share a send while each keeps half of the time for a send of its own
+/// (5 s at most on this writer), however little time is left: the ends of a
+/// long outage are not written one by one.
+#[tokio::test(start_paused = true)]
+async fn rows_that_keep_half_of_their_own_send_time_share_a_batch() {
+    let gate = ScriptGate::shut();
+    let (batcher, record) = gated_batcher(1, Arc::clone(&gate));
+    let mut rows = vec![submit_alone(&batcher, "lead").await];
+    for (name, span_left) in [
+        ("a", 120_000),
+        ("b", 4_000),
+        ("c", 2_500),
+        ("d", 2_400),
+        ("e", 1_200),
+    ] {
+        rows.push(submit_with_span(&batcher, name, Duration::from_millis(span_left)).await);
+    }
+
+    gate.open();
+    join_all_written(rows).await;
+
+    assert_eq!(
+        record.batches(),
+        vec![
+            vec![named_task("lead")],
+            vec![named_task("a"), named_task("b"), named_task("c")],
+            vec![named_task("d"), named_task("e")],
         ]
     );
 }
@@ -1033,6 +1104,17 @@ fn end_batch_write_error_retryability_follows_its_cause() {
     }
     .is_retryable());
     assert!(EndBatchWriteError::CancelledAtDeadline.is_retryable());
+    for (fault, retryable) in [
+        (RowFault::ValueRefusedByCodec, true),
+        (RowFault::ErrorCodeNotRegistered, false),
+        (RowFault::ContentRefused, false),
+    ] {
+        let error = EndBatchWriteError::RowUnstorable {
+            fault,
+            detail: "refused".to_owned(),
+        };
+        assert_eq!(error.is_retryable(), retryable, "{fault:?}");
+    }
     assert!(!EndBatchWriteError::Validation("duplicate id".to_owned()).is_retryable());
     assert!(!EndBatchWriteError::ContractBroken {
         subject: "task".to_owned(),
@@ -1067,7 +1149,6 @@ impl EndBatchWriter for BadAnswerWriter {
             next_attempt: None,
             retry_due_at: None,
             converted_to_result_too_large: false,
-            dropped_oversized_error_data: false,
         };
         let results = match self.mode {
             BadWriterMode::TooFew => Vec::new(),
@@ -1163,7 +1244,6 @@ impl EndBatchWriter for RecordingDeadlineWriter {
                         next_attempt: None,
                         retry_due_at: None,
                         converted_to_result_too_large: false,
-                        dropped_oversized_error_data: false,
                     },
                 )
             })

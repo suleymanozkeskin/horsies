@@ -17,16 +17,57 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
+use crate::broker::good_reads::GoodReads;
 use crate::client::Connected;
 use crate::operations::wire::{WireCall, WireReply};
-use crate::operations::{CallMode, CallName, LostReplyRepair};
+use crate::operations::{CallCopy, CallMode, CallName, LostCallRecord, LostReplyRepair};
 use crate::refusal::{Failure, Refusal, RefusalCode, SubjectTarget};
 
 /// The seal of the operation traits: only the core implements them.
 pub(crate) mod sealed {
     /// A type that the core made into an operation.
     pub trait Sealed {}
+}
+
+/// Whether the request of a call names an earlier call that may have written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EarlierCall {
+    /// The request names no earlier call.
+    NoneNamed,
+    /// The request repeats a call whose reply was lost: that call may have
+    /// committed. The record answers a repeat that learns nothing about it.
+    LostItsReply(LostCallRecord),
+}
+
+/// Whether a call waits outside a run for a fact that comes later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutsideWait {
+    /// The call works and answers.
+    NotAWait,
+    /// The call waits at most this long, from the start of the call.
+    AtMost(Duration),
+}
+
+/// One try of an outside wait. The call has one bound and one note of its good
+/// reads; each try gets what is left of the bound.
+#[derive(Debug, Clone)]
+pub struct WaitTry {
+    /// The longest wait of this try. Zero reads once.
+    pub left: Duration,
+    /// Where the try notes each read that answered.
+    pub good_reads: GoodReads,
+}
+
+impl WaitTry {
+    /// The one try of a wait of `length` that nobody tries again.
+    pub fn alone(length: Duration) -> Self {
+        Self {
+            left: length,
+            good_reads: GoodReads::default(),
+        }
+    }
 }
 
 /// The future of an operation: its answer, or the failure that ended it.
@@ -64,15 +105,45 @@ pub trait CoreOperation: sealed::Sealed + Clone + Send + Sized + 'static {
     /// `DATABASE_SCHEMA_OBJECT_MISSING`.
     const ANSWER_ON_NEVER_INSTALLED: Option<fn() -> Self::Answer> = None;
 
+    /// The copy that the in-call repair runs after a lost reply that the same
+    /// call repairs (`RetryCondition::SameCallAgain`): the first copy for a
+    /// call that finds the lost copy by its key in every state of the run.
+    /// The repeat copy for a call whose key can name another run, or an ended
+    /// one, by then: the repeat finds the lost copy by the ids of the call.
+    const SAME_CALL_AGAIN_RUNS: CallCopy = CallCopy::First;
+
     /// The run or the registered name that a refusal names.
     fn target(&self) -> SubjectTarget;
 
     /// How a lost reply of this value is repaired.
     fn lost_reply(&self) -> LostReplyRepair;
 
+    /// The earlier call that this value names. While it is unsettled, a fault
+    /// of the database is no answer of the call: the caller would read that
+    /// nothing was written.
+    fn earlier_call(&self) -> EarlierCall {
+        EarlierCall::NoneNamed
+    }
+
     /// Runs the operation. It checks no guard, applies no test fault and
     /// builds no subject: `dispatch` does.
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, Self::Answer>;
+
+    /// Whether this value is an outside wait, with its bound.
+    fn outside_wait(&self) -> OutsideWait {
+        OutsideWait::NotAWait
+    }
+
+    /// Runs one try of an outside wait as `wait_try` says. A call that is no
+    /// wait ([`OutsideWait::NotAWait`]) runs as [`CoreOperation::apply`] does.
+    fn apply_try_of_wait<'a>(
+        self,
+        on: &'a Connected,
+        mode: CallMode,
+        _wait_try: WaitTry,
+    ) -> OperationFuture<'a, Self::Answer> {
+        self.apply(on, mode)
+    }
 }
 
 /// An operation that waits for nothing: the operations of `attempt.app` and

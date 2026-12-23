@@ -19,13 +19,15 @@ import threading
 import time
 import urllib.parse
 from datetime import timedelta
-from typing import IO
+from typing import IO, Literal
 
 import psycopg
 import pytest
 
 import horsies
+from tests.conftest import create_temp_database, drop_temp_database
 from tests.e2e import second_set_apps as apps
+from tests.e2e.scenarios.harness import WORKER_BOOT_BOUND, when_range_open
 from tests.e2e.test_six_programs_live_worker import (
     _running_worker,
     _start_ready,
@@ -70,6 +72,72 @@ async def test_a_worker_behind_a_transaction_pooler_with_a_direct_session_url_ru
             graph_end = await app.wait(started.run, max_wait=timedelta(seconds=30))
     assert task_end == horsies.Completed(42)
     assert graph_end == horsies.Completed(42)
+
+
+_RELAY_APP = 'tests.e2e.second_set_apps:second_set_relay_app'
+_DEPLOYMENT_PROBLEM_EXIT_CODE = 3
+
+
+async def _start_of_a_worker(locator: str, database_url: str, extra_env: dict[str, str]) -> tuple[int | Literal['SERVES'], str]:
+    """How the start of a worker was decided, and what the worker wrote: its exit code, or `SERVES` for a worker that
+    still runs when the wait ends (the test then stops it)."""
+    env = dict(os.environ)
+    env.update({'DATABASE_URL': database_url, 'HORSIES_APP_LOCATOR': locator, 'PYTHONPATH': _PY_ROOT})
+    env.update({'PYTHONDONTWRITEBYTECODE': '1', **extra_env})
+    process = await asyncio.create_subprocess_exec(
+        sys.executable, '-m', 'horsies.core.cli', 'worker', locator,
+        cwd=_PY_ROOT, env=env, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    reading = asyncio.create_task(process.communicate())
+    ended, _ = await asyncio.wait({reading}, timeout=_WORKER_EXIT_WAIT_SECONDS)
+    if not ended:
+        process.send_signal(signal.SIGTERM)
+    output, _ = await reading
+    text = output.decode('utf-8', 'replace')
+    if not ended:
+        return 'SERVES', text
+    assert process.returncode is not None
+    return process.returncode, text
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+async def test_a_worker_whose_listen_goes_through_a_transaction_pooler_refuses_its_start(db_url: str) -> None:
+    """The pooler accepts a LISTEN and drops it at the end of its transaction, so no notice arrives. The worker finds that
+    at its start and exits: for its own LISTEN on the horsies database, and for the LISTEN of the relay of an app
+    database. The same relay with a direct session url of the app database serves."""
+    pooler_url = environment.optional_variable(_POOLER_VARIABLE)
+    if not pooler_url:
+        pytest.skip(f'{_POOLER_VARIABLE} is not set')
+    through_pooler = _pooler_url_for(pooler_url, db_url)
+    decided, output = await _start_of_a_worker(_APP, through_pooler, {'DATABASE_URL_SESSION': through_pooler})
+    # guarantee: O20p
+    assert decided == _DEPLOYMENT_PROBLEM_EXIT_CODE, f'a worker that listens through the pooler: {decided}; {output}'
+    # guarantee: O20p
+    assert 'worker refused (SESSION_URL_KEEPS_NO_SESSION_STATE)' in output, output
+
+    app_admin_url, app_db_name, app_db_url = create_temp_database()
+    try:
+        app_through_pooler = _pooler_url_for(pooler_url, app_db_url)
+        decided, output = await _start_of_a_worker(_RELAY_APP, db_url, {'HORSIES_APP_DATABASE_URL': app_through_pooler})
+        # guarantee: O20p
+        assert decided == _DEPLOYMENT_PROBLEM_EXIT_CODE, f'a relay that listens through the pooler: {decided}; {output}'
+        # guarantee: O20p
+        assert 'worker refused (APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED)' in output, output
+
+        producer = horsies.AsyncHorsies.create(apps.DEFINITIONS, database=horsies.Database(url=db_url))
+        assert isinstance(producer, horsies.Ok), producer
+        direct = {'HORSIES_APP_DATABASE_URL': app_through_pooler, 'HORSIES_APP_DATABASE_SESSION_URL': app_db_url}
+        async with _running_worker(_RELAY_APP, db_url, extra_env=direct), producer.value as app:
+            # A worker can be listed live before it refuses: a run that completes shows that this one serves.
+            sent = await when_range_open(lambda: app.send(apps.double_task, Num(n=21)))
+            assert isinstance(sent, horsies.Sent), sent
+            served = await app.wait(sent.run, max_wait=WORKER_BOOT_BOUND)
+            # guarantee: O20p
+            assert served == horsies.Completed(42), f'a relay that listens on the direct session url: {served}'
+    finally:
+        drop_temp_database(app_admin_url, app_db_name)
+
 
 # Waits of the test for a state of a worker process: the worker start-up and the drain of its stop. A worker under a loaded machine
 # is slow, so the waits end at the state and not at the clock; these are only the longest the test waits.

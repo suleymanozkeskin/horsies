@@ -24,6 +24,7 @@ use super::board::SlotPhase;
 use super::budgets::PoolTaken;
 #[cfg(test)]
 use super::budgets::SharedSlotService;
+use super::defects::run_slot_task;
 use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionMode, NotRunCause};
 use super::pool::{
     not_run_cause, stop_slots, Answer, DrainKills, MemoryLimit, PlacementWatch, PoolStopReport,
@@ -90,6 +91,38 @@ fn shared_kind_of(init: &InitFrame) -> (SharedChildKind, ExecutionMode, NonZeroU
         .and_then(NonZeroUsize::new)
         .expect("the seats of a shared child are 1 to 1000 by their type");
     (kind, class, seats)
+}
+
+/// The run frame of the begun `task` with `input` and `work`, with the run
+/// number `dispatch`, for a seat of a shared child of the worker `worker_id`.
+/// Pure.
+pub(super) fn shared_run_frame_of(
+    dispatch: DispatchNumber,
+    task: &ClaimedTask,
+    input: TaskInputText,
+    work: SharedWork,
+    worker_id: i32,
+) -> SharedRunFrame {
+    SharedRunFrame {
+        dispatch,
+        task_id: task.task_id,
+        task_name: task.task_name.clone(),
+        queue_name: QueueName::cut(&task.queue_name),
+        attempt: task.retry.attempt(),
+        max_retries: task.retry.max_retries_allowed(),
+        worker_id,
+        claim_generation: task.claim_generation,
+        begun_at: task.begun_at,
+        retention_class_id: task.retention_class_id,
+        tree_root: task.tree_root.uuid(),
+        operation_chain_root: task.operation_chain_root,
+        lineage: task.lineage.clone(),
+        origin: task.origin,
+        workflow: task.workflow,
+        work,
+        trace: task.trace.clone(),
+        input,
+    }
 }
 
 /// One task that waits for a seat. Its run number is set at the submit.
@@ -233,14 +266,39 @@ impl Placer {
     }
 
     /// The seats that take a task at once: the free seats of the open
-    /// children, less the tasks that wait for a seat.
+    /// children, less the tasks that wait for a seat. A run that a closed or a
+    /// killed child can still execute keeps its seat, so the pool never executes
+    /// more runs at once than its slots have seats.
     fn free_seats(&self, seats: NonZeroUsize) -> usize {
-        self.open_free_seats(seats).saturating_sub(self.queue.len())
+        self.places(seats).saturating_sub(self.queue.len())
     }
 
-    /// The tasks that wait with no free seat of an open child for them.
+    /// The tasks that wait with no free seat for them.
     fn waiting_past_free(&self, seats: NonZeroUsize) -> usize {
-        self.queue.len().saturating_sub(self.open_free_seats(seats))
+        self.queue.len().saturating_sub(self.places(seats))
+    }
+
+    /// The free seats of the open children, and at most the seats of the pool
+    /// that no run of any child holds.
+    fn places(&self, seats: NonZeroUsize) -> usize {
+        let held: usize = self.held().map(SeatOccupants::seats).sum();
+        let of_the_pool = seats.get().saturating_mul(self.loads.len());
+        self.open_free_seats(seats)
+            .min(of_the_pool.saturating_sub(held))
+    }
+
+    /// The occupants of every child: the open, closing and draining children,
+    /// and the children whose exit is not seen yet.
+    fn held(&self) -> impl Iterator<Item = &SeatOccupants> {
+        self.loads
+            .iter()
+            .map(|load| &load.occupants)
+            .chain(
+                self.draining
+                    .iter()
+                    .flat_map(|slot| slot.iter().map(|draining| &draining.occupants)),
+            )
+            .chain(self.lingering.values())
     }
 
     /// The free seats of the open children.
@@ -258,21 +316,12 @@ impl Placer {
     /// tasks that wait for a seat.
     #[cfg(test)]
     fn taken(&self) -> PoolTaken {
-        let held = || {
-            self.loads
-                .iter()
-                .map(|load| &load.occupants)
-                .chain(
-                    self.draining
-                        .iter()
-                        .flat_map(|slot| slot.iter().map(|draining| &draining.occupants)),
-                )
-                .chain(self.lingering.values())
-        };
-        let taken = held()
+        let taken = self
+            .held()
             .map(SeatOccupants::seats)
             .fold(self.queue.len(), usize::saturating_add);
-        let live_task_ids = held()
+        let live_task_ids = self
+            .held()
             .flat_map(|occupants| occupants.task_ids.iter())
             .copied()
             .collect();
@@ -510,6 +559,22 @@ impl SharedPoolShared {
         }
     }
 
+    /// Gives the work that waits for a child back, because no child of the pool
+    /// could start for so long: a worker with a child takes it. Writes one line
+    /// when work waited.
+    pub(super) fn release_waiting(&self) {
+        let waiting = lock(&self.placer).queue.len();
+        if waiting > 0 {
+            tracing::warn!(
+                waiting,
+                "no child of the shared pool could start for {}s: the {waiting} begun runs that wait \
+                 for one go back to the queue",
+                self.board.wait_without_child().get().as_secs(),
+            );
+            self.answer_waiting(NotRunCause::PoolFailed);
+        }
+    }
+
     fn answer_waiting(&self, cause: NotRunCause) {
         let waiting: Vec<QueuedSeatOccupant> = lock(&self.placer).queue.drain(..).collect();
         for queued in waiting {
@@ -675,7 +740,9 @@ impl SharedPool {
         let count = shared.wakes.len();
         let mut slots = JoinSet::new();
         for local in 0..count {
-            slots.spawn(run_shared_slot(Arc::clone(&shared), local));
+            let slot = run_shared_slot(Arc::clone(&shared), local);
+            let index = shared.first + local;
+            slots.spawn(run_slot_task(Arc::clone(&shared.board), index, slot));
         }
         slots.spawn(answer_at_failure(Arc::clone(&shared)));
         Self {
@@ -723,26 +790,13 @@ impl SharedPool {
             placer
                 .queue
                 .push_back(QueuedSeatOccupant::Attempt(QueuedSeatRun {
-                    frame: SharedRunFrame {
+                    frame: shared_run_frame_of(
                         dispatch,
-                        task_id: task.task_id,
-                        task_name: task.task_name.clone(),
-                        queue_name: QueueName::cut(&task.queue_name),
-                        attempt: task.retry.attempt(),
-                        max_retries: task.retry.max_retries_allowed(),
-                        worker_id: self.shared.config.worker_id,
-                        claim_generation: task.claim_generation,
-                        begun_at: task.begun_at,
-                        retention_class_id: task.retention_class_id,
-                        tree_root: task.tree_root.uuid(),
-                        operation_chain_root: task.operation_chain_root,
-                        lineage: task.lineage.clone(),
-                        origin: task.origin,
-                        workflow: task.workflow,
-                        work,
-                        trace: task.trace.clone(),
+                        task,
                         input,
-                    },
+                        work,
+                        self.shared.config.worker_id,
+                    ),
                     answer: Answer::watched(sender, watch, self.shared.class),
                     log: task.log(),
                 }));
@@ -755,7 +809,8 @@ impl SharedPool {
     }
 
     /// The seats that take a task at once: the free seats of the open
-    /// children, less the tasks that wait for a seat. 0 once the pools stop
+    /// children, less the runs of the closed and the killed children and the
+    /// tasks that wait for a seat. 0 once the pools stop
     /// or failed (Python `SlotPool.free_shared_async_seats`,
     /// `free_shared_thread_seats`).
     pub fn free_seats(&self) -> u32 {
@@ -798,7 +853,7 @@ impl SharedPool {
     pub fn service(&self) -> Vec<SharedSlotService> {
         self.shared
             .board
-            .shared_slots_of(self.shared.class)
+            .slot_children_of(self.shared.class)
             .iter()
             .map(|children| SharedSlotService {
                 service: children.phase.service(),
@@ -817,8 +872,9 @@ impl SharedPool {
     /// Stop: waiting tasks get `NotDispatched(PoolStopping)`; each open
     /// child closes, drains and gets the stop frame; at `drain_timeout` the
     /// children that still run tasks are killed, and each run gets its
-    /// verdict; the slots get 30 s more, then are aborted. The report names
-    /// the tasks of the children that the deadline killed.
+    /// verdict; the slots get one kill wait more (`CHILD_KILL_WAIT`, 5 s), then
+    /// are aborted. The report names the tasks of the children that the
+    /// deadline killed.
     pub async fn stop(self, drain_timeout: Duration) -> PoolStopReport {
         self.shared.board.begin_stop();
         self.shared.answer_waiting(NotRunCause::PoolStopping);

@@ -1,13 +1,16 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false
 """Scenario DUR-02 (durable): ledger posting through inline steps and database steps, with a worker killed inside an
-inline step without retry, inside an inline step that retries a loss, and inside an open database-step transaction."""
+inline step without retry, inside an inline step that retries a loss, and inside an open database-step transaction; a
+child process killed inside an inline step; and a connection that breaks inside an open database-step transaction."""
 
 from __future__ import annotations
 
 import dataclasses
+import signal
 from datetime import timedelta
 from typing import Any, Final
 
+import psycopg
 import pytest
 
 import horsies
@@ -17,6 +20,7 @@ from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import WorkerProcess, open_app, wait_until, when_range_open
 from tests.e2e.scenarios.helpers_a import (
     RECOVERY_BOUND,
+    STEP_BOUND,
     check_attempts_match_ledger,
     check_fresh_app_reads,
     describe_run,
@@ -24,8 +28,14 @@ from tests.e2e.scenarios.helpers_a import (
     step_numbers_of_kind,
     wait_for_end,
 )
+from tests.e2e.scenarios.helpers_f import start_workflow
+from tests.e2e.scenarios.helpers_g import pass_database_time, pids_of
+from tests.e2e.scenarios.lost_sessions import end_session, end_waiting_session, held_writes
+from tests.e2e.scenarios.mix import kill_child
 from tests.e2e.scenarios.programs import ledger_posting as lp
-from tests.e2e.scenarios.programs.common import Mode
+from tests.e2e.scenarios.programs.common import WAKE_UP_CRASH_LIMIT, Mode
+from tests.e2e.scenarios.test_flt_04_frozen_worker import wait_db_step_backend
+from tests.ss_support import uuid_of
 
 MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in Mode]
 ENTRY: Final = 'p1'
@@ -96,6 +106,55 @@ def check_attempt_end(attempt: horsies.AttemptFacts, expected_code: str | None, 
     assert isinstance(attempt.end, horsies.AttemptFailed), f'{subject}: {attempt}'
     # guarantee: D11p
     assert attempt.end.error.code == expected_code, f'{subject}: {attempt}'
+
+
+type EndFacts = tuple[horsies.BuiltInCode | None, horsies.ChildProcessExitKind | None, int | None]
+
+
+def end_facts(attempt: horsies.AttemptFacts) -> EndFacts:
+    """How an ended attempt says that it ended: its built-in code, and the exit of its child process."""
+    assert isinstance(attempt, horsies.AttemptEnded), attempt
+    return attempt.ended_how, attempt.exit_kind, attempt.exit_value
+
+
+BODY_ENDED: Final[EndFacts] = (None, None, None)
+"""The end facts of a body that returned a value or a declared error: no built-in code, and its process did not exit."""
+LOST_WITH_WORKER: Final[EndFacts] = (horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, None, None)
+"""The end facts of an attempt whose worker died: no process was left to see how the child process ended."""
+
+
+def attempt_generations(url: str, run: horsies.AnyTaskRunRef) -> dict[int, int]:
+    """The wake-up generation that each ended attempt of a step's task run recorded, by attempt number, from the rows of
+    the attempts: no public read gives it."""
+    with psycopg.connect(url, autocommit=True) as connection:
+        rows = connection.execute(
+            'SELECT attempt, claim_generation FROM horsies.horsies_task_run_superseded_attempts WHERE task_run_id = %(run)s'
+            ' UNION ALL'
+            ' SELECT final_attempt, claim_generation FROM horsies.horsies_task_run_ends WHERE task_run_id = %(run)s',
+            {'run': uuid_of(run)},
+        ).fetchall()
+    return {number: generation for number, generation in rows}
+
+
+def wake_ups_around(attempt: horsies.AttemptFacts, wake_ups: list[horsies.WakeUpEndedEvent]) -> list[horsies.WakeUpEndedEvent]:
+    """The wake-ups of the run that were running when the attempt began (they never overlap: one at the most)."""
+    began_at = attempt.began_at
+    return [w for w in wake_ups if began_at is not None and w.began_at <= began_at <= w.ended_at]
+
+
+async def transfer_tries(url: str, transfer_id: str, count: int) -> list[ledger.BodyStart]:
+    """The starts of the step body transfer that hold its transaction open: `count`, or fewer after `STEP_BOUND`."""
+    seen: list[ledger.BodyStart] = []
+
+    async def read() -> bool | None:
+        seen[:] = [start for start in ledger.body_starts(url, lp.TRANSFER_OPEN) if start.key == transfer_id]
+        return True if len(seen) >= count else None
+
+    try:
+        await wait_until(read, bound=STEP_BOUND, what=f'{count} tries of {transfer_id}')
+    except AssertionError:
+        return seen
+    return seen
 
 
 RETRY_MODE_PARAMS: Final = [pytest.param(mode, id=mode.value) for mode in Mode]
@@ -214,10 +273,10 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         fx_events = await inv.history(app, run)
         fx_wake_ups = inv.events_of(fx_events, horsies.WakeUpEndedEvent)
         assert any(
-            event.ended_how is horsies.WakeUpEndCode.SUSPENDED
+            event.ended_how is horsies.WakeUpEndCode.RE_ARMED
             and fx[0].end.ended_at <= event.ended_at <= fx[1].claimed_at
             for event in fx_wake_ups
-        ), f'quote_fx first wake-up did not end SUSPENDED between its two attempts: {fx_wake_ups}'
+        ), f'quote_fx first wake-up did not end RE_ARMED between its two attempts: {fx_wake_ups}'
         limits = attempts['check_limits']
         assert len(limits) == 2, limits
         check_attempt_end(limits[0], 'FEE_SERVICE_BUSY', 'check_limits 1')
@@ -234,6 +293,14 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         assert sign[0].worker == id_w1, sign
         lost_stamps = inv.check_lost_then_retried(attempts['stamp'], worker=id_w2, subject='stamp')
         assert lost_stamps == 1, attempts['stamp']
+        expected_end_facts = {
+            'compute_fee': [BODY_ENDED, BODY_ENDED, BODY_ENDED], 'quote_fx': [BODY_ENDED, BODY_ENDED],
+            'check_limits': [BODY_ENDED, BODY_ENDED], 'sign': [LOST_WITH_WORKER], 'stamp': [LOST_WITH_WORKER, BODY_ENDED],
+        }
+        # guarantee: D11p
+        assert {name: [end_facts(attempt) for attempt in facts] for name, facts in attempts.items()} == expected_end_facts, (
+            f'the attempts do not say how they ended: {attempts}'
+        )
 
         inv.check_effects_once(scenario.url, {'fee': {ENTRY}, 'fx': {ENTRY}, 'stamp': {ENTRY}})
         expected_inline_starts = {
@@ -339,7 +406,11 @@ async def test_dur_02_database_steps_survive_a_worker_kill_in_the_open_transacti
         assert len(bad) == 1 and isinstance(bad[0], horsies.AttemptEnded), bad
         assert isinstance(bad[0].end, horsies.AttemptEndedByHorsies), bad
         assert bad[0].end.code is horsies.BuiltInCode.UNHANDLED_EXCEPTION, bad
+        numbers = {name: [attempt.number for attempt in facts] for name, facts in attempts.items()}
+        # guarantee: D11p
+        assert numbers == {'post_entry': [1], 'reject_entry': [1], 'flaky_entry': [1, 2], 'bad_entry': [1]}, numbers
         for name, facts in attempts.items():
+            inv.check_attempt_sequence(facts, subject=name)
             for attempt in facts:
                 assert isinstance(attempt, horsies.AttemptEnded), (name, attempt)
                 assert isinstance(attempt.worker, horsies.WorkerId), (name, attempt)
@@ -458,3 +529,160 @@ async def test_dur_02_the_state_of_a_step_task_run_names_the_wake_up_it_ran_in(s
                 # guarantee: D02p
                 assert state.value.queue == expected_queue[kind], f'step {number} ({kind}): {state.value}'
                 assert isinstance(state.value.state, horsies.RunEnded), f'step {number} ({kind}): {state.value}'
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODE_PARAMS)
+async def test_dur_02_an_inline_attempt_runs_on_the_seat_of_its_wake_up_and_records_how_it_ended(
+    scenario: Scenario, mode: Mode
+) -> None:
+    """The inline step seal stands at its gate. Its child process is killed while the worker lives; the retry runs in a
+    later wake-up. Each attempt names the wake-up that it ran in, and the lost one how its process ended."""
+    prog = lp.program(mode)
+    worker = scenario.workers.start(LOCATOR.format(mode=mode.value), name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        worker_id = await live_worker_id(app, worker.pid)
+        run = await start_workflow(app, prog.seal_entry, lp.PostingRef(entry_id=ENTRY))
+        first = await wait_for_body(app, run, scenario.url, 'seal', count=1, what='seal standing at its gate')
+
+        # The wake-up keeps its seat for the inline body, for longer than it waits on its seat for a queued step.
+        await pass_database_time(app, lp.LINGER + timedelta(seconds=1), 'the inline body standing past the linger time')
+        ended_at_the_gate = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
+        # guarantee: D06p
+        assert ended_at_the_gate == [], f'the wake-up ended while its inline body stands: {ended_at_the_gate}'
+
+        kill_child(worker, first[0].pid)
+        await wait_for_body(app, run, scenario.url, 'seal', count=2, what='the retry of seal')
+        ledger.open_gate(scenario.url, lp.GATE_SEAL)
+        end = await wait_for_end(app, run, bound=RECOVERY_BOUND)
+        assert end == horsies.Completed(lp.Sealed(entry_id=ENTRY)), f'{end}: {await describe_run(app, run)}'
+        assert worker.alive(), 'the worker died with its child process'
+
+        # Each start of the inline body follows the row that its wake-up wrote right before it, from the same process.
+        rows = ledger.body_starts(scenario.url)
+        seal_rows = [index for index, row in enumerate(rows) if row.body == 'seal']
+        assert [rows[index].attempt for index in seal_rows] == [1, 2], rows
+        for index in seal_rows:
+            # guarantee: D06p
+            assert index > 0 and (rows[index - 1].body, rows[index - 1].pid) == (lp.SEAL_WAKE_UP, rows[index].pid), (
+                f'the inline body did not run in the process of its wake-up: {rows}'
+            )
+
+        [step_number] = await step_numbers_of_kind(app, run, horsies.StepKind.INLINE_TASK)
+        made = await inv.step_run_id(app, run, step_number, prog.seal)
+        assert made is not None, 'seal made no run'
+        attempts = await inv.attempts(app, prog.seal.ref(made))
+        # The worker lived on, so both attempts ran on it; the retry ran in another process, after the loss was written.
+        inv.check_tokens_grow(scenario.url, 'seal', attempts_by_key={ENTRY: attempts})
+        assert len(attempts) == 2, attempts
+        lost, completed = attempts
+        wake_ups = inv.check_wake_ups_serial(await inv.history(app, run))
+        around = {attempt.number: wake_ups_around(attempt, wake_ups) for attempt in attempts}
+        # guarantee: D06p
+        assert [[w.worker for w in around[number]] for number in (1, 2)] == [[worker_id], [worker_id]], (around, wake_ups)
+        assert lost.worker == completed.worker == worker_id, attempts
+        assert isinstance(completed, horsies.AttemptEnded) and completed.end.ended_at <= around[2][0].ended_at, (completed, around)
+        # guarantee: D11p
+        assert attempt_generations(scenario.url, prog.seal.ref(made)) == {
+            1: around[1][0].generation, 2: around[2][0].generation,
+        }, f'an attempt names another wake-up than its own: {wake_ups}'
+
+        # The child process died with seal alone in it, and had run nothing before: seal crashed it.
+        crashed = (
+            horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS, horsies.ChildProcessExitKind.OS_SIGNAL, int(signal.SIGKILL),
+        )
+        # guarantee: D11p
+        assert (end_facts(lost), end_facts(completed)) == (crashed, BODY_ENDED), attempts
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', DB_PART_MODE_PARAMS)
+async def test_dur_02_a_database_step_whose_connection_breaks_runs_again_in_the_next_wake_up_of_the_same_worker(
+    scenario: Scenario, mode: Mode
+) -> None:
+    """The server ends the session of an open step transaction while the worker lives. In one transfer the error meets the
+    next statement of the body; in the other the body returns, and it meets the write of the step's end."""
+    prog = lp.program(mode)
+    lp.install_rows(scenario.url)
+    worker = scenario.workers.start(LOCATOR.format(mode=mode.value), name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        worker_id = await live_worker_id(app, worker.pid)
+        expected_rows: list[tuple[str, str, int]] = []
+        for credit in lp.CreditRow:
+            transfer_id = credit.value
+            run = await start_workflow(app, prog.book_transfer, lp.TransferIn(transfer_id=transfer_id, credit=credit))
+            first = await transfer_tries(scenario.url, transfer_id, 1)
+            assert len(first) == 1, f'{transfer_id}: the step body did not open its transaction: {first}'
+            backend_pid = await wait_db_step_backend(scenario.url, bound=STEP_BOUND)
+            await end_session(scenario.url, backend_pid)
+            assert sorted(lp.ledger_rows(scenario.url)) == sorted(expected_rows), 'the broken transaction left a row'
+            ledger.open_gate(scenario.url, lp.transfer_gate(transfer_id))
+
+            both = await transfer_tries(scenario.url, transfer_id, 2)
+            # guarantee: O11p
+            assert [s.attempt for s in both] == [1, 2], f'{transfer_id}: the next wake-up did not run the step again: {both}'
+            end = await wait_for_end(app, run, bound=STEP_BOUND)
+            # guarantee: O11p
+            assert end == horsies.Completed(lp.Transferred(transfer_id=transfer_id)), f'{end}: {await describe_run(app, run)}'
+            expected_rows += [(transfer_id, 'credit', 2), (transfer_id, 'debit', 2)]
+            # guarantee: O11p
+            assert sorted(lp.ledger_rows(scenario.url)) == sorted(expected_rows), lp.ledger_rows(scenario.url)
+
+            # The worker is the same process, and the child process of the broken try is still its child.
+            assert worker.alive() and await live_worker_id(app, worker.pid) == worker_id
+            assert {s.pid for s in both} <= pids_of(worker), (both, pids_of(worker))
+            wake_ups = inv.check_wake_ups_serial(await inv.history(app, run))
+            assert [w.worker for w in wake_ups] == [worker_id, worker_id], wake_ups
+            assert wake_ups[1].began_at <= both[1].started_at <= wake_ups[1].ended_at, (both, wake_ups)
+
+            # The broken try used no attempt; the one attempt is of the second wake-up.
+            made = await inv.step_run_id(app, run, 1, prog.transfer)
+            assert made is not None, f'{transfer_id}: the step made no run'
+            step_run = horsies.TaskRunRef.of_id(made)
+            attempts = await inv.attempts(app, step_run)
+            assert [(a.number, end_facts(a)) for a in attempts] == [(1, BODY_ENDED)], attempts
+            # guarantee: D11p
+            assert attempt_generations(scenario.url, step_run) == {1: wake_ups[1].generation}, (
+                f'an attempt names another wake-up than its own: {wake_ups}'
+            )
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('lost', [pytest.param(1, id='one'), pytest.param(WAKE_UP_CRASH_LIMIT, id='as_many_as_the_crash_limit')])
+async def test_dur_02_a_connection_that_breaks_while_a_step_end_is_written_costs_only_that_wake_up(
+    scenario: Scenario, lost: int
+) -> None:
+    """The write of the step's end waits for a lock that the test holds; then the server ends its session, `lost` times in
+    a row. Each next wake-up runs the step again. No lost connection counts as a crash of the run, and the child process
+    of the broken wake-ups lives on, with every other run that it hosts."""
+    prog = lp.program(Mode.SHARED_ASYNC)
+    lp.install_rows(scenario.url)
+    worker = scenario.workers.start(LOCATOR.format(mode=Mode.SHARED_ASYNC.value), name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        await live_worker_id(app, worker.pid)
+        credit = lp.CreditRow.BEFORE_THE_GATE
+        run = await start_workflow(app, prog.book_transfer, lp.TransferIn(transfer_id=credit.value, credit=credit))
+        first = await transfer_tries(scenario.url, credit.value, 1)
+        assert len(first) == 1, f'the step body did not open its transaction: {first}'
+        with held_writes(scenario.url, 'horsies_task_run_ends') as holder_pid:
+            ledger.open_gate(scenario.url, lp.transfer_gate(credit.value))
+            for _ in range(lost):
+                await end_waiting_session(scenario.url, statement='horsies_end_task_run_batch', behind=holder_pid)
+
+        tries = await transfer_tries(scenario.url, credit.value, lost + 1)
+        # guarantee: O11p
+        assert [start.attempt for start in tries] == list(range(1, lost + 2)), (
+            f'the next wake-up did not run the step again: {tries}; {await describe_run(app, run)}'
+        )
+        end = await wait_for_end(app, run, bound=STEP_BOUND)
+        assert end == horsies.Completed(lp.Transferred(transfer_id=credit.value)), f'{end}: {await describe_run(app, run)}'
+        wake_ups = inv.check_wake_ups_serial(await inv.history(app, run))
+        # guarantee: O11p
+        assert [w.exit_kind for w in wake_ups] == [None] * (lost + 1), f'a lost connection ended a child process: {wake_ups}'
+        assert {start.pid for start in tries} == {first[0].pid}, f'the tries ran in more than one process: {tries}'
+        await inv.check_no_stuck_run(app)

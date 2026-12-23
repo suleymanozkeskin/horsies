@@ -17,10 +17,10 @@ use crate::catalog::{QuarantineReason, RunEndKind, SeatEndCode};
 use crate::feed::packed::FeedEventKind;
 use crate::telemetry::labels::{
     CallResult, ClaimPassResult, ClaimReleaseReason, DeclaredSource, EventDropCause, FleetQuery,
-    FleetWorkerState, HeldEndBound, LabelName, LabelValue, LabelValues, ListenerEvent,
-    LiveTaskStatus, LiveWorkflowStatus, MemoryProcess, PassFailure, ProcessFact, ReaperAction,
-    RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily, WakeUpUnwrittenCause,
-    CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
+    FleetWorkerState, LabelName, LabelValue, LabelValues, ListenerEvent, LiveTaskStatus,
+    LiveWorkflowStatus, MemoryProcess, OpenWaitKind, PassFailure, ProcessFact, ReaperAction,
+    RelayResult, RelaySource, ReplaceReason, ResendCause, RunFamily, SignalOutcome,
+    WakeUpUnwrittenCause, CAUSE_CODE_VALUES, ERROR_CODE_VALUES,
 };
 use crate::workflow_engine::hooks::model::HookNotStartedCause;
 use crate::{ExecutionMode, TaskAttemptOutcome};
@@ -260,7 +260,9 @@ pub enum MetricId {
     FeedPendingGroups,
     RunsEnded,
     WorkflowQuarantines,
+    WorkflowHooksStarted,
     WorkflowHooksNotStarted,
+    WorkflowSignals,
     RetentionPinnedRanges,
     RetentionPinnedOldestOpenAge,
     EventsDropped,
@@ -283,6 +285,7 @@ pub enum MetricId {
     FleetSeatsInUse,
     FleetUnservedClasses,
     Workflows,
+    WorkflowOpenWaits,
     ScheduleLastRunAge,
     FleetQueryDuration,
     FleetQueryErrors,
@@ -291,7 +294,7 @@ pub enum MetricId {
 
 impl MetricId {
     /// Every metric, in declaration order.
-    pub const ALL: [Self; 65] = [
+    pub const ALL: [Self; 68] = [
         Self::TaskAttempts,
         Self::TaskAttemptsEndNotKnown,
         Self::TaskRunDuration,
@@ -330,7 +333,9 @@ impl MetricId {
         Self::FeedPendingGroups,
         Self::RunsEnded,
         Self::WorkflowQuarantines,
+        Self::WorkflowHooksStarted,
         Self::WorkflowHooksNotStarted,
+        Self::WorkflowSignals,
         Self::RetentionPinnedRanges,
         Self::RetentionPinnedOldestOpenAge,
         Self::EventsDropped,
@@ -353,6 +358,7 @@ impl MetricId {
         Self::FleetSeatsInUse,
         Self::FleetUnservedClasses,
         Self::Workflows,
+        Self::WorkflowOpenWaits,
         Self::ScheduleLastRunAge,
         Self::FleetQueryDuration,
         Self::FleetQueryErrors,
@@ -400,7 +406,9 @@ impl MetricId {
             Self::FeedPendingGroups => &FEED_PENDING_GROUPS,
             Self::RunsEnded => &RUNS_ENDED,
             Self::WorkflowQuarantines => &WORKFLOW_QUARANTINES,
+            Self::WorkflowHooksStarted => &WORKFLOW_HOOKS_STARTED,
             Self::WorkflowHooksNotStarted => &WORKFLOW_HOOKS_NOT_STARTED,
+            Self::WorkflowSignals => &WORKFLOW_SIGNALS,
             Self::RetentionPinnedRanges => &RETENTION_PINNED_RANGES,
             Self::RetentionPinnedOldestOpenAge => &RETENTION_PINNED_OLDEST_OPEN_AGE,
             Self::EventsDropped => &EVENTS_DROPPED,
@@ -423,6 +431,7 @@ impl MetricId {
             Self::FleetSeatsInUse => &FLEET_SEATS_IN_USE,
             Self::FleetUnservedClasses => &FLEET_UNSERVED_CLASSES,
             Self::Workflows => &WORKFLOWS,
+            Self::WorkflowOpenWaits => &WORKFLOW_OPEN_WAITS,
             Self::ScheduleLastRunAge => &SCHEDULE_LAST_RUN_AGE,
             Self::FleetQueryDuration => &FLEET_QUERY_DURATION,
             Self::FleetQueryErrors => &FLEET_QUERY_ERRORS,
@@ -575,7 +584,7 @@ static END_PATH_HELD_BYTES: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Bytes,
     recorder: Recorder::Worker,
-    help: "Bytes of attempt ends and wake-up ends that the worker holds while their writes run, at most the byte bound of its held end store.",
+    help: "Bytes of attempt ends and wake-up ends that the worker holds while their writes run. The ends among them that wait for a resend take at most the byte bound of its held end store.",
     labels: &[],
 };
 
@@ -584,7 +593,7 @@ static END_PATH_HELD_ENDS: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Attempt ends and wake-up ends that the worker holds while their writes run, at most the count bound of its held end store.",
+    help: "Attempt ends and wake-up ends that the worker holds while their writes run. The worker claims no more while they are as many as its seats.",
     labels: &[],
 };
 
@@ -593,13 +602,8 @@ static END_PATH_HELD_ENDS_REFUSED: MetricSpec = MetricSpec {
     kind: MetricKind::Counter,
     unit: MetricUnit::Count,
     recorder: Recorder::Worker,
-    help: "Ends that the held end store refused because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.",
-    labels: &[
-        LabelSpec {
-            name: LabelName::Bound,
-            values: <HeldEndBound as LabelValue>::VALUES,
-        },
-    ],
+    help: "Ends whose send failed and that the held end store did not keep for a resend because the byte bound of the store was reached. The worker stops by the liveness rule and recovery writes the rows.",
+    labels: &[],
 };
 
 static END_PATH_SPAN_ENDED: MetricSpec = MetricSpec {
@@ -906,6 +910,20 @@ static WORKFLOW_QUARANTINES: MetricSpec = MetricSpec {
     ],
 };
 
+static WORKFLOW_HOOKS_STARTED: MetricSpec = MetricSpec {
+    name: "horsies.workflow.hooks.started",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "End hooks that started a run, by the family of that run, counted by the worker whose sequencer moved the event. The sum over the workers is each hook once.",
+    labels: &[
+        LabelSpec {
+            name: LabelName::Family,
+            values: <RunFamily as LabelValue>::VALUES,
+        },
+    ],
+};
+
 static WORKFLOW_HOOKS_NOT_STARTED: MetricSpec = MetricSpec {
     name: "horsies.workflow.hooks.not_started",
     kind: MetricKind::Counter,
@@ -916,6 +934,20 @@ static WORKFLOW_HOOKS_NOT_STARTED: MetricSpec = MetricSpec {
         LabelSpec {
             name: LabelName::HookCause,
             values: <HookNotStartedCause as LabelValue>::VALUES,
+        },
+    ],
+};
+
+static WORKFLOW_SIGNALS: MetricSpec = MetricSpec {
+    name: "horsies.workflow.signals",
+    kind: MetricKind::Counter,
+    unit: MetricUnit::Count,
+    recorder: Recorder::Worker,
+    help: "Accepted signals that a wait took, or that no wait had taken when the run ended, by outcome. An end request is a stored signal and counts too. Counted by the worker whose sequencer moved the event. The sum over the workers is each signal once.",
+    labels: &[
+        LabelSpec {
+            name: LabelName::SignalOutcome,
+            values: <SignalOutcome as LabelValue>::VALUES,
         },
     ],
 };
@@ -1088,7 +1120,7 @@ static WORKFLOW_WAKE_UPS_WAITING: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "Workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000.",
+    help: "Due workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000. A run that sleeps has no due wake-up.",
     labels: &[QUEUE, EXECUTION],
 };
 
@@ -1145,7 +1177,7 @@ static FLEET_UNSERVED_CLASSES: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "1 for each queue and execution class with WAITING tasks or due workflow wake-ups and no live worker that serves it.",
+    help: "1 for each queue and execution class with a due WAITING task or a due workflow wake-up that no live worker can claim, 0 when one can. A worker with every seat down or with a drain request claims nothing.",
     labels: &[QUEUE, EXECUTION],
 };
 
@@ -1158,6 +1190,18 @@ static WORKFLOWS: MetricSpec = MetricSpec {
     labels: &[LabelSpec {
         name: LabelName::Status,
         values: <LiveWorkflowStatus as LabelValue>::VALUES,
+    }],
+};
+
+static WORKFLOW_OPEN_WAITS: MetricSpec = MetricSpec {
+    name: "horsies.workflow.open_waits",
+    kind: MetricKind::Gauge,
+    unit: MetricUnit::Count,
+    recorder: Recorder::FleetCollector,
+    help: "Open waits of the workflow runs, by the kind of the step that waits. A kind with no open wait is 0.",
+    labels: &[LabelSpec {
+        name: LabelName::WaitKind,
+        values: <OpenWaitKind as LabelValue>::VALUES,
     }],
 };
 
@@ -1193,7 +1237,7 @@ static FLEET_QUERY_FAILED: MetricSpec = MetricSpec {
     kind: MetricKind::Gauge,
     unit: MetricUnit::Count,
     recorder: Recorder::FleetCollector,
-    help: "1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from queue_tasks, wake_up_backlog and workers, and is 1 when one of them failed.",
+    help: "1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from oldest_waiting, wake_up_backlog and workers, and is 1 when one of them failed.",
     labels: &[QUERY],
 };
 

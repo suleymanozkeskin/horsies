@@ -38,6 +38,7 @@ fn fire_refusal_label(code: FireRefusalCode) -> &'static str {
         FireRefusalCode::FireTimeTakenByAnotherRun => "FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
         FireRefusalCode::LimitKeyInvalid => "LIMIT_KEY_INVALID",
         FireRefusalCode::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
+        FireRefusalCode::TargetIsNotAQueuedTask => "TARGET_IS_NOT_A_QUEUED_TASK",
     }
 }
 

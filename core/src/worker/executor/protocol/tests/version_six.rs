@@ -180,6 +180,13 @@ fn the_run_frames_carry_their_run_lease() {
     );
 }
 
+#[test]
+fn a_run_frame_that_waited_carries_the_lease_that_is_left() {
+    assert_the_wait_is_taken_from_the_lease("run", run_with);
+    assert_the_wait_is_taken_from_the_lease("shared_run", shared_run_with);
+    assert_the_wait_is_taken_from_the_lease("run_lease", ParentFrame::RunLease);
+}
+
 /// The renewal frame carries the lease and no body.
 #[test]
 fn the_run_lease_frame_has_its_bytes() {

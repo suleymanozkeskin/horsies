@@ -39,6 +39,7 @@ from faults.tier1.harness.report import RowRecord
 from faults.tier2.app import partition_instance
 from faults.tier2.harness.faketime import (
     FAKETIME_RC_FILENAME,
+    LEAVES_AHEAD,
     REINIT_FAKETIME_MARKER,
     ScheduleSlotRow,
     fetch_pg_clock_epoch,
@@ -97,7 +98,6 @@ START_LEAD_S: Final = 240
 PRE_BOUNDARY_LEAD_S: Final = 24
 POST_BOUNDARY_LEAD_S: Final = 25
 CLOSE_SKEW_S: Final = 300
-ONE_DAY_S: Final = 86_400
 POLL_S: Final = 0.2
 POLL_FAST_S: Final = 0.05
 READY_TIMEOUT_S: Final = 60.0
@@ -623,7 +623,8 @@ async def test_partition_boundaries_keep_open_runs_and_drop_closed_ranges(
     day_zero = boundary_day - timedelta(days=1)
     day_one = boundary_day
     day_three = boundary_day + timedelta(days=2)
-    day_six = boundary_day + timedelta(days=5)
+    # The first day that the coverage of day three does not reach.
+    far_day = day_three + timedelta(days=LEAVES_AHEAD + 1)
     start_epoch = boundary_epoch - START_LEAD_S
 
     setup_error: str | None = None
@@ -956,7 +957,7 @@ async def test_partition_boundaries_keep_open_runs_and_drop_closed_ranges(
                 and held_range_workflow.dropped_at is None
             )
 
-            # Hold the DDL lock of the day-six daily leaf so coverage cannot open its range,
+            # Hold the DDL lock of the daily leaf of the far day so coverage cannot open its range,
             # then jump there and prove the due fire is deferred and fires once after unlock.
             class_id_one = await asyncio.to_thread(
                 _retention_class_id,
@@ -969,9 +970,9 @@ async def test_partition_boundaries_keep_open_runs_and_drop_closed_ranges(
                     _hold_leaf_ddl_lock,
                     faketime_db_url,
                     class_id=class_id_one,
-                    leaf_date=day_six,
+                    leaf_date=far_day,
                 )
-            far_epoch = _epoch_of(day_six, 0, 0, 20)
+            far_epoch = _epoch_of(far_day, 0, 0, 20)
             await _set_pg_clock(faketime_db_url, tier2_env.shared_dir, far_epoch)
             clock_jumps += 1
             deadline = time.monotonic() + EXTRA_SLOTS_WAIT_S
@@ -994,7 +995,7 @@ async def test_partition_boundaries_keep_open_runs_and_drop_closed_ranges(
                     ranges_deferred,
                     family=1,
                     period_days=bounds.period_days_open_class,
-                    lower_date=day_six,
+                    lower_date=far_day,
                 )
                 deferred_range_closed = far_range is None or far_range.state not in (1, 5)
                 await asyncio.to_thread(_release_leaf_ddl_lock, leaf_lock_conn)
@@ -1005,7 +1006,7 @@ async def test_partition_boundaries_keep_open_runs_and_drop_closed_ranges(
                         await asyncio.to_thread(_read_ranges, faketime_db_url),
                         family=1,
                         period_days=bounds.period_days_open_class,
-                        lower_date=day_six,
+                        lower_date=far_day,
                     )
                     if far_range is not None and far_range.state in (1, 5):
                         break

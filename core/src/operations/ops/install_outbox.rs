@@ -4,10 +4,15 @@
 //! - The call names the app database by its configured name. It uses the
 //!   entry's URL and schema.
 //! - The install is idempotent: a missing table is created with its queue
-//!   index in one transaction (`OutboxInstalled`); a current table and index
+//!   index and its owner table in one transaction (`OutboxInstalled`); a current table and index
 //!   are left alone (`OutboxAlreadyCurrent`). An existing table that is not
 //!   this build's table is refused (`APP_DATABASE_OUTBOX_SCHEMA_OLD`) without
 //!   a write, with a detail that tells the user what to do.
+//! - The outbox belongs to the installation that installed it. The install of
+//!   another installation is refused
+//!   (`APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`).
+//! - A lost connection is `TransientError(DATABASE_CONNECTION_LOST)`: the same
+//!   install again finds what the first one wrote, or writes it.
 //! - A name that the app does not declare is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`.
 //!   An entry that shares the horsies database, or an app database whose
 //!   installation id is the horsies database's, is
@@ -33,7 +38,7 @@ use crate::core::config::app_databases::{
 };
 use crate::core::PostgresConfig;
 use crate::db::{ConnectionEnvironment, LoopWork};
-use crate::operations::commands::support::{command_site, open_pools};
+use crate::operations::commands::support::{open_pools, read_site};
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
 };
@@ -93,7 +98,9 @@ impl InstallOutbox {
     }
 
     async fn install(self, on: &Connected) -> Result<OutboxInstallAnswer, Failure> {
-        let site = command_site(CallName::InstallOutbox, LostReplyRepair::ReadOnly);
+        // The install is idempotent, so a lost reply is a lost connection, as
+        // of a read, and never an unknown outcome.
+        let site = read_site(CallName::InstallOutbox);
         let pools = open_pools(on, &site)?;
         let environment = ConnectionEnvironment::capture()
             .map_err(|cause| PoolSettingsError::Environment(cause).failure(&site))?;
@@ -129,6 +136,10 @@ fn install_failure(error: OutboxError, site: &crate::operations::CallSite) -> Fa
             RefusalKind::Deploy(DeployCode::AppDatabaseOutboxSchemaOld),
             &detail,
         ),
+        OutboxError::OutboxOfAnotherInstallation { .. } => Failure::refused(
+            RefusalKind::Deploy(DeployCode::AppDatabaseOutboxOfAnotherInstallation),
+            &error.to_string(),
+        ),
         error @ (OutboxError::Send(_)
         | OutboxError::Start(_)
         | OutboxError::HeldSignal(_)
@@ -163,6 +174,20 @@ const REFUSALS: &[RefusalCode] = &[
     RefusalCode::DatabaseStatementTimedOut,
     RefusalCode::DatabaseServerUnavailable,
     RefusalCode::DatabaseServerInternalError,
+    RefusalCode::DatabaseConnectionException,
+    RefusalCode::DatabaseConnectionRejected,
+    RefusalCode::DatabaseConnectionClosed,
+    RefusalCode::DatabaseConnectionDiscarded,
+    RefusalCode::DatabaseProtocolViolation,
+    RefusalCode::DatabaseIdleInTransactionSessionTimeout,
+    RefusalCode::DatabaseTransactionResolutionUnknown,
+    RefusalCode::DatabaseDeadlockDetected,
+    RefusalCode::DatabaseTransactionIntegrityViolation,
+    RefusalCode::DatabaseServerAdminShutdown,
+    RefusalCode::DatabaseServerCrashShutdown,
+    RefusalCode::DatabaseObjectNotInPrerequisiteState,
+    RefusalCode::DatabaseObjectInUse,
+    RefusalCode::DatabaseStorageFailed,
     RefusalCode::AppDatabaseUnreachable,
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabasePermissionDenied,
@@ -178,9 +203,17 @@ const REFUSALS: &[RefusalCode] = &[
     RefusalCode::DatabaseSchemaNotOwnChain,
     RefusalCode::DatabaseSchemaVersionDiffersFromClient,
     RefusalCode::DatabaseOfOtherClientFamily,
+    RefusalCode::DatabaseAuthorizationSpecificationInvalid,
+    RefusalCode::DatabaseTableMissing,
+    RefusalCode::DatabaseColumnMissing,
+    RefusalCode::DatabaseFunctionMissing,
+    RefusalCode::DatabaseSchemaMissing,
+    RefusalCode::DatabaseInstallationNotRecorded,
+    RefusalCode::DatabaseInstallationTableMissing,
     RefusalCode::AppDatabaseReadRefused,
     RefusalCode::AppDatabaseIsHorsiesDatabase,
     RefusalCode::AppDatabaseOutboxSchemaOld,
+    RefusalCode::AppDatabaseOutboxOfAnotherInstallation,
     RefusalCode::TextSizeOutOfRange,
     RefusalCode::AppDatabaseNotInConfig,
 ];
@@ -206,3 +239,6 @@ impl CoreOperation for InstallOutbox {
         Box::pin(self.install(on))
     }
 }
+
+#[cfg(test)]
+mod tests;

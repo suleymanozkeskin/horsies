@@ -40,9 +40,9 @@ use crate::db::{
 };
 use crate::feed::event::{
     AttemptFailureCode, ChildProcessIncident, CommandFacts, CommandIssuerFacts, DeclaredErrorCode,
-    FeedEvent, FireRefusalCode, InboxItemKind, IncidentExecutionMode, IncidentSuspects, RunOrigin,
-    ScheduleFireRefused, SignalDelivery, SuspectGroup, TaskRunEndCause, TaskRunEvent,
-    WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
+    EndRequestReason, FeedEvent, FireRefusalCode, InboxItemKind, IncidentExecutionMode,
+    IncidentSuspects, RunOrigin, ScheduleFireRefused, SignalDelivery, SuspectGroup,
+    TaskRunEndCause, TaskRunEvent, WakeUpEndFacts, WorkflowRunEndCause, WorkflowRunEvent,
 };
 use crate::feed::incident_suspects::{read_payloads, suspect_groups_of, IncidentSuspectsError};
 use crate::feed::layouts::{
@@ -831,7 +831,7 @@ fn decode_signal_received(
         return Ok(FeedEvent::WorkflowRun(WorkflowRunEvent::EndRequested {
             run,
             window_ends_at,
-            reason,
+            reason: EndRequestReason::Given(reason),
         }));
     }
     let delivery = match event.code {
@@ -982,6 +982,7 @@ fn decode_fire_refused(
         5 => FireRefusalCode::FireTimeTakenByAnotherRun,
         6 => FireRefusalCode::LimitKeyInvalid,
         7 => FireRefusalCode::StoredInputUnreadable,
+        8 => FireRefusalCode::TargetIsNotAQueuedTask,
         other => {
             return Err(EventDecodeError::CodeNotInCatalog {
                 kind: event.kind,

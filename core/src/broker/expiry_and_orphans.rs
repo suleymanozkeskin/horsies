@@ -13,21 +13,25 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_in, retention_leaf_name};
 use crate::broker::core_rows::{
     checkout_reserved, column, count_column, first_row, one_row, query_in, query_on,
-    query_unnamed_in, roll_back, StatementLog,
+    query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::failed_rows::FailedRows;
 use crate::broker::paused_queue_timers::{run_paused_queue_timer_pass, PausedQueueTimerReport};
 use crate::broker::run_limits::acquire_limit_key_locks;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{DeadlineCause, WorkflowRunState};
 pub use crate::core::config::bounded::PassBatchSize;
 use crate::core::defaults::LOCK_NS_WORKFLOW_RUN;
-use crate::db::{CorePool, IsolationLevel, ParameterType, TypedStatement};
+use crate::db::{
+    CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
+};
 use crate::workflow_engine::hooks::run_end::{
     end_workflow_run_with_plan_in, read_run_hook_plan_in, EndLimitLocks, EndingWakeUp,
     WorkflowRunEnd, WorkflowRunEndWrite,
 };
 use crate::workflow_engine::hooks::steps::lock_limit_key_pairs_in;
+use crate::workflow_engine::signals::{lock_runs_in_key_order_in, RunLockMode};
 
 pub use crate::broker::run_limits::{
     run_arrival_pass, run_grow_pass, run_workflow_arrival_pass, sweep_idle_limit_keys,
@@ -36,7 +40,8 @@ pub use crate::broker::run_limits::{
 
 static LEASE_EXPIRY_PASS: TypedStatement = TypedStatement::new(
     "expiry_lease_expiry_pass",
-    "SELECT horsies.horsies_lease_expiry_pass($1) AS returned",
+    "SELECT horsies.horsies_lease_expiry_pass($1) \
+         + horsies.horsies_wake_up_claim_expiry_pass($1) AS returned",
     &[ParameterType::Int4],
 );
 
@@ -122,12 +127,6 @@ static SCAN_EXPIRED_WAKE_UP_DEADLINES: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
-static ACQUIRE_WORKFLOW_RUN_EXCLUSIVE_LOCK: TypedStatement = TypedStatement::new(
-    "expiry_acquire_workflow_run_exclusive_lock",
-    "SELECT pg_advisory_xact_lock($1, horsies.horsies_workflow_run_lock_key($2))",
-    &[ParameterType::Int4, ParameterType::Uuid],
-);
-
 static LOCK_STATE6_WAKE_UP_DEADLINE: TypedStatement = TypedStatement::new(
     "expiry_lock_state6_wake_up_deadline",
     "SELECT state \
@@ -182,11 +181,12 @@ impl DeadlinePassReport {
     }
 }
 
-/// Runs one bounded claim-lease expiry pass (`horsies_lease_expiry_pass`).
+/// Runs one bounded claim-lease expiry pass (`horsies_lease_expiry_pass`,
+/// `horsies_wake_up_claim_expiry_pass`), one statement.
 ///
-/// Returns expired claimed-not-begun (`state = 2`) attempts back to waiting
-/// (`state = 1`) without ending the task run or acquiring any run-limit key
-/// lock.
+/// Returns expired claimed-not-begun (`state = 2`) attempts and wake-ups back
+/// to waiting (`state = 1`), at most `batch_size` of each, without ending a
+/// run or acquiring any run-limit key lock. Gives how many went back.
 pub async fn run_lease_expiry_pass(
     pool: &CorePool,
     log: StatementLog,
@@ -398,205 +398,216 @@ async fn run_limit_waiter_deadline_pass(
     }
 
     let mut candidates = Vec::with_capacity(scanned.len());
-    let mut class_ids = BTreeSet::new();
     for row in &scanned {
         let workflow_run_id: Uuid =
             column(row, &SCAN_EXPIRED_WAKE_UP_DEADLINES, "workflow_run_id")?;
         let retention_class_id: i16 =
             column(row, &SCAN_EXPIRED_WAKE_UP_DEADLINES, "retention_class_id")?;
-        class_ids.insert(retention_class_id);
         candidates.push((workflow_run_id, retention_class_id));
     }
 
     let mut report = WakeUpDeadlinePassReport::default();
-
+    let mut failed = FailedRows::default();
     for (workflow_run_id, retention_class_id) in candidates {
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-        let classes =
-            load_retention_classes_in(&mut tx, log, &[retention_class_id], deadline).await?;
-        let Some(&meta) = classes.get(&retention_class_id) else {
-            roll_back(tx, deadline).await?;
-            report.skipped += 1;
-            continue;
-        };
-
-        let leaf_name = retention_leaf_name(
-            "horsies_workflow_runs",
-            workflow_run_id,
-            retention_class_id,
-            meta,
-        )?;
-        let leaf_sql = format!(
-            "SELECT state, deadline, end_window_ends_at, run_limit_id, limit_key_digest \
-             FROM horsies.{leaf_name} \
-             WHERE id = $1 AND retention_class_id = $2 \
-             FOR UPDATE"
-        );
-        let run_rows = match query_unnamed_in(
-            &mut tx,
-            log,
-            "expiry_lock_workflow_run_leaf",
-            &leaf_sql,
-            &[ParameterType::Uuid, ParameterType::Int2],
-            &[&workflow_run_id, &retention_class_id],
-            deadline,
-        )
-        .await
-        {
-            Ok(rows) => rows,
-            Err(failure) if is_undefined_table(&failure) => {
-                roll_back(tx, deadline).await?;
-                report.skipped += 1;
-                continue;
-            }
-            Err(err) => {
-                let _ = roll_back(tx, deadline).await;
-                return Err(BrokerError::Statement(err));
-            }
-        };
-
-        let Some(run_row) = first_row(run_rows) else {
-            roll_back(tx, deadline).await?;
-            report.skipped += 1;
-            continue;
-        };
-        let run_state: i16 = run_row.try_get("state").map_err(|cause| {
-            BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
-                statement: "expiry_lock_workflow_run_leaf",
-                column: "state",
-                cause,
-            })
-        })?;
-        if run_state >= 7 {
-            roll_back(tx, deadline).await?;
-            report.skipped += 1;
-            continue;
-        }
-        let run_deadline: Option<DateTime<Utc>> = run_row.try_get("deadline").map_err(|cause| {
-            BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
-                statement: "expiry_lock_workflow_run_leaf",
-                column: "deadline",
-                cause,
-            })
-        })?;
-        let end_window_ends_at: Option<DateTime<Utc>> =
-            run_row.try_get("end_window_ends_at").map_err(|cause| {
-                BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
-                    statement: "expiry_lock_workflow_run_leaf",
-                    column: "end_window_ends_at",
-                    cause,
-                })
-            })?;
-        let run_limit_id: Option<i32> = run_row.try_get("run_limit_id").map_err(|cause| {
-            BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
-                statement: "expiry_lock_workflow_run_leaf",
-                column: "run_limit_id",
-                cause,
-            })
-        })?;
-        let limit_key_digest: Option<Uuid> =
-            run_row.try_get("limit_key_digest").map_err(|cause| {
-                BrokerError::RowDecode(crate::broker::core_rows::RowDecodeError::Column {
-                    statement: "expiry_lock_workflow_run_leaf",
-                    column: "limit_key_digest",
-                    cause,
-                })
-            })?;
-
-        // Lock order step 2: workflow run lock X(R).
-        let wf_ns = LOCK_NS_WORKFLOW_RUN;
-        let _ = query_in(
-            &mut tx,
-            log,
-            &ACQUIRE_WORKFLOW_RUN_EXCLUSIVE_LOCK
-                .bind()
-                .value(&wf_ns)
-                .value(&workflow_run_id)
-                .finish(),
-            deadline,
-        )
-        .await?;
-
-        // Lock order step 3: the limit key locks (1213354828) of the run and of its run hook
-        // targets, in ascending second key, before the first in-flight row lock.
         let location = WorkflowRunLocation {
             workflow_run_id,
             retention_class_id,
         };
-        let Some(hook_plan) = read_run_hook_plan_in(&mut tx, log, location, deadline).await? else {
-            roll_back(tx, deadline).await?;
-            report.skipped += 1;
-            continue;
-        };
-        let mut limit_pairs = hook_plan.limit_keys();
-        if let (Some(limit_id), Some(key_digest)) = (run_limit_id, limit_key_digest) {
-            limit_pairs.push((limit_id, key_digest));
-        }
-        lock_limit_key_pairs_in(&mut tx, log, &limit_pairs, deadline).await?;
-
-        // Lock order step 4: confirm wake-up entry is still state = 6 and expired.
-        let entry_rows = query_in(
-            &mut tx,
-            log,
-            &LOCK_STATE6_WAKE_UP_DEADLINE
-                .bind()
-                .value(&workflow_run_id)
-                .finish(),
-            deadline,
-        )
-        .await?;
-        if entry_rows.is_empty() {
-            roll_back(tx, deadline).await?;
-            report.skipped += 1;
-            continue;
-        }
-
-        let is_end_window = end_window_ends_at.is_some_and(|ew| match run_deadline {
-            Some(dl) => ew <= dl,
-            None => true,
-        });
-        let ending_cause: i16 = if is_end_window { 22 } else { 21 };
-
-        let end_state = if is_end_window {
-            WorkflowRunState::Cancelled
-        } else {
-            WorkflowRunState::Expired
-        };
-        let end = WorkflowRunEnd {
-            run: location,
-            end_state,
-            wake_up: EndingWakeUp::NoWakeUp,
-            steps_recorded: 0,
-            result_or_error: None,
-            ending_task_policy: Some(2),
-            ending_cause,
-            operator_reason: None,
-            event_data: None,
-            limit_locks: EndLimitLocks::HeldByTheCaller,
-        };
-        let written =
-            match end_workflow_run_with_plan_in(&mut tx, log, &end, &hook_plan, deadline).await {
-                Ok(written) => written,
-                Err(err) => {
-                    roll_back(tx, deadline).await?;
-                    return Err(err);
-                }
-            };
-
-        tx.commit(deadline).await?;
-
-        if let WorkflowRunEndWrite::Ended { .. } = written {
-            if is_end_window {
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+        match settle_expired_waiter_in(&mut tx, log, location, deadline).await {
+            Ok(WaiterSettlement::NothingToEnd) => {
+                roll_back(tx, deadline).await?;
+                report.skipped += 1;
+            }
+            Ok(WaiterSettlement::EndedBefore) => {
+                tx.commit(deadline).await?;
+                report.skipped += 1;
+            }
+            Ok(WaiterSettlement::CancelledByEndWindow) => {
+                tx.commit(deadline).await?;
                 report.cancelled_by_end_window_waiting_for_limit_place += 1;
-            } else {
+            }
+            Ok(WaiterSettlement::Expired) => {
+                tx.commit(deadline).await?;
                 report.expired_waiting_for_limit_place += 1;
             }
-        } else {
-            report.skipped += 1;
+            Err(failure) => {
+                // The failure is the answer; a refused rollback discards the connection.
+                let _rolled_back = roll_back(tx, deadline).await;
+                failed.record("deadline pass of waiting runs", workflow_run_id, failure)?;
+            }
         }
     }
+    failed.finish(report)
+}
 
-    Ok(report)
+/// What the settle of one expired waiter found or wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WaiterSettlement {
+    /// The run or its leaf is gone, it ended, or it waits no more: nothing was
+    /// written.
+    NothingToEnd,
+    /// The end function found the run ended.
+    EndedBefore,
+    /// The run ended cancelled: its end window came first.
+    CancelledByEndWindow,
+    /// The run ended expired: its deadline came first.
+    Expired,
+}
+
+/// The facts of one waiting run that its end reads from its locked row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct WaitingRun {
+    deadline: Option<DateTime<Utc>>,
+    end_window_ends_at: Option<DateTime<Utc>>,
+    /// The run limit and the key of the run.
+    limit: Option<(i32, Uuid)>,
+    parent: Option<Uuid>,
+}
+
+const LOCK_WAITING_RUN: &str = "expiry_lock_workflow_run_leaf";
+
+/// Reads `column` of the row that [`LOCK_WAITING_RUN`] locked.
+fn waiting_run_column<'row, T: tokio_postgres::types::FromSql<'row>>(
+    row: &'row tokio_postgres::Row,
+    column: &'static str,
+) -> Result<T, RowDecodeError> {
+    row.try_get(column).map_err(|cause| RowDecodeError::Column {
+        statement: LOCK_WAITING_RUN,
+        column,
+        cause,
+    })
+}
+
+/// Locks the row of the run at `location` `FOR UPDATE` and reads its facts.
+/// `None`: the run, its class or its leaf is gone, or the run ended.
+async fn lock_waiting_run_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<Option<WaitingRun>, BrokerError> {
+    let (run, class) = (location.workflow_run_id, location.retention_class_id);
+    let classes = load_retention_classes_in(tx, log, &[class], deadline).await?;
+    let Some(&meta) = classes.get(&class) else {
+        return Ok(None);
+    };
+    let leaf = retention_leaf_name("horsies_workflow_runs", run, class, meta)?;
+    let leaf_sql = format!(
+        "SELECT state, deadline, end_window_ends_at, run_limit_id, limit_key_digest, \
+                parent_workflow_run_id \
+         FROM horsies.{leaf} \
+         WHERE id = $1 AND retention_class_id = $2 \
+         FOR UPDATE"
+    );
+    let types = [ParameterType::Uuid, ParameterType::Int2];
+    let locked = query_unnamed_in(
+        tx,
+        log,
+        LOCK_WAITING_RUN,
+        &leaf_sql,
+        &types,
+        &[&run, &class],
+        deadline,
+    )
+    .await;
+    let rows = match locked {
+        Ok(rows) => rows,
+        Err(failure) if is_undefined_table(&failure) => return Ok(None),
+        Err(failure) => return Err(BrokerError::Statement(failure)),
+    };
+    let Some(row) = first_row(rows) else {
+        return Ok(None);
+    };
+    let state: i16 = waiting_run_column(&row, "state")?;
+    if state >= WorkflowRunState::Completed.to_db_code() {
+        return Ok(None);
+    }
+    let limit_id: Option<i32> = waiting_run_column(&row, "run_limit_id")?;
+    let limit_key: Option<Uuid> = waiting_run_column(&row, "limit_key_digest")?;
+    Ok(Some(WaitingRun {
+        deadline: waiting_run_column(&row, "deadline")?,
+        end_window_ends_at: waiting_run_column(&row, "end_window_ends_at")?,
+        limit: limit_id.zip(limit_key),
+        parent: waiting_run_column(&row, "parent_workflow_run_id")?,
+    }))
+}
+
+/// Ends one run whose entry waits for a limit place and whose timer passed,
+/// with its run hooks, in `tx`. It does not commit.
+///
+/// Locks: the run row, then the workflow run locks of the run and of its
+/// parent (its end reaches the parent) in ascending key order, then the limit
+/// keys, then the entry.
+///
+/// Errors: a statement failed, or the end broke a rule of the stored model.
+/// The caller rolls back.
+async fn settle_expired_waiter_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<WaiterSettlement, BrokerError> {
+    let workflow_run_id = location.workflow_run_id;
+    let Some(run) = lock_waiting_run_in(tx, log, location, deadline).await? else {
+        return Ok(WaiterSettlement::NothingToEnd);
+    };
+    let mut run_locks = vec![(workflow_run_id, RunLockMode::Exclusive)];
+    run_locks.extend(run.parent.map(|parent| (parent, RunLockMode::Shared)));
+    lock_runs_in_key_order_in(tx, log, &run_locks, deadline).await?;
+    let Some(hook_plan) = read_run_hook_plan_in(tx, log, location, deadline).await? else {
+        return Ok(WaiterSettlement::NothingToEnd);
+    };
+    let mut limit_pairs = hook_plan.limit_keys();
+    limit_pairs.extend(run.limit);
+    lock_limit_key_pairs_in(tx, log, &limit_pairs, deadline).await?;
+
+    // The entry can have left the line before the limit key lock.
+    let entry_rows = query_in(
+        tx,
+        log,
+        &LOCK_STATE6_WAKE_UP_DEADLINE
+            .bind()
+            .value(&workflow_run_id)
+            .finish(),
+        deadline,
+    )
+    .await?;
+    if entry_rows.is_empty() {
+        return Ok(WaiterSettlement::NothingToEnd);
+    }
+
+    let is_end_window = run
+        .end_window_ends_at
+        .is_some_and(|ends_at| run.deadline.is_none_or(|deadline| ends_at <= deadline));
+    let ending_cause: i16 = if is_end_window { 22 } else { 21 };
+
+    let end_state = if is_end_window {
+        WorkflowRunState::Cancelled
+    } else {
+        WorkflowRunState::Expired
+    };
+    let end = WorkflowRunEnd {
+        run: location,
+        end_state,
+        wake_up: EndingWakeUp::NoWakeUp,
+        steps_recorded: 0,
+        result_or_error: None,
+        ending_task_policy: Some(2),
+        ending_cause,
+        operator_reason: None,
+        event_data: None,
+        limit_locks: EndLimitLocks::HeldByTheCaller,
+    };
+    match end_workflow_run_with_plan_in(tx, log, &end, &hook_plan, deadline).await? {
+        WorkflowRunEndWrite::Ended { .. } if is_end_window => {
+            Ok(WaiterSettlement::CancelledByEndWindow)
+        }
+        WorkflowRunEndWrite::Ended { .. } => Ok(WaiterSettlement::Expired),
+        WorkflowRunEndWrite::AlreadyEnded { .. }
+        | WorkflowRunEndWrite::LostClaim
+        | WorkflowRunEndWrite::RunAbsent => Ok(WaiterSettlement::EndedBefore),
+    }
 }
 
 #[cfg(test)]

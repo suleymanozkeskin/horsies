@@ -13,6 +13,7 @@
 )]
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::extract::{Path, RawQuery, State};
 use axum::http::StatusCode;
@@ -25,7 +26,7 @@ use uuid::Uuid;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::ops::health::{HealthCheck, HealthCheckName, HealthStatus};
 use crate::broker::ops::limits::{
-    LimitKeyFilter, LimitRole, LimitRunsCursor, LimitRunsRequest, LimitStanding,
+    LimitKeyFilter, LimitRole, LimitRunsCursor, LimitRunsRequest, LimitedRun, MemberStanding,
 };
 use crate::broker::ops::list_runs::{
     RunFilter, RunListCursor, RunListRequest, RunPageScan, RunState, RunSubject,
@@ -33,8 +34,8 @@ use crate::broker::ops::list_runs::{
 use crate::broker::ops::worker_facts::read_worker_facts;
 use crate::broker::ops::worker_facts::WorkerFactsError;
 use crate::catalog::RunEndKind;
-use crate::operations::commands::ListLimitRuns;
-use crate::operations::ops::public_runs::{PublicLimitedRun, PublicRunPage, PublicRunSummary};
+use crate::operations::commands::ListLimitMembers;
+use crate::operations::ops::public_runs::{PublicRunPage, PublicRunSummary};
 use crate::operations::ops::{ListRuns, ReadHealth};
 
 use super::app::WebState;
@@ -43,6 +44,7 @@ use super::routes::page_error;
 use super::run_filters::{limit_runs_parameters, run_filter, RUN_LIST_PARAMETERS};
 use super::time_text::utc;
 use super::worker_facts::{worker_facts_view, DeadWorkers, WorkerFactsRead};
+use super::worker_load::worker_history;
 
 const LOG: StatementLog = StatementLog::Off;
 
@@ -55,6 +57,7 @@ pub(crate) fn ops_router() -> Router<WebState> {
         .route("/runs", get(runs))
         .route("/run-limits/{limit_name}/runs", get(limit_runs))
         .route("/workers", get(workers))
+        .route("/workers/{worker_id}/history", get(worker_history))
 }
 
 // ---- health ----
@@ -69,6 +72,7 @@ const fn check_name_text(name: HealthCheckName) -> &'static str {
         HealthCheckName::FeedSequencerLag => "FEED_SEQUENCER_LAG",
         HealthCheckName::PinnedRanges => "PINNED_RANGES",
         HealthCheckName::EndingRuns => "ENDING_RUNS",
+        HealthCheckName::UnservedRoutes => "UNSERVED_ROUTES",
     }
 }
 
@@ -81,10 +85,10 @@ const fn check_status_text(status: HealthStatus) -> &'static str {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct CheckView {
-    name: &'static str,
-    status: &'static str,
+    pub(super) name: &'static str,
+    pub(super) status: &'static str,
     /// What the check saw, in words: the numbers and the names it decided on.
-    detail: String,
+    pub(super) detail: String,
 }
 
 impl From<&HealthCheck> for CheckView {
@@ -97,10 +101,10 @@ impl From<&HealthCheck> for CheckView {
     }
 }
 
-/// The seven checks, in the order of the report.
+/// The eight checks, in the order of the report.
 #[derive(Debug, Serialize)]
 pub(crate) struct HealthView {
-    checks: Vec<CheckView>,
+    pub(super) checks: Vec<CheckView>,
 }
 
 fn worker_facts_error(error: &WorkerFactsError) -> ApiError {
@@ -147,50 +151,52 @@ async fn workers(
     let read = read_worker_facts(pool, LOG)
         .await
         .map_err(|error| worker_facts_error(&error))?;
+    let asked = Instant::now();
     let time = crate::broker::ops::database_time(pool, LOG)
         .await
         .map_err(|error| ApiError::from_broker("database time", &error))?;
-    Ok(Json(worker_facts_view(&read, dead, time)))
+    let round_trip = asked.elapsed();
+    Ok(Json(worker_facts_view(&read, dead, time, round_trip)))
 }
 
 // ---- run lists ----
 
 /// What a listed run is.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum RunKindView {
+pub(super) enum RunKindView {
     TaskRun,
     WorkflowRun,
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct QuarantineMarkView {
-    quarantine_id: i64,
-    reason: crate::catalog::QuarantineReason,
+    pub(super) quarantine_id: i64,
+    pub(super) reason: crate::catalog::QuarantineReason,
     #[serde(serialize_with = "utc")]
-    since: DateTime<Utc>,
+    pub(super) since: DateTime<Utc>,
 }
 
 /// One listed run.
 #[derive(Debug, Serialize)]
 pub(crate) struct RunSummaryView {
-    kind: RunKindView,
-    run_id: String,
-    retention_class_id: i16,
-    name: String,
+    pub(super) kind: RunKindView,
+    pub(super) run_id: String,
+    pub(super) retention_class_id: i16,
+    pub(super) name: String,
     /// The workflow version; `None` for a task run.
-    workflow_version: Option<i16>,
-    state: StateView,
+    pub(super) workflow_version: Option<i16>,
+    pub(super) state: StateView,
     #[serde(serialize_with = "utc")]
-    sent_at: DateTime<Utc>,
-    end: Option<RunEndKind>,
-    quarantine: Option<QuarantineMarkView>,
+    pub(super) sent_at: DateTime<Utc>,
+    pub(super) end: Option<RunEndKind>,
+    pub(super) quarantine: Option<QuarantineMarkView>,
 }
 
 /// The public state of a run, by the kind of the run.
 #[derive(Debug, Serialize)]
 #[serde(untagged)]
-enum StateView {
+pub(crate) enum StateView {
     Task(crate::catalog::TaskRunStateCode),
     Workflow(crate::catalog::WorkflowRunStateCode),
 }
@@ -236,11 +242,11 @@ impl From<&PublicRunSummary> for RunSummaryView {
 /// live list stopped early.
 #[derive(Debug, Serialize)]
 pub(crate) struct RunPageView {
-    entries: Vec<RunSummaryView>,
-    next_cursor: Option<String>,
-    has_more: bool,
-    position: String,
-    scan_limit_reached: bool,
+    pub(super) entries: Vec<RunSummaryView>,
+    pub(super) next_cursor: Option<String>,
+    pub(super) has_more: bool,
+    pub(super) position: String,
+    pub(super) scan_limit_reached: bool,
 }
 
 fn text_of<E: std::fmt::Display>(what: &str, text: Result<String, E>) -> Result<String, ApiError> {
@@ -288,33 +294,42 @@ async fn runs(
 /// How a listed run stands at its key.
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-enum StandingView {
-    HoldsPlace { place: i64 },
-    WaitsForPlace { arrival_seq: i64 },
+pub(super) enum StandingView {
+    HoldsPlace {
+        place: i64,
+        /// The time from which the run may run in this place.
+        #[serde(serialize_with = "utc")]
+        taken_at: DateTime<Utc>,
+    },
+    WaitsForPlace {
+        arrival_seq: i64,
+    },
 }
 
 #[derive(Debug, Serialize)]
 pub(crate) struct LimitedRunView {
-    run: RunSummaryView,
-    key_digest: Uuid,
-    standing: StandingView,
+    pub(super) run: RunSummaryView,
+    pub(super) key_digest: Uuid,
+    pub(super) standing: StandingView,
     /// The warning line of a limit place that a quarantined run still holds.
-    line: Option<&'static str>,
+    pub(super) line: Option<&'static str>,
 }
 
-impl From<&PublicLimitedRun> for LimitedRunView {
-    fn from(limited: &PublicLimitedRun) -> Self {
-        let holds = matches!(limited.standing, LimitStanding::HoldsPlace { .. });
+impl From<&LimitedRun> for LimitedRunView {
+    fn from(limited: &LimitedRun) -> Self {
+        let holds = matches!(limited.standing, MemberStanding::HoldsPlace { .. });
         let line = match holds && limited.summary.quarantine.is_some() {
             true => Some("limit place held by a quarantined run"),
             false => None,
         };
         Self {
-            run: RunSummaryView::from(&limited.summary),
+            run: RunSummaryView::from(&PublicRunSummary::from(&limited.summary)),
             key_digest: limited.key_digest,
             standing: match limited.standing {
-                LimitStanding::HoldsPlace { place } => StandingView::HoldsPlace { place },
-                LimitStanding::WaitsForPlace { arrival_seq } => {
+                MemberStanding::HoldsPlace { place, taken_at } => {
+                    StandingView::HoldsPlace { place, taken_at }
+                }
+                MemberStanding::WaitsForPlace { arrival_seq } => {
                     StandingView::WaitsForPlace { arrival_seq }
                 }
             },
@@ -325,10 +340,10 @@ impl From<&PublicLimitedRun> for LimitedRunView {
 
 #[derive(Debug, Serialize)]
 pub(crate) struct LimitRunsView {
-    entries: Vec<LimitedRunView>,
-    next_cursor: Option<String>,
-    has_more: bool,
-    position: String,
+    pub(super) entries: Vec<LimitedRunView>,
+    pub(super) next_cursor: Option<String>,
+    pub(super) has_more: bool,
+    pub(super) position: String,
 }
 
 /// The role and the key of a holders-and-waiters request.
@@ -352,7 +367,7 @@ async fn limit_runs(
         .map_err(|error| page_error(&error))?;
     let request = LimitRunsRequest::new(&limit_name, wanted.key, wanted.role, size, after)
         .map_err(|error| ApiError::invalid(error.to_string()))?;
-    let page = state.run(ListLimitRuns { request }).await?;
+    let page = state.run(ListLimitMembers { request }).await?;
     let next_cursor = page
         .next
         .map(|cursor| text_of("page cursor", cursor.to_text()))

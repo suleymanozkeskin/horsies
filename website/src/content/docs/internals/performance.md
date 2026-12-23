@@ -40,6 +40,10 @@ Source: `core/src/broker/round_trip_ceilings.rs`.
 
 - A write owes one doorbell notice for each route that it makes ready. The channel is `horsies_route_<route id>`.
 - A worker takes up to 100 pending doorbells past the one that woke it, then runs one claim pass.
+- A claim that took as many entries as it may is followed by another one at once. A claim that took fewer saw the end of the due entries.
+- A freed seat starts a claim only when due entries can wait for it: the last claim did not see the end of them, or the run that ended left an entry (a retry, a next wake-up).
+- A notice for a wake-up that a worker already holds goes to that worker alone. It starts no claim.
+- A claim pass also reads the next due time of its routes, with one index probe for each route and priority. With no other work, the worker claims again at that time. No notice comes at a due time: the doorbell of a delayed send, a retry or a sleep goes out when its entry is written.
 - A worker runs a claim pass at least every 5 s with no doorbell. This bounds the delay of a due entry whose notice was lost.
 - A claim does not change `due_at`. The claim moves the entry from the claim index to the lease index. This update is not a HOT update.
 - The begin of an attempt changes only `state` and `begun_at`. No index names these columns, so the begin is a HOT update when the page has room.
@@ -93,9 +97,9 @@ Source: `LeafStorageProfile` in `core/src/db/ddl.rs`. See [Autovacuum Tuning](/h
 
 Retention drops whole leaf partitions with `DETACH PARTITION ... CONCURRENTLY`. A drop does not scan or delete rows, so its cost does not grow with the number of retired rows.
 
-An open run pins its range, so the range cannot close. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. It runs about every 60 seconds, in bounded transactions that wait for no lock. Its cost grows with the number of ended runs in the pinned range.
+An open run pins its range, so the range cannot close. The purge pass deletes the ended runs of a pinned range row by row, one period after their end. It runs about every 60 seconds, in bounded transactions that wait for no lock. Its cost grows with the number of ended runs in the pinned range. Each pass visits every pinned range, and goes on in a range where the last pass of the worker stopped. The purge has a loop of its own in the worker, so it delays no recovery pass, and the stop of the worker does not wait for it.
 
-The period of a class spans at most 16 leaf windows of a fact table. The partition manager also creates 2 leaves ahead. A record of a range with no open run lives at least its period and at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. See [Operational Indexes](/horsies/internals/operational-indexes/#partition-layout).
+The period of a class spans at most 16 leaf windows of a fact table. The partition manager also creates 3 leaves ahead. A record of a range with no open run lives at least its period and at most its period plus the width of one leaf, plus the 5 minutes that a range waits before it closes, plus the time to the next partition pass. See [Operational Indexes](/horsies/internals/operational-indexes/#partition-layout).
 
 ## Notice Bounds
 

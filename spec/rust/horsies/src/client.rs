@@ -143,8 +143,11 @@ impl Cluster {
     }
 }
 
-/// The settings of a worker of an app with workflows. `wake_up_crash_limit` (1 to 1,000) has no built-in value.
+/// The settings of a worker of an app with workflows. `wake_up_crash_limit` (1 to 1,000) has no built-in value: the
+/// wake-up crashes in a row that quarantine a run, and the wake-ups in a row whose statement the database refuses.
 /// Defaults: `wake_up_time_limit` 60 s; `wake_up_time_slice` 10 s; `linger` 2 s.
+/// `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that
+/// finds no free seat takes the seat at once.
 #[derive(Debug, Clone)]
 pub struct WorkflowPolicy {
     wake_up_crash_limit: u32,
@@ -175,7 +178,7 @@ pub struct SharedProcessSpec {
 }
 
 /// The shared child processes of a worker with async seats (`async fn` bodies). Defaults:
-/// `database_step_connections` 0; no recycle.
+/// `database_step_connections` from the definitions; no recycle.
 #[derive(Debug, Clone)]
 pub struct SharedAsyncProcesses {
     spec: SharedProcessSpec,
@@ -185,6 +188,9 @@ impl SharedAsyncProcesses {
     pub fn new(spec: SharedProcessSpec) -> SharedAsyncProcesses {
         unimplemented!("API design crate")
     }
+    /// Connections of each child process for database steps. Not set: as many as the pool of the wake-ups has, when a
+    /// workflow of the mode of the group runs a database step. 0 disables database steps: the check refuses such a
+    /// workflow.
     pub fn database_step_connections(self, per_process: u32) -> SharedAsyncProcesses {
         unimplemented!("API design crate")
     }
@@ -197,7 +203,7 @@ impl SharedAsyncProcesses {
 }
 
 /// The shared child processes of a worker with thread seats (blocking `fn` bodies). Defaults:
-/// `database_step_connections` 0; no recycle.
+/// `database_step_connections` from the definitions; no recycle.
 #[derive(Debug, Clone)]
 pub struct SharedThreadProcesses {
     spec: SharedProcessSpec,
@@ -207,6 +213,9 @@ impl SharedThreadProcesses {
     pub fn new(spec: SharedProcessSpec) -> SharedThreadProcesses {
         unimplemented!("API design crate")
     }
+    /// Connections of each child process for database steps. Not set: as many as the pool of the wake-ups has, when a
+    /// workflow of the mode of the group runs a database step. 0 disables database steps: the check refuses such a
+    /// workflow.
     pub fn database_step_connections(self, per_process: u32) -> SharedThreadProcesses {
         unimplemented!("API design crate")
     }
@@ -467,7 +476,8 @@ impl Config {
 // (typed code cannot write them); it adds `BodyScanBoundReached` (a finding of `horsies check`, never a refusal at
 // `create`) and `GraphCheckInputDoesNotEncode`. A client-only code of the model is in the list of its clients only:
 // Rust has `BlockingDurableBodyNeedsPanicUnwind` and `ScheduleOptionNotForTarget`, and not the Python-only
-// `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`, nor `BodySourceNotAvailable` (Python and TypeScript only:
+// `OutcomeDiscardedWithoutIgnore`, `DeclaredErrorIsFinal`, `UnionMembersShareJsonForm`, nor `BodySourceNotAvailable` (Python and
+// TypeScript only:
 // a Rust body always carries its tokens at compile time).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CheckProblemCode {
@@ -577,6 +587,7 @@ pub enum CheckProblemCode {
     AppImportRaised,
     ScheduleInputTooLarge,
     VersionDefinitionConflict,
+    WorkflowFormConflict,
     VersionWithOpenRunsRemoved,
     IdleTransactionTimeoutNotBelowWakeUpTimeLimit,
     StoredOutcomeTypeChanged,
@@ -585,6 +596,7 @@ pub enum CheckProblemCode {
     BuilderWithPendingChildChanged,
     AppDatabaseOutboxMissing,
     AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation,
     ConnectionsAboveServerLimit,
     WorkersDisagreeOnTaskMode,
     WorkersDisagreeOnTaskQueueOrOptions,
@@ -620,6 +632,7 @@ pub enum CheckProblemCode {
     /// The worker config has no seat for the execution mode of a task of the definitions, and no isolated seat that
     /// serves it. A core check of the worker config: `create` gives it in every client.
     WorkerHasNoSeatForTaskMode,
+    WorkerHasNoDatabaseStepConnections,
     /// The time zone of a schedule is not an IANA time zone name in its exact form.
     TimeZoneUnknown,
     /// The cron expression of a schedule is malformed (a wrong number of fields, an empty term, or a term that is no
@@ -859,6 +872,13 @@ impl CallerConnection for tokio_postgres::Transaction<'_> {
 /// The connection of a database step body: its statements and its caller-transaction calls run in the transaction
 /// of the step, which commits or rolls back with the step. A statement that controls the transaction (`COMMIT`,
 /// `ROLLBACK`, `SAVEPOINT`) is refused: the end of the step owns the transaction.
+///
+/// A statement whose future the body drops (a timer around it fired) runs to its end when it had started, and its
+/// writes commit with the step. A dropped statement that had not started when the body ends does not run.
+///
+/// Values cross as text. Each parameter is a `text`: cast it to the type of its column (`$1::uuid`). `query` reads
+/// columns of the types `bool`, `int2`, `int4`, `int8`, `text`, `varchar`, `bytea`, `uuid` and `timestamptz`, and
+/// arrays of them except `bool`. Cast a column of another type in the statement (`SELECT balance::text ...`).
 #[derive(Debug)]
 pub struct StepConnection {
     _private: (),
@@ -1426,11 +1446,17 @@ pub struct Client {
 impl Client {
     /// Checks the configuration and the definitions, with no I/O. It reads no file (`DatabaseConnectionSettingsUnreadable`
     /// shows at the first connect).
+    ///
+    /// A worker starts this program again for each child process, so `create` runs there too. In a child it registers an
+    /// exit handler: a child that ends after its first `create` and before it serves tells its worker the problems of the
+    /// refused `create`, the last panic, or that the program ended. An end by a signal, by `abort` or by `_exit`, or
+    /// before the first `create`, gives the worker the exit status only.
     pub fn create(definitions: Definitions, config: Config) -> Result<Client, InvalidConfig> {
         unimplemented!("API design crate")
     }
     /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
-    /// cannot wait for I/O).
+    /// cannot wait for I/O). A worker of the client that still drains has connections of its own: the calls of its running
+    /// attempts go on.
     pub async fn close(self) {
         unimplemented!("API design crate")
     }
@@ -1766,7 +1792,8 @@ impl Client {
     /// Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a
     /// drain request. No worker configured: `InvalidCall` (`WorkerConfigMissing`). A worker that runs when a
     /// migration commits whose oldest served schema version is above this build stops at once and gives `DeployError`
-    /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`.
+    /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`. Keep the future until it ends: a drop of it
+    /// gives the worker no drain. To stop the worker, send the process a stop signal or drain the worker.
     pub async fn serve(&self) -> Result<WorkerStopped, ServeReason> {
         unimplemented!("API design crate")
     }

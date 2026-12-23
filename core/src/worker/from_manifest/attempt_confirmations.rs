@@ -6,9 +6,10 @@
 //! (`super::confirmations`):
 //!
 //! - one that reaches no child (no isolated pool, a full queue, the stop or
-//!   the failure of the pools) was never begun, and its claim is released
-//!   with no attempt row, due at once on its route, so the code-16 row stays
-//!   the rule of its next claim;
+//!   the failure of the pools) is released with no attempt row, due at once
+//!   on its route, so the code-16 row stays the rule of its next claim. The
+//!   release takes a claimed and a begun row: a slot that ends during the
+//!   begin does not tell whether the begin committed;
 //! - one that its begin began is settled as every dispatched attempt: its
 //!   own end through the outcome writer, the exit of its child through the
 //!   one settlement of that exit.
@@ -23,25 +24,27 @@
 )]
 
 use std::sync::{Arc, Mutex, PoisonError};
-
-use tokio::sync::Notify;
-use tokio_util::task::TaskTracker;
+use std::time::Instant;
 
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{claimed_task_of, options_of, QueueNames};
+use super::freed_seats::{FreedSeats, LeftOfRun};
 use super::serve::{log_settlement, offer_lost_span};
-use crate::telemetry::trace_carrier::StoredTraceId;
+use super::supervision::SettleTasks;
+use crate::broker::claims::ReleaseDue;
+use crate::broker::terminalization::EndTaskRunItemOutcome;
 use crate::worker::children::{attempt_end, WorkerChildren};
-use crate::worker::claim_pass::AttemptConfirmation;
+use crate::worker::claim_pass::{due_after_a_failure, AttemptConfirmation};
+use crate::worker::end_write_span::HeldEndWrite;
 use crate::worker::executor::handler_child::WorkerEndedSpans;
 use crate::worker::executor::protocol::TaskInputText;
 use crate::worker::executor::slots::{
     watched_placement, AttemptBegin, AttemptBeginFuture, AttemptBeginOnReady,
-    AttemptConfirmationRun, AttemptEnd, AttemptLog, ClaimedTask, NotRunCause, OutcomeWriter,
-    PlacementReceipt, RetryFacts, Submitted,
+    AttemptConfirmationRun, AttemptEnd, ChildPlacement, ClaimedTask, OutcomeWriter,
+    PlacementReceipt, Settlement, Submitted,
 };
-use crate::worker::held_ends::HeldEnds;
-use crate::worker::worker::{AttemptConfirmationBegin, WorkerCoordinator};
+use crate::worker::held_ends::{EndSubject, HeldEnds};
+use crate::worker::worker::{AttemptConfirmationBegin, ConfirmationBeginError, WorkerCoordinator};
 
 /// What the dispatch of a task confirmation reads of the serve loop.
 pub(super) struct ConfirmationServing<'a> {
@@ -50,9 +53,9 @@ pub(super) struct ConfirmationServing<'a> {
     pub(super) children: &'a WorkerChildren,
     pub(super) held_ends: &'a HeldEnds,
     pub(super) queue_names: &'a QueueNames,
-    pub(super) attempts: &'a TaskTracker,
+    pub(super) settle_tasks: &'a SettleTasks,
     pub(super) dispatched: &'a Arc<Dispatched>,
-    pub(super) freed: &'a Arc<Notify>,
+    pub(super) freed: &'a Arc<FreedSeats>,
     /// Where the facts of the span of an attempt that the worker ended go.
     pub(super) ended_spans: &'a WorkerEndedSpans,
 }
@@ -64,13 +67,28 @@ struct ConfirmationPaths {
     writer: OutcomeWriter,
     queue_names: QueueNames,
     dispatched: Arc<Dispatched>,
-    freed: Arc<Notify>,
+    freed: Arc<FreedSeats>,
     ended_spans: WorkerEndedSpans,
 }
 
-/// The claimed task of a confirmation, once its begin began it: shared by
-/// the begin, which the slot runs, and the task that settles its end.
-type BegunCell = Arc<Mutex<Option<ClaimedTask>>>;
+/// What the begin of a confirmation left for the task that settles it.
+#[derive(Debug)]
+enum BeginLeft {
+    /// The begin did not run, or its slot dropped it before its answer: the
+    /// row is claimed or begun.
+    NoAnswer,
+    /// The attempt began: its claimed task.
+    Begun(Box<ClaimedTask>),
+    /// The begin began no attempt, and the worker still holds the claim: it
+    /// is to release, due again as it says.
+    ClaimHeld(ReleaseDue),
+    /// The begin began no attempt, and the story of the claim ended so.
+    Settled(Settlement),
+}
+
+/// What the begin left: shared by the begin, which the slot runs, and the
+/// task that settles its end.
+type BeginCell = Arc<Mutex<BeginLeft>>;
 
 /// Submits the task confirmation `confirmation` to the isolated pool, whose
 /// slot begins it once its fresh child is ready, and starts the task that
@@ -87,120 +105,144 @@ pub(super) fn dispatch_attempt_confirmation(
         freed: Arc::clone(serving.freed),
         ended_spans: serving.ended_spans.clone(),
     };
-    let cell: BegunCell = Arc::new(Mutex::new(None));
+    let cell: BeginCell = Arc::new(Mutex::new(BeginLeft::NoAnswer));
     let read = &confirmation.read;
     let run = AttemptConfirmationRun {
         task_id: read.claimed.task_run_id,
         claim_generation: read.claimed.claim_generation,
         options: options_of(&read.options_encoded),
-        log: log_of(&confirmation),
+        log: confirmation.read.log(),
         input: TaskInputText::new(confirmation.input.clone()),
         begin: begin_on_ready(paths.clone(), confirmation.clone(), Arc::clone(&cell)),
     };
-    serving
-        .coordinator
-        .hold_claim(run.task_id, run.claim_generation);
+    read.hold.renew_lease_from(Instant::now());
     let (watch, receipt) = watched_placement(serving.held_ends);
     let submitted = serving.children.submit_confirmation_watched(run, watch);
-    let _task = serving.attempts.spawn(settle_confirmation(
-        paths,
-        confirmation,
-        cell,
-        submitted,
-        receipt,
-    ));
-}
-
-/// The log fields of the attempt of `confirmation`. Pure.
-fn log_of(confirmation: &AttemptConfirmation) -> AttemptLog {
-    let read = &confirmation.read;
-    let retry = RetryFacts {
-        retry_count: i32::from(read.claimed.attempt) - 1,
-        max_retries: i32::from(read.max_attempts) - 1,
-    };
-    AttemptLog {
-        attempt: retry.attempt(),
-        trace_id: match read.trace_id {
-            Some(trace_id) => StoredTraceId::TraceId(*trace_id.as_bytes()),
-            None => StoredTraceId::NoTraceId,
-        },
-    }
+    serving.settle_tasks.spawn(
+        EndSubject::TaskRun(confirmation.read.claimed.task_run_id),
+        settle_confirmation(paths, confirmation, cell, submitted, receipt),
+    );
 }
 
 /// The begin of `confirmation` that its slot runs on the ready fresh child:
 /// a begun attempt is kept in the dispatched attempts (an exit of its child
-/// settles it), noted in `cell`, and gives its claimed task.
+/// settles it) and gives its claimed task. What the begin left is noted in
+/// `cell`.
 fn begin_on_ready(
     paths: ConfirmationPaths,
     confirmation: AttemptConfirmation,
-    cell: BegunCell,
+    cell: BeginCell,
 ) -> AttemptBeginOnReady {
     let begin = move || -> AttemptBeginFuture {
         Box::pin(async move {
-            let id = confirmation.read.claimed.task_run_id;
-            let attempt_number = confirmation.read.claimed.attempt;
-            paths.coordinator.release_held_claim(id);
-            match paths
+            let begun = paths
                 .coordinator
                 .begin_attempt_confirmation(&confirmation)
-                .await
-            {
-                Ok(AttemptConfirmationBegin::Begun(attempt)) => {
-                    let task = claimed_task_of(&attempt, &paths.queue_names);
-                    paths.dispatched.attempts.keep(DispatchedAttempt {
-                        attempt,
-                        task: task.clone(),
-                    });
-                    *cell.lock().unwrap_or_else(PoisonError::into_inner) = Some(task.clone());
-                    AttemptBegin::Begun(Box::new(task))
-                }
-                Ok(AttemptConfirmationBegin::StoppedBeforeLaunch { write }) => {
-                    tracing::info!(
-                        task_run_id = %id,
-                        attempt = i64::from(attempt_number),
-                        write = ?write,
-                        "the fresh-process confirmation was stopped before its launch"
-                    );
+                .await;
+            let left = left_by_begin(&paths, &confirmation, begun);
+            let answer = match &left {
+                BeginLeft::Begun(task) => AttemptBegin::Begun(task.clone()),
+                BeginLeft::NoAnswer | BeginLeft::ClaimHeld(_) | BeginLeft::Settled(_) => {
                     AttemptBegin::NotBegun
                 }
-                Ok(AttemptConfirmationBegin::NotBegun(outcome)) => {
-                    tracing::info!(
-                        task_run_id = %id,
-                        attempt = i64::from(attempt_number),
-                        outcome = ?outcome,
-                        "the fresh-process confirmation of the attempt has nothing to run"
-                    );
-                    AttemptBegin::NotBegun
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        task_run_id = %id,
-                        attempt = i64::from(attempt_number),
-                        %error,
-                        "the begin of the fresh-process confirmation failed ({error}); its entry \
-                         is left to its claim lease"
-                    );
-                    AttemptBegin::NotBegun
-                }
-            }
+            };
+            *cell.lock().unwrap_or_else(PoisonError::into_inner) = left;
+            answer
         })
     };
     AttemptBeginOnReady::new(Box::new(begin))
 }
 
-/// Waits for the end of the submitted `confirmation` and settles it: one
-/// that reached no child is released with no attempt row; a begun one is
-/// settled as every dispatched attempt. The placement (with its hand-over
-/// of the held ends) is kept until the end is written.
-///
-/// # Panics
-///
-/// When a child ended a confirmation that was never begun: the slot sends
-/// the run frame only after the begin.
+/// What `begun`, the answer of the begin of `confirmation`, leaves. A begun
+/// attempt is kept in the dispatched attempts; every other answer is logged.
+fn left_by_begin(
+    paths: &ConfirmationPaths,
+    confirmation: &AttemptConfirmation,
+    begun: Result<AttemptConfirmationBegin, ConfirmationBeginError>,
+) -> BeginLeft {
+    let claimed = &confirmation.read.claimed;
+    let log = confirmation.read.log();
+    match begun {
+        Ok(AttemptConfirmationBegin::Begun(attempt)) => {
+            let task = claimed_task_of(&attempt, &paths.queue_names);
+            paths.dispatched.attempts.keep(DispatchedAttempt {
+                attempt: *attempt,
+                task: task.clone(),
+            });
+            BeginLeft::Begun(Box::new(task))
+        }
+        Ok(AttemptConfirmationBegin::StoppedBeforeLaunch { write }) => {
+            tracing::info!(
+                task_run_id = %claimed.task_run_id,
+                attempt = log.attempt.get(),
+                workflow_run_id = log.step.run_field(),
+                step_seq = log.step.seq_field(),
+                trace_id = log.trace_id.log_field(),
+                write = ?write,
+                "the fresh-process confirmation was stopped before its launch"
+            );
+            BeginLeft::Settled(match write {
+                // Nothing was written: the entry stays begun.
+                HeldEndWrite::Written(EndTaskRunItemOutcome::MissingLeaf { .. })
+                | HeldEndWrite::ReplacementWritten(EndTaskRunItemOutcome::MissingLeaf { .. }) => {
+                    Settlement::WriteFailed
+                }
+                // The entry holds a stop request, so the run ends cancelled, also by an end
+                // that took the place of the reported one.
+                HeldEndWrite::Written(_) | HeldEndWrite::ReplacementWritten(_) => {
+                    Settlement::RecordedByCancel
+                }
+                HeldEndWrite::Refused { .. }
+                | HeldEndWrite::ReachedSelfStop { .. }
+                | HeldEndWrite::BatcherClosed { .. }
+                | HeldEndWrite::StoreAtBound { .. } => Settlement::LeftToRecovery,
+            })
+        }
+        Ok(AttemptConfirmationBegin::NotDue) => BeginLeft::ClaimHeld(ReleaseDue::AtOnce),
+        Ok(AttemptConfirmationBegin::NotBegun(outcome)) => {
+            tracing::info!(
+                task_run_id = %claimed.task_run_id,
+                attempt = log.attempt.get(),
+                workflow_run_id = log.step.run_field(),
+                step_seq = log.step.seq_field(),
+                trace_id = log.trace_id.log_field(),
+                outcome = ?outcome,
+                "the fresh-process confirmation of the attempt has nothing to run"
+            );
+            BeginLeft::Settled(Settlement::NotHeld)
+        }
+        Err(error) => {
+            tracing::warn!(
+                task_run_id = %claimed.task_run_id,
+                attempt = log.attempt.get(),
+                workflow_run_id = log.step.run_field(),
+                step_seq = log.step.seq_field(),
+                trace_id = log.trace_id.log_field(),
+                %error,
+                "the begin of the fresh-process confirmation failed ({error})"
+            );
+            match error {
+                ConfirmationBeginError::Refused { waited, .. } => {
+                    BeginLeft::ClaimHeld(due_after_a_failure(waited))
+                }
+                ConfirmationBeginError::HeldPastSelfStop { .. }
+                | ConfirmationBeginError::NotHeld { .. }
+                | ConfirmationBeginError::StoppedEndNotMade { .. } => {
+                    BeginLeft::Settled(Settlement::LeftToRecovery)
+                }
+            }
+        }
+    }
+}
+
+/// Waits for the end of the submitted `confirmation` and settles it
+/// ([`settlement_of_end`]). The placement (with its hand-over of the held
+/// ends) is kept until the end is written, and the claim is held until then:
+/// the freed seat wakes the claim loop after the claim is forgotten.
 async fn settle_confirmation(
     paths: ConfirmationPaths,
     confirmation: AttemptConfirmation,
-    cell: BegunCell,
+    cell: BeginCell,
     submitted: Submitted,
     receipt: PlacementReceipt,
 ) {
@@ -214,17 +256,54 @@ async fn settle_confirmation(
         &paths.dispatched,
     )
     .await;
-    let begun = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
-    match (end, begun) {
-        (AttemptEnd::NotBegun, _) => {}
-        (AttemptEnd::NotDispatched(cause), None) => {
-            release_unbegun(&paths, &confirmation, cause).await;
+    let left = std::mem::replace(
+        &mut *cell.lock().unwrap_or_else(PoisonError::into_inner),
+        BeginLeft::NoAnswer,
+    );
+    let settlement =
+        settlement_of_end(&paths, &confirmation, end, left, &placement.placement()).await;
+    drop(placement);
+    confirmation.read.hold.settled_as(settlement);
+    drop(confirmation);
+    super::serve::forget_attempt_then_notify(
+        || paths.dispatched.attempts.forget(id, settlement),
+        || paths.freed.give_back(LeftOfRun::of_attempt(settlement)),
+    );
+}
+
+/// Settles `end`, the end of `confirmation` that its pool gave, after its
+/// begin left `left`: one that reached no child is released with no attempt
+/// row; a begun one is settled as every dispatched attempt.
+///
+/// # Panics
+///
+/// When a child ended a confirmation that was never begun, or a begun one
+/// ends as not begun: the slot sends the run frame only after the begin, and
+/// it answers `NotBegun` only when the begin began nothing.
+async fn settlement_of_end(
+    paths: &ConfirmationPaths,
+    confirmation: &AttemptConfirmation,
+    end: AttemptEnd,
+    left: BeginLeft,
+    placed: &ChildPlacement,
+) -> Settlement {
+    match (end, left) {
+        (AttemptEnd::NotBegun | AttemptEnd::NotDispatched(_), BeginLeft::Settled(settlement)) => {
+            settlement
         }
-        (AttemptEnd::LostWithChild(share), Some(task)) => {
+        (AttemptEnd::NotBegun | AttemptEnd::NotDispatched(_), BeginLeft::ClaimHeld(due)) => {
+            release_unreached(paths, confirmation, due, "its begin began no attempt").await
+        }
+        (AttemptEnd::NotDispatched(cause), BeginLeft::NoAnswer) => {
+            let cause = format!("it reached no fresh isolated child: {cause}");
+            release_unreached(paths, confirmation, ReleaseDue::AtOnce, &cause).await
+        }
+        (AttemptEnd::LostWithChild(share), BeginLeft::Begun(task)) => {
             let (settlement, decision) =
                 settle_exit_share(&paths.coordinator, &paths.dispatched, &share).await;
-            offer_lost_span(&paths.ended_spans, &task, &placement.placement(), decision);
+            offer_lost_span(&paths.ended_spans, &task, placed, decision);
             log_settlement(&task, settlement);
+            settlement
         }
         (
             own @ (AttemptEnd::NotDispatched(_)
@@ -234,62 +313,54 @@ async fn settle_confirmation(
             | AttemptEnd::ReleasedAtDrain { .. }
             | AttemptEnd::Cancelled(_)
             | AttemptEnd::ClaimLost(_)),
-            Some(task),
+            BeginLeft::Begun(task),
         ) => {
             let settlement = paths.writer.settle(&task, own).await;
             log_settlement(&task, settlement);
+            settlement
         }
         (
-            end @ (AttemptEnd::Result { .. }
+            end @ (AttemptEnd::NotBegun
+            | AttemptEnd::Result { .. }
             | AttemptEnd::TimedOut { .. }
             | AttemptEnd::LostWithChild(_)
             | AttemptEnd::EndUnknown { .. }
             | AttemptEnd::ReleasedAtDrain { .. }
             | AttemptEnd::Cancelled(_)
             | AttemptEnd::ClaimLost(_)),
-            None,
+            left @ (BeginLeft::NoAnswer
+            | BeginLeft::Begun(_)
+            | BeginLeft::ClaimHeld(_)
+            | BeginLeft::Settled(_)),
         ) => panic!(
-            "a child ended the fresh-process confirmation of task run {id}, which was never \
-             begun: {end:?}"
+            "the fresh-process confirmation of task run {} ended as {end:?}, and its begin left \
+             {left:?}",
+            confirmation.read.claimed.task_run_id
         ),
     }
-    drop(placement);
-    paths.coordinator.release_held_claim(id);
-    super::serve::forget_attempt_then_notify(
-        || paths.dispatched.attempts.forget(id),
-        || paths.freed.notify_one(),
-    );
 }
 
-/// Releases the claim of `confirmation`, never begun, that no child took
-/// for `cause`, with no attempt row.
-async fn release_unbegun(
+/// Releases the claim of `confirmation`, which no child took for `cause`,
+/// with no attempt row, due again as `due` says. The writer logs what came of
+/// the release.
+async fn release_unreached(
     paths: &ConfirmationPaths,
     confirmation: &AttemptConfirmation,
-    cause: NotRunCause,
-) {
-    let id = confirmation.read.claimed.task_run_id;
-    let attempt_number = confirmation.read.claimed.attempt;
-    match paths
-        .coordinator
-        .release_unbegun_attempt_confirmation(confirmation)
-        .await
-    {
-        Ok(released) => tracing::info!(
-            task_run_id = %id,
-            attempt = i64::from(attempt_number),
-            cause = ?cause,
-            released = ?released,
-            "the fresh-process confirmation reached no fresh isolated child ({cause:?}); its \
-             claim is released with no attempt row"
-        ),
-        Err(error) => tracing::warn!(
-            task_run_id = %id,
-            attempt = i64::from(attempt_number),
-            cause = ?cause,
-            %error,
-            "the claim of a fresh-process confirmation that reached no child was not released \
-             ({error}); it waits for its claim lease"
-        ),
-    }
+    due: ReleaseDue,
+    cause: &str,
+) -> Settlement {
+    let claimed = &confirmation.read.claimed;
+    let log = confirmation.read.log();
+    confirmation.read.hold.stop_renewing();
+    tracing::info!(
+        task_run_id = %claimed.task_run_id,
+        attempt = log.attempt.get(),
+        workflow_run_id = log.step.run_field(),
+        step_seq = log.step.seq_field(),
+        trace_id = log.trace_id.log_field(),
+        cause,
+        "the fresh-process confirmation ran on no child ({cause}); the worker releases its claim \
+         with no attempt row"
+    );
+    paths.writer.release_unreached(claimed, due).await
 }

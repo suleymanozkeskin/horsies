@@ -281,6 +281,32 @@ LOSS_ATTEMPT_CODES: Final = frozenset({
 })
 """The attempt end codes that a process loss ended; the process of such an attempt is gone when its end is written."""
 
+WORKER_LIVED_ON_CODES: Final = frozenset({
+    horsies.BuiltInCode.ATTEMPT_CRASHED_ITS_CHILD_PROCESS,
+    horsies.BuiltInCode.ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS,
+    horsies.BuiltInCode.ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED,
+    horsies.BuiltInCode.ATTEMPT_LOST_SEAT_DEFECT,
+    horsies.BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
+    horsies.BuiltInCode.NEIGHBOUR_STUCK,
+    horsies.BuiltInCode.TASK_BLOCKED_EVENT_LOOP,
+    horsies.BuiltInCode.TASK_STUCK,
+    horsies.BuiltInCode.INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT,
+})
+"""The end codes that a living worker recorded: it saw the child process, the seat or the body end. The next wake-up writes
+such a code as the end of a lost inline attempt (`lost_inline_end` in core/src/workflow_engine/durable/inline_step.rs), so
+the end reads RECOVERY although the worker lived on. A seat lease expires when the worker no longer renews it, so
+ATTEMPT_LOST_SEAT_LEASE_EXPIRED is not here."""
+
+
+def lost_with_its_worker(attempt: horsies.AttemptFacts) -> bool:
+    """Whether recovery wrote the end of `attempt` and the end code does not say that its worker lived on."""
+    return (
+        isinstance(attempt, horsies.AttemptEnded)
+        and isinstance(attempt.end, horsies.AttemptEndedByHorsies)
+        and attempt.end.ended_by is horsies.EndedBy.RECOVERY
+        and attempt.end.code not in WORKER_LIVED_ON_CODES
+    )
+
 
 def check_attempt_starts(
     starts: Iterable[ledger.BodyStart], facts: AttemptTuple, *, subject: str
@@ -620,7 +646,9 @@ async def check_workflow_end(app: horsies.AsyncHorsies, run: horsies.AnyWorkflow
 def check_attempt_sequence(facts: AttemptTuple, *, subject: str) -> None:
     """no_overlap, from the attempt facts the read gives: attempts are in increasing number order; every attempt
     began at or after it was claimed and ended at or after it began; every attempt after the first began at or
-    after the attempt before it ended (README rule 5: a retry never starts while the earlier attempt runs).
+    after the attempt before it ended (README rule 5: a retry never starts while the earlier attempt runs). The attempt
+    after one that was lost with its worker ran on another worker. A worker that lived on may run the next attempt; when
+    the process was lost, `check_attempt_starts` checks that the next one ran in another process.
 
     The read names the attempt's end time (`ended_at`); it does not name the child process exit time. A worker-loss
     attempt ends by recovery after the process is gone, so its `ended_at` is later than the exit; the check uses
@@ -630,7 +658,7 @@ def check_attempt_sequence(facts: AttemptTuple, *, subject: str) -> None:
     previous_end: datetime | None = None
     previous_number: int | None = None
     previous_worker: horsies.WorkerId | None = None
-    previous_recovery_loss = False
+    previous_lost_its_worker = False
     previous_released_at_drain = False
     for attempt in facts:
         number = attempt.number
@@ -660,18 +688,14 @@ def check_attempt_sequence(facts: AttemptTuple, *, subject: str) -> None:
                 assert began >= previous_end, (
                     f'{subject}: attempt {number} began at {began}, before attempt {number - 1} ended at {previous_end}'
                 )
-            if previous_recovery_loss:
+            if previous_lost_its_worker:
                 assert attempt.worker != previous_worker, (
                     f'{subject}: attempt {number} ran on worker {attempt.worker}, '
                     f'the worker of the lost attempt {number - 1} was not gone'
                 )
         previous_end = ended
         previous_worker = attempt.worker
-        previous_recovery_loss = (
-            isinstance(attempt, horsies.AttemptEnded)
-            and isinstance(attempt.end, horsies.AttemptEndedByHorsies)
-            and attempt.end.ended_by is horsies.EndedBy.RECOVERY
-        )
+        previous_lost_its_worker = lost_with_its_worker(attempt)
         previous_released_at_drain = isinstance(attempt, horsies.AttemptReleasedAtDrain)
 
 
@@ -850,6 +874,7 @@ def _attempt_code_for_wake_up(code: horsies.WakeUpEndCode) -> horsies.BuiltInCod
             | horsies.WakeUpEndCode.KILLED_AS_NEIGHBOUR_OF_STUCK_OCCUPANT
             | horsies.WakeUpEndCode.SEAT_OCCUPANT_LEASE_EXPIRED
             | horsies.WakeUpEndCode.SEAT_DEFECT
+            | horsies.WakeUpEndCode.DATABASE_CALL_FAILED
         ):
             return None
 

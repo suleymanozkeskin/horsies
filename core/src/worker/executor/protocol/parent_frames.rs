@@ -25,13 +25,13 @@ use super::metadata::{
     ProtocolCheck, ProtocolMismatch,
 };
 use super::notice_frames::{NoticeForwarding, WorkerEndedSpanFrame};
-use super::run_workflow::{RunWorkflow, WorkflowNodeIndex};
+use super::run_workflow::RunWorkflow;
 use super::values::{DispatchNumber, MemoryLimit, RefusalReason, TaskInputText};
 use super::PROTOCOL_VERSION;
 use crate::broker::registries::SegmentStepLimit;
 use crate::broker::registries::WorkflowForm;
 use crate::catalog::{BuiltInCode, SeatEndCode, WorkflowRunState};
-use crate::client::config::OtlpEndpointText;
+use crate::client::config::{OtlpEndpointText, SendsAndStarts};
 use crate::core::codec::check_json_text;
 use crate::core::config::socket::{TcpKeepalivesConfig, TcpUserTimeoutConfig};
 use crate::core::config::{PostgresConfig, PostgresConfigError, SessionDatabase};
@@ -39,7 +39,9 @@ use crate::core::mask_database_url;
 use crate::core::task::fencing::{AttemptPlace, ClaimedPlace, TaskAttempt};
 use crate::core::task::{AttemptLineage, TaskRunOrigin};
 use crate::core::value_codec::CodecRoot;
-use crate::events::{AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, TraceCarrierText};
+use crate::events::{
+    AttemptNumber, EventValue, MaxRetries, QueueName, RunTrace, StepNumber, TraceCarrierText,
+};
 use crate::worker_manifest::WorkerEndedSpans;
 
 /// The database URL a child connects with. It holds a password, so it
@@ -272,6 +274,10 @@ pub struct InitFrame {
     /// The registered stored value limit of the cluster: the largest value
     /// that the child sends to be stored.
     pub stored_value_limit: StoredValueLimitBytes,
+    /// Whether the client that serves the worker runs the creating calls. A
+    /// child that runs a wake-up refuses the creating calls of its inline
+    /// steps by it. The creating calls of a task run in the worker parent.
+    pub sends_and_starts: SendsAndStarts,
     /// Whether the child sends the feed events that it commits to the
     /// parent, for the handlers of the app.
     pub notice_forwarding: NoticeForwarding,
@@ -507,6 +513,9 @@ pub enum CancelRunCause {
     /// The worker is draining; cooperative task code may finish cleanly
     /// before `shutdown_wait_limit`.
     WorkerDraining,
+    /// The timeout of the run passed. Only the run of an isolated child gets
+    /// this cause: a shared child holds the deadlines of its runs itself.
+    Timeout,
 }
 
 impl CancelRunCause {
@@ -519,6 +528,7 @@ impl CancelRunCause {
             Self::ClaimLost => "claim_lost",
             Self::WakeUpTimeLimit => "wake_up_time_limit",
             Self::WorkerDraining => "worker_draining",
+            Self::Timeout => "timeout",
         }
     }
 }
@@ -527,8 +537,9 @@ impl CancelRunCause {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WakeUpCancelCause {
     /// The worker stops serving (its graceful stop or an operator's drain
-    /// request): the wake-up ends at once and its run is due again for any
-    /// worker.
+    /// request): the wake-up ends as soon as its body stopped, and its run is
+    /// due again for any worker. The worker kills the child of a body that goes
+    /// on at its drain deadline.
     WorkerStop,
 }
 
@@ -572,6 +583,22 @@ impl RunLease {
         match self {
             Self::Until { remaining_micros } => Some(Duration::from_micros(remaining_micros.get())),
             Self::NotEnforced => None,
+        }
+    }
+
+    /// The lease that is left once `waited` more passed: less by that time, and
+    /// never below 0. Pure.
+    fn after(self, waited: Duration) -> Self {
+        match self {
+            Self::Until { remaining_micros } => {
+                let waited = u64::try_from(waited.as_micros()).unwrap_or(u64::MAX);
+                let left = remaining_micros.get().saturating_sub(waited);
+                match RunLeaseMicros::new(left) {
+                    Some(remaining_micros) => Self::Until { remaining_micros },
+                    None => unreachable!("a shorter lease is within the bound of its frame"),
+                }
+            }
+            Self::NotEnforced => Self::NotEnforced,
         }
     }
 }
@@ -661,8 +688,9 @@ pub enum ParentFrame {
         claim_generation: i64,
         cause: WakeUpCancelCause,
     },
-    /// Stop the run `target` for `cause`: an operator cancelled its task, or
-    /// its claim is lost. The child gives the cancel, with its cause, to the
+    /// Stop the run `target` for `cause`: an operator cancelled its task, its
+    /// claim is lost, or the timeout of an isolated run passed. The child
+    /// gives the cancel, with its cause, to the
     /// task code and reports the end of the run as cancelled. A cancel of a
     /// run that the child does not run (it ended while the frame was on its
     /// way) is ignored. No body.
@@ -724,6 +752,7 @@ enum ParentWire<'a> {
         child_kind: ChildKindWire,
         start_hook: StartHookWire,
         stored_value_limit_bytes: u64,
+        sends_and_starts: &'static str,
         notice_forwarding: &'static str,
         ended_spans: EndedSpansWire<'a>,
     },
@@ -992,7 +1021,7 @@ enum WorkflowWire {
     NotInWorkflow,
     InWorkflow {
         workflow_id: Uuid,
-        node_index: i32,
+        step_seq: u32,
         root_workflow_id: Uuid,
     },
 }
@@ -1135,13 +1164,21 @@ fn workflow_wire(workflow: RunWorkflow) -> WorkflowWire {
         RunWorkflow::NotInWorkflow => WorkflowWire::NotInWorkflow,
         RunWorkflow::InWorkflow {
             workflow_id,
-            node_index,
+            step_seq,
             root_workflow_id,
         } => WorkflowWire::InWorkflow {
             workflow_id,
-            node_index: node_index.as_i32(),
+            step_seq: step_seq.get(),
             root_workflow_id,
         },
+    }
+}
+
+/// The wire text of the sends and starts setting. Pure.
+const fn sends_and_starts_text(setting: SendsAndStarts) -> &'static str {
+    match setting {
+        SendsAndStarts::Allowed => "allowed",
+        SendsAndStarts::TurnedOff => "turned_off",
     }
 }
 
@@ -1239,6 +1276,16 @@ fn shared_work_wire(work: &SharedWork) -> SharedWorkWire<'_> {
 /// Encode a parent frame. `Err`: the metadata or the input is over a bound
 /// of the header; nothing is sent then.
 pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, FrameEncodeError> {
+    encode_waited_parent_frame(frame, Duration::ZERO)
+}
+
+/// [`encode_parent_frame`] for a frame that waited for `waited` since it was
+/// made: its run lease, if it carries one, has that time less, so the child
+/// never counts a longer lease than its worker has.
+pub fn encode_waited_parent_frame(
+    frame: &ParentFrame,
+    waited: Duration,
+) -> Result<EncodedFrame<'_>, FrameEncodeError> {
     match frame {
         ParentFrame::Init(init) => pack(
             &ParentWire::Init {
@@ -1253,6 +1300,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 child_kind: child_kind_wire(init.child_kind),
                 start_hook: start_hook_wire(init.start_hook),
                 stored_value_limit_bytes: init.stored_value_limit.get(),
+                sends_and_starts: sends_and_starts_text(init.sends_and_starts),
                 notice_forwarding: init.notice_forwarding.as_str(),
                 ended_spans: ended_spans_wire(&init.ended_spans),
             },
@@ -1276,7 +1324,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 lineage: lineage_wire(&run.lineage),
                 work: isolated_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
-                run_lease: run_lease_wire(*run_lease),
+                run_lease: run_lease_wire(run_lease.after(waited)),
             },
             run.input.as_str().as_bytes(),
         ),
@@ -1299,7 +1347,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 lineage: lineage_wire(&run.lineage),
                 work: shared_work_wire(&run.work),
                 trace: trace_wire(&run.trace),
-                run_lease: run_lease_wire(*run_lease),
+                run_lease: run_lease_wire(run_lease.after(waited)),
             },
             run.input.as_str().as_bytes(),
         ),
@@ -1334,7 +1382,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 run_trace_id: wake_up.run_trace_id,
                 run_span_id: wake_up.run_span_id as u64,
                 wake_up_span_id: wake_up.wake_up_span_id as u64,
-                run_lease: run_lease_wire(*run_lease),
+                run_lease: run_lease_wire(run_lease.after(waited)),
             },
             NO_BODY,
         ),
@@ -1374,7 +1422,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
                 run_trace_id: wake_up.run_trace_id,
                 run_span_id: wake_up.run_span_id as u64,
                 wake_up_span_id: wake_up.wake_up_span_id as u64,
-                run_lease: run_lease_wire(*run_lease),
+                run_lease: run_lease_wire(run_lease.after(waited)),
             },
             NO_BODY,
         ),
@@ -1419,7 +1467,7 @@ pub fn encode_parent_frame(frame: &ParentFrame) -> Result<EncodedFrame<'_>, Fram
         ),
         ParentFrame::RunLease(lease) => pack(
             &ParentWire::RunLease {
-                lease: run_lease_wire(*lease),
+                lease: run_lease_wire(lease.after(waited)),
             },
             NO_BODY,
         ),
@@ -1505,10 +1553,7 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
         "cancel_run" => {
             fields.only(&["kind", "target", "cause"])?;
             no_body("cancel_run", &body)?;
-            Ok(ParentFrame::CancelRun {
-                target: decode_cancel_target(&fields.object("target")?)?,
-                cause: decode_cancel_run_cause(&fields)?,
-            })
+            Ok(decode_cancel_run(&fields)?)
         }
         "run_lease" => {
             fields.only(&["kind", "lease"])?;
@@ -1538,6 +1583,30 @@ pub fn decode_parent_frame(meta: &[u8], body: Vec<u8>) -> Result<ParentFrame, Pa
             Ok(ParentFrame::Stop)
         }
         other => Err(fields.unknown_kind(other).into()),
+    }
+}
+
+/// A `cancel_run` frame. The cause `timeout` fits the run of an isolated child
+/// only.
+fn decode_cancel_run(fields: &Fields<'_>) -> Result<ParentFrame, MalformedFrame> {
+    let target = decode_cancel_target(&fields.object("target")?)?;
+    let cause = decode_cancel_run_cause(fields)?;
+    match (target, cause) {
+        (CancelTarget::Shared(_), CancelRunCause::Timeout) => Err(fields.broken_rule(
+            "cause",
+            "is timeout for the run of a shared child, which holds the deadline itself",
+        )),
+        (CancelTarget::Isolated { .. }, _)
+        | (
+            CancelTarget::Shared(_),
+            CancelRunCause::Operator
+            | CancelRunCause::WorkflowEnding
+            | CancelRunCause::WorkflowStopSteps
+            | CancelRunCause::RunCancel
+            | CancelRunCause::ClaimLost
+            | CancelRunCause::WakeUpTimeLimit
+            | CancelRunCause::WorkerDraining,
+        ) => Ok(ParentFrame::CancelRun { target, cause }),
     }
 }
 
@@ -1609,9 +1678,11 @@ fn decode_cancel_run_cause(fields: &Fields<'_>) -> Result<CancelRunCause, Malfor
         "claim_lost" => Ok(CancelRunCause::ClaimLost),
         "wake_up_time_limit" => Ok(CancelRunCause::WakeUpTimeLimit),
         "worker_draining" => Ok(CancelRunCause::WorkerDraining),
+        "timeout" => Ok(CancelRunCause::Timeout),
         _ => Err(fields.broken_rule(
             "cause",
-            "is not one of operator, workflow_ending, workflow_stop_steps, run_cancel, claim_lost",
+            "is not one of operator, workflow_ending, workflow_stop_steps, run_cancel, claim_lost, \
+             wake_up_time_limit, worker_draining, timeout",
         )),
     }
 }
@@ -1635,6 +1706,7 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         "child_kind",
         "start_hook",
         "stored_value_limit_bytes",
+        "sends_and_starts",
         "notice_forwarding",
         "ended_spans",
     ])?;
@@ -1650,6 +1722,7 @@ fn decode_init(fields: &Fields<'_>) -> Result<InitFrame, MalformedFrame> {
         child_kind: decode_child_kind(&fields.object("child_kind")?)?,
         start_hook: decode_start_hook(&fields.object("start_hook")?)?,
         stored_value_limit: fields.bounded_count("stored_value_limit_bytes")?,
+        sends_and_starts: decode_sends_and_starts(fields)?,
         notice_forwarding: decode_notice_forwarding(fields)?,
         ended_spans: decode_ended_spans(&fields.object("ended_spans")?)?,
     })
@@ -1662,12 +1735,12 @@ fn decode_workflow(workflow: &Fields<'_>) -> Result<RunWorkflow, MalformedFrame>
             Ok(RunWorkflow::NotInWorkflow)
         }
         "in_workflow" => {
-            workflow.only(&["kind", "workflow_id", "node_index", "root_workflow_id"])?;
-            let node_index = WorkflowNodeIndex::try_from(workflow.non_negative_i32("node_index")?)
-                .map_err(|_negative| workflow.out_of_bounds("node_index"))?;
+            workflow.only(&["kind", "workflow_id", "step_seq", "root_workflow_id"])?;
+            let step_seq = StepNumber::try_from(workflow.positive_i32("step_seq")?.unsigned_abs())
+                .map_err(|_outside| workflow.out_of_bounds("step_seq"))?;
             Ok(RunWorkflow::InWorkflow {
                 workflow_id: workflow.task_id("workflow_id")?,
-                node_index,
+                step_seq,
                 root_workflow_id: workflow.task_id("root_workflow_id")?,
             })
         }
@@ -1689,6 +1762,14 @@ fn decode_ended_spans(spans: &Fields<'_>) -> Result<WorkerEndedSpans, MalformedF
             Ok(WorkerEndedSpans::NoSpans)
         }
         other => Err(spans.unknown_kind(other)),
+    }
+}
+
+fn decode_sends_and_starts(fields: &Fields<'_>) -> Result<SendsAndStarts, MalformedFrame> {
+    match fields.text("sends_and_starts")? {
+        "allowed" => Ok(SendsAndStarts::Allowed),
+        "turned_off" => Ok(SendsAndStarts::TurnedOff),
+        _ => Err(fields.broken_rule("sends_and_starts", "is not one of allowed, turned_off")),
     }
 }
 

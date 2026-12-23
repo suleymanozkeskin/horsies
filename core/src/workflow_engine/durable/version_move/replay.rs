@@ -3,20 +3,23 @@
 //! The begin of the wake-up read `pending_version_id`, and the host runs the
 //! code of that version: the wake-up replays the current segment with it.
 //! - Every call matches and the code reaches the end of the recorded steps
-//!   (its first new call, or its end): one transaction under the wake-up's
-//!   fence moves the run (`workflow_version_id` set, the pending move cleared
-//!   by a compare-and-swap on the replayed version) and writes the event
-//!   "version moved"; the frontier goes on with the new code. That
+//!   (its first call that starts work, its first refused `new_segment` that
+//!   the journal does not hold, or its end): one transaction under the
+//!   wake-up's fence moves the run (`workflow_version_id` set, the pending
+//!   move cleared by a compare-and-swap on the replayed version) and writes
+//!   the event "version moved"; the frontier goes on with the new code. That
 //!   transaction first checks the buffered signals under lock X(R): the
 //!   oldest one whose name the replayed version does not accept (a signal
 //!   that arrived after the move was recorded) refuses the move as a
 //!   difference, and nothing of the replay is written.
-//! - The first difference (a journal mismatch, a changed step input, or the
+//! - The first difference (a journal mismatch, a changed step input, new work
+//!   at a step number that has no record while later steps have one, or the
 //!   code's end before the recorded steps end): the body unwinds with nothing
 //!   of the replay written; one transaction clears the pending move by the
 //!   same compare-and-swap and writes the event "version move refused" with
-//!   the step and the difference; the wake-up yields to the route of the run's
-//!   own version, whose code the next wake-up runs.
+//!   the step and the difference; the wake-up yields, and the release gives
+//!   the entry the route of the run's own version, whose code the next
+//!   wake-up runs.
 //! - A second move that committed during the replay makes the compare-and-swap
 //!   change no row: the wake-up writes nothing of either move and yields; its
 //!   code is the code of neither the run's version nor its pending version.
@@ -37,6 +40,7 @@ use super::{
     insert_version_move_event_in, read_signal_not_accepted_in, BufferedSignals, MoveDifference,
     VersionMoveEvent,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_in, roll_back};
 use crate::broker::core_rows::{query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
@@ -44,7 +48,7 @@ use crate::catalog::QuarantineReason;
 use crate::db::{IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::durable::frontier::{
-    settle_run_not_active, turn_outcome_of_release, DurableContext, DurableRunRow, VersionMeta,
+    settle_run_not_active, turn_outcome_of_release, DurableContext, VersionMeta,
 };
 use crate::workflow_engine::durable::replay::{ReplayCursor, ReplayDecision, ReplayMismatch};
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
@@ -61,19 +65,6 @@ static READ_VERSION_META: TypedStatement = TypedStatement::new(
      JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
      WHERE wv.workflow_version_id = $1",
     &[ParameterType::Int4],
-);
-
-static RESOLVE_WAKE_UP_ROUTE: TypedStatement = TypedStatement::new(
-    "version_move_resolve_wake_up_route",
-    "SELECT r.route_id \
-     FROM horsies.horsies_workflow_versions v \
-     JOIN horsies.horsies_claim_routes r \
-       ON r.kind = 2 \
-      AND r.workflow_version_id = v.workflow_version_id \
-      AND r.queue_id = v.wake_up_queue_id \
-      AND r.execution_mode = CASE WHEN $2::smallint = 2 THEN 1::smallint ELSE v.execution_mode END \
-     WHERE v.workflow_version_id = $1",
-    &[ParameterType::Int4, ParameterType::Int2],
 );
 
 /// The two versions of a move that a wake-up replays.
@@ -97,9 +88,11 @@ pub(crate) enum MoveReplay {
 }
 
 impl MoveReplay {
-    /// The move of a begun wake-up: the host runs the code of the version that
-    /// the begin read, so a pending version there is the one replayed. A move
-    /// that commits after the begin is replayed by a later wake-up. Pure.
+    /// The move of a begun wake-up: the host runs the code of the version of
+    /// the route that it claimed on, and the begin answers `BEGUN` only when
+    /// that is the pending version that it read, or the run's own version when
+    /// no move is pending. So a pending version there is the one replayed. A
+    /// move that commits after the begin is replayed by a later wake-up. Pure.
     pub(crate) const fn of_begun(begun: &BegunWakeUp) -> Self {
         match begun.pending_version_id {
             Some(to_version_id) if to_version_id != begun.workflow_version_id => {
@@ -143,12 +136,15 @@ pub(crate) const fn mismatch_in_replay(
         | QuarantineReason::RecordUnreadable
         | QuarantineReason::WakeUpEndNotRecorded
         | QuarantineReason::NewSegmentVersionNotRegistered
+        | QuarantineReason::NewSegmentDropsBufferedSignal
+        | QuarantineReason::NewSegmentChangesRunLimit
         | QuarantineReason::GraphBuildRefused
         | QuarantineReason::DurableSuspendSwallowed
         | QuarantineReason::EndHookTargetNotInDefinitions
         | QuarantineReason::StepStartDeploymentProblem
         | QuarantineReason::ObservedRunNotInDefinitions
-        | QuarantineReason::SentRunNotInDefinitions => {
+        | QuarantineReason::SentRunNotInDefinitions
+        | QuarantineReason::DatabaseStatementRefused => {
             if journal_replayed {
                 MismatchInReplay::AfterReplay
             } else {
@@ -240,19 +236,21 @@ pub(crate) async fn settle_move_replay(
 }
 
 impl DurableContext {
-    /// The cursor's answer while the wake-up replays a pending version: a
-    /// replayed step passes; the first new call moves the run first; a
-    /// mismatch inside the recorded steps refuses the move.
+    /// The cursor's answer while the wake-up replays a pending version: a call
+    /// that only reads its record passes; the first call that starts work (a
+    /// new step, or the next attempt of an open inline or database step) moves
+    /// the run first; a mismatch inside the recorded steps refuses the move.
     pub(in crate::workflow_engine::durable) async fn advance_move_replay(
         &mut self,
         advanced: Result<ReplayDecision, ReplayMismatch>,
         pair: VersionPair,
     ) -> Result<ReplayDecision, DurableBodyError> {
         match advanced {
-            Ok(ReplayDecision::Replayed(row)) => Ok(ReplayDecision::Replayed(row)),
-            Ok(ReplayDecision::NewStep { step_seq }) => {
-                self.commit_version_move(pair).await?;
-                Ok(ReplayDecision::NewStep { step_seq })
+            Ok(decision) => {
+                if let Some(step_seq) = decision.starts_work_at() {
+                    self.move_before_work(pair, step_seq).await?;
+                }
+                Ok(decision)
             }
             Err(mismatch) => match mismatch_in_replay(&mismatch, self.cursor.journal_replayed()) {
                 MismatchInReplay::Differs(difference) => {
@@ -263,6 +261,50 @@ impl DurableContext {
                     Err(self.replay_mismatch_error(mismatch))
                 }
             },
+        }
+    }
+
+    /// The body error of a mismatch that `new_segment` met: the call is
+    /// synchronous, so it moves no run itself. While the wake-up replays a
+    /// pending version, a mismatch inside the recorded steps refuses the move,
+    /// and one after them is the new version's own: the body's end moves the
+    /// run before its quarantine. Pure.
+    pub(in crate::workflow_engine::durable) fn new_segment_mismatch_error(
+        &self,
+        mismatch: ReplayMismatch,
+    ) -> DurableBodyError {
+        match self.version_move {
+            MoveReplay::Replaying(_) => {}
+            MoveReplay::OwnVersion | MoveReplay::Moved => {
+                return self.replay_mismatch_error(mismatch)
+            }
+        }
+        match mismatch_in_replay(&mismatch, self.cursor.journal_replayed()) {
+            MismatchInReplay::Differs(difference) => {
+                DurableBodyError::VersionMoveRefused(difference)
+            }
+            MismatchInReplay::AfterReplay => self.replay_mismatch_error(mismatch),
+        }
+    }
+
+    /// Moves the run to the replayed version before its code writes at the
+    /// step `step_seq`: what the code writes there belongs to the version that
+    /// the run then has.
+    ///
+    /// Errors: recorded steps after `step_seq` that the code did not replay
+    /// ([`DurableBodyError::VersionMoveRefused`] with
+    /// [`MoveDifference::JournalMismatch`], nothing written; the wake-up's end
+    /// refuses the move); those of [`Self::commit_version_move`].
+    pub(in crate::workflow_engine::durable) async fn move_before_work(
+        &mut self,
+        pair: VersionPair,
+        step_seq: i32,
+    ) -> Result<(), DurableBodyError> {
+        match self.cursor.journal_replayed() {
+            true => self.commit_version_move(pair).await,
+            false => Err(DurableBodyError::VersionMoveRefused(
+                MoveDifference::JournalMismatch { step_seq },
+            )),
         }
     }
 
@@ -402,7 +444,8 @@ enum Swap {
 
 /// Reads the facts of the version that the run moved to.
 ///
-/// Panics (a defect): no row of a version that the run's row names.
+/// Errors: a failed statement; no row of a version that the run's row names
+/// ([`BrokerError::ReadContract`]).
 async fn read_version_meta_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -413,9 +456,10 @@ async fn read_version_meta_in(
         .bind()
         .value(&workflow_version_id)
         .finish();
-    let row = first_row(query_in(tx, log, &statement, deadline).await?).unwrap_or_else(|| {
-        panic!("workflow version {workflow_version_id} that a run moved to has no registry row")
-    });
+    let row = first_row(query_in(tx, log, &statement, deadline).await?).ok_or_else(|| {
+        let subject = format!("workflow version {workflow_version_id}, which a run moved to,");
+        ContractBreach::row_missing(subject, "horsies_workflow_versions")
+    })?;
     Ok(VersionMeta {
         workflow_id: column(&row, &READ_VERSION_META, "workflow_id")?,
         workflow_version_id,
@@ -433,18 +477,16 @@ pub(in crate::workflow_engine::durable) enum UnsettledMove {
 }
 
 /// Ends the wake-up of a refused or superseded move: the refusal's
-/// transaction (the fence, the compare-and-swap, the event, the route of the
-/// run's own version), then the yield. Errors: a failed statement.
+/// transaction (the fence, the compare-and-swap, the event), then the yield,
+/// whose release takes the entry to the route of the run's version. Errors: a
+/// failed statement.
 pub(in crate::workflow_engine::durable) async fn end_wake_up_of_unsettled_move(
     ctx: &DurableContext,
     unsettled: UnsettledMove,
     steps_recorded: i32,
 ) -> Result<DurableTurnOutcome, BrokerError> {
-    let (next_route_id, outcome) = match unsettled {
-        UnsettledMove::Superseded => (
-            None,
-            DurableTurnOutcome::VersionMoveSuperseded { steps_recorded },
-        ),
+    let outcome = match unsettled {
+        UnsettledMove::Superseded => DurableTurnOutcome::VersionMoveSuperseded { steps_recorded },
         UnsettledMove::Refused(difference) => {
             let pair = match ctx.version_move {
                 MoveReplay::Replaying(pair) => pair,
@@ -454,17 +496,13 @@ pub(in crate::workflow_engine::durable) async fn end_wake_up_of_unsettled_move(
                 ),
             };
             match refuse_move(ctx, pair, difference, steps_recorded).await? {
-                RefusalWrite::Refused { route_id } => (
-                    Some(route_id),
-                    DurableTurnOutcome::VersionMoveRefused {
-                        difference,
-                        steps_recorded,
-                    },
-                ),
-                RefusalWrite::Superseded => (
-                    None,
-                    DurableTurnOutcome::VersionMoveSuperseded { steps_recorded },
-                ),
+                RefusalWrite::Refused => DurableTurnOutcome::VersionMoveRefused {
+                    difference,
+                    steps_recorded,
+                },
+                RefusalWrite::Superseded => {
+                    DurableTurnOutcome::VersionMoveSuperseded { steps_recorded }
+                }
                 RefusalWrite::Fenced(outcome) => return Ok(outcome),
             }
         }
@@ -476,7 +514,7 @@ pub(in crate::workflow_engine::durable) async fn end_wake_up_of_unsettled_move(
         worker_id: claim.begun.worker_id,
         claim_generation: claim.begun.claim_generation,
         steps_recorded,
-        next_route_id,
+        next_route_id: None,
     };
     let released = yield_wake_up(&ctx.pool, ctx.log, &request).await?;
     turn_outcome_of_release(claim.begun, released, outcome)
@@ -485,8 +523,8 @@ pub(in crate::workflow_engine::durable) async fn end_wake_up_of_unsettled_move(
 /// What the refusal's transaction wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum RefusalWrite {
-    /// The move is cleared; the wake-up yields to this route.
-    Refused { route_id: i32 },
+    /// The move is cleared; the wake-up yields.
+    Refused,
     /// Another move committed during the replay: nothing written.
     Superseded,
     /// The fence failed: the wake-up ends with this outcome, nothing written.
@@ -494,8 +532,7 @@ enum RefusalWrite {
 }
 
 /// The refusal's transaction: under the fence, the compare-and-swap that
-/// clears the replayed move, the event "version move refused", and the route
-/// of the run's own version.
+/// clears the replayed move and the event "version move refused".
 async fn refuse_move(
     ctx: &DurableContext,
     pair: VersionPair,
@@ -508,8 +545,8 @@ async fn refuse_move(
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let run = match ctx.lock_and_fence_in_tx(&mut tx, deadline).await {
-        Ok(run) => run,
+    match ctx.lock_and_fence_in_tx(&mut tx, deadline).await {
+        Ok(_fenced_run) => {}
         Err(DurableBodyError::Broker(err)) => return Err(err),
         Err(DurableBodyError::RunAbsent) => {
             return Ok(RefusalWrite::Fenced(DurableTurnOutcome::RunAbsent))
@@ -539,34 +576,34 @@ async fn refuse_move(
              fence never gives",
             ctx.workflow_run_id()
         ),
-    };
-    let Some(route_id) =
-        write_refusal_in_tx(ctx, &mut tx, pair, difference, &run, deadline).await?
-    else {
-        roll_back(tx, deadline).await?;
-        return Ok(RefusalWrite::Superseded);
-    };
-    tx.commit(deadline).await.map_err(BrokerError::from)?;
-    Ok(RefusalWrite::Refused { route_id })
+    }
+    match write_refusal_in_tx(ctx, &mut tx, pair, difference, deadline).await? {
+        Swap::PendingVersionChanged => {
+            roll_back(tx, deadline).await?;
+            Ok(RefusalWrite::Superseded)
+        }
+        Swap::Changed => {
+            tx.commit(deadline).await.map_err(BrokerError::from)?;
+            Ok(RefusalWrite::Refused)
+        }
+    }
 }
 
 /// In the refusal's transaction: the compare-and-swap that clears the move,
-/// the refused event and the route of the run's own version. `None`: another
-/// move committed during the replay.
+/// and the refused event when it changed the run.
 async fn write_refusal_in_tx(
     ctx: &DurableContext,
     tx: &mut Transaction<'_>,
     pair: VersionPair,
     difference: MoveDifference,
-    run: &DurableRunRow,
     deadline: WorkDeadline,
-) -> Result<Option<i32>, BrokerError> {
+) -> Result<Swap, BrokerError> {
     match ctx
         .swap_move_in(tx, pair, MoveSwap::Refuse, deadline)
         .await?
     {
         Swap::Changed => {}
-        Swap::PendingVersionChanged => return Ok(None),
+        Swap::PendingVersionChanged => return Ok(Swap::PendingVersionChanged),
     }
     let event = VersionMoveEvent::Refused {
         from_version_id: pair.from_version_id,
@@ -585,36 +622,8 @@ async fn write_refusal_in_tx(
         deadline,
     )
     .await?;
-    let route_id = wake_up_route_in(
-        tx,
-        ctx.log,
-        run.workflow_version_id,
-        run.wake_up_placement,
-        deadline,
-    )
-    .await?;
-    Ok(Some(route_id))
+    Ok(Swap::Changed)
 }
 
-/// The wake-up route of a version for a run's placement.
-///
-/// Panics (a defect): a registered version with no wake-up route.
-async fn wake_up_route_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    workflow_version_id: i32,
-    placement: i16,
-    deadline: WorkDeadline,
-) -> Result<i32, BrokerError> {
-    let route = RESOLVE_WAKE_UP_ROUTE
-        .bind()
-        .value(&workflow_version_id)
-        .value(&placement)
-        .finish();
-    let row = first_row(query_in(tx, log, &route, deadline).await?).unwrap_or_else(|| {
-        panic!(
-            "workflow version {workflow_version_id} has no wake-up route for placement {placement}"
-        )
-    });
-    Ok(column(&row, &RESOLVE_WAKE_UP_ROUTE, "route_id")?)
-}
+#[cfg(test)]
+mod work_tests;

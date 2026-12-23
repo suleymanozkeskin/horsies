@@ -120,12 +120,12 @@ describe("a missing fact of a reference, deadline, once key or retention is a de
     assert.deepEqual(encodeCtxOnce(Once.forever("k")), { key: "k", keep: { kind: "forever" } });
   });
 
-  it("a period retention with no days is a defect, and a send with no retention and no fallback names none", () => {
-    assert.equal(encodeRetentionOption(undefined, undefined), null);
-    assert.match(defectOf(() => encodeRetentionOption({ _kind: "PERIOD" } as never, undefined)).message, /no days/);
+  it("a period retention with no days is a defect, and a send with no retention names none", () => {
+    assert.equal(encodeRetentionOption(undefined), null);
+    assert.match(defectOf(() => encodeRetentionOption({ _kind: "PERIOD" } as never)).message, /no days/);
     assert.match(defectOf(() => encodeCtxRetention({ _kind: "PERIOD" } as never)).message, /no days/);
     assert.match(defectOf(() => encodeCtxRetention({ _kind: "MOON" } as never)).message, /kind/);
-    assert.deepEqual(encodeRetentionOption(Retention.forever(), undefined), { kind: "forever" });
+    assert.deepEqual(encodeRetentionOption(Retention.forever()), { kind: "forever" });
   });
 
   it("an end hook of a graph with a missing target is a defect, not an empty task or version 1", () => {
@@ -284,7 +284,8 @@ function taskTools(): void {
   });
 
   it("a wait target of an unknown kind is a defect, not a workflow wait", () => {
-    assert.match(defectOf(() => serializeWaitTarget({ kind: "MOON", name: "x" })).message, /wait target kind/);
+    // The target of a program with no type check: `JSON.parse` gives it with no type.
+    assert.match(defectOf(() => serializeWaitTarget(JSON.parse('{"kind": "MOON", "name": "x"}'))).message, /wait target kind/);
     assert.deepEqual(serializeWaitTarget({ kind: "GRAPH", name: "x" }), { kind: "WORKFLOW", name: "x" });
   });
 

@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+import asyncio
+import signal
+from datetime import datetime, timedelta
+from enum import Enum
 from typing import Any, Final
 
 import pytest
@@ -13,10 +16,10 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import WORKER_STOP_BOUND, WorkerProcess, live_worker_id, open_app, wait_until
-from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, check_fresh_app_reads, describe_run, wait_for_end
-from tests.e2e.scenarios.helpers_i import RECOVERED_WORK_BOUND, attempt_interval
+from tests.e2e.scenarios.helpers_a import STEP_BOUND, check_attempts_match_ledger, check_fresh_app_reads, describe_run, wait_for_end, worker_facts
+from tests.e2e.scenarios.helpers_i import CHILD_KILL_WAIT, RECOVERED_WORK_BOUND, attempt_interval
 from tests.e2e.scenarios.mix import lost_wake_up_codes, start_run, wait_body_starts
-from tests.e2e.scenarios.programs.common import Mode
+from tests.e2e.scenarios.programs.common import BEAT_INTERVAL, SHUTDOWN_WAIT_LIMIT, Mode
 from tests.e2e.scenarios.programs.rolling_restart import (
     DRAIN_KEY,
     HELD_KEYS,
@@ -26,6 +29,8 @@ from tests.e2e.scenarios.programs.rolling_restart import (
     BatchDone,
     BatchIn,
     Program,
+    StepDone,
+    StepIn,
     hold_gate,
     program,
 )
@@ -196,3 +201,85 @@ async def test_flt_05_a_remote_drain_and_a_sigterm_drain_lose_no_step_and_no_eff
 
 async def _exit_code(worker: WorkerProcess) -> int | None:
     return worker.process.poll()
+
+
+async def wait_until_worker_read_drain(
+    app: horsies.AsyncHorsies, worker: horsies.WorkerId, requested_at: datetime
+) -> None:
+    """A worker learns of a remote drain from its next beat; `ops.health` shows DRAIN_REQUESTED before that. A beat after
+    the request carries it, and the beat after that one shows that the worker ran with it."""
+    seen = requested_at
+    for _ in range(2):
+
+        async def later_beat() -> datetime | None:
+            beat = (await worker_facts(app, worker)).last_beat_at
+            return beat if beat > seen else None
+
+        seen = await wait_until(later_beat, bound=STEP_BOUND, what=f'a beat of {worker} after {seen}')
+
+
+class StopKind(Enum):
+    SIGTERM = 'sigterm'
+    REMOTE_DRAIN = 'remote_drain'
+
+
+NEW_WORK_WAIT: Final = timedelta(seconds=6)
+"""Longer than one claim poll of a worker (5 s): a worker that still claims takes a waiting run within it."""
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stop', [pytest.param(kind, id=kind.value) for kind in StopKind])
+async def test_flt_05_a_stopping_worker_claims_nothing_and_ends_within_its_shutdown_wait_limit(
+    scenario: Scenario, stop: StopKind
+) -> None:
+    prog: Program = program(Mode.SHARED_ASYNC)
+    locator = 'tests.e2e.scenarios.programs.rolling_restart:app_shared_async'
+    worker = scenario.workers.start(locator, name='w1')
+    async with open_app(prog.definitions, scenario.url) as app:
+        worker_id = await live_worker_id(app, worker.pid)
+        held = await app.send(prog.held, StepIn(batch_id=BATCH, key='stop-held'))
+        assert isinstance(held, horsies.Sent), held
+        await wait_body_starts(scenario.url, 'held', 'stop-held', 1)  # the gate stays closed: only the limit ends it
+        match stop:
+            case StopKind.SIGTERM:
+                stopped_at = ledger.database_time(scenario.url)
+                worker.process.send_signal(signal.SIGTERM)
+            case StopKind.REMOTE_DRAIN:
+                drained = await app.ops.drain_worker(worker_id, reason='flt05: drain with a body at its gate')
+                assert isinstance(drained, horsies.Applied), drained
+                stopped_at = drained.applied_at
+                await wait_worker_state(app, worker.pid, horsies.WorkerStateCode.DRAIN_REQUESTED, what='draining')
+                await wait_until_worker_read_drain(app, worker_id, drained.applied_at)
+
+        # The only worker is stopping and still alive, so a run that is sent now has no other worker.
+        quick = await app.send(prog.quick, StepIn(batch_id=BATCH, key='stop-quick'))
+        assert isinstance(quick, horsies.Sent), quick
+        await asyncio.sleep(NEW_WORK_WAIT.total_seconds())
+        assert worker.process.poll() is None, f'the worker stopped before its limit: {worker.log_tail()}'
+        state = await app.state(quick.run)
+        # guarantee: L12
+        assert (
+            isinstance(state, horsies.Found)
+            and isinstance(state.value.state, horsies.TaskRunOpen)
+            and state.value.state.code is horsies.TaskRunStateCode.WAITING
+            and await inv.attempts(app, quick.run) == ()
+        ), f'new run during the stop: {state}'
+
+        exit_code = await wait_until(
+            lambda: _exit_code(worker), bound=WORKER_STOP_BOUND, what='the worker to stop after its drain'
+        )
+        assert exit_code == CLEAN_EXIT, f'worker exit code {exit_code}: {worker.log_tail()}'
+        first = (await inv.attempts(app, held.run))[0]
+        assert isinstance(first, horsies.AttemptEnded) and isinstance(first.end, horsies.AttemptEndedByHorsies), first
+        assert first.end.code is horsies.BuiltInCode.ATTEMPT_LOST_AT_WORKER_SHUTDOWN, first
+        drain_took = first.end.ended_at - stopped_at
+        # The killed child may take CHILD_KILL_WAIT to exit, and the end is written within one beat.
+        # guarantee: L12
+        assert SHUTDOWN_WAIT_LIMIT <= drain_took <= SHUTDOWN_WAIT_LIMIT + CHILD_KILL_WAIT + BEAT_INTERVAL, f'drain within the wait limit: {drain_took}'
+
+        scenario.workers.start(locator, name='w2')
+        ledger.open_gate(scenario.url, hold_gate('stop-held'))
+        assert await app.wait(quick.run, max_wait=RECOVERED_WORK_BOUND) == horsies.Completed(StepDone(key='stop-quick'))
+        assert await app.wait(held.run, max_wait=RECOVERED_WORK_BOUND) == horsies.Completed(StepDone(key='stop-held'))
+        await inv.check_no_stuck_run(app)

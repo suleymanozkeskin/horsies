@@ -63,6 +63,7 @@ pub fn refused_as(
     ReadFailure::Value(ValueRefused {
         code,
         field: Some(field),
+        item: None,
         detail: format!("{}: {detail}", from.path()),
     })
 }
@@ -365,7 +366,7 @@ pub async fn new_command_id<O: CoreOperation>(
     target: &SubjectTarget,
     context: &BuildContext<'_>,
 ) -> Result<CommandId, BuildFailure> {
-    let minted = match context.ids {
+    let minted = match context.facts.ids {
         IdClock::Wall => CommandId::mint(),
         IdClock::DatabaseClock => {
             let now = database_time::<O>(context.connected)

@@ -458,7 +458,7 @@ __all__ = [
     'CtxRequestEndAnsAnsweredAnswerAlreadyApplied',
     'CtxRequestEndAnsAnsweredAnswer',
     'CtxRequestEndAnsAnswered',
-    'CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest',
+    'CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition',
     'CtxRequestEndAnsRefusedRefusalNotAllowedInState',
     'CtxRequestEndAnsRefusedRefusalRunAlreadyEnded',
     'CtxRequestEndAnsRefusedRefusalCommandOnOwnRun',
@@ -492,7 +492,7 @@ __all__ = [
     'CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent',
     'CtxCommandWorkflowRunAnsRefusedRefusalCommandOnOwnRun',
     'CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention',
-    'CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun',
+    'CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition',
     'CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered',
     'CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit',
     'CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal',
@@ -643,6 +643,11 @@ __all__ = [
     'CtxReadOtherRunAnsTaskStateState',
     'CtxReadOtherRunAnsTaskState',
     'CtxReadOtherRunAnsWorkflowPublished',
+    'CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun',
+    'CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun',
+    'CtxReadOtherRunAnsTaskPublishedCodecRootSchedule',
+    'CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall',
+    'CtxReadOtherRunAnsTaskPublishedCodecRoot',
     'CtxReadOtherRunAnsTaskPublished',
     'CtxReadOtherRunAnsNotPublished',
     'CtxReadOtherRunAnsRefusedRefusalRunNotFound',
@@ -780,7 +785,17 @@ __all__ = [
     'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven',
     'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessage',
     'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure',
+    'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun',
+    'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootWorkflowRun',
+    'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootSchedule',
+    'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootHeldCall',
+    'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRoot',
     'CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded',
+    'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootTaskRun',
+    'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootWorkflowRun',
+    'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootSchedule',
+    'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootHeldCall',
+    'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRoot',
     'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished',
     'CtxWaitFirstAnsChangedAnswerObservedFact',
     'CtxWaitFirstAnsChangedAnswerObserved',
@@ -788,6 +803,7 @@ __all__ = [
     'CtxWaitFirstAnsChangedAnswerReplied',
     'CtxWaitFirstAnsChangedAnswerReplyNotComing',
     'CtxWaitFirstAnsChangedAnswerReplySignalNotFound',
+    'CtxWaitFirstAnsChangedAnswerEndedValueTooLarge',
     'CtxWaitFirstAnsChangedAnswer',
     'CtxWaitFirstAnsChanged',
     'CtxWaitFirstAnsTimeReached',
@@ -922,7 +938,17 @@ __all__ = [
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessage',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootTaskRun',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootWorkflowRun',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootSchedule',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootHeldCall',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRoot',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootTaskRun',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootWorkflowRun',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootSchedule',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootHeldCall',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRoot',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFact',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved',
@@ -930,6 +956,7 @@ __all__ = [
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswer',
     'CtxWaitAllAnsAllEndedMembersItemChange',
     'CtxWaitAllAnsAllEndedMembersItem',
@@ -967,6 +994,7 @@ __all__ = [
     'CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall',
     'CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen',
     'CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing',
+    'CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused',
     'CtxUnansweredReplyFailedErrorCallDeferredCause',
     'CtxUnansweredReplyFailedErrorCallDeferred',
     'CtxUnansweredReplyFailedErrorVersionMoveRefusedDifferenceJournalMismatch',
@@ -1944,7 +1972,8 @@ class CtxSendReq:
     task_run_id: uuid.UUID | None = None
     task_name: str
     queue_override: str | None = None
-    priority: int
+    priority_override: int | None = None
+    queue_priority: int
     max_attempts: int
     retention: CtxSendReqRetention | None = None
     plain_input: bytes
@@ -2959,8 +2988,8 @@ class CtxRequestEndAnsAnswered:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest:
-    pass
+class CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition:
+    found: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -2984,7 +3013,7 @@ class CtxRequestEndAnsRefusedRefusalRequestRecordLostToRetention:
     deleted_below: datetime | None = None
 
 
-type CtxRequestEndAnsRefusedRefusal = CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest | CtxRequestEndAnsRefusedRefusalNotAllowedInState | CtxRequestEndAnsRefusedRefusalRunAlreadyEnded | CtxRequestEndAnsRefusedRefusalCommandOnOwnRun | CtxRequestEndAnsRefusedRefusalRequestRecordLostToRetention
+type CtxRequestEndAnsRefusedRefusal = CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition | CtxRequestEndAnsRefusedRefusalNotAllowedInState | CtxRequestEndAnsRefusedRefusalRunAlreadyEnded | CtxRequestEndAnsRefusedRefusalCommandOnOwnRun | CtxRequestEndAnsRefusedRefusalRequestRecordLostToRetention
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3125,8 +3154,8 @@ class CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
-class CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun:
-    pass
+class CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition:
+    found: str
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3145,7 +3174,7 @@ class CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal:
     signal: str
 
 
-type CtxCommandWorkflowRunAnsRefusedRefusal = CtxCommandWorkflowRunAnsRefusedRefusalNotAllowedInState | CtxCommandWorkflowRunAnsRefusedRefusalRunAlreadyEnded | CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined | CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent | CtxCommandWorkflowRunAnsRefusedRefusalCommandOnOwnRun | CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention | CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun | CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered | CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit | CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal
+type CtxCommandWorkflowRunAnsRefusedRefusal = CtxCommandWorkflowRunAnsRefusedRefusalNotAllowedInState | CtxCommandWorkflowRunAnsRefusedRefusalRunAlreadyEnded | CtxCommandWorkflowRunAnsRefusedRefusalNotQuarantined | CtxCommandWorkflowRunAnsRefusedRefusalQuarantineNotCurrent | CtxCommandWorkflowRunAnsRefusedRefusalCommandOnOwnRun | CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention | CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition | CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered | CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveChangesRunLimit | CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveDropsBufferedSignal
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3397,7 +3426,7 @@ type CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKey = CtxReadOtherRunAnsW
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxReadOtherRunAnsWorkflowStateStateRunQuarantine:
     id: int
-    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM']
+    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED']
     detail: str
     since: datetime
 
@@ -3554,7 +3583,7 @@ class CtxReadOtherRunAnsWorkflowStateStateEndFailed:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn:
-    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
+    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3793,7 +3822,7 @@ class CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseNoCause:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn:
-    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
+    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -3920,7 +3949,7 @@ class CtxReadOtherRunAnsTaskStateStateStateEndedEnd:
     worker_id: int | None = None
     claimed_at: datetime | None = None
     began_at: datetime | None = None
-    ended_how: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH'] | None = None
+    ended_how: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH'] | None = None
     exit_kind: Literal['OS_SIGNAL', 'CORE_STOPPED', 'EXIT_CODE', 'PROTOCOL_VIOLATION', 'NOT_SEEN'] | None = None
     exit_value: int | None = None
     cause: CtxReadOtherRunAnsTaskStateStateStateEndedEndCause
@@ -3954,13 +3983,38 @@ class CtxReadOtherRunAnsTaskState:
 class CtxReadOtherRunAnsWorkflowPublished:
     step_seq: int
     stored_value: bytes
+    codec_role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
     codec_root: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunAnsTaskPublishedCodecRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall:
+    id: uuid.UUID
+
+
+type CtxReadOtherRunAnsTaskPublishedCodecRoot = CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun | CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun | CtxReadOtherRunAnsTaskPublishedCodecRootSchedule | CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxReadOtherRunAnsTaskPublished:
     publish_count: int
     stored_value: bytes
+    codec_root: CtxReadOtherRunAnsTaskPublishedCodecRoot
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4425,7 +4479,7 @@ type CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunIdempotencyKey
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunQuarantine:
     id: int
-    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM']
+    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED']
     detail: str
     since: datetime
 
@@ -4582,7 +4636,7 @@ class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndFailed:
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn:
-    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
+    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4676,6 +4730,7 @@ class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished:
     publish_count: int
     value_name_id: int
     stored_value: bytes
+    codec_role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
     codec_root: uuid.UUID
 
 
@@ -4700,6 +4755,29 @@ class CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootHeldCall:
+    id: uuid.UUID
+
+
+type CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRoot = CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun | CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootWorkflowRun | CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootSchedule | CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded:
     outcome: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED']
     ended_at: datetime
@@ -4707,6 +4785,30 @@ class CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded:
     deadline_cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED'] | None = None
     failure: CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure | None = None
     stored_result: bytes | None = None
+    codec_root: CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRoot
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootHeldCall:
+    id: uuid.UUID
+
+
+type CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRoot = CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootTaskRun | CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootWorkflowRun | CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootSchedule | CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootHeldCall
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -4714,6 +4816,7 @@ class CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished:
     publish_count: int
     value_name_id: int
     stored_value: bytes
+    codec_root: CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRoot
 
 
 type CtxWaitFirstAnsChangedAnswerObservedFact = CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded | CtxWaitFirstAnsChangedAnswerObservedFactWorkflowState | CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished | CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded | CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished
@@ -4746,7 +4849,12 @@ class CtxWaitFirstAnsChangedAnswerReplySignalNotFound:
     pass
 
 
-type CtxWaitFirstAnsChangedAnswer = CtxWaitFirstAnsChangedAnswerObserved | CtxWaitFirstAnsChangedAnswerRefused | CtxWaitFirstAnsChangedAnswerReplied | CtxWaitFirstAnsChangedAnswerReplyNotComing | CtxWaitFirstAnsChangedAnswerReplySignalNotFound
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerEndedValueTooLarge:
+    end: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']
+
+
+type CtxWaitFirstAnsChangedAnswer = CtxWaitFirstAnsChangedAnswerObserved | CtxWaitFirstAnsChangedAnswerRefused | CtxWaitFirstAnsChangedAnswerReplied | CtxWaitFirstAnsChangedAnswerReplyNotComing | CtxWaitFirstAnsChangedAnswerReplySignalNotFound | CtxWaitFirstAnsChangedAnswerEndedValueTooLarge
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5187,7 +5295,7 @@ type CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateR
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateRunQuarantine:
     id: int
-    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM']
+    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED']
     detail: str
     since: datetime
 
@@ -5344,7 +5452,7 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateState
 
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn:
-    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
+    code: Literal['UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5438,6 +5546,7 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished:
     publish_count: int
     value_name_id: int
     stored_value: bytes
+    codec_role: Literal['INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT']
     codec_root: uuid.UUID
 
 
@@ -5462,6 +5571,29 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure:
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootHeldCall:
+    id: uuid.UUID
+
+
+type CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRoot = CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootTaskRun | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootWorkflowRun | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootSchedule | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootHeldCall
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded:
     outcome: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'EXPIRED']
     ended_at: datetime
@@ -5469,6 +5601,30 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded:
     deadline_cause: Literal['DEADLINE_PASSED_BEFORE_ATTEMPT', 'DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'DEADLINE_PASSED_WHILE_QUEUE_PAUSED', 'WORKFLOW_RUN_DEADLINE_PASSED', 'WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE', 'WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED'] | None = None
     failure: CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure | None = None
     stored_result: bytes | None = None
+    codec_root: CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRoot
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootTaskRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootWorkflowRun:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootSchedule:
+    id: uuid.UUID
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootHeldCall:
+    id: uuid.UUID
+
+
+type CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRoot = CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootTaskRun | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootWorkflowRun | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootSchedule | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootHeldCall
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5476,6 +5632,7 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished:
     publish_count: int
     value_name_id: int
     stored_value: bytes
+    codec_root: CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRoot
 
 
 type CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFact = CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowState | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded | CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished
@@ -5508,7 +5665,12 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound:
     pass
 
 
-type CtxWaitAllAnsAllEndedMembersItemChangeAnswer = CtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge:
+    end: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']
+
+
+type CtxWaitAllAnsAllEndedMembersItemChangeAnswer = CtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound | CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5626,7 +5788,7 @@ class CtxUnansweredReplyFailedErrorSuspend:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxUnansweredReplyFailedErrorQuarantine:
     detail: str
-    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM']
+    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED', 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL', 'NEW_SEGMENT_CHANGES_RUN_LIMIT']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5711,7 +5873,12 @@ class CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing:
     task_run_id: uuid.UUID
 
 
-type CtxUnansweredReplyFailedErrorCallDeferredCause = CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall | CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen | CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused:
+    pass
+
+
+type CtxUnansweredReplyFailedErrorCallDeferredCause = CtxUnansweredReplyFailedErrorCallDeferredCauseKeyMovedDuringCall | CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen | CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing | CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -7725,7 +7892,9 @@ def _enc_CtxSendReq(val: CtxSendReq, enc: WireEncoder) -> dict[str, object]:
     obj['task_name'] = val.task_name
     if (v := val.queue_override) is not None:
         obj['queue_override'] = v
-    obj['priority'] = val.priority
+    if (v := val.priority_override) is not None:
+        obj['priority_override'] = v
+    obj['queue_priority'] = val.queue_priority
     obj['max_attempts'] = val.max_attempts
     if (v := val.retention) is not None:
         obj['retention'] = _enc_CtxSendReqRetention(v, enc)
@@ -9960,9 +10129,15 @@ def _dec_CtxRequestEndAnsAnswered(raw: object, dec: WireDecoder) -> CtxRequestEn
     )
 
 
-def _dec_CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest(raw: object, dec: WireDecoder) -> CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest:
-    _ = dec.expect_dict(raw, 'CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest')
-    return CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest()
+def _dec_CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition:
+    obj = dec.expect_dict(raw, 'CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition')
+    if 'found' not in obj:
+        raise WireDecodeError(f'missing member CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition.found')
+    raw_v = obj['found']
+    f_found = dec.expect_str(raw_v, 'CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition.found')
+    return CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition(
+        found=f_found,
+    )
 
 
 def _dec_CtxRequestEndAnsRefusedRefusalNotAllowedInState(raw: object, dec: WireDecoder) -> CtxRequestEndAnsRefusedRefusalNotAllowedInState:
@@ -10009,8 +10184,8 @@ def _dec_CtxRequestEndAnsRefusedRefusalRequestRecordLostToRetention(raw: object,
 def _dec_CtxRequestEndAnsRefusedRefusal(raw: object, dec: WireDecoder) -> CtxRequestEndAnsRefusedRefusal:
     obj = dec.expect_dict(raw, 'CtxRequestEndAnsRefusedRefusal')
     tag_val = dec.expect_str(obj.get('kind'), 'CtxRequestEndAnsRefusedRefusal.kind')
-    if tag_val == 'graph_run_refuses_end_request':
-        return _dec_CtxRequestEndAnsRefusedRefusalGraphRunRefusesEndRequest(obj, dec)
+    if tag_val == 'run_of_another_definition':
+        return _dec_CtxRequestEndAnsRefusedRefusalRunOfAnotherDefinition(obj, dec)
     elif tag_val == 'not_allowed_in_state':
         return _dec_CtxRequestEndAnsRefusedRefusalNotAllowedInState(obj, dec)
     elif tag_val == 'run_already_ended':
@@ -10308,9 +10483,15 @@ def _dec_CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention(raw:
     )
 
 
-def _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun:
-    _ = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun')
-    return CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun()
+def _dec_CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition:
+    obj = dec.expect_dict(raw, 'CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition')
+    if 'found' not in obj:
+        raise WireDecodeError(f'missing member CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition.found')
+    raw_v = obj['found']
+    f_found = dec.expect_str(raw_v, 'CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition.found')
+    return CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition(
+        found=f_found,
+    )
 
 
 def _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered(raw: object, dec: WireDecoder) -> CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered:
@@ -10366,8 +10547,8 @@ def _dec_CtxCommandWorkflowRunAnsRefusedRefusal(raw: object, dec: WireDecoder) -
         return _dec_CtxCommandWorkflowRunAnsRefusedRefusalCommandOnOwnRun(obj, dec)
     elif tag_val == 'request_record_lost_to_retention':
         return _dec_CtxCommandWorkflowRunAnsRefusedRefusalRequestRecordLostToRetention(obj, dec)
-    elif tag_val == 'version_move_of_graph_run':
-        return _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionMoveOfGraphRun(obj, dec)
+    elif tag_val == 'run_of_another_definition':
+        return _dec_CtxCommandWorkflowRunAnsRefusedRefusalRunOfAnotherDefinition(obj, dec)
     elif tag_val == 'version_not_registered':
         return _dec_CtxCommandWorkflowRunAnsRefusedRefusalVersionNotRegistered(obj, dec)
     elif tag_val == 'version_move_changes_run_limit':
@@ -10907,7 +11088,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunQuarantine(raw: object, dec: Wir
     if 'reason' not in obj:
         raise WireDecodeError(f'missing member CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.reason')
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM',), 'CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.reason'))
+    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED',), 'CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.reason'))
     if 'detail' not in obj:
         raise WireDecodeError(f'missing member CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.detail')
     raw_v = obj['detail']
@@ -11361,7 +11542,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn(raw: ob
     if 'code' not in obj:
         raise WireDecodeError(f'missing member CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code')
     raw_v = obj['code']
-    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
+    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
     return CtxReadOtherRunAnsWorkflowStateStateEndSystemFailureCodeBuiltIn(
         code=f_code,
     )
@@ -11997,7 +12178,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn(raw: object, 
     if 'code' not in obj:
         raise WireDecodeError(f'missing member CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code')
     raw_v = obj['code']
-    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code'))
+    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn.code'))
     return CtxReadOtherRunAnsTaskStateStateStateEndedEndCauseBuiltIn(
         code=f_code,
     )
@@ -12315,7 +12496,7 @@ def _dec_CtxReadOtherRunAnsTaskStateStateStateEndedEnd(raw: object, dec: WireDec
     raw_v = obj.get('began_at')
     f_began_at = None if raw_v is None else dec.expect_epoch_micros(raw_v, 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.began_at')
     raw_v = obj.get('ended_how')
-    f_ended_how = None if raw_v is None else cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_how'))
+    f_ended_how = None if raw_v is None else cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.ended_how'))
     raw_v = obj.get('exit_kind')
     f_exit_kind = None if raw_v is None else cast('Literal[\'OS_SIGNAL\', \'CORE_STOPPED\', \'EXIT_CODE\', \'PROTOCOL_VIOLATION\', \'NOT_SEEN\']', dec.expect_choice(raw_v, ('OS_SIGNAL', 'CORE_STOPPED', 'EXIT_CODE', 'PROTOCOL_VIOLATION', 'NOT_SEEN',), 'CtxReadOtherRunAnsTaskStateStateStateEndedEnd.exit_kind'))
     raw_v = obj.get('exit_value')
@@ -12417,6 +12598,10 @@ def _dec_CtxReadOtherRunAnsWorkflowPublished(raw: object, dec: WireDecoder) -> C
         raise WireDecodeError(f'missing member CtxReadOtherRunAnsWorkflowPublished.stored_value')
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxReadOtherRunAnsWorkflowPublished.stored_value')
+    if 'codec_role' not in obj:
+        raise WireDecodeError(f'missing member CtxReadOtherRunAnsWorkflowPublished.codec_role')
+    raw_v = obj['codec_role']
+    f_codec_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'CtxReadOtherRunAnsWorkflowPublished.codec_role'))
     if 'codec_root' not in obj:
         raise WireDecodeError(f'missing member CtxReadOtherRunAnsWorkflowPublished.codec_root')
     raw_v = obj['codec_root']
@@ -12424,8 +12609,67 @@ def _dec_CtxReadOtherRunAnsWorkflowPublished(raw: object, dec: WireDecoder) -> C
     return CtxReadOtherRunAnsWorkflowPublished(
         step_seq=f_step_seq,
         stored_value=f_stored_value,
+        codec_role=f_codec_role,
         codec_root=f_codec_root,
     )
+
+
+def _dec_CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun:
+    obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun.id')
+    return CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun.id')
+    return CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_CtxReadOtherRunAnsTaskPublishedCodecRootSchedule(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskPublishedCodecRootSchedule:
+    obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskPublishedCodecRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxReadOtherRunAnsTaskPublishedCodecRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsTaskPublishedCodecRootSchedule.id')
+    return CtxReadOtherRunAnsTaskPublishedCodecRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall:
+    obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall.id')
+    return CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_CtxReadOtherRunAnsTaskPublishedCodecRoot(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskPublishedCodecRoot:
+    obj = dec.expect_dict(raw, 'CtxReadOtherRunAnsTaskPublishedCodecRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'CtxReadOtherRunAnsTaskPublishedCodecRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_CtxReadOtherRunAnsTaskPublishedCodecRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CtxReadOtherRunAnsTaskPublishedCodecRoot')
 
 
 def _dec_CtxReadOtherRunAnsTaskPublished(raw: object, dec: WireDecoder) -> CtxReadOtherRunAnsTaskPublished:
@@ -12438,9 +12682,14 @@ def _dec_CtxReadOtherRunAnsTaskPublished(raw: object, dec: WireDecoder) -> CtxRe
         raise WireDecodeError(f'missing member CtxReadOtherRunAnsTaskPublished.stored_value')
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxReadOtherRunAnsTaskPublished.stored_value')
+    if 'codec_root' not in obj:
+        raise WireDecodeError(f'missing member CtxReadOtherRunAnsTaskPublished.codec_root')
+    raw_v = obj['codec_root']
+    f_codec_root = _dec_CtxReadOtherRunAnsTaskPublishedCodecRoot(raw_v, dec)
     return CtxReadOtherRunAnsTaskPublished(
         publish_count=f_publish_count,
         stored_value=f_stored_value,
+        codec_root=f_codec_root,
     )
 
 
@@ -13435,7 +13684,7 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunQuarantine
     if 'reason' not in obj:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunQuarantine.reason')
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM',), 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunQuarantine.reason'))
+    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED',), 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunQuarantine.reason'))
     if 'detail' not in obj:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunQuarantine.detail')
     raw_v = obj['detail']
@@ -13889,7 +14138,7 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFail
     if 'code' not in obj:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code')
     raw_v = obj['code']
-    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
+    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
     return CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn(
         code=f_code,
     )
@@ -14149,6 +14398,10 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(raw: object, 
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.stored_value')
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.stored_value')
+    if 'codec_role' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.codec_role')
+    raw_v = obj['codec_role']
+    f_codec_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.codec_role'))
     if 'codec_root' not in obj:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished.codec_root')
     raw_v = obj['codec_root']
@@ -14158,6 +14411,7 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(raw: object, 
         publish_count=f_publish_count,
         value_name_id=f_value_name_id,
         stored_value=f_stored_value,
+        codec_role=f_codec_role,
         codec_root=f_codec_root,
     )
 
@@ -14207,6 +14461,64 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure(raw: object, d
     )
 
 
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun.id')
+    return CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootWorkflowRun(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootWorkflowRun.id')
+    return CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootSchedule(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootSchedule:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootSchedule.id')
+    return CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootHeldCall(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootHeldCall:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootHeldCall.id')
+    return CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRoot(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRoot:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRoot')
+
+
 def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded')
     if 'outcome' not in obj:
@@ -14225,6 +14537,10 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(raw: object, dec: Wir
     f_failure = None if raw_v is None else _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailure(raw_v, dec)
     raw_v = obj.get('stored_result')
     f_stored_result = None if raw_v is None else dec.expect_slot(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.stored_result')
+    if 'codec_root' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded.codec_root')
+    raw_v = obj['codec_root']
+    f_codec_root = _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRoot(raw_v, dec)
     return CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(
         outcome=f_outcome,
         ended_at=f_ended_at,
@@ -14232,7 +14548,66 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(raw: object, dec: Wir
         deadline_cause=f_deadline_cause,
         failure=f_failure,
         stored_result=f_stored_result,
+        codec_root=f_codec_root,
     )
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootTaskRun(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootTaskRun:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootTaskRun.id')
+    return CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootWorkflowRun(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootWorkflowRun.id')
+    return CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootSchedule(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootSchedule:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootSchedule.id')
+    return CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootHeldCall(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootHeldCall:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootHeldCall.id')
+    return CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRoot(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRoot:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRoot')
 
 
 def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished:
@@ -14249,10 +14624,15 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished(raw: object, dec:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.stored_value')
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.stored_value')
+    if 'codec_root' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished.codec_root')
+    raw_v = obj['codec_root']
+    f_codec_root = _dec_CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRoot(raw_v, dec)
     return CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished(
         publish_count=f_publish_count,
         value_name_id=f_value_name_id,
         stored_value=f_stored_value,
+        codec_root=f_codec_root,
     )
 
 
@@ -14331,6 +14711,17 @@ def _dec_CtxWaitFirstAnsChangedAnswerReplySignalNotFound(raw: object, dec: WireD
     return CtxWaitFirstAnsChangedAnswerReplySignalNotFound()
 
 
+def _dec_CtxWaitFirstAnsChangedAnswerEndedValueTooLarge(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerEndedValueTooLarge:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerEndedValueTooLarge')
+    if 'end' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerEndedValueTooLarge.end')
+    raw_v = obj['end']
+    f_end = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CtxWaitFirstAnsChangedAnswerEndedValueTooLarge.end'))
+    return CtxWaitFirstAnsChangedAnswerEndedValueTooLarge(
+        end=f_end,
+    )
+
+
 def _dec_CtxWaitFirstAnsChangedAnswer(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswer:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswer')
     tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitFirstAnsChangedAnswer.kind')
@@ -14344,6 +14735,8 @@ def _dec_CtxWaitFirstAnsChangedAnswer(raw: object, dec: WireDecoder) -> CtxWaitF
         return _dec_CtxWaitFirstAnsChangedAnswerReplyNotComing(obj, dec)
     elif tag_val == 'reply_signal_not_found':
         return _dec_CtxWaitFirstAnsChangedAnswerReplySignalNotFound(obj, dec)
+    elif tag_val == 'ended_value_too_large':
+        return _dec_CtxWaitFirstAnsChangedAnswerEndedValueTooLarge(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswer')
 
 
@@ -15267,7 +15660,7 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateSt
     if 'reason' not in obj:
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateRunQuarantine.reason')
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateRunQuarantine.reason'))
+    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateRunQuarantine.reason'))
     if 'detail' not in obj:
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateRunQuarantine.detail')
     raw_v = obj['detail']
@@ -15721,7 +16114,7 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateSt
     if 'code' not in obj:
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code')
     raw_v = obj['code']
-    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
+    f_code = cast('Literal[\'UNHANDLED_EXCEPTION\', \'RETURN_TYPE_MISMATCH\', \'RETURN_NOT_A_TASK_RESULT\', \'STORED_INPUT_UNREADABLE\', \'RESULT_TOO_LARGE\', \'TASK_TIMEOUT\', \'TASK_STUCK\', \'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT\', \'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE\', \'ATTEMPT_CRASHED_ITS_CHILD_PROCESS\', \'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS\', \'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED\', \'ATTEMPT_LOST_WITH_WORKER\', \'ATTEMPT_LOST_AT_WORKER_SHUTDOWN\', \'ATTEMPT_LOST_SEAT_LEASE_EXPIRED\', \'ATTEMPT_LOST_SEAT_DEFECT\', \'NEIGHBOUR_BLOCKED_LOOP\', \'NEIGHBOUR_STUCK\', \'TASK_BLOCKED_EVENT_LOOP\', \'STEP_INPUT_REFUSED\', \'RUN_LIMIT_FULL\', \'CHILD_DEPTH_LIMIT_REACHED\', \'SIGNAL_WAIT_TIMED_OUT\', \'UNHANDLED_FAILED_OUTCOME\', \'FAILED_OUTCOME_RETURNED\', \'UNHANDLED_MAYBE_OUTCOME\', \'TASK_EXCEPTION\', \'WORKER_CRASHED\', \'DATABASE_ERROR\', \'WORKER_RESOLUTION_ERROR\', \'WORKER_SERIALIZATION_ERROR\', \'RESULT_DESERIALIZATION_ERROR\', \'RUN_ENQUEUE_FAILED\', \'CHILD_GRAPH_LOAD_FAILED\', \'RUN_RECOVERY_LIMIT_REACHED\', \'CHILD_GRAPH_DEPTH_LIMIT_REACHED\', \'TASK_BLOCKED_LOOP\', \'RUN_START_INCOMPLETE\', \'START_REFUSED\', \'GRAPH_CONTEXT_MISSING_ID\', \'NODE_NOT_IN_CONTEXT\', \'NO_TYPE_AVAILABLE\', \'WAIT_TIMEOUT\', \'TASK_NOT_FOUND\', \'RUN_NOT_FOUND\', \'NODE_NOT_FOUND\', \'RESULT_NOT_AVAILABLE\', \'RESULT_NOT_READY\', \'ASYNC_CONTEXT\', \'INVALID_INPUT\', \'WAIT_INSIDE_TASK\', \'UNKNOWN_CUSTOM_CODE\', \'TASK_CANCELLED\', \'TASK_EXPIRED\', \'RUN_EXPIRED\', \'RUN_FAILED\', \'RUN_CANCELLED\', \'CHILD_RUN_FAILED\', \'RUN_SUCCESS_CASE_NOT_MET\', \'RUN_OUTPUT_SKIPPED\', \'VALUE_TOO_LARGE_TO_RECORD\', \'VALUE_TOO_LARGE_TO_PUBLISH\']', dec.expect_choice(raw_v, ('UNHANDLED_EXCEPTION', 'RETURN_TYPE_MISMATCH', 'RETURN_NOT_A_TASK_RESULT', 'STORED_INPUT_UNREADABLE', 'RESULT_TOO_LARGE', 'TASK_TIMEOUT', 'TASK_STUCK', 'INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT', 'INLINE_STEP_STOPPED_BY_DATABASE_FAILURE', 'ATTEMPT_CRASHED_ITS_CHILD_PROCESS', 'ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS', 'ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED', 'ATTEMPT_LOST_WITH_WORKER', 'ATTEMPT_LOST_AT_WORKER_SHUTDOWN', 'ATTEMPT_LOST_SEAT_LEASE_EXPIRED', 'ATTEMPT_LOST_SEAT_DEFECT', 'NEIGHBOUR_BLOCKED_LOOP', 'NEIGHBOUR_STUCK', 'TASK_BLOCKED_EVENT_LOOP', 'STEP_INPUT_REFUSED', 'RUN_LIMIT_FULL', 'CHILD_DEPTH_LIMIT_REACHED', 'SIGNAL_WAIT_TIMED_OUT', 'UNHANDLED_FAILED_OUTCOME', 'FAILED_OUTCOME_RETURNED', 'UNHANDLED_MAYBE_OUTCOME', 'TASK_EXCEPTION', 'WORKER_CRASHED', 'DATABASE_ERROR', 'WORKER_RESOLUTION_ERROR', 'WORKER_SERIALIZATION_ERROR', 'RESULT_DESERIALIZATION_ERROR', 'RUN_ENQUEUE_FAILED', 'CHILD_GRAPH_LOAD_FAILED', 'RUN_RECOVERY_LIMIT_REACHED', 'CHILD_GRAPH_DEPTH_LIMIT_REACHED', 'TASK_BLOCKED_LOOP', 'RUN_START_INCOMPLETE', 'START_REFUSED', 'GRAPH_CONTEXT_MISSING_ID', 'NODE_NOT_IN_CONTEXT', 'NO_TYPE_AVAILABLE', 'WAIT_TIMEOUT', 'TASK_NOT_FOUND', 'RUN_NOT_FOUND', 'NODE_NOT_FOUND', 'RESULT_NOT_AVAILABLE', 'RESULT_NOT_READY', 'ASYNC_CONTEXT', 'INVALID_INPUT', 'WAIT_INSIDE_TASK', 'UNKNOWN_CUSTOM_CODE', 'TASK_CANCELLED', 'TASK_EXPIRED', 'RUN_EXPIRED', 'RUN_FAILED', 'RUN_CANCELLED', 'CHILD_RUN_FAILED', 'RUN_SUCCESS_CASE_NOT_MET', 'RUN_OUTPUT_SKIPPED', 'VALUE_TOO_LARGE_TO_RECORD', 'VALUE_TOO_LARGE_TO_PUBLISH',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn.code'))
     return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateEndSystemFailureCodeBuiltIn(
         code=f_code,
     )
@@ -15981,6 +16374,10 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublish
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.stored_value')
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.stored_value')
+    if 'codec_role' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.codec_role')
+    raw_v = obj['codec_role']
+    f_codec_role = cast('Literal[\'INPUT\', \'OUTPUT\', \'ERROR_DATA\', \'SIGNAL_PAYLOAD\', \'REPLY\', \'PUBLISHED_VALUE\', \'RECORDED_VALUE\', \'OUTPUT_CHUNK\', \'STORED_SCHEDULE_INPUT\', \'KEY_TEXT\', \'MATCH_KEY_TEXT\']', dec.expect_choice(raw_v, ('INPUT', 'OUTPUT', 'ERROR_DATA', 'SIGNAL_PAYLOAD', 'REPLY', 'PUBLISHED_VALUE', 'RECORDED_VALUE', 'OUTPUT_CHUNK', 'STORED_SCHEDULE_INPUT', 'KEY_TEXT', 'MATCH_KEY_TEXT',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.codec_role'))
     if 'codec_root' not in obj:
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished.codec_root')
     raw_v = obj['codec_root']
@@ -15990,6 +16387,7 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublish
         publish_count=f_publish_count,
         value_name_id=f_value_name_id,
         stored_value=f_stored_value,
+        codec_role=f_codec_role,
         codec_root=f_codec_root,
     )
 
@@ -16039,6 +16437,64 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailur
     )
 
 
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootTaskRun(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootTaskRun:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootTaskRun.id')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootWorkflowRun(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootWorkflowRun.id')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootSchedule(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootSchedule:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootSchedule.id')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootHeldCall(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootHeldCall:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootHeldCall.id')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRoot(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRoot:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRoot')
+
+
 def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded:
     obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded')
     if 'outcome' not in obj:
@@ -16057,6 +16513,10 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded(raw: 
     f_failure = None if raw_v is None else _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailure(raw_v, dec)
     raw_v = obj.get('stored_result')
     f_stored_result = None if raw_v is None else dec.expect_slot(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded.stored_result')
+    if 'codec_root' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded.codec_root')
+    raw_v = obj['codec_root']
+    f_codec_root = _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRoot(raw_v, dec)
     return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded(
         outcome=f_outcome,
         ended_at=f_ended_at,
@@ -16064,7 +16524,66 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEnded(raw: 
         deadline_cause=f_deadline_cause,
         failure=f_failure,
         stored_result=f_stored_result,
+        codec_root=f_codec_root,
     )
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootTaskRun(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootTaskRun:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootTaskRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootTaskRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootTaskRun.id')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootTaskRun(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootWorkflowRun(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootWorkflowRun:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootWorkflowRun')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootWorkflowRun.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootWorkflowRun.id')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootWorkflowRun(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootSchedule(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootSchedule:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootSchedule')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootSchedule.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootSchedule.id')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootSchedule(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootHeldCall(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootHeldCall:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootHeldCall')
+    if 'id' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootHeldCall.id')
+    raw_v = obj['id']
+    f_id = dec.expect_uuid(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootHeldCall.id')
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootHeldCall(
+        id=f_id,
+    )
+
+
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRoot(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRoot:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRoot')
+    tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRoot.kind')
+    if tag_val == 'task_run':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootTaskRun(obj, dec)
+    elif tag_val == 'workflow_run':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootWorkflowRun(obj, dec)
+    elif tag_val == 'schedule':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootSchedule(obj, dec)
+    elif tag_val == 'held_call':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootHeldCall(obj, dec)
+    raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRoot')
 
 
 def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished:
@@ -16081,10 +16600,15 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished(r
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.stored_value')
     raw_v = obj['stored_value']
     f_stored_value = dec.expect_slot(raw_v, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.stored_value')
+    if 'codec_root' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished.codec_root')
+    raw_v = obj['codec_root']
+    f_codec_root = _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRoot(raw_v, dec)
     return CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished(
         publish_count=f_publish_count,
         value_name_id=f_value_name_id,
         stored_value=f_stored_value,
+        codec_root=f_codec_root,
     )
 
 
@@ -16163,6 +16687,17 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound(raw: ob
     return CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound()
 
 
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge')
+    if 'end' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge.end')
+    raw_v = obj['end']
+    f_end = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge.end'))
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge(
+        end=f_end,
+    )
+
+
 def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswer(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswer:
     obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswer')
     tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswer.kind')
@@ -16176,6 +16711,8 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswer(raw: object, dec: WireDeco
         return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing(obj, dec)
     elif tag_val == 'reply_signal_not_found':
         return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound(obj, dec)
+    elif tag_val == 'ended_value_too_large':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitAllAnsAllEndedMembersItemChangeAnswer')
 
 
@@ -16459,7 +16996,7 @@ def _dec_CtxUnansweredReplyFailedErrorQuarantine(raw: object, dec: WireDecoder) 
     if 'reason' not in obj:
         raise WireDecodeError(f'missing member CtxUnansweredReplyFailedErrorQuarantine.reason')
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM',), 'CtxUnansweredReplyFailedErrorQuarantine.reason'))
+    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\', \'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL\', \'NEW_SEGMENT_CHANGES_RUN_LIMIT\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED', 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL', 'NEW_SEGMENT_CHANGES_RUN_LIMIT',), 'CtxUnansweredReplyFailedErrorQuarantine.reason'))
     return CtxUnansweredReplyFailedErrorQuarantine(
         detail=f_detail,
         reason=f_reason,
@@ -16675,6 +17212,11 @@ def _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing(raw
     )
 
 
+def _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused:
+    _ = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused')
+    return CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused()
+
+
 def _dec_CtxUnansweredReplyFailedErrorCallDeferredCause(raw: object, dec: WireDecoder) -> CtxUnansweredReplyFailedErrorCallDeferredCause:
     obj = dec.expect_dict(raw, 'CtxUnansweredReplyFailedErrorCallDeferredCause')
     tag_val = dec.expect_str(obj.get('kind'), 'CtxUnansweredReplyFailedErrorCallDeferredCause.kind')
@@ -16684,6 +17226,8 @@ def _dec_CtxUnansweredReplyFailedErrorCallDeferredCause(raw: object, dec: WireDe
         return _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseIdRangeNotOpen(obj, dec)
     elif tag_val == 'task_run_end_leaf_missing':
         return _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseTaskRunEndLeafMissing(obj, dec)
+    elif tag_val == 'value_codec_refused':
+        return _dec_CtxUnansweredReplyFailedErrorCallDeferredCauseValueCodecRefused(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for CtxUnansweredReplyFailedErrorCallDeferredCause')
 
 

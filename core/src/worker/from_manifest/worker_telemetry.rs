@@ -26,7 +26,6 @@ use super::WorkerStart;
 use crate::core::task::DeclaredErrorCodes;
 use crate::events::WorkerIdText;
 use crate::telemetry::declared::warn_folded_names;
-use crate::telemetry::listen::ListenAddress;
 use crate::telemetry::registry::WorkerFacts;
 use crate::telemetry::worker::{
     EventQueue, SentEventTypes, TelemetryOn, WorkerTelemetry, EVENT_QUEUE_BYTE_BOUND,
@@ -37,9 +36,7 @@ use crate::worker::executor::handler_child::{
     span_link, HandlerChildMetrics, SpanQueue, WorkerEndedSpans,
 };
 use crate::worker::metrics_endpoint::WorkerEndpoint;
-use crate::worker_manifest::{
-    EventHandlers, MetricsEndpoint, WorkerEndedSpans as ManifestWorkerEndedSpans,
-};
+use crate::worker_manifest::{EventHandlers, WorkerEndedSpans as ManifestWorkerEndedSpans};
 
 /// What a worker holds for its telemetry.
 #[derive(Clone)]
@@ -132,7 +129,8 @@ fn handler_child_wanted(manifest: &crate::worker_manifest::WorkerManifest) -> bo
     }
 }
 
-/// The telemetry of the worker `worker_id` of `start` and `plan`.
+/// The telemetry of the worker `worker_id` of `start` and `plan`, whose metrics
+/// endpoint `endpoint` runs already and serves the metrics from now on.
 ///
 /// A worker with no metrics address and no handler child gets
 /// [`WorkerTelemetryParts::off`]. A worker whose app has an event handler,
@@ -142,25 +140,17 @@ pub(super) fn telemetry_parts_of(
     start: &WorkerStart,
     plan: &BootPlan,
     worker_id: i32,
+    endpoint: WorkerEndpoint,
 ) -> TelemetryBoot {
-    let address = match &start.manifest.metrics_endpoint {
-        MetricsEndpoint::ListenAddress { host, port } => {
-            Some(ListenAddress::new(host.clone(), *port))
-        }
-        MetricsEndpoint::NoMetricsEndpoint => None,
-    };
     let wanted = handler_child_wanted(&start.manifest);
-    if address.is_none() && !wanted {
+    if matches!(endpoint, WorkerEndpoint::NoMetricsEndpoint) && !wanted {
         return TelemetryBoot {
             parts: WorkerTelemetryParts::off(),
             handler_child: HandlerChildNeed::NotNeeded,
         };
     }
     let registry = registry_of(start, plan, worker_id);
-    let endpoint = match address {
-        Some(address) => endpoint_of(address, Arc::clone(&registry)),
-        None => WorkerEndpoint::NoMetricsEndpoint,
-    };
+    endpoint.serve_registry(&registry);
     match wanted {
         false => TelemetryBoot {
             parts: WorkerTelemetryParts {
@@ -278,26 +268,6 @@ fn registry_of(
     registry
 }
 
-/// The endpoint of `address` that serves `registry`; none without the
-/// `metrics-endpoint` feature.
-#[cfg(feature = "metrics-endpoint")]
-fn endpoint_of(
-    address: ListenAddress,
-    registry: Arc<crate::telemetry::registry::Registry>,
-) -> WorkerEndpoint {
-    WorkerEndpoint::Listen(Arc::new(
-        crate::worker::metrics_endpoint::ListenEndpoint::new(address, registry),
-    ))
-}
-
-#[cfg(not(feature = "metrics-endpoint"))]
-fn endpoint_of(
-    _address: ListenAddress,
-    _registry: Arc<crate::telemetry::registry::Registry>,
-) -> WorkerEndpoint {
-    WorkerEndpoint::NoMetricsEndpoint
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicBool;
@@ -327,7 +297,8 @@ mod tests {
         let stopped = Arc::new(AtomicBool::new(false));
         let start = start_of(manifest, &stopped);
 
-        let boot = telemetry_parts_of(&start, &plan, 7);
+        let endpoint = WorkerEndpoint::of_setting(&start.manifest.metrics_endpoint);
+        let boot = telemetry_parts_of(&start, &plan, 7, endpoint);
 
         let WorkerTelemetry::On(on) = &boot.parts.telemetry else {
             panic!("a worker with a handler and an endpoint records telemetry");

@@ -7,10 +7,10 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use horsies_core::client::{
-    AppDatabaseManifest, AppDatabasesManifest, ChildLaunchSettings, ChildProcessStartSettings,
-    ClientConfigData, DatabaseSettings, IsolatedProcessesSettings, LogFormat, MetricsPort,
-    OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports, PreloadSettings,
-    ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
+    AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
+    DatabaseSettings, DatabaseStepConnectionsSetting, IsolatedProcessesSettings, LogFormat,
+    MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports,
+    PreloadSettings, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
     RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
     SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
     WorkflowPolicySettings,
@@ -20,7 +20,7 @@ use horsies_core::manifest::core_database_url;
 use horsies_core::worker_manifest::{ChildProgram, WorkerLogLevel};
 use serde::Deserialize;
 
-use crate::child::exit::child_process_exit;
+use crate::process_core::worker_end::self_stop_exit;
 
 #[derive(Debug, Deserialize)]
 pub struct ClientConfigDto {
@@ -183,9 +183,6 @@ fn convert_client_config(
         true => SendsAndStarts::Allowed,
         false => SendsAndStarts::TurnedOff,
     };
-    // JavaScript parent processes use standard exit; child processes override
-    // via `ChildApp::exit` (`child_process_exit()`).
-    let _ = child_process_exit;
     Ok(ClientConfigData {
         database,
         app_databases,
@@ -194,7 +191,7 @@ fn convert_client_config(
         telemetry,
         codec,
         sends_and_starts,
-        process_exit: ProcessExit::Standard,
+        process_exit: self_stop_exit(),
         give_up_after: match dto.give_up_after_micros {
             Some(micros) => horsies_core::client::GiveUpAfter::from_micros(micros),
             None => horsies_core::client::GiveUpAfter::default(),
@@ -220,9 +217,11 @@ fn convert_database_settings(dto: DatabaseDto) -> DatabaseSettings {
     }
 }
 
+/// The app databases as the app declares them. The check of the core refuses
+/// a name, a URL or a count outside its rule.
 fn convert_app_databases(
     raw: BTreeMap<String, AppDatabaseDto>,
-) -> Result<AppDatabasesManifest, String> {
+) -> Result<BTreeMap<String, AppDatabaseManifest>, String> {
     let mut entries = BTreeMap::new();
     for (name, dto) in raw {
         let manifest = match dto {
@@ -258,7 +257,7 @@ fn convert_app_databases(
         };
         let _prev = entries.insert(name, manifest);
     }
-    AppDatabasesManifest::try_from(entries).map_err(|err| format!("invalid app_databases: {err}"))
+    Ok(entries)
 }
 
 fn convert_worker_settings(dto: WorkerDto) -> Result<WorkerSettings, String> {
@@ -310,7 +309,10 @@ fn convert_shared(dto: Option<SharedDto>) -> SharedProcessesSettings {
             count: s.count,
             seats_per_process: s.seats_per_process,
             max_drain_time: Duration::from_micros(s.max_drain_time_us),
-            database_step_connections: s.database_step_connections.unwrap_or(0),
+            database_step_connections: s.database_step_connections.map_or(
+                DatabaseStepConnectionsSetting::FromDefinitions,
+                DatabaseStepConnectionsSetting::PerProcess,
+            ),
             recycle: convert_recycle(s.recycle_after_count, s.recycle_above_memory_bytes),
         }),
         None => SharedProcessesSettings::NoProcesses,
@@ -398,6 +400,8 @@ fn convert_telemetry_settings(dto: TelemetryDto) -> Result<TelemetrySettings, St
 
 #[cfg(test)]
 mod tests {
+    use horsies_core::client::{ExitDrain, ProcessExit};
+
     use super::*;
 
     #[test]
@@ -427,6 +431,11 @@ mod tests {
             parsed.give_up_after,
             horsies_core::client::GiveUpAfter::default()
         );
+        // A worker that stops itself writes its log, then ends its process.
+        assert!(matches!(
+            parsed.process_exit,
+            ProcessExit::Immediate(ExitDrain::WithHost(_))
+        ));
     }
 
     #[test]

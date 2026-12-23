@@ -24,6 +24,10 @@ The worker has the same parts in each client. Only the way to write them differs
 | Read the state of the workers | `app.ops.health()` | `app.ops.health()` | `app.ops().health()` |
 | Ask a worker to drain | `app.ops.drain_worker(worker_id, reason=)` | `app.ops.drainWorker(workerId, { reason })` | `app.ops().drain_worker(&worker_id, reason)` |
 
+The name of a worker is a free text of 1 to 255 bytes. The app refuses another name when it is created (`NAME_INVALID`).
+
+A process runs one worker at a time. A second `serve` while the first one runs is a defect (`HorsiesDefect`), because each child process runs the program of the worker again. After the first one ended, for example with a refusal, the program can call `serve` again.
+
 The code examples on this page are Python.
 
 ## The Process Tree
@@ -40,6 +44,15 @@ worker process
 ```
 
 At least one child process group is required (`WORKER_HAS_NO_CHILD_PROCESSES`).
+
+### The Files of a Running Worker
+
+A child process loads the files of the program when it starts: the modules in Python and TypeScript, the binary in Rust. The worker starts children during its whole life, for example after a crash, a kill or a recycle limit. So when the files change under a running worker, each later child has the new code, and the worker goes on with the definitions that it registered at its start:
+
+- A task whose body changed runs the new body.
+- A run of a task that has another name in the new files, or that is gone from them, ends with `WORKER_RESOLUTION_ERROR` (`task '<name>' is not registered in this binary`).
+
+Do not change the files under a running worker. A deployment starts new workers with the new files and drains the old ones. See [Deploying Code Changes](/horsies/operations/deploying-code-changes/).
 
 ## What Runs Where
 
@@ -75,6 +88,7 @@ One worker opens at most these connections to the horsies database:
 | Heartbeat | 1 |
 | Child process, when `Definitions` holds no workflow | 0 |
 | Isolated child process, when `Definitions` holds a workflow | 1 |
+| Isolated child process that a worker with no isolated group starts for work that must run alone (at most one at a time), when `Definitions` holds a workflow | 1 |
 | Shared child process, when `Definitions` holds a workflow | 1 for each 10 seats of the child, at least 2 and at most 40 (async seats) or 26 (thread seats). Count each shared child process twice: a child that drains runs beside its replacement. |
 
 Example: the `Definitions` hold a workflow, and the worker has 2 shared async child processes with 50 seats each. The worker needs 10 + 1 + 1 + 2 × 2 × 5 = 32 connections.
@@ -108,10 +122,10 @@ See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what thes
 | Setting | Default | Bound | Meaning |
 |---------|---------|-------|---------|
 | `Worker(parent_cpu=)` | `ParentCpu.SHARED` | | `ParentCpu.OWN_CORE` gives the parent process a CPU core of its own on Linux. |
-| `WorkflowPolicy(wake_up_crash_limit=)` | required | 1 to 1,000 | Consecutive attributed wake-up crashes before the run is quarantined. |
+| `WorkflowPolicy(wake_up_crash_limit=)` | required | 1 to 1,000 | Consecutive attributed wake-up crashes before the run is quarantined. It also limits the wake-ups in a row of a run whose statement the database refuses. |
 | `WorkflowPolicy(wake_up_time_limit=)` | 60 s | 1 s to 1 h | The longest wall time of one wake-up. |
 | `WorkflowPolicy(wake_up_time_slice=)` | 10 s | 1 s to 10 min | The cadence at which a wake-up flushes its steps. |
-| `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | How long a wake-up of a durable function keeps its seat while the task steps that it waits for run or are ready to run. A wait for a signal, a child run, another run or a time gives the seat back at once. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
+| `WorkflowPolicy(linger=)` | 2 s | 0 to 60 s | How long a wake-up of a durable function keeps its seat while all that it waits for can answer now: a task step or a child run that runs or is ready to run, or a signal. A wait for a time or for a change of another run gives the seat back at once, and so does a wake-up whose seat another due run or task needs. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. `wake_up_time_slice` plus `linger` stays below `wake_up_time_limit`. |
 | `Cluster(stored_value_limit_bytes=)` | 8 MiB | 1 KiB to 256 MiB | The size limit of one stored value. |
 | `Cluster(batches_at_once=)` | 4 | 0 to 10,000 | The batches that the cluster writes at once. The live lock table size is checked against it. |
 | `Cluster(lock_entries_for_other_apps=)` | 1,000 | | The lock table entries that the check leaves for other applications on the same server. |
@@ -122,7 +136,15 @@ See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/) for what thes
 | `WorkflowPolicy(wake_up_crash_limit=, wake_up_time_limit=, wake_up_time_slice=, linger=)` | `worker: { workflows: { wakeUpCrashLimit, wakeUpTimeLimit, wakeUpTimeSlice, linger } }` | `WorkflowPolicy::new(wake_up_crash_limit).wake_up_time_limit(..).wake_up_time_slice(..).linger(..)` |
 | `Cluster(stored_value_limit_bytes=, batches_at_once=, lock_entries_for_other_apps=)` | `worker: { cluster: { storedValueLimitBytes, batchesAtOnce, lockEntriesForOtherApps } }` | `Cluster::new().stored_value_limit_bytes(..).batches_at_once(..).lock_entries_for_other_apps(..)` |
 
-Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...)`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a horsies database call is not charged.
+Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...)`, default 60 s). A wake-up that overruns it is charged to its own code: an overrun that fires inside an inline step stays charged to the step's code through the step's end write, so the step ends with `INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT` and the wake-up with `TIME_LIMIT_ALONE_IN_OWN_CODE` or `TIME_LIMIT_ON_SHARED_SEAT`, never `TIME_LIMIT_IN_DATABASE_CALL`. The step ends when its code has stopped. A step whose code does not stop within 5 s makes the wake-up stuck: the worker ends the child process, and the step ends with `TASK_STUCK`. Repeated attributed overruns count toward `wake_up_crash_limit`; only time inside a horsies database call is not charged.
+
+A wake-up holds its seat until its code has ended: the body of a durable function or the builder of a graph, and the work that this code started. A suspend of a durable function is recorded after that, so its body never runs beside the code of an earlier wake-up. The steps of a graph start when its builder has returned, and do not wait for work that the builder left. When a body returns and no step of the run is open, the end of the run is recorded at once, and does not wait for work that the body left. With open steps, the run stops them first and ends in a later wake-up. The worker that still holds the seat starts that wake-up when the seat is free. A run that a cancel or a fail command stops ends only when its code has ended, or when its child process is gone. Code that does not end holds the seat up to the time limit of the wake-up. Then the worker ends the child process. A run that has ended keeps its result. For every other run, the wake-up ends with `STUCK_CHILD_KILLED`, which counts toward `wake_up_crash_limit`. See [When a Seat Is Free Again](/horsies/workers/execution-modes/#when-a-seat-is-free-again).
+
+A database call that fails is no time limit. When a database call of a wake-up fails for a cause that can clear (a lost connection, a deadlock, a lock timeout, a server shutdown), the wake-up ends with `DATABASE_CALL_FAILED`. Nobody is blamed, and `wake_up_crash_limit` does not count it. The run is due again at once. After more such ends in a row it is due after 1 s, then after twice the time before, up to 30 s. It is retried for as long as the database fails, and a wake-up that ends in another way starts this again.
+
+The database can also refuse a statement of horsies for a cause that stays, for example a broken constraint. The wake-up ends in the same way, and the run is due again after the same delays. When `wake_up_crash_limit` wake-ups in a row have failed, the run is quarantined with `DATABASE_STATEMENT_REFUSED`. The detail of the quarantine names the statement, the SQLSTATE and the text of the server. The child process and its other runs go on.
+
+When the end of an inline step of a wake-up with a failed database call was not written, the attempt of the step ends with `INLINE_STEP_STOPPED_BY_DATABASE_FAILURE`. The step runs again only if its retry policy lists this code.
 
 ## Stop the Worker
 
@@ -135,7 +157,7 @@ Workflows also have a wake-up time limit (`WorkflowPolicy(wake_up_time_limit=...
 
 ## Run the Worker under a Supervisor
 
-- Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`) and 5 (`SELF_STOPPED_BY_LIVENESS`). After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. See [CLI Reference](/horsies/cli/).
+- Start the worker again after the exit codes 4 (`DATABASE_UNREACHABLE`) and 5 (`SELF_STOPPED_BY_LIVENESS`). After 1, 2, 3, 6 and 64, a new start gives the same exit until you change the configuration, the code, the schema or the build. One case is different: after 3, a new start can help when the output names a cause of the child processes, such as `CHILD_START_HOOK_FAILED`. See [CLI Reference](/horsies/cli/).
 - Give the worker more time to stop than `shutdown_wait_limit` (300 s by default): `TimeoutStopSec=` of systemd (90 s by default), `terminationGracePeriodSeconds` of Kubernetes (30 s by default), or `stop_grace_period` of Docker Compose (10 s by default). When the time is shorter, the supervisor kills the worker in its drain, and the running attempts are lost with it (`ATTEMPT_LOST_WITH_WORKER`).
 
 ### Out-of-Memory Kills on Linux
@@ -149,6 +171,16 @@ Each child process sets its own `oom_score_adj` to 1000 before its program runs.
 - `recycle_above_memory_bytes` of a group replaces a child above that size. Set it below the memory limit.
 
 Other platforms have no `oom_score_adj`.
+
+Give the process supervisor a stop grace that is longer than the longest stop. A supervisor that kills the worker before loses its running work, and another worker recovers it only after the death span. The longest stop is the sum of `shutdown_wait_limit`, `self_stop_after`, two times `beat_interval` and 77 s for the fixed steps: 557 s with the default times. A worker takes this long only when running work uses its whole drain time and the database does not answer. The worker logs the number at its start.
+
+| Supervisor | Setting | Its default |
+|---|---|---|
+| Kubernetes | `terminationGracePeriodSeconds` | 30 s |
+| Docker, Docker Compose | `docker stop --time`, `stop_grace_period` | 10 s |
+| systemd | `TimeoutStopSec` | 90 s |
+
+In a container, start the worker below an init process, for example with `docker run --init` or `tini`. When the worker is process 1 of the container, a helper process that the code of a killed child process started stays as a zombie process after its end.
 
 ## Read the State of a Worker
 
@@ -294,6 +326,7 @@ check TASK_BODY_MISSING: PASSING
 check FEED_SEQUENCER_LAG: PASSING
 check PINNED_RANGES: PASSING
 check ENDING_RUNS: PASSING
+check UNSERVED_ROUTES: PASSING
 ```
 
 A `WorkerFacts` also holds the memory and CPU of the worker and its children, the queues that it serves, the `tasks_without_body` that it claimed and released, and the state of its telemetry. `worker.state` is `LIVE`, `DRAIN_REQUESTED`, `STOPPED` or `DECLARED_DEAD`. A worker that stopped cleanly reads `STOPPED` at once. A worker that has registered and not yet written a snapshot reads as not yet reported (`WorkerWithoutSnapshot`); this covers its first boot until its partition coverage pass returns. `FUTURE_ID_RANGES` is the readiness check for sends: a send, a start or a fire by hand during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`). The refusal clears when the worker's coverage pass ends; repeat the call after the check passes.

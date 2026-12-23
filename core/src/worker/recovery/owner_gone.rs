@@ -4,20 +4,24 @@
 //! - [`OwnerDeathTracker`] judges worker death purely on the reaper's local
 //!   monotonic clock (`Instant`), making it completely immune to PostgreSQL
 //!   clock steps. A live worker whose `beat_count` remains unchanged across
-//!   reads spanning at least `death_span` (`T_dead`) is declared dead via a
-//!   compare-and-swap on `horsies_workers`:
+//!   reads spanning at least the death span that this worker registered
+//!   (`horsies_workers.death_span`) is declared dead via a compare-and-swap on
+//!   `horsies_workers`. The settings of the reaping worker play no part: a
+//!   worker with slow beats is healthy beside a reaper with fast ones.
 //!   `UPDATE horsies_workers SET dead_at = greatest(horsies_now(), alive_at)
 //!    WHERE worker_id = $1 AND dead_at IS NULL AND stopped_at IS NULL AND beat_count = $2
 //!    RETURNING dead_at`. A stopped worker (`stopped_at` set) is not read and not declared.
 //! - [`reap_unreaped_workers`] reads `horsies_workers_unreaped`
 //!   (`dead_at IS NOT NULL AND reaped_at IS NULL`), releases claimed
 //!   `horsies_attempt_queue` and `horsies_wake_up_queue` entries (atomically
-//!   returning held queue and cluster permit stripes to
-//!   `horsies_queue_permit_stripes`), delegates begun/stop-requested attempts
+//!   returning held queue and cluster permits, and owing the notice of each
+//!   released route), delegates begun/stop-requested attempts
 //!   (`state IN (3, 5)`) to an optional [`DeadWorkerEntryReleaser`] hook, and
 //!   once zero entries remain for the dead worker atomically deletes its
 //!   `horsies_worker_workflow_versions` rows and marks
-//!   `reaped_at = greatest(horsies_now(), dead_at)`.
+//!   `reaped_at = greatest(horsies_now(), dead_at)`. One pass reaps every dead
+//!   worker, each on its own: a release that fails keeps its entries with the
+//!   dead worker for the next pass and stops no other release.
 
 use std::collections::{BTreeMap, HashSet};
 use std::future::Future;
@@ -31,8 +35,9 @@ use crate::broker::core_rows::{
     column, count_column, execute_in, first_row, one_row, query_in, RowDecodeError, StatementLog,
 };
 use crate::broker::BrokerError;
+use crate::core::defaults::END_BATCH_MAXIMUM;
 use crate::db::{
-    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, StatementFailure,
+    CheckoutClass, CorePool, IsolationLevel, NotSentCause, ParameterType, Row, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::wake_up::{decode_release_outcome, WakeUpReleaseOutcome};
@@ -40,10 +45,13 @@ use crate::workflow_engine::wake_up::{decode_release_outcome, WakeUpReleaseOutco
 #[cfg(test)]
 mod tests;
 
-/// Default maximum unreaped dead workers processed per reaper pass.
-pub const DEFAULT_REAP_WORKERS: i64 = 16;
+/// Default maximum unreaped dead workers that one read takes. Engine tuning:
+/// a pass reads until no dead worker is left, whatever the size of a read.
+pub const DEFAULT_REAP_WORKERS_PER_READ: i64 = 16;
 
-/// Default maximum queue entries released or inspected per worker per pass step.
+/// Default maximum queue entries that one step of a reap takes: one read, or
+/// one release transaction. Engine tuning: a smaller count holds the row locks
+/// of a release for less time and takes more round trips.
 pub const DEFAULT_REAP_ENTRIES_PER_STEP: i64 = 256;
 
 /// Upper bound on workers remembered by one [`OwnerDeathTracker`]. If exceeded,
@@ -52,7 +60,7 @@ const MAX_TRACKED_WORKERS: usize = 100_000;
 
 static READ_LIVE_WORKERS: TypedStatement = TypedStatement::new(
     "read_live_workers",
-    "SELECT worker_id, beat_count \
+    "SELECT worker_id, beat_count, extract(epoch FROM death_span)::float8 AS death_span_seconds \
      FROM horsies.horsies_workers \
      WHERE dead_at IS NULL AND stopped_at IS NULL \
      ORDER BY worker_id",
@@ -72,10 +80,10 @@ static SELECT_UNREAPED_WORKERS: TypedStatement = TypedStatement::new(
     "select_unreaped_workers",
     "SELECT worker_id \
      FROM horsies.horsies_workers \
-     WHERE dead_at IS NOT NULL AND reaped_at IS NULL \
+     WHERE dead_at IS NOT NULL AND reaped_at IS NULL AND worker_id > $1 \
      ORDER BY worker_id \
-     LIMIT $1",
-    &[ParameterType::Int8],
+     LIMIT $2",
+    &[ParameterType::Int4, ParameterType::Int8],
 );
 
 /// Picks up to `$2` claimed (`state = 2`) attempts belonging to dead worker
@@ -120,7 +128,8 @@ static RELEASE_DEAD_WORKER_CLAIMED_ATTEMPTS: TypedStatement = TypedStatement::ne
 );
 
 /// Scans up to `$2` begun or stop-requested (`state IN (3, 5)`) attempt entries
-/// held by dead worker `$1` via the unbounded lease index.
+/// held by dead worker `$1` via the unbounded lease index, without the task
+/// runs `$3`.
 static SCAN_DEAD_WORKER_BEGUN_ATTEMPTS: TypedStatement = TypedStatement::new(
     "scan_dead_worker_begun_attempts",
     "SELECT task_run_id, workflow_run_id, state, attempt, claim_generation, route_id, \
@@ -132,23 +141,47 @@ static SCAN_DEAD_WORKER_BEGUN_ATTEMPTS: TypedStatement = TypedStatement::new(
        AND lease_until <= 'infinity'::timestamptz \
        AND worker_id = $1 \
        AND state IN (3, 5) \
+       AND task_run_id <> ALL($3::uuid[]) \
      ORDER BY lease_until, task_run_id \
      LIMIT $2",
-    &[ParameterType::Int4, ParameterType::Int8],
+    &[
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::UuidArray,
+    ],
+);
+
+/// Reads the begun or stop-requested (`state IN (3, 5)`) attempt entries of
+/// the task runs `$2` that worker `$1` holds, by their key.
+static READ_BEGUN_ATTEMPTS_OF_RUNS: TypedStatement = TypedStatement::new(
+    "read_begun_attempts_of_runs",
+    "SELECT task_run_id, workflow_run_id, state, attempt, claim_generation, route_id, \
+            task_name_id, origin, stop_cause, retention_class_id, queue_stripe, \
+            cluster_stripe, run_limit_id, limit_key_digest \
+     FROM horsies.horsies_attempt_queue \
+     WHERE task_run_id = ANY($2) \
+       AND worker_id = $1 \
+       AND state IN (3, 5) \
+     ORDER BY task_run_id",
+    &[ParameterType::Int4, ParameterType::UuidArray],
 );
 
 /// Scans up to `$2` claimed (`state = 2`) wake-ups belonging to dead worker
 /// `$1` via `horsies_wake_up_queue_claimed_by_worker` in ascending
-/// `workflow_run_id` order.
+/// `workflow_run_id` order, after the workflow run `$3`.
 static SCAN_DEAD_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::new(
     "scan_dead_worker_claimed_wake_ups",
     "SELECT workflow_run_id, retention_class_id, claim_generation, \
             route_id, queue_stripe, cluster_stripe \
      FROM horsies.horsies_wake_up_queue \
-     WHERE worker_id = $1 AND state = 2 \
+     WHERE worker_id = $1 AND state = 2 AND workflow_run_id > $3 \
      ORDER BY workflow_run_id \
      LIMIT $2",
-    &[ParameterType::Int4, ParameterType::Int8],
+    &[
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::Uuid,
+    ],
 );
 
 static REAPER_RELEASE_WAKE_UP: TypedStatement = TypedStatement::new(
@@ -177,31 +210,34 @@ static RELEASE_DEAD_WORKER_CLAIMED_WAKE_UPS: TypedStatement = TypedStatement::ne
     &[ParameterType::UuidArray, ParameterType::Int4],
 );
 
-/// Aggregates held queue and cluster permit stripes for released entries in
-/// deterministic ascending `(pool_id, stripe)` order.
-static AGGREGATE_PERMIT_RETURNS: TypedStatement = TypedStatement::new(
-    "aggregate_permit_returns",
+/// Returns the permits that released entries held (their route, queue stripe
+/// and cluster stripe) and answers how many.
+static RETURN_HELD_PERMITS: TypedStatement = TypedStatement::new(
+    "return_held_permits",
     "WITH held(route_id, queue_stripe, cluster_stripe) AS ( \
          SELECT * FROM unnest($1::int4[], $2::int2[], $3::int2[]) \
      ), \
-     raw_returns AS ( \
-         SELECT p.pool_id, h.queue_stripe AS stripe, count(*)::int4 AS returned \
-         FROM held h \
-         JOIN horsies.horsies_claim_routes r ON r.route_id = h.route_id \
-         JOIN horsies.horsies_queue_permit_pools p ON p.kind = 1 AND p.queue_id = r.queue_id \
-         WHERE h.queue_stripe IS NOT NULL \
-         GROUP BY p.pool_id, h.queue_stripe \
-         UNION ALL \
-         SELECT p.pool_id, h.cluster_stripe AS stripe, count(*)::int4 AS returned \
-         FROM held h \
-         JOIN horsies.horsies_queue_permit_pools p ON p.kind = 2 \
-         WHERE h.cluster_stripe IS NOT NULL \
-         GROUP BY p.pool_id, h.cluster_stripe \
+     permits AS MATERIALIZED ( \
+         SELECT s.pool_id, s.stripe, count(*)::int4 AS returned \
+         FROM ( \
+             SELECT p.pool_id, h.queue_stripe AS stripe \
+             FROM held h \
+             JOIN horsies.horsies_claim_routes r ON r.route_id = h.route_id \
+             JOIN horsies.horsies_queue_permit_pools p ON p.kind = 1 AND p.queue_id = r.queue_id \
+             WHERE h.queue_stripe IS NOT NULL \
+             UNION ALL \
+             SELECT p.pool_id, h.cluster_stripe AS stripe \
+             FROM held h \
+             JOIN horsies.horsies_queue_permit_pools p ON p.kind = 2 \
+             WHERE h.cluster_stripe IS NOT NULL \
+         ) s \
+         GROUP BY s.pool_id, s.stripe \
      ) \
-     SELECT pool_id, stripe, sum(returned)::int4 AS returned \
-     FROM raw_returns \
-     GROUP BY pool_id, stripe \
-     ORDER BY pool_id ASC, stripe ASC",
+     SELECT coalesce(sum(m.returned), 0)::int8 AS returned, \
+            horsies.horsies_return_permits( \
+                array_agg(m.pool_id), array_agg(m.stripe), array_agg(m.returned) \
+            ) \
+     FROM permits m",
     &[
         ParameterType::Int4Array,
         ParameterType::Int2Array,
@@ -209,16 +245,13 @@ static AGGREGATE_PERMIT_RETURNS: TypedStatement = TypedStatement::new(
     ],
 );
 
-static RETURN_PERMIT_STRIPE: TypedStatement = TypedStatement::new(
-    "return_permit_stripe",
-    "UPDATE horsies.horsies_queue_permit_stripes \
-     SET free = free + $3 \
-     WHERE pool_id = $1 AND stripe = $2",
-    &[
-        ParameterType::Int2,
-        ParameterType::Int2,
-        ParameterType::Int4,
-    ],
+/// Owes one notice for each route in `$1`: its entries wait again, and a
+/// returned permit is a capacity change.
+static OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
+    "owe_released_route_notices",
+    "SELECT horsies.horsies_owe_notice('horsies_route_' || r.route_id, r.route_id::text) \
+     FROM (SELECT DISTINCT u.route_id FROM unnest($1::int4[]) AS u(route_id) ORDER BY 1) r",
+    &[ParameterType::Int4Array],
 );
 
 static MARK_WORKER_REAPED_IF_EMPTY: TypedStatement = TypedStatement::new(
@@ -253,30 +286,32 @@ struct ObservedWorker {
     first_observed_at: Instant,
 }
 
+/// One live worker as a reaper reads it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveWorker {
+    pub worker_id: i32,
+    pub beat_count: i64,
+    /// The time that `beat_count` may stand still before the worker is dead, as
+    /// the worker registered it.
+    pub death_span: Duration,
+}
+
 /// Pure local monotonic clock tracker judging live workers stalled past
-/// `death_span` (`T_dead`).
+/// their own death span.
 ///
 /// Completely immune to PostgreSQL wall-clock steps: only changes in a
 /// worker's integer `beat_count` reset its observation timer.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct OwnerDeathTracker {
-    death_span: Duration,
     observed: BTreeMap<i32, ObservedWorker>,
 }
 
 impl OwnerDeathTracker {
-    /// Creates a tracker declaring a worker stalled once its `beat_count`
-    /// stays unchanged for at least `death_span` on the local monotonic clock.
-    pub fn new(death_span: Duration) -> Self {
-        Self {
-            death_span,
-            observed: BTreeMap::new(),
-        }
-    }
-
-    /// Configured death span (`T_dead`).
-    pub const fn death_span(&self) -> Duration {
-        self.death_span
+    /// A tracker that observed no worker yet. It takes a worker as stalled once
+    /// its `beat_count` stays unchanged for at least the death span of that
+    /// worker on the local monotonic clock.
+    pub fn new() -> Self {
+        Self::default()
     }
 
     /// Number of live peer workers currently tracked.
@@ -290,23 +325,23 @@ impl OwnerDeathTracker {
         let _removed = self.observed.remove(&worker_id);
     }
 
-    /// Feeds one live-worker snapshot (`(worker_id, beat_count)`) read at
-    /// local monotonic instant `now`, excluding `self_worker_id`.
+    /// Feeds one snapshot of the live workers read at local monotonic instant
+    /// `now`, excluding `self_worker_id`.
     ///
     /// - Updates `(beat_count, first_observed_at = now)` whenever a worker is
     ///   newly seen or its `beat_count` changed.
     /// - Prunes any worker no longer present in `live_rows`.
     /// - Returns `(worker_id, stalled_beat_count)` for every live peer whose
-    ///   `beat_count` has stayed unchanged for `>= death_span`.
+    ///   `beat_count` has stayed unchanged for at least its `death_span`.
     pub fn observe_live_workers(
         &mut self,
-        live_rows: &[(i32, i64)],
+        live_rows: &[LiveWorker],
         now: Instant,
         self_worker_id: Option<i32>,
     ) -> Vec<(i32, i64)> {
         let live_ids: HashSet<i32> = live_rows
             .iter()
-            .map(|&(worker_id, _)| worker_id)
+            .map(|live| live.worker_id)
             .filter(|&worker_id| self_worker_id != Some(worker_id))
             .collect();
         self.observed
@@ -317,13 +352,18 @@ impl OwnerDeathTracker {
         }
 
         let mut stalled = Vec::new();
-        for &(worker_id, beat_count) in live_rows {
+        for &LiveWorker {
+            worker_id,
+            beat_count,
+            death_span,
+        } in live_rows
+        {
             if self_worker_id == Some(worker_id) {
                 continue;
             }
             match self.observed.get_mut(&worker_id) {
                 Some(entry) if entry.beat_count == beat_count => {
-                    if now.saturating_duration_since(entry.first_observed_at) >= self.death_span {
+                    if now.saturating_duration_since(entry.first_observed_at) >= death_span {
                         stalled.push((worker_id, beat_count));
                     }
                 }
@@ -357,7 +397,11 @@ pub struct DeadWorkerDeclared {
 
 /// Reads all live workers (`dead_at IS NULL AND stopped_at IS NULL`), feeds `tracker` at local
 /// monotonic instant `now`, and runs the compare-and-swap death declaration
-/// for every peer stalled past `tracker.death_span()`.
+/// for every peer stalled past its own death span, each on its own.
+///
+/// Errors: the read failed; or a declaration failed: the first failure, after
+/// every stalled peer was tried. The peers declared before and after it stay
+/// declared, and the tracker keeps the peer that was not declared.
 pub async fn declare_stalled_workers_dead(
     pool: &CorePool,
     log: StatementLog,
@@ -380,61 +424,104 @@ pub async fn declare_stalled_workers_dead(
     for row in &rows {
         let worker_id: i32 = column(row, read_stmt, "worker_id")?;
         let beat_count: i64 = column(row, read_stmt, "beat_count")?;
-        live_rows.push((worker_id, beat_count));
+        let death_span: f64 = column(row, read_stmt, "death_span_seconds")?;
+        live_rows.push(LiveWorker {
+            worker_id,
+            beat_count,
+            // A span past the range of a duration holds for ever.
+            death_span: Duration::try_from_secs_f64(death_span).unwrap_or(Duration::MAX),
+        });
     }
 
     let stalled = tracker.observe_live_workers(&live_rows, now, self_worker_id);
     let mut declared = Vec::new();
+    let mut first_failure = None;
     for (worker_id, stalled_beat_count) in stalled {
-        let cas_stmt = &DECLARE_WORKER_DEAD_CAS;
-        let cas_bound = cas_stmt
-            .bind()
-            .value(&worker_id)
-            .value(&stalled_beat_count)
-            .finish();
-        log.log(cas_stmt);
-        let cas_rows = pool
-            .query(
-                CheckoutClass::Reserved,
-                &cas_bound,
-                pool.worker_parent_work_deadline(),
-            )
-            .await?;
-        if let Some(row) = first_row(cas_rows) {
-            let dead_at: DateTime<Utc> = column(&row, cas_stmt, "dead_at")?;
-            tracker.forget_worker(worker_id);
-            tracing::warn!(
-                worker_id,
-                stalled_beat_count,
-                dead_at = %dead_at,
-                "reaper declared worker {worker_id} dead at beat_count {stalled_beat_count}",
-            );
-            declared.push(DeadWorkerDeclared {
-                worker_id,
-                stalled_beat_count,
-                dead_at,
-            });
+        match declare_dead(pool, log, worker_id, stalled_beat_count).await {
+            Ok(Some(dead)) => {
+                tracker.forget_worker(worker_id);
+                declared.push(dead);
+            }
+            Ok(None) => {}
+            Err(error) if reaches_no_database(&error) => return Err(error),
+            Err(error) => {
+                let _first = first_failure.get_or_insert(error);
+            }
         }
     }
-    Ok(declared)
+    match first_failure {
+        None => Ok(declared),
+        Some(error) => Err(error),
+    }
 }
 
-/// Batch limits controlling one unreaped-worker reap pass.
+/// The compare-and-swap of one death: `None` when the worker wrote a beat, was
+/// declared dead or stopped meanwhile.
+async fn declare_dead(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    stalled_beat_count: i64,
+) -> Result<Option<DeadWorkerDeclared>, BrokerError> {
+    let statement = &DECLARE_WORKER_DEAD_CAS;
+    let bound = statement
+        .bind()
+        .value(&worker_id)
+        .value(&stalled_beat_count)
+        .finish();
+    log.log(statement);
+    let rows = pool
+        .query(
+            CheckoutClass::Reserved,
+            &bound,
+            pool.worker_parent_work_deadline(),
+        )
+        .await?;
+    let Some(row) = first_row(rows) else {
+        return Ok(None);
+    };
+    let dead_at: DateTime<Utc> = column(&row, statement, "dead_at")?;
+    tracing::warn!(
+        worker_id,
+        stalled_beat_count,
+        dead_at = %dead_at,
+        "reaper declared worker {worker_id} dead at beat_count {stalled_beat_count}",
+    );
+    Ok(Some(DeadWorkerDeclared {
+        worker_id,
+        stalled_beat_count,
+        dead_at,
+    }))
+}
+
+/// Whether `error` says that no statement reaches the database, so the next
+/// worker of a pass meets it too. Every other failure belongs to the rows of
+/// its own statement. Pure.
+fn reaches_no_database(error: &BrokerError) -> bool {
+    matches!(
+        error,
+        BrokerError::Statement(StatementFailure::NotSent {
+            cause: NotSentCause::Checkout(_) | NotSentCause::ConnectionClosed,
+            ..
+        })
+    )
+}
+
+/// The sizes of the reads and of the release transactions of a reap pass. A
+/// pass reads and releases until nothing is left, whatever the sizes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ReapWorkersOptions {
-    /// Maximum unreaped dead workers examined in one pass (`LIMIT $1` on
-    /// `horsies_workers_unreaped`).
-    pub max_workers_per_pass: i64,
-    /// Maximum queue entries processed for a single dead worker during one
-    /// pass step. Lower values bound transaction size and let a crash resume
-    /// cleanly from `horsies_workers_unreaped`.
+    /// The most unreaped dead workers that one read takes.
+    pub max_workers_per_read: i64,
+    /// The most queue entries of a dead worker that one step takes: one read,
+    /// or one release transaction of claimed attempts.
     pub max_entries_per_step: i64,
 }
 
 impl Default for ReapWorkersOptions {
     fn default() -> Self {
         Self {
-            max_workers_per_pass: DEFAULT_REAP_WORKERS,
+            max_workers_per_read: DEFAULT_REAP_WORKERS_PER_READ,
             max_entries_per_step: DEFAULT_REAP_ENTRIES_PER_STEP,
         }
     }
@@ -477,7 +564,7 @@ pub trait DeadWorkerEntryReleaser: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<u64, BrokerError>> + Send + 'a>>;
 }
 
-/// Outcome of one reap step for a single dead worker.
+/// What a pass did for a single dead worker.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct WorkerReapOutcome {
     pub worker_id: i32,
@@ -490,10 +577,79 @@ pub struct WorkerReapOutcome {
     pub reaped_at: Option<DateTime<Utc>>,
 }
 
+impl WorkerReapOutcome {
+    const fn nothing_done(worker_id: i32) -> Self {
+        Self {
+            worker_id,
+            claimed_attempts_released: 0,
+            begun_attempts_handled: 0,
+            claimed_wake_ups_released: 0,
+            permits_returned: 0,
+            workflow_versions_deleted: 0,
+            reaped_at: None,
+        }
+    }
+}
+
 /// Aggregate report of one [`reap_unreaped_workers`] pass.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReapWorkersReport {
     pub workers: Vec<WorkerReapOutcome>,
+    /// The releases that failed: their entries stay with their dead worker,
+    /// and the next pass tries them again.
+    pub failed_releases: FailedReleases,
+}
+
+/// The releases of a pass that failed for a cause of their own: how many, and
+/// the first one.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct FailedReleases {
+    count: u64,
+    first: Option<FailedRelease>,
+}
+
+/// One release that failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedRelease {
+    pub worker_id: i32,
+    /// What was not released, and why.
+    pub cause: String,
+}
+
+impl FailedReleases {
+    /// How many releases failed.
+    pub const fn count(&self) -> u64 {
+        self.count
+    }
+
+    /// The first release that failed.
+    pub const fn first(&self) -> Option<&FailedRelease> {
+        self.first.as_ref()
+    }
+
+    /// Records that the release of `entries` of the dead worker `worker_id`
+    /// failed. The pass goes on with the other entries and workers.
+    ///
+    /// Errors: `error`, when no statement reaches the database: every later
+    /// release meets it too.
+    fn record(
+        &mut self,
+        worker_id: i32,
+        entries: &str,
+        error: BrokerError,
+    ) -> Result<(), BrokerError> {
+        if reaches_no_database(&error) {
+            return Err(error);
+        }
+        self.count = self.count.saturating_add(1);
+        if self.first.is_none() {
+            self.first = Some(FailedRelease {
+                worker_id,
+                cause: format!("{entries}: {error}"),
+            });
+        }
+        Ok(())
+    }
 }
 
 impl ReapWorkersReport {
@@ -533,111 +689,282 @@ impl ReapWorkersReport {
     }
 }
 
-/// Scans `horsies_workers_unreaped` and reaps up to
-/// `options.max_workers_per_pass` dead workers, bounding each worker step to
-/// `options.max_entries_per_step` queue entries so a crash mid-reap resumes
-/// cleanly on the next pass.
+/// What the reap of every dead worker of a pass shares.
+#[derive(Clone, Copy)]
+struct Reaper<'a> {
+    pool: &'a CorePool,
+    log: StatementLog,
+    /// The most entries that one step takes, 1 or more.
+    max_entries_per_step: i64,
+    release_hook: Option<&'a dyn DeadWorkerEntryReleaser>,
+}
+
+/// Reaps every dead worker of `horsies_workers_unreaped`, in ascending worker
+/// id: its claimed attempts and wake-ups wait again, its begun attempts end
+/// through `release_hook`, and a worker that holds no entry any more is marked
+/// reaped.
+///
+/// Each worker is reaped on its own, and so is each release: one that fails is
+/// in [`ReapWorkersReport::failed_releases`] and the pass goes on. A dead worker
+/// gains no entry (its claims and its death are serial on its worker row), so
+/// the pass ends. A pass that is cut loses nothing: the next pass of any
+/// worker reads the same rows.
+///
+/// Errors: the read of the dead workers failed, or no statement reaches the
+/// database. The releases before it stay.
 pub async fn reap_unreaped_workers(
     pool: &CorePool,
     log: StatementLog,
     options: ReapWorkersOptions,
     release_hook: Option<&dyn DeadWorkerEntryReleaser>,
 ) -> Result<ReapWorkersReport, BrokerError> {
-    let worker_limit = options.max_workers_per_pass.max(1);
-    let entry_limit = options.max_entries_per_step.max(1);
+    let workers_per_read = options.max_workers_per_read.max(1);
+    let reaper = Reaper {
+        pool,
+        log,
+        max_entries_per_step: options.max_entries_per_step.max(1),
+        release_hook,
+    };
+    let mut report = ReapWorkersReport::default();
+    // The first worker id of the sequence is 1.
+    let mut after = 0;
+    loop {
+        let worker_ids = read_unreaped_workers(pool, log, after, workers_per_read).await?;
+        for &worker_id in &worker_ids {
+            let outcome = reap_dead_worker(reaper, worker_id, &mut report.failed_releases).await?;
+            report.workers.push(outcome);
+        }
+        match worker_ids.last() {
+            Some(&last) if read_was_full(worker_ids.len(), workers_per_read) => after = last,
+            Some(_) | None => return Ok(report),
+        }
+    }
+}
 
-    let scan_stmt = &SELECT_UNREAPED_WORKERS;
-    let scan_bound = scan_stmt.bind().value(&worker_limit).finish();
-    log.log(scan_stmt);
-    let worker_rows = pool
+/// Whether a read of at most `limit` rows that gave `rows` rows can have left
+/// rows behind. Pure.
+fn read_was_full(rows: usize, limit: i64) -> bool {
+    i64::try_from(rows).is_ok_and(|rows| rows >= limit)
+}
+
+/// The next `limit` unreaped dead workers after the worker id `after`.
+async fn read_unreaped_workers(
+    pool: &CorePool,
+    log: StatementLog,
+    after: i32,
+    limit: i64,
+) -> Result<Vec<i32>, BrokerError> {
+    let statement = &SELECT_UNREAPED_WORKERS;
+    let bound = statement.bind().value(&after).value(&limit).finish();
+    log.log(statement);
+    let rows = pool
         .query(
             CheckoutClass::Reserved,
-            &scan_bound,
+            &bound,
             pool.worker_parent_work_deadline(),
         )
         .await?;
-
-    let mut worker_ids = Vec::with_capacity(worker_rows.len());
-    for row in &worker_rows {
-        worker_ids.push(column::<i32>(row, scan_stmt, "worker_id")?);
+    let mut worker_ids = Vec::with_capacity(rows.len());
+    for row in &rows {
+        worker_ids.push(column::<i32>(row, statement, "worker_id")?);
     }
-
-    let mut report = ReapWorkersReport::default();
-    for worker_id in worker_ids {
-        let outcome =
-            reap_single_dead_worker(pool, log, worker_id, entry_limit, release_hook).await?;
-        report.workers.push(outcome);
-    }
-    Ok(report)
+    Ok(worker_ids)
 }
 
-async fn reap_single_dead_worker(
-    pool: &CorePool,
-    log: StatementLog,
+/// Reaps one dead worker: each kind of its entries, then the reaped mark, which
+/// matches only a worker with no entry.
+///
+/// Errors: no statement reaches the database. Every other failure is recorded
+/// in `failed` and the next part runs.
+async fn reap_dead_worker(
+    reaper: Reaper<'_>,
     worker_id: i32,
-    max_entries_per_step: i64,
-    release_hook: Option<&dyn DeadWorkerEntryReleaser>,
+    failed: &mut FailedReleases,
 ) -> Result<WorkerReapOutcome, BrokerError> {
-    let mut remaining = max_entries_per_step.max(1);
-    let mut permits_returned: u64 = 0;
+    let mut outcome = WorkerReapOutcome::nothing_done(worker_id);
+    release_claimed_attempts(reaper, &mut outcome, failed).await?;
+    settle_begun_attempts(reaper, &mut outcome, failed).await?;
+    release_claimed_wake_ups(reaper, &mut outcome, failed).await?;
+    match finalize_reaped_worker_if_empty(reaper.pool, reaper.log, worker_id).await {
+        Ok((reaped_at, workflow_versions_deleted)) => {
+            outcome.reaped_at = reaped_at;
+            outcome.workflow_versions_deleted = workflow_versions_deleted;
+        }
+        Err(error) => failed.record(worker_id, "the reaped mark", error)?,
+    }
+    Ok(outcome)
+}
 
-    // Step 1: Release claimed (state = 2) attempt entries and return their permits.
-    let (claimed_attempts_released, attempt_permits) =
-        release_claimed_attempts_batch(pool, log, worker_id, remaining).await?;
-    permits_returned = permits_returned.saturating_add(attempt_permits);
-    remaining =
-        remaining.saturating_sub(i64::try_from(claimed_attempts_released).unwrap_or(i64::MAX));
+/// Returns the claimed (`state = 2`) attempts of the dead worker to waiting,
+/// one transaction for each read, until a read finds the last of them.
+async fn release_claimed_attempts(
+    reaper: Reaper<'_>,
+    outcome: &mut WorkerReapOutcome,
+    failed: &mut FailedReleases,
+) -> Result<(), BrokerError> {
+    let worker_id = outcome.worker_id;
+    loop {
+        let released = release_claimed_attempts_batch(
+            reaper.pool,
+            reaper.log,
+            worker_id,
+            reaper.max_entries_per_step,
+        )
+        .await;
+        let batch = match released {
+            Ok(batch) => batch,
+            Err(error) => return failed.record(worker_id, "the claimed attempts", error),
+        };
+        outcome.claimed_attempts_released = outcome
+            .claimed_attempts_released
+            .saturating_add(batch.released);
+        outcome.permits_returned = outcome.permits_returned.saturating_add(batch.permits);
+        if !read_was_full(batch.read, reaper.max_entries_per_step) {
+            return Ok(());
+        }
+    }
+}
 
-    // Step 2: Handle begun / stop-requested (state IN (3, 5)) attempts via optional hook.
-    let mut begun_attempts_handled: u64 = 0;
-    if remaining > 0 {
-        let begun_entries = scan_begun_attempts_batch(pool, log, worker_id, remaining).await?;
-        if !begun_entries.is_empty() {
-            match release_hook {
-                Some(hook) => {
-                    let handled = hook
-                        .release_begun_attempts(pool, log, worker_id, &begun_entries)
-                        .await?;
-                    begun_attempts_handled = handled;
-                    remaining =
-                        remaining.saturating_sub(i64::try_from(handled).unwrap_or(i64::MAX));
-                }
-                None => {
-                    tracing::debug!(
-                        worker_id,
-                        begun_count = begun_entries.len(),
-                        "dead worker {worker_id} still holds {} begun/stop-requested attempt(s) \
-                         with no entry releaser attached; keeping reaped_at NULL",
-                        begun_entries.len(),
-                    );
-                }
+/// Hands the begun and stop-requested (`state IN (3, 5)`) attempts of the dead
+/// worker to the hook, at most [`END_BATCH_MAXIMUM`] in one call. An attempt that
+/// the hook did not end is not read again in this pass.
+async fn settle_begun_attempts(
+    reaper: Reaper<'_>,
+    outcome: &mut WorkerReapOutcome,
+    failed: &mut FailedReleases,
+) -> Result<(), BrokerError> {
+    let worker_id = outcome.worker_id;
+    let mut tried: Vec<Uuid> = Vec::new();
+    loop {
+        let scanned = scan_begun_attempts_batch(
+            reaper.pool,
+            reaper.log,
+            worker_id,
+            reaper.max_entries_per_step,
+            &tried,
+        )
+        .await;
+        let entries = match scanned {
+            Ok(entries) => entries,
+            Err(error) => return failed.record(worker_id, "the read of the begun attempts", error),
+        };
+        let Some(hook) = reaper.release_hook else {
+            if !entries.is_empty() {
+                tracing::debug!(
+                    worker_id,
+                    begun_count = entries.len(),
+                    "dead worker {worker_id} still holds {} begun/stop-requested attempt(s) \
+                     with no entry releaser attached; keeping reaped_at NULL",
+                    entries.len(),
+                );
+            }
+            return Ok(());
+        };
+        for batch in entries.chunks(END_BATCH_MAXIMUM) {
+            settle_begun_batch(reaper, hook, batch, outcome, failed).await?;
+        }
+        if !read_was_full(entries.len(), reaper.max_entries_per_step) {
+            return Ok(());
+        }
+        tried.extend(entries.iter().map(|entry| entry.task_run_id));
+    }
+}
+
+/// Ends the begun attempts in `batch` through `hook`. A batch that is refused
+/// for good is ended one attempt at a time, so one attempt that no end
+/// accepts keeps no other attempt begun.
+async fn settle_begun_batch(
+    reaper: Reaper<'_>,
+    hook: &dyn DeadWorkerEntryReleaser,
+    batch: &[DeadWorkerBegunAttempt],
+    outcome: &mut WorkerReapOutcome,
+    failed: &mut FailedReleases,
+) -> Result<(), BrokerError> {
+    let worker_id = outcome.worker_id;
+    let whole = hook
+        .release_begun_attempts(reaper.pool, reaper.log, worker_id, batch)
+        .await;
+    match whole {
+        Ok(handled) => {
+            outcome.begun_attempts_handled = outcome.begun_attempts_handled.saturating_add(handled);
+            return Ok(());
+        }
+        Err(error) if batch.len() > 1 && !error.is_retryable() && !reaches_no_database(&error) => {}
+        Err(error) => {
+            let entries = format!("{} begun attempt(s)", batch.len());
+            return failed.record(worker_id, &entries, error);
+        }
+    }
+    for entry in batch {
+        let alone = hook
+            .release_begun_attempts(
+                reaper.pool,
+                reaper.log,
+                worker_id,
+                std::slice::from_ref(entry),
+            )
+            .await;
+        match alone {
+            Ok(handled) => {
+                outcome.begun_attempts_handled =
+                    outcome.begun_attempts_handled.saturating_add(handled);
+            }
+            Err(error) => {
+                let entry = format!("the begun attempt of task run {}", entry.task_run_id);
+                failed.record(worker_id, &entry, error)?;
             }
         }
     }
+    Ok(())
+}
 
-    // Step 3: Release claimed (state = 2) wake-up entries and return their permits.
-    let mut claimed_wake_ups_released: u64 = 0;
-    if remaining > 0 {
-        let (wake_ups_released, wake_up_permits) =
-            release_claimed_wake_ups_batch(pool, log, worker_id, remaining).await?;
-        claimed_wake_ups_released = wake_ups_released;
-        permits_returned = permits_returned.saturating_add(wake_up_permits);
+/// Releases the claimed (`state = 2`) wake-ups of the dead worker, one
+/// transaction for each, in ascending run id.
+async fn release_claimed_wake_ups(
+    reaper: Reaper<'_>,
+    outcome: &mut WorkerReapOutcome,
+    failed: &mut FailedReleases,
+) -> Result<(), BrokerError> {
+    let worker_id = outcome.worker_id;
+    let mut after = Uuid::nil();
+    loop {
+        let scanned = scan_claimed_wake_ups(reaper, worker_id, after).await;
+        let claimed = match scanned {
+            Ok(claimed) => claimed,
+            Err(error) => {
+                return failed.record(worker_id, "the read of the claimed wake-ups", error)
+            }
+        };
+        for wake_up in &claimed {
+            match release_claimed_wake_up(reaper, worker_id, wake_up).await {
+                Ok(done) => {
+                    outcome.claimed_wake_ups_released = outcome
+                        .claimed_wake_ups_released
+                        .saturating_add(done.released);
+                    outcome.permits_returned =
+                        outcome.permits_returned.saturating_add(done.permits);
+                }
+                Err(error) => {
+                    let run = format!("the wake-up of workflow run {}", wake_up.workflow_run_id);
+                    failed.record(worker_id, &run, error)?;
+                }
+            }
+        }
+        match claimed.last() {
+            Some(last) if read_was_full(claimed.len(), reaper.max_entries_per_step) => {
+                after = last.workflow_run_id;
+            }
+            Some(_) | None => return Ok(()),
+        }
     }
+}
 
-    // Step 4: Finalization transaction — verify zero attempt/wake-up entries remain,
-    // then atomically mark reaped_at and delete horsies_worker_workflow_versions rows.
-    let (reaped_at, workflow_versions_deleted) =
-        finalize_reaped_worker_if_empty(pool, log, worker_id).await?;
-
-    Ok(WorkerReapOutcome {
-        worker_id,
-        claimed_attempts_released,
-        begun_attempts_handled,
-        claimed_wake_ups_released,
-        permits_returned,
-        workflow_versions_deleted,
-        reaped_at,
-    })
+/// One release transaction of claimed attempts.
+struct ClaimedAttemptsBatch {
+    /// The entries that the transaction locked.
+    read: usize,
+    released: u64,
+    permits: u64,
 }
 
 async fn release_claimed_attempts_batch(
@@ -645,7 +972,7 @@ async fn release_claimed_attempts_batch(
     log: StatementLog,
     worker_id: i32,
     limit: i64,
-) -> Result<(u64, u64), BrokerError> {
+) -> Result<ClaimedAttemptsBatch, BrokerError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_reserved(pool, &LOCK_DEAD_WORKER_CLAIMED_ATTEMPTS, deadline).await?;
     let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
@@ -656,7 +983,11 @@ async fn release_claimed_attempts_batch(
 
     if locked.is_empty() {
         tx.commit(deadline).await?;
-        return Ok((0, 0));
+        return Ok(ClaimedAttemptsBatch {
+            read: 0,
+            released: 0,
+            permits: 0,
+        });
     }
 
     let mut ids = Vec::with_capacity(locked.len());
@@ -674,7 +1005,7 @@ async fn release_claimed_attempts_batch(
     let rel_bound = rel_stmt.bind().value(&ids).value(&worker_id).finish();
     let released = execute_in(&mut tx, log, &rel_bound, deadline).await?;
 
-    let permits = return_permit_stripes_in_tx(
+    let permits = return_held_permits_in(
         &mut tx,
         log,
         &route_ids,
@@ -683,9 +1014,14 @@ async fn release_claimed_attempts_batch(
         deadline,
     )
     .await?;
+    owe_route_notices_in(&mut tx, log, &route_ids, deadline).await?;
 
     tx.commit(deadline).await?;
-    Ok((released, permits))
+    Ok(ClaimedAttemptsBatch {
+        read: locked.len(),
+        released,
+        permits,
+    })
 }
 
 async fn scan_begun_attempts_batch(
@@ -693,9 +1029,15 @@ async fn scan_begun_attempts_batch(
     log: StatementLog,
     worker_id: i32,
     limit: i64,
+    without: &[Uuid],
 ) -> Result<Vec<DeadWorkerBegunAttempt>, BrokerError> {
     let stmt = &SCAN_DEAD_WORKER_BEGUN_ATTEMPTS;
-    let bound = stmt.bind().value(&worker_id).value(&limit).finish();
+    let bound = stmt
+        .bind()
+        .value(&worker_id)
+        .value(&limit)
+        .value(&without)
+        .finish();
     log.log(stmt);
     let rows = pool
         .query(
@@ -705,8 +1047,40 @@ async fn scan_begun_attempts_batch(
         )
         .await?;
 
+    begun_attempts_of_rows(&rows, stmt, worker_id)
+}
+
+/// The begun and stop-requested attempt entries of the task runs `runs` that
+/// `worker_id` holds. Reads only.
+///
+/// Errors: [`BrokerError`] when the statement or the decode of a row failed.
+pub(crate) async fn read_begun_attempts_of_runs(
+    pool: &CorePool,
+    log: StatementLog,
+    worker_id: i32,
+    runs: &[Uuid],
+) -> Result<Vec<DeadWorkerBegunAttempt>, BrokerError> {
+    let stmt = &READ_BEGUN_ATTEMPTS_OF_RUNS;
+    let bound = stmt.bind().value(&worker_id).value(&runs).finish();
+    log.log(stmt);
+    let rows = pool
+        .query(
+            CheckoutClass::Reserved,
+            &bound,
+            pool.worker_parent_work_deadline(),
+        )
+        .await?;
+    begun_attempts_of_rows(&rows, stmt, worker_id)
+}
+
+/// The begun attempts in `rows` of the statement `stmt`, held by `worker_id`.
+fn begun_attempts_of_rows(
+    rows: &[Row],
+    stmt: &TypedStatement,
+    worker_id: i32,
+) -> Result<Vec<DeadWorkerBegunAttempt>, BrokerError> {
     let mut entries = Vec::with_capacity(rows.len());
-    for row in &rows {
+    for row in rows {
         entries.push(DeadWorkerBegunAttempt {
             task_run_id: column(row, stmt, "task_run_id")?,
             workflow_run_id: column(row, stmt, "workflow_run_id")?,
@@ -728,42 +1102,55 @@ async fn scan_begun_attempts_batch(
     Ok(entries)
 }
 
-async fn release_claimed_wake_ups_batch(
-    pool: &CorePool,
-    log: StatementLog,
+/// One claimed wake-up entry of a dead worker.
+struct DeadWorkerClaimedWakeUp {
+    workflow_run_id: Uuid,
+    retention_class_id: i16,
+    claim_generation: i64,
+    route_id: i32,
+    queue_stripe: Option<i16>,
+    cluster_stripe: Option<i16>,
+}
+
+/// What the release of one claimed wake-up did.
+struct WakeUpReleased {
+    /// The entries released: 1, or 0 when the entry left the dead worker
+    /// meanwhile or the release answered `QUARANTINED` or `DEFECT`.
+    released: u64,
+    permits: u64,
+}
+
+/// The next claimed wake-ups of the dead worker after the run `after`.
+async fn scan_claimed_wake_ups(
+    reaper: Reaper<'_>,
     worker_id: i32,
-    limit: i64,
-) -> Result<(u64, u64), BrokerError> {
-    let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_reserved(pool, &SCAN_DEAD_WORKER_CLAIMED_WAKE_UPS, deadline).await?;
-
-    let scan_stmt = &SCAN_DEAD_WORKER_CLAIMED_WAKE_UPS;
-    let scan_bound = scan_stmt.bind().value(&worker_id).value(&limit).finish();
-    let scanned = crate::broker::core_rows::query_on(&mut conn, log, &scan_bound, deadline).await?;
-
-    if scanned.is_empty() {
-        return Ok((0, 0));
-    }
-
-    let mut total_released: u64 = 0;
-    let mut total_permits: u64 = 0;
-
-    for row in &scanned {
-        let workflow_run_id: Uuid = column(row, scan_stmt, "workflow_run_id")?;
-        let retention_class_id: i16 = column(row, scan_stmt, "retention_class_id")?;
-        let claim_generation: Option<i64> = column(row, scan_stmt, "claim_generation")?;
-        let route_id: i32 = column(row, scan_stmt, "route_id")?;
-        let queue_stripe: Option<i16> = column(row, scan_stmt, "queue_stripe")?;
-        let cluster_stripe: Option<i16> = column(row, scan_stmt, "cluster_stripe")?;
-
-        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
-        tx.watch_spans(workflow_run_id, retention_class_id);
-
+    after: Uuid,
+) -> Result<Vec<DeadWorkerClaimedWakeUp>, BrokerError> {
+    let statement = &SCAN_DEAD_WORKER_CLAIMED_WAKE_UPS;
+    let bound = statement
+        .bind()
+        .value(&worker_id)
+        .value(&reaper.max_entries_per_step)
+        .value(&after)
+        .finish();
+    reaper.log.log(statement);
+    let rows = reaper
+        .pool
+        .query(
+            CheckoutClass::Reserved,
+            &bound,
+            reaper.pool.worker_parent_work_deadline(),
+        )
+        .await?;
+    let mut claimed = Vec::with_capacity(rows.len());
+    for row in &rows {
+        let workflow_run_id: Uuid = column(row, statement, "workflow_run_id")?;
+        let claim_generation: Option<i64> = column(row, statement, "claim_generation")?;
         // A claimed entry holds its generation (CHECK
         // horsies_wake_up_queue_generation_by_state).
-        let Some(gen_id) = claim_generation else {
+        let Some(claim_generation) = claim_generation else {
             return Err(RowDecodeError::Shape {
-                statement: scan_stmt.name(),
+                statement: statement.name(),
                 reason: format!(
                     "the claimed wake-up entry of workflow run {workflow_run_id} has no claim \
                      generation"
@@ -771,89 +1158,113 @@ async fn release_claimed_wake_ups_batch(
             }
             .into());
         };
-        let status = {
-            let rel_rows = query_in(
-                &mut tx,
-                log,
-                &REAPER_RELEASE_WAKE_UP
-                    .bind()
-                    .value(&workflow_run_id)
-                    .value(&retention_class_id)
-                    .value(&worker_id)
-                    .value(&gen_id)
-                    .finish(),
-                deadline,
-            )
-            .await?;
-            // A select of one function call: one row always.
-            let raw: String = column(
-                &one_row(rel_rows, &REAPER_RELEASE_WAKE_UP)?,
-                &REAPER_RELEASE_WAKE_UP,
-                "status",
-            )?;
-            decode_release_outcome(REAPER_RELEASE_WAKE_UP.name(), &raw)?
-        };
-
-        match status {
-            WakeUpReleaseOutcome::Released
-            | WakeUpReleaseOutcome::Suspended
-            | WakeUpReleaseOutcome::AlreadyEnded => {
-                tx.commit(deadline).await?;
-                total_released = total_released.saturating_add(1);
-                let returned_here =
-                    u64::from(queue_stripe.is_some()) + u64::from(cluster_stripe.is_some());
-                total_permits = total_permits.saturating_add(returned_here);
-            }
-            WakeUpReleaseOutcome::RunAbsent => {
-                // Synthetic or purged-leaf queue entry without a backing run row:
-                // release the queue entry back to state 1 and return its permits directly.
-                let ids = vec![workflow_run_id];
-                let released = execute_in(
-                    &mut tx,
-                    log,
-                    &RELEASE_DEAD_WORKER_CLAIMED_WAKE_UPS
-                        .bind()
-                        .value(&ids)
-                        .value(&worker_id)
-                        .finish(),
-                    deadline,
-                )
-                .await?;
-                let permits = if released > 0 {
-                    return_permit_stripes_in_tx(
-                        &mut tx,
-                        log,
-                        &[route_id],
-                        &[queue_stripe],
-                        &[cluster_stripe],
-                        deadline,
-                    )
-                    .await?
-                } else {
-                    0
-                };
-                tx.commit(deadline).await?;
-                total_released = total_released.saturating_add(released);
-                total_permits = total_permits.saturating_add(permits);
-            }
-            // Not counted as a release of this pass: another claim holds the
-            // entry or it is gone; `QUARANTINED` and `DEFECT` keep what the
-            // release function wrote.
-            WakeUpReleaseOutcome::Quarantined
-            | WakeUpReleaseOutcome::LostClaim
-            | WakeUpReleaseOutcome::WakeUpAbsent
-            | WakeUpReleaseOutcome::Defect => {
-                tx.commit(deadline).await?;
-            }
-        }
+        claimed.push(DeadWorkerClaimedWakeUp {
+            workflow_run_id,
+            retention_class_id: column(row, statement, "retention_class_id")?,
+            claim_generation,
+            route_id: column(row, statement, "route_id")?,
+            queue_stripe: column(row, statement, "queue_stripe")?,
+            cluster_stripe: column(row, statement, "cluster_stripe")?,
+        });
     }
-
-    Ok((total_released, total_permits))
+    Ok(claimed)
 }
 
-/// Returns held queue and cluster permit stripes inside `tx` in deterministic
-/// ascending `(pool_id, stripe)` order.
-async fn return_permit_stripes_in_tx(
+/// Releases one claimed wake-up in a transaction of its own.
+///
+/// Errors: a failed statement; nothing of the release committed, unless the
+/// commit has an unknown outcome.
+async fn release_claimed_wake_up(
+    reaper: Reaper<'_>,
+    worker_id: i32,
+    wake_up: &DeadWorkerClaimedWakeUp,
+) -> Result<WakeUpReleased, BrokerError> {
+    let Reaper { pool, log, .. } = reaper;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_reserved(pool, &REAPER_RELEASE_WAKE_UP, deadline).await?;
+    let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
+    tx.watch_spans(wake_up.workflow_run_id, wake_up.retention_class_id);
+
+    let release = REAPER_RELEASE_WAKE_UP
+        .bind()
+        .value(&wake_up.workflow_run_id)
+        .value(&wake_up.retention_class_id)
+        .value(&worker_id)
+        .value(&wake_up.claim_generation)
+        .finish();
+    let answered = query_in(&mut tx, log, &release, deadline).await?;
+    // A select of one function call: one row always.
+    let status: String = column(
+        &one_row(answered, &REAPER_RELEASE_WAKE_UP)?,
+        &REAPER_RELEASE_WAKE_UP,
+        "status",
+    )?;
+    let done = match decode_release_outcome(REAPER_RELEASE_WAKE_UP.name(), &status)? {
+        WakeUpReleaseOutcome::Released
+        | WakeUpReleaseOutcome::Suspended
+        | WakeUpReleaseOutcome::AlreadyEnded => WakeUpReleased {
+            released: 1,
+            permits: u64::from(wake_up.queue_stripe.is_some())
+                + u64::from(wake_up.cluster_stripe.is_some()),
+        },
+        WakeUpReleaseOutcome::RunAbsent => {
+            release_wake_up_of_absent_run_in(&mut tx, log, worker_id, wake_up, deadline).await?
+        }
+        // Not counted as a release of this pass: another claim holds the
+        // entry or it is gone; `QUARANTINED` and `DEFECT` keep what the
+        // release function wrote.
+        WakeUpReleaseOutcome::Quarantined
+        | WakeUpReleaseOutcome::LostClaim
+        | WakeUpReleaseOutcome::WakeUpAbsent
+        | WakeUpReleaseOutcome::Defect => WakeUpReleased {
+            released: 0,
+            permits: 0,
+        },
+    };
+    tx.commit(deadline).await?;
+    Ok(done)
+}
+
+/// Returns the entry of a wake-up whose run row is absent (a synthetic entry,
+/// or one whose leaf was purged) to waiting, with its permits and its notice.
+async fn release_wake_up_of_absent_run_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    worker_id: i32,
+    wake_up: &DeadWorkerClaimedWakeUp,
+    deadline: WorkDeadline,
+) -> Result<WakeUpReleased, BrokerError> {
+    let ids = [wake_up.workflow_run_id];
+    let ids: &[Uuid] = &ids;
+    let release = RELEASE_DEAD_WORKER_CLAIMED_WAKE_UPS
+        .bind()
+        .value(&ids)
+        .value(&worker_id)
+        .finish();
+    let released = execute_in(tx, log, &release, deadline).await?;
+    if released == 0 {
+        return Ok(WakeUpReleased {
+            released: 0,
+            permits: 0,
+        });
+    }
+    let permits = return_held_permits_in(
+        tx,
+        log,
+        &[wake_up.route_id],
+        &[wake_up.queue_stripe],
+        &[wake_up.cluster_stripe],
+        deadline,
+    )
+    .await?;
+    owe_route_notices_in(tx, log, &[wake_up.route_id], deadline).await?;
+    Ok(WakeUpReleased { released, permits })
+}
+
+/// Returns the queue and cluster permits that released entries held, inside
+/// `tx`: entry `i` has the route `route_ids[i]` and the stripes at `i`. Answers
+/// how many.
+async fn return_held_permits_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     route_ids: &[i32],
@@ -866,33 +1277,28 @@ async fn return_permit_stripes_in_tx(
     if !has_any_permit {
         return Ok(0);
     }
-
-    let agg_stmt = &AGGREGATE_PERMIT_RETURNS;
-    let agg_bound = agg_stmt
+    let statement = &RETURN_HELD_PERMITS;
+    let bound = statement
         .bind()
         .value(&route_ids)
         .value(&queue_stripes)
         .value(&cluster_stripes)
         .finish();
-    let agg_rows = query_in(tx, log, &agg_bound, deadline).await?;
+    let row = one_row(query_in(tx, log, &bound, deadline).await?, statement)?;
+    let returned: i64 = column(&row, statement, "returned")?;
+    Ok(count_column(statement.name(), "returned", returned)?)
+}
 
-    let mut total_returned: u64 = 0;
-    let ret_stmt = &RETURN_PERMIT_STRIPE;
-    for row in &agg_rows {
-        let pool_id: i16 = column(row, agg_stmt, "pool_id")?;
-        let stripe: i16 = column(row, agg_stmt, "stripe")?;
-        let returned: i32 = column(row, agg_stmt, "returned")?;
-        let ret_bound = ret_stmt
-            .bind()
-            .value(&pool_id)
-            .value(&stripe)
-            .value(&returned)
-            .finish();
-        let _updated = execute_in(tx, log, &ret_bound, deadline).await?;
-        let returned: u64 = count_column(agg_stmt.name(), "returned", returned)?;
-        total_returned = total_returned.saturating_add(returned);
-    }
-    Ok(total_returned)
+/// Owes the claim wake of each route in `route_ids` inside `tx`.
+async fn owe_route_notices_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    route_ids: &[i32],
+    deadline: WorkDeadline,
+) -> Result<(), BrokerError> {
+    let bound = OWE_ROUTE_NOTICES.bind().value(&route_ids).finish();
+    let _owed = query_in(tx, log, &bound, deadline).await?;
+    Ok(())
 }
 
 /// Atomically verifies zero attempt/wake-up entries remain for `worker_id`,

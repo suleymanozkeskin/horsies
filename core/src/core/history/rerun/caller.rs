@@ -27,7 +27,7 @@ use crate::broker::core_rows::{one_row, RowDecodeError};
 use crate::core::defaults::{BATCH_ITEM_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::db::{
     NotSentCause, ParameterBinder, ParameterType, Row, StatementFailure, Transaction,
-    TypedStatement, UnknownOutcomeCause, WorkDeadline,
+    TypedStatement, UnknownOutcomeCause, WorkDeadline, IN_FAILED_SQL_TRANSACTION,
 };
 
 /// The types a caller statement binds and reads: built-in PostgreSQL types
@@ -778,6 +778,20 @@ impl std::fmt::Display for SqlStateCode {
     }
 }
 
+/// The stored form is the five characters.
+impl serde::Serialize for SqlStateCode {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for SqlStateCode {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        Self::parse(&text).map_err(serde::de::Error::custom)
+    }
+}
+
 /// What a driver error says about SQLSTATE.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SqlStateOf {
@@ -893,11 +907,12 @@ impl CallerTransaction for OwnTransaction<'_, '_> {
 }
 
 /// The SQLSTATE of a statement failure that carries a server error; a lost,
-/// closed or discarded connection is `ConnectionLost`. The
-/// `NotSentCause::TransactionAborted` and `NotSentCause::Checkout` arms are
-/// `NotADatabaseError` by design: a transaction that is open and running
-/// this statement has passed its checkout and is not yet aborted, so they
-/// do not occur mid-transaction.
+/// closed or discarded connection is `ConnectionLost`. A statement that the
+/// core did not send because the transaction is aborted has the SQLSTATE that
+/// the server gives such a statement: the body of a database step can go on
+/// after a failed statement or a refused call. The `NotSentCause::Checkout`
+/// arm is `NotADatabaseError` by design: a transaction that runs this
+/// statement has passed its checkout.
 fn failure_sql_state(failure: &StatementFailure) -> SqlStateOf {
     let database = |code: &str| SqlStateOf::of_database_error_code(Some(code));
     match failure {
@@ -923,6 +938,10 @@ fn failure_sql_state(failure: &StatementFailure) -> SqlStateOf {
             cause: NotSentCause::ConnectionClosed | NotSentCause::ConnectionDiscarded,
             ..
         } => SqlStateOf::ConnectionLost,
+        StatementFailure::NotSent {
+            cause: NotSentCause::TransactionAborted { .. },
+            ..
+        } => database(IN_FAILED_SQL_TRANSACTION),
         StatementFailure::OutcomeUnknown {
             cause:
                 UnknownOutcomeCause::DriverFailed(_)
@@ -931,7 +950,7 @@ fn failure_sql_state(failure: &StatementFailure) -> SqlStateOf {
             ..
         }
         | StatementFailure::NotSent {
-            cause: NotSentCause::Checkout(_) | NotSentCause::TransactionAborted { .. },
+            cause: NotSentCause::Checkout(_),
             ..
         } => SqlStateOf::NotADatabaseError,
     }
@@ -1144,15 +1163,38 @@ pub(crate) fn caller_transaction(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OwedAtCommit {
     /// The statements owe notices (`horsies_owe_notice`) in the caller's
-    /// transaction `0`: the doorbells of the task runs that they wrote, or
-    /// the relay notice of the command that they held. A drain sends them
-    /// after its commit.
+    /// transaction `0`: the doorbells of the runs that they wrote, the
+    /// arrival of a limited run ([`RunsToArrive`]), or the
+    /// relay notice of the command that they held. A drain sends them after
+    /// its commit.
     Notices(CallerTransactionId),
     /// The statements owe no notice in `horsies_notice_outbox`: they wrote
-    /// no task run that a doorbell announces and held no command, or they
-    /// wrote an outbox row of a separate app database, whose relay wakes by
-    /// its own notice or poll.
+    /// no run that a notice announces and held no command, or they wrote an
+    /// outbox row of a separate app database, whose relay wakes by its own
+    /// notice or poll.
     Nothing,
+}
+
+/// Whether the statements wrote a limited run that a worker arrives at its run
+/// limit (state 7): a run of a caller's transaction, which takes no place of
+/// its limit before the commit, or a delayed run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RunsToArrive {
+    /// They did. The transaction owes the notice of an arrival: a worker reads
+    /// the due time of the run at it, and arrives the run when it is due.
+    SomeWait,
+    /// They did not.
+    NoneWaits,
+}
+
+impl RunsToArrive {
+    /// Of `runs_in_state_7`, the written runs that wait for their arrival. Pure.
+    pub(crate) fn among<R>(mut runs_in_state_7: impl Iterator<Item = R>) -> Self {
+        match runs_in_state_7.next() {
+            Some(_first) => Self::SomeWait,
+            None => Self::NoneWaits,
+        }
+    }
 }
 
 /// The answer of a call in a transaction that the caller owns, with what
@@ -1200,6 +1242,7 @@ impl<T> CallerCommit<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::db::AbortedBy;
 
     /// A SQLSTATE is five digits or uppercase letters; anything else is
     /// refused, and the class is the first two characters.
@@ -1269,6 +1312,27 @@ mod tests {
             assert_eq!(
                 <OwnTransaction<'_, '_> as CallerTransaction>::sql_state(&error),
                 SqlStateOf::ConnectionLost
+            );
+        }
+    }
+
+    /// The transaction of a database step: a statement that the core does not
+    /// send because the transaction is aborted answers as PostgreSQL answers a
+    /// statement of an aborted transaction.
+    #[test]
+    fn own_transaction_aborted_before_has_the_sqlstate_of_the_server() {
+        let refused_statement = AbortedBy::Statement {
+            name: "earlier",
+            state: SqlStateOf::of_database_error_code(Some("23505")),
+        };
+        for by in [refused_statement, AbortedBy::RefusedCall] {
+            let error = OwnTransactionError::Statement(StatementFailure::NotSent {
+                statement: "s",
+                cause: NotSentCause::TransactionAborted { by },
+            });
+            assert_eq!(
+                <OwnTransaction<'_, '_> as CallerTransaction>::sql_state(&error),
+                SqlStateOf::of_database_error_code(Some("25P02"))
             );
         }
     }

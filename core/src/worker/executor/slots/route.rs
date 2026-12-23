@@ -5,6 +5,9 @@
 //! - A shared class that the worker runs no children for is claimed into the
 //!   `ISOLATED` budget when the worker runs isolated children: a task may get
 //!   more isolation than its row asks, never less.
+//! - A worker with shared children only starts one isolated child while
+//!   `ISOLATED` rows wait: they have a budget, and the shared classes that it
+//!   has no children for do not use it.
 //! - Any other class is not served.
 //!
 //! The budget that claimed a row decides the child kind. A shared row needs
@@ -42,6 +45,8 @@ use crate::worker::retry::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildrenOfClass {
     Runs,
+    /// The worker starts one child of the class while work of the class waits.
+    OnDemand,
     None,
 }
 
@@ -81,6 +86,34 @@ impl ClaimPlan {
         }
     }
 
+    /// This plan for a worker that starts one isolated child on demand: the
+    /// `ISOLATED` rows have a budget. A shared class with no children stays not
+    /// served. Pure.
+    pub fn with_isolated_on_demand(self) -> Self {
+        Self {
+            isolated: ChildrenOfClass::OnDemand,
+            ..self
+        }
+    }
+
+    /// Whether the isolated child of the worker starts on demand. Pure.
+    pub fn starts_isolated_on_demand(self) -> bool {
+        match self.isolated {
+            ChildrenOfClass::OnDemand => true,
+            ChildrenOfClass::Runs | ChildrenOfClass::None => false,
+        }
+    }
+
+    /// The classes whose rows the worker claims ahead of its free seats, in the
+    /// order of [`ExecutionMode::ALL`]: every served class but the `ISOLATED`
+    /// one of an on-demand child, which has no process to wait for. Pure.
+    pub fn claimed_ahead_classes(self) -> Vec<ExecutionMode> {
+        self.served_classes()
+            .into_iter()
+            .filter(|class| self.children_of(*class) != ChildrenOfClass::OnDemand)
+            .collect()
+    }
+
     fn children_of(self, class: ExecutionMode) -> ChildrenOfClass {
         match class {
             ExecutionMode::Isolated => self.isolated,
@@ -92,7 +125,9 @@ impl ClaimPlan {
     /// The budget that claims rows of `class`.
     pub fn route(self, class: ExecutionMode) -> ClaimRoute {
         match (self.children_of(class), class, self.isolated) {
-            (ChildrenOfClass::Runs, _, _) => ClaimRoute::ServedBy(class),
+            (ChildrenOfClass::Runs | ChildrenOfClass::OnDemand, _, _) => {
+                ClaimRoute::ServedBy(class)
+            }
             (ChildrenOfClass::None, ExecutionMode::Isolated, _) => ClaimRoute::NotServed,
             (
                 ChildrenOfClass::None,
@@ -102,7 +137,7 @@ impl ClaimPlan {
             (
                 ChildrenOfClass::None,
                 ExecutionMode::SharedAsync | ExecutionMode::SharedThread,
-                ChildrenOfClass::None,
+                ChildrenOfClass::OnDemand | ChildrenOfClass::None,
             ) => ClaimRoute::NotServed,
         }
     }
@@ -111,7 +146,7 @@ impl ClaimPlan {
     pub fn budgets(self) -> Vec<ExecutionMode> {
         ExecutionMode::ALL
             .into_iter()
-            .filter(|class| self.children_of(*class) == ChildrenOfClass::Runs)
+            .filter(|class| self.children_of(*class) != ChildrenOfClass::None)
             .collect()
     }
 
@@ -170,7 +205,9 @@ pub fn unserved_classes_line(plan: ClaimPlan) -> Option<String> {
     }
 }
 
-/// The deadline an isolated parent holds for a task.
+/// The deadline an isolated parent holds for a task. When it passes, the body
+/// gets a stop request and has the cancel grace of the task to stop; then the
+/// parent kills the child.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IsolatedDeadline {
     NoDeadline,
@@ -179,12 +216,13 @@ pub enum IsolatedDeadline {
 
 /// What an isolated parent does when the run of its child has not ended
 /// after the operator cancel that it sent. The deadline of the run stays a
-/// bound: the parent kills at the earlier of the deadline and the end of
-/// the grace.
+/// bound: the parent kills at the end of the grace after the cancel, and at
+/// the end of the grace after the deadline at the latest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum IsolatedCancelStop {
-    /// No kill for the cancel: the run ends when its code returns, or at
-    /// its deadline.
+    /// No kill for the cancel: the run ends when its code returns, or at the
+    /// end of the grace after its deadline. That grace is the default one of a
+    /// task (`DEFAULT_CANCEL_GRACE_MICROS`).
     CooperativeOnly,
     /// Kill the child this long after the cancel was sent, when the run has
     /// not ended.
@@ -202,7 +240,7 @@ impl IsolatedCancelStop {
 }
 
 /// What an isolated parent does after it sent the stop of a run whose claim
-/// is lost. The deadline of the run stays a bound. Unlike an operator
+/// is lost. Unlike an operator
 /// cancel, a lost claim always ends in a kill when the run does not end:
 /// another attempt may run the task, so the overlap is bounded by the
 /// declared grace, or there is none.

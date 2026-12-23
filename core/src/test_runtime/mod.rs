@@ -6,8 +6,9 @@
 //! test injects: a crash point, a lost reply, a lost worker. It claims,
 //! begins and ends every attempt and every wake-up through the production
 //! coordinator, claim passes, end path and workflow engines
-//! ([`engine::Worker`]); the body of an attempt runs in this process, in
-//! place of a child process.
+//! ([`engine::Worker`]). The body of an attempt runs on the seat of a child, by
+//! the code of the child host; the child lives in this process, on a tokio
+//! runtime of its own ([`attempts`]). A timeout and a grace pass in real time.
 //!
 //! - `TestRuntime::app` is a full client ([`ClientCore`]) on the same
 //!   database. Every call of it passes the one fault seam of `dispatch`, so
@@ -31,11 +32,15 @@
     clippy::unused_result_ok
 )]
 
+mod attempts;
 pub mod bodies;
 mod clock;
 mod connection;
 mod crash;
+mod day_ranges;
 mod engine;
+#[cfg(test)]
+mod failed_step_tests;
 mod faults;
 #[cfg(test)]
 mod feed_tests;
@@ -64,7 +69,7 @@ pub(crate) use crash::{crash_site, current_crash_plan, is_crash_payload, with_cr
 pub use crash::{CrashPlan, CrashPoint, CrashUnwind};
 pub use stepping::StepError;
 
-use bodies::OverridableDatabaseStep;
+use bodies::{overridable_task, OverridableDatabaseStep};
 pub use connection::ConnectionRefused;
 use connection::{plan_of, DirectConnection};
 pub use engine::WorkerBootRefused;
@@ -90,7 +95,6 @@ use crate::client::{
     CallForm, ClientConfigData, ClientCore, FaultSeam, IdClock, LogFormat, MetricsPort,
     OtlpEndpoint, SendsAndStarts, TelemetrySettings, WorkerChoice,
 };
-use crate::core::config::app_databases::AppDatabasesManifest;
 use crate::core::config::queue::DEFAULT_QUEUE_PRIORITY;
 use crate::core::config::recovery::{WAKE_UP_CRASH_LIMIT_MAX, WAKE_UP_CRASH_LIMIT_MIN};
 use crate::core::PostgresConfig;
@@ -325,8 +329,7 @@ fn client_config_of(
         database: crate::client::DatabaseSettings::with_defaults(
             crate::manifest::core_database_url(url),
         ),
-        app_databases: AppDatabasesManifest::try_from(BTreeMap::new())
-            .unwrap_or_else(|_| panic!("no app database is a valid set")),
+        app_databases: BTreeMap::new(),
         worker: WorkerChoice::NoWorker,
         scheduler: SchedulerSettings::NoScheduler,
         telemetry: TelemetrySettings {
@@ -360,6 +363,19 @@ fn wrap_database_steps(
         let wrapped = OverridableDatabaseStep::new(&task.name, registered, stand_ins.clone());
         parts.database_steps.insert(name, Arc::new(wrapped));
     }
+}
+
+/// Wraps the body of each task of `parts`, so that a stand-in of the test
+/// comes first where a queued attempt or an inline step runs the task.
+fn wrap_tasks(parts: &mut AppCodeParts, stand_ins: &StandIns) {
+    let mut wrapped = crate::core::TaskRegistry::new();
+    for (name, registered) in parts.tasks.iter() {
+        let body = overridable_task(name, registered, stand_ins);
+        if let Err(refused) = wrapped.register(name, body) {
+            unreachable!("a registry holds each name once: {refused}");
+        }
+    }
+    parts.tasks = wrapped;
 }
 
 impl TestRuntime {
@@ -416,6 +432,7 @@ impl TestRuntime {
             lost_replies: LostReplyTable::default(),
             engine: tokio::sync::Mutex::new(EngineState { worker }),
             boot: BootFacts {
+                family: checked.family(),
                 plan: Arc::clone(&plan),
                 url: url.clone(),
                 definitions: Arc::clone(&definitions),
@@ -609,10 +626,9 @@ impl TestRuntime {
         let code = self.current_code();
         let stepper = stepping::Stepper {
             worker: &state.worker,
-            stand_ins: &self.stand_ins,
             code: &code,
             shared: &self.shared,
-            attempt_app: self.app.attempt_app(),
+            app_facts: self.app.attempt_app_facts(),
         };
         let outcome = crash::run_with_plan(self.shared.crash.clone(), stepper.step()).await;
         match outcome {
@@ -738,8 +754,8 @@ struct CheckedInputs {
     workflows: WorkflowCode,
 }
 
-/// Wraps the database step bodies of `inputs`, checks them as the inputs of
-/// a client on `url`, and keeps the parts that a deploy needs.
+/// Wraps the task bodies and the database step bodies of `inputs`, checks them
+/// as the inputs of a client on `url`, and keeps the parts that a deploy needs.
 ///
 /// Errors: [`TestRuntimeError::InvalidConfig`] with the problems of the check.
 fn checked_inputs_of(
@@ -758,6 +774,7 @@ fn checked_inputs_of(
         record_unions,
     } = inputs;
     wrap_database_steps(&mut code, &definitions, stand_ins);
+    wrap_tasks(&mut code, stand_ins);
     let kit = CodeKit::of(&code);
     let workflows = code.workflows.clone();
     let checked = check_client(ClientInputs {
@@ -938,8 +955,18 @@ mod app_tests;
 #[cfg(test)]
 mod crash_tests;
 #[cfg(test)]
+mod inline_step_app_tests;
+#[cfg(test)]
+mod limit_deadline_tests;
+#[cfg(test)]
 mod lost_reply_tests;
 #[cfg(test)]
+mod parity_tests;
+#[cfg(test)]
 mod replay_tests;
+#[cfg(test)]
+mod seat_tests;
+#[cfg(test)]
+mod start_time_tests;
 #[cfg(test)]
 mod tests;

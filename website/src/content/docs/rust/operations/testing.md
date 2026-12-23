@@ -9,7 +9,8 @@ tags: [rust, testing, TestRuntime, TestSettings, CrashPoint, CallName, check]
 
 `TestRuntime::run(definitions, settings, async |rt| { .. }).await` runs the engine in the test process on a real
 PostgreSQL test database. It has a clock that the test moves and fault switches. The task bodies run in the test
-process, with no child process.
+process, with no child process. A body has the timeout, the stop request and the cancel grace that a worker gives it, and
+these times pass in real time, not on the test clock.
 
 ## A Test of a Task
 
@@ -70,10 +71,11 @@ async fn greet_returns_a_greeting() -> Result<(), Box<dyn std::error::Error>> {
 - `rt.app()` is a `&Client`. Send, start, signal, wait and read on it as in production; each call has a `give_up_after` bound from the settings.
 - `rt.run_until_idle(max_steps)` runs every due item, 1 to 1,000,000 steps. `rt.step().await` runs one due item and answers `TestStep::StepRan` or `TestStep::NothingDue`.
 - `rt.clock().advance(by).await` moves the database clock; due timers fire at the next step. `rt.clock().now()` reads it.
+- A jump over more than one due time is an outage of the fleet: nothing ran between, and the next step sees every time as passed. A jump of three hours over a wait of one hour and a run deadline of two hours ends the run by its deadline. To see each time answered in its turn, move the clock in parts and run the due items after each part.
 
 ## Faults and Stand-Ins
 
-- `rt.crash_at(CrashPoint::ChildProcessDiesInBody)` makes the next pass that reaches the point die as a process crash would; a fresh worker recovers. Other points include `AfterSendCommit`, `AfterClaimCommit`, `AfterBeginCommit`, `BeforeEndCommit`, `AfterEndCommit`, the wake-up commits and `AfterQuarantineCommit`. See `CrashPoint`.
+- `rt.crash_at(CrashPoint::ChildProcessDiesInBody)` makes the next pass that reaches the point die as a process crash would; a fresh worker recovers. At this point the body runs to its end first, then its child process dies: the attempt is lost, the effects of the body stay, and a retry makes them again. `CrashPoint::ChildProcessDiesInWakeUp` lets the child process of a wake-up die before the wake-up commits its end. The wake-up runs again, and the run is quarantined at the wake-up crash limit of the runtime. Other points include `AfterSendCommit`, `AfterClaimCommit`, `AfterBeginCommit`, `BeforeEndCommit`, `AfterEndCommit`, the wake-up commits and `AfterQuarantineCommit`. See `CrashPoint`.
 - `rt.lose_worker().await` loses the worker with its claims. The next step recovers as a new worker.
 - `rt.lose_next_reply(CallName::Send)` commits the next call and loses its reply. The library repairs it inside the call. `rt.lose_reply_until_give_up(CallName::Send)` loses every reply until `give_up_after` passes; the app sees the `Maybe` outcome.
 - `rt.with_body::<Task, _, _>(stand_in)` replaces a task body in this runtime with a stand-in closure. `with_blocking_body`, `with_database_step_body` and `with_blocking_database_step_body` are the other forms.

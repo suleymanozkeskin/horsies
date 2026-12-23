@@ -10,23 +10,31 @@
 //! report task) and durable `rebuild_index` (starts the child graph `shard_index` and the child durable
 //! `normalize_item` for one sku, and waits for both).
 
+use std::convert::Infallible;
 use std::sync::OnceLock;
+use std::time::Duration;
 
 use horsies::{
     AllOf, Attempt, AttemptStop, ChildAtParentEnd, DefinitionRef, Definitions, DurableFunction,
-    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, Graph, GraphBuilder,
-    GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, NodeValue, RunStop, Task, TaskRunRef,
-    TaskSpec, Worker, WorkflowContext, values_of,
+    DurableFunctionCall, DurableFunctionSpec, DurableRunRef, Execution, FirstOf1, Graph,
+    GraphBuilder, GraphCall, GraphEnd, GraphRunRef, GraphSpec, NoError, NodeValue, RunStop, Signal,
+    StopRequestAnswer, Task, TaskRunRef, TaskSpec, Worker, WorkflowContext, values_of,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::programs::common::{BODY_TIMEOUT, WORKFLOW_DEADLINE, mixed_worker};
+use crate::ledger::{self, StoppableGateAnswer};
+use crate::programs::common::{BODY_TIMEOUT, WORKFLOW_DEADLINE, apply, mixed_worker, start_only};
 use crate::selection::{Build, Mode};
 
 pub const BUILD_VARIABLE: &str = "HORSIES_E2E_BUILD";
 pub const BUGGY_SHARD_COUNT: u32 = 3;
 pub const BUGGY_SKU_PREFIX: char = 'X';
-pub const ISOLATED_PROCESSES: u32 = 4;
+pub const ISOLATED_PROCESSES: u32 = 6;
+pub const EXPLODE_SHARDS: u32 = 4;
+/// The wait of `frontier` and its child for their signal: far above the scenario.
+pub const FRONTIER_WINDOW: Duration = Duration::from_secs(10 * 60);
+/// The signal that lets `frontier` go on to its escaping panic.
+pub const FRONTIER: Signal<FrontierSignal, Infallible> = Signal::new("cmp05_frontier_signal", 2);
 pub const CATALOG_ID: &str = "c1";
 pub const REBUILD_ID: &str = "r1";
 
@@ -39,6 +47,11 @@ pub fn bug_in_this_process() -> bool {
             .map(|value| value == Build::Bug.name())
             .unwrap_or(false)
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrontierSignal {
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,6 +132,33 @@ pub struct Rebuilt {
 
 pub fn normalized_text(sku: &str) -> String {
     format!("normalized:{sku}")
+}
+
+async fn frontier_body(attempt: Attempt, value: Item) -> Result<Normalized, AttemptStop<NoError>> {
+    start_only("frontier_step", &value.sku, &attempt).await;
+    let gate = format!("frontier_step:{}", value.sku);
+    let stop_requested = || matches!(attempt.stop_request(), StopRequestAnswer::StopRequested(_));
+    match ledger::wait_gate_or_stop(&gate, stop_requested).await {
+        Ok(StoppableGateAnswer::Open) => {}
+        Ok(StoppableGateAnswer::Stopped(_)) => {
+            return Ok(Normalized {
+                sku: value.sku,
+                text: "stopped".to_owned(),
+            });
+        }
+        Ok(StoppableGateAnswer::TimedOut(closed)) => {
+            panic!(
+                "frontier_step {}: gate {} never opened",
+                value.sku, closed.gate
+            )
+        }
+        Err(error) => panic!("frontier_step {}: the ledger failed: {error}", value.sku),
+    }
+    apply("frontier_step", &value.sku, &attempt).await;
+    Ok(Normalized {
+        text: normalized_text(&value.sku),
+        sku: value.sku,
+    })
 }
 
 macro_rules! async_program {
@@ -264,6 +304,137 @@ macro_rules! async_program {
                 }
             }
 
+            /// The builder of build `bug` panics for `EXPLODE_SHARDS` shards.
+            pub struct ExplodeIndex;
+
+            #[horsies::workflow]
+            impl Graph for ExplodeIndex {
+                const NAME: &'static str = "cmp05_explode_index";
+                const VERSION: u16 = 1;
+                type Input = ShardIn;
+                type Output = Sharded;
+
+                fn spec() -> GraphSpec<Self> {
+                    GraphSpec::new(
+                        $execution,
+                        WORKFLOW_DEADLINE,
+                        ShardIn {
+                            label: "check".to_owned(),
+                            count: 2,
+                        },
+                    )
+                }
+
+                fn build(g: &mut GraphBuilder, value: ShardIn) -> GraphEnd<Sharded> {
+                    if bug_in_this_process() && value.count == EXPLODE_SHARDS {
+                        panic!("explode_index: the bug of build 1");
+                    }
+                    let shards: Vec<_> = (0..value.count)
+                        .map(|number| {
+                            g.task(
+                                format!("shard_{number}"),
+                                ShardTask::call(ShardTaskIn {
+                                    label: value.label.clone(),
+                                    number,
+                                }),
+                            )
+                        })
+                        .collect();
+                    let collect = g.task_after(
+                        "collect",
+                        CollectTask::call(CollectIn {
+                            label: value.label,
+                            parts: values_of(&shards),
+                        }),
+                        AllOf::new().all_completed(&shards),
+                    );
+                    g.end(&collect, AllOf::new().completed(&collect))
+                }
+            }
+
+            /// The step stands at its gate until the test opens it or asks the attempt to stop.
+            pub struct FrontierStep;
+
+            #[horsies::task]
+            impl Task for FrontierStep {
+                const NAME: &'static str = "cmp05_frontier_step";
+                type Input = Item;
+                type Output = Normalized;
+                type Error = NoError;
+
+                fn spec() -> TaskSpec<Self> {
+                    TaskSpec::new($execution, BODY_TIMEOUT)
+                }
+
+                async fn run(
+                    attempt: Attempt,
+                    value: Item,
+                ) -> Result<Normalized, AttemptStop<NoError>> {
+                    frontier_body(attempt, value).await
+                }
+            }
+
+            pub struct FrontierKid;
+
+            #[horsies::workflow]
+            impl DurableFunction for FrontierKid {
+                const NAME: &'static str = "cmp05_frontier_kid";
+                const VERSION: u16 = 1;
+                type Input = Item;
+                type Output = Normalized;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(FRONTIER)
+                }
+
+                async fn run(
+                    ctx: WorkflowContext,
+                    value: Item,
+                ) -> Result<Normalized, RunStop<NoError>> {
+                    let key = format!("kid:{}", value.sku);
+                    match ctx
+                        .wait_first((FRONTIER.arrival_matching(&key),), FRONTIER_WINDOW)
+                        .await
+                    {
+                        FirstOf1::First(_) => Ok(Normalized {
+                            sku: value.sku,
+                            text: "kid-done".to_owned(),
+                        }),
+                        FirstOf1::TimeReached(_) => panic!("frontier_kid {key}: no signal"),
+                    }
+                }
+            }
+
+            pub struct Frontier;
+
+            #[horsies::workflow]
+            impl DurableFunction for Frontier {
+                const NAME: &'static str = "cmp05_frontier";
+                const VERSION: u16 = 1;
+                type Input = Item;
+                type Output = Normalized;
+                type Error = NoError;
+
+                fn spec() -> DurableFunctionSpec<Self> {
+                    DurableFunctionSpec::new($execution, WORKFLOW_DEADLINE).signal(FRONTIER)
+                }
+
+                async fn run(
+                    ctx: WorkflowContext,
+                    value: Item,
+                ) -> Result<Normalized, RunStop<NoError>> {
+                    let _slow = ctx.start_step(FrontierStep::call(value.clone())).await;
+                    let _kid = ctx
+                        .start_child(FrontierKid::call(value.clone()), ChildAtParentEnd::Cancel)
+                        .await;
+                    let _go = ctx
+                        .wait_first((FRONTIER.arrival_matching(&value.sku),), FRONTIER_WINDOW)
+                        .await;
+                    panic!("frontier {}: escaping panic", value.sku)
+                }
+            }
+
             pub struct ImportCatalog;
 
             #[horsies::workflow]
@@ -368,6 +539,10 @@ macro_rules! async_program {
                     .graph::<ShardIndex>()
                     .graph::<ImportCatalog>()
                     .durable_function::<RebuildIndex>()
+                    .graph::<ExplodeIndex>()
+                    .task::<FrontierStep>()
+                    .durable_function::<FrontierKid>()
+                    .durable_function::<Frontier>()
             }
 
             pub fn import_call(input: Catalog) -> GraphCall<Catalog, Report> {
@@ -475,4 +650,30 @@ pub fn report_task_ref(id: horsies::TaskRunId) -> ReportTaskRef {
 
 pub fn report_task_definition() -> DefinitionRef<ReportTaskRef> {
     isolated::ReportTask::definition()
+}
+
+pub type FrontierRef = DurableRunRef<Item, Normalized, NoError>;
+
+pub fn explode_call(mode: Mode, input: ShardIn) -> GraphCall<ShardIn, Sharded> {
+    match mode {
+        Mode::Isolated => isolated::ExplodeIndex::call(input),
+        Mode::SharedAsync => shared_async::ExplodeIndex::call(input),
+        Mode::SharedThread => panic!("CMP-05 runs on async bodies (isolated and shared_async)"),
+    }
+}
+
+pub fn frontier_call(mode: Mode, input: Item) -> DurableFunctionCall<Item, Normalized, NoError> {
+    match mode {
+        Mode::Isolated => isolated::Frontier::call(input),
+        Mode::SharedAsync => shared_async::Frontier::call(input),
+        Mode::SharedThread => panic!("CMP-05 runs on async bodies (isolated and shared_async)"),
+    }
+}
+
+pub fn frontier_kid_ref(id: horsies::WorkflowRunId) -> FrontierRef {
+    isolated::FrontierKid::ref_of(id)
+}
+
+pub fn frontier_step_ref(id: horsies::TaskRunId) -> NormalizeTaskRef {
+    isolated::FrontierStep::ref_of(id)
 }

@@ -14,6 +14,8 @@ use horsies_core::host::{
 
 use crate::definitions::BuiltInCode;
 use crate::definitions::{ExecutionKind, OnStopRequest, Queue, Retention, WhenFull};
+use crate::graph_build::{BuildStopped, BuiltGraph};
+use crate::input_shape::InputShape;
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode};
 
 /// A time bound as the call gave it: a length after now (or after the due time) or an instant.
@@ -195,14 +197,34 @@ pub(crate) struct DurableFunctionSpecData {
     pub(crate) patches: Vec<&'static str>,
     pub(crate) max_steps_per_segment: u32,
     pub(crate) waits_on: Vec<WaitTargetData>,
+    /// The patches that the body reads (`BodyFacts`), written by `#[horsies::workflow]`.
+    pub(crate) body_patches: Vec<&'static str>,
     /// The tasks and children that the body names at a call site (`BodyFacts`), written by `#[horsies::workflow]`.
     pub(crate) body_targets: Vec<WaitTargetData>,
+    /// The tasks of `body_targets` that the body runs as inline steps.
+    pub(crate) body_inline_tasks: Vec<&'static str>,
     /// Whether the body can call a task that its call sites do not name.
     pub(crate) body_unnamed_tasks: crate::definitions::UnnamedTargets,
     /// Whether the body can call a child workflow that its call sites do not name.
     pub(crate) body_unnamed_children: crate::definitions::UnnamedTargets,
     /// How far the scan of the body read it.
     pub(crate) body_read: crate::definitions::BodyRead,
+}
+
+impl DurableFunctionSpecData {
+    /// Takes what `#[horsies::workflow]` recorded about the body.
+    pub(crate) fn take_body_facts(&mut self, facts: &crate::definitions::BodyFacts) {
+        self.body_patches = facts
+            .patches()
+            .iter()
+            .map(crate::definitions::Patch::name)
+            .collect();
+        self.body_targets = facts.step_targets();
+        self.body_inline_tasks = facts.inline_targets().to_vec();
+        self.body_unnamed_tasks = facts.unnamed_tasks();
+        self.body_unnamed_children = facts.unnamed_children();
+        self.body_read = facts.read();
+    }
 }
 
 /// The spec of a graph version.
@@ -230,6 +252,7 @@ pub(crate) struct TaskEntry {
     pub(crate) site: DefinitionSite,
     /// The registered body, made once for each registry that is built from this entry.
     pub(crate) body: Arc<dyn Fn(Arc<CallSpecs>) -> RegisteredTask + Send + Sync>,
+    pub(crate) input_shape: InputShape,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
 }
@@ -268,10 +291,8 @@ pub(crate) enum WorkflowKindEntry {
             dyn Fn(
                     &Arc<CallSpecs>,
                     &horsies_core::host::GraphBuildContext,
-                ) -> Result<
-                    horsies_core::host::GraphBlueprint,
-                    horsies_core::host::GraphBuildFailure,
-                > + Send
+                ) -> Result<BuiltGraph, BuildStopped>
+                + Send
                 + Sync,
         >,
     },
@@ -282,6 +303,7 @@ pub(crate) struct WorkflowEntry {
     pub(crate) name: &'static str,
     pub(crate) version: u16,
     pub(crate) kind: WorkflowKindEntry,
+    pub(crate) input_shape: InputShape,
     pub(crate) input_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) outcome_type_check: Arc<dyn StoredValueTypeCheck>,
     pub(crate) site: DefinitionSite,
@@ -417,13 +439,9 @@ pub(crate) struct Registry {
 #[derive(Debug, Clone)]
 pub(crate) struct TaskCallSpec {
     pub(crate) name: &'static str,
-    pub(crate) retention: DeclaredRetention,
     pub(crate) run_limit: Option<RunLimitData>,
-    pub(crate) max_attempts: u32,
     pub(crate) timeout: Duration,
     pub(crate) stored_options: Option<String>,
-    /// The priority of the queue of the task, 1 (highest) to 100.
-    pub(crate) queue_priority: u8,
     /// The name of the queue of the task.
     pub(crate) queue_name: &'static str,
 }
@@ -443,24 +461,26 @@ pub(crate) struct WorkflowCallSpec {
     pub(crate) version: u16,
     /// The deadline of the version (`None`: the version has no deadline).
     pub(crate) deadline: Option<Duration>,
-    pub(crate) retention: DeclaredRetention,
     pub(crate) run_limit: Option<RunLimitData>,
 }
 
-/// The stored value limit of the cluster as the bodies of an app read it.
+/// The stored value limit of the cluster as the bodies of an app and the graph builders read it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StoredValueLimit {
     /// The declared limit, in bytes.
     Bytes(usize),
     /// The declared limit does not fit `usize` on this target, so it is above `STORED_VALUE_MAXIMUM`: the check
-    /// refuses it, and no body of the app runs. A graph builder that runs on its check inputs before the check judges
-    /// a static input by the core's stored value ceiling only.
+    /// refuses it, and no body of the app runs.
     AboveUsize { declared_bytes: u64 },
+    /// A graph builder runs on a check input. The check of the core judges the size of each static node input
+    /// (`NODE_INPUT_TOO_LARGE`), so the builder hands on an input above the declared limit and refuses only one above
+    /// the core's stored value ceiling.
+    JudgedByTheCheck,
 }
 
 impl StoredValueLimit {
-    /// The limit that a body passes to the core on a run. A body runs only after the check accepted the limit, so a
-    /// limit above `usize` here is a defect of this client.
+    /// The limit that a body passes to the core on a run. A body runs only after the check accepted the limit and
+    /// never on a check input, so another limit here is a defect of this client.
     pub(crate) fn of_a_run(self) -> usize {
         match self {
             StoredValueLimit::Bytes(bytes) => bytes,
@@ -470,6 +490,11 @@ impl StoredValueLimit {
                     "a body runs with the stored value limit {declared_bytes}, which the check refuses (it does not \
                      fit usize)"
                 ),
+            ),
+            StoredValueLimit::JudgedByTheCheck => crate::link::defect(
+                "stored value limit".to_owned(),
+                "a body runs with the specs of a graph builder that runs on a check input"
+                    .to_owned(),
             ),
         }
     }
@@ -485,6 +510,14 @@ pub struct CallSpecs {
 }
 
 impl CallSpecs {
+    /// These specs for a graph builder that runs on a check input ([`StoredValueLimit::JudgedByTheCheck`]). Pure.
+    pub(crate) fn for_check_inputs(&self) -> CallSpecs {
+        CallSpecs {
+            stored_value_limit: StoredValueLimit::JudgedByTheCheck,
+            ..self.clone()
+        }
+    }
+
     pub(crate) fn task(&self, name: &str) -> Option<&TaskCallSpec> {
         self.tasks.iter().find(|entry| entry.name == name)
     }
@@ -497,26 +530,6 @@ impl CallSpecs {
         self.workflows
             .iter()
             .find(|entry| entry.name == name && entry.version == version)
-    }
-
-    pub(crate) fn latest_workflow(&self, name: &str) -> Option<&WorkflowCallSpec> {
-        self.workflows
-            .iter()
-            .filter(|entry| entry.name == name)
-            .max_by_key(|entry| entry.version)
-    }
-
-    pub(crate) fn task_retention(&self, name: &str) -> Retention {
-        self.task(name)
-            .map(|spec| spec.retention.resolved())
-            .unwrap_or_else(Retention::forever)
-    }
-
-    pub(crate) fn workflow_retention(&self, name: &str, version: u16) -> Retention {
-        self.workflow(name, version)
-            .or_else(|| self.latest_workflow(name))
-            .map(|spec| spec.retention.resolved())
-            .unwrap_or_else(Retention::forever)
     }
 }
 
@@ -640,12 +653,9 @@ impl Registry {
             .iter()
             .map(|entry| TaskCallSpec {
                 name: entry.name,
-                retention: entry.spec.retention,
                 run_limit: entry.spec.run_limit.clone(),
-                max_attempts: entry.spec.retry.max_attempts(),
                 timeout: entry.spec.timeout,
                 stored_options: task_options.get(entry.name).cloned(),
-                queue_priority: entry.spec.execution.queue.priority(),
                 queue_name: entry.spec.execution.queue.name(),
             })
             .collect();
@@ -665,7 +675,6 @@ impl Registry {
                 name: entry.name,
                 version: entry.version,
                 deadline: entry.deadline(),
-                retention: entry.declared_retention(),
                 run_limit: entry.run_limit().cloned(),
             })
             .collect();

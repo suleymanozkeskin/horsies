@@ -145,6 +145,11 @@ fn runtime_closed_defect() -> ! {
 /// Deterministic in-process test runtime backed by a real PostgreSQL test database.
 #[napi]
 pub struct CoreTestRuntime {
+    /// The runtime, until `close` takes it out. Only `close` writes the lock,
+    /// so each call takes it with `try_read`: a lock that cannot be read at
+    /// once means that the close began, and the call is a call on a closed
+    /// runtime. A call that waited would wait behind the close, and the close
+    /// waits for the step whose body makes the call.
     slot: Arc<RwLock<Option<TestRuntime>>>,
     web_client: Arc<ClientCore>,
 }
@@ -178,7 +183,7 @@ impl CoreTestRuntime {
             "CoreTestRuntime.run_wire",
             CallKind::Write,
             move |_core| async move {
-                let guard = slot.read().await;
+                let guard = slot.try_read().unwrap_or_else(|_| runtime_closed_defect());
                 let Some(rt) = guard.as_ref() else {
                     runtime_closed_defect()
                 };
@@ -269,16 +274,15 @@ impl CoreTestRuntime {
         >,
     ) -> Envelope<()> {
         sync_call("CoreTestRuntime.with_body", || {
-            let cb =
-                match JsCallback::<NativeTaskInvocation, NativeTaskAnswer, 256>::register(&body) {
-                    Ok(cb) => Arc::new(cb),
-                    Err(err) => {
-                        return Envelope::Thrown(NativeThrown::ClientDefect {
-                            subject: "CoreTestRuntime.with_body".to_owned(),
-                            rule: format!("failed to register stand-in callback: {err}"),
-                        });
-                    }
-                };
+            let cb = match JsCallback::<NativeTaskInvocation, NativeTaskAnswer>::register(&body) {
+                Ok(cb) => Arc::new(cb),
+                Err(err) => {
+                    return Envelope::Thrown(NativeThrown::ClientDefect {
+                        subject: "CoreTestRuntime.with_body".to_owned(),
+                        rule: format!("failed to register stand-in callback: {err}"),
+                    });
+                }
+            };
             let guard = self
                 .slot
                 .try_read()
@@ -305,9 +309,7 @@ impl CoreTestRuntime {
         body: Function<'_, FnArgs<(BigInt, NativeDbStepInvocation)>, ()>,
     ) -> Envelope<()> {
         sync_call("CoreTestRuntime.with_database_step_body", || {
-            let cb = match JsCallback::<NativeDbStepInvocation, NativeTaskAnswer, 128>::register(
-                &body,
-            ) {
+            let cb = match JsCallback::<NativeDbStepInvocation, NativeTaskAnswer>::register(&body) {
                 Ok(cb) => Arc::new(cb),
                 Err(err) => {
                     return Envelope::Thrown(NativeThrown::ClientDefect {
@@ -342,7 +344,7 @@ impl CoreTestRuntime {
             "CoreTestRuntime.replay_test",
             CallKind::Read,
             move |_core| async move {
-                let guard = slot.read().await;
+                let guard = slot.try_read().unwrap_or_else(|_| runtime_closed_defect());
                 let Some(rt) = guard.as_ref() else {
                     runtime_closed_defect()
                 };
@@ -379,7 +381,7 @@ impl CoreTestRuntime {
             }
             let durable_cb = match durable_body
                 .as_ref()
-                .map(JsCallback::<NativeDurableInvocation, NativeDurableAnswer, 256>::register)
+                .map(JsCallback::<NativeDurableInvocation, NativeDurableAnswer>::register)
                 .transpose()
             {
                 Ok(v) => v.map(Arc::new),
@@ -392,7 +394,7 @@ impl CoreTestRuntime {
             };
             let graph_cb = match graph_builder
                 .as_ref()
-                .map(JsCallback::<NativeGraphInvocation, NativeGraphAnswer, 64>::register)
+                .map(JsCallback::<NativeGraphInvocation, NativeGraphAnswer>::register)
                 .transpose()
             {
                 Ok(v) => v.map(Arc::new),

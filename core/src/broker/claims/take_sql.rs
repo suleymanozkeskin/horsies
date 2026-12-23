@@ -5,13 +5,43 @@
 //! Each statement answers one row at least, with `worker_found` (the live
 //! worker row was locked), `pools_exist` (the statement was asked to claim
 //! only without permit pools, and a pool of the served queues or the cluster
-//! exists: it claimed nothing) and, for each claimed entry, the columns of
+//! exists: it claimed nothing), `next_due_seconds` (how far the first later
+//! due time of its routes is away) and, for each claimed entry, the columns of
 //! the entry.
+//!
+//! The order of a claim is queue priority, entry priority, due time, id. The
+//! routes of one pair of priorities (a level: the queues, execution modes and
+//! workflow versions that share it) are merged by due time. Each statement
+//! looks before it locks:
+//! - `heads`: the first entries of the order, up to the limit, read without a
+//!   lock. At most the limit is read of each route.
+//! - `taken`: each route locks its share of the heads in its own due order,
+//!   and skips an entry that another claim holds.
+//! - `rest`: only when other claims held some of the heads. It fills the
+//!   places that are left from the routes in order, so a worker with a free
+//!   seat does not come back empty while an entry is due.
+//!
+//! So a claim locks the entries that it takes. An entry that is locked and left
+//! looks taken to a worker that claims at the same moment; that worker would
+//! find nothing and wait for its next poll. One case is left: `rest` of a form
+//! with queue caps can lock more entries of a queue than the cap has room for,
+//! when several routes serve the queue. It leaves them, and it takes one entry
+//! at least, so the worker claims again at once.
+//!
+//! The update names the taken ids as an array, so every plan reads them by the
+//! primary key. With a join alone a generic plan expects a tenth of the
+//! backlog and reads the whole queue table for one claim.
 //!
 //! The statement sets `synchronous_commit = off` for its own transaction
 //! (`set_config(..., true)`): claims are ephemeral and are reclaimed on
 //! failure. The server reads the setting when the transaction commits, so it
 //! holds for the implicit commit of a statement in autocommit.
+//!
+//! A take locks its entries `FOR NO KEY UPDATE`, the lock of its own update,
+//! and passes over an entry that another session holds locked. The confirmation
+//! of a wait holds the attempt entries of its targets `FOR KEY SHARE`
+//! (`crate::workflow_engine::change_waiters::confirm`): that lock keeps an end
+//! away, which deletes the entry, and hides the entry from no claim.
 
 use crate::db::{ParameterType, TypedStatement};
 
@@ -25,10 +55,54 @@ macro_rules! not_held_by_worker {
 }
 pub(super) use not_held_by_worker;
 
+/// The part `next_due` of a take statement: the first later due time among the
+/// waiting entries of the pairs that the statement reads, with one index probe
+/// for each pair. It is NULL when the statement claims as many entries as it
+/// may (`$limit`): more due entries can wait then, and the pass claims again.
+/// `$claimed` is the part that holds the claimed entries. One source for the
+/// take statements.
+macro_rules! next_due {
+    ($queue:literal, $claimed:literal, $limit:literal) => {
+        concat!(
+            "next_due AS ( \
+         SELECT min(later.due_at) AS due_at \
+         FROM pairs p \
+         CROSS JOIN LATERAL ( \
+             SELECT e.due_at \
+             FROM horsies.",
+            $queue,
+            " e \
+             WHERE e.route_id = p.route_id \
+               AND e.priority = p.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at > horsies.horsies_now() \
+             ORDER BY e.due_at \
+             LIMIT 1 \
+         ) later \
+         WHERE (SELECT count(*) FROM ",
+            $claimed,
+            ") < $",
+            $limit,
+            " \
+     ), "
+        )
+    };
+}
+
+/// The column `next_due_seconds` of a take statement: how far the time of its
+/// part `next_due` is away on the clock of the database. It is below zero when
+/// that time passed after the transaction began.
+macro_rules! next_due_seconds {
+    () => {
+        "(SELECT extract(epoch FROM n.due_at - horsies.horsies_clock_timestamp())::float8 \
+              FROM next_due n) AS next_due_seconds, "
+    };
+}
+
 /// Fast-path attempt claim when no individual queue cap is tighter than `effective_limit`.
 ///
-/// `CROSS JOIN LATERAL ... LIMIT $5` halts scanning lower-priority routes as soon as
-/// `$5` rows have been locked from higher-priority routes.
+/// The levels are read in order: a lower level is not read once the higher ones gave `$5` heads.
 pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
     "claims_claim_attempts_simple",
     concat!(
@@ -65,22 +139,50 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
          ) \
          ORDER BY r.queue_priority, rp.priority, r.route_id \
      ), \
-     picked AS ( \
-         SELECT \
-             c.task_run_id, \
-             p.queue_id, \
-             p.queue_priority, \
-             p.priority, \
-             c.due_at \
+     heads AS MATERIALIZED ( \
+         SELECT m.route_id, l.priority \
          FROM ( \
-             SELECT route_id, queue_id, queue_priority, priority \
+             SELECT DISTINCT queue_priority, priority \
              FROM pairs \
-             ORDER BY queue_priority, priority, route_id \
-         ) p \
+             ORDER BY queue_priority, priority \
+         ) l \
          CROSS JOIN LATERAL ( \
-             SELECT \
-                 e.task_run_id, \
-                 e.due_at \
+             SELECT p.route_id \
+             FROM pairs p \
+             CROSS JOIN LATERAL ( \
+                 SELECT e.due_at, e.task_run_id \
+                 FROM horsies.horsies_attempt_queue e \
+                 WHERE e.route_id = p.route_id \
+                   AND e.priority = p.priority \
+                   AND e.claimed_at IS NULL \
+                   AND e.parked_at IS NULL \
+                   AND e.due_at <= horsies.horsies_now() \
+                   AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+                   AND NOT coalesce(e.task_name_id = ANY($4::int4[]), false) \
+                   ",
+        not_held_by_worker!("17"),
+        " \
+                 ORDER BY e.due_at, e.task_run_id \
+                 LIMIT $5 \
+             ) c \
+             WHERE p.queue_priority = l.queue_priority \
+               AND p.priority = l.priority \
+             ORDER BY c.due_at, c.task_run_id \
+             LIMIT $5 \
+         ) m \
+         LIMIT $5 \
+     ), \
+     shares AS ( \
+         SELECT route_id, priority, count(*) AS share \
+         FROM heads \
+         GROUP BY route_id, priority \
+     ), \
+     taken AS MATERIALIZED ( \
+         SELECT c.task_run_id, p.queue_id, p.queue_priority, p.priority, c.due_at \
+         FROM shares s \
+         JOIN pairs p ON p.route_id = s.route_id AND p.priority = s.priority \
+         CROSS JOIN LATERAL ( \
+             SELECT e.task_run_id, e.due_at \
              FROM horsies.horsies_attempt_queue e \
              WHERE e.route_id = p.route_id \
                AND e.priority = p.priority \
@@ -89,16 +191,51 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
                AND e.due_at <= horsies.horsies_now() \
                AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
                AND NOT coalesce(e.task_name_id = ANY($4::int4[]), false) \
-             ",
+               ",
         not_held_by_worker!("17"),
         " \
              ORDER BY e.due_at, e.task_run_id \
-             LIMIT $5 \
-             FOR UPDATE OF e SKIP LOCKED \
+             LIMIT s.share \
+             FOR NO KEY UPDATE OF e SKIP LOCKED \
          ) c \
-         LIMIT $5 \
      ), \
-     numbered AS ( \
+     rest AS ( \
+         SELECT c.task_run_id, p.queue_id, p.queue_priority, p.priority, c.due_at \
+         FROM ( \
+             SELECT route_id, queue_id, queue_priority, priority \
+             FROM pairs \
+             WHERE (SELECT count(*) FROM heads) = $5 \
+               AND (SELECT count(*) FROM taken) < $5 \
+             ORDER BY queue_priority, priority, route_id \
+         ) p \
+         CROSS JOIN LATERAL ( \
+             SELECT e.task_run_id, e.due_at \
+             FROM horsies.horsies_attempt_queue e \
+             WHERE e.route_id = p.route_id \
+               AND e.priority = p.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at <= horsies.horsies_now() \
+               AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+               AND NOT coalesce(e.task_name_id = ANY($4::int4[]), false) \
+               ",
+        not_held_by_worker!("17"),
+        " \
+               AND e.task_run_id <> ALL(ARRAY(SELECT t.task_run_id FROM taken t)) \
+             ORDER BY e.due_at, e.task_run_id \
+             LIMIT $5 \
+             FOR NO KEY UPDATE OF e SKIP LOCKED \
+         ) c \
+         LIMIT $5 - (SELECT count(*) FROM taken) \
+     ), \
+     picked AS ( \
+         SELECT * FROM taken \
+         UNION ALL \
+         SELECT * FROM rest \
+     ), \
+     ",
+        next_due!("horsies_attempt_queue", "picked", "5"),
+        "numbered AS ( \
          SELECT \
              task_run_id, \
              queue_id, \
@@ -138,6 +275,7 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
              cluster_stripe = a.cluster_stripe \
          FROM assigned a \
          WHERE q.task_run_id = a.task_run_id \
+           AND q.task_run_id = ANY(ARRAY(SELECT i.task_run_id FROM assigned i)) \
            AND q.claimed_at IS NULL \
            AND q.parked_at IS NULL \
          RETURNING \
@@ -188,12 +326,15 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
      SELECT \
          f.worker_found, \
          f.pools_exist, \
+         f.next_due_seconds, \
          c.* \
      FROM ( \
          SELECT \
              EXISTS (SELECT 1 FROM w) AS worker_found, \
              ($16::boolean AND EXISTS (SELECT 1 FROM permit_pools)) AS pools_exist, \
-             set_config('synchronous_commit', 'off', true) AS sync_setting \
+             ",
+        next_due_seconds!(),
+        "set_config('synchronous_commit', 'off', true) AS sync_setting \
      ) f \
      LEFT JOIN ( \
      SELECT \
@@ -248,6 +389,9 @@ pub(super) static CLAIM_ATTEMPTS_SIMPLE: TypedStatement = TypedStatement::new(
 );
 
 /// General-path attempt claim enforcing distinct per-queue caps alongside the global limit.
+///
+/// `rest` ranks the entries of each queue against the limit of the queue. A queue with several routes
+/// can so lock a few entries that it leaves, and only when another claim runs at the same moment.
 pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
     "claims_claim_attempts_capped",
     concat!(
@@ -285,23 +429,48 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
          ) \
          ORDER BY r.queue_priority, rp.priority, r.route_id \
      ), \
-     candidates AS ( \
-         SELECT \
-             c.task_run_id, \
-             p.queue_id, \
-             p.queue_priority, \
-             p.queue_limit, \
-             p.priority, \
-             c.due_at \
+     heads AS MATERIALIZED ( \
+         SELECT r.route_id, r.priority \
          FROM ( \
-             SELECT route_id, queue_id, queue_priority, queue_limit, priority \
-             FROM pairs \
-             ORDER BY queue_priority, priority, route_id \
-         ) p \
-         CROSS JOIN LATERAL ( \
              SELECT \
-                 e.task_run_id, \
-                 e.due_at \
+                 p.route_id, p.queue_priority, p.priority, p.queue_limit, c.due_at, c.task_run_id, \
+                 row_number() OVER ( \
+                     PARTITION BY p.queue_id \
+                     ORDER BY p.queue_priority, p.priority, c.due_at, c.task_run_id \
+                 ) AS q_rn \
+             FROM pairs p \
+             CROSS JOIN LATERAL ( \
+                 SELECT e.due_at, e.task_run_id \
+                 FROM horsies.horsies_attempt_queue e \
+                 WHERE e.route_id = p.route_id \
+                   AND e.priority = p.priority \
+                   AND e.claimed_at IS NULL \
+                   AND e.parked_at IS NULL \
+                   AND e.due_at <= horsies.horsies_now() \
+                   AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+                   AND NOT coalesce(e.task_name_id = ANY($5::int4[]), false) \
+                   ",
+        not_held_by_worker!("18"),
+        " \
+                 ORDER BY e.due_at, e.task_run_id \
+                 LIMIT least($6, p.queue_limit) \
+             ) c \
+         ) r \
+         WHERE r.q_rn <= r.queue_limit \
+         ORDER BY r.queue_priority, r.priority, r.due_at, r.task_run_id \
+         LIMIT $6 \
+     ), \
+     shares AS ( \
+         SELECT route_id, priority, count(*) AS share \
+         FROM heads \
+         GROUP BY route_id, priority \
+     ), \
+     taken AS MATERIALIZED ( \
+         SELECT c.task_run_id, p.queue_id, p.queue_priority, p.priority, c.due_at \
+         FROM shares s \
+         JOIN pairs p ON p.route_id = s.route_id AND p.priority = s.priority \
+         CROSS JOIN LATERAL ( \
+             SELECT e.task_run_id, e.due_at \
              FROM horsies.horsies_attempt_queue e \
              WHERE e.route_id = p.route_id \
                AND e.priority = p.priority \
@@ -310,42 +479,74 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
                AND e.due_at <= horsies.horsies_now() \
                AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
                AND NOT coalesce(e.task_name_id = ANY($5::int4[]), false) \
-             ",
+               ",
         not_held_by_worker!("18"),
         " \
              ORDER BY e.due_at, e.task_run_id \
-             LIMIT least($6, p.queue_limit) \
-             FOR UPDATE OF e SKIP LOCKED \
+             LIMIT s.share \
+             FOR NO KEY UPDATE OF e SKIP LOCKED \
          ) c \
      ), \
-     per_queue AS ( \
-         SELECT \
-             task_run_id, \
-             queue_id, \
-             queue_priority, \
-             queue_limit, \
-             priority, \
-             due_at, \
-             row_number() OVER ( \
-                 PARTITION BY queue_id \
-                 ORDER BY queue_priority, priority, due_at, task_run_id \
-             )::int4 AS q_rn \
-         FROM candidates \
+     room AS ( \
+         SELECT p.*, p.queue_limit - (SELECT count(*) FROM taken t WHERE t.queue_id = p.queue_id) AS left_in_queue \
+         FROM pairs p \
+         WHERE (SELECT count(*) FROM taken) < (SELECT count(*) FROM heads) \
+     ), \
+     rest AS ( \
+         SELECT r.task_run_id, r.queue_id, r.queue_priority, r.priority, r.due_at \
+         FROM ( \
+             SELECT \
+                 f.*, \
+                 row_number() OVER ( \
+                     PARTITION BY f.queue_id \
+                     ORDER BY f.queue_priority, f.priority, f.due_at, f.task_run_id \
+                 ) AS q_rn \
+             FROM ( \
+                 SELECT c.task_run_id, p.queue_id, p.queue_priority, p.priority, p.left_in_queue, c.due_at \
+                 FROM ( \
+                     SELECT * FROM room \
+                     WHERE left_in_queue > 0 \
+                     ORDER BY queue_priority, priority, route_id \
+                 ) p \
+                 CROSS JOIN LATERAL ( \
+                     SELECT e.task_run_id, e.due_at \
+                     FROM horsies.horsies_attempt_queue e \
+                     WHERE e.route_id = p.route_id \
+                       AND e.priority = p.priority \
+                       AND e.claimed_at IS NULL \
+                       AND e.parked_at IS NULL \
+                       AND e.due_at <= horsies.horsies_now() \
+                       AND (e.deadline IS NULL OR e.deadline > horsies.horsies_now()) \
+                       AND NOT coalesce(e.task_name_id = ANY($5::int4[]), false) \
+                       ",
+        not_held_by_worker!("18"),
+        " \
+                       AND e.task_run_id <> ALL(ARRAY(SELECT t.task_run_id FROM taken t)) \
+                     ORDER BY e.due_at, e.task_run_id \
+                     LIMIT least($6, p.left_in_queue) \
+                     FOR NO KEY UPDATE OF e SKIP LOCKED \
+                 ) c \
+                 LIMIT $6 - (SELECT count(*) FROM taken) \
+             ) f \
+         ) r \
+         WHERE r.q_rn <= r.left_in_queue \
      ), \
      bounded AS ( \
          SELECT \
              task_run_id, \
              queue_id, \
-             q_rn, \
+             row_number() OVER ( \
+                 PARTITION BY queue_id \
+                 ORDER BY queue_priority, priority, due_at, task_run_id \
+             )::int4 AS q_rn, \
              row_number() OVER ( \
                  ORDER BY queue_priority, priority, due_at, task_run_id \
              )::int4 AS g_rn \
-         FROM per_queue \
-         WHERE q_rn <= queue_limit \
-         ORDER BY queue_priority, priority, due_at, task_run_id \
-         LIMIT $6 \
+         FROM (SELECT * FROM taken UNION ALL SELECT * FROM rest) picked \
      ), \
-     assigned AS ( \
+     ",
+        next_due!("horsies_attempt_queue", "bounded", "6"),
+        "assigned AS ( \
          SELECT \
              b.task_run_id, \
              b.g_rn, \
@@ -372,6 +573,7 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
              cluster_stripe = a.cluster_stripe \
          FROM assigned a \
          WHERE q.task_run_id = a.task_run_id \
+           AND q.task_run_id = ANY(ARRAY(SELECT i.task_run_id FROM assigned i)) \
            AND q.claimed_at IS NULL \
            AND q.parked_at IS NULL \
          RETURNING \
@@ -422,12 +624,15 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
      SELECT \
          f.worker_found, \
          f.pools_exist, \
+         f.next_due_seconds, \
          c.* \
      FROM ( \
          SELECT \
              EXISTS (SELECT 1 FROM w) AS worker_found, \
              ($17::boolean AND EXISTS (SELECT 1 FROM permit_pools)) AS pools_exist, \
-             set_config('synchronous_commit', 'off', true) AS sync_setting \
+             ",
+        next_due_seconds!(),
+        "set_config('synchronous_commit', 'off', true) AS sync_setting \
      ) f \
      LEFT JOIN ( \
      SELECT \
@@ -487,7 +692,8 @@ pub(super) static CLAIM_ATTEMPTS_CAPPED: TypedStatement = TypedStatement::new(
 /// The per-route read stays on `horsies_wake_up_queue_claim` under a generic plan.
 pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
     "claims_claim_wake_ups_simple",
-    "WITH w AS MATERIALIZED ( \
+    concat!(
+        "WITH w AS MATERIALIZED ( \
          SELECT worker_id FROM horsies.horsies_workers \
          WHERE worker_id = $5 AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
@@ -520,22 +726,46 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
          ) \
          ORDER BY r.queue_priority, rp.priority, r.route_id \
      ), \
-     picked AS ( \
-         SELECT \
-             c.workflow_run_id, \
-             p.queue_id, \
-             p.queue_priority, \
-             p.priority, \
-             c.due_at \
+     heads AS MATERIALIZED ( \
+         SELECT m.route_id, l.priority \
          FROM ( \
-             SELECT route_id, queue_id, queue_priority, priority \
+             SELECT DISTINCT queue_priority, priority \
              FROM pairs \
-             ORDER BY queue_priority, priority, route_id \
-         ) p \
+             ORDER BY queue_priority, priority \
+         ) l \
          CROSS JOIN LATERAL ( \
-             SELECT \
-                 e.workflow_run_id, \
-                 e.due_at \
+             SELECT p.route_id \
+             FROM pairs p \
+             CROSS JOIN LATERAL ( \
+                 SELECT e.due_at, e.workflow_run_id \
+                 FROM horsies.horsies_wake_up_queue e \
+                 WHERE e.route_id = p.route_id \
+                   AND e.priority = p.priority \
+                   AND e.claimed_at IS NULL \
+                   AND e.parked_at IS NULL \
+                   AND e.due_at <= horsies.horsies_now() \
+                   AND e.workflow_run_id <> ALL($15::uuid[]) \
+                 ORDER BY e.due_at, e.workflow_run_id \
+                 LIMIT $4 \
+             ) c \
+             WHERE p.queue_priority = l.queue_priority \
+               AND p.priority = l.priority \
+             ORDER BY c.due_at, c.workflow_run_id \
+             LIMIT $4 \
+         ) m \
+         LIMIT $4 \
+     ), \
+     shares AS ( \
+         SELECT route_id, priority, count(*) AS share \
+         FROM heads \
+         GROUP BY route_id, priority \
+     ), \
+     taken AS MATERIALIZED ( \
+         SELECT c.workflow_run_id, p.queue_id, p.queue_priority, p.priority, c.due_at \
+         FROM shares s \
+         JOIN pairs p ON p.route_id = s.route_id AND p.priority = s.priority \
+         CROSS JOIN LATERAL ( \
+             SELECT e.workflow_run_id, e.due_at \
              FROM horsies.horsies_wake_up_queue e \
              WHERE e.route_id = p.route_id \
                AND e.priority = p.priority \
@@ -544,12 +774,43 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
                AND e.due_at <= horsies.horsies_now() \
                AND e.workflow_run_id <> ALL($15::uuid[]) \
              ORDER BY e.due_at, e.workflow_run_id \
-             LIMIT $4 \
-             FOR UPDATE OF e SKIP LOCKED \
+             LIMIT s.share \
+             FOR NO KEY UPDATE OF e SKIP LOCKED \
          ) c \
-         LIMIT $4 \
      ), \
-     numbered AS ( \
+     rest AS ( \
+         SELECT c.workflow_run_id, p.queue_id, p.queue_priority, p.priority, c.due_at \
+         FROM ( \
+             SELECT route_id, queue_id, queue_priority, priority \
+             FROM pairs \
+             WHERE (SELECT count(*) FROM heads) = $4 \
+               AND (SELECT count(*) FROM taken) < $4 \
+             ORDER BY queue_priority, priority, route_id \
+         ) p \
+         CROSS JOIN LATERAL ( \
+             SELECT e.workflow_run_id, e.due_at \
+             FROM horsies.horsies_wake_up_queue e \
+             WHERE e.route_id = p.route_id \
+               AND e.priority = p.priority \
+               AND e.claimed_at IS NULL \
+               AND e.parked_at IS NULL \
+               AND e.due_at <= horsies.horsies_now() \
+               AND e.workflow_run_id <> ALL($15::uuid[]) \
+               AND e.workflow_run_id <> ALL(ARRAY(SELECT t.workflow_run_id FROM taken t)) \
+             ORDER BY e.due_at, e.workflow_run_id \
+             LIMIT $4 \
+             FOR NO KEY UPDATE OF e SKIP LOCKED \
+         ) c \
+         LIMIT $4 - (SELECT count(*) FROM taken) \
+     ), \
+     picked AS ( \
+         SELECT * FROM taken \
+         UNION ALL \
+         SELECT * FROM rest \
+     ), \
+     ",
+        next_due!("horsies_wake_up_queue", "picked", "4"),
+        "numbered AS ( \
          SELECT \
              workflow_run_id, \
              queue_id, \
@@ -587,6 +848,7 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
              cluster_stripe = a.cluster_stripe \
          FROM assigned a \
          WHERE q.workflow_run_id = a.workflow_run_id \
+           AND q.workflow_run_id = ANY(ARRAY(SELECT i.workflow_run_id FROM assigned i)) \
            AND q.claimed_at IS NULL \
            AND q.parked_at IS NULL \
          RETURNING \
@@ -629,12 +891,15 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
      SELECT \
          f.worker_found, \
          f.pools_exist, \
+         f.next_due_seconds, \
          c.* \
      FROM ( \
          SELECT \
              EXISTS (SELECT 1 FROM w) AS worker_found, \
              ($14::boolean AND EXISTS (SELECT 1 FROM permit_pools)) AS pools_exist, \
-             set_config('synchronous_commit', 'off', true) AS sync_setting \
+             ",
+        next_due_seconds!(),
+        "set_config('synchronous_commit', 'off', true) AS sync_setting \
      ) f \
      LEFT JOIN ( \
      SELECT \
@@ -661,6 +926,7 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
      JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
      ) c ON true \
      ORDER BY c.g_rn",
+    ),
     &[
         ParameterType::Int4Array, // $1 route_ids
         ParameterType::Int2Array, // $2 queue_ids
@@ -681,9 +947,13 @@ pub(super) static CLAIM_WAKE_UPS_SIMPLE: TypedStatement = TypedStatement::new(
 );
 
 /// General-path wake-up claim enforcing distinct per-queue caps alongside the global limit.
+///
+/// `rest` ranks the entries of each queue against the limit of the queue. A queue with several routes
+/// can so lock a few entries that it leaves, and only when another claim runs at the same moment.
 pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
     "claims_claim_wake_ups_capped",
-    "WITH w AS MATERIALIZED ( \
+    concat!(
+        "WITH w AS MATERIALIZED ( \
          SELECT worker_id FROM horsies.horsies_workers \
          WHERE worker_id = $6 AND dead_at IS NULL AND stopped_at IS NULL \
          FOR SHARE \
@@ -717,23 +987,44 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
          ) \
          ORDER BY r.queue_priority, rp.priority, r.route_id \
      ), \
-     candidates AS ( \
-         SELECT \
-             c.workflow_run_id, \
-             p.queue_id, \
-             p.queue_priority, \
-             p.queue_limit, \
-             p.priority, \
-             c.due_at \
+     heads AS MATERIALIZED ( \
+         SELECT r.route_id, r.priority \
          FROM ( \
-             SELECT route_id, queue_id, queue_priority, queue_limit, priority \
-             FROM pairs \
-             ORDER BY queue_priority, priority, route_id \
-         ) p \
-         CROSS JOIN LATERAL ( \
              SELECT \
-                 e.workflow_run_id, \
-                 e.due_at \
+                 p.route_id, p.queue_priority, p.priority, p.queue_limit, c.due_at, c.workflow_run_id, \
+                 row_number() OVER ( \
+                     PARTITION BY p.queue_id \
+                     ORDER BY p.queue_priority, p.priority, c.due_at, c.workflow_run_id \
+                 ) AS q_rn \
+             FROM pairs p \
+             CROSS JOIN LATERAL ( \
+                 SELECT e.due_at, e.workflow_run_id \
+                 FROM horsies.horsies_wake_up_queue e \
+                 WHERE e.route_id = p.route_id \
+                   AND e.priority = p.priority \
+                   AND e.claimed_at IS NULL \
+                   AND e.parked_at IS NULL \
+                   AND e.due_at <= horsies.horsies_now() \
+                   AND e.workflow_run_id <> ALL($16::uuid[]) \
+                 ORDER BY e.due_at, e.workflow_run_id \
+                 LIMIT least($5, p.queue_limit) \
+             ) c \
+         ) r \
+         WHERE r.q_rn <= r.queue_limit \
+         ORDER BY r.queue_priority, r.priority, r.due_at, r.workflow_run_id \
+         LIMIT $5 \
+     ), \
+     shares AS ( \
+         SELECT route_id, priority, count(*) AS share \
+         FROM heads \
+         GROUP BY route_id, priority \
+     ), \
+     taken AS MATERIALIZED ( \
+         SELECT c.workflow_run_id, p.queue_id, p.queue_priority, p.priority, c.due_at \
+         FROM shares s \
+         JOIN pairs p ON p.route_id = s.route_id AND p.priority = s.priority \
+         CROSS JOIN LATERAL ( \
+             SELECT e.workflow_run_id, e.due_at \
              FROM horsies.horsies_wake_up_queue e \
              WHERE e.route_id = p.route_id \
                AND e.priority = p.priority \
@@ -742,38 +1033,66 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
                AND e.due_at <= horsies.horsies_now() \
                AND e.workflow_run_id <> ALL($16::uuid[]) \
              ORDER BY e.due_at, e.workflow_run_id \
-             LIMIT least($5, p.queue_limit) \
-             FOR UPDATE OF e SKIP LOCKED \
+             LIMIT s.share \
+             FOR NO KEY UPDATE OF e SKIP LOCKED \
          ) c \
      ), \
-     per_queue AS ( \
-         SELECT \
-             workflow_run_id, \
-             queue_id, \
-             queue_priority, \
-             queue_limit, \
-             priority, \
-             due_at, \
-             row_number() OVER ( \
-                 PARTITION BY queue_id \
-                 ORDER BY queue_priority, priority, due_at, workflow_run_id \
-             )::int4 AS q_rn \
-         FROM candidates \
+     room AS ( \
+         SELECT p.*, p.queue_limit - (SELECT count(*) FROM taken t WHERE t.queue_id = p.queue_id) AS left_in_queue \
+         FROM pairs p \
+         WHERE (SELECT count(*) FROM taken) < (SELECT count(*) FROM heads) \
+     ), \
+     rest AS ( \
+         SELECT r.workflow_run_id, r.queue_id, r.queue_priority, r.priority, r.due_at \
+         FROM ( \
+             SELECT \
+                 f.*, \
+                 row_number() OVER ( \
+                     PARTITION BY f.queue_id \
+                     ORDER BY f.queue_priority, f.priority, f.due_at, f.workflow_run_id \
+                 ) AS q_rn \
+             FROM ( \
+                 SELECT c.workflow_run_id, p.queue_id, p.queue_priority, p.priority, p.left_in_queue, c.due_at \
+                 FROM ( \
+                     SELECT * FROM room \
+                     WHERE left_in_queue > 0 \
+                     ORDER BY queue_priority, priority, route_id \
+                 ) p \
+                 CROSS JOIN LATERAL ( \
+                     SELECT e.workflow_run_id, e.due_at \
+                     FROM horsies.horsies_wake_up_queue e \
+                     WHERE e.route_id = p.route_id \
+                       AND e.priority = p.priority \
+                       AND e.claimed_at IS NULL \
+                       AND e.parked_at IS NULL \
+                       AND e.due_at <= horsies.horsies_now() \
+                       AND e.workflow_run_id <> ALL($16::uuid[]) \
+                       AND e.workflow_run_id <> ALL(ARRAY(SELECT t.workflow_run_id FROM taken t)) \
+                     ORDER BY e.due_at, e.workflow_run_id \
+                     LIMIT least($5, p.left_in_queue) \
+                     FOR NO KEY UPDATE OF e SKIP LOCKED \
+                 ) c \
+                 LIMIT $5 - (SELECT count(*) FROM taken) \
+             ) f \
+         ) r \
+         WHERE r.q_rn <= r.left_in_queue \
      ), \
      bounded AS ( \
          SELECT \
              workflow_run_id, \
              queue_id, \
-             q_rn, \
+             row_number() OVER ( \
+                 PARTITION BY queue_id \
+                 ORDER BY queue_priority, priority, due_at, workflow_run_id \
+             )::int4 AS q_rn, \
              row_number() OVER ( \
                  ORDER BY queue_priority, priority, due_at, workflow_run_id \
              )::int4 AS g_rn \
-         FROM per_queue \
-         WHERE q_rn <= queue_limit \
-         ORDER BY queue_priority, priority, due_at, workflow_run_id \
-         LIMIT $5 \
+         FROM (SELECT * FROM taken UNION ALL SELECT * FROM rest) picked \
      ), \
-     assigned AS ( \
+     ",
+        next_due!("horsies_wake_up_queue", "bounded", "5"),
+        "assigned AS ( \
          SELECT \
              b.workflow_run_id, \
              b.g_rn, \
@@ -798,6 +1117,7 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
              cluster_stripe = a.cluster_stripe \
          FROM assigned a \
          WHERE q.workflow_run_id = a.workflow_run_id \
+           AND q.workflow_run_id = ANY(ARRAY(SELECT i.workflow_run_id FROM assigned i)) \
            AND q.claimed_at IS NULL \
            AND q.parked_at IS NULL \
          RETURNING \
@@ -840,12 +1160,15 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
      SELECT \
          f.worker_found, \
          f.pools_exist, \
+         f.next_due_seconds, \
          c.* \
      FROM ( \
          SELECT \
              EXISTS (SELECT 1 FROM w) AS worker_found, \
              ($15::boolean AND EXISTS (SELECT 1 FROM permit_pools)) AS pools_exist, \
-             set_config('synchronous_commit', 'off', true) AS sync_setting \
+             ",
+        next_due_seconds!(),
+        "set_config('synchronous_commit', 'off', true) AS sync_setting \
      ) f \
      LEFT JOIN ( \
      SELECT \
@@ -872,6 +1195,7 @@ pub(super) static CLAIM_WAKE_UPS_CAPPED: TypedStatement = TypedStatement::new(
      JOIN horsies.horsies_workflows wf ON wf.workflow_id = wv.workflow_id \
      ) c ON true \
      ORDER BY c.g_rn",
+    ),
     &[
         ParameterType::Int4Array, // $1 route_ids
         ParameterType::Int2Array, // $2 queue_ids

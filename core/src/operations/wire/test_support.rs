@@ -14,10 +14,12 @@ use serde_json::Value;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::client::client_core::tests::{checked_on, small_config};
+use crate::client::client_core::tests::{
+    checked_giving_up_after, checked_on, empty_definitions, small_config,
+};
 use crate::client::config::CheckedWorker;
 use crate::client::connect_stage::ConnectWait;
-use crate::client::{CallForm, ClientCore, FaultSeam, IdClock, SendsAndStarts};
+use crate::client::{CallForm, ClientCore, FaultSeam, GiveUpAfter, IdClock, SendsAndStarts};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::operations::call_name::CallName;
 use crate::operations::wire::{WireCall, WireReply};
@@ -111,14 +113,20 @@ impl WireFixture {
     }
 }
 
-/// A client of the family Rust whose database does not answer: its connect is
+/// The `give_up_after` of [`unreachable_client`], in microseconds: each of its
+/// calls tries to connect that long.
+const UNREACHABLE_GIVE_UP_MICROS: u64 = 100_000;
+
+/// A client of the family Rust whose database does not answer: each connect is
 /// refused at once. It never opens a connection that works.
 pub(crate) fn unreachable_client() -> ClientCore {
     ClientCore::create_with(
-        checked_on(
+        checked_giving_up_after(
             small_config("postgresql://postgres@127.0.0.1:1/horsies_unreachable_for_tests"),
             SendsAndStarts::Allowed,
             CheckedWorker::NoWorker,
+            empty_definitions(),
+            GiveUpAfter::from_micros(UNREACHABLE_GIVE_UP_MICROS),
         ),
         FaultSeam::Production,
         IdClock::Wall,

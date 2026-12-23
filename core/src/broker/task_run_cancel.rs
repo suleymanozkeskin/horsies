@@ -8,7 +8,10 @@
 //!    nothing locked, as its workflow run commands it; with no entry, the
 //!    command id probe answers a repeat, and the task run end answers the rest;
 //! 2. a limited task run: its limit key lock, before the entry lock;
-//! 3. the entry lock (the entry may have gone since the read: as no entry);
+//! 3. the entry lock. A lock that waited for an attempt's end finds no row:
+//!    the end deleted the entry. Steps 1 to 3 run again: they lock the entry of
+//!    the next attempt after a retry, and find no entry after the task run's
+//!    end;
 //! 4. the command id probe with the operator command sweep mark: a repeat
 //!    answers with its stored answer; a lost row answers that the record is
 //!    gone; a task run's cancel of itself is refused;
@@ -38,6 +41,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, one_row, query_in, roll_back, RowDecodeError, StatementLog,
 };
@@ -52,18 +56,18 @@ use crate::broker::terminalization::{
 use crate::catalog::{AttemptEndedBy, RunEndKind};
 use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
 use crate::core::history::identity::uuid7::is_client_uuid7;
-use crate::core::lifecycle::AttemptQueueState;
+use crate::core::lifecycle::{AttemptQueueState, MAX_TASK_ATTEMPTS};
 use crate::core::task::info::TaskRunOrigin;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, StatementFailure,
     Transaction, TypedStatement, WorkDeadline,
 };
-use crate::worker::cancel_router::CANCEL_CHANNEL;
 use crate::workflow_engine::lifecycle::{
     insert_command_record_in, probe_command_id_in, CommandIssuer, CommandProbe, CommandRecord,
-    CommandRecordKey, OperatorCommandKind, StoredAnswer,
+    CommandRecordKey, OperatorCommandKind, OtherCommand, StoredAnswer,
 };
 use crate::workflow_engine::signals::wait_for_replication;
+use crate::workflow_engine::stop_notices::{request_stops_in, StopRequestTime};
 
 static PEEK_CANCEL_LOCKS: TypedStatement = TypedStatement::new(
     "lifecycle_peek_cancel_locks",
@@ -90,24 +94,6 @@ static LOCK_ATTEMPT_FOR_CANCEL: TypedStatement = TypedStatement::new(
      WHERE task_run_id = $1 \
      FOR NO KEY UPDATE",
     &[ParameterType::Uuid],
-);
-
-static REQUEST_STOP_RUNNING_ATTEMPT: TypedStatement = TypedStatement::new(
-    "lifecycle_request_stop_running_attempt",
-    "UPDATE horsies.horsies_attempt_queue \
-     SET state = 5, \
-         stop_cause = $2, \
-         stop_requested_at = greatest(horsies.horsies_clock_timestamp(), begun_at) \
-     WHERE task_run_id = $1 \
-       AND state = 3 \
-     RETURNING worker_id, claim_generation, stop_requested_at",
-    &[ParameterType::Uuid, ParameterType::Int2],
-);
-
-static OWE_CANCEL_NOTICE: TypedStatement = TypedStatement::new(
-    "lifecycle_owe_cancel_notice",
-    "SELECT horsies.horsies_owe_notice($1, $2)",
-    &[ParameterType::Text, ParameterType::Text],
 );
 
 static CHECK_LEAF_EXISTS: TypedStatement = TypedStatement::new(
@@ -256,6 +242,8 @@ pub enum CancelTaskRunOutcome {
     TaskRunIsStepOfWorkflowRun { workflow_run_id: Uuid },
     /// A task run's cancel named the task run itself.
     CommandOnOwnRun,
+    /// The command id names another command; nothing was written.
+    CommandIdReused { stored: OtherCommand },
     /// No row of this command id, and the sweep may have deleted it.
     RequestRecordLostToRetention { deleted_below: DateTime<Utc> },
     /// The end leaf of the task run does not exist yet.
@@ -299,6 +287,12 @@ impl From<RowDecodeError> for CancelTaskRunError {
     }
 }
 
+impl From<ContractBreach> for CancelTaskRunError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(BrokerError::ReadContract(breach))
+    }
+}
+
 /// What the cancel's transaction holds for its commit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CancelWrites {
@@ -311,6 +305,15 @@ pub(crate) enum CancelWrites {
     WrittenWithNotice,
 }
 
+/// Checks the reason of a cancel of a task run, whoever gives it. Pure.
+pub(crate) fn check_cancel_reason(reason: &str) -> Result<(), TaskRunCancelValidationError> {
+    let bytes = reason.len();
+    match (1..=OPERATOR_REASON_MAXIMUM).contains(&bytes) {
+        true => Ok(()),
+        false => Err(TaskRunCancelValidationError::ReasonLength { bytes }),
+    }
+}
+
 /// Validates a cancel at the client boundary. Pure.
 ///
 /// Errors: a reason outside 1 to `OPERATOR_REASON_MAXIMUM` bytes; an
@@ -318,10 +321,7 @@ pub(crate) enum CancelWrites {
 pub fn validate_task_run_cancel(
     cancel: &TaskRunCancel,
 ) -> Result<(), TaskRunCancelValidationError> {
-    let bytes = cancel.operator_reason.len();
-    if !(1..=OPERATOR_REASON_MAXIMUM).contains(&bytes) {
-        return Err(TaskRunCancelValidationError::ReasonLength { bytes });
-    }
+    check_cancel_reason(&cancel.operator_reason)?;
     let needs_client_id = match cancel.issuer {
         CommandIssuer::Operator | CommandIssuer::TaskRun { .. } => true,
         CommandIssuer::DurableRun { .. } => false,
@@ -412,24 +412,12 @@ pub(crate) async fn cancel_task_run_in_tx(
     deadline: WorkDeadline,
 ) -> Result<(CancelTaskRunOutcome, CancelWrites), CancelTaskRunError> {
     let nothing = |outcome| Ok((outcome, CancelWrites::Nothing));
-    match peek_entry(tx, log, cancel.task_run_id, deadline).await? {
-        EntryPeek::NoEntry => return no_entry_answer(tx, log, cancel, deadline).await,
-        EntryPeek::StepOfWorkflowRun { workflow_run_id } => {
+    let locked = match lock_entry(tx, log, cancel.task_run_id, deadline).await? {
+        EntryLock::NoEntry => return no_entry_answer(tx, log, cancel, deadline).await,
+        EntryLock::StepOfWorkflowRun { workflow_run_id } => {
             return nothing(CancelTaskRunOutcome::TaskRunIsStepOfWorkflowRun { workflow_run_id })
         }
-        EntryPeek::Cancellable { limit_lock_key } => {
-            if let Some(key) = limit_lock_key {
-                acquire_limit_key_locks(tx, log, &[key], deadline).await?;
-            }
-        }
-    }
-    let lock = LOCK_ATTEMPT_FOR_CANCEL
-        .bind()
-        .value(&cancel.task_run_id)
-        .finish();
-    let locked_rows = query_in(tx, log, &lock, deadline).await?;
-    let Some(locked) = locked_rows.first() else {
-        return no_entry_answer(tx, log, cancel, deadline).await;
+        EntryLock::Held(locked) => locked,
     };
     if let Some(answer) = probe_answer(tx, log, cancel, deadline).await? {
         return nothing(answer);
@@ -437,7 +425,57 @@ pub(crate) async fn cancel_task_run_in_tx(
     if issued_by_target(cancel) {
         return nothing(CancelTaskRunOutcome::CommandOnOwnRun);
     }
-    act_on_locked_entry(tx, log, cancel, locked, deadline).await
+    act_on_locked_entry(tx, log, cancel, &locked, deadline).await
+}
+
+/// The entry of a task run after the locks of its cancel.
+enum EntryLock {
+    /// No entry: the task run ended, or never existed.
+    NoEntry,
+    /// A step task run of a workflow run: nothing is locked.
+    StepOfWorkflowRun { workflow_run_id: Uuid },
+    /// The locked entry; its limit key lock is held too.
+    Held(crate::db::Row),
+}
+
+/// Locks the entry of `task_run_id`, after its limit key lock.
+///
+/// The end of an attempt deletes its entry, and a retry inserts the entry of
+/// the next attempt in the same transaction. A lock that waited for that
+/// transaction finds no row and does not see the new entry; the next round
+/// does. A round that finds no row saw one attempt end, so a task run has at
+/// most [`MAX_TASK_ATTEMPTS`] of them.
+///
+/// Errors: a failed statement; more rounds than a task run has attempts.
+async fn lock_entry(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    task_run_id: Uuid,
+    deadline: WorkDeadline,
+) -> Result<EntryLock, CancelTaskRunError> {
+    for _round in 0..MAX_TASK_ATTEMPTS {
+        match peek_entry(tx, log, task_run_id, deadline).await? {
+            EntryPeek::NoEntry => return Ok(EntryLock::NoEntry),
+            EntryPeek::StepOfWorkflowRun { workflow_run_id } => {
+                return Ok(EntryLock::StepOfWorkflowRun { workflow_run_id })
+            }
+            EntryPeek::Cancellable { limit_lock_key } => {
+                if let Some(key) = limit_lock_key {
+                    acquire_limit_key_locks(tx, log, &[key], deadline).await?;
+                }
+            }
+        }
+        let lock = LOCK_ATTEMPT_FOR_CANCEL.bind().value(&task_run_id).finish();
+        let locked_rows = query_in(tx, log, &lock, deadline).await?;
+        if let Some(locked) = locked_rows.into_iter().next() {
+            return Ok(EntryLock::Held(locked));
+        }
+    }
+    Err(ContractBreach::impossible(
+        format!("the entry of task run {task_run_id}"),
+        format!("it was replaced {MAX_TASK_ATTEMPTS} times before its cancel locked it"),
+    )
+    .into())
 }
 
 /// Whether a task run's cancel names the task run itself. Pure.
@@ -450,10 +488,15 @@ const fn issued_by_target(cancel: &TaskRunCancel) -> bool {
     }
 }
 
+/// The queue entry of `task_run_id` as the subject of a breach. Pure.
+fn entry_of(task_run_id: Uuid) -> String {
+    format!("the queue entry of task run {task_run_id}")
+}
+
 /// Reads the entry with no lock and decodes its origin.
 ///
-/// Panics (a defect: the entry breaks its CHECK): an unknown origin, or a step
-/// entry with no workflow run.
+/// Errors: a failed statement; an unknown origin, or a step entry with no
+/// workflow run ([`BrokerError::ReadContract`]).
 async fn peek_entry(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -467,17 +510,17 @@ async fn peek_entry(
     };
     let origin_code: i16 = column(row, &PEEK_CANCEL_LOCKS, "origin")?;
     let workflow_run_id: Option<Uuid> = column(row, &PEEK_CANCEL_LOCKS, "workflow_run_id")?;
-    let origin = TaskRunOrigin::from_db_code(origin_code).unwrap_or_else(|| {
-        panic!(
-            "task run {task_run_id}: entry origin {origin_code} is no task run origin, outside the entry's CHECK"
-        )
-    });
+    let origin = TaskRunOrigin::from_db_code(origin_code).ok_or_else(|| {
+        ContractBreach::outside_its_set(entry_of(task_run_id), "origin", origin_code)
+    })?;
     match origin {
-        TaskRunOrigin::WorkflowStep => Ok(EntryPeek::StepOfWorkflowRun {
-            workflow_run_id: workflow_run_id.unwrap_or_else(|| {
-                panic!("task run {task_run_id}: a step entry has no workflow run, outside the entry's CHECK")
-            }),
-        }),
+        TaskRunOrigin::WorkflowStep => {
+            let workflow_run_id = workflow_run_id.ok_or_else(|| {
+                let fact = "workflow run, and its origin is a workflow step";
+                ContractBreach::fact_missing(entry_of(task_run_id), fact)
+            })?;
+            Ok(EntryPeek::StepOfWorkflowRun { workflow_run_id })
+        }
         TaskRunOrigin::Send
         | TaskRunOrigin::ScheduleFire
         | TaskRunOrigin::Rerun
@@ -490,8 +533,8 @@ async fn peek_entry(
     }
 }
 
-/// The answer of the command id probe that ends the cancel: a repeat, or a
-/// lost record; `None` for a first call.
+/// The answer of the command id probe that ends the cancel: a repeat, an id
+/// of another command, or a lost record; `None` for a first call.
 async fn probe_answer(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -503,6 +546,9 @@ async fn probe_answer(
             CommandProbe::NotRecorded => None,
             CommandProbe::AlreadyApplied { applied_at, answer } => {
                 Some(CancelTaskRunOutcome::AlreadyApplied { applied_at, answer })
+            }
+            CommandProbe::IdOfAnotherCommand(stored) => {
+                Some(CancelTaskRunOutcome::CommandIdReused { stored })
             }
             CommandProbe::LostToRetention { deleted_below } => {
                 Some(CancelTaskRunOutcome::RequestRecordLostToRetention { deleted_below })
@@ -540,7 +586,8 @@ async fn no_entry_answer(
 
 /// Acts on the locked entry by its state.
 ///
-/// Panics (a defect): a state code outside the entry's CHECK.
+/// Errors: a failed statement; a state code outside the entry's CHECK, or a
+/// stopping entry with no stop facts ([`BrokerError::ReadContract`]).
 async fn act_on_locked_entry(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -549,12 +596,9 @@ async fn act_on_locked_entry(
     deadline: WorkDeadline,
 ) -> Result<(CancelTaskRunOutcome, CancelWrites), CancelTaskRunError> {
     let state_code: i16 = column(locked, &LOCK_ATTEMPT_FOR_CANCEL, "state")?;
-    let state = AttemptQueueState::from_db_code(state_code).unwrap_or_else(|| {
-        panic!(
-            "task run {}: entry state {state_code} is outside the entry's CHECK",
-            cancel.task_run_id
-        )
-    });
+    let state = AttemptQueueState::from_db_code(state_code).ok_or_else(|| {
+        ContractBreach::outside_its_set(entry_of(cancel.task_run_id), "state", state_code)
+    })?;
     match (state, cancel.scope) {
         (AttemptQueueState::Begun, CancelScope::StopIfRunning) => {
             request_stop_in(tx, log, cancel, deadline).await
@@ -585,22 +629,23 @@ async fn act_on_locked_entry(
     }
 }
 
-/// The stop facts of a stopping entry.
+/// The stop facts of a stopping entry. Pure.
 ///
-/// Panics (a defect: the entry breaks its CHECK): a stopping entry without its
-/// stop cause and time, or with an unknown cause.
+/// Errors: a column that does not decode; a stopping entry without its stop
+/// cause and time, or with an unknown cause ([`BrokerError::ReadContract`]).
 fn already_cancelling(
     task_run_id: Uuid,
     locked: &crate::db::Row,
-) -> Result<CancelTaskRunOutcome, RowDecodeError> {
+) -> Result<CancelTaskRunOutcome, BrokerError> {
     let code: Option<i16> = column(locked, &LOCK_ATTEMPT_FOR_CANCEL, "stop_cause")?;
     let at: Option<DateTime<Utc>> = column(locked, &LOCK_ATTEMPT_FOR_CANCEL, "stop_requested_at")?;
     let (Some(code), Some(stop_requested_at)) = (code, at) else {
-        panic!("task run {task_run_id}: a stopping entry has no stop cause or stop time, outside its CHECK")
+        let fact = "stop cause or stop time, and its stop is requested";
+        return Err(ContractBreach::fact_missing(entry_of(task_run_id), fact).into());
     };
-    let stop_cause = AttemptEndedBy::from_db_code(code).unwrap_or_else(|| {
-        panic!("task run {task_run_id}: stop cause {code} is no attempt end cause")
-    });
+    let stop_cause = AttemptEndedBy::from_db_code(code).ok_or_else(|| {
+        ContractBreach::outside_its_set(entry_of(task_run_id), "stop cause", code)
+    })?;
     Ok(CancelTaskRunOutcome::AlreadyCancelling {
         stop_requested_at,
         stop_cause,
@@ -614,47 +659,40 @@ async fn request_stop_in(
     cancel: &TaskRunCancel,
     deadline: WorkDeadline,
 ) -> Result<(CancelTaskRunOutcome, CancelWrites), CancelTaskRunError> {
-    let stop_cause_code = CancelTaskRunCause::of(cancel.issuer)
-        .ended_by()
-        .to_db_code();
-    let update = REQUEST_STOP_RUNNING_ATTEMPT
-        .bind()
-        .value(&cancel.task_run_id)
-        .value(&stop_cause_code)
-        .finish();
-    let row = one_row(
-        query_in(tx, log, &update, deadline).await?,
-        &REQUEST_STOP_RUNNING_ATTEMPT,
-    )?;
-    let worker_id: i32 = column(&row, &REQUEST_STOP_RUNNING_ATTEMPT, "worker_id")?;
-    let claim_generation: i64 = column(&row, &REQUEST_STOP_RUNNING_ATTEMPT, "claim_generation")?;
-    let stop_requested_at: DateTime<Utc> =
-        column(&row, &REQUEST_STOP_RUNNING_ATTEMPT, "stop_requested_at")?;
-    // The worker's cancel router reads "<task_run_id> <claim_generation> <stop_cause>".
-    let payload = format!(
-        "{} {claim_generation} {stop_cause_code}",
-        cancel.task_run_id
-    );
-    let notice = OWE_CANCEL_NOTICE
-        .bind()
-        .value(&CANCEL_CHANNEL)
-        .value(&payload)
-        .finish();
-    let _owed_notice_rows = query_in(tx, log, &notice, deadline).await?;
+    let stops = request_stops_in(
+        tx,
+        log,
+        &[cancel.task_run_id],
+        CancelTaskRunCause::of(cancel.issuer).ended_by(),
+        StopRequestTime::OfTheStatement,
+        deadline,
+    )
+    .await?;
+    let [stopped] = stops.as_slice() else {
+        // This transaction holds the lock of the entry, and read it begun.
+        let breach = ContractBreach::impossible(
+            format!("the stop request of task run {}", cancel.task_run_id),
+            format!(
+                "its locked entry is begun, and the request reached {} attempts",
+                stops.len()
+            ),
+        );
+        return Err(BrokerError::TerminalizationContract(breach).into());
+    };
     record_cancel_in(
         tx,
         log,
         cancel,
         StoredAnswer::StopRequested,
-        stop_requested_at,
+        stopped.stop_requested_at,
         deadline,
     )
     .await?;
     Ok((
         CancelTaskRunOutcome::CancelRequested {
-            worker_id,
-            claim_generation,
-            stop_requested_at,
+            worker_id: stopped.worker_id,
+            claim_generation: stopped.claim_generation,
+            stop_requested_at: stopped.stop_requested_at,
         },
         CancelWrites::WrittenWithNotice,
     ))
@@ -693,12 +731,12 @@ async fn end_cancelled_in(
         deadline,
     )
     .await?;
-    let Some((_, item_out)) = batch.results.pop() else {
-        panic!(
-            "task run {}: the end batch of one cancel answered no item",
-            cancel.task_run_id
+    let (_, item_out) = batch.results.pop().ok_or_else(|| {
+        ContractBreach::impossible(
+            format!("the end of the cancelled task run {}", cancel.task_run_id),
+            "its batch answered no item",
         )
-    };
+    })?;
     match item_out {
         EndTaskRunItemOutcome::Applied { ended_at, .. } => {
             record_cancel_in(tx, log, cancel, StoredAnswer::Applied, ended_at, deadline).await?;
@@ -791,7 +829,8 @@ async fn record_cancel_in(
 
 /// The end of a task run with no entry: its end state, or its absence.
 ///
-/// Panics (a defect): an end outcome code outside the end's CHECK.
+/// Errors: a failed statement; an outcome code outside the CHECK of the end
+/// ([`BrokerError::ReadContract`]).
 async fn probe_ended_outcome(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -823,9 +862,10 @@ async fn probe_ended_outcome(
         return Ok(CancelTaskRunOutcome::TaskAbsent);
     };
     let outcome_code: i16 = column(row, statement, "outcome")?;
-    let outcome = RunEndKind::from_db_code(outcome_code).unwrap_or_else(|| {
-        panic!("task run {task_run_id}: end outcome {outcome_code} is outside the end's CHECK")
-    });
+    let outcome = RunEndKind::from_db_code(outcome_code).ok_or_else(|| {
+        let end = format!("the end of task run {task_run_id}");
+        ContractBreach::outside_its_set(end, "outcome", outcome_code)
+    })?;
     Ok(CancelTaskRunOutcome::AlreadyEnded {
         outcome,
         ended_at: column(row, statement, "ended_at")?,

@@ -1,10 +1,9 @@
-//! The facts of an attempt call on the wire: the run of the attempt, the
-//! number and the bytes of an output chunk, the name and the bytes of a
-//! published value, and the answers.
+//! The facts of an attempt call on the wire: the run of the attempt, the bytes
+//! of an output chunk, the name and the bytes of a published value, and the
+//! answers.
 //!
-//! The run, the retention class and the chunk number come from the output
-//! writer and the relay of the host, never from a user: a value outside its
-//! range is a shape failure (a defect of the client library). The chunk, the
+//! The run and the retention class come from the output writer and the relay
+//! of the host, never from a user: a value outside its range is a shape failure (a defect of the client library). The chunk, the
 //! name and the value come from the body: a value outside its bound is the
 //! refusal `InvalidCall` with its argument.
 
@@ -23,9 +22,9 @@ use crate::catalog::InvalidCallCode;
 use crate::core::codec::{check_user_value_text, JsonText, MAX_VALUE_JSON_DEPTH};
 use crate::core::defaults::DEFINITION_NAME_MAX_BYTES;
 use crate::operations::attempts::{
-    AttemptRun, OutputChunk, OutputSeq, PublishFromAttempt, PublishedBytes, PublishedRead,
-    PublishedValueName, ReadPublishedFromAttempt, RetentionClassId, WriteOutput,
-    OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM, PUBLISHED_VALUE_PLAIN_BYTES_MAXIMUM,
+    AttemptRun, OutputChunk, PublishFromAttempt, PublishedBytes, PublishedRead, PublishedValueName,
+    ReadPublishedFromAttempt, RetentionClassId, WriteOutput, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
+    PUBLISHED_VALUE_PLAIN_BYTES_MAXIMUM,
 };
 use crate::operations::wire::read::{ReadFailure, ReadWire, Reader, ShapeCause};
 use crate::operations::wire::scalars::RawBytes;
@@ -37,10 +36,6 @@ use crate::{wire_request, wire_union};
 /// The largest retention class id: the stored column is a signed 16-bit
 /// number.
 const RETENTION_CLASS_MAXIMUM: i64 = i16::MAX as i64;
-
-/// The largest output chunk number: the stored column is a signed 32-bit
-/// number.
-const OUTPUT_SEQ_MAXIMUM: i64 = i32::MAX as i64;
 
 impl WireShape for AttemptRun {
     const SHAPE: WireType = WireType::Record(&[
@@ -85,29 +80,6 @@ impl WriteWire for AttemptRun {
             Value::from(i64::from(self.retention_class.get())),
         );
         Value::Object(object)
-    }
-}
-
-impl WireShape for OutputSeq {
-    const SHAPE: WireType = WireType::Integer {
-        min: 1,
-        max: OUTPUT_SEQ_MAXIMUM,
-    };
-}
-
-impl ReadWire for OutputSeq {
-    fn read(from: &Reader<'_>) -> Result<Self, ReadFailure> {
-        let number = from.integer()?;
-        match i32::try_from(number).map(OutputSeq::new) {
-            Ok(Ok(seq)) => Ok(seq),
-            Ok(Err(_)) | Err(_) => Err(from.shape(ShapeCause::IntegerOutsideWireRange)),
-        }
-    }
-}
-
-impl WriteWire for OutputSeq {
-    fn write(&self, _out: &mut WireOut) -> Value {
-        Value::from(i64::from(self.get()))
     }
 }
 
@@ -195,7 +167,6 @@ impl WriteWire for PublishedBytes {
 
 wire_request!(WriteOutput {
     run: AttemptRun => CallField::Run,
-    seq: OutputSeq => CallField::Chunk,
     chunk: OutputChunk => CallField::Chunk,
 });
 

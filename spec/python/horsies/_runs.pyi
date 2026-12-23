@@ -65,8 +65,8 @@ class DurableRunRef[In, T, E]:
     def workflow_version(self) -> int | NotKnown: ...
     @staticmethod
     def of_id(id: WorkflowRunId) -> DurableRunRef[EncodedValue, EncodedValue, EncodedError]:
-        """A ref from an id alone: no definition check, stored values left encoded. A run of a graph answers
-        `RunOfAnotherDefinition` at its first read."""
+        """A ref from an id alone, for a durable-function run: it names no workflow, and the stored values are left
+        encoded. A read, a wait or a rerun by it of a graph run answers `RunOfAnotherDefinition`."""
     def _types(self) -> tuple[In, T, E]: ...
 
 @final
@@ -80,7 +80,8 @@ class GraphRunRef[In, T]:
     def workflow_version(self) -> int | NotKnown: ...
     @staticmethod
     def of_id(id: WorkflowRunId) -> GraphRunRef[EncodedValue, EncodedValue]:
-        """A ref from an id alone: no definition check, stored values left encoded."""
+        """A ref from an id alone, for a graph run: it names no workflow, and the stored values are left encoded. A
+        read, a wait or a rerun by it of a durable-function run answers `RunOfAnotherDefinition`."""
     def _types(self) -> tuple[In, T]: ...
 
 type AnyTaskRunRef = TaskRunRef[object, object, object]
@@ -799,7 +800,7 @@ class FireRefused:
     code: Literal[
         ReasonCode.ID_RANGE_CLOSED, ReasonCode.RUN_LIMIT_FULL, DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE,
         DeployCode.VALUE_OVER_REGISTERED_LIMIT, ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
-        BuiltInCode.STORED_INPUT_UNREADABLE, "LIMIT_KEY_INVALID",
+        BuiltInCode.STORED_INPUT_UNREADABLE, "LIMIT_KEY_INVALID", "TARGET_IS_NOT_A_QUEUED_TASK",
     ]
     skipped_before: int
 
@@ -918,6 +919,8 @@ class HealthCheckName(Enum):
     """Live workers are serving every registered task body."""
     ENDING_RUNS = "ENDING_RUNS"
     """Workflow runs in `ENDING` are making progress toward terminal state."""
+    UNSERVED_ROUTES = "UNSERVED_ROUTES"
+    """A live worker serves each queue and execution mode with due work."""
 
 class HealthCheckStatus(Enum):
     PASSING = "PASSING"
@@ -1044,11 +1047,11 @@ class SignalNotConsumedAtEndEvent:
     signal: str
 
 class WakeUpEndCode(Enum):
-    """How a workflow wake-up ended (21 codes)."""
+    """How a workflow wake-up ended (22 codes)."""
     SUSPENDED = "SUSPENDED"
-    """The body waited; the run suspends until its next wake-up."""
+    """The run waits, and only an event starts its next wake-up. Its deadline can still end it."""
     RE_ARMED = "RE_ARMED"
-    """The wake-up ended and the run is due again at once."""
+    """The run waits, and its next wake-up is due at a time: the end of a sleep, of a wait or of a retry delay."""
     YIELDED = "YIELDED"
     """The wake-up reached its slice and gave its seat to other work."""
     WORKFLOW_RUN_ENDED = "WORKFLOW_RUN_ENDED"
@@ -1087,6 +1090,8 @@ class WakeUpEndCode(Enum):
     """The seat lease of the wake-up expired."""
     SEAT_DEFECT = "SEAT_DEFECT"
     """The seat failed with a defect."""
+    DATABASE_CALL_FAILED = "DATABASE_CALL_FAILED"
+    """A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that grows with each failure in a row, and nobody is blamed."""
 
 @final
 @dataclass(frozen=True)
@@ -1160,10 +1165,16 @@ class CommandAppliedEvent:
 
 @final
 @dataclass(frozen=True)
+class EndRequestReasonErased:
+    """The reason of an end request was erased: the value codec of the app no longer has the key of the run."""
+
+@final
+@dataclass(frozen=True)
 class EndRequestedEvent:
+    """An end request was recorded. `reason` is the text of the request; only `app.history` can give it as `EndRequestReasonErased`."""
     run: WorkflowRunId
     window_ends_at: datetime
-    reason: str
+    reason: str | EndRequestReasonErased
 
 @final
 @dataclass(frozen=True)

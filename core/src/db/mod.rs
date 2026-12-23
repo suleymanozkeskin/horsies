@@ -54,6 +54,8 @@ mod server_writes;
 mod session_lock;
 mod statement;
 #[cfg(test)]
+pub(crate) mod statement_sites;
+#[cfg(test)]
 pub(crate) mod step_gate;
 mod tls;
 mod transaction;
@@ -83,8 +85,8 @@ pub(crate) use environment::PASSWORD_FILE_NAME;
 pub(crate) use failure::IN_FAILED_SQL_TRANSACTION;
 pub use failure::{
     classify_transient_or_deploy, error_scope, is_undefined_table, sqlstate_code_transience,
-    sqlstate_transience, CancelRequestOutcome, CheckoutFailure, ConnectError, ConnectFailure,
-    DbErrorText, ErrorScope, NotSentCause, PoolingCheckFailure, RefusalCause,
+    sqlstate_transience, AbortedBy, CancelRequestOutcome, CheckoutFailure, ConnectError,
+    ConnectFailure, DbErrorText, ErrorScope, NotSentCause, PoolingCheckFailure, RefusalCause,
     SqlStateClassification, StatementFailure, Transience, UnknownOutcomeCause,
     TRANSIENT_SQLSTATE_CLASSES,
 };
@@ -96,9 +98,9 @@ pub use listener::{
     MAX_CHANNEL_NAME_BYTES, MAX_SUBSCRIPTIONS,
 };
 pub(crate) use payload::OversizedEvictions;
-pub(crate) use pool::LoopWork;
 #[cfg(test)]
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
+pub(crate) use pool::{CancelTarget, LateCancel, LoopWork};
 pub use pool::{
     CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
     PoolSizingError, PoolStatus, PooledConnection, Reserve, TapFeedOutcome,
@@ -110,9 +112,10 @@ pub use session_lock::{
     LockSession, LockStatement, SessionEnd, SessionLockFailure, SESSION_LOCK_RECONNECT_FIRST,
     SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
+pub(crate) use statement::{starts_with_words, CountedFirstRows, FirstRows};
 pub use statement::{
-    BoundStatement, ParameterBinder, ParameterType, SqlScript, StatementProtocol, TypedStatement,
-    CANCEL_GRACE, CANCEL_REQUEST_BOUND,
+    BoundStatement, CommandCount, CountedRows, ParameterBinder, ParameterType, SqlScript,
+    StatementProtocol, TypedStatement, CANCEL_GRACE, CANCEL_REQUEST_BOUND,
 };
 pub use tls::{
     plan_tls, probe_default_tls_files, AttemptOrder, ClientFile, ClientIdentity, DefaultFile,

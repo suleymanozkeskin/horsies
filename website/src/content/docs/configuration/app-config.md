@@ -25,7 +25,7 @@ AsyncHorsies.create(
 )
 ```
 
-`create` returns `Ok(app)` or `Err(InvalidConfig)`. It does no I/O: it opens no connection, reads no file and starts no process. `error.problems` lists every problem at once, each with its code, its subject, its detail and its location in the source.
+`create` returns `Ok(app)` or `Err(InvalidConfig)`. It opens no connection and starts no process. It reads no file but the source of the bodies. `error.problems` lists every problem at once, each with its code, its subject, its detail and its location in the source.
 
 ## Arguments
 
@@ -51,6 +51,7 @@ AsyncHorsies.create(
 | `POOLER_SESSION_URL_EQUALS_DATABASE_URL` | `pooler_session_url` is the same as `url`. |
 | `WORKER_HAS_NO_CHILD_PROCESSES` | The `Worker` has no child process group. |
 | `WORKER_HAS_NO_SEAT_FOR_TASK_MODE` | A definition needs a mode that the `Worker` has no group for, and the `Worker` has no isolated group. |
+| `WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS` | A shared group has `database_step_connections=0`, and a workflow of the mode of the group runs a database step. |
 | `WORKFLOW_POLICY_MISSING` | The definitions hold a workflow and the `Worker` has no `workflows=WorkflowPolicy(...)`. |
 | `CLUSTER_CAP_WITH_PREFETCH` | `prefetch_buffer` and `Cluster.cluster_cap` are both set. |
 | `VALUE_OUT_OF_BOUND` | A setting is outside its bound. The detail names the setting and the bound. |

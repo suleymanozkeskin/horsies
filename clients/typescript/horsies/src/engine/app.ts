@@ -10,10 +10,13 @@ import { recordTaskSend, recordWorkflowStart, startProducerTimer } from "./produ
 import { fileURLToPath, pathToFileURL } from "node:url";
 
 import { CHILD_MODE_FLAG } from "./child_flag.ts";
-import { readChildProcessState } from "./child_process_state.ts";
+import { childMarkerAtEnd, readChildProcessState } from "./child_process_state.ts";
+import { codecRootOfText } from "./codec_root.ts";
 import { workerEntryOf, type ProcessCommand } from "./worker_entry.ts";
-import { firstSendOptionRefusal } from "./send_option_checks.ts";
+import { firstRefusedArgument, refusedReply, type CheckedArguments } from "./call_arguments.ts";
+import { firstItemRefusal, firstSendOptionRefusal } from "./send_option_checks.ts";
 import { runLimitWireOf } from "./run_limit_key.ts";
+import { readThrown } from "../native/call/thrown-facts.ts";
 import { whileRunning } from "./detached_failures.ts";
 import { withLeftWork } from "./left_work.ts";
 import { definitionTextProblems } from "./definition_texts.ts";
@@ -109,9 +112,13 @@ import {
 import type {
   CallAnswerAnsAppliedOutcome,
   RepeatAnsRepaired,
+  RerunTaskRunAns,
+  RerunWorkflowRunAnsAnswer,
   ReadAttemptsAnsAttemptsItem,
   ReadStepAnsOutcome,
+  ReadTaskPublishedAns,
   ReadTaskStateAns,
+  ReadWorkflowPublishedAns,
   SendTaskBatchReqItemsItem,
   SendTaskReqItemDeadline,
   SendTaskReqItemDue,
@@ -129,12 +136,13 @@ import { bodyOutcomeEndAnswer, encodeReturnedFailedOutcomeCause, judgeBodyEnd, t
 import { LOOP_MARKS_OFF } from "./loop_marks.ts";
 import type { LoopMarks } from "./loop_marks.ts";
 import { createAttempt, registerNoWaitAppFactory } from "./attempt.ts";
-import { getAddon, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
+import { getAddon, LARGEST_BRIDGE_COUNT, unwrapAsync, unwrapSync, wrapNativeCallback } from "./bridge.ts";
 import type {
   NativeChildHookAnswer,
   NativeChildHookInvocation,
   NativeCodecAnswer,
   NativeCodecArg,
+  NativeBodyPlace,
   NativeCoreAttempt,
   NativeCoreClient,
   NativeDbStepInvocation,
@@ -147,19 +155,21 @@ import type {
   NativeTaskInvocation,
   NativeTypeCheckAnswer,
   NativeTypeCheckArg,
+  NativeWireReply,
 } from "./bridge.ts";
 import {
   createInTransaction,
-  createDatabaseStepCallerTransaction,
+  inDatabaseStep,
+  taskRefOfSameDefinition,
+  workflowRefOfSameDefinition,
 } from "./caller_tx.ts";
-import { createWorkflowContext, HorsiesSuspendSignal, UnreadableRecordSignal } from "./context.ts";
+import { createWorkflowContext, type DurableLedger, HorsiesSuspendSignal, UnreadableRecordSignal } from "./context.ts";
 import type {
   DatabaseStepTaskDefinitionInternal,
   DefinitionsInternal,
   DurableFunctionDefinitionInternal,
   GraphDefinitionInternal,
   PublishedValueInternal,
-  RetentionInternal,
   RunLimitInternal,
   SignalDefinitionInternal,
   TaskDefinitionInternal,
@@ -169,21 +179,20 @@ import type {
 import { buildGraphBlueprintJson } from "./graph.ts";
 import {
   makeChangeToken,
-  makeEncodedValue,
+  makeEncodedError,
+  makeErrorDataErased,
   makePageCursor,
   makeQuarantineIdFromParts,
   makeTaskRunIdFromUuid,
-  makeTaskRunIdFromWire,
   makeWorkerId,
   makeWorkflowRunIdFromUuid,
-  makeWorkflowRunIdFromWire,
   knownTaskName,
   knownWorkflowName,
+  knownWorkflowVersion,
   makeTaskRunRef,
   makeWorkflowRunRef,
   TaskRunRef as TaskRunRefValue,
   taskRunIdToUuid,
-  UTF8_DECODER,
   UTF8_ENCODER,
   DurableRunRef as DurableRunRefValue,
   GraphRunRef as GraphRunRefValue,
@@ -195,7 +204,7 @@ import type {
   TaskRunRefInternal,
   WorkflowRunRefInternal,
 } from "./ids.ts";
-import { checkSubject, invalidConfig, invalidConfigOfFractionalDuration } from "../api/invalid_config.ts";
+import { checkSubject, invalidConfig } from "../api/invalid_config.ts";
 import { makeErr, makeOk, makeOutcome } from "../api/outcomes.ts";
 import { parseWithAcorn } from "../check/acorn_parser.ts";
 import { OutcomeLedger } from "../api/outcomes.ts";
@@ -203,26 +212,30 @@ import type { LedgerSlot } from "../api/outcomes.ts";
 import {
   failedCommand,
   failedWrite,
+  isMaybeWrittenKind,
+  maybeWrittenRuns,
+  notWrittenKindOf,
   onlyRun,
   repeatPlanOf,
   specWithPlan,
 } from "../api/write_outcomes.ts";
-import type { FailedWriteSpec, RepeatPlan } from "../api/write_outcomes.ts";
+import type { FailedWriteSpec, MaybeWrittenKind, RepeatPlan } from "../api/write_outcomes.ts";
 import { decodeStepFacts } from "./step_run.ts";
-import { HorsiesDefect, isWireReason, makeInvalidCall, makeValueUnreadable, ok, refusalFromWireMeta } from "./results.ts";
+import { HorsiesDefect, isWireReason, makeBatchItemRefused, makeInvalidCall, makeRunValueUnreadable, makeValueUnreadable, ok, refusalFromWireMeta } from "./results.ts";
 import type { WireRefusal } from "./results.ts";
 import {
   checkSchemaBytes,
   completed,
+  decodeEncodedError,
   decodeEncodedValue,
   decodeSchemaBytes,
   encodeSchemaBytes,
   endReason,
   notCompleted,
+  parseStoredJson,
   reviveDeclaredOrSystemError,
   schemaTypeText,
 } from "./schema.ts";
-import { parseJsonText } from "./json_text.ts";
 import { schemaFailed, schemaOk } from "./schema.ts";
 import type { SchemaFailure, SchemaResult } from "./schema.ts";
 import { serializeDatabaseConfig, serializeDefinitions } from "./serialize.ts";
@@ -263,6 +276,7 @@ import type {
   AppDatabase,
   DurableRunRef,
   GraphRunRef,
+  Found,
   NotRead,
   DeployError,
   OutputPosition,
@@ -274,13 +288,13 @@ import type {
   AttemptEndedByHorsies,
   AttemptFacts,
   AttemptFailed,
+  AttemptsReason,
   BuiltInCode,
   CallName,
   ChangeToken,
   CheckPassed,
   CodecContext,
   CodecRole,
-  CodecRoot,
   ConfigProblem,
   Database,
   DatabaseStepTaskDefinition,
@@ -290,7 +304,6 @@ import type {
   Duration,
   EncodedError,
   EndedBy,
-  ErrorDataErased,
   EncodedValue,
   EndHooksStarted,
   FeedEvent,
@@ -304,8 +317,10 @@ import type {
   Origin,
   OutputChunk,
   Page,
+  ParentCpu,
   PublishedValue,
   Quarantine,
+  RelayWake,
   Retention,
   RunEndKind,
   Scheduler,
@@ -341,6 +356,7 @@ import type {
   Err,
   DurableRunRef as DurableRunRefOf,
   GraphRunRef as GraphRunRefOf,
+  InvalidCall,
   InvalidCallCode,
   KeyedSendBatchOutcome,
   KeyedSendItem,
@@ -371,36 +387,6 @@ interface SignalAwaitingReplyInternal<R> extends SignalAwaitingReply<R> {
 }
 
 
-function encodedError(code: string, data: EncodedValue | ErrorDataErased | undefined): EncodedError {
-  return Object.freeze({
-    kind: "ENCODED_ERROR" as const,
-    code,
-    ...(data !== undefined ? { data } : {}),
-  });
-}
-
-function encodeErrorBytes(code: string, data: Uint8Array | ErrorDataErased | null): EncodedError {
-  if (data === null) {
-    return encodedError(code, undefined);
-  }
-
-  if (data instanceof Uint8Array) {
-    return encodedError(code, data.byteLength > 0 ? makeEncodedValue(data) : undefined);
-  }
-
-  return encodedError(code, data);
-}
-
-function decodeEncodedError(code: string, dataBytes: Uint8Array | null): SchemaResult<EncodedError> {
-  if (dataBytes === null || dataBytes.byteLength === 0) {
-    return schemaOk(encodedError(code, undefined));
-  }
-
-  const decoded = decodeEncodedValue(dataBytes);
-
-  return decoded.ok ? schemaOk(encodedError(code, decoded.value)) : decoded;
-}
-
 function makeValueErased(call: CallName): ValueErased {
   return Object.freeze({
     kind: "VALUE_ERASED" as const,
@@ -415,39 +401,26 @@ function makeValueErased(call: CallName): ValueErased {
 // Static check
 // =============================================================================
 
+/** Whether a `serve` of this process runs. */
+let serveRuns = false;
+
 /**
- * The problems of the configuration texts that are not valid UTF-16 (a lone surrogate cannot be written as UTF-8), as a
- * non-empty list, or `undefined` when they have none. Pure.
+ * Runs `serve` as the only one of this process. A child of a worker runs the program of the worker again, and each
+ * `serve` in it would read the one socket to the worker, so a program serves one app at a time.
+ * @throws HorsiesDefect when another `serve` of this process runs. That one goes on.
  */
-function textProblemsOfConfig(
-  databaseUrl: string,
-  workerName: string | undefined,
-): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
-  const found: ConfigProblem[] = [];
-
-  if (hasLoneSurrogate(databaseUrl)) {
-    found.push({
-      severity: "PROBLEM",
-      location: { cause: "NOT_CAPTURED" },
-      code: "DATABASE_URL_MALFORMED",
-      subject: checkSubject("database.url"),
-      detail: "the database URL holds a lone surrogate, which is not text",
-    });
+async function asTheOneServeOfThisProcess<T>(serve: () => Promise<T>): Promise<T> {
+  if (serveRuns) {
+    throw new HorsiesDefect("app.serve", "a worker of this program runs already: serve one app for each process");
   }
 
-  if (workerName !== undefined && hasLoneSurrogate(workerName)) {
-    found.push({
-      severity: "PROBLEM",
-      location: { cause: "NOT_CAPTURED" },
-      code: "TEXT_NOT_UTF8",
-      subject: checkSubject("worker name"),
-      detail: "the worker name holds a lone surrogate that UTF-8 cannot encode",
-    });
+  serveRuns = true;
+
+  try {
+    return await serve();
+  } finally {
+    serveRuns = false;
   }
-
-  const [first, ...rest] = found;
-
-  return first === undefined ? undefined : [first, ...rest];
 }
 
 /** The facts of this process that decide the command of its children. */
@@ -457,7 +430,9 @@ function currentProcessCommand(): ProcessCommand {
   const launcherPath = fileURLToPath(new URL(`./child_launcher${launcherExtension}`, import.meta.url));
 
   return {
-    launcher: isBun ? { flag: "--preload", file: launcherPath } : { flag: "--import", file: pathToFileURL(launcherPath).href },
+    launcher: isBun
+      ? { flag: "--preload", file: launcherPath, path: launcherPath }
+      : { flag: "--import", file: pathToFileURL(launcherPath).href, path: launcherPath },
     execPath: process.execPath,
     execArgv: process.execArgv,
     argv: process.argv,
@@ -482,27 +457,151 @@ function launchCommandOfProcess(): { readonly program: string; readonly args: re
   }
 }
 
-/** The configuration problems the bridge cannot take as JSON: a length below zero (`DURATION_NOT_ABOVE_ZERO`), a
- * number below zero (`VALUE_OUT_OF_BOUND`) other than the metrics port, and one app database name listed twice
- * (`APP_DATABASE_NAME_REPEATED`). `config` is the configuration object of `Horsies.create`. Pure. */
+/** The counts of the configuration: the bridge reads each as a number of 32 bits. Each other number has 64 bits. */
+const CONFIG_COUNTS: ReadonlySet<string> = new Set([
+  "poolSize",
+  "count",
+  "seatsPerProcess",
+  "databaseStepConnections",
+  "recycleAfterCount",
+  "prefetchBuffer",
+  "wakeUpCrashLimit",
+]);
+
+/** The place of the cluster settings in the configuration. They go to the core with the definitions, each number as the app
+ * wrote it, so the core judges them. */
+const CLUSTER_SETTINGS_PLACE = "worker.cluster.";
+
+/** The problem of the number `value` at `path` of the configuration, or `undefined`. Every number there is a whole count
+ * or a size from 0 on. JSON writes `null` for `NaN` and for an infinite number, and the bridge reads `null` as "not
+ * set", so such a value must not reach it. `metricsPortProblems` judges the metrics port, and the core judges the cluster
+ * settings. Pure. */
+function configNumberProblem(path: string, value: number): ConfigProblem | undefined {
+  const field = path.slice(path.lastIndexOf(".") + 1);
+  const largest = CONFIG_COUNTS.has(field) ? LARGEST_BRIDGE_COUNT : Number.MAX_SAFE_INTEGER;
+  const isJudgedElsewhere = field === "metricsPort" || path.startsWith(CLUSTER_SETTINGS_PLACE);
+
+  if (isJudgedElsewhere || (Number.isInteger(value) && value >= 0 && value <= largest)) {
+    return undefined;
+  }
+
+  return {
+    severity: "PROBLEM",
+    location: { cause: "NOT_CAPTURED" },
+    code: "VALUE_OUT_OF_BOUND",
+    subject: checkSubject(`config ${path}`),
+    detail: `config ${path} is ${String(value)}; it is a whole number from 0 to ${String(largest)}`,
+  };
+}
+
+/** The members of each closed choice of the configuration. The types make each list complete. */
+const LOG_FORMATS: Readonly<Record<LogFormat, true>> = { TEXT: true, JSON: true };
+const PARENT_CPUS: Readonly<Record<ParentCpu, true>> = { SHARED: true, OWN_CORE: true };
+const RELAY_WAKES: Readonly<Record<RelayWake["kind"], true>> = { LISTEN_ON_DATABASE_URL: true, LISTEN_ON_SESSION_URL: true, POLL: true };
+
+/** The closed choices of the configuration, by place (`[]` is each entry of a list), with the texts that each one takes. */
+const CONFIG_CHOICES: ReadonlyMap<string, readonly string[]> = new Map([
+  ["telemetry.logs", Object.keys(LOG_FORMATS)],
+  ["worker.parentCpu", Object.keys(PARENT_CPUS)],
+  ["appDatabases[].relayWake.kind", Object.keys(RELAY_WAKES)],
+]);
+
+/** The problem of the choice `value` at `path` of the configuration, which is none of `choices`, or `undefined`. Pure. */
+function configChoiceProblem(path: string, value: unknown, choices: readonly string[]): ConfigProblem | undefined {
+  if (typeof value === "string" && choices.includes(value)) {
+    return undefined;
+  }
+
+  return {
+    severity: "PROBLEM",
+    location: { cause: "NOT_CAPTURED" },
+    code: "VALUE_OUT_OF_BOUND",
+    subject: checkSubject(`config ${path}`),
+    detail: `config ${path} is ${typeof value === "string" ? JSON.stringify(value) : `a ${typeof value}`}; it is one of ${choices.join(", ")}`,
+  };
+}
+
+/** The fields of the configuration that hold a database URL. */
+const CONFIG_URLS: ReadonlySet<string> = new Set(["url", "poolerSessionUrl"]);
+
+/** The problem of the text `value` at `path` of the configuration, which UTF-8 cannot encode, or `undefined`. It shows no
+ * part of the text, which can hold a password. Pure. */
+function configTextProblem(path: string, value: string): ConfigProblem | undefined {
+  if (!hasLoneSurrogate(value)) {
+    return undefined;
+  }
+
+  return {
+    severity: "PROBLEM",
+    location: { cause: "NOT_CAPTURED" },
+    code: CONFIG_URLS.has(path.slice(path.lastIndexOf(".") + 1)) ? "DATABASE_URL_MALFORMED" : "TEXT_NOT_UTF8",
+    subject: checkSubject(`config ${path}`),
+    detail: `config ${path} holds a lone surrogate that UTF-8 cannot encode`,
+  };
+}
+
+/** The problem of a length of `micros` microseconds at `path` of the configuration, or `undefined`: below zero, or with a
+ * part below one microsecond. The core judges the part below one day of a window of the cluster settings. Pure. */
+function configLengthProblem(path: string, micros: number): ConfigProblem | undefined {
+  if (micros < 0) {
+    return {
+      severity: "PROBLEM",
+      location: { cause: "NOT_CAPTURED" },
+      code: "DURATION_NOT_ABOVE_ZERO",
+      subject: checkSubject(`config ${path}`),
+      detail: `config ${path} is ${String(micros)}; a duration is above zero`,
+    };
+  }
+
+  if (Number.isInteger(micros) || path.startsWith(CLUSTER_SETTINGS_PLACE)) {
+    return undefined;
+  }
+
+  return {
+    severity: "PROBLEM",
+    location: { cause: "NOT_CAPTURED" },
+    code: "DURATION_NOT_WHOLE_MICROSECONDS",
+    subject: checkSubject(`config ${path}`),
+    detail: `config ${path} is ${String(micros)} microseconds, which has a part below one microsecond`,
+  };
+}
+
+/** The configuration problems the bridge cannot take as JSON: a choice outside its closed set (`VALUE_OUT_OF_BOUND`), a
+ * text that UTF-8 cannot encode (`TEXT_NOT_UTF8`, or `DATABASE_URL_MALFORMED` for a URL), a length below zero
+ * (`DURATION_NOT_ABOVE_ZERO`) or with a part below one
+ * microsecond (`DURATION_NOT_WHOLE_MICROSECONDS`), a number outside its range (`VALUE_OUT_OF_BOUND`), and one app database
+ * name listed twice (`APP_DATABASE_NAME_REPEATED`). `config` is the part of the configuration of `Horsies.create` that
+ * goes to the bridge: plain values, lists and records. Pure. */
 function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
   const found: ConfigProblem[] = [];
+
+  const add = (problem: ConfigProblem | undefined): void => {
+    if (problem !== undefined) {
+      found.push(problem);
+    }
+  };
 
   const walk = (value: unknown, path: string): void => {
     if (value === null || value === undefined || typeof value === "function") {
       return;
     }
 
+    const choices = CONFIG_CHOICES.get(path.replaceAll(/\[\d+\]/gu, "[]"));
+
+    if (choices !== undefined) {
+      add(configChoiceProblem(path, value, choices));
+
+      return;
+    }
+
+    if (typeof value === "string") {
+      add(configTextProblem(path, value));
+
+      return;
+    }
+
     if (typeof value === "number") {
-      if (value < 0 && !path.endsWith("metricsPort") && Number.isInteger(value)) {
-        found.push({
-          severity: "PROBLEM",
-          location: { cause: "NOT_CAPTURED" },
-          code: "VALUE_OUT_OF_BOUND",
-          subject: checkSubject(`config ${path}`),
-          detail: `config ${path} is ${String(value)}; it is 0 to 18446744073709551615`,
-        });
-      }
+      add(configNumberProblem(path, value));
 
       return;
     }
@@ -514,17 +613,7 @@ function configProblemsBeforeCore(config: object): readonly ConfigProblem[] {
     // SAFETY: the object holds a `microseconds` member, which the `in` check reads; the second read checks its type.
     if ("microseconds" in value && typeof (value as { readonly microseconds?: unknown }).microseconds === "number") {
       // SAFETY: the branch checked that the `microseconds` member is a number.
-      const micros = (value as { readonly microseconds: number }).microseconds;
-
-      if (micros < 0) {
-        found.push({
-          severity: "PROBLEM",
-          location: { cause: "NOT_CAPTURED" },
-          code: "DURATION_NOT_ABOVE_ZERO",
-          subject: checkSubject(`config ${path}`),
-          detail: `config ${path} is ${String(micros)}; a duration is above zero`,
-        });
-      }
+      add(configLengthProblem(path, (value as { readonly microseconds: number }).microseconds));
 
       return;
     }
@@ -642,7 +731,7 @@ function bridgeConfigProblems(config: {
     if (entry.relayWake.kind === "POLL") {
       const every = entry.relayWake.every.microseconds;
 
-      if (Number.isInteger(every) && every < RELAY_POLL_EVERY_MINIMUM_MICROS) {
+      if (Number.isInteger(every) && every >= 0 && every < RELAY_POLL_EVERY_MINIMUM_MICROS) {
         found.push({
           severity: "PROBLEM",
           location: { cause: "NOT_CAPTURED" },
@@ -786,7 +875,7 @@ function extractDeclaredErrorForWire(
   let hasExtraFields = false;
 
   for (const [k, v] of Object.entries(record)) {
-    if (k !== "kind" && k !== "ok" && v !== undefined) {
+    if (k !== "kind" && v !== undefined) {
       payloadFields[k] = v;
       hasExtraFields = true;
     }
@@ -868,11 +957,23 @@ export function encodeTaskResultToNativeAnswer(
     };
   }
 
-  if (rec["kind"] === "STOP_REQUESTED" && "cause" in rec && "requestedAt" in rec) {
+  if (answersStopRequest(rec)) {
     return { kind: "STOP_REQUESTED" };
   }
 
   return returnNotATaskResultAnswer("task body returned an invalid TaskResult");
+}
+
+/** Whether a body returned the `StopRequested` that `attempt.stopRequest()` gave it. */
+function answersStopRequest(returned: unknown): boolean {
+  return (
+    typeof returned === "object" &&
+    returned !== null &&
+    "kind" in returned &&
+    returned.kind === "STOP_REQUESTED" &&
+    "cause" in returned &&
+    "requestedAt" in returned
+  );
 }
 
 export function encodeDurableResultToNativeAnswer(
@@ -971,47 +1072,57 @@ export function encodeDurableResultToNativeAnswer(
   };
 }
 
-function parseCodecRootText(rootText: string): CodecRoot {
-  if (rootText.startsWith("tr_")) {
-    return makeTaskRunIdFromWire(rootText);
-  }
+/** The answer of a wake-up whose body met the record of `signal`. Pure. */
+function unreadableRecordAnswer({ record, declaredType, cause }: UnreadableRecordSignal): NativeDurableAnswer {
+  return { kind: "RECORD_UNREADABLE", record, declaredType, cause };
+}
 
-  if (rootText.startsWith("wf_")) {
-    return makeWorkflowRunIdFromWire(rootText);
-  }
+/**
+ * Runs `body`, a durable body with the encode of what it returns, and gives the answer of its wake-up. A record that did not
+ * read ends the wake-up, whatever the body did after it: a `catch` of the body takes the signal of the record, and a
+ * fallback value would hide it. It never throws.
+ */
+export async function durableBodyAnswer(ledger: DurableLedger, body: () => Promise<NativeDurableAnswer>): Promise<NativeDurableAnswer> {
+  try {
+    const answer = await body();
 
-  if (rootText.startsWith("sched_") || rootText.startsWith("schedule:")) {
-    return Object.freeze({
-      kind: "CODEC_SCHEDULE_ROOT" as const,
-      id: rootText,
-      toText(): string {
-        return rootText;
-      },
-    });
-  }
+    return ledger.unreadable === undefined ? answer : unreadableRecordAnswer(ledger.unreadable);
+  } catch (err) {
+    const unreadable = err instanceof UnreadableRecordSignal ? err : ledger.unreadable;
 
-  return Object.freeze({
-    kind: "CODEC_HELD_CALL_ROOT" as const,
-    id: rootText,
-    toText(): string {
-      return rootText;
-    },
-  });
+    if (unreadable !== undefined) {
+      return unreadableRecordAnswer(unreadable);
+    }
+
+    return err instanceof HorsiesSuspendSignal ? { kind: "SUSPENDED" } : { kind: "RAISED", ...raisedFacts(err) };
+  }
 }
 
 // =============================================================================
 // Host callbacks dispatcher
 // =============================================================================
 
-/** Build all native host callbacks wiring JS task/db-step/durable/graph/codec/type-check handlers. */
-/** Calls a task body with its run held by the host-loop marks when the process has a loop. Gives what `call` gives. */
-function heldBodyCall<T>(loopMarks: LoopMarks, taskRunId: string, sharedAsync: boolean, call: () => T): T {
-  switch (loopMarks.kind) {
-    case "OFF":
-      return call();
-    case "ON":
-      return loopMarks.heldCall(taskRunId, sharedAsync, call);
-  }
+/** Calls a body in its place, and gives what the body gives. */
+export type BodyCaller = <T>(body: () => Promise<T>) => Promise<T>;
+
+/**
+ * The caller of a body at `place` on the event loop of this process:
+ * - the timers that the body leaves are work of its run or its wake-up;
+ * - in a process with a watched loop, the core names the occupant of `place` when the body blocks the loop.
+ *
+ * `sharedAsync`: the body is declared for a shared async seat.
+ */
+function bodyCallerAt({ occupant, runWorkToken }: NativeBodyPlace, loopMarks: LoopMarks, sharedAsync: boolean): BodyCaller {
+  return <T>(body: () => Promise<T>): Promise<T> => {
+    const call = (): Promise<T> => withLeftWork(runWorkToken, body);
+
+    switch (loopMarks.kind) {
+      case "OFF":
+        return call();
+      case "ON":
+        return loopMarks.heldCall(occupant, sharedAsync, call);
+    }
+  };
 }
 
 /** The task implementations of `definitions`, by task name. */
@@ -1033,17 +1144,20 @@ export function taskImplementationsOf(definitions: Definitions): Map<string, Tas
 }
 
 /** Run the body of task `impl` for `nativeAttempt` and the stored input `input`, and encode its answer for the bridge.
- * The body is called with the ledger and `loopMarks` of the thread that runs it. */
+ * `callBody` calls the body on the thread that runs it.
+ *
+ * The return of the body fixes the end of the attempt, so the core learns of it before the encode: a timeout that passes
+ * while the value is encoded does not end the attempt. When a stop came before the return, the core drops what the body
+ * returned, and nothing is encoded. A body that answers a stop request itself does not ask: its answer is the stop. */
 export async function runTaskBodyAttempt(options: {
   readonly impl: TaskImplementationInternal;
   readonly definitions: Definitions;
   readonly valueCodec: ValueCodec | undefined;
   readonly nativeAttempt: NativeCoreAttempt;
   readonly input: Uint8Array;
-  readonly loopMarks: LoopMarks;
-  readonly runWorkToken?: bigint | null | undefined;
+  readonly callBody: BodyCaller;
 }): Promise<NativeTaskAnswer> {
-  const { impl, definitions, valueCodec, nativeAttempt, input, loopMarks, runWorkToken } = options;
+  const { impl, definitions, valueCodec, nativeAttempt, input, callBody } = options;
   // SAFETY: public branded handle was constructed by this package with its internal metadata.
   const def = impl._definition as TaskDefinitionInternal<unknown, unknown, unknown>;
   const ledger = new OutcomeLedger();
@@ -1057,13 +1171,15 @@ export async function runTaskBodyAttempt(options: {
       return storedInputUnreadableAnswer(decodedInput.error);
     }
 
-    const sharedAsync = def._execution._mode === "SHARED_ASYNC";
+    const result = await whileRunning(taskRunId, () => callBody(() => impl._body(attempt, decodedInput.value)));
 
-    const result = await whileRunning(taskRunId, () =>
-      heldBodyCall(loopMarks, taskRunId, sharedAsync, () =>
-        withLeftWork(runWorkToken, () => impl._body(attempt, decodedInput.value)),
-      ),
-    );
+    if (!answersStopRequest(result)) {
+      const first = await unwrapAsync("CoreAttempt.enterEndPath", () => nativeAttempt.enterEndPath());
+
+      if (first === "ALREADY_STOPPED") {
+        return { kind: "STOP_REQUESTED" };
+      }
+    }
 
     return encodeTaskResultToNativeAnswer(
       result,
@@ -1079,7 +1195,15 @@ export async function runTaskBodyAttempt(options: {
   }
 }
 
-/** The callbacks of the app code for the core. `loopMarks`: the run marks of the host-loop watch (`ON` in a served
+/** The texts of what a durable body threw: the name of an `Error` (`Error` for another value), and
+ * the message. */
+function raisedFacts(thrown: unknown): { readonly errorType: string; readonly message: string } {
+  const facts = readThrown(thrown);
+
+  return { errorType: facts.kind === "ERROR" ? facts.name : "Error", message: facts.message };
+}
+
+/** The callbacks of the app code for the core. `loopMarks`: the marks of the host-loop watch (`ON` in a served
  * child, `OFF` where the process has no loop). `seatRunner`: runs a `SHARED_THREAD` task body in a worker-thread seat
  * of a served child; without one (the test runtime) the body runs on the JavaScript thread. */
 export function createHostCallbacks(
@@ -1153,8 +1277,7 @@ export function createHostCallbacks(
             valueCodec,
             nativeAttempt: inv.attempt,
             input: inv.input,
-            loopMarks,
-            runWorkToken: inv.runWorkToken,
+            callBody: bodyCallerAt(inv.place, loopMarks, def._execution._mode === "SHARED_ASYNC"),
           });
         })
       : null;
@@ -1174,7 +1297,6 @@ export function createHostCallbacks(
           // SAFETY: public branded handle was constructed by this package with its internal metadata.
           const def = impl._definition as DatabaseStepTaskDefinitionInternal<unknown, unknown, unknown>;
           const ledger = new OutcomeLedger();
-          const tx = createDatabaseStepCallerTransaction(inv.tx, { valueCodec, ledger });
 
           try {
             const decodedInput = decodeSchemaBytes(def._signature.input, inv.input);
@@ -1183,7 +1305,9 @@ export function createHostCallbacks(
               return storedInputUnreadableAnswer(decodedInput.error);
             }
 
-            const result = await impl._body(tx, decodedInput.value);
+            // The durable body of the wake-up ran before this step: it started the culprit method of a shared async child.
+            const callBody = bodyCallerAt(inv.place, loopMarks, false);
+            const result = await inDatabaseStep(inv.tx, { valueCodec, ledger }, (tx) => callBody(() => impl._body(tx, decodedInput.value)));
 
             return encodeTaskResultToNativeAnswer(
               result,
@@ -1206,7 +1330,9 @@ export function createHostCallbacks(
           const key = `${inv.workflowName}@${inv.version}`;
           const impl = durableMap.get(key);
 
-          if (impl === undefined || impl._durableBody === undefined) {
+          const body = impl?._durableBody;
+
+          if (impl === undefined || body === undefined) {
             return {
               kind: "RAISED",
               errorType: "Error",
@@ -1218,16 +1344,17 @@ export function createHostCallbacks(
           const def = impl._definition as DurableFunctionDefinitionInternal<unknown, unknown, unknown>;
           const ctx = createWorkflowContext(inv.context, { valueCodec, workflowName: inv.workflowName });
           const ledger = ctx.ledger;
+          const callBody = bodyCallerAt(inv.place, loopMarks, def._execution._mode === "SHARED_ASYNC");
 
-          try {
+          return durableBodyAnswer(ledger, async () => {
             const meta = unwrapSync("CoreDurableContext.metadata", () => inv.context.metadata());
             const decodedInput = decodeSchemaBytes(def._signature.input, meta.input);
 
             if (!decodedInput.ok) {
-              throw new UnreadableRecordSignal("RUN_INPUT", schemaTypeText(def._signature.input), decodedInput.error.message);
+              return unreadableRecordAnswer(new UnreadableRecordSignal("RUN_INPUT", schemaTypeText(def._signature.input), decodedInput.error.message));
             }
 
-            const result = await impl._durableBody(ctx, decodedInput.value);
+            const result = await callBody(() => body(ctx, decodedInput.value));
 
             return encodeDurableResultToNativeAnswer(
               result,
@@ -1235,36 +1362,18 @@ export function createHostCallbacks(
               def._signature.errors ?? [],
               ledger,
             );
-          } catch (err) {
-            if (err instanceof HorsiesSuspendSignal) {
-              return { kind: "SUSPENDED" };
-            }
-
-            if (err instanceof UnreadableRecordSignal) {
-              return {
-                kind: "RECORD_UNREADABLE",
-                record: err.record,
-                declaredType: err.declaredType,
-                cause: err.cause,
-              };
-            }
-
-            return {
-              kind: "RAISED",
-              errorType: err instanceof Error ? err.name : "Error",
-              message: err instanceof Error ? err.message : String(err),
-            };
-          }
+          });
         })
       : null;
 
   const graphBuilder =
     graphMap.size > 0
-      ? wrapNativeCallback<NativeGraphInvocation, NativeGraphAnswer>((inv) => {
+      ? wrapNativeCallback<NativeGraphInvocation, NativeGraphAnswer>(async (inv) => {
           const key = `${inv.workflowName}@${inv.version}`;
           const impl = graphMap.get(key);
+          const graphBody = impl?._graphBody;
 
-          if (impl === undefined || impl._graphBody === undefined) {
+          if (impl === undefined || graphBody === undefined) {
             return { kind: "RAISED", message: `graph workflow ${key} is not registered` };
           }
 
@@ -1284,17 +1393,12 @@ export function createHostCallbacks(
 
             const origin = parseOriginJson(inv.originJson);
             const rootOrigin = parseOriginJson(inv.rootOriginJson);
-
-            const blueprintJson = buildGraphBlueprintJson(
-              impl._graphBody,
-              decodedInput.value,
-              origin,
-              rootOrigin,
-            );
+            const callBody = bodyCallerAt(inv.place, loopMarks, def._execution._mode === "SHARED_ASYNC");
+            const blueprintJson = await callBody(async () => buildGraphBlueprintJson(graphBody, decodedInput.value, origin, rootOrigin));
 
             return { kind: "BLUEPRINT", blueprintJson };
           } catch (err) {
-            return { kind: "RAISED", message: err instanceof Error ? err.message : String(err) };
+            return { kind: "RAISED", message: readThrown(err).message };
           }
         })
       : null;
@@ -1307,10 +1411,7 @@ export function createHostCallbacks(
 
             return { ok: true };
           } catch (err) {
-            return {
-              ok: false,
-              cause: err instanceof Error ? err.message : String(err),
-            };
+            return { ok: false, cause: readThrown(err).message };
           }
         })
       : null;
@@ -1320,7 +1421,7 @@ export function createHostCallbacks(
       ? wrapNativeCallback<NativeCodecArg, NativeCodecAnswer>((arg) => {
           const ctx: CodecContext = {
             role: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ arg.role as CodecRole,
-            root: parseCodecRootText(arg.root),
+            root: codecRootOfText(arg.root),
           };
 
           if (arg.op === "ENCODE") {
@@ -1387,7 +1488,6 @@ function getTaskRefMeta(ref: TaskRunRef<unknown, unknown, unknown>): {
   readonly outputSchema?: Schema<unknown> | undefined;
   readonly declaredErrors: readonly AnyErrorDefinition[];
   readonly isUntyped: boolean;
-  readonly definition?: TaskDefinition<unknown, unknown, unknown> | undefined;
 } {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = ref as unknown as TaskRunRefInternal<unknown, unknown, unknown>;
@@ -1410,7 +1510,6 @@ function getTaskRefMeta(ref: TaskRunRef<unknown, unknown, unknown>): {
     outputSchema: def._signature.output,
     declaredErrors: def._signature.errors ?? [],
     isUntyped: false,
-    definition: def,
   };
 }
 
@@ -1420,7 +1519,6 @@ function getWorkflowRefMeta(ref: WorkflowRunRef<unknown, unknown, unknown>): {
   readonly outputSchema?: Schema<unknown> | undefined;
   readonly declaredErrors: readonly AnyErrorDefinition[];
   readonly isUntyped: boolean;
-  readonly definition?: WorkflowDefinition<unknown, unknown, unknown> | undefined;
 } {
   // SAFETY: runtime check and wire contract guarantee this narrowed type.
   const internal = ref as unknown as WorkflowRunRefInternal<unknown, unknown, unknown>;
@@ -1447,21 +1545,17 @@ function getWorkflowRefMeta(ref: WorkflowRunRef<unknown, unknown, unknown>): {
     outputSchema: def._signature.output,
     declaredErrors: def._signature.errors ?? [],
     isUntyped: false,
-    definition: def,
   };
 }
 
 export function encodeRetentionOption(
   retention: Retention | undefined,
-  fallback: RetentionInternal | undefined,
 ): SendTaskReqItemRetention | null {
-  const chosen = retention ?? fallback;
-
-  if (chosen === undefined) {
+  if (retention === undefined) {
     return null;
   }
 
-  const fact = retentionFact(chosen);
+  const fact = retentionFact(retention);
 
   return fact.kind === "FOREVER" ? { kind: "forever" } : { kind: "days", days: fact.days };
 }
@@ -1516,7 +1610,7 @@ export function encodeOnceOption(key: Once | undefined): SendTaskReqItemKey | nu
 
   return fact.keep.kind === "FOREVER"
     ? { key: fact.key, keep: { kind: "forever" } }
-    : { key: fact.key, keep: { kind: "window", keep: durationToMicros(fact.keep.duration, "key.window") } };
+    : { key: fact.key, keep: { kind: "window", keep: durationToMicros(fact.keep.duration, "key.keep") } };
 }
 
 function encodeRunLimitOption(
@@ -1715,6 +1809,14 @@ function notReadOfTextNotUtf8(refused: TextNotUtf8, call: CallName, subject: str
   );
 }
 
+/** The check that a batch item fails while its arguments are encoded: a length with a part below one microsecond, else
+ * its input (its schema, or the key function of the run limit). Pure. */
+function refusedByEncoder(call: CallName, cause: unknown): InvalidCall {
+  return cause instanceof DurationNotWholeMicroseconds
+    ? makeInvalidCall(cause.code, call, cause.message, cause.field)
+    : makeInvalidCall("INPUT_REFUSED", call, cause instanceof Error ? cause.message : String(cause), "input");
+}
+
 function notReadOfDuration(error: DurationNotWholeMicroseconds, call: CallName, subject: string, ledger: LedgerSlot): NotRead {
   return makeOutcome(
     "NOT_READ",
@@ -1729,8 +1831,12 @@ function notReadErased(call: CallName, ledger: LedgerSlot): NotRead<ValueErased>
   return makeOutcome("NOT_READ", { reason: makeValueErased(call) }, ledger, call);
 }
 
-/** `NOT_READ` of a read whose stored value does not decode into its declared type: `RUN_VALUE_UNREADABLE`. */
-function notReadUnreadable(call: CallName, failure: SchemaFailure, ledger: LedgerSlot): NotRead<DeployError<"RUN_VALUE_UNREADABLE">> {
+/** `NOT_READ` of a read whose stored value does not decode into its declared type (`makeValueUnreadable`). */
+function notReadUnreadable(
+  call: CallName,
+  failure: SchemaFailure,
+  ledger: LedgerSlot,
+): NotRead<DeployError<"RUN_VALUE_UNREADABLE" | "RUN_ERROR_CODE_UNKNOWN">> {
   return makeOutcome("NOT_READ", { reason: makeValueUnreadable(call, failure) }, ledger, call);
 }
 
@@ -1754,8 +1860,7 @@ function parseErrorData(dataBytes: Uint8Array | null): SchemaResult<unknown> {
     return schemaOk(undefined);
   }
 
-  const text = UTF8_DECODER.decode(dataBytes);
-  const parsed = parseJsonText(text);
+  const parsed = parseStoredJson(dataBytes);
 
   if (!parsed.ok) {
     return schemaFailed({ kind: "BYTES_NOT_JSON", message: `the error data is not strict JSON: ${parsed.message}` });
@@ -1765,7 +1870,7 @@ function parseErrorData(dataBytes: Uint8Array | null): SchemaResult<unknown> {
 }
 
 /** A declared error of the run (flat, its code is its `kind`), an encoded error (an untyped ref), or `NOT_COMPLETED`
- * with a `SYSTEM_FAILURE` of the code. */
+ * with a `SYSTEM_FAILURE` of the code. An error that the definition of the ref does not declare does not read. */
 export function decodeDeclaredOrSystemErrorOutcome(
   code: string,
   message: string | null,
@@ -1975,9 +2080,19 @@ function decodeWorkflowWaitEnd(
   }
 }
 
-export function decodeAttemptEnd(
-  item: ReadAttemptsAnsAttemptsItem,
-): AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled {
+/** How an attempt ended. */
+type AttemptEnd = AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled;
+
+/** The error of a failed attempt, or why its data is no text. A read of the attempts knows no declaration of the error. */
+function attemptErrorOf(code: string, data: ReadAttemptsAnsAttemptsItem["errorData"]): SchemaResult<EncodedError> {
+  return data !== null && data.kind === "erased"
+    ? schemaOk(makeEncodedError(code, makeErrorDataErased()))
+    : decodeEncodedError(code, data === null ? null : data.value);
+}
+
+/** The end of an ended attempt, or why the data of its error does not decode. Defect: a fact that the core always gives is
+ * missing. */
+export function decodeAttemptEnd(item: ReadAttemptsAnsAttemptsItem): SchemaResult<AttemptEnd> {
   if (item.endedAt === null) {
     throw new HorsiesDefect("app.attempts", "an ended attempt named no end time");
   }
@@ -1986,29 +2101,29 @@ export function decodeAttemptEnd(
   const cause = item.cause;
 
   if (cause.kind === "no_cause") {
-    return { kind: "ATTEMPT_COMPLETED", endedAt };
+    return schemaOk({ kind: "ATTEMPT_COMPLETED", endedAt });
   }
 
   if (cause.kind === "declared_error") {
-    const data =
-      item.errorData === null
-        ? null
-        : item.errorData.kind === "decoded"
-          ? item.errorData.value
-          : Object.freeze({ kind: "ERROR_DATA_ERASED" as const });
+    const error = attemptErrorOf(cause.error.code, item.errorData);
 
-    return { kind: "ATTEMPT_FAILED", error: encodeErrorBytes(cause.error.code, data), endedAt };
+    return error.ok ? schemaOk({ kind: "ATTEMPT_FAILED", error: error.value, endedAt }) : error;
   }
 
-  if (cause.kind === "cancel" || cause.kind === "stopped_at_stop_request") {
-    const cancelCause = cause.kind === "cancel" ? cause.cause : ("TASK_RUN_CANCELLED_BY_OPERATOR" as const);
+  if (cause.kind === "cancel") {
+    return schemaOk({ kind: "ATTEMPT_CANCELLED", cause: cause.cause, endedAt });
+  }
 
-    return { kind: "ATTEMPT_CANCELLED", cause: cancelCause, endedAt };
+  if (cause.kind === "stopped_at_stop_request") {
+    throw new HorsiesDefect(
+      "app.attempts",
+      "the attempts read gives a stopped attempt its cancel cause, never as a stop request",
+    );
   }
 
   const code: BuiltInCode | DeadlineCause = cause.kind === "built_in" ? cause.code : cause.cause;
 
-  return { kind: "ATTEMPT_ENDED_BY_HORSIES", code, endedBy: attemptEndedBy(item.endedBy), endedAt };
+  return schemaOk({ kind: "ATTEMPT_ENDED_BY_HORSIES", code, endedBy: attemptEndedBy(item.endedBy), endedAt });
 }
 
 /** The recorder of the end of an attempt that horsies ended. The core always names it for such an attempt: a missing or
@@ -2030,7 +2145,7 @@ function attemptEndedBy(endedBy: ReadAttemptsAnsAttemptsItem["endedBy"]): EndedB
 }
 
 /** The text form of the end of an attempt: `ENDED COMPLETED`, `ENDED FAILED`, `ENDED BY_HORSIES <code>`, `ENDED CANCELLED <cause>`. */
-function attemptEndText(end: AttemptCompleted | AttemptFailed | AttemptEndedByHorsies | AttemptCancelled): string {
+function attemptEndText(end: AttemptEnd): string {
   switch (end.kind) {
     case "ATTEMPT_COMPLETED":
       return "ENDED COMPLETED";
@@ -2041,6 +2156,68 @@ function attemptEndText(end: AttemptCompleted | AttemptFailed | AttemptEndedByHo
     case "ATTEMPT_CANCELLED":
       return `ENDED CANCELLED ${end.cause}`;
   }
+}
+
+/** The facts of one attempt, or why the data of its error does not decode. Defect: a fact that the core always gives is
+ * missing. */
+function decodeAttemptFacts(item: ReadAttemptsAnsAttemptsItem): SchemaResult<AttemptFacts> {
+  if (item.workerId === null) {
+    throw new HorsiesDefect("app.attempts", "an attempt named no worker");
+  }
+
+  if (item.claimedAt === null) {
+    throw new HorsiesDefect("app.attempts", "an attempt named no claim time");
+  }
+
+  const worker = makeWorkerId(item.workerId);
+  const claimedAt = microsToDate(item.claimedAt);
+  const common = { number: item.attempt, worker, claims: item.claims, claimedAt };
+
+  if (item.status.kind === "live") {
+    return schemaOk({
+      kind: "OPEN",
+      ...common,
+      ...(item.beganAt !== null ? { beganAt: microsToDate(item.beganAt) } : {}),
+      text: "OPEN",
+    });
+  }
+
+  if (item.beganAt === null) {
+    throw new HorsiesDefect("app.attempts", "an attempt named no begin time");
+  }
+
+  const beganAt = microsToDate(item.beganAt);
+
+  if (item.status.kind === "released_at_drain") {
+    if (item.endedAt === null) {
+      throw new HorsiesDefect("app.attempts", "a drain release named no release time");
+    }
+
+    return schemaOk({
+      kind: "RELEASED_AT_DRAIN",
+      ...common,
+      beganAt,
+      releasedAt: microsToDate(item.endedAt),
+      text: "RELEASED_AT_DRAIN",
+    });
+  }
+
+  const end = decodeAttemptEnd(item);
+
+  if (!end.ok) {
+    return end;
+  }
+
+  return schemaOk({
+    kind: "ENDED",
+    ...common,
+    beganAt,
+    ...(item.endedHow !== null ? { endedHow: item.endedHow } : {}),
+    ...(item.exitKind !== null ? { exitKind: item.exitKind } : {}),
+    ...(item.exitValue !== null ? { exitValue: item.exitValue } : {}),
+    end: end.value,
+    text: attemptEndText(end.value),
+  });
 }
 
 /** The decoded outcome of a step: its value was erased by the codec, it does not decode, or it is the outcome. */
@@ -2266,30 +2443,7 @@ function decodeSignalOrStartAnswerObject<R>(
   };
 }
 
-
-function notKindOfVerb(verb: DeferredVerb): string {
-  switch (verb) {
-    case "SEND":
-    case "SEND_KEYED":
-    case "SEND_BATCH":
-    case "SEND_BATCH_KEYED":
-      return "NOT_SENT";
-    case "START":
-    case "START_KEYED":
-    case "START_BATCH":
-    case "START_BATCH_KEYED":
-      return "NOT_STARTED";
-    case "SIGNAL":
-      return "NOT_SIGNALED";
-    case "SIGNAL_OR_START":
-      return "NOT_SIGNALED_OR_STARTED";
-    case "RERUN":
-    case "RERUN_KEYED":
-      return "NOT_RERUN";
-  }
-}
-
-function maybeKindOfVerb(verb: DeferredVerb): string {
+function maybeKindOfVerb(verb: DeferredVerb): MaybeWrittenKind {
   switch (verb) {
     case "SEND":
     case "SEND_KEYED":
@@ -2335,8 +2489,9 @@ function verbHasKeyConflict(verb: DeferredVerb): boolean {
 
 /**
  * The refs that the answer of a held call makes. A call that this client made has the typed refs of the definition of
- * its target (and the reply type of its signal); a parsed call has encoded refs that carry the definition that the
- * text of the call records.
+ * its target (and the reply type of its signal); a parsed call has encoded refs. A ref of a workflow run names the
+ * workflow and the version that the call records: a rerun makes a run of the version of its source run, and the
+ * definition of the target can be of another version.
  */
 function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
   // SAFETY: a deferred call keeps the definition of its target and of its signal as internal fields.
@@ -2347,6 +2502,8 @@ function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
   // SAFETY: a deferred call keeps the definition of its signal as an internal field.
   const replySchema = (call._signalDef as { readonly _replySchema?: Schema<unknown> } | undefined)?._replySchema;
 
+  const runsOf = call._runsOf;
+
   if (target !== undefined && typeof target.ref === "function") {
     const typedRef = target.ref.bind(target);
 
@@ -2354,13 +2511,13 @@ function refsOfHeldCall(call: DeferredCallInternal): WriteRefs {
       // SAFETY: the ref is the typed ref of the target definition when the target is a task, else the encoded ref.
       task: (id) => (target.kind === "TASK" ? typedRef(id) : ENCODED_WRITE_REFS.task(id)) as ReturnType<WriteRefs["task"]>,
       workflow: (id) =>
-        // SAFETY: the ref is the typed ref of the target definition when the target is a workflow, else the encoded ref.
-        (target.kind === "TASK" ? ENCODED_WRITE_REFS.workflow(id) : typedRef(id)) as ReturnType<WriteRefs["workflow"]>,
+        // SAFETY: the ref is typed by the target definition when the runs of the call are workflow runs, else it is encoded.
+        (runsOf.kind === "WORKFLOW"
+          ? makeWorkflowRunRef(workflowIdOf(id), target, undefined, runsOf.form, runsOf)
+          : ENCODED_WRITE_REFS.workflow(id)) as ReturnType<WriteRefs["workflow"]>,
       replySchema,
     };
   }
-
-  const runsOf = call._runsOf;
 
   switch (runsOf.kind) {
     case "TASK":
@@ -2424,81 +2581,71 @@ function heldRefusalOutcome(
   subject: string,
 ): object {
   const verb = call.kind;
+  const maybe = maybeKindOfVerb(verb);
   const refOf = (id: TaskRunId | WorkflowRunId): unknown => (id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id));
 
   const spec: FailedWriteSpec = {
-    kinds: { not: notKindOfVerb(verb), maybe: maybeKindOfVerb(verb) },
+    kinds: { not: notWrittenKindOf(maybe), maybe },
     keyed: false,
     subject,
     ledger,
-    maybeFields: (runs) => {
-      switch (maybeKindOfVerb(verb)) {
-        case "MAYBE_BATCH_SENT":
-        case "MAYBE_BATCH_STARTED":
-          return { runs: runs.map(refOf) };
-        case "MAYBE_SIGNALED":
-          return {};
-        default:
-          return { run: refOf(onlyRun(runs, subject)) };
-      }
-    },
+    maybeFields: (runs) => maybeWrittenRuns(maybe, runs, refOf, subject),
     keyConflict: verbHasKeyConflict(verb) ? (run) => ({ run: refOf(run) }) : undefined,
   };
 
   return failedWrite(wire, spec);
 }
 
+/** A lost write that the client parsed from its text: the outcome kind, and the refs of the runs that the text names. */
+interface ParsedLostWrite<O> extends Repeatable<O> {
+  readonly kind: string;
+  readonly run?: AnyTaskRunRef | AnyWorkflowRunRef | undefined;
+  readonly runs?: readonly (AnyTaskRunRef | AnyWorkflowRunRef)[] | undefined;
+}
+
+/** The refs of the runs that the repeat of a parsed lost write gives. One write is about runs of one definition, so each
+ * run has the definition of the runs that the text names. The repeat of a keyed write can give a run that the text does
+ * not name: the run that has the key since the first call. */
+function refsOfParsedWrite(maybe: ParsedLostWrite<unknown>): WriteRefs {
+  const [named] = maybe.runs ?? (maybe.run === undefined ? [] : [maybe.run]);
+
+  return {
+    task: (id) =>
+      named !== undefined && isTaskRunRefValue(named)
+        ? taskRefOfSameDefinition(named, taskIdOf(id))
+        : failWrite("the repeat of a lost call gives a task run, and the text of the call names none"),
+    workflow: (id) =>
+      named !== undefined && !isTaskRunRefValue(named)
+        ? workflowRefOfSameDefinition(named, workflowIdOf(id))
+        : failWrite("the repeat of a lost call gives a workflow run, and the text of the call names none"),
+  };
+}
+
 /** `NOT_...` kind and the data of the `MAYBE_...` kind of a lost write that the client parsed from text. */
-function parsedRepeatPlan(maybe: { readonly kind: string }, ledger: LedgerSlot): RepeatPlan {
+function parsedRepeatPlan(maybe: ParsedLostWrite<unknown>, ledger: LedgerSlot): RepeatPlan {
   const subject = "app.repeat";
-  const refs = ENCODED_WRITE_REFS;
+  const refs = refsOfParsedWrite(maybe);
+  const refOf = (id: TaskRunId | WorkflowRunId): unknown => (id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id));
   const maybeKind = maybe.kind;
+
+  // A program with no type check can give an outcome that is no lost write, for example `MAYBE_APPLIED`.
+  if (!isMaybeWrittenKind(maybeKind)) {
+    throw new HorsiesDefect(subject, `${maybeKind} is not a lost write that app.repeat takes`);
+  }
 
   const spec = specWithPlan(
     {
-      kinds: { not: notKindOfMaybe(maybeKind), maybe: maybeKind },
+      kinds: { not: notWrittenKindOf(maybeKind), maybe: maybeKind },
       keyed: false,
       subject,
       ledger,
-      maybeFields: (runs) => {
-        switch (maybeKind) {
-          case "MAYBE_BATCH_SENT":
-          case "MAYBE_BATCH_STARTED":
-            return { runs: runs.map((id) => (id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id))) };
-          case "MAYBE_SIGNALED":
-            return {};
-          default: {
-            const id = onlyRun(runs, subject);
-
-            return { run: id.kind === "TASK_RUN_ID" ? refs.task(id) : refs.workflow(id) };
-          }
-        }
-      },
+      maybeFields: (runs) => maybeWrittenRuns(maybeKind, runs, refOf, subject),
     },
     (repaired) => decodeRepairedWrite(repaired, refs),
   );
 
   // SAFETY: `specWithPlan` always sets the plan.
   return spec.plan as RepeatPlan;
-}
-
-function notKindOfMaybe(maybeKind: string): string {
-  switch (maybeKind) {
-    case "MAYBE_SENT":
-    case "MAYBE_BATCH_SENT":
-      return "NOT_SENT";
-    case "MAYBE_STARTED":
-    case "MAYBE_BATCH_STARTED":
-      return "NOT_STARTED";
-    case "MAYBE_SIGNALED":
-      return "NOT_SIGNALED";
-    case "MAYBE_SIGNALED_OR_STARTED":
-      return "NOT_SIGNALED_OR_STARTED";
-    case "MAYBE_RERUN":
-      return "NOT_RERUN";
-    default:
-      throw new HorsiesDefect("app.repeat", `${maybeKind} is not a lost write that app.repeat takes`);
-  }
 }
 
 /** The applied outcomes that the apply of a held verb makes. The answer of a verb reads only these. */
@@ -2674,10 +2821,9 @@ export function serializeAppConfigForBridge(
   },
   giveUpAfterMicros: number | null,
 ): string {
-  const appDatabases: Record<string, unknown> = {};
-
-  if (config.appDatabases !== undefined) {
-    for (const entry of config.appDatabases) {
+  // `Object.fromEntries` makes a member of each name, also of `__proto__`, which an assignment would lose.
+  const appDatabases = Object.fromEntries(
+    (config.appDatabases ?? []).map((entry) => {
       const wake =
         entry.relayWake.kind === "LISTEN_ON_DATABASE_URL"
           ? { kind: "LISTEN_ON_DATABASE_URL" }
@@ -2685,14 +2831,9 @@ export function serializeAppConfigForBridge(
             ? { kind: "LISTEN_ON_SESSION_URL", session_url: entry.relayWake.url }
             : { kind: "POLL", every_micros: durationToMicros(entry.relayWake.every, "appDatabases.relayWake.every") };
 
-      appDatabases[entry.name] = {
-        kind: "SEPARATE",
-        url: entry.url,
-        schema: entry.schema ?? "public",
-        relay_wake: wake,
-      };
-    }
-  }
+      return [entry.name, { kind: "SEPARATE", url: entry.url, schema: entry.schema ?? "public", relay_wake: wake }];
+    }),
+  );
 
   let workerDto: unknown = null;
 
@@ -2805,6 +2946,26 @@ function failWrite(cause: string): never {
   throw new HorsiesDefect("app.write", cause);
 }
 
+/** `id` as the id of a task run. Defect: the core gave the id of a workflow run. */
+function taskIdOf(id: TaskRunId | WorkflowRunId): TaskRunId {
+  return id.kind === "TASK_RUN_ID" ? id : failWrite("a key names a workflow run id where a task run id is due");
+}
+
+/** `id` as the id of a workflow run. Defect: the core gave the id of a task run. */
+function workflowIdOf(id: TaskRunId | WorkflowRunId): WorkflowRunId {
+  return id.kind === "WORKFLOW_RUN_ID" ? id : failWrite("a key names a task run id where a workflow run id is due");
+}
+
+/** The option of a cancel that says what happens to work that runs. The types require it: a call that gets past them
+ * without it is a defect, never a default that stops running work with no word. */
+function requiredCancelOption<T extends string>(value: T | undefined, rule: string): T {
+  if (value === undefined) {
+    throw new HorsiesDefect("app.cancel", rule);
+  }
+
+  return value;
+}
+
 type WireCommandAppliedAns =
   | { readonly kind: "applied"; readonly appliedAt: number }
   | { readonly kind: "already_in_target_state" };
@@ -2824,9 +2985,17 @@ function batchSentOutcome(answers: readonly object[]): object {
   return makeOutcome("BATCH_SENT", { answers }, undefined, "sent");
 }
 
-/** `true` when the key named a run of an earlier, equal rerun. */
-function rerunReplayed(ans: { readonly kind: string; readonly replayed?: boolean }): boolean {
-  return ans.kind === "key_replayed" ? true : ans.kind === "already_applied" ? ans.replayed === true : false;
+/** `true` when the key named a run of an earlier, equal rerun. Pure. */
+function rerunReplayed(ans: RerunTaskRunAns | RerunWorkflowRunAnsAnswer): boolean {
+  switch (ans.kind) {
+    case "enqueued":
+    case "started":
+      return false;
+    case "key_replayed":
+      return true;
+    case "already_applied":
+      return ans.replayed;
+  }
 }
 
 function signalOrStartOutcome(
@@ -2963,6 +3132,19 @@ const ENCODED_WRITE_REFS: WriteRefs = {
   },
 };
 
+/** What asked the worker to stop. Defect: a cause that this client does not know. Pure. */
+export function workerStopCauseOf(raw: string | null | undefined): WorkerStopCause {
+  switch (raw) {
+    case "STOP_SIGNAL":
+    case "DRAIN_REQUEST":
+      return raw;
+    case null:
+    case undefined:
+    default:
+      throw new HorsiesDefect("app.serve", `core fact unknown: the stop cause ${String(raw)} is neither STOP_SIGNAL nor DRAIN_REQUEST`);
+  }
+}
+
 /** The form of a workflow run on the wire as the client's form literal. */
 function locatedFormOf(form: { readonly kind: "graph" | "durable_function" }): "GRAPH" | "DURABLE_FUNCTION" {
   return form.kind === "graph" ? "GRAPH" : "DURABLE_FUNCTION";
@@ -2993,6 +3175,8 @@ export function createHorsiesApp(
     readonly childProcessStart?: (() => Promise<void>) | undefined;
     /** The `telemetry.logs` of the config: the format of the stderr lines of the log of the worker and of its children. Absent: text. */
     readonly logs?: LogFormat | undefined;
+    /** The `worker.shutdownWaitLimit` of the config: the worker command gives a cleanup of its module this time. Absent: the default. */
+    readonly shutdownWaitLimit?: Duration | undefined;
     readonly replayTestFn?:
       | ((maxRuns: number) => Promise<ReplayTestOutcome>)
       | undefined;
@@ -3003,7 +3187,7 @@ export function createHorsiesApp(
   const noticeHandlers = new Map<string, (event: FeedEvent) => void>();
   const schedules = createSchedules(client, { valueCodec: options.valueCodec }, ledger);
   const queues = createQueues(client, ledger);
-  const limits = createLimits(client, definitions, ledger);
+  const limits = createLimits(client, ledger);
   const feed = createFeed(client, ledger);
 
   const ops = createOps(client, definitions, {
@@ -3015,12 +3199,6 @@ export function createHorsiesApp(
   }, ledger);
 
   // SAFETY: call metadata only sends retention when the user set one on the call or on the definition; otherwise the core uses the registered class.
-
-  const taskIdOf = (id: TaskRunId | WorkflowRunId): TaskRunId =>
-    id.kind === "TASK_RUN_ID" ? id : failWrite("a key names a workflow run id where a task run id is due");
-
-  const workflowIdOf = (id: TaskRunId | WorkflowRunId): WorkflowRunId =>
-    id.kind === "WORKFLOW_RUN_ID" ? id : failWrite("a key names a task run id where a workflow run id is due");
 
   /** Writes one task run (`send`, `sendKeyed`). `key` absent: the call has no key. */
   const writeTask = async <I, O, E>(
@@ -3098,9 +3276,7 @@ export function createHorsiesApp(
           input: inputBytes,
           priority: sendOptions?.priority ?? null,
           queue: sendOptions?.queue?.name ?? null,
-          retention: isDatabaseStep && sendOptions?.retention === undefined
-            ? null
-            : encodeRetentionOption(sendOptions?.retention, def._retention),
+          retention: encodeRetentionOption(sendOptions?.retention),
           due: encodeDueOption(sendOptions?.delay),
           deadline: encodeTaskDeadlineOption(sendOptions?.deadline),
           key: encodeOnceOption(key),
@@ -3197,7 +3373,7 @@ export function createHorsiesApp(
         item: {
           input: inputBytes,
           priority: startOptions?.priority ?? null,
-          retention: encodeRetentionOption(startOptions?.retention, def._retention),
+          retention: encodeRetentionOption(startOptions?.retention),
           due: encodeDueOption(startOptions?.delay),
           deadline: encodeWorkflowDeadlineOption(startOptions?.deadline),
           key: encodeOnceOption(key),
@@ -3276,24 +3452,18 @@ export function createHorsiesApp(
 
     const wireItems: SendTaskBatchReqItemsItem[] = [];
 
-    for (const item of items) {
-      const notUtf8 = firstTextNotUtf8({ items: onceKeyText("key" in item ? item.key : undefined) });
+    for (const [index, item] of items.entries()) {
+      const refused = firstItemRefusal(item);
 
-      if (notUtf8 !== undefined) {
-        return record(notWritten(spec, "TEXT_NOT_UTF8", "SEND_BATCH", notUtf8.message, notUtf8.field));
-      }
-
-      const optionRefusal = firstSendOptionRefusal(item);
-
-      if (optionRefusal !== undefined) {
-        return record(notWritten(spec, optionRefusal.code, "SEND_BATCH", optionRefusal.message, "items"));
+      if (refused !== undefined) {
+        return record(itemNotWritten(spec, index, makeInvalidCall(refused.code, "SEND_BATCH", refused.message, refused.field)));
       }
 
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
         if (!encodedInputBytes.ok) {
-          return record(notWritten(spec, "INPUT_REFUSED", "SEND_BATCH", encodedInputBytes.error.message, "items"));
+          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "SEND_BATCH", encodedInputBytes.error.message, "input")));
         }
 
         const inputBytes = encodedInputBytes.value;
@@ -3303,24 +3473,14 @@ export function createHorsiesApp(
           input: inputBytes,
           priority: item.priority ?? null,
           queue: item.queue?.name ?? null,
-          retention: isDatabaseStep && item.retention === undefined
-            ? null
-            : encodeRetentionOption(item.retention, def._retention),
+          retention: encodeRetentionOption(item.retention),
           due: encodeDueOption(item.delay),
           deadline: encodeTaskDeadlineOption(item.deadline),
           key: encodeOnceOption("key" in item ? item.key : undefined),
           runLimit,
         });
       } catch (err) {
-        return record(
-          notWritten(
-            spec,
-            err instanceof DurationNotWholeMicroseconds ? "DURATION_NOT_WHOLE_MICROSECONDS" : "INPUT_REFUSED",
-            "SEND_BATCH",
-            err,
-            "items",
-          ),
-        );
+        return record(itemNotWritten(spec, index, refusedByEncoder("SEND_BATCH", err)));
       }
     }
 
@@ -3376,24 +3536,18 @@ export function createHorsiesApp(
 
     const wireItems: StartWorkflowBatchReqItemsItem[] = [];
 
-    for (const item of items) {
-      const notUtf8 = firstTextNotUtf8({ items: onceKeyText("key" in item ? item.key : undefined) });
+    for (const [index, item] of items.entries()) {
+      const refused = firstItemRefusal(item);
 
-      if (notUtf8 !== undefined) {
-        return record(notWritten(spec, "TEXT_NOT_UTF8", "START_BATCH", notUtf8.message, notUtf8.field));
-      }
-
-      const optionRefusal = firstSendOptionRefusal(item);
-
-      if (optionRefusal !== undefined) {
-        return record(notWritten(spec, optionRefusal.code, "START_BATCH", optionRefusal.message, "items"));
+      if (refused !== undefined) {
+        return record(itemNotWritten(spec, index, makeInvalidCall(refused.code, "START_BATCH", refused.message, refused.field)));
       }
 
       try {
         const encodedInputBytes = encodeSchemaBytes(def._signature.input, item.input);
 
         if (!encodedInputBytes.ok) {
-          return record(notWritten(spec, "INPUT_REFUSED", "START_BATCH", encodedInputBytes.error.message, "items"));
+          return record(itemNotWritten(spec, index, makeInvalidCall("INPUT_REFUSED", "START_BATCH", encodedInputBytes.error.message, "input")));
         }
 
         const inputBytes = encodedInputBytes.value;
@@ -3402,22 +3556,14 @@ export function createHorsiesApp(
         wireItems.push({
           input: inputBytes,
           priority: item.priority ?? null,
-          retention: encodeRetentionOption(item.retention, def._retention),
+          retention: encodeRetentionOption(item.retention),
           due: encodeDueOption(item.delay),
           deadline: encodeWorkflowDeadlineOption(item.deadline),
           key: encodeOnceOption("key" in item ? item.key : undefined),
           runLimit,
         });
       } catch (err) {
-        return record(
-          notWritten(
-            spec,
-            err instanceof DurationNotWholeMicroseconds ? "DURATION_NOT_WHOLE_MICROSECONDS" : "INPUT_REFUSED",
-            "START_BATCH",
-            err,
-            "items",
-          ),
-        );
+        return record(itemNotWritten(spec, index, refusedByEncoder("START_BATCH", err)));
       }
     }
 
@@ -3564,6 +3710,12 @@ export function createHorsiesApp(
       return notWritten(spec, "TEXT_NOT_UTF8", "SIGNAL_OR_START", notUtf8.message, notUtf8.field);
     }
 
+    const optionRefusal = firstSendOptionRefusal(sosOptions);
+
+    if (optionRefusal !== undefined) {
+      return notWritten(spec, optionRefusal.code, "SIGNAL_OR_START", optionRefusal.message, optionRefusal.field);
+    }
+
     let inputBytes: Uint8Array;
     let payloadBytes: Uint8Array;
     let runLimit: SendTaskReqItemRunLimit | null;
@@ -3600,7 +3752,7 @@ export function createHorsiesApp(
         item: {
           input: inputBytes,
           priority: sosOptions.priority ?? null,
-          retention: encodeRetentionOption(sosOptions.retention, wfDef._retention),
+          retention: encodeRetentionOption(sosOptions.retention),
           due: encodeDueOption(sosOptions.delay),
           deadline: encodeWorkflowDeadlineOption(sosOptions.deadline),
           key: encodeOnceOption(sosOptions.key),
@@ -3634,34 +3786,16 @@ export function createHorsiesApp(
 
   /** Reruns a run that ended (`rerun`, `rerunKeyed`). */
   const writeRerun = async <I, O, E>(
-    source: AnyTaskRunRef | AnyWorkflowRunRef,
+    source: TaskRunRef<I, O, E> | DurableRunRefOf<I, O, E> | GraphRunRefOf<I, O>,
     rerunOptions: { readonly reason: string; readonly key?: Once | undefined },
   ): Promise<object> => {
     const keyed = rerunOptions.key !== undefined;
     const subject = keyed ? "app.rerunKeyed" : "app.rerun";
     const isTask = isTaskRunRefValue(source);
-    const taskMeta = isTask ? getTaskRefMeta(source) : undefined;
-    const workflowMeta = isTask ? undefined : getWorkflowRefMeta(source);
 
     const refs: WriteRefs = {
-      task: (id) => {
-        const taskId = taskIdOf(id);
-
-        // SAFETY: the ref of a typed run names its definition, which makes `TaskRunRef<I, O, E>` of its own types.
-        return taskMeta?.definition !== undefined
-          ?             (taskMeta.definition.ref(taskId) as TaskRunRef<I, O, E>)
-          : TaskRunRefValue.ofId(taskId);
-      },
-      workflow: (id, locatedForm) => {
-        const workflowId = workflowIdOf(id);
-
-        // SAFETY: the ref of a typed run names its definition, which makes a ref of the form that the definition has.
-        return workflowMeta?.definition !== undefined && locatedForm === undefined
-          ?             (workflowMeta.definition.ref(workflowId) as AnyWorkflowRunRef)
-          : (locatedForm ?? (isTask ? "DURABLE_FUNCTION" : source.form)) === "GRAPH"
-            ? GraphRunRefValue.ofId(workflowId)
-            : DurableRunRefValue.ofId(workflowId);
-      },
+      task: (id) => (isTask ? taskRefOfSameDefinition(source, taskIdOf(id)) : failWrite("the rerun of a workflow run names a task run")),
+      workflow: (id) => (isTask ? failWrite("the rerun of a task run names a workflow run") : workflowRefOfSameDefinition(source, workflowIdOf(id))),
     };
 
     const refOf = (id: TaskRunId | WorkflowRunId): object => (isTask ? refs.task(id) : refs.workflow(id));
@@ -3696,6 +3830,7 @@ export function createHorsiesApp(
         reason: rerunOptions.reason,
         key: rerunKey,
         trace: sendTrace(),
+        task: knownTaskName(source) ?? null,
       });
 
       const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
@@ -3714,11 +3849,22 @@ export function createHorsiesApp(
       );
     }
 
+    const workflowName = knownWorkflowName(source);
+    const workflowVersion = knownWorkflowVersion(source);
+
+    const workflowForm =
+      source.form === "GRAPH" ? ({ kind: "graph" } as const) : ({ kind: "durable_function" } as const);
+
     const call = encodeRerunWorkflowRun({
       source: workflowRunIdToUuid(source.id),
       reason: rerunOptions.reason,
       key: rerunKey,
       trace: sendTrace(),
+      workflow:
+        workflowName !== undefined && workflowVersion !== undefined
+          ? { name: workflowName, version: workflowVersion, form: workflowForm }
+          : null,
+      form: workflowForm,
     });
 
     const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
@@ -3752,13 +3898,38 @@ export function createHorsiesApp(
       spec.subject,
     );
 
-  /** Runs one command call: the answer of the core, or the failed outcome of the command. */
+  /** The outcome of a batch with an item that the client refuses before the call: the item from 0 and its check. */
+  const itemNotWritten = (spec: FailedWriteSpec, item: number, cause: InvalidCall): object =>
+    makeOutcome(spec.kinds.not, { reason: makeBatchItemRefused(item, cause) }, spec.ledger, spec.subject);
+
+  /** The reply of a call: the refusal of an argument that the wire cannot carry, or the reply of the core to the call
+   * that `encode` builds. */
+  const replyTo = async (
+    subject: string,
+    name: CallName,
+    args: CheckedArguments,
+    encode: () => { readonly meta: Uint8Array; readonly values: Uint8Array },
+  ): Promise<NativeWireReply> => {
+    const refused = firstRefusedArgument(args);
+
+    if (refused !== undefined) {
+      return refusedReply(name, refused);
+    }
+
+    const call = encode();
+
+    return unwrapAsync(subject, () => client.runWire(call.meta, call.values));
+  };
+
+  /** Runs one command: the answer of the core, or the failed outcome of the command. */
   const runCommand = async (
     subject: string,
-    call: { readonly meta: Uint8Array; readonly values: Uint8Array },
+    name: CallName,
+    options: { readonly reason: string; readonly version?: number | undefined },
+    encode: () => { readonly meta: Uint8Array; readonly values: Uint8Array },
     onAnswer: (reply: { readonly meta: Uint8Array; readonly values: Uint8Array }) => object,
   ): Promise<object> => {
-    const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
+    const reply = await replyTo(subject, name, { texts: { reason: options.reason }, counts: { version: options.version } }, encode);
 
     if (!reply.answered) {
       return failedCommand(refusalFromWireMeta(reply.meta), subject, ledger);
@@ -3868,8 +4039,8 @@ export function createHorsiesApp(
 
     async repeat<O>(maybe: Repeatable<O>): Promise<O> {
       const subject = "app.repeat";
-      // SAFETY: a parsed lost call is a `MAYBE_` outcome; only its `kind` is read here.
-      const plan = repeatPlanOf(maybe) ?? parsedRepeatPlan(maybe as unknown as { readonly kind: string }, ledger);
+      // SAFETY: a lost call with no plan came from `parseLostCall`, `parseLostSend` or `parseLostStart`: a `MAYBE_` outcome.
+      const plan = repeatPlanOf(maybe) ?? parsedRepeatPlan(maybe as ParsedLostWrite<O>, ledger);
       const text = maybe.toText();
       const call = encodeRepeat({ lost: UTF8_ENCODER.encode(text) });
       const reply = await unwrapAsync(subject, () => client.runWire(call.meta, call.values));
@@ -4017,6 +4188,7 @@ export function createHorsiesApp(
       const call = encodeWaitWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
+        form: run.form,
         maxWait: maxWaitUs,
       });
 
@@ -4052,10 +4224,11 @@ export function createHorsiesApp(
 
       const call =
         changeOptions.after === undefined
-          ? encodeWaitChange({ run: workflowRunIdToUuid(run.id), expected: meta.expected, maxWait: maxWaitUs })
+          ? encodeWaitChange({ run: workflowRunIdToUuid(run.id), expected: meta.expected, form: run.form, maxWait: maxWaitUs })
           : encodeWaitChangeAfter({
               run: workflowRunIdToUuid(run.id),
               expected: meta.expected,
+              form: run.form,
               after: changeOptions.after.toText(),
               maxWait: maxWaitUs,
             });
@@ -4149,7 +4322,7 @@ export function createHorsiesApp(
       }
 
       const meta = getWorkflowRefMeta(run);
-      const base = { run: workflowRunIdToUuid(run.id), expected: meta.expected, value: published.name, maxWait: maxWaitUs };
+      const base = { run: workflowRunIdToUuid(run.id), expected: meta.expected, form: run.form, value: published.name, maxWait: maxWaitUs };
       const call = after === undefined ? encodeWaitWorkflowPublished(base) : encodeWaitWorkflowPublishedAfter({ ...base, after: after.toText() });
       const reply = await unwrapAsync("app.waitPublished", () => client.runWire(call.meta, call.values));
 
@@ -4310,6 +4483,7 @@ export function createHorsiesApp(
       const call = encodeReadWorkflowState({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
+      form: run.form,
       });
 
       const reply = await unwrapAsync("app.state", () => client.runWire(call.meta, call.values));
@@ -4326,7 +4500,7 @@ export function createHorsiesApp(
     },
 
     async workflowRun(id: WorkflowRunId): Promise<never> {
-      const call = encodeReadWorkflowState({ run: workflowRunIdToUuid(id), expected: null });
+      const call = encodeReadWorkflowState({ run: workflowRunIdToUuid(id), expected: null, form: "ANY" });
       const reply = await unwrapAsync("app.workflowRun", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
@@ -4377,7 +4551,7 @@ export function createHorsiesApp(
       }
 
       const meta = getWorkflowRefMeta(run);
-      const call = encodeReadWorkflowInput({ run: workflowRunIdToUuid(run.id), expected: meta.expected });
+      const call = encodeReadWorkflowInput({ run: workflowRunIdToUuid(run.id), expected: meta.expected, form: run.form });
       const reply = await unwrapAsync("app.input", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
@@ -4408,8 +4582,8 @@ export function createHorsiesApp(
       const pubInternal = published as unknown as PublishedValueInternal<V>;
 
       // SAFETY: each branch makes `NOT_PUBLISHED_YET` or `PUBLISHED`, outcomes that `published` gives.
-      const finish = (ans: { readonly kind: string; readonly value?: Uint8Array }): never => {
-        if (ans.kind === "not_published_yet" || ans.value === undefined) {
+      const finish = (ans: ReadTaskPublishedAns | ReadWorkflowPublishedAns): never => {
+        if (ans.kind === "not_published_yet") {
           // SAFETY: the answer is `NOT_PUBLISHED_YET` of the call.
           return makeOutcome("NOT_PUBLISHED_YET", {}, undefined, "app.published") as never;
         }
@@ -4439,7 +4613,7 @@ export function createHorsiesApp(
       }
 
       const meta = getWorkflowRefMeta(run);
-      const call = encodeReadWorkflowPublished({ run: workflowRunIdToUuid(run.id), expected: meta.expected, value: published.name });
+      const call = encodeReadWorkflowPublished({ run: workflowRunIdToUuid(run.id), expected: meta.expected, form: run.form, value: published.name });
       const reply = await unwrapAsync("app.published", () => client.runWire(call.meta, call.values));
 
       if (!reply.answered) {
@@ -4450,7 +4624,7 @@ export function createHorsiesApp(
       return finish(decodeReadWorkflowPublishedAnswer(reply.meta, reply.values));
     },
 
-    async attempts(run: AnyTaskRunRef): Promise<never> {
+    async attempts(run: AnyTaskRunRef): Promise<Found<readonly AttemptFacts[]> | NotRead<AttemptsReason>> {
       const meta = getTaskRefMeta(run);
 
       const call = encodeReadAttempts({
@@ -4467,65 +4641,17 @@ export function createHorsiesApp(
 
       const ans = decodeReadAttemptsAnswer(reply.meta, reply.values);
 
-      const list: AttemptFacts[] = ans.attempts.map((item): AttemptFacts => {
-        if (item.workerId === null) {
-          throw new HorsiesDefect("app.attempts", "an attempt named no worker");
+      const list: AttemptFacts[] = [];
+
+      for (const item of ans.attempts) {
+        const facts = decodeAttemptFacts(item);
+
+        if (!facts.ok) {
+          return makeOutcome("NOT_READ", { reason: makeRunValueUnreadable("ATTEMPTS", facts.error.message) }, ledger, "app.attempts");
         }
 
-        if (item.claimedAt === null) {
-          throw new HorsiesDefect("app.attempts", "an attempt named no claim time");
-        }
-
-        const worker = makeWorkerId(item.workerId);
-        const claimedAt = microsToDate(item.claimedAt);
-        const common = { number: item.attempt, worker, claims: item.claims, claimedAt };
-
-        if (item.status.kind === "live") {
-          return {
-            kind: "OPEN",
-            ...common,
-            ...(item.beganAt !== null ? { beganAt: microsToDate(item.beganAt) } : {}),
-            text: "OPEN",
-          };
-        }
-
-        if (item.beganAt === null) {
-          throw new HorsiesDefect("app.attempts", "an attempt named no begin time");
-        }
-
-        const beganAt = microsToDate(item.beganAt);
-
-        if (item.status.kind === "released_at_drain") {
-          if (item.endedAt === null) {
-            throw new HorsiesDefect("app.attempts", "a drain release named no release time");
-          }
-
-          return {
-            kind: "RELEASED_AT_DRAIN",
-            ...common,
-            beganAt,
-            releasedAt: microsToDate(item.endedAt),
-            text: "RELEASED_AT_DRAIN",
-          };
-        }
-
-        if (item.endedAt === null) {
-          throw new HorsiesDefect("app.attempts", "an ended attempt named no end time");
-        }
-
-        const end = decodeAttemptEnd(item);
-
-        return {
-          kind: "ENDED",
-          ...common,
-          beganAt,
-          ...(item.endedHow !== null ? { endedHow: item.endedHow } : {}),
-          ...(item.exitKind !== null ? { exitKind: item.exitKind } : {}),
-          ...(item.exitValue !== null ? { exitValue: item.exitValue } : {}),
-          end,
-          text: attemptEndText(end),
-        };
-      });
+        list.push(facts.value);
+      }
 
       // SAFETY: the answer is `FOUND` of the call.
       return makeOutcome("FOUND", { value: list }, undefined, "app.attempts") as never;
@@ -4534,16 +4660,17 @@ export function createHorsiesApp(
     async steps(run: AnyWorkflowRunRef, pageOptions: PageOptions): Promise<never> {
       const meta = getWorkflowRefMeta(run);
 
-      const call = encodeReadSteps({
+      const encode = () => encodeReadSteps({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
+        form: run.form,
         page: {
           size: pageOptions.pageSize,
           after: pageOptions.after?.toText() ?? null,
         },
       });
 
-      const reply = await unwrapAsync("app.steps", () => client.runWire(call.meta, call.values));
+      const reply = await replyTo("app.steps", "STEPS", { counts: { pageSize: pageOptions.pageSize } }, encode);
 
       if (!reply.answered) {
         // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
@@ -4580,9 +4707,10 @@ export function createHorsiesApp(
         | DurableFunctionDefinitionInternal<I, O, E>
         | GraphDefinitionInternal<I, O>;
 
-      const call = encodeReadStep({
+      const encode = () => encodeReadStep({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
+        form: run.form,
         step: typeof stepId === "string" ? { kind: "node", node: stepId } : { kind: "number", number: stepId },
         definition: {
           kind: isWorkflow ? "workflow" : "task",
@@ -4590,7 +4718,7 @@ export function createHorsiesApp(
         },
       });
 
-      const reply = await unwrapAsync("app.step", () => client.runWire(call.meta, call.values));
+      const reply = await replyTo("app.step", "STEP", { texts: { step: typeof stepId === "string" ? stepId : undefined } }, encode);
 
       if (!reply.answered) {
         // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
@@ -4642,12 +4770,12 @@ export function createHorsiesApp(
             ? ({ kind: "node", node: hookOptions.node } as const)
             : undefined;
 
-      const call =
+      const encode = () =>
         target === undefined
-          ? encodeReadRunEndHooks({ run: workflowRunIdToUuid(run.id), expected: meta.expected })
-          : encodeReadStepEndHooks({ run: workflowRunIdToUuid(run.id), expected: meta.expected, step: target });
+          ? encodeReadRunEndHooks({ run: workflowRunIdToUuid(run.id), expected: meta.expected, form: run.form })
+          : encodeReadStepEndHooks({ run: workflowRunIdToUuid(run.id), expected: meta.expected, form: run.form, step: target });
 
-      const reply = await unwrapAsync("app.endHooks", () => client.runWire(call.meta, call.values));
+      const reply = await replyTo("app.endHooks", "END_HOOKS", { texts: { step: hookOptions?.node } }, encode);
 
       if (!reply.answered) {
         // SAFETY: the refusal gives the `NOT_READ` outcome of the overload.
@@ -4675,16 +4803,17 @@ export function createHorsiesApp(
     async history(run: AnyWorkflowRunRef, pageOptions: PageOptions): Promise<never> {
       const meta = getWorkflowRefMeta(run);
 
-      const call = encodeReadHistory({
+      const encode = () => encodeReadHistory({
         run: workflowRunIdToUuid(run.id),
         expected: meta.expected,
+        form: run.form,
         page: {
           size: pageOptions.pageSize,
           after: pageOptions.after?.toText() ?? null,
         },
       });
 
-      const reply = await unwrapAsync("app.history", () => client.runWire(call.meta, call.values));
+      const reply = await replyTo("app.history", "HISTORY", { counts: { pageSize: pageOptions.pageSize } }, encode);
 
       if (!reply.answered) {
         // SAFETY: the refusal gives the `NOT_READ` outcome of the call.
@@ -4716,32 +4845,34 @@ export function createHorsiesApp(
       const subject = "app.cancel";
 
       if (isTaskRunRefValue(run)) {
-        const meta = getTaskRefMeta(run);
-
-        const call = encodeCancelTaskRun({
+        const encodeTaskCancel = () => encodeCancelTaskRun({
           run: taskRunIdToUuid(run.id),
-          expected: meta.expected,
-          scope: "scope" in cancelOptions ? cancelOptions.scope : "STOP_IF_RUNNING",
+          expected: getTaskRefMeta(run).expected,
+          scope: requiredCancelOption(
+            "scope" in cancelOptions ? cancelOptions.scope : undefined,
+            "the cancel of a task run must name its scope",
+          ),
           reason: cancelOptions.reason,
         });
 
         // SAFETY: the result is the exact outcome of a command.
-        return (await runCommand(subject, call, (reply) =>
+        return (await runCommand(subject, "CANCEL_RUN", cancelOptions, encodeTaskCancel, (reply) =>
           appliedOutcome(decodeCancelTaskRunAnswer(reply.meta, reply.values), subject),
         )) as never;
       }
 
-      const meta = getWorkflowRefMeta(run);
-
-      const call = encodeCancelWorkflowRun({
+      const encode = () => encodeCancelWorkflowRun({
         run: workflowRunIdToUuid(run.id),
-        expected: meta.expected,
-        runningSteps: "runningSteps" in cancelOptions ? cancelOptions.runningSteps : "STOP_RUNNING_STEPS",
+        expected: getWorkflowRefMeta(run).expected,
+        runningSteps: requiredCancelOption(
+          "runningSteps" in cancelOptions ? cancelOptions.runningSteps : undefined,
+          "the cancel of a workflow run must name its runningSteps",
+        ),
         reason: cancelOptions.reason,
       });
 
       // SAFETY: the result is the exact outcome of a command.
-      return (await runCommand(subject, call, (reply) =>
+      return (await runCommand(subject, "CANCEL_RUN", cancelOptions, encode, (reply) =>
         appliedOutcome(decodeCancelWorkflowRunAnswer(reply.meta, reply.values), subject),
       )) as never;
     },
@@ -4749,14 +4880,14 @@ export function createHorsiesApp(
     async pause(run: AnyWorkflowRunRef, pauseOptions: CommandOptions) {
       const subject = "app.pause";
 
-      const call = encodePauseWorkflowRun({
+      const encode = () => encodePauseWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
         reason: pauseOptions.reason,
       });
 
       // SAFETY: the result is the exact outcome of a command.
-      return (await runCommand(subject, call, (reply) =>
+      return (await runCommand(subject, "PAUSE_WORKFLOW_RUN", pauseOptions, encode, (reply) =>
         appliedOutcome(decodePauseWorkflowRunAnswer(reply.meta, reply.values), subject),
       )) as never;
     },
@@ -4764,14 +4895,14 @@ export function createHorsiesApp(
     async resume(run: AnyWorkflowRunRef, resumeOptions: CommandOptions) {
       const subject = "app.resume";
 
-      const call = encodeResumeWorkflowRun({
+      const encode = () => encodeResumeWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
         reason: resumeOptions.reason,
       });
 
       // SAFETY: the result is the exact outcome of a command.
-      return (await runCommand(subject, call, (reply) =>
+      return (await runCommand(subject, "RESUME_WORKFLOW_RUN", resumeOptions, encode, (reply) =>
         appliedOutcome(decodeResumeWorkflowRunAnswer(reply.meta, reply.values), subject),
       )) as never;
     },
@@ -4779,7 +4910,7 @@ export function createHorsiesApp(
     async unblock(run: AnyWorkflowRunRef, unblockOptions: CommandOptions & { readonly quarantine: QuarantineId }) {
       const subject = "app.unblock";
 
-      const call = encodeUnblockWorkflowRun({
+      const encode = () => encodeUnblockWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
         quarantine: parseQuarantineEventSeq(unblockOptions.quarantine.toText()),
@@ -4787,7 +4918,7 @@ export function createHorsiesApp(
       });
 
       // SAFETY: the result is the exact outcome of a command.
-      return (await runCommand(subject, call, (reply) =>
+      return (await runCommand(subject, "UNBLOCK_WORKFLOW_RUN", unblockOptions, encode, (reply) =>
         appliedOutcome(decodeUnblockWorkflowRunAnswer(reply.meta, reply.values), subject),
       )) as never;
     },
@@ -4795,7 +4926,7 @@ export function createHorsiesApp(
     async fail(run: AnyWorkflowRunRef, failOptions: CommandOptions & { readonly runningSteps: RunningSteps }) {
       const subject = "app.fail";
 
-      const call = encodeFailWorkflowRun({
+      const encode = () => encodeFailWorkflowRun({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
         runningSteps: failOptions.runningSteps,
@@ -4803,7 +4934,7 @@ export function createHorsiesApp(
       });
 
       // SAFETY: the result is the exact outcome of a command.
-      return (await runCommand(subject, call, (reply) =>
+      return (await runCommand(subject, "FAIL_WORKFLOW_RUN", failOptions, encode, (reply) =>
         appliedOutcome(decodeFailWorkflowRunAnswer(reply.meta, reply.values), subject),
       )) as never;
     },
@@ -4818,7 +4949,7 @@ export function createHorsiesApp(
         return failedCommand(makeInvalidCall("DURATION_NOT_WHOLE_MICROSECONDS", "REQUEST_WORKFLOW_END", window.message, window.field), subject, ledger) as never;
       }
 
-      const call = encodeRequestWorkflowEnd({
+      const encode = () => encodeRequestWorkflowEnd({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
         window,
@@ -4826,7 +4957,7 @@ export function createHorsiesApp(
       });
 
       // SAFETY: the result is the exact outcome of a command.
-      return (await runCommand(subject, call, (reply) => {
+      return (await runCommand(subject, "REQUEST_WORKFLOW_END", endOptions, encode, (reply) => {
         const ans = decodeRequestWorkflowEndAnswer(reply.meta, reply.values);
 
         return makeOutcome(
@@ -4841,7 +4972,7 @@ export function createHorsiesApp(
     async moveToVersion(run: AnyDurableRunRef, moveOptions: CommandOptions & { readonly version: number }) {
       const subject = "app.moveToVersion";
 
-      const call = encodeMoveWorkflowToVersion({
+      const encode = () => encodeMoveWorkflowToVersion({
         run: workflowRunIdToUuid(run.id),
         expected: getWorkflowRefMeta(run).expected,
         version: moveOptions.version,
@@ -4849,7 +4980,7 @@ export function createHorsiesApp(
       });
 
       // SAFETY: the result is the exact outcome of a command.
-      return (await runCommand(subject, call, (reply) =>
+      return (await runCommand(subject, "MOVE_WORKFLOW_TO_VERSION", moveOptions, encode, (reply) =>
         makeOutcome(
           "VERSION_MOVE_RECORDED",
           { version: decodeMoveWorkflowToVersionAnswer(reply.meta, reply.values).version },
@@ -4859,95 +4990,96 @@ export function createHorsiesApp(
       )) as never;
     },
 
-    async serve() {
-      const seatMarker = readSeatMarker();
+    serve() {
+      return asTheOneServeOfThisProcess(async () => {
+        const seatMarker = readSeatMarker();
 
-      if (seatMarker !== undefined) {
-        // A worker-thread seat of a shared child runs the program again: its `serve` is the seat protocol, never a
-        // new worker.
-        const { serveSeatWorker } = await import("./seat_worker.ts");
+        if (seatMarker !== undefined) {
+          // A worker-thread seat of a shared child runs the program again: its `serve` is the seat protocol, never a
+          // new worker.
+          const { serveSeatWorker } = await import("./seat_worker.ts");
 
-        return serveSeatWorker({ definitions, valueCodec: options.valueCodec });
-      }
-
-      const childState = readChildProcessState();
-
-      if (childState !== undefined) {
-        // A child of a worker runs the program of the worker again: its `serve` is the child host, never a new worker.
-        const { serveChildProcess } = await import("./child_host.ts");
-        const command = currentProcessCommand();
-        const script = command.argv[1];
-
-        if (script === undefined) {
-          throw new HorsiesDefect("app.serve", "the program has no script argument to load in a seat worker");
+          return serveSeatWorker({ definitions, valueCodec: options.valueCodec });
         }
 
-        const code = await serveChildProcess({
-          ...childState,
-          definitions,
-          valueCodec: options.valueCodec,
-          logs: options.logs,
-          noticeHandlers,
-          seatTarget: { kind: "PROGRAM_SCRIPT", scriptPath: path.resolve(command.workingDirectory, script) },
-        });
+        // A marker that the launcher left in the arguments names a worker that is not the parent of this process: the
+        // worker is gone. The child host ends such a process (`PARENT_GONE`); it never serves as a worker of its own.
+        const childState = readChildProcessState() ?? childMarkerAtEnd(process.argv);
 
-        process.exit(code);
-      }
+        if (childState !== undefined) {
+          // A child of a worker runs the program of the worker again: its `serve` is the child host, never a new worker.
+          const { serveChildProcess } = await import("./child_host.ts");
+          const command = currentProcessCommand();
+          const script = command.argv[1];
 
-      const entry = workerEntryOf(currentProcessCommand());
-
-      if (entry.kind === "NOT_RERUNNABLE") {
-        // SAFETY: `WORKER_ENTRY_NOT_RERUNNABLE` is a sibling of `WORKER_CONFIG_MISSING` in the invalid-call reasons of `serve`; the generated spec does not list it yet.
-        const code = "WORKER_ENTRY_NOT_RERUNNABLE" as InvalidCallCode;
-
-        const refusal = makeInvalidCall(code, "SERVE", `${entry.cause}: ${entry.detail}`, "process.argv");
-
-        // SAFETY: the refusal is an invalid-call reason of `serve`, with the sibling code named above.
-        return makeErr(refusal as ServeFaults, ledger, "app.serve");
-      }
-
-      applyLogFormat(options.logs ?? "TEXT");
-
-      const addon = getAddon();
-      const stopSignal = new addon.CoreStopSignal();
-
-      const onStop = (): void => {
-        try {
-          stopSignal.cancel();
-        } catch {
-          // Ignore stop-signal errors during process shutdown.
-        }
-      };
-
-      process.on("SIGINT", onStop);
-      process.on("SIGTERM", onStop);
-
-      try {
-        const outcome = await unwrapAsync("app.serve", () => client.serve(stopSignal));
-
-        if (!outcome.ok) {
-          if (outcome.refusalMeta === null || outcome.refusalMeta === undefined) {
-            throw new HorsiesDefect("app.serve", "serve returned failure without refusalMeta");
+          if (script === undefined) {
+            throw new HorsiesDefect("app.serve", "the program has no script argument to load in a seat worker");
           }
 
-          // SAFETY: the refusal of `serve` is one of its transient, deploy or invalid-call reasons.
-          return makeErr(refusalFromWireMeta(outcome.refusalMeta) as ServeFaults, ledger, "app.serve");
+          const code = await serveChildProcess({
+            ...childState,
+            definitions,
+            valueCodec: options.valueCodec,
+            childProcessStart: options.childProcessStart,
+            logs: options.logs,
+            noticeHandlers,
+            seatTarget: { kind: "PROGRAM_SCRIPT", scriptPath: path.resolve(command.workingDirectory, script) },
+          });
+
+          process.exit(code);
         }
 
-        const cause: WorkerStopCause =
-          outcome.cause === "DRAIN_REQUEST" ? "DRAIN_REQUEST" : "STOP_SIGNAL";
+        const entry = workerEntryOf(currentProcessCommand());
 
-        if (outcome.stoppedAtUs === undefined || outcome.stoppedAtUs === null) {
-          throw new HorsiesDefect("app.serve", "core fact missing: a stopped worker names no stop time");
+        if (entry.kind === "NOT_RERUNNABLE") {
+          const refusal = makeInvalidCall("WORKER_ENTRY_NOT_RERUNNABLE", "SERVE", `${entry.cause}: ${entry.detail}`, "process.argv");
+
+          // SAFETY: the code is one of the invalid-call reasons of `serve`.
+          return makeErr(refusal as ServeFaults, ledger, "app.serve");
         }
 
-        const stoppedAt = microsToDate(Number(outcome.stoppedAtUs));
+        applyLogFormat(options.logs ?? "TEXT");
 
-        return ok({ cause, stoppedAt });
-      } finally {
-        process.off("SIGINT", onStop);
-        process.off("SIGTERM", onStop);
-      }
+        const addon = getAddon();
+        const stopSignal = new addon.CoreStopSignal();
+
+        const onStop = (): void => {
+          try {
+            stopSignal.cancel();
+          } catch {
+            // Ignore stop-signal errors during process shutdown.
+          }
+        };
+
+        process.on("SIGINT", onStop);
+        process.on("SIGTERM", onStop);
+
+        try {
+          const outcome = await unwrapAsync("app.serve", () => client.serve(stopSignal));
+
+          if (!outcome.ok) {
+            if (outcome.refusalMeta === null || outcome.refusalMeta === undefined) {
+              throw new HorsiesDefect("app.serve", "serve returned failure without refusalMeta");
+            }
+
+            // SAFETY: the refusal of `serve` is one of its transient, deploy or invalid-call reasons.
+            return makeErr(refusalFromWireMeta(outcome.refusalMeta) as ServeFaults, ledger, "app.serve");
+          }
+
+          const cause = workerStopCauseOf(outcome.cause);
+
+          if (outcome.stoppedAtUs === undefined || outcome.stoppedAtUs === null) {
+            throw new HorsiesDefect("app.serve", "core fact missing: a stopped worker names no stop time");
+          }
+
+          const stoppedAt = microsToDate(Number(outcome.stoppedAtUs));
+
+          return ok({ cause, stoppedAt });
+        } finally {
+          process.off("SIGINT", onStop);
+          process.off("SIGTERM", onStop);
+        }
+      });
     },
 
     async close() {
@@ -4965,6 +5097,7 @@ export function createHorsiesApp(
   Object.defineProperty(app, "_valueCodec", { value: options.valueCodec, enumerable: false });
   Object.defineProperty(app, "_childProcessStart", { value: options.childProcessStart, enumerable: false });
   Object.defineProperty(app, "_logs", { value: options.logs, enumerable: false });
+  Object.defineProperty(app, "_shutdownWaitLimit", { value: options.shutdownWaitLimit, enumerable: false });
 
   return app;
 }
@@ -4972,6 +5105,35 @@ export function createHorsiesApp(
 // =============================================================================
 // Horsies namespace
 // =============================================================================
+
+/**
+ * The problems that keep `create` from the core, as a non-empty list, or `undefined` when it has none: the texts of the
+ * definitions that the core cannot read, and the values of the configuration that the bridge cannot read. A refused
+ * configuration stands beside the problems that the core finds in the definitions, so one answer holds both. Pure.
+ */
+function problemsBeforeCreate(
+  definitions: Definitions,
+  config: { readonly telemetry?: Telemetry | undefined; readonly appDatabases?: readonly AppDatabase[] | undefined },
+): readonly [ConfigProblem, ...ConfigProblem[]] | undefined {
+  const unreadableDefinitions = problemsBeforeCore(definitions);
+
+  const ofConfig = [
+    ...(metricsPortProblems(config.telemetry?.metricsPort) ?? []),
+    // The value codec is an object of the program and stays in this process: only the rest goes to the bridge.
+    ...configProblemsBeforeCore({ ...config, valueCodec: undefined }),
+    ...(bridgeConfigProblems(config) ?? []),
+  ];
+
+  if (ofConfig.length === 0) {
+    return unreadableDefinitions;
+  }
+
+  const checked = unreadableDefinitions === undefined ? check(definitions) : undefined;
+  const ofDefinitions = checked?.kind === "ERR" ? checked.error.problems : (unreadableDefinitions ?? []);
+  const [first, ...rest] = [...ofDefinitions, ...ofConfig];
+
+  return first === undefined ? undefined : [first, ...rest];
+}
 
 export const Horsies: HorsiesApi = Object.freeze({
   create(
@@ -4987,38 +5149,10 @@ export const Horsies: HorsiesApi = Object.freeze({
       readonly refuseSendsAndStarts?: boolean | undefined;
     },
   ): Ok<HorsiesApp> | Err<InvalidConfig> {
-    const refusedDefinitions = problemsBeforeCore(definitions);
+    const refused = problemsBeforeCreate(definitions, config);
 
-    if (refusedDefinitions !== undefined) {
-      return makeErr(invalidConfig(refusedDefinitions, "CREATE"), undefined, "Horsies.create");
-    }
-
-    const refusedConfigProblems: ConfigProblem[] = [];
-    const refusedTexts = textProblemsOfConfig(config.database.url, config.worker?.name);
-
-    if (refusedTexts !== undefined) {
-      refusedConfigProblems.push(...refusedTexts);
-    }
-
-    const refusedMetricsPort = metricsPortProblems(config.telemetry?.metricsPort);
-
-    if (refusedMetricsPort !== undefined) {
-      refusedConfigProblems.push(...refusedMetricsPort);
-    }
-
-    refusedConfigProblems.push(...configProblemsBeforeCore(config));
-    refusedConfigProblems.push(...(bridgeConfigProblems(config) ?? []));
-
-    const firstConfig = refusedConfigProblems[0];
-
-    if (firstConfig !== undefined) {
-      return makeErr(invalidConfig([firstConfig, ...refusedConfigProblems.slice(1)], "CREATE"), undefined, "Horsies.create");
-    }
-
-    const giveUpAfterMicros = config.giveUpAfter === undefined ? null : wholeMicrosOrRefusal(config.giveUpAfter, "giveUpAfter");
-
-    if (giveUpAfterMicros instanceof DurationNotWholeMicroseconds) {
-      return makeErr(invalidConfigOfFractionalDuration(giveUpAfterMicros.message, "CREATE"), undefined, "Horsies.create");
+    if (refused !== undefined) {
+      return makeErr(invalidConfig(refused, "CREATE"), undefined, "Horsies.create");
     }
 
     const serialized = serializeDefinitions(definitions, {
@@ -5033,11 +5167,8 @@ export const Horsies: HorsiesApi = Object.freeze({
       codeManifestJson = withChildStartHook(codeManifestJson);
     }
 
-    const configJson = encodingDurations(() => serializeAppConfigForBridge(config, giveUpAfterMicros));
-
-    if (configJson instanceof DurationNotWholeMicroseconds) {
-      return makeErr(invalidConfigOfFractionalDuration(configJson.message, "CREATE"), undefined, "Horsies.create");
-    }
+    const giveUpAfterMicros = config.giveUpAfter === undefined ? null : durationToMicros(config.giveUpAfter, "giveUpAfter");
+    const configJson = serializeAppConfigForBridge(config, giveUpAfterMicros);
 
     // The worker process runs no body and has no host loop: the marks are off.
     const callbacks = createHostCallbacks(
@@ -5060,6 +5191,7 @@ export const Horsies: HorsiesApi = Object.freeze({
         valueCodec: config.valueCodec,
         childProcessStart: config.worker?.childProcessStart?.run,
         logs: config.telemetry?.logs,
+        shutdownWaitLimit: config.worker?.shutdownWaitLimit,
       }),
     );
   },

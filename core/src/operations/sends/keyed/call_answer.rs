@@ -24,20 +24,25 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
+use crate::broker::history_reads::read_task_run_definition;
 use crate::broker::outbox::{
     call_answer_horsies, call_answer_outbox, AppOutbox, AppliedCommandOutcome, CallAnswerOutcome,
     CallRefusedAtApply, CallerCommandKind, DeferredCallRecord, DeferredVerb, Keying,
     SignalRefusedAtApply,
 };
+use crate::broker::pools::{app_outbox_relay_pool, PoolSettingsError};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::client::Connected;
-use crate::core::config::app_databases::AppDatabaseName;
-use crate::db::{CorePool, ParameterType, TypedStatement};
+use crate::core::config::app_databases::{AppDatabaseName, SeparateAppDatabase};
+use crate::core::history::reads::TaskReadOutcome;
+use crate::core::PostgresConfig;
+use crate::db::{ConnectionEnvironment, CorePool, LoopWork, ParameterType, TypedStatement};
 use crate::operations::refusal_sets::{DEPLOY_CODES, INVALID_CALL_CODES, TRANSIENT_CODES};
 use crate::operations::sends::signals::{
     location_of_refused_run, read_refused_run_facts, signal_refusal_kind_of_stored,
     stored_answer_site,
 };
+use crate::operations::sends::task_send::convert::absent_source_failure;
 use crate::operations::{
     sealed, CallMode, CallName, CallSite, CoreOperation, LostReplyRepair, OperationFuture,
     StatementAccess,
@@ -58,32 +63,43 @@ static RUN_LIMIT_BY_ID: TypedStatement = TypedStatement::new(
 );
 
 /// Where the call was deferred, and what the answer reads for it.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub enum CallAnswerSource {
     /// The call was made on the horsies database. `expected_database` is the
     /// name that the client gives its app database; the call must name it.
     Horsies { expected_database: AppDatabaseName },
-    /// The call was deferred into the outbox of a separate app database. The
-    /// build of the call opens `pool` on that database from the declaration
-    /// of the client; the answer closes it after the read.
-    App {
-        outbox: AppOutbox,
-        pool: Arc<CorePool>,
-    },
+    /// The call was deferred into the outbox of a separate app database.
+    App(Arc<SeparateOutbox>),
 }
 
-impl std::fmt::Debug for CallAnswerSource {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Horsies { expected_database } => formatter
-                .debug_struct("Horsies")
-                .field("expected_database", expected_database)
-                .finish(),
-            Self::App { outbox, .. } => formatter
-                .debug_struct("App")
-                .field("outbox", outbox)
-                .finish_non_exhaustive(),
-        }
+/// The outbox of a separate app database, and what a pool on that database
+/// opens from. The answer of a call reads it more than once when a read meets
+/// a passing fault: each read opens its own pool and closes it.
+#[derive(Debug)]
+pub struct SeparateOutbox {
+    pub outbox: AppOutbox,
+    /// The app database as the client declares it.
+    pub declared: SeparateAppDatabase,
+    /// The settings of the horsies database of the client: the pool takes its
+    /// checkout wait and its socket settings from them.
+    pub config: PostgresConfig,
+}
+
+impl SeparateOutbox {
+    /// A pool on the app database. It connects at its first checkout.
+    ///
+    /// Errors: the failure of the pool settings, for the call at `site`: a
+    /// URL, a TLS file or an environment that cannot be read.
+    fn open_pool(&self, site: &CallSite) -> Result<CorePool, Failure> {
+        let environment = ConnectionEnvironment::capture()
+            .map_err(|cause| PoolSettingsError::Environment(cause).failure(site))?;
+        app_outbox_relay_pool(
+            self.declared.database_url(),
+            &self.config,
+            LoopWork::NoLoops,
+            &environment,
+        )
+        .map_err(|error| error.failure(site))
     }
 }
 
@@ -98,7 +114,8 @@ pub enum CallAnswerState {
     /// No record of the call yet, and its id can still commit: the caller's
     /// transaction may still be open.
     NotCommittedYet,
-    /// The caller's transaction rolled back. The call never applies.
+    /// The caller's transaction rolled back, or a failover lost it before it
+    /// reached the new primary. The call never applies.
     NotCommitted,
 }
 
@@ -375,15 +392,47 @@ async fn limit_full(
     }
 }
 
-/// The definition of the workflow run `run` of `call`, for the class
-/// `RunOfAnotherDefinition`. A run that retention dropped since the refusal
-/// answers as the facts read answers it.
+/// The definition of the run `run` that refused `call`, for the class
+/// `RunOfAnotherDefinition`: the task of the source of a task rerun, else the
+/// workflow of the run. A run that retention dropped since the refusal answers
+/// as a read of it.
 async fn another_definition(
     pool: &CorePool,
     log: StatementLog,
     call: &DeferredCallRecord,
     run: Uuid,
 ) -> Result<RefusalKind, Failure> {
+    let (kind, name) = match names_task_runs(call.verb.kind()) {
+        true => (NameKind::Task, task_name_of(pool, log, run).await?),
+        false => (
+            NameKind::Workflow,
+            workflow_name_of(pool, log, call, run).await?,
+        ),
+    };
+    let name = RegisteredName::new(name).map_err(|_| stored_corrupt(StoredWhat::RowShape))?;
+    Ok(RefusalKind::RunOfAnotherDefinition {
+        found: NamedTarget { kind, name },
+    })
+}
+
+/// The name of the task of the task run `run`.
+async fn task_name_of(pool: &CorePool, log: StatementLog, run: Uuid) -> Result<String, Failure> {
+    let read = read_task_run_definition(pool, log, run)
+        .await
+        .map_err(|error| error.failure(&stored_answer_site()))?;
+    match read {
+        TaskReadOutcome::Found(name) => Ok(name),
+        TaskReadOutcome::Absent { reason, .. } => Err(absent_source_failure(reason)),
+    }
+}
+
+/// The name of the workflow of the workflow run `run`, which `call` names.
+async fn workflow_name_of(
+    pool: &CorePool,
+    log: StatementLog,
+    call: &DeferredCallRecord,
+    run: Uuid,
+) -> Result<String, Failure> {
     let entry = call
         .run_entries
         .iter()
@@ -396,14 +445,7 @@ async fn another_definition(
     let facts = read_refused_run_facts(pool, log, location)
         .await
         .map_err(|error| error.failure(&stored_answer_site()))?;
-    let name = RegisteredName::new(facts.workflow_name)
-        .map_err(|_| stored_corrupt(StoredWhat::RowShape))?;
-    Ok(RefusalKind::RunOfAnotherDefinition {
-        found: NamedTarget {
-            kind: NameKind::Workflow,
-            name,
-        },
-    })
+    Ok(facts.workflow_name)
 }
 
 /// What the class of a stored refusal needs: nothing, or one read.
@@ -632,10 +674,17 @@ impl CoreOperation for CallAnswer {
                 CallAnswerSource::Horsies { expected_database } => {
                     call_answer_horsies(pools.main(), log, expected_database, &self.call).await
                 }
-                CallAnswerSource::App { outbox, pool } => {
-                    let read =
-                        call_answer_outbox(pools.main(), pool, log, outbox, &self.call).await;
-                    pool.close();
+                CallAnswerSource::App(separate) => {
+                    let app_pool = separate.open_pool(&site)?;
+                    let read = call_answer_outbox(
+                        pools.main(),
+                        &app_pool,
+                        log,
+                        &separate.outbox,
+                        &self.call,
+                    )
+                    .await;
+                    app_pool.close();
                     read
                 }
             }

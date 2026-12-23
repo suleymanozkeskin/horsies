@@ -45,6 +45,7 @@ pub(crate) mod support;
 pub(crate) mod test_kit;
 pub mod types;
 
+pub(crate) use limits::ListLimitMembers;
 pub use limits::{ListLimitRuns, MaxOpenChanged, ReadLimitState, RunLimitState, SetMaxOpen};
 pub use queues::{PauseQueue, QueueClaiming, QueueState, ReadQueueState, ResumeQueue};
 pub use run_commands::{

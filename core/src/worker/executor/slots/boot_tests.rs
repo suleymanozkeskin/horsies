@@ -3,6 +3,7 @@
 //! or down slot.
 
 use std::num::{NonZeroU32, NonZeroU64};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use super::booting::{
@@ -10,19 +11,22 @@ use super::booting::{
     DownRecord,
 };
 use super::scripted::{
-    answer_of, answer_runs, boot, boot_failed, ended, fail_boot, idle_child, input,
-    isolated_config, isolated_init, reported, result_frame, serving, shared_async_init,
-    shared_thread_init, shell, short_of_descriptors, start_isolated, submit_isolated, take_init,
+    answer_of, answer_runs, async_work, boot, boot_failed, ended, fail_boot, idle_child, input,
+    isolated_config, isolated_init, layout, reported, result_frame, send, serving,
+    shared_async_init, shared_config, shared_thread_init, shell, short_of_descriptors,
+    start_isolated, start_isolated_from, start_shared, submit_isolated, submit_shared, take_init,
     task, ticket, tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::*;
 const CHILD_PROCESS_NAME: &str = "horsies-child";
+use crate::worker::cancel_router::LiveDispatches;
 use crate::worker::executor::protocol::{
     InitFrame, IsolatedWork, ReportedBootCause, ShortageErrno,
 };
+use crate::worker::executor::supervisor::boot::BootFailureDetail;
 use crate::worker::executor::supervisor::{
-    BootFailure, BootFailureCause, ChildCommand, ChildExit, LossCause, ReapedExit, Spawner,
-    CHILD_BOOT_ATTEMPTS,
+    wait_for_exit, BootFailure, BootFailureCause, ChildCommand, ChildExit, ChildSource, LossCause,
+    ReapedExit, SpawnFuture, Spawner, SpawnerHandle, CHILD_BOOT_ATTEMPTS,
 };
 
 /// Wait until the pools fail, and give the failure.
@@ -93,8 +97,45 @@ async fn a_start_hook_that_fails_at_boot_fails_the_pool_at_once() {
         isolated_config(shell(&format!("{}exit 173", take_init()))),
     );
 
-    assert_eq!(failure_of(&board).await, PoolFailure::ChildHookFailed);
+    let failure = failure_of(&board).await;
+    assert!(
+        matches!(failure, PoolFailure::ChildHookFailed { .. }),
+        "{failure:?}"
+    );
     assert!(started.elapsed() < Duration::from_secs(5));
+    stop_pool(pool, spawner).await;
+}
+
+/// A child that reports a failed start hook ends itself. The failure of the
+/// pool names the cause of the hook, the child gets the time to write its
+/// last log lines, and no other child boots.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reported_start_hook_failure_names_its_cause_and_lets_the_child_write_its_last_lines() {
+    let dir = TestDir::new();
+    let hook_text = "it panicked: no cache";
+    let report = boot_failed(
+        ReportedBootCause::StartHookFailed,
+        "StartHookFailed",
+        hook_text,
+    );
+    let script = format!(
+        r#"{}{}{}sleep 0.5; echo written > "{}"; exit 173"#,
+        ticket(&dir),
+        take_init(),
+        send(&[report]),
+        dir.file("last_line"),
+    );
+    let spawner = Spawner::start().unwrap();
+    let (pool, board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
+
+    assert_eq!(
+        failure_of(&board).await,
+        PoolFailure::ChildHookFailed {
+            detail: BootFailureDetail::cut(hook_text),
+        }
+    );
+    assert_eq!(dir.lines("last_line"), ["written"]);
+    assert_eq!(tickets(&dir), 1);
     stop_pool(pool, spawner).await;
 }
 
@@ -130,6 +171,106 @@ async fn a_boot_that_fails_three_times_fails_the_pool_with_its_cause() {
     );
     assert_eq!(tickets(&dir), 3);
     stop_pool(pool, spawner).await;
+}
+
+/// A child that is ready and dies at once, and so does each child after it (a bad
+/// image, a memory limit): the first death is an accident, each later one counts
+/// as a failed boot, and the pool fails where the supervisor of the process sees
+/// it.
+async fn assert_deaths_while_idle_fail(board: &PoolBoard, dir: &TestDir) {
+    let failure = failure_of(board).await;
+    assert_eq!(
+        failure.to_string(),
+        "3 child boot attempts failed; the last one: the child died before it took any work, as \
+         the child before it did: exit code 9"
+    );
+    assert_eq!(
+        exhausted(failure).cause,
+        BootFailureCause::DiedAgainWhileIdle {
+            exit: ChildExit::Reaped(ReapedExit::ExitedWith(9)),
+        }
+    );
+    assert_eq!(tickets(dir), 4, "one accident and three counted deaths");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_isolated_child_that_dies_again_and_again_while_it_is_idle_fails_the_pool() {
+    let dir = TestDir::new();
+    let script = format!("{}{}exit 9", ticket(&dir), boot(&isolated_init()));
+    let spawner = Spawner::start().unwrap();
+    let (pool, board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
+
+    assert_deaths_while_idle_fail(&board, &dir).await;
+    stop_pool(pool, spawner).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_shared_child_that_dies_again_and_again_while_it_is_idle_fails_the_pool() {
+    let dir = TestDir::new();
+    let init = shared_async_init(2);
+    let script = format!("{}{}exit 9", ticket(&dir), boot(&init));
+    let spawner = Spawner::start().unwrap();
+    let board = Arc::new(PoolBoard::new(layout(0, 1, 0)));
+    let pool = start_shared(&spawner, &board, shared_config(shell(&script), init));
+
+    assert_deaths_while_idle_fail(&board, &dir).await;
+    let _ = pool.stop(Duration::from_secs(5)).await;
+    let _ = spawner.stop(SPAWNER_STOP_WAIT);
+}
+
+/// Children that ended before the worker gets them, so the worker writes
+/// each init frame to a closed socket.
+struct EndedChildren(SpawnerHandle);
+
+impl ChildSource for EndedChildren {
+    fn spawn(&self, command: ChildCommand) -> SpawnFuture<'_> {
+        Box::pin(async move {
+            let mut spawned = self.0.spawn(command).await?;
+            let _exit = wait_for_exit(&mut spawned.exit, STATE_WAIT).await;
+            Ok(spawned)
+        })
+    }
+}
+
+/// The last failed boot of a pool whose children run `script` and end before
+/// the worker gets them.
+async fn last_boot_of_ended_children(script: &str) -> BootFailure {
+    let spawner = Spawner::start().unwrap();
+    let source = Arc::new(EndedChildren(spawner.handle()));
+    let config = isolated_config(shell(script));
+    let (pool, board) =
+        start_isolated_from(&spawner, &source, 1, config, LiveDispatches::default());
+    let last = exhausted(failure_of(&board).await);
+    stop_pool(pool, spawner).await;
+    last
+}
+
+/// A child can report why it does not serve and end before it takes its init
+/// frame. The write of that frame fails, and the report names the cause.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failure_reported_before_the_init_frame_names_the_cause_of_the_boot() {
+    let report = boot_failed(ReportedBootCause::AppLoadFailed, "ProgramEnded", "planned");
+    let script = format!("{}exit 7", send(std::slice::from_ref(&report)));
+
+    let last = last_boot_of_ended_children(&script).await;
+
+    assert_eq!(last.cause, BootFailureCause::AppLoadFailed);
+    assert_eq!(last.detail.as_str(), "ProgramEnded: planned");
+}
+
+/// With no report, the boot is lost with the exit of the child: the worker
+/// did not kill it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_child_that_ended_before_its_init_frame_with_no_report_is_lost_with_its_exit() {
+    let last = last_boot_of_ended_children("exit 7").await;
+
+    assert_eq!(
+        last.cause,
+        BootFailureCause::LostBeforeReady {
+            loss: LossCause::ChildDied,
+            exit: ChildExit::Reaped(ReapedExit::ExitedWith(7)),
+        }
+    );
 }
 
 /// Python `TestBoot::test_transient_boot_failure_is_retried`.
@@ -464,6 +605,57 @@ async fn a_pool_setup_failure_while_another_slot_serves_takes_only_its_slot_down
     assert_eq!(board.health(), PoolHealth::Serving);
     assert!(board.down_slots().is_empty());
     stop_pool(pool, spawner).await;
+}
+
+/// A board of `layout` whose begun work waits a short time without a child.
+fn board_with_a_short_wait(layout: ChildLayout) -> Arc<PoolBoard> {
+    let wait = WaitWithoutChild::for_tests(Duration::from_millis(500));
+    Arc::new(PoolBoard::new(layout).with_wait_without_child(wait))
+}
+
+/// The one child of the pool does not get ready: the begun run that waits for it
+/// goes back to the queue, where a worker with a child takes it, and the pool goes
+/// on with its boot.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_begun_run_behind_an_isolated_slot_with_no_child_goes_back() {
+    let first = task(1, ExecutionMode::Isolated);
+    let script = format!("{}exec sleep 60", take_init());
+    let spawner = Spawner::start().unwrap();
+    let board = board_with_a_short_wait(layout(1, 0, 0));
+    let pool = IsolatedPool::start(
+        isolated_config(shell(&script)),
+        Arc::clone(&board),
+        spawner.handle(),
+        LiveDispatches::default(),
+    );
+
+    let answer = answer_of(submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline)).await;
+
+    assert_eq!(answer, AttemptEnd::NotDispatched(NotRunCause::PoolFailed));
+    assert_eq!(board.health(), PoolHealth::Serving);
+    stop_pool(pool, spawner).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_begun_run_behind_a_shared_slot_with_no_child_goes_back() {
+    let first = task(1, ExecutionMode::SharedAsync);
+    let script = format!("{}exec sleep 60", take_init());
+    let spawner = Spawner::start().unwrap();
+    let board = board_with_a_short_wait(layout(0, 1, 0));
+    let config = shared_config(shell(&script), shared_async_init(2));
+    let pool = start_shared(&spawner, &board, config);
+
+    let answer = answer_of(submit_shared(
+        &pool,
+        &first,
+        async_work(60_000_000, 1_000_000),
+    ))
+    .await;
+
+    assert_eq!(answer, AttemptEnd::NotDispatched(NotRunCause::PoolFailed));
+    assert_eq!(board.health(), PoolHealth::Serving);
+    let _ = pool.stop(Duration::from_secs(5)).await;
+    let _ = spawner.stop(SPAWNER_STOP_WAIT);
 }
 
 /// Python `TestDownSlots::test_the_first_start_stops_when_no_slot_boots`:

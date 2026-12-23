@@ -191,6 +191,17 @@ pub(crate) struct WakeUpEndFacts {
     pub exit_value: Option<i32>,
 }
 
+/// The reason of an end request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum EndRequestReason {
+    /// The reason that the request gave.
+    Given(String),
+    /// The value codec of the app erased the stored payload of the request.
+    /// Only the history reads that payload: the feed holds the reason in the
+    /// record of its event.
+    Erased,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum WorkflowRunEvent {
     Started {
@@ -209,7 +220,7 @@ pub(crate) enum WorkflowRunEvent {
     EndRequested {
         run: Uuid,
         window_ends_at: DateTime<Utc>,
-        reason: String,
+        reason: EndRequestReason,
     },
     SignalConsumed {
         run: Uuid,
@@ -373,6 +384,7 @@ pub(crate) enum FireRefusalCode {
     FireTimeTakenByAnotherRun,
     LimitKeyInvalid,
     StoredInputUnreadable,
+    TargetIsNotAQueuedTask,
 }
 
 /// A schedule fire time that made no run.

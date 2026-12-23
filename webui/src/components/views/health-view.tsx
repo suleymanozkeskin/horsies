@@ -1,19 +1,19 @@
-// Health: the seven checks of the health read, each as one tile. A tile is a
-// dot (passing or failing), the name of the check, and what the check saw.
-// A failing check shows its words at once; a passing one shows them on hover.
+// Health: the checks of the health read as tiles, the failing ones first, and
+// the feed that the page follows.
 
 import type { ReactNode } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
+import { CircleCheck, CircleX } from 'lucide-react';
 
 import { Hint } from '@/components/ui/hint';
-import { PageHeader } from '@/components/ui/page-header';
 import { ErrorState } from '@/components/views/error-state';
-import { errorText, Key, type KeyItem } from '@/components/views/shared';
+import { FeedPanel } from '@/components/views/feed-panel';
+import { errorText } from '@/components/views/shared';
+import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
+import { cn } from '@/lib/utils';
 import { getHealth } from '@/services/api';
 import type { HealthCheck, HealthCheckName } from '@/types/api';
-
-const REFRESH_MS = 10_000;
 
 /** What each check looks at, in a short line. */
 export const CHECK_WORDS: Record<HealthCheckName, { title: string; meaning: string }> = {
@@ -42,64 +42,56 @@ export const CHECK_WORDS: Record<HealthCheckName, { title: string; meaning: stri
     title: 'Ending runs',
     meaning: 'No run stays in its ending state or past its end window for long.',
   },
+  UNSERVED_ROUTES: {
+    title: 'Unserved routes',
+    meaning: 'A live worker serves each queue and execution mode with due work.',
+  },
 };
 
-export const HEALTH_KEY: KeyItem[] = [
-  { label: 'passing', color: 'var(--success)', hint: 'The check found nothing to act on.' },
-  { label: 'failing', color: 'var(--error)', hint: 'The check found a fact that needs an operator.' },
-];
-
 function Tile({ check }: { check: HealthCheck }): ReactNode {
-  const words = CHECK_WORDS[check.name];
-  const failing = check.status === 'FAILING';
+  const { title, meaning } = CHECK_WORDS[check.name];
+  const isFailing = check.status === 'FAILING';
+  const Icon = isFailing ? CircleX : CircleCheck;
   return (
     <li
-      className="content-surface flex min-w-0 flex-col gap-1 rounded-xl p-3"
-      aria-label={`${words.title}: ${check.status.toLowerCase()}`}
+      className={cn('content-surface flex min-w-0 flex-col gap-1.5 rounded-xl border p-3.5', isFailing ? 'border-error' : 'border-hairline')}
+      aria-label={`${title}: ${check.status.toLowerCase()}`}
     >
-      <div className="flex items-center gap-2">
-        <Hint text={failing ? 'This check is failing.' : 'This check is passing.'}>
-          <span
-            role="img"
-            aria-label={check.status.toLowerCase()}
-            className="inline-block size-3 rounded-full"
-            style={{ background: failing ? 'var(--error)' : 'var(--success)' }}
-          />
-        </Hint>
-        <Hint text={words.meaning}>
-          <h2 className="text-sm font-semibold">{words.title}</h2>
-        </Hint>
-      </div>
-      {failing ? (
-        <p className="text-xs break-words">{check.detail}</p>
-      ) : (
-        <Hint text={check.detail}>
-          <p className="truncate text-xs text-muted-foreground">{check.detail}</p>
-        </Hint>
-      )}
+      <Hint text={meaning}>
+        <h2 className="flex items-center gap-2 text-sm font-semibold">
+          <Icon className="size-4 shrink-0" style={{ color: isFailing ? 'var(--error)' : 'var(--success)' }} role="img" aria-label={check.status.toLowerCase()} />
+          {title}
+        </h2>
+      </Hint>
+      <p className={cn('text-xs break-words', !isFailing && 'text-muted-foreground')}>{check.detail}</p>
     </li>
   );
 }
 
 export function HealthView(): ReactNode {
-  const query = useQuery({ queryKey: ['health'], queryFn: getHealth, refetchInterval: REFRESH_MS });
-  if (query.error !== null) {
-    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
-  }
-  const checks = query.data?.checks ?? [];
+  const query = useQuery({
+    queryKey: ['health'],
+    queryFn: getHealth,
+    refetchInterval: SNAPSHOT_REFRESH_MS,
+  });
+  const checks = [...(query.data?.checks ?? [])].sort((a, b) => Number(b.status === 'FAILING') - Number(a.status === 'FAILING'));
   const failing = checks.filter(check => check.status === 'FAILING').length;
   return (
-    <div className="flex flex-col gap-4">
-      <PageHeader title="Health">
-        {query.data === undefined ? 'reading…' : failing === 0 ? 'all checks pass' : `${failing} failing`}
-      </PageHeader>
-      <Key items={HEALTH_KEY} />
-      {query.data === undefined && <p className="p-4 text-sm text-muted-foreground">Loading…</p>}
-      <ul className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,16rem),1fr))] gap-3">
-        {checks.map(check => (
-          <Tile key={check.name} check={check} />
-        ))}
-      </ul>
+    <div className="flex flex-col gap-6">
+      <div className="flex flex-col gap-3">
+        <h1 className="flex items-baseline gap-3 text-lg font-semibold">
+          Health
+          {failing > 0 && <span className="text-sm text-error">{failing} failing</span>}
+        </h1>
+        {query.error !== null && <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />}
+        {query.isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
+        <ul className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,15rem),1fr))] gap-3" aria-label="Health checks">
+          {checks.map(check => (
+            <Tile key={check.name} check={check} />
+          ))}
+        </ul>
+      </div>
+      <FeedPanel />
     </div>
   );
 }

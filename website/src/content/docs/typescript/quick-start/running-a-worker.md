@@ -30,7 +30,7 @@ A worker that serves a workflow sets `workflows: { wakeUpCrashLimit }`. A defini
 | `count` | all | The number of child processes. |
 | `seatsPerProcess` | shared | The number of runs that one child process serves at the same time. |
 | `maxDrainTime` | shared | The bound for a child process with a stuck run (a body that did not stop after its timeout). The child takes no new run, and the worker kills it this time later at the latest. At a stop of the worker, `shutdownWaitLimit` counts, not this time. |
-| `databaseStepConnections` | shared | A number that `horsies check --live` adds to the connections of each child process. The default is 0. A database step runs with every value. |
+| `databaseStepConnections` | shared | A number that `horsies check --live` adds to the connections of each child process. Not set: as many as its pool for wake-ups has, when a workflow of the kind runs a database step. 0 disables database steps. A database step runs with every value. |
 | `recycleAfterCount` | all | Recycle a child process after it served this number of runs. The default is no recycling. |
 | `recycleAboveMemoryBytes` | all | Recycle a child process above this memory size in bytes. The default is no limit. |
 

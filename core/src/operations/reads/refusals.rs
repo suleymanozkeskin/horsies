@@ -50,7 +50,7 @@ pub(super) const TRANSIENT_CODES: [RefusalCode; 30] = [
 ];
 
 /// Every code of the `DeployError` class.
-pub(super) const DEPLOY_CODES: [RefusalCode; 70] = [
+pub(super) const DEPLOY_CODES: [RefusalCode; 71] = [
     RefusalCode::DatabaseServerDiskFull,
     RefusalCode::DatabaseAuthenticationRefused,
     RefusalCode::DatabasePermissionDenied,
@@ -110,6 +110,7 @@ pub(super) const DEPLOY_CODES: [RefusalCode; 70] = [
     RefusalCode::DatabaseDataCorrupted,
     RefusalCode::AppDatabaseIsHorsiesDatabase,
     RefusalCode::AppDatabaseOutboxSchemaOld,
+    RefusalCode::AppDatabaseOutboxOfAnotherInstallation,
     RefusalCode::DatabaseAuthorizationSpecificationInvalid,
     RefusalCode::DatabaseTableMissing,
     RefusalCode::DatabaseColumnMissing,
@@ -134,7 +135,7 @@ pub(super) const ABSENT_RUN_CODES: [RefusalCode; 3] = [
 /// it is a run of another definition, the name of the expected definition is
 /// no name (`NAME_INVALID`, the one `InvalidCall` code of the request), or the
 /// database could not serve the call.
-pub(super) const READ_REFUSAL_CODES: [RefusalCode; 3 + 1 + 1 + 30 + 70] = join_codes(&[
+pub(super) const READ_REFUSAL_CODES: [RefusalCode; 3 + 1 + 1 + 30 + 71] = join_codes(&[
     &ABSENT_RUN_CODES as &[RefusalCode],
     &[RefusalCode::RunOfAnotherDefinition] as &[RefusalCode],
     &[RefusalCode::NameInvalid] as &[RefusalCode],

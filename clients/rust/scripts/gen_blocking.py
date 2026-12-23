@@ -2,7 +2,8 @@
 
 The blocking forms have the same calls, names and outcomes as the async forms; a call blocks until its answer. The
 generator copies each async impl block, drops `async`, keeps every signature, and writes the body: each blocking call
-runs its async call on the shared runtime (`self.runtime.run("<Surface>::<name>", self.inner.<name>(<arguments>))`). No blocking body is
+runs its async call on the shared runtime (`self.runtime.run("<Surface>::<name>", self.inner.<name>(<arguments>))`). A blocking
+transaction has no async twin that lives as long as it does: it makes one for each call (`next_call`). No blocking body is
 written by hand. A synchronous method that builds or lends a blocking type has a body template in `TEMPLATES`; a
 synchronous method that returns a plain value delegates as it is.
 
@@ -40,8 +41,8 @@ HEADER = '''//! The blocking forms: the blocking client and its sub-surfaces, th
 //! [`BlockingDatabaseStepTask`](crate::BlockingDatabaseStepTask)).
 //!
 //! Each blocking type has the same calls, names and outcomes as its async form; a call blocks until its answer. A
-//! blocking type holds its async twin (`inner`) and runs each async call on the shared runtime. Written by
-//! `scripts/gen_blocking.py` from the async surfaces; do not edit.
+//! blocking type holds its async twin (`inner`) and runs each async call on the shared runtime; a blocking transaction
+//! makes its async twin for each call. Written by `scripts/gen_blocking.py` from the async surfaces; do not edit.
 
 use std::future::Future;
 use std::sync::{Arc, OnceLock};
@@ -118,7 +119,7 @@ pub trait CallerConnection: Send {
 }
 
 /// The async connection that a blocking connection becomes inside a blocking caller transaction: each statement runs
-/// on the calling thread.
+/// on the calling thread, outside the runtime that drives the call, so that a driver may block on a runtime of its own.
 #[derive(Debug)]
 pub struct ConnectionAdapter<'c, C: CallerConnection> {
     connection: &'c mut C,
@@ -126,10 +127,10 @@ pub struct ConnectionAdapter<'c, C: CallerConnection> {
 
 impl<C: CallerConnection> crate::CallerConnection for ConnectionAdapter<'_, C> {
     async fn execute(&mut self, statement: &str, params: &[&str]) -> Result<u64, CallerStatementError> {
-        self.connection.execute(statement, params)
+        tokio::task::block_in_place(|| self.connection.execute(statement, params))
     }
     async fn query(&mut self, statement: &str, params: &[&str]) -> Result<Vec<Vec<Option<String>>>, CallerStatementError> {
-        self.connection.query(statement, params)
+        tokio::task::block_in_place(|| self.connection.query(statement, params))
     }
 }
 
@@ -153,8 +154,17 @@ impl CallerConnection for StepConnection {
 /// The caller's own transaction on the horsies database (blocking). The same inline and held rules as
 /// [`crate::CallerTransaction`]; no `Drop`.
 pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
-    inner: crate::CallerTransaction<'c, ConnectionAdapter<'c, C>>,
+    connection: ConnectionAdapter<'c, C>,
+    route: crate::client::TransactionRoute,
     runtime: BlockingRuntime,
+}
+
+impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
+    /// The runtime and the async transaction of the next call.
+    fn next_call(&mut self) -> (&BlockingRuntime, crate::CallerTransaction<'_, ConnectionAdapter<'c, C>>) {
+        let inner = crate::CallerTransaction::over(&mut self.connection, self.route.clone());
+        (&self.runtime, inner)
+    }
 }
 
 impl StepConnection {
@@ -173,11 +183,8 @@ impl<'c> CallerTransaction<'c, StepConnection> {
     ) -> CallerTransaction<'c, StepConnection> {
         let requests = connection.inner.requests().clone();
         CallerTransaction {
-            inner: crate::CallerTransaction::of_step_over(
-                specs,
-                requests,
-                crate::client::ConnectionRef::Owned(ConnectionAdapter { connection }),
-            ),
+            connection: ConnectionAdapter { connection },
+            route: crate::client::TransactionRoute::Step { specs, requests },
             runtime: BlockingRuntime::shared(),
         }
     }
@@ -185,8 +192,22 @@ impl<'c> CallerTransaction<'c, StepConnection> {
 
 /// The caller's own transaction on a separate app database (blocking). Every call is held.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
-    inner: crate::OutboxTransaction<'c, ConnectionAdapter<'c, C>>,
+    connection: ConnectionAdapter<'c, C>,
+    shared: Arc<crate::client::ClientShared>,
+    app_database: String,
     runtime: BlockingRuntime,
+}
+
+impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
+    /// The runtime and the async transaction of the next call.
+    fn next_call(&mut self) -> (&BlockingRuntime, crate::OutboxTransaction<'_, ConnectionAdapter<'c, C>>) {
+        let inner = crate::OutboxTransaction::over(
+            &mut self.connection,
+            Arc::clone(&self.shared),
+            self.app_database.clone(),
+        );
+        (&self.runtime, inner)
+    }
 }
 
 /// Schedules at run time (blocking).
@@ -313,17 +334,18 @@ impl WorkflowContext {
 
 # The body of a synchronous method that builds or lends a blocking type: (type, method) -> body.
 TEMPLATES = {
-    ("CallerTransaction", "connection"): "self.inner.connection().connection",
-    ("OutboxTransaction", "connection"): "self.inner.connection().connection",
+    ("CallerTransaction", "connection"): "self.connection.connection",
+    ("OutboxTransaction", "connection"): "self.connection.connection",
     ("Client", "create"): "crate::Client::create(definitions, config).map(Client::of)",
     ("Client", "with_give_up_after"): "Client::of(self.inner.with_give_up_after(bound))",
     ("Client", "transaction"): (
-        "CallerTransaction { inner: self.inner.transaction_owned(ConnectionAdapter { connection }), "
+        "CallerTransaction { connection: ConnectionAdapter { connection }, "
+        "route: crate::client::TransactionRoute::Client(Arc::clone(&self.inner.shared)), "
         "runtime: self.runtime.clone() }"
     ),
     ("Client", "transaction_in"): (
-        "OutboxTransaction { inner: self.inner.transaction_in_owned(ConnectionAdapter { connection }, app_database), "
-        "runtime: self.runtime.clone() }"
+        "OutboxTransaction { connection: ConnectionAdapter { connection }, shared: Arc::clone(&self.inner.shared), "
+        "app_database: app_database.to_owned(), runtime: self.runtime.clone() }"
     ),
     ("Client", "schedules"): "&self.schedules",
     ("Client", "queues"): "&self.queues",
@@ -410,6 +432,9 @@ def argument_names(params: str) -> list[str]:
     return names
 
 
+# The surfaces whose async twin borrows the connection of the caller. The blocking type makes the twin for each call.
+TWIN_OF_ONE_CALL = ("CallerTransaction", "OutboxTransaction")
+
 # Stands for the body of a method that has no template. `main` refuses to write or accept a text that holds it.
 NO_TEMPLATE = "<no template>"
 
@@ -419,6 +444,11 @@ def body_of(owner: str, name: str, is_async: bool, params: str, returns: str, un
     template = TEMPLATES.get((owner, name))
     if template is not None:
         return template
+    if is_async and owner in TWIN_OF_ONE_CALL:
+        return (
+            "let (runtime, mut inner) = self.next_call();\n        "
+            f'runtime.run("{owner}::{name}", inner.{name}({arguments}))'
+        )
     if is_async:
         return f'self.runtime.run("{owner}::{name}", self.inner.{name}({arguments}))'
     # A synchronous method delegates when it answers a plain value. A return type that names a blocking type has to
@@ -438,6 +468,8 @@ def body_is_expression(body: str) -> bool:
 def to_blocking(block: str, owner: str, unwritten: list[str]) -> str:
     # The blocking WorkflowContext rolls over into a blocking durable function.
     block = block.replace("pub fn new_segment<D: DurableFunction>", "pub fn new_segment<D: BlockingDurableFunction>")
+    # A blocking call has no future that its caller can drop.
+    block = re.sub(r" Keep the future until it ends: [^\n]*\n\s*/// gives the worker no drain\. [^\n]*", "", block)
     out: list[str] = []
     cursor = 0
     for match in HEAD.finditer(block):

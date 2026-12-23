@@ -10,9 +10,17 @@
 //!   does not declare;
 //! - a graph version with runs that wait to be built, which this build does
 //!   not declare as a graph;
+//! - a definition that a registration of this build would refuse, so that no
+//!   worker of it could start: a changed run limit, a task with another limit,
+//!   a workflow of another form, a workflow version with other settings, run
+//!   hooks or wait edges, a schedule name that data owns;
 //! - a run limit whose live `max_open` differs from this build's seed;
-//! - a stored task result that the app's codec cannot decode (a bounded
-//!   sample);
+//! - a stored task result that the app's codec cannot decode, and a stored
+//!   outcome that does not fit the type of this build (of the newest values of
+//!   each owner);
+//! - a data schedule whose stored input does not fit the type of this build,
+//!   and an open graph run with a pending child whose graph this build would
+//!   build in another shape;
 //! - a separate app database that has no outbox table, or is the horsies
 //!   database;
 //! - a worker whose connections, with the relays of the separate app
@@ -33,32 +41,12 @@
     clippy::unused_result_ok
 )]
 
-/// The `SELECT` columns of a sample of stored task results: the three facts
-/// of [`crate::core::value_codec::value_tree_root`], the one rule of the codec
-/// root. The sample reads the facts and applies the rule in Rust; the SQL
-/// holds no second form of it.
-macro_rules! stored_result_sample_columns {
-    () => {
-        "e.task_run_id, e.result, \
-         w.root_workflow_run_id AS owner_root_workflow_run_id, t.rerun_root_task_run_id "
-    };
-}
-
-/// The `FROM` clause that gives the columns of [`stored_result_sample_columns`].
-macro_rules! stored_result_sample_from {
-    () => {
-        "FROM horsies.horsies_task_run_ends e \
-         JOIN horsies.horsies_task_runs t \
-           ON t.id = e.task_run_id AND t.retention_class_id = e.retention_class_id \
-         LEFT JOIN horsies.horsies_workflow_runs w ON w.id = t.workflow_run_id "
-    };
-}
-
 mod host_values;
 mod problems;
 mod registry;
 mod registry_conflicts;
 mod routes;
+mod samples;
 mod servers;
 mod settings;
 mod workers;
@@ -310,10 +298,17 @@ pub enum LiveFinding {
         database: AppDatabaseName,
         detail: String,
     },
+    /// The outbox table of the separate app database belongs to another horsies
+    /// installation.
+    AppOutboxOfAnotherInstallation {
+        database: AppDatabaseName,
+        detail: String,
+    },
     /// A stored outcome does not fit the type of this build.
     StoredOutcomeTypeChanged {
         owner: StoredValueOwner,
         run_id: uuid::Uuid,
+        reader: StoredValueReader,
         detail: CheckText,
     },
     /// The stored input of a code schedule does not fit the type of this
@@ -326,6 +321,16 @@ pub enum LiveFinding {
         version: i16,
         workflow_run_id: uuid::Uuid,
     },
+}
+
+/// Whether a run still needs a stored outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredValueReader {
+    /// An open run reads the outcome again: the run of the step, or the parent
+    /// of the workflow run.
+    OpenRun,
+    /// Every run that reads the outcome has ended. Only a caller can read it.
+    NoOpenRun,
 }
 
 /// Why a task is referenced by a version.
@@ -344,6 +349,8 @@ pub enum LiveCheckAnswer {
     Passed {
         /// The installation the check read.
         installation: RecordedInstallation,
+        /// The samples of stored values that the check could not fill.
+        short_samples: Vec<ShortSample>,
     },
     /// One or more findings, by check.
     Problems {
@@ -351,7 +358,26 @@ pub enum LiveCheckAnswer {
         findings: Vec<LiveFinding>,
         /// The installation the check read.
         installation: RecordedInstallation,
+        /// The samples of stored values that the check could not fill.
+        short_samples: Vec<ShortSample>,
     },
+}
+
+/// A sample of stored values that the live check could not fill: it stopped the
+/// scan of the table at its time bound, before the oldest row. The check judged
+/// the newest values only. It is no finding: the values that were read are
+/// judged as in a full sample.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortSample {
+    /// Whose values the sample holds: a task, a workflow version, a step, or
+    /// the value codec.
+    pub values_of: String,
+    /// The values that the check judged.
+    pub judged: usize,
+    /// The values that a full sample holds.
+    pub wanted: usize,
+    /// The rows of the table that the check read, from the newest one on.
+    pub rows_read: u64,
 }
 
 /// Why the check could not run to its end. Findings found before the
@@ -390,10 +416,15 @@ pub async fn check_live(
     log: StatementLog,
     inputs: &LiveCheckInputs<'_>,
 ) -> Result<LiveCheckAnswer, CheckLiveError> {
+    let bounds = samples::ScanBounds::of_check(pool);
     let mut findings = registry::registry_findings(pool, log, inputs.declared).await?;
-    findings.extend(registry::codec_findings(pool, log, inputs.codec, inputs.sample).await?);
+    let of_the_codec = host_values::codec_findings(pool, log, inputs, bounds).await?;
+    findings.extend(of_the_codec.findings);
+    let mut short_samples = of_the_codec.short_samples;
     findings.extend(registry_conflicts::conflict_findings(pool, log, inputs.declared).await?);
-    findings.extend(host_values::host_findings(pool, log, inputs).await?);
+    let of_the_host = host_values::host_findings(pool, log, inputs, bounds).await?;
+    findings.extend(of_the_host.findings);
+    short_samples.extend(of_the_host.short_samples);
     findings.extend(servers::database_findings(pool, log, inputs).await?);
     findings.extend(settings::setting_findings(pool, log, inputs.wake_up_time_limit).await?);
     findings.extend(
@@ -410,13 +441,17 @@ pub async fn check_live(
     findings.extend(routes::unserved_route_findings(pool, log).await?);
     let installation = read_installation_on(pool).await?;
     Ok(match findings.is_empty() {
-        true => LiveCheckAnswer::Passed { installation },
+        true => LiveCheckAnswer::Passed {
+            installation,
+            short_samples,
+        },
         false => LiveCheckAnswer::Problems {
             findings,
             installation,
+            short_samples,
         },
     })
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::broker::ops) mod tests;

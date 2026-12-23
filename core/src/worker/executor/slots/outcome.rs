@@ -1,9 +1,12 @@
 //! The hand-off from an [`AttemptEnd`] to the unified 64-item
-//! [`FinalizeBatcher`] (`horsies_end_task_run`) and claim release
-//! (`horsies_release_attempt`).
+//! [`FinalizeBatcher`] (`horsies_end_task_run`) and to the releases of
+//! attempts.
 //!
 //! Each end produced by an isolated or shared slot maps to either:
-//! - `horsies_release_attempt` for [`AttemptEnd::NotDispatched`];
+//! - `horsies_release_unreached_attempt` for [`AttemptEnd::NotDispatched`]: no
+//!   child took the attempt, so it waits again as if it never began. The
+//!   worker releases by the same path each claim that it does not begin
+//!   ([`OutcomeWriter::release_unreached`]);
 //! - `horsies_release_begun_attempt` for [`AttemptEnd::ReleasedAtDrain`]: the
 //!   body returned at a worker drain, and its begun attempt goes back to the
 //!   queue with no retry used; the release records that the attempt began
@@ -17,11 +20,13 @@
 //! - no database write for [`AttemptEnd::EndUnknown`] and
 //!   [`AttemptEnd::ClaimLost`].
 //!
-//! Every end write is held in the worker's held end store and sent by the
-//! one resend rule of the end path ([`write_held_end`]): sent again while
-//! it fails in a way that may clear, until the end was held for the
-//! worker's self-stop bound `T_self`, which stops the worker by the
-//! liveness rule.
+//! Every end write and every release is held in the worker's held end store
+//! and sent by the one resend rule of the end path ([`write_held_end`],
+//! [`write_held_statement`]): sent again while it fails in a way that may
+//! clear, until it was held for the worker's self-stop bound `T_self`, which
+//! stops the worker by the liveness rule. No actor but the worker releases a
+//! begun attempt while the worker lives, so a release is given up no earlier
+//! than an end.
 //!
 //! All terminal and retry writes go exclusively through
 //! [`crate::broker::terminalization::end_task_run_batch`] (`horsies_end_task_run`);
@@ -33,11 +38,15 @@ use std::num::NonZeroUsize;
 use std::sync::Arc;
 use std::time::Duration;
 
+use uuid::Uuid;
+
 use super::dispatch::{
-    AttemptEnd, ClaimedTask, NotRunCause, RetryPlacement, Settlement, TerminalState, WrittenEnd,
+    AttemptEnd, AttemptLog, ClaimedTask, NotRunCause, RetryPlacement, Settlement, TerminalState,
+    WrittenEnd,
 };
 use crate::broker::claims::{
-    release_attempt, release_begun_attempt, ReleaseAttemptOutcome, ReleaseBegunAttemptOutcome,
+    release_begun_attempt, release_unreached_attempt, ClaimedAttempt, ReleaseBegunAttemptOutcome,
+    ReleaseDue, ReleaseUnreachedAttemptOutcome,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
@@ -52,18 +61,15 @@ use crate::core::lifecycle::{decide_solo_probation, AttemptFence, ExitFacts};
 use crate::core::task::result::{read_task_result_text, TaskResultText};
 use crate::core::value_codec::ValueCodec;
 use crate::db::CorePool;
-use crate::worker::end_write_span::{write_held_end, HeldEndWrite};
+use crate::worker::claim_release::{
+    log_claim_release, ClaimRelease, EndOfSends, ReleaseNotWritten,
+};
+use crate::worker::end_write_span::{
+    write_held_end, write_held_statement, HeldEndWrite, HeldStatementWrite,
+};
 use crate::worker::finalize_batch::{CoreEndBatchWriter, FinalizeBatcher};
-use crate::worker::held_ends::HeldEnds;
+use crate::worker::held_ends::{EndSubject, HeldEnds};
 use crate::worker::retry::{admit_retry, RetryAdmission};
-
-/// Sends of an unstarted claim release, the first included. A release
-/// that fails each time leaves the claim to its lease: the lease expiry
-/// pass returns it to the queue.
-pub const RELEASE_SENDS: u32 = 3;
-
-/// The wait after the `n`-th failed send of a release is `n` times this.
-const RELEASE_RESEND_WAIT_STEP: Duration = Duration::from_millis(50);
 
 /// Default flusher concurrency for an `OutcomeWriter`-owned batcher.
 const DEFAULT_OUTCOME_FLUSHERS: usize = 4;
@@ -77,6 +83,38 @@ const DEFAULT_OUTCOME_QUEUE_CAP: usize = 1_024;
 /// worker sends is never stored for another stopper.
 pub const STOPPED_AT_STOP_REQUEST_CODE: &str = crate::catalog::TASK_CANCELLED_CODE;
 
+/// The claim of one attempt: what a write of the writer fences with, and
+/// what its log lines name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct AttemptClaim {
+    task_run_id: Uuid,
+    claim_generation: i64,
+    log: AttemptLog,
+    retention_class_id: i16,
+}
+
+impl AttemptClaim {
+    /// The claim of a begun attempt that the pools took. Pure.
+    fn of_task(task: &ClaimedTask) -> Self {
+        Self {
+            task_run_id: task.task_id,
+            claim_generation: task.claim_generation,
+            log: task.log(),
+            retention_class_id: task.retention_class_id,
+        }
+    }
+
+    /// The claim `claimed`. Pure.
+    fn of_claimed(claimed: &ClaimedAttempt) -> Self {
+        Self {
+            task_run_id: claimed.task_run_id,
+            claim_generation: claimed.claim_generation,
+            log: AttemptLog::of_claim(claimed),
+            retention_class_id: claimed.retention_class_id,
+        }
+    }
+}
+
 /// Decoded classification of an [`AttemptEnd`] prior to database settlement.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ReadEnd {
@@ -89,7 +127,8 @@ pub enum ReadEnd {
         seat_end: SeatEndCode,
         exit_facts: Option<ExitFacts>,
         error_code: String,
-        error_message: String,
+        /// `None`: the error of the body holds no message.
+        error_message: Option<String>,
         error_data: Option<Vec<u8>>,
         retry_delay: Option<Duration>,
         retry_placement: RetryPlacement,
@@ -97,7 +136,8 @@ pub enum ReadEnd {
     /// The body returned at a worker drain: its begun attempt is released to
     /// the queue with no retry used.
     ReleasedAtDrain,
-    /// The child exit was not seen; leave the row for lease/reaper recovery.
+    /// The worker stopped before the child exit was seen; leave the row for
+    /// the reaper.
     EndUnknown,
     /// The body stopped at a stop request (its row is stop requested): the
     /// worker writes the end with the seat end `StoppedAtStopRequest`, and
@@ -138,14 +178,22 @@ pub fn read_attempt_end(task: &ClaimedTask, end: AttemptEnd, policy: &PayloadPol
             let text = envelope.to_text();
             decode_result_envelope(task, text.as_ref(), policy)
         }
-        AttemptEnd::TimedOut { timeout, retry, .. } => {
+        AttemptEnd::TimedOut {
+            timeout,
+            retry,
+            seen,
+            ..
+        } => {
             let code = BuiltInCode::TaskTimeout.as_str().to_owned();
             let retry_delay = compute_retry_delay(task, Some(&code));
             ReadEnd::Failed {
                 seat_end: SeatEndCode::TimeLimitAloneInOwnCode,
-                exit_facts: None,
+                exit_facts: seen.stored_exit(),
                 error_code: code,
-                error_message: format!("Task timed out after {} microseconds", timeout.get()),
+                error_message: Some(format!(
+                    "Task timed out after {} microseconds",
+                    timeout.get()
+                )),
                 error_data: None,
                 retry_delay,
                 retry_placement: retry,
@@ -165,9 +213,9 @@ fn decode_result_envelope(task: &ClaimedTask, text: &str, policy: &PayloadPolicy
                     seat_end: SeatEndCode::BodyEnded,
                     exit_facts: None,
                     error_code: BuiltInCode::ResultTooLarge.as_str().to_owned(),
-                    error_message: format!(
+                    error_message: Some(format!(
                         "Task result payload ({exceeded} bytes) exceeds reject limit"
-                    ),
+                    )),
                     error_data: None,
                     retry_delay: None,
                     retry_placement: RetryPlacement::SameClass,
@@ -185,7 +233,7 @@ fn decode_result_envelope(task: &ClaimedTask, text: &str, policy: &PayloadPolicy
                 seat_end: SeatEndCode::BodyEnded,
                 exit_facts: None,
                 error_code,
-                error_message: err.message.unwrap_or_default(),
+                error_message: err.message,
                 error_data,
                 retry_delay,
                 retry_placement: RetryPlacement::SameClass,
@@ -195,7 +243,7 @@ fn decode_result_envelope(task: &ClaimedTask, text: &str, policy: &PayloadPolicy
             seat_end: SeatEndCode::BodyEnded,
             exit_facts: None,
             error_code: BuiltInCode::ReturnNotATaskResult.as_str().to_owned(),
-            error_message: format!("Undecodable task result envelope: {refusal}"),
+            error_message: Some(format!("Undecodable task result envelope: {refusal}")),
             error_data: None,
             retry_delay: None,
             retry_placement: RetryPlacement::SameClass,
@@ -230,8 +278,9 @@ pub(crate) fn compute_retry_delay(
 }
 
 /// Settles attempt ends through the unified 64-item [`FinalizeBatcher`]
-/// (`horsies_end_task_run`) and [`release_attempt`] (`horsies_release_attempt`).
-/// Every end write is held in `held_ends` while it is sent.
+/// (`horsies_end_task_run`) and the two releases
+/// ([`release_unreached_attempt`], [`release_begun_attempt`]). Every write is
+/// held in `held_ends` while it is sent.
 #[derive(Clone)]
 pub struct OutcomeWriter {
     pool: Arc<CorePool>,
@@ -340,8 +389,8 @@ impl OutcomeWriter {
         read_attempt_end(task, end, &self.payload)
     }
 
-    /// Reads and settles one attempt end via `horsies_release_attempt` or
-    /// the unified 64-item [`FinalizeBatcher`] (`horsies_end_task_run`).
+    /// Reads and settles one attempt end via a release or the unified
+    /// 64-item [`FinalizeBatcher`] (`horsies_end_task_run`).
     pub async fn settle(&self, task: &ClaimedTask, end: AttemptEnd) -> Settlement {
         let read = self.read_end(task, end);
         self.write_end(task, read).await
@@ -351,10 +400,19 @@ impl OutcomeWriter {
     pub async fn write_end(&self, task: &ClaimedTask, read: ReadEnd) -> Settlement {
         match read {
             ReadEnd::EndUnknown => Settlement::LeftToRecovery,
-            ReadEnd::Cancelled => self.write_stopped_at_stop_request(task).await,
+            ReadEnd::Cancelled => {
+                self.write_stopped_at_stop_request(&AttemptClaim::of_task(task))
+                    .await
+            }
             ReadEnd::ClaimLost => Settlement::NotHeld,
-            ReadEnd::NotDispatched(_) => self.release_not_dispatched(task).await,
-            ReadEnd::ReleasedAtDrain => self.release_begun_at_drain(task).await,
+            ReadEnd::NotDispatched(_) => {
+                self.release_unreached_claim(&AttemptClaim::of_task(task), ReleaseDue::AtOnce)
+                    .await
+            }
+            ReadEnd::ReleasedAtDrain => {
+                self.release_begun_at_drain(&AttemptClaim::of_task(task))
+                    .await
+            }
             ReadEnd::Completed { result_bytes } => {
                 let fence = self.attempt_fence(task);
                 let item = EndTaskRunItem::worker_completed(
@@ -397,7 +455,7 @@ impl OutcomeWriter {
                     seat_end,
                     exit_facts,
                     error_code,
-                    Some(error_message),
+                    error_message,
                     error_data,
                     retry,
                 )
@@ -407,14 +465,15 @@ impl OutcomeWriter {
         }
     }
 
-    /// Writes the end of an attempt whose body stopped at a stop request:
-    /// seat end `StoppedAtStopRequest`, no retry. A written end settles as
+    /// Writes the end of the attempt of `claim`, which a stop request reached
+    /// and whose body stopped at it or never started: seat end
+    /// `StoppedAtStopRequest`, no retry. A written end settles as
     /// [`Settlement::RecordedByCancel`]; every other settlement is the
     /// write's own.
-    async fn write_stopped_at_stop_request(&self, task: &ClaimedTask) -> Settlement {
+    async fn write_stopped_at_stop_request(&self, claim: &AttemptClaim) -> Settlement {
         let item = EndTaskRunItem::worker_failed(
-            self.attempt_fence(task),
-            task.retention_class_id,
+            self.fence_of(claim),
+            claim.retention_class_id,
             SeatEndCode::StoppedAtStopRequest,
             None,
             STOPPED_AT_STOP_REQUEST_CODE,
@@ -422,7 +481,8 @@ impl OutcomeWriter {
             None,
             None,
         );
-        match self.submit_item(task, item, false).await {
+        let written = write_held_end(&self.batcher, &self.held_ends, item).await;
+        match settlement_of_claim(claim, written, false) {
             Settlement::Written(_) => Settlement::RecordedByCancel,
             other @ (Settlement::NotHeld
             | Settlement::LeftToRecovery
@@ -436,136 +496,165 @@ impl OutcomeWriter {
 
     /// The fence of the attempt of `task` by this writer's worker.
     ///
+    /// Panics as [`Self::fence_of`].
+    fn attempt_fence(&self, task: &ClaimedTask) -> AttemptFence {
+        self.fence_of(&AttemptClaim::of_task(task))
+    }
+
+    /// The fence of the attempt of `claim` by this writer's worker.
+    ///
     /// Panics when no fence can be built: a claimed attempt has a positive
     /// claim generation and an attempt number in its bound, and the writer
     /// has a positive worker id, so a refusal is a defect of the caller.
-    fn attempt_fence(&self, task: &ClaimedTask) -> AttemptFence {
-        let attempt = task.retry.attempt().get();
+    fn fence_of(&self, claim: &AttemptClaim) -> AttemptFence {
+        let attempt = claim.log.attempt.get();
         let fence = i16::try_from(attempt)
             .map_err(|_| format!("attempt {attempt} is above the smallint bound"))
             .and_then(|attempt| {
-                AttemptFence::new(task.task_id, task.claim_generation, self.worker_id, attempt)
-                    .map_err(|refused| refused.to_string())
+                AttemptFence::new(
+                    claim.task_run_id,
+                    claim.claim_generation,
+                    self.worker_id,
+                    attempt,
+                )
+                .map_err(|refused| refused.to_string())
             });
         match fence {
             Ok(fence) => fence,
             Err(cause) => panic!(
                 "the end of task run {} has no attempt fence (claim generation {}, worker {}): \
                  {cause}",
-                task.task_id, task.claim_generation, self.worker_id,
+                claim.task_run_id, claim.claim_generation, self.worker_id,
             ),
         }
     }
 
-    /// Release the claim of an attempt that reached no child, sending at
-    /// most [`RELEASE_SENDS`] times while the failure may clear.
+    /// Releases the attempt `claimed` of this writer's worker, which no child
+    /// took: claimed, or begun by the worker before it looked for a child
+    /// (the worker does not know which after a begin whose reply was lost).
+    /// The attempt waits again, due as `due` says, and no read shows that it
+    /// began.
     ///
-    /// Outcomes: `Written(ClaimReleased)`; `NotHeld` when the claim is lost
-    /// or the row moved on; `LeftToRecovery` when every send failed in a way
-    /// that may clear (the claim lease returns the row); `WriteFailed` at a
-    /// failure that no send can clear. Each failure is logged with the task
-    /// and its cause.
-    async fn release_not_dispatched(&self, task: &ClaimedTask) -> Settlement {
+    /// Settlements: `Written(ClaimReleased)`; `RecordedByCancel` when a stop
+    /// request had reached the attempt (its end is written with the
+    /// stopper's cause); `NotHeld` when the claim is lost or the task run
+    /// ended; `LeftToRecovery` when no send gave an answer for `T_self` and
+    /// `HeldEndsAtBound` when the held end store could not keep the release for
+    /// a resend (the worker stops by the liveness rule, and the reaper decides
+    /// the row);
+    /// `WriteFailed` at a failure that no send can clear. What the release came
+    /// to is logged once ([`log_claim_release`]).
+    pub async fn release_unreached(&self, claimed: &ClaimedAttempt, due: ReleaseDue) -> Settlement {
+        self.release_unreached_claim(&AttemptClaim::of_claimed(claimed), due)
+            .await
+    }
+
+    /// [`Self::release_unreached`] of the attempt of `claim`.
+    async fn release_unreached_claim(&self, claim: &AttemptClaim, due: ReleaseDue) -> Settlement {
         let step = self
-            .send_release(task, || async {
-                let released = release_attempt(
+            .send_release(claim, move || async move {
+                let released = release_unreached_attempt(
                     &self.pool,
                     self.log,
-                    task.task_id,
+                    claim.task_run_id,
                     self.worker_id,
-                    task.claim_generation,
-                    None,
+                    claim.claim_generation,
+                    due,
                     NoticeDrain::Pump(&self.notice_pump),
                 )
                 .await?;
                 Ok(match released {
-                    ReleaseAttemptOutcome::Released => ReleaseStep::Released,
-                    ReleaseAttemptOutcome::LostClaim
-                    | ReleaseAttemptOutcome::TaskAbsent
-                    | ReleaseAttemptOutcome::SourceStateConflict => ReleaseStep::NotHeld,
+                    ReleaseUnreachedAttemptOutcome::Released => ReleaseStep::Released,
+                    ReleaseUnreachedAttemptOutcome::StopRequested => ReleaseStep::StopOwed,
+                    ReleaseUnreachedAttemptOutcome::LostClaim => ReleaseStep::ClaimLost,
+                    ReleaseUnreachedAttemptOutcome::TaskAbsent => ReleaseStep::TaskRunGone,
                 })
             })
             .await;
-        match step {
-            Ok(ReleaseStep::Released) => Settlement::Written(WrittenEnd::ClaimReleased),
-            Ok(ReleaseStep::NotHeld) => Settlement::NotHeld,
-            Ok(ReleaseStep::StopOwed) => unreachable!("a release of an unbegun claim owes no stop"),
-            Err(settlement) => settlement,
-        }
+        self.settle_release(claim, step).await
     }
 
-    /// Release the begun attempt of a body that returned at a worker drain,
-    /// sending at most [`RELEASE_SENDS`] times while the failure may clear.
+    /// Releases the begun attempt of `claim`, whose body returned at a worker
+    /// drain: the release records that the attempt began and that this worker
+    /// released it.
     ///
-    /// Outcomes: `Written(ClaimReleased)` (the attempt is waiting again, no
-    /// retry used); `RecordedByCancel` when a stop request reached the row
-    /// first (the end of the stop is written, as for a body that stopped at a
-    /// cancel); `NotHeld` when the claim is lost or the row moved on;
-    /// `LeftToRecovery` when every send failed in a way that may clear (the
-    /// reaper decides the row); `WriteFailed` at a failure that no send can
-    /// clear.
-    async fn release_begun_at_drain(&self, task: &ClaimedTask) -> Settlement {
+    /// Settlements: as [`Self::release_unreached`], and `LeftToRecovery` when
+    /// the row holds the claim and is not begun. No retry is used.
+    async fn release_begun_at_drain(&self, claim: &AttemptClaim) -> Settlement {
         let step = self
-            .send_release(task, || async {
+            .send_release(claim, move || async move {
                 let released = release_begun_attempt(
                     &self.pool,
                     self.log,
-                    task.task_id,
+                    claim.task_run_id,
                     self.worker_id,
-                    task.claim_generation,
+                    claim.claim_generation,
                     NoticeDrain::Pump(&self.notice_pump),
                 )
                 .await?;
                 Ok(match released {
                     ReleaseBegunAttemptOutcome::Released => ReleaseStep::Released,
                     ReleaseBegunAttemptOutcome::StopRequested => ReleaseStep::StopOwed,
-                    ReleaseBegunAttemptOutcome::LostClaim
-                    | ReleaseBegunAttemptOutcome::TaskAbsent
-                    | ReleaseBegunAttemptOutcome::SourceStateConflict => ReleaseStep::NotHeld,
+                    ReleaseBegunAttemptOutcome::LostClaim => ReleaseStep::ClaimLost,
+                    ReleaseBegunAttemptOutcome::TaskAbsent => ReleaseStep::TaskRunGone,
+                    ReleaseBegunAttemptOutcome::SourceStateConflict => ReleaseStep::OtherState,
                 })
             })
             .await;
-        match step {
-            Ok(ReleaseStep::Released) => Settlement::Written(WrittenEnd::ClaimReleased),
-            Ok(ReleaseStep::NotHeld) => Settlement::NotHeld,
-            Ok(ReleaseStep::StopOwed) => self.write_stopped_at_stop_request(task).await,
-            Err(settlement) => settlement,
-        }
+        self.settle_release(claim, step).await
     }
 
-    /// Sends one release by `send_once`, at most [`RELEASE_SENDS`] times while
-    /// the failure may clear. The `Err` side is the settlement of a send
-    /// that failed for good or ran out of sends.
+    /// The settlement of the release of `claim` that the sends gave as
+    /// `step`; writes the end that a stop request owes, and logs what the
+    /// release came to.
+    async fn settle_release(
+        &self,
+        claim: &AttemptClaim,
+        step: Result<ReleaseStep, ReleaseNotWritten>,
+    ) -> Settlement {
+        let release = match step {
+            Ok(ReleaseStep::Released) => ClaimRelease::Released,
+            Ok(ReleaseStep::ClaimLost) => ClaimRelease::ClaimLost,
+            Ok(ReleaseStep::TaskRunGone) => ClaimRelease::TaskRunGone,
+            Ok(ReleaseStep::OtherState) => ClaimRelease::OtherState,
+            Ok(ReleaseStep::StopOwed) => ClaimRelease::StopRequested {
+                end: self.write_stopped_at_stop_request(claim).await,
+            },
+            Err(not_written) => ClaimRelease::NotWritten(not_written),
+        };
+        log_claim_release(claim.task_run_id, claim.log, &release);
+        release.settlement()
+    }
+
+    /// Sends the release of `claim` with `send` (one call of its statement)
+    /// by the resend rule of the end path.
     async fn send_release<F, Fut>(
         &self,
-        task: &ClaimedTask,
-        send_once: F,
-    ) -> Result<ReleaseStep, Settlement>
+        claim: &AttemptClaim,
+        send: F,
+    ) -> Result<ReleaseStep, ReleaseNotWritten>
     where
-        F: Fn() -> Fut,
+        F: FnMut() -> Fut,
         Fut: std::future::Future<Output = Result<ReleaseStep, BrokerError>>,
     {
-        let mut send: u32 = 1;
-        loop {
-            let err = match send_once().await {
-                Ok(step) => return Ok(step),
-                Err(err) => err,
-            };
-            let retryable = matches!(err, BrokerError::Statement(ref f) if crate::broker::error::is_retryable_statement_failure(f));
-            match (retryable, send >= RELEASE_SENDS) {
-                (false, _) => {
-                    log_release_failure(task, send, &err, "no send can clear it");
-                    return Err(Settlement::WriteFailed);
-                }
-                (true, true) => {
-                    log_release_failure(task, send, &err, "left to the claim lease");
-                    return Err(Settlement::LeftToRecovery);
-                }
-                (true, false) => {
-                    tokio::time::sleep(RELEASE_RESEND_WAIT_STEP.saturating_mul(send)).await;
-                    send += 1;
-                }
-            }
+        let subject = EndSubject::TaskRun(claim.task_run_id);
+        match write_held_statement(&self.held_ends, subject, send).await {
+            HeldStatementWrite::Written(step) => Ok(step),
+            HeldStatementWrite::Refused { error, sends } => Err(ReleaseNotWritten {
+                end_of_sends: EndOfSends::RefusedForGood,
+                cause: error.to_string(),
+                sends,
+            }),
+            HeldStatementWrite::ReachedSelfStop { stop, sends } => Err(ReleaseNotWritten {
+                end_of_sends: EndOfSends::HeldForSelfStop,
+                cause: stop.to_string(),
+                sends,
+            }),
+            HeldStatementWrite::StoreAtBound { stop, sends } => Err(ReleaseNotWritten {
+                end_of_sends: EndOfSends::StoreAtBound,
+                cause: stop.to_string(),
+                sends,
+            }),
         }
     }
 
@@ -590,57 +679,69 @@ enum ReleaseStep {
     Released,
     /// A stop request holds the row: the end of the stop is owed.
     StopOwed,
-    /// The claim is lost or the row moved on.
-    NotHeld,
+    /// Another claim holds the row, or none.
+    ClaimLost,
+    /// The task run has no row.
+    TaskRunGone,
+    /// The claim holds the row in a state that the release does not take.
+    OtherState,
 }
 
-/// Log a failed release of the claim of `task` at its `send`-th send.
-fn log_release_failure(task: &ClaimedTask, send: u32, err: &BrokerError, after: &str) {
-    tracing::warn!(
-        task_run_id = %task.task_id,
-        attempt = task.retry.attempt().get(),
-        send,
-        error = %err,
-        "the release of the claim of task run {} failed ({err}); {after}",
-        task.task_id,
-    );
-}
-
-/// The settlement of what the sends of a held end came to; every outcome
-/// but a written one is logged with the task and its cause.
+/// The settlement of what the sends of a held end of the attempt of `task`
+/// came to; every outcome but a written one is logged with the task and its
+/// cause.
 pub(crate) fn settlement_of(
     task: &ClaimedTask,
     written: HeldEndWrite,
     completed_requested: bool,
 ) -> Settlement {
-    let task_id = task.task_id;
-    let attempt = task.retry.attempt().get();
+    settlement_of_claim(&AttemptClaim::of_task(task), written, completed_requested)
+}
+
+/// [`settlement_of`] for the attempt of `claim`.
+fn settlement_of_claim(
+    claim: &AttemptClaim,
+    written: HeldEndWrite,
+    completed_requested: bool,
+) -> Settlement {
+    let task_id = claim.task_run_id;
+    let log = claim.log;
     match written {
         HeldEndWrite::Written(outcome) => map_item_outcome(&outcome, completed_requested),
+        // The end that took the place of the reported one is a failure.
+        HeldEndWrite::ReplacementWritten(outcome) => map_item_outcome(&outcome, false),
         HeldEndWrite::Refused { error, sends, left } => {
             tracing::error!(
-                task_run_id = %task_id, attempt, sends, ?left, error = %error,
+                task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
+                sends, ?left, error = %error,
                 "the end write of task run {task_id} was refused ({error}); the row waits for recovery",
             );
             Settlement::WriteFailed
         }
         HeldEndWrite::ReachedSelfStop { stop, sends, left } => {
             tracing::error!(
-                task_run_id = %task_id, attempt, sends, ?left, cause = %stop,
+                task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
+                sends, ?left, cause = %stop,
                 "the end of task run {task_id} was not written within self_stop_after; the worker stops ({stop})",
             );
             Settlement::EndWriteSpanEnded(left)
         }
         HeldEndWrite::BatcherClosed { sends, left } => {
             tracing::warn!(
-                task_run_id = %task_id, attempt, sends, ?left,
+                task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
+                sends, ?left,
                 "the end batcher closed before the end of task run {task_id} was written; the row waits for recovery",
             );
             Settlement::EndBatcherClosed(left)
         }
-        HeldEndWrite::StoreAtBound(stop) => {
+        HeldEndWrite::StoreAtBound { stop, sends, left } => {
             tracing::error!(
-                task_run_id = %task_id, attempt, cause = %stop,
+                task_run_id = %task_id, attempt = log.attempt.get(), trace_id = log.trace_id.log_field(),
+                workflow_run_id = log.step.run_field(), step_seq = log.step.seq_field(),
+                sends, ?left, cause = %stop,
                 "the end of task run {task_id} was not held; the worker stops ({stop})",
             );
             Settlement::HeldEndsAtBound

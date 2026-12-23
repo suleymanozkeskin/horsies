@@ -17,9 +17,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::repeat::{
-    decode_text_form, encode_text_form, read_deadline, read_declared_limit, read_due, read_trace,
-    write_deadline, write_declared_limit, write_due, write_len_prefixed, write_trace, BinaryReader,
-    TextFormError, TextFormKind,
+    decode_text_form, encode_text_form, read_deadline, read_due, read_trace, write_deadline,
+    write_due, write_len_prefixed, write_trace, BinaryReader, TextFormError, TextFormKind,
 };
 use crate::core::history::rerun::TaskRerunRequest;
 use crate::core::SendOnce;
@@ -212,7 +211,6 @@ impl OutcomeUnknownTaskRerun {
         write_due(&mut buf, request.due);
         write_deadline(&mut buf, request.deadline);
         write_once(&mut buf, request.once.as_ref())?;
-        write_declared_limit(&mut buf, request.declared_run_limit.as_ref())?;
         write_trace(&mut buf, request.trace.as_ref())?;
         match request.sent_at {
             None => buf.push(0),
@@ -249,7 +247,6 @@ impl OutcomeUnknownTaskRerun {
         let due = read_due(&mut reader)?;
         let deadline = read_deadline(&mut reader)?;
         let once = read_once(&mut reader)?;
-        let declared_run_limit = read_declared_limit(&mut reader)?;
         let trace = read_trace(&mut reader)?;
         let sent_at = read_option_timestamp(&mut reader)?;
         reader.finish()?;
@@ -270,7 +267,6 @@ impl OutcomeUnknownTaskRerun {
                 due,
                 deadline,
                 once,
-                declared_run_limit,
                 trace,
                 sent_at,
             },
@@ -305,7 +301,6 @@ mod tests {
                 due: TaskSendDue::Immediate,
                 deadline: None,
                 once: Some(once.clone()),
-                declared_run_limit: None,
                 trace: None,
                 sent_at: None,
             },
@@ -345,54 +340,6 @@ mod tests {
         assert_eq!(
             decoded_wf.request.key,
             RerunKey::Keyed(SendOnce::from_micros("subsec-key", 1_500_000).unwrap())
-        );
-    }
-    #[test]
-    fn a_lost_task_rerun_text_keeps_the_key_field_of_an_input_field_limit() {
-        let limit = crate::core::history::enqueue::DeclaredRunLimitBinding::input_field(
-            "per_tenant",
-            "tenant",
-            br#""acme""#,
-        );
-        let request = TaskRerunRequest {
-            command_id: Some(Uuid::from_u128(1)),
-            new_task_run_id: Some(Uuid::from_u128(2)),
-            source_task_run_id: Uuid::from_u128(3),
-            source_retention_class_id: Some(1),
-            source_codec_root_override: None,
-            retention_class_id: 1,
-            operator_reason: "retry".to_owned(),
-            input_override: None,
-            queue_override: None,
-            priority: None,
-            max_attempts: None,
-            due: TaskSendDue::Immediate,
-            deadline: None,
-            once: None,
-            declared_run_limit: Some(limit.clone()),
-            trace: None,
-            sent_at: None,
-        };
-        let form = OutcomeUnknownTaskRerun {
-            request,
-            task_name: "billing_task".to_owned(),
-        };
-        let text = form.to_text().expect("encode");
-        let parsed = OutcomeUnknownTaskRerun::parse(&text).expect("decode");
-        assert_eq!(parsed, form);
-        assert_eq!(parsed.request.declared_run_limit, Some(limit));
-        assert_eq!(
-            parsed
-                .request
-                .declared_run_limit
-                .and_then(|limit| match limit.keying {
-                    crate::core::history::enqueue::RunLimitKeying::InputField { key_field } => {
-                        Some(key_field)
-                    }
-                    crate::core::history::enqueue::RunLimitKeying::WholeLimit
-                    | crate::core::history::enqueue::RunLimitKeying::CreatingRun => None,
-                }),
-            Some("tenant".to_owned())
         );
     }
 }

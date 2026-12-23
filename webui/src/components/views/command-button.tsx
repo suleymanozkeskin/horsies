@@ -8,6 +8,7 @@ import { useQueryClient } from '@tanstack/react-query';
 
 import { Button } from '@/components/ui/button';
 import { errorText } from '@/components/views/shared';
+import type { QueryTopic } from '@/lib/feed-concerns';
 import type { CommandAnswer } from '@/types/api';
 
 export function CommandButton({
@@ -16,13 +17,19 @@ export function CommandButton({
   enabled,
   send,
   refreshKeys,
+  isMain = false,
+  field,
 }: {
   label: string;
   hint: string;
   /** False while the deployment or the viewer does not allow actions. */
   enabled: boolean;
   send: (reason: string) => Promise<CommandAnswer>;
-  refreshKeys: string[];
+  refreshKeys: readonly QueryTopic[];
+  /** The command that the state of the run asks for: it is filled. */
+  isMain?: boolean;
+  /** A field that the command needs beside the reason. */
+  field?: { input: ReactNode; isFilled: boolean };
 }): ReactNode {
   const client = useQueryClient();
   const [asking, setAsking] = useState(false);
@@ -47,11 +54,12 @@ export function CommandButton({
   };
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
-      <Button variant="outline" size="sm" title={hint} onClick={() => setAsking(true)}>
+      <Button variant={isMain ? 'default' : 'outline'} size="sm" title={hint} onClick={() => setAsking(true)}>
         {label}
       </Button>
       {asking && (
         <>
+          {field?.input}
           <input
             aria-label={`Reason for ${label}`}
             value={reason}
@@ -59,7 +67,7 @@ export function CommandButton({
             placeholder="reason"
             className="rounded-md border border-input bg-glass-field px-2 py-1 text-sm"
           />
-          <Button size="sm" disabled={reason.trim() === ''} onClick={() => void run()}>
+          <Button size="sm" disabled={reason.trim() === '' || field?.isFilled === false} onClick={() => void run()}>
             Confirm {label}
           </Button>
         </>

@@ -51,6 +51,7 @@ In Python, `TEXT` hands each record to Python `logging`, and Python `logging` is
 | Level source | `getEffectiveLevel()` of the Python logger. The forwarder reads it at its start, every 5 seconds, and when `refresh_core_log_levels()` of `horsies.core.logging` runs |
 | Channel full | A DEBUG or INFO record is dropped and counted. A WARNING or ERROR record waits up to 100 ms, then goes to stderr with the drop counts |
 | Waiting for the GIL | A core thread never waits for the GIL to log |
+| End of the process | The last records reach their handlers first: the process waits for the forwarder, at most 2 seconds, when the interpreter exits, when a child process ends and when the worker stops itself |
 | Size of a record | The message and the text values of its fields together hold at most 16 KiB. A longer text is cut at a character boundary and ends with ` [message cut]` or ` [value cut]` |
 | Fields of a record | At most 32 fields besides the message. The first 32 stay, the others are left out |
 
@@ -60,7 +61,7 @@ A record goes to the logger of its component. The loggers are `horsies.app`, `ho
 
 - In Python, a level set on `horsies` applies to all of them. A level set on one of them applies to its records.
 - `horsies.worker` has the records of the start of a worker: one INFO record for each step, and one WARNING record for an app database that the worker cannot read.
-- `horsies.sql` logs one INFO record per statement with its name and SQL text, never its bound values. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`). Python also needs the level INFO on the logger. In TypeScript, the worker process and a process that only sends do not write INFO records.
+- `horsies.sql` logs one INFO record per statement with its name and SQL text, never its bound values. The statements that a database step body runs on its connection are among them. It is off by default. Turn it on with `Database(log_statements=True)` (TypeScript `logStatements`, Rust `.log_statements(true)`). Python also needs the level INFO on the logger. In TypeScript, the worker process and a process that only sends do not write INFO records.
 
 ## The Fields of a Record
 
@@ -74,8 +75,8 @@ The core names these fields to find a record again:
 | Field | Value |
 |-------|-------|
 | `workflow_run_id` | The workflow run that the record is about |
-| `step_seq` | The step of that run |
-| `wake_up_generation` | The wake-up of that run |
+| `step_seq` | The position of the step in that run |
+| `wake_up_generation` | The generation of the wake-up of that run, the `generation` of its event in the history of the run |
 | `task_run_id` | The task run |
 | `attempt` | The attempt of the task run |
 | `worker_id` | The worker that the record is about (`wk_...`) |
@@ -83,7 +84,12 @@ The core names these fields to find a record again:
 
 - An id field holds the text form of the id of the API, the same text as `to_text()` of the id: a workflow run id reads `wr_...`, a task run id `tr_...`, and a worker id `wk_...`. In Python, the attribute of the record holds the same text. A log query on `task_run_id` finds the records of the core and the records of your task body that use `attempt.run.to_text()`.
 - A record sets only the fields that it is about. Read a field that may be absent with `getattr(record, "name", None)`.
-- One WARNING call sets `step_seq`: the one for a wait step with more signal events than the span event limit. No other log call sets `step_seq`. One DEBUG call sets `span_id`: the one for a span of an attempt that the worker ended itself. No log call sets `wake_up_generation`. A record has `workflow_run_id`, `task_run_id`, `attempt`, `worker_id` and `trace_id` when its call sets them.
+- A record about an attempt sets `task_run_id` and `attempt`. When the attempt runs a step, the record also sets `workflow_run_id` and `step_seq`. Three kinds of records name a task run without its step:
+  - the WARNING record of a claim that the worker could not give back
+  - the WARNING record of a call from a child process for a run that the worker does not hold
+  - the DEBUG record of a child process that gets a stop for a run that ended before it
+- A record about a wake-up sets `workflow_run_id` and `wake_up_generation`.
+- One DEBUG call sets `span_id`: the one for a span of an attempt that the worker ended itself. A record has `worker_id` and `trace_id` when its call sets them.
 - A log call of the core names ids, counts and codes.
 - Every core log call that names a task run uses `task_run_id`.
 

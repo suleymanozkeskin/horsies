@@ -230,15 +230,11 @@ impl RefusalOf for StepError {
             StepError::Engine {
                 retryable: false, ..
             }
-            | StepError::NoTaskBody { .. }
-            | StepError::AttemptFence { .. }
             | StepError::NoWorkflowCode { .. }
-            | StepError::EndNotWritten { .. }
-            | StepError::WakeUpOverranTimeLimit { .. } => {
-                runtime_defect(DefectCause::ContractBroken {
-                    what: ContractDefect::TestRuntimeStepFailed,
-                })
-            }
+            | StepError::WakeUpOverranTimeLimit { .. }
+            | StepError::CodeOutlivesItsRun { .. } => runtime_defect(DefectCause::ContractBroken {
+                what: ContractDefect::TestRuntimeStepFailed,
+            }),
         }
     }
 }

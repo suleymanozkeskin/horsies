@@ -1,0 +1,139 @@
+version 25
+
+event FeedNotice
+  event: FeedEventNotice
+
+choice SignalDeliveryNotice: DELIVERED | BUFFERED
+
+choice InboxItemNotice: STEP_ENDED | SIGNAL_ARRIVED | CHILD_ENDED | COMMAND | OTHER_RUN_CHANGED | REPLY_ARRIVED
+
+choice HookNotStartedNotice: DEPTH_LIMIT_REACHED | RUN_LIMIT_FULL | TARGET_IS_NOT_A_QUEUED_TASK
+
+choice IncidentModeNotice: SHARED_ASYNC | SHARED_THREAD
+
+variants SuspectGroupNotice
+  TaskRuns(name: Text(255), count: WholeNumber(0..=4294967295), already_suspects: WholeNumber(0..=4294967295), runs: List(Uuid, 64 items, 2497 bytes))
+  WorkflowRuns(name: Text(255), version: WholeNumber(0..=65535), count: WholeNumber(0..=4294967295), already_suspects: WholeNumber(0..=4294967295), runs: List(Uuid, 64 items, 2497 bytes))
+
+variants IncidentSuspectsNotice
+  Groups(groups: List(SuspectGroupNotice, 1000 items, 65536 bytes))
+  DroppedByRetention
+
+choice FireRefusalNotice: ID_RANGE_CLOSED | RUN_LIMIT_FULL | QUEUE_NOT_SERVED_FOR_TASK_MODE | VALUE_OVER_REGISTERED_LIMIT | FIRE_TIME_TAKEN_BY_ANOTHER_RUN | LIMIT_KEY_INVALID | STORED_INPUT_UNREADABLE | TARGET_IS_NOT_A_QUEUED_TASK
+
+variants OptionalStep
+  Absent
+  Present(value: WholeNumber(1..=2147483647))
+
+variants OptionalExitKind
+  Absent
+  Present(value: Codes(ChildProcessExitKind))
+
+variants OptionalCount
+  Absent
+  Present(value: WholeNumber(-2147483648..=2147483647))
+
+variants OptionalReason
+  Absent
+  Present(value: Text(1024))
+
+variants EndRequestReasonNotice
+  Given(value: Text(1024))
+  Erased
+
+variants RunRefNotice
+  Task(id: Uuid)
+  Workflow(id: Uuid)
+
+choice StepKindNotice: QUEUED_TASK | INLINE_TASK | DATABASE_TASK | CHILD_WORKFLOW | SLEEP | SIGNAL_WAIT | RECORDED_COMMAND | PUBLISHED_VALUE | RECORDED_VALUE | SIGNAL_REPLY | RECORDED_READ | SIGNAL_OR_START | WAIT_FOR_FIRST | WAIT_FOR_ALL | STOP_STEPS | SIGNAL | JOIN | SEND | START
+
+choice StepStateNotice: PENDING | READY | STARTED | SUCCEEDED | FAILED | SKIPPED | CANCELLED | RELEASED
+
+variants FailureNotice
+  BuiltIn(code: Codes(BuiltInCode))
+  DeclaredError(code: Text(64))
+
+variants OriginNotice
+  SentByCaller
+  ScheduledFire(schedule: Text(255), fire_time: Time)
+  SentByRun(run: RunRefNotice, step: OptionalStep)
+  RerunOf(source: RunRefNotice)
+  EndHookOf(run: Uuid, step: OptionalStep)
+
+variants TaskEndCauseNotice
+  NoCause
+  BuiltIn(code: Codes(BuiltInCode))
+  Cancel(cause: Codes(CancelCause))
+  StoppedAtStopRequest
+  Deadline(cause: Codes(DeadlineCause))
+  DeclaredError(code: Text(64))
+
+variants WorkflowEndCauseNotice
+  NoCause
+  BuiltIn(code: Codes(BuiltInCode))
+  DeclaredError(code: Text(64))
+  WorkflowFailure(cause: Codes(WorkflowFailureCause))
+  Cancel(cause: Codes(CancelCause))
+  Deadline(cause: Codes(DeadlineCause))
+
+variants CommandIssuerNotice
+  Operator
+  TaskRun(task_run: Uuid)
+  DurableRun(workflow_run: Uuid, step: WholeNumber(-2147483648..=2147483647))
+
+variants CommandNotice
+  NoCommand
+  Command(command_id: Uuid, issued_by: CommandIssuerNotice)
+
+variants TaskRunNotice
+  Sent(run: Uuid, task_name: Text(255), origin: OriginNotice)
+  Ended(run: Uuid, end: Codes(RunEndKind), cause: TaskEndCauseNotice)
+  AttemptSuperseded(run: Uuid, attempt: WholeNumber(0..=65535), ended_how: Codes(SeatEndCode), code: FailureNotice)
+
+variants WorkflowRunNotice
+  Started(run: Uuid, workflow_name: Text(255), workflow_version: WholeNumber(0..=65535), origin: OriginNotice)
+  SignalAccepted(run: Uuid, signal: Text(255), delivery: SignalDeliveryNotice)
+  EndRequested(run: Uuid, window_ends_at: Time, reason: EndRequestReasonNotice)
+  SignalConsumed(run: Uuid, signal: Text(255), signal_seq: WholeNumber(-9223372036854775808..=9223372036854775807), step: WholeNumber(1..=2147483647))
+  WakeUpEnded(run: Uuid, generation: WholeNumber(-9223372036854775808..=9223372036854775807), began_at: Time, ended_at: Time, worker_id: WholeNumber(-2147483648..=2147483647), steps_recorded: WholeNumber(-2147483648..=2147483647), ended_how: Codes(WakeUpEndCode), exit_kind: OptionalExitKind, exit_value: OptionalCount)
+  Ended(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), end: Codes(RunEndKind), cause: WorkflowEndCauseNotice, command: CommandNotice, reason: OptionalReason)
+  StateChanged(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), cause: Codes(WorkflowStateChangeCause), state: Codes(WorkflowRunStateCode), command: CommandNotice, reason: OptionalReason)
+  Quarantined(run: Uuid, quarantine_seq: WholeNumber(-9223372036854775808..=9223372036854775807), reason: Codes(QuarantineReason), since: Time)
+  CommandApplied(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), action: Codes(WorkflowCommand), command: CommandNotice, reason: OptionalReason)
+  EndHookNotStarted(run: Uuid, step: OptionalStep, hook: WholeNumber(1..=65536), cause: HookNotStartedNotice)
+  StepRecorded(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), step: WholeNumber(1..=2147483647), kind: StepKindNotice, state: StepStateNotice)
+  ChildStepReleased(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), step: WholeNumber(1..=2147483647), child: Uuid)
+  SignalNotConsumedAtEnd(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), signal: Text(255))
+  DuplicateInboxItemDropped(run: Uuid, item_kind: InboxItemNotice)
+  VersionMoved(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), version: WholeNumber(0..=65535))
+  VersionMoveRefused(run: Uuid, event_seq: WholeNumber(-9223372036854775808..=9223372036854775807), version: WholeNumber(0..=65535), detail: Text(512))
+
+variants FeedEventNotice
+  TaskRun(event: TaskRunNotice)
+  WorkflowRun(event: WorkflowRunNotice)
+  ChildProcessIncident(incident_id: WholeNumber(-9223372036854775808..=9223372036854775807), at: Time, execution_mode: IncidentModeNotice, exit_kind: Codes(ChildProcessExitKind), worker_id: WholeNumber(-2147483648..=2147483647), exit_value: OptionalCount, suspect_count: WholeNumber(0..=65535), suspects: IncidentSuspectsNotice)
+  ScheduleFireRefused(schedule: Text(255), fire_time: Time, code: FireRefusalNotice, refused_at: Time, skipped_before: WholeNumber(0..=4294967295))
+
+codes ChildProcessExitKind: ChildProcessExitKind
+
+codes BuiltInCode: BuiltInCode
+
+codes CancelCause: CancelCause
+
+codes DeadlineCause: DeadlineCause
+
+codes WorkflowFailureCause: WorkflowFailureCause
+
+codes RunEndKind: RunEndKind
+
+codes SeatEndCode: SeatEndCode
+
+codes WakeUpEndCode: WakeUpEndCode
+
+codes WorkflowStateChangeCause: WorkflowStateChangeCause
+
+codes WorkflowRunStateCode: WorkflowRunStateCode
+
+codes QuarantineReason: QuarantineReason
+
+codes WorkflowCommand: WorkflowCommand

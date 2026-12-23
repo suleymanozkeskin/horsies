@@ -246,7 +246,7 @@ where
 
 /// The release index (counted from 1) of the parent's commit of the cancel
 /// cascade to the child: the parent's first `commit` after its
-/// `durable_frontier_insert_inbox_command`. Pure.
+/// `child_cascade_insert_commands`. Pure.
 fn cascade_commit_release(releases: &[Release]) -> Option<usize> {
     let mut inserted = false;
     for (index, release) in releases.iter().enumerate() {
@@ -254,7 +254,7 @@ fn cascade_commit_release(releases: &[Release]) -> Option<usize> {
             continue;
         }
         match release.statement {
-            "durable_frontier_insert_inbox_command" => inserted = true,
+            "child_cascade_insert_commands" => inserted = true,
             "commit" if inserted => return Some(index + 1),
             _other => {}
         }
@@ -362,6 +362,9 @@ async fn set_up() -> (ParentCancelCascade, GraphTestHarness) {
 /// grandchild after the cascade committed.
 #[tokio::test]
 async fn a_child_starts_no_new_work_after_the_cascade_of_its_parents_cancel_committed() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let (pair, h) = set_up().await;
     let bounds = WalkBounds {
         preemptions: 1,

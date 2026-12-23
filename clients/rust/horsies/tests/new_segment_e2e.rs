@@ -1,7 +1,7 @@
 //! End-to-end tests of `new_segment` on the test runtime, for the async and the blocking durable function: the
 //! first segment rolls the run over into version 2 of the same workflow name, and the run completes there.
 //!
-//! Each test makes its own database named with the prefix of `HORSIES_TEST_DATABASE_PREFIX` (default `horsies_l3n_`) and drops it at the end.
+//! Each test makes its own database (`horsies_test_support::database::TestDatabase`) and drops it at the end.
 
 use std::time::Duration;
 
@@ -10,50 +10,9 @@ use horsies::{
     DurableFunctionSpec, Execution, NoError, Queue, Retention, RunStop, TestRuntime,
     TestRuntimeReason, TestSettings, WaitAnswer, WorkflowContext, blocking,
 };
+use horsies_test_support::database::TestDatabase;
 
-const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
 const Q: Queue = Queue::new("segment_q", 1);
-
-struct ScratchDatabase {
-    admin_url: String,
-    name: String,
-    url: String,
-}
-
-impl ScratchDatabase {
-    fn create(suffix: &str) -> ScratchDatabase {
-        let admin_url = std::env::var("HORSIES_TEST_DATABASE_URL")
-            .expect("HORSIES_TEST_DATABASE_URL must be set");
-        let prefix = std::env::var("HORSIES_TEST_DATABASE_PREFIX")
-            .unwrap_or_else(|_| "horsies_l3n_".to_owned());
-        let name = format!("{prefix}{suffix}");
-        let (server, _) = admin_url
-            .rsplit_once('/')
-            .expect("the URL ends with a database name");
-        let scratch = ScratchDatabase {
-            url: format!("{server}/{name}"),
-            admin_url,
-            name,
-        };
-        scratch.statement(&format!("DROP DATABASE IF EXISTS {}", scratch.name));
-        scratch.statement(&format!("CREATE DATABASE {}", scratch.name));
-        scratch
-    }
-
-    fn statement(&self, sql: &str) {
-        let status = std::process::Command::new(PSQL)
-            .args([self.admin_url.as_str(), "-v", "ON_ERROR_STOP=1", "-qc", sql])
-            .status()
-            .expect("psql starts");
-        assert!(status.success(), "{sql} failed");
-    }
-}
-
-impl Drop for ScratchDatabase {
-    fn drop(&mut self) {
-        self.statement(&format!("DROP DATABASE IF EXISTS {}", self.name));
-    }
-}
 
 struct RollV1;
 
@@ -147,13 +106,13 @@ impl BlockingDurableFunction for BlockingRollV2 {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_async_durable_function_rolls_over_into_its_next_version_and_completes_there() {
-    let database = ScratchDatabase::create("segment_async");
+    let database = TestDatabase::create().await;
     let definitions = Definitions::new()
         .durable_function::<RollV1>()
         .durable_function::<RollV2>();
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         definitions,
-        TestSettings::new(database.url.clone()),
+        TestSettings::new(database.url().to_owned()),
         async |runtime| {
             let app = runtime.app();
             let started = match app.start(RollV1::call("x".to_owned())).await {
@@ -178,13 +137,13 @@ async fn an_async_durable_function_rolls_over_into_its_next_version_and_complete
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_blocking_durable_function_rolls_over_into_its_next_version_and_completes_there() {
-    let database = ScratchDatabase::create("segment_blocking");
+    let database = TestDatabase::create().await;
     let definitions = Definitions::new()
         .blocking_durable_function::<BlockingRollV1>()
         .blocking_durable_function::<BlockingRollV2>();
     let scope: Result<(), TestRuntimeReason> = TestRuntime::run(
         definitions,
-        TestSettings::new(database.url.clone()),
+        TestSettings::new(database.url().to_owned()),
         async |runtime| {
             let app = runtime.app();
             let started = match app.start(BlockingRollV1::call("y".to_owned())).await {

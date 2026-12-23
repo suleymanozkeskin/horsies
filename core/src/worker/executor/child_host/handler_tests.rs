@@ -36,9 +36,9 @@ use crate::events::{
 };
 use crate::process_exit::ProcessExit;
 use crate::worker::executor::protocol::{
-    decode_child_frame, BoundedText, ChildFrame, ChildKind, ChildLogLevel, ChildProgram,
-    EventBatch, EventsFrame, FrameReader, HandlerCounts, InitFrame, ParentFrame, WireEvent,
-    MAX_EVENT_HANDLERS,
+    decode_child_frame, BootDetail, BootErrorName, BootFailedFrame, BoundedText, ChildFrame,
+    ChildKind, ChildLogLevel, ChildProgram, EventBatch, EventsFrame, FrameReader, HandlerCounts,
+    InitFrame, ParentFrame, ReportedBootCause, WireEvent, MAX_EVENT_HANDLERS,
 };
 use crate::worker_manifest::EventHandlers;
 
@@ -518,6 +518,7 @@ async fn an_init_frame_after_the_boot_ends_the_service_as_a_bad_frame() {
             1_048_576,
         )
         .expect("1 MiB is a stored value limit"),
+        sends_and_starts: crate::client::SendsAndStarts::Allowed,
         child_kind: ChildKind::Handler,
         notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
         ended_spans: crate::worker_manifest::WorkerEndedSpans::NoSpans,
@@ -1002,9 +1003,10 @@ fn a_handler_child_with_no_handler_serves_and_stops() {
 }
 
 /// A start hook that fails ends the boot before the ready frame: the parent
-/// gets no frame at all, and the exit is the hook-failed code.
+/// gets the report with the cause of the hook and no other frame, and the
+/// exit is the hook-failed code.
 #[test]
-fn a_failed_boot_of_the_handler_child_sends_no_ready_frame() {
+fn a_failed_start_hook_of_the_handler_child_is_reported_in_place_of_the_ready_frame() {
     let failing = NamedChildStartHook {
         name: "exporter".to_owned(),
         start: Box::new(|_facts| -> ChildStartFuture {
@@ -1022,11 +1024,12 @@ fn a_failed_boot_of_the_handler_child_sends_no_ready_frame() {
     };
     let (exit, parent) = boot_on_a_socket_with(|_parent| app, &[]);
     assert_eq!(exit, ChildHostExit::ChildHookFailed);
-    let written = frames_written(parent);
-    assert!(
-        !written
-            .iter()
-            .any(|frame| matches!(frame, ChildFrame::Ready(_))),
-        "{written:?}"
+    assert_eq!(
+        frames_written(parent),
+        [ChildFrame::BootFailed(BootFailedFrame {
+            cause: ReportedBootCause::StartHookFailed,
+            error_name: BootErrorName::cut("StartHookFailed"),
+            detail: BootDetail::cut("it returned an error: the exporter did not start"),
+        })]
     );
 }

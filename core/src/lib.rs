@@ -121,7 +121,7 @@ pub(crate) use crate::broker::output_chunks::{
 };
 pub(crate) use crate::broker::published_values::{
     PublishTaskValueOutcome, PublishTaskValueRequest, PublishedValueData, PublishedValueError,
-    ReadAllPublishedValuesOutcome, ReadPublishedValueOutcome, TaskPublishedValue,
+    ReadPublishedValueOutcome, TaskPublishedValue,
 };
 pub(crate) use crate::broker::queue_pauses::{
     PausedQueueInfo, QueuePauseError, QueuePauseOutcome, QueuePauseRequest, QueuePauseState,
@@ -254,8 +254,8 @@ pub(crate) use crate::core::history::reads::{
     classify_covering_ranges, validate_page_size, DecodedValue, LiveAttemptFacts, PageRequestError,
     RangeAbsenceObservation, TaskAbsenceReason, TaskAttemptEntryStatus, TaskAttemptsRead,
     TaskEndRead, TaskInputRead, TaskListCursor, TaskListEntry, TaskListPage, TaskListPageRequest,
-    TaskOutputRead, TaskPublishedValueRead, TaskPublishedValuesRead, TaskReadOutcome,
-    TaskRunAttemptEntry, TaskRunDetail, TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
+    TaskOutputRead, TaskPublishedValueRead, TaskReadOutcome, TaskRunAttemptEntry, TaskRunDetail,
+    TaskRunEndRecord, TaskRunLifecycleState, TaskRunRecord,
 };
 pub(crate) use crate::core::history::rerun::{
     disposition_of, named_bind, named_bind_sql, outcome_task_run_id, positional_sql,

@@ -100,7 +100,7 @@ A body reads a stop request with `attempt.stop_request()`. `TaskSpec::cancel_gra
 |---|---|---|---|
 | Shared async | The child drops the future when the grace passes. | As after a cancel. | The worker waits for the body, up to `shutdown_wait_limit`. |
 | Shared thread | The body runs on. A thread cannot be cancelled. | The body runs on. The child process takes no new run. The worker kills it when only stuck runs remain in it, or `max_drain_time` later at the latest. | The worker waits for the body, up to `shutdown_wait_limit`. |
-| Isolated | The child process is killed when the grace passes (`OnStopRequest::KillAfterGrace`, the default). With `OnStopRequest::LeaveToBody` the body stops itself. | The child process is killed at once, with no stop request. | The worker waits for the body, up to `shutdown_wait_limit`. |
+| Isolated | The child process is killed when the grace passes (`OnStopRequest::KillAfterGrace`, the default). With `OnStopRequest::LeaveToBody` the body stops itself. | As after a cancel. With `OnStopRequest::LeaveToBody` the child process is killed 5 s after the timeout. The attempt ends with `TASK_TIMEOUT`. | The worker waits for the body, up to `shutdown_wait_limit`. |
 
 No call waits for a stop request, and a request does not interrupt an `.await`. A body that sleeps, for example for the time of a `Retry-After` header, sleeps in short parts and reads the request between them.
 
@@ -154,7 +154,7 @@ impl Task for RenderReport {
 
 - Shared async: do not block the runtime thread. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`). Put blocking work in a `BlockingTask`.
 - Shared thread: a blocking body cannot be cancelled in place.
-- Isolated: the process is the boundary. An operator cancel kills the child after the cancel grace; a lost claim kills it after the grace, or at once when no grace is set.
+- Isolated: the process is the boundary. An operator cancel or the timeout kills the child after the cancel grace; a lost claim kills it after the grace, or at once when no grace is set.
 - A task body runs in a child process. A child process is the same binary, started again with child arguments. See [Worker Setup](/horsies/rust/workers/worker-setup/).
 
 ## Retry
@@ -256,7 +256,7 @@ The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, 
 | `attempt.origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
 | `attempt.root_origin()` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree, so every attempt in that tree reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app()` | The calls that a body may make (`NoWaitApp`). They never wait for another run. |
-| `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. It gives no outcome. |
+| `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. It gives no outcome. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there. |
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see. It gives no outcome. |
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
 | `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |

@@ -7,11 +7,11 @@
 //!
 //! Up to [`END_BATCH_MAXIMUM`] (64) items execute in one synchronous
 //! `READ COMMITTED` transaction with:
-//! - pre-transaction validation, UTF-8 `error_message` truncation at
-//!   [`ERROR_MESSAGE_MAXIMUM`], and [`ValueCodec`] framing (`CodecRole::Output`
-//!   and `CodecRole::ErrorData`), automatically downgrading oversized results
-//!   to `RESULT_TOO_LARGE` and dropping oversized `error_data` so no single
-//!   item can fail the batch;
+//! - pre-transaction validation, the stored form of each `error_message`
+//!   ([`stored_error_message`]), and [`ValueCodec`] framing
+//!   (`CodecRole::Output` and `CodecRole::ErrorData`), automatically
+//!   ending an attempt with an oversized result or oversized `error_data` with
+//!   `RESULT_TOO_LARGE`, so neither fails the batch;
 //! - global advisory lock order: shared workflow run locks (`LOCK_NS_WORKFLOW_RUN`)
 //!   ascending before exclusive run-limit key locks (`LOCK_NS_LIMIT_KEY`) ascending;
 //! - batched leaf-existence check (`to_regclass`) isolating any missing retention
@@ -30,6 +30,7 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{load_retention_classes_in, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, query_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
@@ -216,6 +217,23 @@ static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "SELECT horsies.horsies_commit_waits_for_replication()",
     &[],
 );
+
+/// Locks the entries of ends that need more than one batch, in the ascending
+/// id order in which every writer of several entries locks them.
+static LOCK_ENTRIES_OF_SEVERAL_BATCHES: TypedStatement = TypedStatement::new(
+    "terminalization_lock_entries_of_several_batches",
+    "SELECT task_run_id \
+     FROM horsies.horsies_attempt_queue \
+     WHERE task_run_id = ANY($1::uuid[]) \
+     ORDER BY task_run_id \
+     FOR UPDATE",
+    &[ParameterType::UuidArray],
+);
+
+/// The SQLSTATE that `horsies_end_task_run_batch` raises for an item whose
+/// error code has no row in `horsies_error_codes`: no registered definition
+/// declares the code. Nothing of the call is written.
+pub(crate) const ERROR_CODE_NOT_REGISTERED_SQLSTATE: &str = "22H02";
 
 /// Retry scheduling fields passed to `horsies_end_task_run` when an attempt
 /// requests a retry.
@@ -512,11 +530,10 @@ pub enum EndTaskRunItemOutcome {
         ended_at: DateTime<Utc>,
         next_attempt: Option<i16>,
         retry_due_at: Option<DateTime<Utc>>,
-        /// True when a `Completed` payload exceeded `stored_value_limit` and was
-        /// recorded as `Failed(RESULT_TOO_LARGE)` instead.
+        /// True when the result or the error data of the attempt exceeded
+        /// `stored_value_limit`: the end is recorded with `RESULT_TOO_LARGE` and
+        /// no retry instead.
         converted_to_result_too_large: bool,
-        /// True when `error_data` exceeded `stored_value_limit` and was dropped.
-        dropped_oversized_error_data: bool,
     },
     /// This caller's own fenced end or retry had already committed in an earlier
     /// transaction (lost-reply reconciliation).
@@ -644,6 +661,44 @@ impl From<RowDecodeError> for TerminalizationError {
     }
 }
 
+impl From<ContractBreach> for TerminalizationError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(BrokerError::ReadContract(breach))
+    }
+}
+
+impl From<TerminalizationError> for BrokerError {
+    /// A broker error keeps its own cause, so a caller still sees whether a
+    /// failed statement may clear. Every other variant is a call that broke
+    /// the contract of the end batch: the same call meets it again.
+    fn from(error: TerminalizationError) -> Self {
+        match error {
+            TerminalizationError::Broker(broker) => broker,
+            other @ (TerminalizationError::BatchTooLarge { .. }
+            | TerminalizationError::DuplicateTaskRunId { .. }
+            | TerminalizationError::MissingFence { .. }
+            | TerminalizationError::FenceTaskRunIdMismatch { .. }
+            | TerminalizationError::MissingSeatEnd { .. }
+            | TerminalizationError::ExitFacts { .. }
+            | TerminalizationError::InvalidErrorCode { .. }
+            | TerminalizationError::RetryDelayOverflow { .. }
+            | TerminalizationError::SuspectCountOutOfRange { .. }
+            | TerminalizationError::ValueCodec { .. }
+            | TerminalizationError::Decode { .. }) => BrokerError::TerminalizationContract(
+                ContractBreach::impossible("the end batch of task runs", other),
+            ),
+        }
+    }
+}
+
+/// The text `message` as the error message column holds it: U+FFFD in place
+/// of each U+0000, which no PostgreSQL text holds, and at most
+/// [`ERROR_MESSAGE_MAXIMUM`] bytes, cut on a character boundary. Pure.
+pub(crate) fn stored_error_message(message: &str) -> String {
+    let storable = message.replace('\0', "\u{FFFD}");
+    truncate_utf8_to_bytes(&storable, ERROR_MESSAGE_MAXIMUM)
+}
+
 /// Truncates `text` on a valid UTF-8 character boundary so its byte length is
 /// at most `max_bytes`.
 pub fn truncate_utf8_to_bytes(text: &str, max_bytes: usize) -> String {
@@ -680,7 +735,6 @@ struct PreparedEndItem {
     key_digest: Option<Uuid>,
     lookup_key_digest: bool,
     converted_to_result_too_large: bool,
-    dropped_oversized_error_data: bool,
 }
 
 fn prepare_items(
@@ -767,7 +821,6 @@ fn prepare_items(
             .unwrap_or_else(|| CodecRoot::task_run(item.task_run_id));
 
         let mut converted_to_result_too_large = false;
-        let mut dropped_oversized_error_data = false;
 
         let (
             outcome,
@@ -838,17 +891,36 @@ fn prepare_items(
                 retry,
             } => {
                 validate_error_code(item.task_run_id, error_code)?;
-                let encoded_err_data = encode_optional_error_data(
+                let encoded_err_data = encode_error_data(
                     codec,
                     item.task_run_id,
                     codec_root,
                     error_data.as_deref(),
                     error_data_limit,
-                    &mut dropped_oversized_error_data,
                 )?;
-                let truncated_msg = error_message
-                    .as_deref()
-                    .map(|m| truncate_utf8_to_bytes(m, ERROR_MESSAGE_MAXIMUM));
+                let (error_code, stored_message, encoded_err_data, retry) = match encoded_err_data {
+                    EncodedErrorData::NotGiven => (
+                        error_code.clone(),
+                        error_message.as_deref().map(stored_error_message),
+                        None,
+                        retry.as_ref(),
+                    ),
+                    EncodedErrorData::Stored(encoded) => (
+                        error_code.clone(),
+                        error_message.as_deref().map(stored_error_message),
+                        Some(encoded),
+                        retry.as_ref(),
+                    ),
+                    EncodedErrorData::OverLimit(size) => {
+                        converted_to_result_too_large = true;
+                        (
+                            BuiltInCode::ResultTooLarge.as_str().to_owned(),
+                            Some(size.message_of(error_code)),
+                            None,
+                            None,
+                        )
+                    }
+                };
                 let (do_retry, delay_us, route_id, suspect) = match retry {
                     Some(r) => {
                         if let Some(s) = r.next_suspect_count {
@@ -870,8 +942,8 @@ fn prepare_items(
                 };
                 (
                     RunEndKind::Failed.to_db_code(),
-                    Some(error_code.clone()),
-                    truncated_msg,
+                    Some(error_code),
+                    stored_message,
                     None,
                     encoded_err_data,
                     do_retry,
@@ -886,21 +958,37 @@ fn prepare_items(
                 error_data,
             } => {
                 validate_error_code(item.task_run_id, error_code)?;
-                let encoded_err_data = encode_optional_error_data(
+                let encoded_err_data = encode_error_data(
                     codec,
                     item.task_run_id,
                     codec_root,
                     error_data.as_deref(),
                     error_data_limit,
-                    &mut dropped_oversized_error_data,
                 )?;
-                let truncated_msg = error_message
-                    .as_deref()
-                    .map(|m| truncate_utf8_to_bytes(m, ERROR_MESSAGE_MAXIMUM));
+                let (error_code, stored_message, encoded_err_data) = match encoded_err_data {
+                    EncodedErrorData::NotGiven => (
+                        error_code.clone(),
+                        error_message.as_deref().map(stored_error_message),
+                        None,
+                    ),
+                    EncodedErrorData::Stored(encoded) => (
+                        error_code.clone(),
+                        error_message.as_deref().map(stored_error_message),
+                        Some(encoded),
+                    ),
+                    EncodedErrorData::OverLimit(size) => {
+                        converted_to_result_too_large = true;
+                        (
+                            BuiltInCode::ResultTooLarge.as_str().to_owned(),
+                            Some(size.message_of(error_code)),
+                            None,
+                        )
+                    }
+                };
                 (
                     RunEndKind::Cancelled.to_db_code(),
-                    Some(error_code.clone()),
-                    truncated_msg,
+                    Some(error_code),
+                    stored_message,
                     None,
                     encoded_err_data,
                     false,
@@ -914,13 +1002,11 @@ fn prepare_items(
                 error_message,
             } => {
                 validate_error_code(item.task_run_id, error_code)?;
-                let truncated_msg = error_message
-                    .as_deref()
-                    .map(|m| truncate_utf8_to_bytes(m, ERROR_MESSAGE_MAXIMUM));
+                let stored_message = error_message.as_deref().map(stored_error_message);
                 (
                     RunEndKind::DeadlinePassed.to_db_code(),
                     Some(error_code.clone()),
-                    truncated_msg,
+                    stored_message,
                     None,
                     None,
                     false,
@@ -954,7 +1040,6 @@ fn prepare_items(
             key_digest: item.key_digest,
             lookup_key_digest: !item.key_digest_known && item.key_digest.is_none(),
             converted_to_result_too_large,
-            dropped_oversized_error_data,
         });
     }
 
@@ -971,23 +1056,56 @@ fn validate_error_code(task_run_id: Uuid, code: &str) -> Result<(), Terminalizat
     Ok(())
 }
 
-fn encode_optional_error_data(
+/// The size of error data whose stored form is over the limit of a stored value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ErrorDataOverLimit {
+    pub(crate) actual_bytes: usize,
+    pub(crate) limit_bytes: usize,
+}
+
+impl ErrorDataOverLimit {
+    /// The message of the end `RESULT_TOO_LARGE` that replaces the error
+    /// `error_code`: it names that error, whose data is not stored. Pure.
+    pub(crate) fn message_of(self, error_code: &str) -> String {
+        let Self {
+            actual_bytes,
+            limit_bytes,
+        } = self;
+        format!(
+            "the data of the error {error_code} ({actual_bytes} bytes) exceeded the stored value \
+             limit of {limit_bytes} bytes"
+        )
+    }
+}
+
+/// The error data of an end, for its row.
+enum EncodedErrorData {
+    NotGiven,
+    Stored(Vec<u8>),
+    OverLimit(ErrorDataOverLimit),
+}
+
+/// The stored form of the error data `plain`. Calls the codec.
+///
+/// Errors: the refusal of the codec for another cause than the size.
+fn encode_error_data(
     codec: Option<&dyn ValueCodec>,
     task_run_id: Uuid,
     codec_root: CodecRoot,
     plain: Option<&[u8]>,
     effective_limit: usize,
-    dropped_flag: &mut bool,
-) -> Result<Option<Vec<u8>>, TerminalizationError> {
+) -> Result<EncodedErrorData, TerminalizationError> {
     let Some(bytes) = plain else {
-        return Ok(None);
+        return Ok(EncodedErrorData::NotGiven);
     };
     let ctx = CodecContext::new(CodecRole::ErrorData, codec_root);
     match encode_stored_bytes(codec, bytes, &ctx, Some(effective_limit)) {
-        Ok(encoded) => Ok(Some(encoded)),
-        Err(ValueCodecError::StoredSizeExceeded { .. }) => {
-            *dropped_flag = true;
-            Ok(None)
+        Ok(encoded) => Ok(EncodedErrorData::Stored(encoded)),
+        Err(ValueCodecError::StoredSizeExceeded { actual, limit, .. }) => {
+            Ok(EncodedErrorData::OverLimit(ErrorDataOverLimit {
+                actual_bytes: actual,
+                limit_bytes: limit,
+            }))
         }
         Err(source) => Err(TerminalizationError::ValueCodec {
             task_run_id,
@@ -1251,21 +1369,20 @@ pub async fn end_task_run_batch_in_tx(
 
         let rows = query_in(tx, log, &stmt, deadline).await?;
         if rows.len() != len {
-            return Err(TerminalizationError::Broker(
-                BrokerError::HistoryReadContract(format!(
-                    "horsies_end_task_run_batch returned {} rows for {} items",
-                    rows.len(),
-                    len
-                )),
-            ));
+            return Err(ContractBreach::impossible(
+                "horsies_end_task_run_batch",
+                format!("it answered {} rows for {len} items", rows.len()),
+            )
+            .into());
         }
 
         for row in &rows {
             let task_run_id: Uuid = column(row, &CALL_END_TASK_RUN_BATCH, "task_run_id")?;
             let item = by_id.get(&task_run_id).copied().ok_or_else(|| {
-                TerminalizationError::Broker(BrokerError::HistoryReadContract(format!(
-                    "horsies_end_task_run_batch returned unexpected task_run_id {task_run_id}"
-                )))
+                ContractBreach::impossible(
+                    "horsies_end_task_run_batch",
+                    format!("it answered task run {task_run_id}, which no item names"),
+                )
             })?;
             let decoded = AttemptEndOutcome::decode_row(row).map_err(|source| {
                 TerminalizationError::Decode {
@@ -1286,7 +1403,6 @@ pub async fn end_task_run_batch_in_tx(
                         next_attempt,
                         retry_due_at,
                         converted_to_result_too_large: item.converted_to_result_too_large,
-                        dropped_oversized_error_data: item.dropped_oversized_error_data,
                     }
                 }
                 AttemptEndOutcome::AlreadyApplied {
@@ -1314,24 +1430,25 @@ pub async fn end_task_run_batch_in_tx(
                 .insert(item.input_index, (item.task_run_id, outcome))
                 .is_some()
             {
-                return Err(TerminalizationError::Broker(
-                    BrokerError::HistoryReadContract(format!(
-                        "horsies_end_task_run_batch returned duplicate row for task_run_id {}",
-                        item.task_run_id
-                    )),
-                ));
+                return Err(ContractBreach::impossible(
+                    "horsies_end_task_run_batch",
+                    format!("it answered task run {} twice", item.task_run_id),
+                )
+                .into());
             }
         }
     }
 
     if indexed_results.len() != items.len() {
-        return Err(TerminalizationError::Broker(
-            BrokerError::HistoryReadContract(format!(
-                "horsies_end_task_run_batch answered {} distinct items for {} inputs",
+        return Err(ContractBreach::impossible(
+            "horsies_end_task_run_batch",
+            format!(
+                "it answered {} distinct items of {}",
                 indexed_results.len(),
                 items.len()
-            )),
-        ));
+            ),
+        )
+        .into());
     }
 
     if waited_for_replication {
@@ -1349,6 +1466,54 @@ pub async fn end_task_run_batch_in_tx(
         emitted_notices,
         waited_for_replication,
     })
+}
+
+/// Ends any number of task runs in the caller's transaction: at most
+/// [`END_BATCH_MAXIMUM`] of them as one batch ([`end_task_run_batch_in_tx`]),
+/// more of them as several batches in ascending task run id order. The
+/// answer holds every item in the order of `items`.
+///
+/// The caller holds the limit key locks of every item before the call, so no
+/// batch takes a key lock below one of an earlier batch. Several batches
+/// lock every entry before the first one: a batch gives queue permits back
+/// after its entries are locked, so the entry locks of a later batch would
+/// else come after a permit row, against the order of every other writer.
+///
+/// Errors: as [`end_task_run_batch_in_tx`]. The writes of the batches before
+/// the failed one are in the transaction, so the caller rolls it back.
+pub(crate) async fn end_task_runs_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    items: &[EndTaskRunItem],
+    options: EndBatchOptions,
+    deadline: WorkDeadline,
+) -> Result<EndTaskRunBatchOutcome, TerminalizationError> {
+    if items.len() <= END_BATCH_MAXIMUM {
+        return end_task_run_batch_in_tx(tx, log, codec, items, options, deadline).await;
+    }
+    let mut ascending = items.to_vec();
+    ascending.sort_by_key(|item| item.task_run_id);
+    let ids: Vec<Uuid> = ascending.iter().map(|item| item.task_run_id).collect();
+    let lock = LOCK_ENTRIES_OF_SEVERAL_BATCHES.bind().value(&ids).finish();
+    let _locked_rows = query_in(tx, log, &lock, deadline).await?;
+
+    let mut ended = EndTaskRunBatchOutcome::default();
+    for batch in ascending.chunks(END_BATCH_MAXIMUM) {
+        let answered = end_task_run_batch_in_tx(tx, log, codec, batch, options, deadline).await?;
+        ended.results.extend(answered.results);
+        ended.emitted_notices |= answered.emitted_notices;
+        ended.waited_for_replication |= answered.waited_for_replication;
+    }
+    let place_of: HashMap<Uuid, usize> = items
+        .iter()
+        .enumerate()
+        .map(|(place, item)| (item.task_run_id, place))
+        .collect();
+    ended
+        .results
+        .sort_by_key(|(task_run_id, _)| place_of.get(task_run_id).copied());
+    Ok(ended)
 }
 
 /// Executes a unified end batch (up to [`END_BATCH_MAXIMUM`] = 64 items) in one
@@ -1426,9 +1591,10 @@ pub async fn end_task_run(
     )
     .await?;
     let (_, outcome) = batch.results.pop().ok_or_else(|| {
-        TerminalizationError::Broker(BrokerError::HistoryReadContract(
-            "end_task_run_batch returned empty results for single-item call".to_owned(),
-        ))
+        ContractBreach::impossible(
+            format!("the end of task run {}", item.task_run_id),
+            "its batch of one item answered no outcome",
+        )
     })?;
     Ok(outcome)
 }
@@ -1469,18 +1635,17 @@ pub(crate) async fn end_direct_step_task_in_tx(
     deadline: WorkDeadline,
 ) -> Result<EndTaskRunItemOutcome, TerminalizationError> {
     if !matches!(item.invocation, 2 | 3) {
-        return Err(TerminalizationError::Broker(
-            BrokerError::HistoryReadContract(format!(
-                "invalid direct step invocation {} for task {}",
-                item.invocation, item.task_run_id
-            )),
-        ));
+        return Err(ContractBreach::impossible(
+            format!("the end of the direct step task run {}", item.task_run_id),
+            format!(
+                "it names the invocation {}, which is neither inline (2) nor database (3)",
+                item.invocation
+            ),
+        )
+        .into());
     }
 
-    let truncated_msg = item
-        .error_message
-        .as_deref()
-        .map(|m| truncate_utf8_to_bytes(m, ERROR_MESSAGE_MAXIMUM));
+    let stored_message = item.error_message.as_deref().map(stored_error_message);
 
     let retry_flag = item.retry.is_some();
     let retry_delay_us = item
@@ -1502,7 +1667,7 @@ pub(crate) async fn end_direct_step_task_in_tx(
     let exit_kinds = vec![exit_kind];
     let exit_values = vec![exit_value];
     let error_codes = vec![item.error_code.as_deref()];
-    let error_messages = vec![truncated_msg.as_deref()];
+    let error_messages = vec![stored_message.as_deref()];
     let results: Vec<Option<&[u8]>> = vec![None];
     let error_datas = vec![item.error_data.as_deref()];
     let retries = vec![retry_flag];
@@ -1550,9 +1715,10 @@ pub(crate) async fn end_direct_step_task_in_tx(
 
     let rows = query_in(tx, log, &stmt, deadline).await?;
     let row = rows.first().ok_or_else(|| {
-        TerminalizationError::Broker(BrokerError::HistoryReadContract(
-            "horsies_end_task_run_batch returned empty rows for direct step end".to_owned(),
-        ))
+        ContractBreach::impossible(
+            format!("the end of the direct step task run {}", item.task_run_id),
+            "horsies_end_task_run_batch answered no row",
+        )
     })?;
     let decoded =
         AttemptEndOutcome::decode_row(row).map_err(|source| TerminalizationError::Decode {
@@ -1570,7 +1736,6 @@ pub(crate) async fn end_direct_step_task_in_tx(
             next_attempt,
             retry_due_at,
             converted_to_result_too_large: false,
-            dropped_oversized_error_data: false,
         },
         AttemptEndOutcome::AlreadyApplied {
             ended_at,
@@ -1952,11 +2117,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn oversized_result_downgrades_to_result_too_large_and_oversized_error_data_drops() {
+    async fn an_oversized_result_and_oversized_error_data_end_result_too_large_and_are_not_retried()
+    {
         let fx = TaskSendFixture::new().await;
         seed_error_codes(&fx).await;
         let f0 = send_and_begin(&fx, "big-res", 1, None, None).await;
-        let f1 = send_and_begin(&fx, "big-err", 1, None, None).await;
+        let f1 = send_and_begin(&fx, "big-err", 3, None, None).await;
 
         let items = vec![
             EndTaskRunItem::worker_completed(f0, fx.period_14d_class, Some(vec![b'A'; 512])),
@@ -1966,9 +2132,13 @@ mod tests {
                 SeatEndCode::BodyEnded,
                 None,
                 "CUSTOM_TRANSIENT",
-                Some("x".repeat(ERROR_MESSAGE_MAXIMUM + 50)),
+                Some("the import failed".to_owned()),
                 Some(vec![b'B'; 512]),
-                None,
+                Some(EndTaskRunRetry {
+                    delay: Duration::ZERO,
+                    retry_route_id: None,
+                    next_suspect_count: None,
+                }),
             ),
         ];
 
@@ -1980,48 +2150,77 @@ mod tests {
             .await
             .expect("batch succeeds despite oversized payloads");
 
-        assert!(matches!(
-            batch.results[0].1,
-            EndTaskRunItemOutcome::Applied {
-                converted_to_result_too_large: true,
-                ..
-            }
-        ));
-        assert!(matches!(
-            batch.results[1].1,
-            EndTaskRunItemOutcome::Applied {
-                dropped_oversized_error_data: true,
-                ..
-            }
-        ));
+        for (_, outcome) in &batch.results {
+            assert!(
+                matches!(
+                    outcome,
+                    EndTaskRunItemOutcome::Applied {
+                        converted_to_result_too_large: true,
+                        next_attempt: None,
+                        ..
+                    }
+                ),
+                "{outcome:?}"
+            );
+        }
+        for (fence, words) in [
+            (f0, "task output (513 bytes)"),
+            (f1, "the data of the error CUSTOM_TRANSIENT (513 bytes)"),
+        ] {
+            let (outcome, code, message, has_value): (i16, String, String, bool) = sql::query_as(
+                "SELECT e.outcome, c.code, e.error_message, \
+                        e.result IS NOT NULL OR e.error_data IS NOT NULL \
+                 FROM horsies.horsies_task_run_ends e \
+                 JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
+                 WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
+            )
+            .bind(fence.task_run_id)
+            .bind(fx.period_14d_class)
+            .fetch_one(&fx.pool)
+            .await
+            .unwrap();
+            assert_eq!(
+                (outcome, code.as_str(), has_value),
+                (RunEndKind::Failed.to_db_code(), "RESULT_TOO_LARGE", false)
+            );
+            assert!(message.contains(words), "{message}");
+        }
+    }
 
-        let (outcome_code, err_code, res_opt): (i16, String, Option<Vec<u8>>) = sql::query_as(
-            "SELECT e.outcome, c.code, e.result \
-             FROM horsies.horsies_task_run_ends e \
-             JOIN horsies.horsies_error_codes c ON c.error_code_id = e.error_code_id \
-             WHERE e.task_run_id = $1 AND e.retention_class_id = $2",
+    #[tokio::test]
+    async fn a_message_above_its_bound_is_stored_cut_to_the_bound() {
+        let fx = TaskSendFixture::new().await;
+        seed_error_codes(&fx).await;
+        let fence = send_and_begin(&fx, "long-message", 1, None, None).await;
+        let item = EndTaskRunItem::worker_failed(
+            fence,
+            fx.period_14d_class,
+            SeatEndCode::BodyEnded,
+            None,
+            "CUSTOM_TRANSIENT",
+            Some("x".repeat(ERROR_MESSAGE_MAXIMUM + 50)),
+            None,
+            None,
+        );
+        let _ended = end_task_run(
+            &fx.core,
+            StatementLog::Off,
+            None,
+            &item,
+            EndBatchOptions::default(),
+            None,
         )
-        .bind(f0.task_run_id)
-        .bind(fx.period_14d_class)
+        .await
+        .expect("the end");
+        let bytes: i32 = sql::query_scalar(
+            "SELECT octet_length(error_message) FROM horsies.horsies_task_run_ends \
+             WHERE task_run_id = $1",
+        )
+        .bind(fence.task_run_id)
         .fetch_one(&fx.pool)
         .await
         .unwrap();
-        assert_eq!(outcome_code, RunEndKind::Failed.to_db_code());
-        assert_eq!(err_code, "RESULT_TOO_LARGE");
-        assert!(res_opt.is_none());
-
-        let (msg_len, err_data): (i32, Option<Vec<u8>>) = sql::query_as(
-            "SELECT octet_length(error_message), error_data \
-             FROM horsies.horsies_task_run_ends \
-             WHERE task_run_id = $1 AND retention_class_id = $2",
-        )
-        .bind(f1.task_run_id)
-        .bind(fx.period_14d_class)
-        .fetch_one(&fx.pool)
-        .await
-        .unwrap();
-        assert_eq!(msg_len, ERROR_MESSAGE_MAXIMUM as i32);
-        assert!(err_data.is_none());
+        assert_eq!(bytes, ERROR_MESSAGE_MAXIMUM as i32);
     }
 
     /// Every code that a task end can carry is registered by a worker
@@ -3127,5 +3326,29 @@ mod tests {
             validate_error_code(run, ""),
             Err(TerminalizationError::InvalidErrorCode { .. })
         ));
+    }
+
+    /// The error of a failed end write says whether it may clear: a failed
+    /// statement keeps its class, and a call that broke the contract of the
+    /// end batch keeps its text and never clears.
+    #[test]
+    fn a_failed_end_write_keeps_the_class_of_its_cause() {
+        let lost = StatementFailure::NotSent {
+            statement: "end",
+            cause: crate::db::NotSentCause::ConnectionClosed,
+        };
+        assert!(BrokerError::from(TerminalizationError::from(lost)).is_retryable());
+
+        let broken = TerminalizationError::DuplicateTaskRunId {
+            task_run_id: Uuid::nil(),
+        };
+        let text = broken.to_string();
+        let error = BrokerError::from(broken);
+        assert!(!error.is_retryable());
+        assert!(
+            matches!(&error, BrokerError::TerminalizationContract(breach)
+                if breach.to_string().ends_with(&text)),
+            "{error}"
+        );
     }
 }

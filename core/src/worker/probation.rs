@@ -21,6 +21,9 @@
 //!   does not blame immediately (`SeatEndCode::LostInReusedChildProcess`,
 //!   `ended_how = 16`); its next retry runs alone in a fresh isolated child
 //!   (`occupants_done == 0`) to confirm guilt or clear probation.
+//! - An occupant that died beside stuck occupants was not alone: in a fresh
+//!   child it is a suspect (`ended_how = 11`), in a reused child it is
+//!   confirmed as above (`ended_how = 16`). It is never blamed.
 
 use std::collections::BTreeMap;
 
@@ -117,6 +120,19 @@ pub struct ChildOccupantFacts {
     pub own_timeout_passed: bool,
 }
 
+/// What held the event loop of a child that was killed because its loop did
+/// not turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockedLoopCulprit {
+    /// This task run, or the wake-up of this workflow run. It is not always an
+    /// occupant of the exit: a run whose body had returned, or whose claim was
+    /// lost, has an end of its own. Every occupant of the exit but the culprit
+    /// is its neighbour.
+    Named(Uuid),
+    /// The child named no run in flight: the kill is an unexplained death.
+    Unknown,
+}
+
 /// Cause of a child process exit or kill fed into [`classify_child_exit`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildExitTrigger {
@@ -124,7 +140,7 @@ pub enum ChildExitTrigger {
     UnexpectedDeath { exit_facts: ExitFacts },
     /// Blocked event loop kill on a shared async child.
     BlockedEventLoop {
-        culprit: Option<Uuid>,
+        culprit: BlockedLoopCulprit,
         exit_facts: ExitFacts,
     },
     /// Draining child kill (only stuck occupants remained, or `max_drain_time` elapsed).
@@ -269,7 +285,7 @@ pub fn classify_child_exit(
     trigger: ChildExitTrigger,
     occupants: &[ChildOccupantFacts],
 ) -> ChildExitClassification {
-    let scope = ExitScope::of(trigger, occupants, &[]);
+    let scope = ExitScope::of(occupants, &[]);
     classify_attempts_in(scope, execution_mode, occupants_done, trigger, occupants)
 }
 
@@ -278,21 +294,16 @@ pub fn classify_child_exit(
 /// wake-ups at once, and the rules count the occupants of both kinds.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExitScope {
+    /// The occupants of the exit, of both kinds.
+    pub occupants: usize,
     /// The occupants of the exit that were not stuck, of both kinds.
     pub non_stuck: usize,
-    /// Whether the culprit that a blocked event loop names is an occupant
-    /// of the exit, of either kind.
-    pub culprit_in_exit: bool,
 }
 
 impl ExitScope {
-    /// The scope of an exit by `trigger` whose occupants are `attempts` and
-    /// `wake_ups`. Pure.
-    pub fn of(
-        trigger: ChildExitTrigger,
-        attempts: &[ChildOccupantFacts],
-        wake_ups: &[WakeUpOccupantFacts],
-    ) -> Self {
+    /// The scope of an exit whose occupants are `attempts` and `wake_ups`.
+    /// Pure.
+    pub fn of(attempts: &[ChildOccupantFacts], wake_ups: &[WakeUpOccupantFacts]) -> Self {
         let non_stuck = attempts
             .iter()
             .filter(|occupant| !occupant.is_stuck)
@@ -303,28 +314,21 @@ impl ExitScope {
                     .filter(|occupant| !occupant.is_stuck)
                     .count(),
             );
-        let culprit_in_exit = match trigger {
-            ChildExitTrigger::BlockedEventLoop {
-                culprit: Some(culprit),
-                ..
-            } => {
-                attempts
-                    .iter()
-                    .any(|occupant| occupant.task_run_id == culprit)
-                    || wake_ups
-                        .iter()
-                        .any(|occupant| occupant.workflow_run_id == culprit)
-            }
-            ChildExitTrigger::BlockedEventLoop { culprit: None, .. }
-            | ChildExitTrigger::UnexpectedDeath { .. }
-            | ChildExitTrigger::SeatLeaseExpired { .. }
-            | ChildExitTrigger::WorkerShutdown { .. }
-            | ChildExitTrigger::SeatDefect { .. }
-            | ChildExitTrigger::DrainingKill { .. } => false,
-        };
         Self {
+            occupants: attempts.len().saturating_add(wake_ups.len()),
             non_stuck,
-            culprit_in_exit,
+        }
+    }
+
+    /// The seat end of the one occupant that was not stuck when a child died
+    /// with no named culprit, after `occupants_done` earlier occupants. Only
+    /// the occupant that was alone in a fresh child is a certain culprit
+    /// ([`SeatEndCode::CrashedAloneInFreshChildProcess`], blamed). Pure.
+    const fn end_of_lone_non_stuck(self, occupants_done: u64) -> SeatEndCode {
+        match (occupants_done, self.occupants) {
+            (0, 0 | 1) => SeatEndCode::CrashedAloneInFreshChildProcess,
+            (0, 2..) => SeatEndCode::LostWithSharedChildProcess,
+            (1.., _) => SeatEndCode::LostInReusedChildProcess,
         }
     }
 }
@@ -343,8 +347,8 @@ pub struct MixedExitClassification {
 /// task attempts and wake-ups, by the rules of [`classify_child_exit`] and
 /// the wake-up rules over the occupants of both kinds: an
 /// unexplained death of 2 or more non-stuck occupants makes every one of
-/// them a suspect with one incident; a blocked loop names its culprit among
-/// both kinds, and every other occupant is its neighbour. Pure.
+/// them a suspect with one incident; a blocked loop names its culprit of
+/// either kind, and every other occupant is its neighbour. Pure.
 pub fn classify_child_exit_with_wake_ups(
     execution_mode: ExecutionMode,
     occupants_done: u64,
@@ -352,7 +356,7 @@ pub fn classify_child_exit_with_wake_ups(
     attempts: &[ChildOccupantFacts],
     wake_ups: &[WakeUpOccupantFacts],
 ) -> MixedExitClassification {
-    let scope = ExitScope::of(trigger, attempts, wake_ups);
+    let scope = ExitScope::of(attempts, wake_ups);
     let of_attempts =
         classify_attempts_in(scope, execution_mode, occupants_done, trigger, attempts);
     let of_wake_ups =
@@ -436,9 +440,9 @@ fn classify_attempts_in(
             }
         }
         ChildExitTrigger::BlockedEventLoop {
-            culprit: Some(culprit_id),
+            culprit: BlockedLoopCulprit::Named(culprit_id),
             exit_facts,
-        } if scope.culprit_in_exit => {
+        } => {
             let verdicts = occupants
                 .iter()
                 .map(|occ| {
@@ -464,7 +468,7 @@ fn classify_attempts_in(
             }
         }
         ChildExitTrigger::BlockedEventLoop {
-            culprit: _,
+            culprit: BlockedLoopCulprit::Unknown,
             exit_facts,
         }
         | ChildExitTrigger::UnexpectedDeath { exit_facts } => {
@@ -524,28 +528,16 @@ fn classify_unexplained_death(
         return ChildExitClassification { verdicts, incident };
     }
 
-    // 0 or 1 non-stuck occupant (isolated child or lone non-stuck occupant in shared child):
-    // - Fresh child (occupants_done == 0): certain culprit -> blamed (code 8).
-    // - Reused child (occupants_done >= 1): not blamed -> fresh confirmation (code 16).
+    // 0 or 1 non-stuck occupant: an isolated child, or a shared child whose
+    // other occupants, if any, were stuck.
+    let lone_end = scope.end_of_lone_non_stuck(occupants_done);
     let verdicts = occupants
         .iter()
         .map(|occ| {
             if occ.is_stuck {
                 make_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
-            } else if occupants_done == 0 {
-                make_verdict(
-                    occ,
-                    SeatEndCode::CrashedAloneInFreshChildProcess,
-                    exit_facts,
-                    true,
-                )
             } else {
-                make_verdict(
-                    occ,
-                    SeatEndCode::LostInReusedChildProcess,
-                    exit_facts,
-                    false,
-                )
+                make_verdict(occ, lone_end, exit_facts, lone_end.is_blamed())
             }
         })
         .collect();
@@ -766,12 +758,6 @@ pub enum WakeUpProbationRouting {
     IsolatedForLife { next_suspect_count: u8 },
 }
 
-impl WakeUpProbationRouting {
-    pub const fn uses_isolated_route(self) -> bool {
-        !matches!(self, Self::DeclaredRoute { .. })
-    }
-}
-
 /// Computes the deterministic solo-at-once probation transition for a workflow
 /// wake-up ending with `seat_end`. Pure.
 pub const fn decide_wake_up_probation(
@@ -850,7 +836,9 @@ pub const fn decide_wake_up_probation(
         | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
         | SeatEndCode::StoredInputUnreadable
         | SeatEndCode::SeatOccupantLeaseExpired
-        | SeatEndCode::SeatDefect => {
+        | SeatEndCode::SeatDefect
+        | SeatEndCode::DatabaseCallFailed
+        | SeatEndCode::InlineStepStoppedByDatabaseFailure => {
             if already_isolated {
                 WakeUpProbationRouting::IsolatedForLife {
                     next_suspect_count: clamped,
@@ -941,9 +929,9 @@ fn classify_wake_ups_in(
             }
         }
         ChildExitTrigger::BlockedEventLoop {
-            culprit: Some(culprit_id),
+            culprit: BlockedLoopCulprit::Named(culprit_id),
             exit_facts,
-        } if scope.culprit_in_exit => {
+        } => {
             let verdicts = occupants
                 .iter()
                 .map(|occ| {
@@ -979,7 +967,7 @@ fn classify_wake_ups_in(
             }
         }
         ChildExitTrigger::BlockedEventLoop {
-            culprit: _,
+            culprit: BlockedLoopCulprit::Unknown,
             exit_facts,
         }
         | ChildExitTrigger::UnexpectedDeath { exit_facts } => classify_unexplained_wake_up_death(
@@ -1043,25 +1031,14 @@ fn classify_unexplained_wake_up_death(
         return WakeUpExitClassification { verdicts, incident };
     }
 
+    let lone_end = scope.end_of_lone_non_stuck(occupants_done);
     let verdicts = occupants
         .iter()
         .map(|occ| {
             if occ.is_stuck {
                 make_wake_up_verdict(occ, SeatEndCode::StuckChildKilled, exit_facts, true)
-            } else if occupants_done == 0 {
-                make_wake_up_verdict(
-                    occ,
-                    SeatEndCode::CrashedAloneInFreshChildProcess,
-                    exit_facts,
-                    true,
-                )
             } else {
-                make_wake_up_verdict(
-                    occ,
-                    SeatEndCode::LostInReusedChildProcess,
-                    exit_facts,
-                    false,
-                )
+                make_wake_up_verdict(occ, lone_end, exit_facts, lone_end.is_blamed())
             }
         })
         .collect();
@@ -1237,7 +1214,7 @@ mod tests {
         assert_eq!(alone.incident, None);
 
         let blocked = ChildExitTrigger::BlockedEventLoop {
-            culprit: Some(Uuid::from_u128(1)),
+            culprit: BlockedLoopCulprit::Named(Uuid::from_u128(1)),
             exit_facts: sigkill,
         };
         let mixed = classify_child_exit_with_wake_ups(
@@ -1256,6 +1233,112 @@ mod tests {
             SeatEndCode::KilledAsNeighbourOfBlockedLoop
         );
         assert_eq!(mixed.incident, None);
+    }
+
+    /// The run that held the blocked loop has an end of its own, so it is no
+    /// occupant of the exit. The child named it, so the culprit is known: the
+    /// attempts and the wake-ups beside it are its neighbours, with no blame,
+    /// no suspect count and no incident. Only an unknown culprit makes them
+    /// suspects.
+    #[test]
+    fn the_neighbours_of_a_named_culprit_with_an_end_of_its_own_are_no_suspects() {
+        let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).unwrap();
+        let attempts = [sample_occ(2, 10, "task", 0)];
+        let wake_ups = [sample_wake_up(3)];
+        let exit_by = |culprit| {
+            classify_child_exit_with_wake_ups(
+                ExecutionMode::SharedAsync,
+                1,
+                ChildExitTrigger::BlockedEventLoop {
+                    culprit,
+                    exit_facts: sigkill,
+                },
+                &attempts,
+                &wake_ups,
+            )
+        };
+
+        let named = exit_by(BlockedLoopCulprit::Named(Uuid::from_u128(1)));
+        assert_eq!(
+            named.attempts[0].seat_end,
+            SeatEndCode::KilledAsNeighbourOfBlockedLoop,
+            "the attempt beside the named culprit"
+        );
+        assert_eq!(
+            named.wake_ups[0].seat_end,
+            SeatEndCode::KilledAsNeighbourOfBlockedLoop,
+            "the wake-up beside the named culprit"
+        );
+        assert!(!named.attempts[0].blamed && !named.wake_ups[0].blamed);
+        assert_eq!(named.incident, None);
+
+        let unknown = exit_by(BlockedLoopCulprit::Unknown);
+        assert_eq!(
+            (unknown.attempts[0].seat_end, unknown.wake_ups[0].seat_end),
+            (
+                SeatEndCode::LostWithSharedChildProcess,
+                SeatEndCode::LostWithSharedChildProcess
+            )
+        );
+        assert!(unknown.incident.is_some());
+    }
+
+    /// An occupant that ran beside a stuck occupant was not alone when their
+    /// fresh shared child died: it is a suspect, never blamed for the death,
+    /// whatever the kind of the two occupants. The stuck one keeps its own
+    /// verdict. One suspect owes no incident.
+    #[test]
+    fn a_neighbour_of_a_stuck_occupant_is_not_blamed_for_the_death_of_a_fresh_child() {
+        let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).unwrap();
+        let death = ChildExitTrigger::UnexpectedDeath {
+            exit_facts: sigkill,
+        };
+        let mode = ExecutionMode::SharedThread;
+        let stuck = ChildOccupantFacts {
+            is_stuck: true,
+            ..sample_occ(1, 10, "stuck", 0)
+        };
+        let stuck_wake_up = WakeUpOccupantFacts {
+            is_stuck: true,
+            ..sample_wake_up(1)
+        };
+
+        let attempts = classify_child_exit(
+            mode,
+            0,
+            death,
+            &[stuck.clone(), sample_occ(2, 20, "next", 0)],
+        );
+        assert_eq!(attempts.verdicts[0].seat_end, SeatEndCode::StuckChildKilled);
+        assert_eq!(
+            attempts.verdicts[1].seat_end,
+            SeatEndCode::LostWithSharedChildProcess,
+            "the attempt beside the stuck attempt was not alone"
+        );
+        assert!(!attempts.verdicts[1].blamed);
+        assert_eq!(attempts.incident, None);
+
+        let beside_a_wake_up = classify_child_exit_with_wake_ups(
+            mode,
+            0,
+            death,
+            &[sample_occ(2, 20, "next", 0)],
+            &[stuck_wake_up],
+        );
+        assert_eq!(
+            beside_a_wake_up.attempts[0].seat_end,
+            SeatEndCode::LostWithSharedChildProcess,
+            "the attempt beside the stuck wake-up was not alone"
+        );
+        let beside_an_attempt =
+            classify_child_exit_with_wake_ups(mode, 0, death, &[stuck], &[sample_wake_up(2)]);
+        assert_eq!(
+            beside_an_attempt.wake_ups[0].seat_end,
+            SeatEndCode::LostWithSharedChildProcess,
+            "the wake-up beside the stuck attempt was not alone"
+        );
+        assert!(!beside_an_attempt.wake_ups[0].blamed);
+        assert_eq!(beside_an_attempt.incident, None);
     }
 
     #[test]
@@ -1373,7 +1456,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             2,
             ChildExitTrigger::BlockedEventLoop {
-                culprit: Some(culprit.task_run_id),
+                culprit: BlockedLoopCulprit::Named(culprit.task_run_id),
                 exit_facts: sigkill,
             },
             &[culprit, innocent, timed_out_neighbour],

@@ -324,6 +324,9 @@ pub(crate) enum CommandDecision {
     Apply(Transition),
     AlreadyInTargetState(WorkflowRunState),
     Refuse(CommandRefusal),
+    /// The run is a graph run and the command names a run of a durable
+    /// function. The refusal names the graph, which the facts of the run hold.
+    RefuseGraphRun,
     /// The state of the durable function run allows a version move; the
     /// static facts of the named version decide (`durable::version_move`).
     CheckVersionMove {
@@ -372,7 +375,7 @@ fn decide_move_to_version(
             | RunStanding::Ending { .. }
             | RunStanding::QuarantinedWhileEnding { .. },
             WorkflowForm::Graph,
-        ) => CommandDecision::Refuse(CommandRefusal::VersionMoveOfGraphRun),
+        ) => CommandDecision::RefuseGraphRun,
         (
             RunStanding::Active
             | RunStanding::Paused

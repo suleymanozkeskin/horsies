@@ -5,7 +5,12 @@
 //! facts (`inline_attempt_*`); the superseded attempts hold the earlier
 //! attempts. Between an attempt that a retry superseded and the next attempt,
 //! the step holds no live facts, and the last superseded attempt holds the
-//! time of the next attempt.
+//! time of the next attempt. An attempt that a worker gave back at its stop
+//! leaves no facts at all: the next wake-up of the workflow run runs it.
+//!
+//! One statement reads these parts ([`inline_attempt_sql`]), so they fit each
+//! other also in a `READ COMMITTED` transaction. It also tells whether the run
+//! ended: the caller read no end row before it, in an older snapshot.
 
 #![deny(
     clippy::too_many_lines,
@@ -20,21 +25,17 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::step_values::StepOwner;
-use super::TaskReadError;
-use super::{
-    decode_col, live_attempt_entry, probe_leaf_with_savepoint, probe_with_savepoint, AttemptClaim,
-    LeafQueryOutcome,
-};
+use super::{decode_col, live_attempt_entry, probe_with_savepoint, AttemptClaim, LeafQueryOutcome};
 use crate::broker::claims::{retention_leaf_name, RetentionClassMeta};
-use crate::broker::core_rows::{first_row, query_unnamed_in, StatementLog};
+use crate::broker::contract_breach::ContractBreach;
+use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::core::history::reads::{LiveAttemptFacts, TaskRunAttemptEntry};
 use crate::core::lifecycle::AttemptQueueState;
-use crate::db::{ParameterType, Transaction, WorkDeadline};
+use crate::db::{ParameterType, Row, Transaction, WorkDeadline};
 
-const STEP_LIVE_STATEMENT: &str = "history_reads_inline_attempt_step";
-const SUPERSEDED_LAST_STATEMENT: &str = "history_reads_inline_attempt_last_superseded";
-const WAKE_UP_WORKER_STATEMENT: &str = "history_reads_inline_attempt_wake_up_worker";
+/// The name of the statement that reads the parts of an inline attempt.
+pub(crate) const INLINE_ATTEMPT_STATEMENT: &str = "history_reads_inline_attempt";
 
 /// Where the attempt of an inline step task run is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,6 +51,9 @@ pub(super) enum InlinePhase {
     /// A retry superseded the last attempt; the next attempt is due at
     /// `due_at`.
     WaitingForRetry { due_at: DateTime<Utc> },
+    /// A worker that stopped gave the first attempt back. The next wake-up of
+    /// the workflow run begins it again.
+    GivenBack,
 }
 
 /// The live attempt of an inline step task run.
@@ -57,6 +61,15 @@ pub(super) enum InlinePhase {
 pub(super) struct InlineAttempt {
     pub attempt: i16,
     pub phase: InlinePhase,
+}
+
+/// What an inline step task run shows, after a look that found no end of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InlineLook {
+    /// An attempt runs, or waits for its retry. The run has no end.
+    Attempt(InlineAttempt),
+    /// The run ended after that look: its end row is there now, and stays.
+    Ended,
 }
 
 impl InlineAttempt {
@@ -84,6 +97,14 @@ impl InlineAttempt {
             InlinePhase::WaitingForRetry { due_at } => {
                 (AttemptQueueState::Waiting, due_at, None, None, None, None)
             }
+            InlinePhase::GivenBack => (
+                AttemptQueueState::Waiting,
+                run_due_at,
+                None,
+                None,
+                None,
+                None,
+            ),
         };
         LiveAttemptFacts {
             state,
@@ -92,7 +113,7 @@ impl InlineAttempt {
             attempt: self.attempt,
             claims: match self.phase {
                 InlinePhase::Running { .. } => 1,
-                InlinePhase::WaitingForRetry { .. } => 0,
+                InlinePhase::WaitingForRetry { .. } | InlinePhase::GivenBack => 0,
             },
             suspect_count: 0,
             due_at,
@@ -133,45 +154,67 @@ impl InlineAttempt {
             InlinePhase::Running {
                 worker_id: None, ..
             }
-            | InlinePhase::WaitingForRetry { .. } => None,
+            | InlinePhase::WaitingForRetry { .. }
+            | InlinePhase::GivenBack => None,
         }
     }
 }
 
-fn step_live_sql(steps_leaf: &str) -> String {
+/// The leaves that hold the parts of an inline attempt.
+struct InlineAttemptLeaves {
+    steps: String,
+    superseded: String,
+    ends: String,
+}
+
+/// The live facts of the step `$2` of the workflow run `$1`, the last
+/// superseded attempt of its task run `$4`, the worker of the wake-up that
+/// began the live attempt while that wake-up holds its claim, whether the task
+/// run ended, and whether the step is open (state 3, started).
+fn inline_attempt_sql(leaves: &InlineAttemptLeaves) -> String {
     format!(
         "SELECT s.inline_attempt_claimed_at, s.inline_attempt_began_at, \
-                s.inline_attempt_claim_generation \
-         FROM horsies.{steps_leaf} s \
-         WHERE s.workflow_run_id = $1 AND s.step_seq = $2 AND s.retention_class_id = $3"
+                s.inline_attempt_claim_generation, \
+                a.attempt AS last_superseded_attempt, a.retry_due_at, \
+                w.worker_id AS wake_up_worker_id, \
+                EXISTS ( \
+                    SELECT 1 FROM horsies.{ends} e \
+                    WHERE e.task_run_id = $4 AND e.retention_class_id = $3 \
+                ) AS ended, \
+                s.state = 3 AS step_is_open \
+         FROM horsies.{steps} s \
+         LEFT JOIN LATERAL ( \
+             SELECT l.attempt, l.retry_due_at FROM horsies.{superseded} l \
+             WHERE l.task_run_id = $4 AND l.retention_class_id = $3 \
+             ORDER BY l.attempt DESC LIMIT 1 \
+         ) a ON true \
+         LEFT JOIN horsies.horsies_wake_up_queue w \
+           ON w.workflow_run_id = s.workflow_run_id \
+          AND w.claim_generation = s.inline_attempt_claim_generation \
+         WHERE s.workflow_run_id = $1 AND s.step_seq = $2 AND s.retention_class_id = $3",
+        steps = leaves.steps,
+        superseded = leaves.superseded,
+        ends = leaves.ends,
     )
 }
 
-fn last_superseded_sql(superseded_leaf: &str) -> String {
-    format!(
-        "SELECT s.attempt, s.retry_due_at \
-         FROM horsies.{superseded_leaf} s \
-         WHERE s.task_run_id = $1 AND s.retention_class_id = $2 \
-         ORDER BY s.attempt DESC LIMIT 1"
+/// The breach of a task run that has no queue row, no end row and no attempt of
+/// an inline step, for `reason`. Pure.
+fn no_attempt_of(task_run_id: Uuid, reason: &str) -> ContractBreach {
+    ContractBreach::impossible(
+        format!("task run {task_run_id}"),
+        format!("it has no attempt queue row and no end row, and {reason}"),
     )
 }
 
-const WAKE_UP_WORKER_SQL: &str = "SELECT worker_id, claim_generation \
-     FROM horsies.horsies_wake_up_queue WHERE workflow_run_id = $1";
-
-fn contract(task_run_id: Uuid, reason: &str) -> TaskReadError {
-    BrokerError::HistoryReadContract(format!(
-        "task run {task_run_id} has no attempt queue row and no end row, and {reason}"
-    ))
-    .into()
-}
-
-/// Reads the live attempt of the inline step task run `task_run_id`, the work
-/// of `owner`, in `tx`. Reads only.
+/// Looks for the live attempt of the inline step task run `task_run_id`, the
+/// work of `owner`, in `tx`. The caller read no queue row and no end row of the
+/// run before. Reads only.
 ///
-/// Errors: a task run with no queue row and no end row whose step holds no
-/// live attempt and no superseded attempt that waits for a retry is a defect
-/// of the stored data (`HistoryReadContract`).
+/// Errors: [`BrokerError::ReadContract`] when the run has neither a live attempt
+/// nor an end. In a `REPEATABLE READ` transaction this is a defect of the stored
+/// data. In a `READ COMMITTED` one the purge can also have deleted the run since
+/// the reads of the caller.
 pub(super) async fn read_inline_attempt_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -180,54 +223,81 @@ pub(super) async fn read_inline_attempt_in(
     class_id: i16,
     meta: RetentionClassMeta,
     deadline: WorkDeadline,
-) -> Result<InlineAttempt, TaskReadError> {
-    let steps_leaf = retention_leaf_name(
-        "horsies_workflow_run_steps",
-        owner.workflow_run_id,
-        class_id,
-        meta,
-    )?;
-    let step_rows = match probe_with_savepoint(
+) -> Result<InlineLook, BrokerError> {
+    let step_leaf = |table: &str| retention_leaf_name(table, owner.workflow_run_id, class_id, meta);
+    let run_leaf = |table: &str| retention_leaf_name(table, task_run_id, class_id, meta);
+    let leaves = InlineAttemptLeaves {
+        steps: step_leaf("horsies_workflow_run_steps")?,
+        superseded: run_leaf("horsies_task_run_superseded_attempts")?,
+        ends: run_leaf("horsies_task_run_ends")?,
+    };
+    let rows = match probe_with_savepoint(
         tx,
         log,
-        STEP_LIVE_STATEMENT,
-        &step_live_sql(&steps_leaf),
+        INLINE_ATTEMPT_STATEMENT,
+        &inline_attempt_sql(&leaves),
         &[
             ParameterType::Uuid,
             ParameterType::Int4,
             ParameterType::Int2,
+            ParameterType::Uuid,
         ],
-        &[&owner.workflow_run_id, &owner.step_seq, &class_id],
+        &[
+            &owner.workflow_run_id,
+            &owner.step_seq,
+            &class_id,
+            &task_run_id,
+        ],
         deadline,
     )
     .await?
     {
         LeafQueryOutcome::Rows(rows) => rows,
         LeafQueryOutcome::MissingLeaf => {
-            return Err(contract(task_run_id, "the leaf of its step does not exist"));
+            let reason = "a leaf of its step or of its attempts does not exist";
+            return Err(no_attempt_of(task_run_id, reason).into());
         }
     };
-    let Some(step) = step_rows.first() else {
-        return Err(contract(task_run_id, "its step has no row"));
-    };
-    let claim_generation: Option<i64> =
-        decode_col(step, STEP_LIVE_STATEMENT, "inline_attempt_claim_generation")?;
-    let superseded = last_superseded_in(tx, log, task_run_id, class_id, meta, deadline).await?;
-    let (last_attempt, retry_due_at) = superseded.unwrap_or((0, None));
+    match rows.first() {
+        Some(row) => inline_attempt_of(task_run_id, row),
+        None => Err(no_attempt_of(task_run_id, "its step has no row").into()),
+    }
+}
+
+/// What the row `row` of [`inline_attempt_sql`] shows. Pure.
+///
+/// Errors: as [`read_inline_attempt_in`].
+fn inline_attempt_of(task_run_id: Uuid, row: &Row) -> Result<InlineLook, BrokerError> {
+    let ended: bool = decode_col(row, INLINE_ATTEMPT_STATEMENT, "ended")?;
+    if ended {
+        return Ok(InlineLook::Ended);
+    }
+    let last_attempt: Option<i16> =
+        decode_col(row, INLINE_ATTEMPT_STATEMENT, "last_superseded_attempt")?;
     let attempt = last_attempt
+        .unwrap_or(0)
         .checked_add(1)
-        .ok_or_else(|| contract(task_run_id, "its attempt number is past the range"))?;
+        .ok_or_else(|| no_attempt_of(task_run_id, "its attempt number is past the range"))?;
+    let claim_generation: Option<i64> = decode_col(
+        row,
+        INLINE_ATTEMPT_STATEMENT,
+        "inline_attempt_claim_generation",
+    )?;
+    let retry_due_at: Option<DateTime<Utc>> =
+        decode_col(row, INLINE_ATTEMPT_STATEMENT, "retry_due_at")?;
     match claim_generation {
         Some(generation) => {
             let claimed_at: Option<DateTime<Utc>> =
-                decode_col(step, STEP_LIVE_STATEMENT, "inline_attempt_claimed_at")?;
+                decode_col(row, INLINE_ATTEMPT_STATEMENT, "inline_attempt_claimed_at")?;
             let began_at: Option<DateTime<Utc>> =
-                decode_col(step, STEP_LIVE_STATEMENT, "inline_attempt_began_at")?;
+                decode_col(row, INLINE_ATTEMPT_STATEMENT, "inline_attempt_began_at")?;
             let (Some(claimed_at), Some(began_at)) = (claimed_at, began_at) else {
-                return Err(contract(task_run_id, "its live attempt facts are partial"));
+                let reason = "its live attempt facts are partial";
+                return Err(no_attempt_of(task_run_id, reason).into());
             };
-            let worker_id = wake_up_worker_in(tx, log, owner, generation, deadline).await?;
-            Ok(InlineAttempt {
+            let worker_id: Option<i32> =
+                decode_col(row, INLINE_ATTEMPT_STATEMENT, "wake_up_worker_id")?;
+            Ok(InlineLook::Attempt(InlineAttempt {
                 attempt,
                 phase: InlinePhase::Running {
                     claimed_at,
@@ -235,91 +305,18 @@ pub(super) async fn read_inline_attempt_in(
                     claim_generation: generation,
                     worker_id,
                 },
-            })
+            }))
         }
-        None => match retry_due_at {
-            Some(due_at) => Ok(InlineAttempt {
-                attempt,
-                phase: InlinePhase::WaitingForRetry { due_at },
-            }),
-            None => Err(contract(
-                task_run_id,
-                "its step holds no live attempt and no attempt that waits for a retry",
-            )),
-        },
-    }
-}
-
-/// The last superseded attempt of the run: its attempt number and the time of
-/// the next attempt.
-async fn last_superseded_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    task_run_id: Uuid,
-    class_id: i16,
-    meta: RetentionClassMeta,
-    deadline: WorkDeadline,
-) -> Result<Option<(i16, Option<DateTime<Utc>>)>, TaskReadError> {
-    let leaf = retention_leaf_name(
-        "horsies_task_run_superseded_attempts",
-        task_run_id,
-        class_id,
-        meta,
-    )?;
-    let outcome = probe_leaf_with_savepoint(
-        tx,
-        log,
-        SUPERSEDED_LAST_STATEMENT,
-        &last_superseded_sql(&leaf),
-        task_run_id,
-        class_id,
-        deadline,
-    )
-    .await?;
-    let rows = match outcome {
-        LeafQueryOutcome::Rows(rows) => rows,
-        LeafQueryOutcome::MissingLeaf => {
-            return Err(contract(
-                task_run_id,
-                "its superseded attempts have no leaf",
-            ));
+        // The step ended, and its task run shows no end: the purge deleted the run.
+        None if !decode_col::<bool>(row, INLINE_ATTEMPT_STATEMENT, "step_is_open")? => {
+            Err(no_attempt_of(task_run_id, "its step has ended").into())
         }
-    };
-    let Some(row) = rows.first() else {
-        return Ok(None);
-    };
-    let attempt: i16 = decode_col(row, SUPERSEDED_LAST_STATEMENT, "attempt")?;
-    let retry_due_at: Option<DateTime<Utc>> =
-        decode_col(row, SUPERSEDED_LAST_STATEMENT, "retry_due_at")?;
-    Ok(Some((attempt, retry_due_at)))
-}
-
-/// The worker of the wake-up of the step's workflow run, when that wake-up is
-/// the one (`generation`) that began the attempt.
-async fn wake_up_worker_in(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    owner: StepOwner,
-    generation: i64,
-    deadline: WorkDeadline,
-) -> Result<Option<i32>, TaskReadError> {
-    let rows = query_unnamed_in(
-        tx,
-        log,
-        WAKE_UP_WORKER_STATEMENT,
-        WAKE_UP_WORKER_SQL,
-        &[ParameterType::Uuid],
-        &[&owner.workflow_run_id],
-        deadline,
-    )
-    .await
-    .map_err(BrokerError::from)?;
-    let Some(row) = first_row(rows) else {
-        return Ok(None);
-    };
-    let held: Option<i64> = decode_col(&row, WAKE_UP_WORKER_STATEMENT, "claim_generation")?;
-    match held == Some(generation) {
-        true => Ok(decode_col(&row, WAKE_UP_WORKER_STATEMENT, "worker_id")?),
-        false => Ok(None),
+        None => Ok(InlineLook::Attempt(InlineAttempt {
+            attempt,
+            phase: match retry_due_at {
+                Some(due_at) => InlinePhase::WaitingForRetry { due_at },
+                None => InlinePhase::GivenBack,
+            },
+        })),
     }
 }

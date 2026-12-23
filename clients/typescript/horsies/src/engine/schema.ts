@@ -1,14 +1,31 @@
 // Runtime `h.*` schema system: validation, canonical JSON serialization/deserialization,
 // stored-value codec header handling (0x00 plain / 0x01 encoded), and StoredValueTypeCheck.
 
-import { CancelCause as CANCEL_CAUSES, DeadlineCause as DEADLINE_CAUSES } from "../_catalog/catalog.ts";
+import {
+  BuiltInCode as BUILT_IN_CODES,
+  CancelCause as CANCEL_CAUSES,
+  DeadlineCause as DEADLINE_CAUSES,
+  WorkflowFailureCause as WORKFLOW_FAILURE_CAUSES,
+} from "../_catalog/catalog.ts";
 import { makeDeclaredError, makeOutcome } from "../api/outcomes.ts";
 import type { OutcomeLedger } from "../api/outcomes.ts";
-import { encodedValueDefect, makeEncodedValue, makeWorkflowRunIdFromWire, makeWorkflowRunRef, UTF8_DECODER, UTF8_ENCODER } from "./ids.ts";
+import { returnedOutcomeEnvelope } from "./body_end.ts";
+import { runEndKindOf } from "./end_kind.ts";
+import {
+  encodedValueDefect,
+  makeEncodedError,
+  makeEncodedValue,
+  makeWorkflowRunIdFromWire,
+  makeWorkflowRunRef,
+  UTF8_DECODER,
+  UTF8_ENCODER,
+  workflowRunIdToUuid,
+} from "./ids.ts";
 import { IntegralFloat, MAX_STORED_JSON_DEPTH, defineKeyOrder, defineMember, keysInTextOrder, parseJsonText, writeJsonText } from "./json_text.ts";
-import type { WireValue } from "./json_text.ts";
+import type { JsonParse, WireValue } from "./json_text.ts";
 import { isAnyReasonCode } from "./reason_codes.ts";
 import { HorsiesDefect } from "./results.ts";
+import { hasLoneSurrogate } from "./text_utf8.ts";
 import { brand } from "./types.ts";
 import {
   base64Text,
@@ -38,6 +55,7 @@ import type {
   NotCompleted,
   ReasonSubject,
   ReturnedOutcome,
+  RunEndKind,
   RunEndReason,
   Cancelled,
   ChildStepEndReason,
@@ -53,6 +71,7 @@ import type {
   ChildStepReleased,
   DeadlinePassed,
   EndJoinNotMet,
+  EncodedError,
   EncodedValue,
   ErrorDefinition,
   ErrorOf,
@@ -64,6 +83,7 @@ import type {
   TaskDefinition,
   ValueCodec,
   WorkflowFailureCause,
+  WorkflowRunId,
   hApi,
   Decimal,
   Instant,
@@ -153,8 +173,12 @@ export function replySchemaTypeText(schema: Schema<unknown> | undefined): string
   return schemaTypeText(schema);
 }
 
+/** Engine tuning: how many levels of a nested schema a type text shows. A deeper level is written as `...`. Another value
+ * changes only how long the text of a failure can get: no value is read or checked with it. */
+const TYPE_TEXT_DEPTH_MAXIMUM = 12;
+
 function schemaKindText(kind: SchemaKind, depth: number): string {
-  if (depth >= 12) {
+  if (depth >= TYPE_TEXT_DEPTH_MAXIMUM) {
     return "...";
   }
 
@@ -215,7 +239,13 @@ export type SchemaFailure =
   | { readonly kind: "VALUE_DOES_NOT_FIT"; readonly path: string; readonly expected: string; readonly message: string }
   | { readonly kind: "MEMBER_MISSING"; readonly path: string; readonly member: string; readonly message: string }
   | { readonly kind: "BYTES_NOT_JSON"; readonly message: string }
-  | { readonly kind: "HOOK_INPUT_MALFORMED"; readonly message: string };
+  | { readonly kind: "HOOK_INPUT_MALFORMED"; readonly message: string }
+  /** A run or a step failed with a code that neither horsies nor the definition of the reader declares: another version of
+   * the definition wrote it. */
+  | { readonly kind: "ERROR_CODE_NOT_DECLARED"; readonly code: string; readonly message: string }
+  /** A run or a step failed with a declared error that has data, and the record holds none: the core keeps no error data over
+   * the stored value limit, and a version of the definition that declares the error with no data writes none. */
+  | { readonly kind: "ERROR_DATA_NOT_STORED"; readonly code: string; readonly message: string };
 
 /** The answer of a schema function: a value, or the failure that names why the input does not fit. */
 export type SchemaResult<T> =
@@ -232,6 +262,26 @@ export function schemaFailed<T = never>(error: SchemaFailure): SchemaResult<T> {
 
 function doesNotFit<T = never>(path: string, expected: string): SchemaResult<T> {
   return schemaFailed({ kind: "VALUE_DOES_NOT_FIT", path, expected, message: `${path}: expected ${expected}` });
+}
+
+/** What each text and each key of a value must be. A stored value is UTF-8 text, and UTF-8 has no bytes for a surrogate with
+ * no pair. JSON can write one as an escape, but no reader takes that escape. */
+const WIRE_TEXT = "text that UTF-8 can encode (no lone surrogate)";
+
+function textToWire(value: string, path: string): SchemaResult<string> {
+  return hasLoneSurrogate(value) ? doesNotFit(path, WIRE_TEXT) : schemaOk(value);
+}
+
+/** The place of an entry of a mapping, or of a member that the schema does not name: its position, counted from 0 in the order
+ * in which the mapping gives its entries. Its key is a part of the value, and the text of a refusal is stored: it holds no
+ * part of the value, because the value codec of the app does not cover it. */
+function entryPlace(path: string, position: number): string {
+  return `${path}[entry ${String(position)}]`;
+}
+
+/** Refuses the member at `position` of an object, which `fields` do not name. */
+function memberNotNamed<T = never>(path: string, position: number, fields: Readonly<Record<string, unknown>>): SchemaResult<T> {
+  return doesNotFit(entryPlace(path, position), `no member: the schema names ${Object.keys(fields).join(", ") || "no members"}`);
 }
 
 function memberMissing<T = never>(path: string, member: string): SchemaResult<T> {
@@ -251,8 +301,8 @@ function hookMalformed<T = never>(message: string): SchemaResult<T> {
 const INT64_MINIMUM = -(2n ** 63n);
 const INT64_MAXIMUM = 2n ** 63n - 1n;
 
-/** What `h.json()` writes: finite numbers, strings, booleans, `null`, arrays and plain objects, with no cycle. The walk
- * is iterative (a deep value cannot overflow the stack); the depth bound is the core's. */
+/** What `h.json()` writes: finite numbers, texts that UTF-8 can encode, booleans, `null`, arrays and plain objects, with no
+ * cycle. The walk is iterative (a deep value cannot overflow the stack); the depth bound is the core's. */
 function checkJsonValue(root: unknown, rootPath: string): SchemaResult<unknown> {
   type Step = { readonly value: unknown; readonly path: string; readonly leaving: boolean };
 
@@ -268,7 +318,15 @@ function checkJsonValue(root: unknown, rootPath: string): SchemaResult<unknown> 
       continue;
     }
 
-    if (value === null || typeof value === "boolean" || typeof value === "string" || typeof value === "bigint") {
+    if (value === null || typeof value === "boolean" || typeof value === "bigint") {
+      continue;
+    }
+
+    if (typeof value === "string") {
+      if (hasLoneSurrogate(value)) {
+        return doesNotFit(path, WIRE_TEXT);
+      }
+
       continue;
     }
 
@@ -308,8 +366,12 @@ function checkJsonValue(root: unknown, rootPath: string): SchemaResult<unknown> 
     // SAFETY: the checks above leave a plain object.
     const members = value as Record<string, unknown>;
 
-    for (const key of [...keysInTextOrder(members)].reverse()) {
-      stack.push({ value: members[key], path: `${path}.${key}`, leaving: false });
+    for (const [position, key] of [...keysInTextOrder(members).entries()].reverse()) {
+      if (hasLoneSurrogate(key)) {
+        return doesNotFit(path, `object whose keys are ${WIRE_TEXT}`);
+      }
+
+      stack.push({ value: members[key], path: entryPlace(path, position), leaving: false });
     }
   }
 
@@ -352,9 +414,9 @@ function reviveJsonValue(raw: unknown, rootPath: string): SchemaResult<unknown> 
       const keys = keysInTextOrder(members);
       const target: Record<string, unknown> = {};
 
-      for (const key of keys) {
+      for (const [position, key] of keys.entries()) {
         defineMember(target, key, undefined);
-        stack.push({ source: members[key], path: `${path}.${key}`, assign: (value) => { defineMember(target, key, value); } });
+        stack.push({ source: members[key], path: entryPlace(path, position), assign: (value) => { defineMember(target, key, value); } });
       }
 
       defineKeyOrder(target, keys);
@@ -381,7 +443,11 @@ function mapToWire(valueSchema: SchemaInternal<unknown>, value: unknown, path: s
       return doesNotFit(path, "Map with string keys");
     }
 
-    const normalized = toWireJsonValue(valueSchema, member, `${path}[${JSON.stringify(key)}]`);
+    if (hasLoneSurrogate(key)) {
+      return doesNotFit(path, `Map whose keys are ${WIRE_TEXT}`);
+    }
+
+    const normalized = toWireJsonValue(valueSchema, member, entryPlace(path, keys.length));
 
     if (!normalized.ok) {
       return normalized;
@@ -405,8 +471,8 @@ function mapFromWire(valueSchema: SchemaInternal<unknown>, raw: unknown, path: s
   const members = raw as Record<string, unknown>;
   const out = new Map<string, unknown>();
 
-  for (const key of keysInTextOrder(members)) {
-    const revived = fromWireJsonValue(valueSchema, members[key], `${path}[${JSON.stringify(key)}]`);
+  for (const [position, key] of keysInTextOrder(members).entries()) {
+    const revived = fromWireJsonValue(valueSchema, members[key], entryPlace(path, position));
 
     if (!revived.ok) {
       return revived;
@@ -446,13 +512,19 @@ function decimalFromWire(raw: unknown, path: string): SchemaResult<unknown> {
     : doesNotFit(path, "decimal text");
 }
 
+/** The member `key` of a user object, or `undefined`. What each object inherits from `Object.prototype` (`constructor`,
+ * `toString`, `valueOf`) is no member of the value; a getter of the class of the object is one. */
+export function memberOf(record: Record<string, unknown>, key: string): unknown {
+  return Object.hasOwn(record, key) || !(key in Object.prototype) ? record[key] : undefined;
+}
+
 /** Validate and normalize a JS value against a `Schema`, returning a JSON-serializable plain value. */
 export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = "$"): SchemaResult<unknown> {
   const kind = asSchemaInternal(schema)._kind;
 
   switch (kind.tag) {
     case "string":
-      return typeof value === "string" ? schemaOk(value) : doesNotFit(path, "string");
+      return typeof value === "string" ? textToWire(value, path) : doesNotFit(path, "string");
     case "int":
       return typeof value === "number" && Number.isSafeInteger(value) ? schemaOk(value) : doesNotFit(path, "safe integer");
     case "float":
@@ -529,7 +601,7 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
       const out: Record<string, unknown> = {};
 
       for (const [key, fieldSchema] of Object.entries(kind.fields)) {
-        const fieldVal = record[key];
+        const fieldVal = memberOf(record, key);
 
         if (fieldVal === undefined && fieldSchema._kind.tag === "optional") {
           continue;
@@ -544,9 +616,9 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
         out[key] = normalized.value;
       }
 
-      for (const [key, member] of Object.entries(record)) {
-        if (member !== undefined && !Object.hasOwn(kind.fields, key)) {
-          return doesNotFit(`${path}.${key}`, `no member: the schema names ${Object.keys(kind.fields).join(", ") || "no members"}`);
+      for (const [position, key] of keysInTextOrder(record).entries()) {
+        if (record[key] !== undefined && !Object.hasOwn(kind.fields, key)) {
+          return memberNotNamed(path, position, kind.fields);
         }
       }
 
@@ -566,9 +638,117 @@ export function toWireJsonValue(schema: Schema<unknown>, value: unknown, path = 
     }
 
     case "nodeOutcome":
+      return nodeOutcomeToWire(kind.outputSchema, kind.errors, value, path);
     case "runEndHookInput":
     case "stepEndHookInput":
-      return schemaOk(value);
+      return doesNotFit(path, "no value from a caller: horsies writes the input of an end hook");
+  }
+}
+
+// ----------------------------------------------------------------------------------------------------------------
+// The outcome of a node as an input that a caller gives
+// ----------------------------------------------------------------------------------------------------------------
+
+/** The object `value`, or `undefined` for any other value. */
+function objectOf(value: unknown): Readonly<Record<string, unknown>> | undefined {
+  // SAFETY: the checks leave a non-null object that is no array; each member is checked before its use.
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Readonly<Record<string, unknown>>) : undefined;
+}
+
+function isWorkflowRunId(value: unknown): value is WorkflowRunId {
+  return objectOf(value)?.["kind"] === "WORKFLOW_RUN_ID";
+}
+
+/** The outcome of a node in the form that the core writes (`write_plain_outcome_json`,
+ * core/src/workflow_engine/args_merge.rs) and `reviveNodeOutcome` reads: a body can pass the outcome of a step on. */
+function nodeOutcomeToWire(
+  outputSchema: SchemaInternal<unknown>,
+  errors: readonly AnyErrorDefinition[],
+  value: unknown,
+  path: string,
+): SchemaResult<unknown> {
+  const outcome = objectOf(value);
+
+  switch (outcome?.["kind"]) {
+    case "COMPLETED": {
+      const output = toWireJsonValue(outputSchema, outcome["value"], `${path}.value`);
+
+      return output.ok ? schemaOk({ kind: "ok", value: output.value }) : output;
+    }
+
+    case "NODE_NOT_ENDED":
+      return schemaOk({ kind: "not_ended", node_id: outcome["node"] });
+    case "NOT_COMPLETED":
+      return endReasonToWire(objectOf(outcome["reason"]), `${path}.reason`);
+    default:
+      return declaredErrorToWire(errors, outcome, path);
+  }
+}
+
+/** A declared error of the node: its code, and its data by the schema of the definition. */
+function declaredErrorToWire(
+  errors: readonly AnyErrorDefinition[],
+  outcome: Readonly<Record<string, unknown>> | undefined,
+  path: string,
+): SchemaResult<unknown> {
+  // SAFETY: `defineError` builds each error definition with the schema of its data, when it has data.
+  const definition = errors.find((error) => error.code === outcome?.["kind"]) as
+    | (AnyErrorDefinition & { readonly _dataSchema?: Schema<unknown> | undefined })
+    | undefined;
+
+  if (outcome === undefined || definition === undefined) {
+    return doesNotFit(path, "an outcome of the node: COMPLETED, NOT_COMPLETED, NODE_NOT_ENDED or an error that its definition declares");
+  }
+
+  const { kind: code, ...fields } = outcome;
+
+  if (definition._dataSchema === undefined) {
+    return schemaOk({ kind: "err", code, message: null, data: null });
+  }
+
+  const data = toWireJsonValue(definition._dataSchema, fields, path);
+
+  return data.ok ? schemaOk({ kind: "err", code, message: null, data: data.value }) : data;
+}
+
+/** The reason of a node that ended with no output and no declared error. */
+function endReasonToWire(reason: Readonly<Record<string, unknown>> | undefined, path: string): SchemaResult<unknown> {
+  const code = reason?.["code"];
+  const message = reason?.["detail"] ?? null;
+  const time = reason?.["endedAt"] ?? reason?.["releasedAt"];
+  const endedAt = time instanceof Date && !Number.isNaN(time.getTime()) ? time.toISOString() : undefined;
+
+  if (reason?.["kind"] === "NODE_SKIPPED") {
+    return schemaOk({ kind: "skipped", code, node_id: reason["node"] });
+  }
+
+  if (reason === undefined || endedAt === undefined) {
+    return doesNotFit(path, "the reason of a node that did not complete, with its end time");
+  }
+
+  switch (reason["kind"]) {
+    case "CANCELLED":
+      return schemaOk({ kind: "cancelled", ended_at: endedAt, cancel_cause: code });
+    case "DEADLINE_PASSED":
+      return schemaOk({ kind: "cancelled", ended_at: endedAt, deadline_cause: code });
+    case "CHILD_STEP_RELEASED":
+      return isWorkflowRunId(reason["child"])
+        ? schemaOk({ kind: "released", code, child_run: workflowRunIdToUuid(reason["child"]), released_at: endedAt })
+        : doesNotFit(`${path}.child`, "a workflow run id");
+    case "SYSTEM_FAILURE":
+      return schemaOk({ kind: "err", code, message, data: null, ended_at: endedAt });
+    case "END_JOIN_NOT_MET":
+      return schemaOk({
+        kind: "err",
+        code,
+        message,
+        data: { not_completed_node_ids: reason["notCompleted"], total_not_completed: reason["total"] },
+        ended_at: endedAt,
+      });
+    case "FAILED_OUTCOME_RETURNED":
+      return schemaOk({ kind: "err", code, message, data: returnedOutcomeEnvelope(reason["cause"]), ended_at: endedAt });
+    default:
+      return doesNotFit(path, "a reason of a node that did not complete");
   }
 }
 
@@ -714,9 +894,9 @@ export function fromWireJsonValue<T>(schema: Schema<T>, raw: unknown, path = "$"
         out[key] = revived.value;
       }
 
-      for (const key of Object.keys(record)) {
+      for (const [position, key] of keysInTextOrder(record).entries()) {
         if (!Object.hasOwn(kind.fields, key)) {
-          return doesNotFit(`${path}.${key}`, `no member: the schema names ${Object.keys(kind.fields).join(", ") || "no members"}`);
+          return memberNotNamed(path, position, kind.fields);
         }
       }
 
@@ -775,9 +955,29 @@ export function encodeSchemaBytes<T>(schema: Schema<T>, value: T): SchemaResult<
   return schemaOk(UTF8_ENCODER.encode(writeJsonText(normalized.value as WireValue)));
 }
 
+/** Reads the bytes of a stored JSON document. A value codec of the app gives the bytes of an encoded value, so they can
+ * be anything: bytes that are no UTF-8 text are no JSON document. Pure. */
+export function parseStoredJson(bytes: Uint8Array): JsonParse {
+  let text: string;
+
+  try {
+    text = UTF8_DECODER.decode(bytes);
+  } catch (error) {
+    const defect = encodedValueDefect(bytes);
+
+    if (defect === undefined) {
+      throw error;
+    }
+
+    return { ok: false, message: defect.cause };
+  }
+
+  return parseJsonText(text);
+}
+
 /** Decode plain UTF-8 JSON bytes into a typed value validated against `schema`, or name why the bytes do not fit. */
 export function decodeSchemaBytes<T>(schema: Schema<T>, bytes: Uint8Array): SchemaResult<T> {
-  const parsed = parseJsonText(UTF8_DECODER.decode(bytes));
+  const parsed = parseStoredJson(bytes);
 
   if (!parsed.ok) {
     return schemaFailed({ kind: "BYTES_NOT_JSON", message: parsed.message });
@@ -795,6 +995,18 @@ export function decodeEncodedValue(bytes: Uint8Array): SchemaResult<EncodedValue
   }
 
   return schemaOk(makeEncodedValue(bytes));
+}
+
+/** The error `code` of the app with its stored data as text, for a reader that knows no declaration of it, or why the bytes
+ * of the data are not UTF-8 text. `null`, `undefined` and no bytes: the error has no data. */
+export function decodeEncodedError(code: string, data: Uint8Array | null | undefined): SchemaResult<EncodedError> {
+  if (data === null || data === undefined || data.byteLength === 0) {
+    return schemaOk(makeEncodedError(code));
+  }
+
+  const decoded = decodeEncodedValue(data);
+
+  return decoded.ok ? schemaOk(makeEncodedError(code, decoded.value)) : decoded;
 }
 
 /** Validate plain UTF-8 JSON bytes against `schema`, returning `null` if valid or a mismatch description. */
@@ -897,15 +1109,30 @@ export function completed<T>(value: T): Completed<T> {
 const CANCEL_CAUSE_CODES: ReadonlySet<string> = new Set(Object.values(CANCEL_CAUSES));
 const DEADLINE_CAUSE_CODES: ReadonlySet<string> = new Set(Object.values(DEADLINE_CAUSES));
 
+/** The code of a failure of horsies that ends a run or a step. A returned failed outcome has a reason of its own. */
+type SystemFailureCode = Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause;
+
 /** The end that the code of a failed step names, classified as the core classifies its causes (the Python client's
- * `decode_error_outcome`): a cancel cause, a deadline cause, an unmet end join, or a system failure (a built-in code
- * or `FAILED_BY_OPERATOR` / `FAILED_BY_RUN`). Pure. */
+ * `decode_error_outcome`): a cancel cause, a deadline cause, an unmet end join, a system failure (a built-in code
+ * or `FAILED_BY_OPERATOR` / `FAILED_BY_RUN`), or the code of an error that an app declares. */
 type StepEndCause =
   | { readonly kind: "CANCELLED"; readonly cause: CancelCause }
   | { readonly kind: "DEADLINE_PASSED"; readonly cause: DeadlineCause }
   | { readonly kind: "END_JOIN_NOT_MET" }
-  | { readonly kind: "SYSTEM_FAILURE" };
+  | { readonly kind: "SYSTEM_FAILURE"; readonly code: SystemFailureCode }
+  | { readonly kind: "ERROR_OF_AN_APP" };
 
+const SYSTEM_FAILURE_CODES: ReadonlySet<string> = new Set([
+  ...Object.values(BUILT_IN_CODES),
+  ...Object.values(WORKFLOW_FAILURE_CAUSES),
+]);
+
+/** Whether `code` is the code of a failure of horsies. Every other code is an error that an app declares. Pure. */
+export function isFailureCodeOfHorsies(code: string): boolean {
+  return stepEndCauseOf(code).kind !== "ERROR_OF_AN_APP";
+}
+
+/** The cause that `code` names. Pure. */
 function stepEndCauseOf(code: string): StepEndCause {
   if (CANCEL_CAUSE_CODES.has(code)) {
     // SAFETY: the set holds the values of `CancelCause` only.
@@ -917,7 +1144,12 @@ function stepEndCauseOf(code: string): StepEndCause {
     return { kind: "DEADLINE_PASSED", cause: code as DeadlineCause };
   }
 
-  return code === "END_JOIN_NOT_MET" ? { kind: "END_JOIN_NOT_MET" } : { kind: "SYSTEM_FAILURE" };
+  if (code === "END_JOIN_NOT_MET") {
+    return { kind: "END_JOIN_NOT_MET" };
+  }
+
+  // SAFETY: the set holds the codes of horsies only, and a reader takes FAILED_OUTCOME_RETURNED before it asks for a cause.
+  return SYSTEM_FAILURE_CODES.has(code) ? { kind: "SYSTEM_FAILURE", code: code as SystemFailureCode } : { kind: "ERROR_OF_AN_APP" };
 }
 
 function returnedOutcomeFailure(message: string): SchemaResult<ReturnedOutcome> {
@@ -1009,6 +1241,10 @@ function decodeReturnedOutcomeEnvelope(raw: unknown, depth = 1): SchemaResult<Re
   });
 }
 
+function errorDataNotStoredText(code: string): string {
+  return `the data of the error '${code}' is not stored: a version of the definition that declares no data wrote the error`;
+}
+
 /**
  * Revive a declared error, or a built-in failure, from its wire representation. A declared error is a flat object
  * (`kind` is its code). Any other code gives `NOT_COMPLETED` with a `SYSTEM_FAILURE` of that code that ended at
@@ -1052,7 +1288,13 @@ export function reviveDeclaredOrSystemError(
       const schema = (/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ errDef as unknown as { readonly _dataSchema?: Schema<unknown> | undefined })._dataSchema;
       const subject = `${call} (declared error ${code})`;
 
-      if (schema !== undefined && rawData !== undefined && rawData !== null) {
+      if (schema !== undefined) {
+        // An error with data is always stored with an object. With none, the optional members of the data are not absent:
+        // nobody knows them, so the error does not read as one with no member.
+        if (rawData === undefined || rawData === null) {
+          return schemaFailed({ kind: "ERROR_DATA_NOT_STORED", code, message: errorDataNotStoredText(code) });
+        }
+
         const revived = fromWireJsonValue(schema, rawData);
 
         if (!revived.ok) {
@@ -1068,26 +1310,42 @@ export function reviveDeclaredOrSystemError(
     }
   }
 
-  if (endedAt === undefined) {
-    throw new HorsiesDefect("reviveDeclaredOrSystemError", `core gave no ended_at for the failure ${code} (${message})`);
-  }
-
-  return reviveCoreEnd(code, message, rawData, endedAt, call, ledger);
+  return reviveCoreEnd(
+    { site: "reviveDeclaredOrSystemError", name: `the failure ${code} (${message})`, code, message, rawData, endedAt, call },
+    ledger,
+  );
 }
 
-/** `NOT_COMPLETED` of an end that the core wrote with `code`, by the cause lists of the core (`stepEndCauseOf`): a
- * cancel cause, a deadline cause, an unmet end join (read from its stored detail `rawData`), or a system failure. The
- * detail is the message that the core stored with the end; an end that the core stored with no message reads the text
- * of its kind. */
-function reviveCoreEnd(
-  code: string,
-  message: string | undefined,
-  rawData: unknown,
-  endedAt: Date,
-  call: CallName,
-  ledger: OutcomeLedger | undefined,
-): SchemaResult<unknown> {
+/** An end whose code is no error that the definition of the reader declares. */
+interface CoreEnd {
+  /** The place and the name of the end in the defect of an end with no time. */
+  readonly site: string;
+  readonly name: string;
+  readonly code: string;
+  readonly message: string | undefined;
+  readonly rawData: unknown;
+  readonly endedAt: Date | undefined;
+  /** The call that read the end. */
+  readonly call: CallName;
+}
+
+/** `NOT_COMPLETED` of an end that the core wrote, by the cause lists of the core (`stepEndCauseOf`): a cancel cause, a
+ * deadline cause, an unmet end join (read from its stored detail `rawData`), or a system failure. The detail is the
+ * message that the core stored with the end; an end that the core stored with no message reads the text of its kind. The
+ * code of an app error that this definition does not declare does not read: another version of the definition wrote it. */
+function reviveCoreEnd(end: CoreEnd, ledger: OutcomeLedger | undefined): SchemaResult<unknown> {
+  const { code, message, rawData, call } = end;
   const cause = stepEndCauseOf(code);
+
+  if (cause.kind === "ERROR_OF_AN_APP") {
+    return schemaFailed({
+      kind: "ERROR_CODE_NOT_DECLARED",
+      code,
+      message: `the stored error code '${code}' is not declared by the definition of this reader`,
+    });
+  }
+
+  const endedAt = requireEndedAt(end.site, end.name, end.endedAt);
 
   switch (cause.kind) {
     case "CANCELLED":
@@ -1097,7 +1355,7 @@ function reviveCoreEnd(
     case "END_JOIN_NOT_MET": {
       // The core always stores the detail of an unmet end join (`EndJoinNotMetDetail`): data that does not hold it does
       // not fit, and the caller names the defect.
-      const unmet = endJoinNotMetOfDetail(rawData, endedAt, message);
+      const unmet = endJoinNotMetOfDetail(rawData, endedAt, call, message);
 
       return unmet === undefined
         ? doesNotFit("EndJoinNotMet", "the stored detail of an unmet end join")
@@ -1105,14 +1363,7 @@ function reviveCoreEnd(
     }
 
     case "SYSTEM_FAILURE":
-      // SAFETY: the core writes only catalog codes for a failure that is not declared, and both callers read
-      // FAILED_OUTCOME_RETURNED before this end.
-      return schemaOk(
-        notCompleted(
-          endReason("SYSTEM_FAILURE", code as Exclude<BuiltInCode, "FAILED_OUTCOME_RETURNED"> | WorkflowFailureCause, message, endedAt, call),
-          ledger,
-        ),
-      );
+      return schemaOk(notCompleted(endReason("SYSTEM_FAILURE", cause.code, message, endedAt, call), ledger));
   }
 }
 
@@ -1123,12 +1374,12 @@ export interface EndedFacts {
   readonly deadlineCause: DeadlineCause | undefined;
 }
 
-function requireEndedAt(site: string, what: string, facts: EndedFacts): Date {
-  if (facts.endedAt === undefined) {
+function requireEndedAt(site: string, what: string, endedAt: Date | undefined): Date {
+  if (endedAt === undefined) {
     throw new HorsiesDefect(site, `core gave no ended_at for ${what}`);
   }
 
-  return facts.endedAt;
+  return endedAt;
 }
 
 /**
@@ -1140,15 +1391,16 @@ export function reviveCancelledStep(
   site: string,
   facts: EndedFacts,
   ledger?: OutcomeLedger,
+  call: CallName = "STEP",
 ): NotCompleted<Cancelled | DeadlinePassed> {
-  const endedAt = requireEndedAt(site, "a cancelled step", facts);
+  const endedAt = requireEndedAt(site, "a cancelled step", facts.endedAt);
 
   if (facts.deadlineCause !== undefined) {
-    return notCompleted(endReason("DEADLINE_PASSED", facts.deadlineCause, "the deadline passed", endedAt), ledger);
+    return notCompleted(endReason("DEADLINE_PASSED", facts.deadlineCause, "the deadline passed", endedAt, call), ledger);
   }
 
   if (facts.cancelCause !== undefined) {
-    return notCompleted(endReason("CANCELLED", facts.cancelCause, "the step was cancelled", endedAt), ledger);
+    return notCompleted(endReason("CANCELLED", facts.cancelCause, "the step was cancelled", endedAt, call), ledger);
   }
 
   throw new HorsiesDefect(site, "core gave neither cancel_cause nor deadline_cause for a cancelled step");
@@ -1159,7 +1411,8 @@ export function reviveCancelledStep(
  * returned as declared. A cancel or deadline cause, in the ended facts or as the code, makes it `CANCELLED` or
  * `DEADLINE_PASSED`. A child graph whose end join did not hold (`END_JOIN_NOT_MET`) is `NOT_COMPLETED` with the
  * `EndJoinNotMet` reason, read from the detail that the core stores with it (the Python client reads the same
- * detail). Any other code is a `SYSTEM_FAILURE`; it needs `endedAt`.
+ * detail). A code of horsies is a `SYSTEM_FAILURE`; it needs `endedAt`. Any other code does not read
+ * (`ERROR_CODE_NOT_DECLARED`).
  */
 export function reviveFailedStep(
   site: string,
@@ -1169,16 +1422,17 @@ export function reviveFailedStep(
   declaredErrors: readonly AnyErrorDefinition[],
   facts: EndedFacts,
   ledger?: OutcomeLedger,
+  call: CallName = "STEP",
 ): SchemaResult<unknown> {
   if (code === "FAILED_OUTCOME_RETURNED" || declaredErrors.some((errDef) => errDef.code === code)) {
-    return reviveDeclaredOrSystemError(code, message, rawData, declaredErrors, facts.endedAt, ledger);
+    return reviveDeclaredOrSystemError(code, message, rawData, declaredErrors, facts.endedAt, ledger, call);
   }
 
   if (facts.cancelCause !== undefined || facts.deadlineCause !== undefined) {
-    return schemaOk(reviveCancelledStep(site, facts, ledger));
+    return schemaOk(reviveCancelledStep(site, facts, ledger, call));
   }
 
-  return reviveCoreEnd(code, message, rawData, requireEndedAt(site, `a failed step (${code})`, facts), "STEP", ledger);
+  return reviveCoreEnd({ site, name: `a failed step (${code})`, code, message, rawData, endedAt: facts.endedAt, call }, ledger);
 }
 
 function parseDateOpt(raw: unknown, subject: string, field: string): Date {
@@ -1234,7 +1488,7 @@ function endJoinNotMetOfErrorObject(code: string, obj: Record<string, unknown>):
     return undefined;
   }
 
-  return endJoinNotMetOfDetail(data, facts.endedAt);
+  return endJoinNotMetOfDetail(data, facts.endedAt, "WAIT");
 }
 
 /**
@@ -1242,7 +1496,7 @@ function endJoinNotMetOfErrorObject(code: string, obj: Record<string, unknown>):
  * the members that did not complete (`not_completed_node_ids`) and how many (`total_not_completed`, past the cap
  * too). `undefined` for a value that is not such a detail.
  */
-function endJoinNotMetOfDetail(data: unknown, endedAt: Date, message?: string): EndJoinNotMet | undefined {
+function endJoinNotMetOfDetail(data: unknown, endedAt: Date, call: CallName, message?: string): EndJoinNotMet | undefined {
   if (data === null || typeof data !== "object" || Array.isArray(data)) {
     return undefined;
   }
@@ -1260,7 +1514,7 @@ function endJoinNotMetOfDetail(data: unknown, endedAt: Date, message?: string): 
     kind: "END_JOIN_NOT_MET",
     code: "END_JOIN_NOT_MET",
     retry: "NEVER",
-    subject: endReasonSubject("WAIT"),
+    subject: endReasonSubject(call),
     detail: message ?? "every node ended and the completion join did not hold",
     notCompleted: ids.map(String),
     total,
@@ -1298,7 +1552,8 @@ function reviveNodeOutcome(
   const kind = rawKind.toUpperCase();
 
   if (kind === "OK" || kind === "COMPLETED") {
-    const value = fromWireJsonValue(outputSchema, obj["value"] ?? obj["output"]);
+    // The value `null` is a value: only a missing member `value` gives the turn to `output`.
+    const value = fromWireJsonValue(outputSchema, Object.hasOwn(obj, "value") ? obj["value"] : obj["output"]);
 
     return value.ok ? schemaOk(completed(value.value)) : value;
   }
@@ -1436,47 +1691,39 @@ function reviveNodeOutcome(
   return reviveDeclaredOrSystemError(rawKind, errorMessageOf(obj), obj, errors, nodeEndedFacts(obj).endedAt) as SchemaResult<RevivedOutcome>;
 }
 
-/** A revived outcome of a run, step or node: `COMPLETED`, a declared error, or `NOT_COMPLETED`. */
+/** A revived outcome of a run, step or node: `COMPLETED`, a declared error, or `NOT_COMPLETED`, which has a reason. */
 interface RevivedOutcome {
   readonly kind: string;
-  readonly reason?: { readonly kind: string };
+  readonly reason?: { readonly kind: RunEndReason["kind"] };
 }
 
-function deriveRunEndKind(
-  end: RevivedOutcome,
-  rawKind: string | undefined,
-  subject: "RunEndHookInput" | "StepEndHookInput",
-): "COMPLETED" | "FAILED" | "CANCELLED" | "DEADLINE_PASSED" {
-  if (rawKind !== undefined) {
-    switch (rawKind) {
-      case "COMPLETED":
-      case "FAILED":
-      case "CANCELLED":
-      case "DEADLINE_PASSED":
-        return rawKind;
-      default:
-        throw new HorsiesDefect(
-          subject,
-          `the core gave the end kind ${JSON.stringify(rawKind)}, which this client does not know`,
-        );
-    }
-  }
-
+/** The end kind of a step, from its outcome: the input of a step end hook holds no end kind. Defect: a reason that no
+ * step with this input has. A skipped node calls no hook, and a released child step has an input of its own. Pure. */
+function endKindOfStep(end: RevivedOutcome): RunEndKind {
   if (end.kind === "COMPLETED") {
     return "COMPLETED";
   }
 
   if (end.kind !== "NOT_COMPLETED") {
+    // A declared error: the kind is its code.
     return "FAILED";
   }
 
-  switch (end.reason?.kind) {
+  const reason = end.reason?.kind;
+
+  switch (reason) {
     case "CANCELLED":
       return "CANCELLED";
     case "DEADLINE_PASSED":
       return "DEADLINE_PASSED";
-    default:
+    case "SYSTEM_FAILURE":
+    case "FAILED_OUTCOME_RETURNED":
+    case "END_JOIN_NOT_MET":
       return "FAILED";
+    case "NODE_SKIPPED":
+    case "CHILD_STEP_RELEASED":
+    case undefined:
+      throw new HorsiesDefect("StepEndHookInput", `the core gave the end hook of a step the reason ${String(reason)}, which no ended step has`);
   }
 }
 
@@ -1644,7 +1891,7 @@ function reviveRunEndHookInput(
     return hookMalformed("end hook input: member end_kind is not text");
   }
 
-  const endKind = deriveRunEndKind(outcome.value, rawEndKind, "RunEndHookInput");
+  const endKind = runEndKindOf(rawEndKind, "RunEndHookInput");
 
   return schemaOk({
     // SAFETY: the wire text names the form of the workflow run and a hook of either form takes the same input.
@@ -1728,7 +1975,7 @@ function reviveStepEndHookInput(
     step,
     input: input.value,
     end: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ outcome.value as StepEndHookInput<unknown, unknown, unknown>["end"],
-    endKind: deriveRunEndKind(outcome.value, undefined, "StepEndHookInput"),
+    endKind: endKindOfStep(outcome.value),
   });
 }
 

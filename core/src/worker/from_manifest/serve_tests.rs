@@ -3,8 +3,9 @@
 //! fires a due schedule and its run ends; a send held in a separate app
 //! database is relayed by the worker whose relay listens, and by one whose
 //! relay polls; a cancel of a running task reaches its child and the run
-//! ends cancelled. Each graceful stop leaves no child process and no
-//! connection of the worker on any database.
+//! ends cancelled; a task whose input reaches no child is ended by the
+//! worker. Each graceful stop leaves no child process and no connection of
+//! the worker on any database.
 
 #![deny(
     clippy::too_many_lines,
@@ -53,7 +54,7 @@ use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, StartMode, StartWorkflowError,
     StartWorkflowItemOutcome, WorkflowStartItem,
 };
-use crate::catalog::RunEndKind;
+use crate::catalog::{BuiltInCode, RunEndKind, SeatEndCode};
 use crate::core::config::app_databases::{
     AppDatabaseName, OutboxSchema, RelayPollEvery, RelayWake, SeparateAppDatabase,
 };
@@ -153,6 +154,16 @@ impl RunningWorker {
             .expect("the worker started")
     }
 
+    /// Whether the liveness rule asked the worker to stop.
+    pub(super) fn has_self_stopped(&self) -> bool {
+        self.self_stopped.load(Ordering::Acquire)
+    }
+
+    /// Asks the worker to stop, and does not wait for its end.
+    pub(super) fn request_stop(&self) {
+        self.stop.cancel();
+    }
+
     /// Stops the worker and returns what its stop did.
     pub(super) async fn stop(self) -> WorkerStopped {
         self.stop.cancel();
@@ -175,6 +186,9 @@ impl RunningWorker {
             }
             WorkerRunEnd::SchemaStopped { stop, .. } => {
                 panic!("the schema stopped the worker: {stop}")
+            }
+            WorkerRunEnd::ChildrenFailed { failure, .. } => {
+                panic!("the children of the worker failed: {failure}")
             }
         }
     }
@@ -295,6 +309,39 @@ async fn a_worker_that_runs_the_scheduler_fires_a_due_schedule_and_the_fired_run
     database.drop().await;
 }
 
+/// The stored input of a task is not text, so no child can take it: the worker
+/// ends the run itself, and runs the task that was sent after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_whose_input_is_not_text_is_ended_by_the_worker_which_serves_on() {
+    let database = TestDatabase::create_empty().await;
+    let dir = TestDir::new();
+    let pid_file = dir.file("child.pid");
+    let command = child_answering_every_run(Path::new(&pid_file), ANSWER);
+    let worker = RunningWorker::start(
+        parsed(&worker_document_on(database.url(), &command)),
+        definitions(),
+    );
+    let class = registered_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let not_text = send_when_open(&pool, class, &[0xff]).await;
+    let text = send_when_open(&pool, class, b"{}").await;
+
+    let ended = ended_run(&pool, not_text).await;
+    assert_eq!(ended.outcome, RunEndKind::Failed);
+    assert_eq!(ended.ended_how, Some(SeatEndCode::StoredInputUnreadable));
+    assert_eq!(
+        ended.error_code.as_deref(),
+        Some(BuiltInCode::StoredInputUnreadable.as_str())
+    );
+    assert_eq!(ended_run(&pool, text).await.outcome, RunEndKind::Completed);
+    pool.close();
+
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    assert_nothing_left(Path::new(&pid_file), &[&database]).await;
+    database.drop().await;
+}
+
 /// The app database entry of the manifest for `app` whose relay wakes as
 /// `relay_wake` says.
 fn app_database_entry(app: &TestDatabase, relay_wake: &Value) -> Value {
@@ -319,6 +366,45 @@ async fn installed_outbox(app_pool: &CorePool, app: &TestDatabase, wake: RelayWa
         .await
         .expect("install the outbox");
     outbox
+}
+
+/// A worker does not start on the outbox of another horsies installation: its
+/// relay would refuse and delete the calls of the owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_does_not_start_on_the_outbox_of_another_installation() {
+    let database = TestDatabase::create().await;
+    let app = TestDatabase::create_empty().await;
+    let app_pool = session_core_pool_for_test_url(app.url(), 1);
+    let every = RelayPollEvery::parse(Duration::from_secs(1)).expect("an interval");
+    let _outbox = installed_outbox(&app_pool, &app, RelayWake::Poll { every }).await;
+    app_pool.close();
+    let _owned = app
+        .client()
+        .execute(
+            "INSERT INTO public.horsies_app_outbox_owner (installation_id) \
+             VALUES (gen_random_uuid())",
+            &[],
+        )
+        .await
+        .expect("another installation owns the outbox");
+    let dir = TestDir::new();
+    let command = idle_child_recording_pid(Path::new(&dir.file("child.pid")));
+    let mut document = worker_document_on(database.url(), &command);
+    document["app_databases"] =
+        app_database_entry(&app, &json!({"kind": "POLL", "every_micros": 1_000_000}));
+    let start = start_of(parsed(&document), &Arc::new(AtomicBool::new(false)));
+
+    let ended = run_worker(start, CancellationToken::new()).await;
+
+    assert!(
+        matches!(
+            ended,
+            Err(WorkerStartRefused::AppOutboxOfAnotherInstallation { .. })
+        ),
+        "{ended:?}"
+    );
+    app.drop().await;
+    database.drop().await;
 }
 
 /// Commits one send of [`TASK_NAME`] into `outbox` in a caller's

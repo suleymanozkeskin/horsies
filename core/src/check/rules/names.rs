@@ -189,19 +189,19 @@ fn schedule_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             &schedule.site,
         );
         // The pattern rule of `parse` reports a text the core cannot parse; this rule
-        // judges the canonical pattern text of a pattern that parsed.
+        // judges the stored form of a pattern that parsed. The registration refuses
+        // the same form.
         if let Ok(pattern) =
             crate::worker::scheduler::calculator::parse_schedule_pattern(&schedule.pattern_text)
         {
-            if let Ok(canonical) =
+            if let Err(cause) =
                 crate::worker::scheduler::calculator::canonical_pattern_text(&pattern)
             {
-                name_in_bounds(
-                    found,
+                found.add(
+                    cause.check_code(),
                     &owner,
-                    &canonical,
-                    REGISTRY_NAME_MAX_BYTES,
-                    &schedule.site,
+                    &format!("the stored form of the pattern is refused: {cause}"),
+                    schedule.site.location(),
                 );
             }
         }

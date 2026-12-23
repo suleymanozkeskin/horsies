@@ -27,12 +27,13 @@ use crate::broker::registries::{
     WorkflowVersionDeclaration, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::catalog::WorkflowRunState;
+use crate::check::{DeclaredCancelGrace, DeclaredNumber, DeclaredTask, DeclaredTaskPlacement};
 use crate::core::registry::task::TaskRegistry;
 use crate::core::task::fn_trait::{AsyncTaskFn, BlockingTaskFn, TaskMetadata};
 use crate::core::task::{RawTaskResult, RegisteredTask, ResultBlocks};
 use crate::host::{
     AppCodeParts, ContextAnswer, ContextCall, ContextReply, DatabaseStepBody, DatabaseStepCall,
-    DurableBody, DurableContextHandle,
+    DurableBody, DurableContextHandle, InlineStepCall,
 };
 use crate::operations::wire::families::sends::test_support::{
     key, run_of, task as task_json, task_item, whole, workflow_item,
@@ -45,7 +46,7 @@ use crate::worker::from_manifest::AppCodec;
 use crate::workflow_engine::durable::database_step::DatabaseStepConfig;
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableBodyResult, DurableChildRequest, DurableContext, DurableSleepRequest,
-    DurableStepOutcome, DurableTaskRequest,
+    DurableStepOutcome, DurableTaskRequest, InlineStepConfig,
 };
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule,
@@ -65,9 +66,12 @@ pub(super) const TASK_FLOW: &str = "wf.task";
 pub(super) const PARENT_FLOW: &str = "wf.parent";
 pub(super) const SLEEP_FLOW: &str = "wf.sleep";
 pub(super) const WRITE_FLOW: &str = "wf.write";
+pub(super) const INLINE_FLOW: &str = "wf.inline";
 pub(super) const FOREIGN_WRITE_FLOW: &str = "wf.foreign_write";
 pub(super) const STOP_FLOW: &str = "wf.stop";
 pub(super) const PANIC_FLOW: &str = "wf.panic";
+/// Starts a task step and breaks before it waits for it.
+const PANIC_BESIDE_A_STEP_FLOW: &str = "wf.panic_beside_a_step";
 pub(super) const GRAPH_FLOW: &str = "wf.graph";
 pub(super) const NESTED_GRAPH_FLOW: &str = "wf.nested_graph";
 pub(super) const HOOK_TASK: &str = "t.hook";
@@ -132,16 +136,18 @@ fn version(name: &str, form_steps: Vec<WaitTarget>) -> WorkflowVersionDeclaratio
     }
 }
 
-const DURABLE_FLOWS: [&str; 12] = [
+const DURABLE_FLOWS: [&str; 14] = [
     PARENT_FLOW,
     FAIL_FLOW,
     SEGMENT_FLOW,
     TASK_FLOW,
     SLEEP_FLOW,
     WRITE_FLOW,
+    INLINE_FLOW,
     FOREIGN_WRITE_FLOW,
     STOP_FLOW,
     PANIC_FLOW,
+    PANIC_BESIDE_A_STEP_FLOW,
     REPLAY_FLOW,
     REPLAY_FLOW_TWO,
     HOOK_FLOW,
@@ -279,7 +285,7 @@ pub(super) fn workflow_class() -> RetentionClassDeclaration {
 }
 
 /// The future of a durable body of the fixture, over its context.
-type ContextFuture<'a> =
+pub(super) type ContextFuture<'a> =
     Pin<Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send + 'a>>;
 
 /// The future of a durable body of the host contract.
@@ -287,7 +293,7 @@ type HostBodyFuture =
     Pin<Box<dyn Future<Output = Result<DurableBodyResult, DurableBodyError>> + Send>>;
 
 /// A durable body that drives the context of the wake-up directly.
-fn durable(
+pub(super) fn durable(
     body: impl for<'a> Fn(&'a mut DurableContext) -> ContextFuture<'a> + Send + Sync + 'static,
 ) -> Arc<dyn DurableBody> {
     let body = Arc::new(body);
@@ -404,6 +410,31 @@ fn write_flow() -> Arc<dyn DurableBody> {
     })
 }
 
+/// A durable function that runs the echo task as an inline step and completes
+/// with the output of the step.
+fn inline_flow() -> Arc<dyn DurableBody> {
+    Arc::new(|handle: DurableContextHandle| -> HostBodyFuture {
+        Box::pin(async move {
+            let outcome = handle
+                .run_inline_step(InlineStepCall {
+                    task_name: ECHO.to_owned(),
+                    plain_input: b"1".to_vec(),
+                    config: InlineStepConfig::default(),
+                    end_hooks: Vec::new(),
+                })
+                .await?;
+            match outcome {
+                DurableStepOutcome::Succeeded(output) => Ok(DurableBodyResult::Completed(output)),
+                other @ (DurableStepOutcome::Failed { .. }
+                | DurableStepOutcome::Cancelled { .. }
+                | DurableStepOutcome::Released { .. }) => {
+                    panic!("the inline step did not succeed: {other:?}")
+                }
+            }
+        })
+    })
+}
+
 /// [`write_flow`] whose call runs on a task that the body starts: the shape
 /// of a body of a foreign client, whose calls come from a thread of its own
 /// that carries no crash plan, and whose bridge turns the unwind of a call
@@ -463,6 +494,16 @@ fn fail_flow() -> Arc<dyn DurableBody> {
 
 fn panic_flow() -> Arc<dyn DurableBody> {
     durable(|_ctx| Box::pin(async move { panic!("the body of the flow breaks") }))
+}
+
+fn panic_beside_a_step_flow() -> Arc<dyn DurableBody> {
+    durable(|ctx| {
+        Box::pin(async move {
+            let request = DurableTaskRequest::new(ECHO, ctx.input().to_vec());
+            let _open_step = ctx.start_task(request).await?;
+            panic!("the body of the flow breaks beside its open step")
+        })
+    })
 }
 
 /// How a replay flow orders its calls: the recorded code, or a deploy that
@@ -542,6 +583,13 @@ fn register_version(code: &mut WorkflowCode, name: &str, version: i16, body: Arc
         .expect("the durable function registers");
 }
 
+/// The workflow code of the durable function `name` alone, with the body `body`.
+pub(super) fn code_of(name: &str, body: Arc<dyn DurableBody>) -> WorkflowCode {
+    let mut code = WorkflowCode::new();
+    register(&mut code, name, body);
+    code
+}
+
 pub(super) fn code_with_hooks(
     first: ReplayVariant,
     second: ReplayVariant,
@@ -556,9 +604,15 @@ pub(super) fn code_with_hooks(
     register(&mut code, SLEEP_FLOW, sleep_flow());
     register_version(&mut code, SLEEP_FLOW, 2, sleep_flow());
     register(&mut code, WRITE_FLOW, write_flow());
+    register(&mut code, INLINE_FLOW, inline_flow());
     register(&mut code, FOREIGN_WRITE_FLOW, foreign_write_flow());
     register(&mut code, STOP_FLOW, stop_flow());
     register(&mut code, PANIC_FLOW, panic_flow());
+    register(
+        &mut code,
+        PANIC_BESIDE_A_STEP_FLOW,
+        panic_beside_a_step_flow(),
+    );
     register(&mut code, FAIL_FLOW, fail_flow());
     register(&mut code, REPLAY_FLOW, replay_flow(first));
     register(&mut code, REPLAY_FLOW_TWO, replay_flow(second));
@@ -718,7 +772,7 @@ impl AsyncTaskFn for HookTask {
     }
 }
 
-fn registered_async(task: impl AsyncTaskFn) -> RegisteredTask {
+pub(super) fn registered_async(task: impl AsyncTaskFn) -> RegisteredTask {
     RegisteredTask::Async {
         task: Arc::new(task),
         metadata: TaskMetadata::default(),
@@ -784,6 +838,56 @@ pub(super) fn definitions_with_hooks(texts: HookTexts) -> TestRuntimeInputs {
         crate::check::DeclaredDefinitions::widened_for_test(&app()),
         code,
     )
+}
+
+/// How long the body of a task runs at most, and how long it has to stop.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct BodyLimits {
+    pub(super) timeout: Duration,
+    pub(super) cancel_grace: Duration,
+}
+
+/// The definitions of the fixture with the task [`ECHO`] on a child of `mode`,
+/// with the limits `limits` and the body `body`. A thread seat takes no cancel
+/// grace.
+pub(super) fn definitions_with_echo(
+    mode: ExecutionMode,
+    limits: BodyLimits,
+    body: RegisteredTask,
+) -> TestRuntimeInputs {
+    let mut inputs = definitions();
+    for task in &mut inputs.definitions.tasks {
+        if task.name == ECHO {
+            limit_task(task, mode, limits);
+        }
+    }
+    let _own_body = inputs.code.tasks.unregister(ECHO);
+    inputs
+        .code
+        .tasks
+        .register(ECHO, body)
+        .expect("the echo task has no other body");
+    inputs
+}
+
+/// Puts the queued task `task` on a child of `mode` with the limits `limits`.
+fn limit_task(task: &mut DeclaredTask, mode: ExecutionMode, limits: BodyLimits) {
+    let DeclaredTaskPlacement::Queued {
+        execution_mode,
+        cancel_grace,
+        ..
+    } = &mut task.placement
+    else {
+        panic!("the task {} is a queued task", task.name);
+    };
+    *execution_mode = mode;
+    *cancel_grace = match mode {
+        ExecutionMode::Isolated | ExecutionMode::SharedAsync => {
+            DeclaredCancelGrace::Microseconds(DeclaredNumber::microseconds_of(limits.cancel_grace))
+        }
+        ExecutionMode::SharedThread => DeclaredCancelGrace::NotSet,
+    };
+    task.timeout_micros = DeclaredNumber::microseconds_of(limits.timeout);
 }
 
 /// A runtime on a fresh empty database.
@@ -1241,6 +1345,41 @@ async fn blocking_tasks_and_database_steps_run_their_own_bodies_and_take_stand_i
     runtime.close().await.expect("close");
 }
 
+/// A stand-in replaces the body of its task on every path: also where a
+/// workflow runs the task as an inline step.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_stand_in_of_a_task_runs_where_a_workflow_runs_the_task_inline() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let views = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let seen = Arc::clone(&views);
+    runtime
+        .with_body(
+            ECHO,
+            Arc::new(move |_handle, view| {
+                seen.lock().unwrap_or_else(PoisonError::into_inner).push((
+                    view.workflow_run_id,
+                    view.attempt,
+                    view.input,
+                ));
+                Box::pin(async { StandInResult::Completed(b"2".to_vec()) })
+            }),
+        )
+        .expect("the echo task is declared");
+    let run = start_flow(&runtime, INLINE_FLOW).await;
+    idle(&runtime).await;
+    assert_eq!(
+        workflow_state(&database, run).await,
+        WorkflowRunState::Completed
+    );
+    assert_eq!(
+        *views.lock().unwrap_or_else(PoisonError::into_inner),
+        vec![(Some(run), 1, b"1".to_vec())],
+        "the stand-in ran once, for the first attempt of the step of this run"
+    );
+    runtime.close().await.expect("close");
+}
+
 /// A database step stand-in that counts its runs.
 #[derive(Default)]
 struct StepStandInProbe {
@@ -1342,6 +1481,27 @@ async fn a_graph_and_a_durable_function_with_a_task_step_complete() {
             WorkflowRunState::Completed
         );
     }
+    runtime.close().await.expect("close");
+}
+
+/// A quarantine leaves the open steps of its run in the queue, due at once.
+/// The claim of such a step parks it and runs nothing: the runtime goes on to
+/// the work that is due after it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_runtime_is_not_idle_after_it_parked_the_open_step_of_a_quarantined_run() {
+    let database = TestDatabase::create_empty().await;
+    let runtime = runtime_on(&database).await;
+    let quarantined = start_flow(&runtime, PANIC_BESIDE_A_STEP_FLOW).await;
+    let healthy = start_flow(&runtime, TASK_FLOW).await;
+    idle(&runtime).await;
+    assert_eq!(
+        workflow_state(&database, quarantined).await,
+        WorkflowRunState::Quarantined
+    );
+    assert_eq!(
+        workflow_state(&database, healthy).await,
+        WorkflowRunState::Completed
+    );
     runtime.close().await.expect("close");
 }
 

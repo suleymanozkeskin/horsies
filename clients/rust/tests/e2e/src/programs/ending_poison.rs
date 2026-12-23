@@ -2,7 +2,7 @@
 //!
 //! A worker whose `wake_up_crash_limit` is 1 serves the durable function `ver02_ending_poison`. The body runs the
 //! inline step `ver02_ending_poison_step`, which records its start, waits at the gate `ending_poison`, then kills its
-//! own process with SIGKILL. The run end hook `ver02_ending_hook` starts only at the final end.
+//! own process with SIGKILL. That crash does not count for a run that a cancel ends. The run end hook `ver02_ending_hook` starts only at the final end.
 
 use std::convert::Infallible;
 use std::time::Duration;
@@ -27,6 +27,8 @@ pub const ENDING_CRASH_LIMIT: u32 = 1;
 pub const ISOLATED_PROCESSES: u32 = 2;
 pub const SEATS_PER_SHARED_PROCESS: u32 = 4;
 pub const GATE: &str = "ending_poison";
+/// A worker with this variable set to `1` runs the fixed build: the inline step returns and kills nothing.
+pub const FIX_VARIABLE: &str = "HORSIES_E2E_ENDING_POISON_FIX";
 pub const LABEL: &str = "ending";
 
 pub const ENDING_NOTE: Signal<EndingNote, Infallible> = Signal::new("ver02_ending_note", 1);
@@ -67,6 +69,9 @@ macro_rules! async_program {
                 async fn run(attempt: Attempt, value: Label) -> Result<Done, AttemptStop<NoError>> {
                     start_only("ending_poison", &value.label, &attempt).await;
                     wait_at_gate("ending_poison", &value.label, GATE).await;
+                    if std::env::var(FIX_VARIABLE).is_ok_and(|fix| fix == "1") {
+                        return Ok(Done { label: value.label });
+                    }
                     let pid = i32::try_from(std::process::id())
                         .unwrap_or_else(|cause| panic!("the process id fits: {cause}"));
                     // SAFETY: `kill` reads its two integer arguments only; the process id is this process.
@@ -186,4 +191,11 @@ pub fn poison_call(mode: Mode, input: Label) -> DurableFunctionCall<Label, Done,
             panic!("ending poison runs on async bodies (isolated and shared_async)")
         }
     }
+}
+
+pub type HookRef = horsies::TaskRunRef<RunEndHookInput<Label, Done, NoError>, Done, NoError>;
+
+/// The ref of a run of the end hook, on any seat kind: the name and the types are the same.
+pub fn hook_ref(id: horsies::TaskRunId) -> HookRef {
+    isolated::Hook::ref_of(id)
 }

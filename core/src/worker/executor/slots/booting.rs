@@ -18,8 +18,8 @@ use crate::worker::executor::supervisor::AttemptRoute;
 use crate::worker::executor::supervisor::{
     boot_end_of, wait_for_exit, BootCounts, BootDecision, BootEnd, BootFailure, BootFailureCause,
     BootReply, ChildChannel, ChildCommand, ChildLost, ChildSource, FrameWait, LastRecord,
-    LossCause, MailboxBound, SpawnError, SpawnedChild, SpawnerHandle, CHILD_BOOT_ATTEMPTS,
-    CHILD_READY_TIMEOUT,
+    LossCause, MailboxBound, SendFailure, SpawnError, SpawnedChild, SpawnerHandle,
+    CHILD_BOOT_ATTEMPTS, CHILD_READY_TIMEOUT,
 };
 
 /// What a booting slot needs.
@@ -110,8 +110,33 @@ pub(super) async fn pause(board: &PoolBoard, wait: Duration) {
     }
 }
 
+/// [`boot_child`], and `release_waiting` after each [`WaitWithoutChild`] of the
+/// board in which the boot of the slot gave no child: the begun work that waits
+/// for the pool goes back then, when no other child of the pool serves.
+///
+/// [`WaitWithoutChild`]: super::board::WaitWithoutChild
+pub(super) async fn boot_child_releasing_waiting(
+    slot: &BootSlot<'_>,
+    release_waiting: impl Fn(),
+) -> Booted {
+    let wait = slot.board.wait_without_child().get();
+    let class = slot.board.class_of(slot.index);
+    let mut boot = std::pin::pin!(boot_child(slot));
+    loop {
+        tokio::select! {
+            biased;
+            booted = &mut boot => return booted,
+            () = tokio::time::sleep(wait) => {
+                if slot.board.no_child_serves(class) {
+                    release_waiting();
+                }
+            }
+        }
+    }
+}
+
 /// Boot until a child is ready, by the restart rules.
-pub(super) async fn boot_child(slot: &BootSlot<'_>) -> Booted {
+async fn boot_child(slot: &BootSlot<'_>) -> Booted {
     let board = slot.board;
     let index = slot.index;
     let mut counts = BootCounts::default();
@@ -134,7 +159,8 @@ pub(super) async fn boot_child(slot: &BootSlot<'_>) -> Booted {
                             back_in_service_line(index, &down),
                         );
                     }
-                    SlotPhase::Booting
+                    SlotPhase::NoChildNeeded
+                    | SlotPhase::Booting
                     | SlotPhase::Serving { .. }
                     | SlotPhase::Closing { .. }
                     | SlotPhase::Retiring => {}
@@ -151,8 +177,8 @@ pub(super) async fn boot_child(slot: &BootSlot<'_>) -> Booted {
                 return Booted::Child(channel);
             }
             BootAttempt::Stopped => return Booted::PoolStopped,
-            BootAttempt::Ended(BootEnd::ChildHookFailed) => {
-                board.fail(PoolFailure::ChildHookFailed);
+            BootAttempt::Ended(BootEnd::ChildHookFailed { detail }) => {
+                board.fail(PoolFailure::ChildHookFailed { detail });
                 return Booted::PoolFailed;
             }
             BootAttempt::Ended(BootEnd::Failed(failure)) => failure,
@@ -165,7 +191,7 @@ pub(super) async fn boot_child(slot: &BootSlot<'_>) -> Booted {
 }
 
 /// What a slot does after a failed boot.
-enum AfterFailedBoot {
+pub(super) enum AfterFailedBoot {
     BootAgain,
     PoolFailed,
 }
@@ -173,7 +199,8 @@ enum AfterFailedBoot {
 fn failed_boots_while_down(phase: &SlotPhase) -> u32 {
     match phase {
         SlotPhase::Down(down) => down.failed_boots.get(),
-        SlotPhase::Booting
+        SlotPhase::NoChildNeeded
+        | SlotPhase::Booting
         | SlotPhase::Serving { .. }
         | SlotPhase::Closing { .. }
         | SlotPhase::Retiring => 0,
@@ -183,7 +210,7 @@ fn failed_boots_while_down(phase: &SlotPhase) -> u32 {
 /// Decide by the restart rules, record the failed boot, and wait (Python
 /// `_boot_child`). Every counted attempt is recorded, the last one too,
 /// before the pool fails.
-async fn after_failed_boot(
+pub(super) async fn after_failed_boot(
     board: &PoolBoard,
     index: usize,
     counts: &mut BootCounts,
@@ -285,7 +312,8 @@ fn record_slot_down(
 ) {
     let down_since = match phase {
         SlotPhase::Down(state) => state.down_since,
-        SlotPhase::Booting
+        SlotPhase::NoChildNeeded
+        | SlotPhase::Booting
         | SlotPhase::Serving { .. }
         | SlotPhase::Closing { .. }
         | SlotPhase::Retiring => Utc::now(),
@@ -384,7 +412,9 @@ fn spawn_failure(error: &SpawnError) -> Option<BootFailure> {
 
 /// Start one child, send its init frame, and wait for its ready frame
 /// within `target.ready_bound`. A cancel of `target.stop` kills the child
-/// and ends the attempt.
+/// and ends the attempt. A child that ended before it took the init frame
+/// ends the attempt with the failure that it reported, else with its own
+/// exit.
 pub(crate) async fn boot_attempt(target: &BootTarget<'_>) -> BootAttempt {
     let spawned = match target.source.spawn(target.command.clone()).await {
         Ok(spawned) => spawned,
@@ -417,11 +447,19 @@ pub(crate) async fn boot_attempt(target: &BootTarget<'_>) -> BootAttempt {
             )));
         }
     };
-    if let Err(failure) = channel.send(&ParentFrame::Init(target.init.clone())).await {
+    let sent = channel.send(&ParentFrame::Init(target.init.clone())).await;
+    if let Err(failure) = &sent {
         tracing::warn!(pid = channel.pid().get(), failure = %failure, "the init frame could not be sent");
-        let lost = lost_after_kill(&mut channel).await;
-        let _ = channel.dispose().await;
-        return BootAttempt::Ended(boot_end_of(BootReply::Lost(lost)));
+    }
+    match sent {
+        // A write fails when the child closed its socket: it ended. The wait
+        // below reads what it wrote before that.
+        Ok(()) | Err(SendFailure::Write(_)) => {}
+        Err(SendFailure::Encode(_) | SendFailure::TimedOut) => {
+            let lost = lost_after_kill(&mut channel).await;
+            let _ = channel.dispose().await;
+            return BootAttempt::Ended(boot_end_of(BootReply::Lost(lost)));
+        }
     }
     let reply = tokio::select! {
         reply = channel.await_frame(Some(target.ready_bound)) => reply,
@@ -466,7 +504,9 @@ async fn place_child(
 }
 
 /// Read the first answer of a booting child, which waited at most
-/// `ready_bound`.
+/// `ready_bound`. A child that reports a failed boot is killed. A child that
+/// reports a failed start hook ends itself after its last log lines, so it
+/// gets the time to write them ([`ChildChannel::await_own_end`]).
 async fn boot_reply(
     mut channel: ChildChannel,
     reply: FrameWait,
@@ -475,8 +515,12 @@ async fn boot_reply(
     match reply {
         FrameWait::Frame(ChildFrame::Ready(ready)) => BootAttempt::Ready(channel, ready.rss),
         FrameWait::Frame(ChildFrame::BootFailed(frame)) => {
-            let _ = channel.dispose_lost().await;
-            BootAttempt::Ended(boot_end_of(BootReply::BootFailed(frame)))
+            let end = boot_end_of(BootReply::BootFailed(frame));
+            let _exit = match &end {
+                BootEnd::ChildHookFailed { .. } => channel.await_own_end().await,
+                BootEnd::Failed(_) => channel.dispose_lost().await,
+            };
+            BootAttempt::Ended(end)
         }
         FrameWait::Frame(
             ChildFrame::Result(_)
@@ -496,9 +540,11 @@ async fn boot_reply(
             | ChildFrame::LoopBlocked(_)
             | ChildFrame::HandlerStats(_)
             | ChildFrame::NoticeEvents(_)
+            | ChildFrame::FeedWritten
             | ChildFrame::AttemptCall(_)
             | ChildFrame::WakeUpEnded(_)
             | ChildFrame::WakeUpEndNotWritten(_)
+            | ChildFrame::WakeUpCodeMissing(_)
             | ChildFrame::WakeUpStuck(_),
         ) => {
             let lost = channel.discard_violating_child().await;

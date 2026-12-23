@@ -31,7 +31,7 @@ use super::{TelemetryOn, WorkerTelemetry};
 use crate::catalog::{BuiltInCode, SeatEndCode, PROCESS_LOSS_CODES};
 use crate::core::config::ByteSize;
 use crate::telemetry::declared::{ErrorCodeValue, NoCauseCode};
-use crate::telemetry::labels::{ClaimReleaseReason, HeldEndBound, ResendCause};
+use crate::telemetry::labels::{ClaimReleaseReason, ResendCause};
 use crate::worker::executor::slots::outcome::ReadEnd;
 use crate::worker::executor::slots::{
     ChildPlacement, ClaimedTask, NotRunCause, Placed, Settlement, TerminalState, WrittenEnd,
@@ -147,8 +147,8 @@ impl WorkerTelemetry {
         match self {
             Self::Off => {}
             Self::On(on) => {
-                // A gauge holds an `f64`: exact up to 2^53, above every held
-                // results budget and every seat count.
+                // A gauge holds an `f64`: exact up to 2^53, above every sum of
+                // held results and every seat count.
                 let _count = on.metrics.end_path_held_ends.set((), count as f64);
                 let _bytes = on
                     .metrics
@@ -158,12 +158,13 @@ impl WorkerTelemetry {
         }
     }
 
-    /// The held end store refused an end at `bound`.
-    pub(crate) fn held_end_refused(&self, bound: HeldEndBound) {
+    /// The held end store did not keep an end for a resend: its byte bound was
+    /// reached.
+    pub(crate) fn held_end_refused(&self) {
         match self {
             Self::Off => {}
             Self::On(on) => {
-                let _recorded = on.metrics.end_path_held_ends_refused.add((bound,), 1);
+                let _recorded = on.metrics.end_path_held_ends_refused.add((), 1);
             }
         }
     }
@@ -211,9 +212,13 @@ impl TelemetryOn {
             (_, ChildPlacement::NotPlaced) => {
                 // A child sent this end, so it took the task: the placement
                 // of a task is told before its end.
+                let log = task.log();
                 tracing::error!(
                     task_run_id = %task.task_id,
-                    attempt = task.retry.attempt().get(),
+                    attempt = log.attempt.get(),
+                    workflow_run_id = log.step.run_field(),
+                    step_seq = log.step.seq_field(),
+                    trace_id = log.trace_id.log_field(),
                     "the end of task {} came from a child with no placement; its end is not \
                      recorded",
                     task.task_id,
@@ -301,9 +306,13 @@ impl TelemetryOn {
         let cause = match error_code.as_cause() {
             Ok(cause) => cause,
             Err(NoCauseCode) => {
+                let log = task.log();
                 tracing::error!(
                     task_run_id = %task.task_id,
-                    attempt = task.retry.attempt().get(),
+                    attempt = log.attempt.get(),
+                    workflow_run_id = log.step.run_field(),
+                    step_seq = log.step.seq_field(),
+                    trace_id = log.trace_id.log_field(),
                     "the retry of task {} has no error code; it counts under undeclared",
                     task.task_id,
                 );

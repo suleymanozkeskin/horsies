@@ -76,7 +76,7 @@ async fn quarantine(
         run: at(h, run),
         detail: &detail,
         fence,
-        steps_recorded: 0,
+        steps_recorded: StepsRecorded::Known(0),
     };
     let deadline = h.pool.caller_work_deadline();
     let mut conn = h
@@ -216,12 +216,13 @@ async fn every_reason_quarantines_an_active_run_with_its_row_facts_typed_event_a
 }
 
 #[tokio::test]
-async fn the_three_wake_up_reasons_stop_a_paused_run_while_paused_and_an_ending_run_while_ending() {
+async fn the_four_wake_up_reasons_stop_a_paused_run_while_paused_and_an_ending_run_while_ending() {
     let h = harness().await;
     for reason in [
         QuarantineReason::WakeUpCrashLimitReached,
         QuarantineReason::RecordUnreadable,
         QuarantineReason::WakeUpEndNotRecorded,
+        QuarantineReason::DatabaseStatementRefused,
     ] {
         let paused = h.start_graph("wf.main", 1, b"{}").await;
         h.command_applies(paused, WorkflowRunCommandAction::Pause)
@@ -476,8 +477,8 @@ async fn a_quarantined_run_never_ends_on_its_own_and_its_deadline_moves_it_to_en
 async fn the_begin_and_the_release_at_the_crash_limit_store_the_typed_detail_and_its_event_data() {
     use crate::catalog::SeatEndCode;
     use crate::workflow_engine::wake_up::{
-        record_wake_up_crash_or_quarantine, WakeUpCrashRecordRequest, WakeUpFailureKind,
-        WakeUpReleaseOutcome,
+        record_wake_up_crash_or_quarantine, StepsRecorded, WakeUpCrashRecordRequest,
+        WakeUpFailureKind, WakeUpReleaseOutcome,
     };
 
     let h = harness().await;
@@ -516,7 +517,7 @@ async fn the_begin_and_the_release_at_the_crash_limit_store_the_typed_detail_and
         failure: WakeUpFailureKind::BlamedCrash {
             ended_how: SeatEndCode::TimeLimitAloneInOwnCode,
             exit: None,
-            steps_recorded: 0,
+            steps_recorded: StepsRecorded::Known(0),
             next_due_at: None,
             next_route_id: None,
         },

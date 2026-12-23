@@ -35,6 +35,7 @@ use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::db::{
     CheckoutClass, ConnectPurpose, CorePool, TypedStatement, WorkDeadline, DEFAULT_SOCKET_SETTINGS,
 };
+use crate::test_support::silent_server::SilentServer;
 use crate::workflow_engine::durable::{run_durable_wake_up, DurableContext, DurableRunOptions};
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult, DurableTurnOutcome};
 use crate::workflow_engine::graph_runtime::{
@@ -141,6 +142,7 @@ fn state_request(run: Uuid, after: ChangeAfter, max_wait: Duration) -> ChangeWai
         after,
         max_wait: Some(max_wait),
         repoll_slice: SLICE_BEYOND_THE_TEST,
+        good_reads: NotedReads::NotNoted,
     }
 }
 
@@ -153,6 +155,7 @@ fn status_request(run: Uuid, after: ChangeAfter, max_wait: Duration) -> ChangeWa
         after,
         max_wait: Some(max_wait),
         repoll_slice: SLICE_BEYOND_THE_TEST,
+        good_reads: NotedReads::NotNoted,
     }
 }
 
@@ -317,6 +320,45 @@ async fn a_change_wait_answers_the_next_state_change_after_its_token_through_the
     assert_eq!(token, ChangeToken::of_state_change_seq(run, 2));
     assert_eq!(skipped, 0);
     assert_eq!(waiter_rows(&h).await, 0, "an answer leaves no row");
+    h.teardown().await;
+}
+
+/// The LISTEN of the wait hangs: the server of its session URL accepts the
+/// connection and never answers. The wait reads at each slice meanwhile, so
+/// it answers a change long before the LISTEN gives up.
+#[tokio::test]
+async fn a_change_wait_whose_listen_hangs_answers_a_change_at_its_slice() {
+    let h = durable_fixture().await;
+    let run = h.start_graph("dur.w", 1, b"{}").await;
+    let server = SilentServer::start().await;
+    let listener = ProcessListener::on_session_url(
+        &server.url(),
+        DEFAULT_SOCKET_SETTINGS,
+        ConnectPurpose::Writes,
+    );
+    let after = ChangeAfter::Token(ChangeToken::of_state_change_seq(run, 1));
+    let request = ChangeWaitRequest {
+        repoll_slice: Duration::from_millis(50),
+        ..state_request(run, after, LONG_WAIT)
+    };
+    let log = StatementLog::Off;
+    let wait = wait_workflow_run_change(&h.pool, Some(&listener), log, &request, None);
+    let started = Instant::now();
+    let (answer, _connection) = tokio::join!(wait, async {
+        let connection = server.client_connected().await;
+        h.command_applies(run, WorkflowRunCommandAction::Pause)
+            .await;
+        connection
+    });
+    let answered_after = started.elapsed();
+    let (state, token, _skipped) = state_answer(&answer.expect("the wait"));
+    assert_eq!(state, WorkflowRunState::Paused);
+    assert_eq!(token, ChangeToken::of_state_change_seq(run, 2));
+    assert!(
+        answered_after < Duration::from_secs(5),
+        "answered after {answered_after:?}: a slice is 50 ms, and the connect of a LISTEN that \
+         hangs gives up after 10 s"
+    );
     h.teardown().await;
 }
 
@@ -888,6 +930,7 @@ async fn a_published_value_wait_refuses_a_name_that_the_workflow_does_not_declar
         after: ChangeAfter::NotSeenYet,
         max_wait: Some(LONG_WAIT),
         repoll_slice: SLICE_BEYOND_THE_TEST,
+        good_reads: NotedReads::NotNoted,
     };
     let refused = wait_now(&h, request).await;
     assert!(matches!(

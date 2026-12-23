@@ -12,9 +12,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use chrono::{DateTime, NaiveTime, Utc};
+use serde_json::json;
 use uuid::Uuid;
 
-use super::tests::{definitions, end_outcome, idle, runtime_with, ECHO};
+use super::tests::{app_call, definitions, end_outcome, idle, runtime_with, ECHO};
 use super::*;
 use crate::broker::registries::{RunLimitBinding, RunLimitScope, RunLimitWhenFull};
 use crate::check::{
@@ -24,12 +26,14 @@ use crate::check::{
 };
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::core::{IntervalSchedule, SchedulePattern};
+use crate::operations::wire::test_support::answered;
 use crate::test_support::TestDatabase;
 use crate::worker::from_manifest::AppCodec;
 
 const SCHEDULE_NAME: &str = "every.minute";
 const SCHEDULE_INPUT: &[u8] = b"\"scheduled\"";
 const ONE_MINUTE: Duration = Duration::from_secs(60);
+const ONE_HOUR: Duration = Duration::from_secs(3_600);
 
 fn every_minute_schedule() -> DeclaredCodeSchedule {
     DeclaredCodeSchedule {
@@ -88,6 +92,118 @@ async fn a_schedule_that_is_due_on_the_test_clock_fires_at_the_next_step_and_its
         "the task run of the fire ended"
     );
     runtime.close().await.expect("close");
+}
+
+/// A runtime on `database` with one schedule of the pattern `pattern_text`,
+/// which catches up on `catch_up` fire times.
+async fn runtime_with_schedule(
+    database: &TestDatabase,
+    pattern_text: &str,
+    catch_up: i64,
+) -> TestRuntime {
+    let mut inputs = definitions();
+    inputs.definitions.code_schedules = vec![DeclaredCodeSchedule {
+        pattern_text: pattern_text.to_owned(),
+        catch_up: catch_up.into(),
+        ..every_minute_schedule()
+    }];
+    runtime_with(inputs, database).await
+}
+
+/// The causes of the refused fires, the oldest fire time first.
+async fn refused_fires(database: &TestDatabase) -> Vec<i16> {
+    database
+        .client()
+        .query(
+            "SELECT refusal_cause FROM horsies.horsies_schedule_fire_refusals ORDER BY fire_time",
+            &[],
+        )
+        .await
+        .expect("read the refused fires")
+        .iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// A move over a week passes one fire time on each day. A schedule that catches
+/// up on them fires each one, as on a worker that opened each day.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_schedule_fires_on_each_day_that_a_clock_move_passed() {
+    let database = TestDatabase::create_empty().await;
+    let every_day = r#"{"kind":"interval","every":"P1D"}"#;
+    let runtime = runtime_with_schedule(&database, every_day, 7).await;
+    runtime
+        .clock()
+        .advance(7 * 24 * ONE_HOUR)
+        .await
+        .expect("the clock advances");
+    idle(&runtime).await;
+    let runs = task_run_ids(&database).await;
+    assert_eq!(
+        (runs.len(), refused_fires(&database).await),
+        (7, Vec::new()),
+        "each day of the week has its run"
+    );
+    runtime.close().await.expect("close");
+}
+
+/// The time from `now` to the noon of the next day.
+fn to_the_next_noon(now: DateTime<Utc>) -> Duration {
+    let noon = NaiveTime::from_hms_opt(12, 0, 0).expect("noon is a time of day");
+    let day = now.date_naive() + chrono::Duration::days(1);
+    (day.and_time(noon).and_utc() - now)
+        .to_std()
+        .expect("the noon is ahead")
+}
+
+/// Pauses or resumes the schedule with the call `op`.
+async fn command_the_schedule(runtime: &TestRuntime, op: &str) {
+    let args = json!({"name": SCHEDULE_NAME, "reason": "the test asks for it"});
+    let _answer = answered(app_call(runtime, op, args, &[]).await);
+}
+
+/// Pauses a schedule that fires at 20:00 at a noon, resumes it `pause` later, and
+/// gives the count of its new runs and the causes of its refused fires.
+async fn fires_of_a_pause_from_noon(pause: Duration) -> (usize, Vec<i16>) {
+    let database = TestDatabase::create_empty().await;
+    let at_20 = r#"{"kind":"daily","time":"20:00:00"}"#;
+    let runtime = runtime_with_schedule(&database, at_20, 1).await;
+    let clock = runtime.clock();
+    let now = clock.now().await.expect("read the clock");
+    let _noon = clock
+        .advance(to_the_next_noon(now))
+        .await
+        .expect("the clock advances to a noon");
+    idle(&runtime).await;
+    let runs_before = task_run_ids(&database).await.len();
+
+    command_the_schedule(&runtime, "pause_schedule").await;
+    let _resumed_at = clock
+        .advance(pause)
+        .await
+        .expect("the clock advances over the pause");
+    command_the_schedule(&runtime, "resume_schedule").await;
+    idle(&runtime).await;
+    let runs = task_run_ids(&database).await.len();
+    let refused = refused_fires(&database).await;
+    runtime.close().await.expect("close");
+    (runs - runs_before, refused)
+}
+
+/// A worker closes a day at night. A fire time that passed in a pause fires on its
+/// day, and also after it: the fire opens the day again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_fire_time_that_passed_in_a_pause_fires_on_its_day_and_after_it() {
+    assert_eq!(
+        fires_of_a_pause_from_noon(9 * ONE_HOUR).await,
+        (1, Vec::new()),
+        "resumed at 21:00 of the same day"
+    );
+    assert_eq!(
+        fires_of_a_pause_from_noon(20 * ONE_HOUR).await,
+        (1, Vec::new()),
+        "resumed at 08:00 of the next day"
+    );
 }
 
 /// The refusal that `create` answers for `inputs`: the codes of its check

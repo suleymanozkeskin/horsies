@@ -1,0 +1,63 @@
+// A text of the core that stands for one of a closed set: each member has its answer, and a text that the client does not
+// know is a defect, not the answer of another member. No database.
+
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+
+import { workerStopCauseOf } from "../../horsies/src/engine/app.ts";
+import { configProblemOf } from "../../horsies/src/engine/native_problems.ts";
+import { webVerdictsOf } from "../../horsies/src/engine/subsurfaces.ts";
+
+const DEFECT = { name: "HorsiesDefect" };
+
+describe("the cause that stopped a worker", () => {
+  it("is the one that the core names", () => {
+    assert.equal(workerStopCauseOf("STOP_SIGNAL"), "STOP_SIGNAL");
+    assert.equal(workerStopCauseOf("DRAIN_REQUEST"), "DRAIN_REQUEST");
+  });
+
+  it("is a defect when the client does not know it, or when the core names none", () => {
+    assert.throws(() => workerStopCauseOf("MOON"), DEFECT);
+    assert.throws(() => workerStopCauseOf(null), DEFECT);
+    assert.throws(() => workerStopCauseOf(undefined), DEFECT);
+  });
+});
+
+describe("the verdicts for a request of the web interface", () => {
+  for (const [access, allowCommands, view, act] of [
+    ["PUBLIC", true, "NOT_ASKED", "NOT_ASKED"],
+    ["VIEW", true, "ALLOWED", "NOT_ASKED"],
+    ["VIEW_REPORT_ACT", true, "ALLOWED", "ALLOWED"],
+    ["VIEW_REPORT_ACT", false, "ALLOWED", "REFUSED"],
+    ["VIEW_AND_ACT", true, "ALLOWED", "ALLOWED"],
+    ["VIEW_AND_ACT", false, "ALLOWED", "REFUSED"],
+  ] as const) {
+    it(`are ${view} to view and ${act} to act for ${access} with allowCommands ${String(allowCommands)}`, () => {
+      assert.deepEqual(webVerdictsOf(access, allowCommands), { view, act });
+    });
+  }
+
+  it("allow no command on a route whose access the client does not know", () => {
+    assert.throws(() => webVerdictsOf("MOON", true), DEFECT);
+  });
+});
+
+describe("the place of a check problem", () => {
+  const PROBLEM = { code: "NAME_INVALID", severity: "PROBLEM", subject: "task t", detail: "d" };
+
+  for (const cause of ["SERVER_SETTING", "RUNTIME_STATE", "REMOVED_FROM_THIS_BUILD", "BUILD_SETTING", "NOT_CAPTURED"]) {
+    it(`has no source, with the cause ${cause}`, () => {
+      assert.deepEqual(configProblemOf({ ...PROBLEM, locationKind: "NO_SOURCE", locationCause: cause }, "check").location, { cause });
+    });
+  }
+
+  it("is a defect when the client does not know its kind or its cause", () => {
+    assert.throws(() => configProblemOf({ ...PROBLEM, locationKind: "MOON" }, "check"), DEFECT);
+    assert.throws(() => configProblemOf({ ...PROBLEM, locationKind: "NO_SOURCE", locationCause: "MOON" }, "check"), DEFECT);
+    assert.throws(() => configProblemOf({ ...PROBLEM, locationKind: "NO_SOURCE" }, "check"), DEFECT);
+  });
+
+  it("is a defect when it is in the source and names no line", () => {
+    assert.throws(() => configProblemOf({ ...PROBLEM, locationKind: "AT_SOURCE", locationFile: "app/tasks.ts", locationColumn: 3 }, "check"), DEFECT);
+  });
+});

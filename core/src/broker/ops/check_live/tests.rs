@@ -22,11 +22,14 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::outbox::{ensure_app_outbox_schema, AppOutbox};
 use crate::broker::pools::session_core_pool_for_test_url;
+use crate::broker::registries::refresh::{do_registry_duty, RegistryDuty};
 use crate::broker::registries::{
-    ClusterSettingsDeclaration, ExecutionMode, RegistrationRequest, RunLimitDeclaration,
+    register_worker, test_durable_body, ClusterSettingsDeclaration, EndHookDeadline, ExecutionMode,
+    HookTargetSpec, QueueDeclaration, RegistrationError, RegistrationRequest, RunLimitDeclaration,
     RunLimitScope, RunLimitWhenFull, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
     TaskPlacement, WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm,
-    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE,
+    TEST_DEATH_SPAN,
 };
 use crate::core::config::app_databases::{
     AppDatabaseName, OutboxSchema, RelayWake, SeparateAppDatabase,
@@ -55,6 +58,8 @@ use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
 };
 
+mod samples;
+
 fn default_retention_classes() -> Vec<RetentionClassDeclaration> {
     vec![
         RetentionClassDeclaration {
@@ -68,8 +73,26 @@ fn default_retention_classes() -> Vec<RetentionClassDeclaration> {
     ]
 }
 
+/// The steps of a graph of the harness: every task and every graph.
+fn every_step(tasks: &[&str], workflows: &[(&str, &[&str])]) -> Vec<WaitTarget> {
+    let mut steps = task_steps(tasks);
+    steps.extend(
+        workflows
+            .iter()
+            .map(|(name, _signals)| WaitTarget::Workflow((*name).to_owned())),
+    );
+    steps
+}
+
+fn task_steps(tasks: &[&str]) -> Vec<WaitTarget> {
+    tasks
+        .iter()
+        .map(|name| WaitTarget::Task((*name).to_owned()))
+        .collect()
+}
+
 /// A declaration of this build: the named tasks, and the named graph
-/// workflows (version 1) with their signals.
+/// workflows (version 1) with their signals and with [`every_step`].
 fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationRequest {
     RegistrationRequest {
         worker: WorkerIdentity {
@@ -77,6 +100,8 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
             hostname: "check".to_owned(),
             process_name: "check".to_owned(),
             capabilities: vec![1],
+            death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: default_retention_classes(),
@@ -124,21 +149,25 @@ fn declared(tasks: &[&str], workflows: &[(&str, &[&str])]) -> RegistrationReques
                 run_deadline: WorkflowRunDeadline::NoDeadline,
                 body: WorkflowVersionBody::Graph,
                 run_hooks: Vec::new(),
-                step_definitions: Vec::new(),
+                step_definitions: every_step(tasks, workflows),
                 signals: signals.iter().map(|signal| (*signal).to_owned()).collect(),
                 retention: Some(RetentionKind::Period { days: 14 }),
             })
             .collect(),
         code_schedules: Vec::new(),
-        cluster_settings: ClusterSettingsDeclaration {
-            stored_value_limit: 8_388_608,
-            cluster_cap: None,
-            worker_snapshot_days: 7,
-            incident_record_days: 30,
-            request_record_days: 1,
-            batches_at_once: 4,
-            lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
-        },
+        cluster_settings: declared_cluster_settings(),
+    }
+}
+
+fn declared_cluster_settings() -> ClusterSettingsDeclaration {
+    ClusterSettingsDeclaration {
+        stored_value_limit: 8_388_608,
+        cluster_cap: None,
+        worker_snapshot_days: 7,
+        incident_record_days: 30,
+        request_record_days: 1,
+        batches_at_once: 4,
+        lock_entries_for_other_apps: crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS,
     }
 }
 
@@ -179,6 +208,21 @@ async fn run(
             .filter(|finding| !depends_on_the_server(finding))
             .collect(),
     }
+}
+
+/// The build of the check fits the open run. The run has an entry in the wake-up
+/// queue and no worker lives, so its route is the one finding.
+fn assert_only_the_run_waits_for_a_worker(findings: &[LiveFinding]) {
+    assert!(
+        matches!(
+            findings,
+            [LiveFinding::WaitingWorkOnUnservedRoute {
+                queue,
+                execution: ExecutionMode::SharedAsync,
+            }] if queue == "default"
+        ),
+        "{findings:?}"
+    );
 }
 
 /// The code of an app with no task, no workflow and no value type check.
@@ -268,7 +312,7 @@ async fn check_live_dropped_version_with_open_runs() {
         &[],
     )
     .await;
-    assert!(declared_again.is_empty(), "{declared_again:?}");
+    assert_only_the_run_waits_for_a_worker(&declared_again);
     harness.teardown().await;
 }
 
@@ -379,6 +423,7 @@ async fn check_live_removed_awaited_signal() {
         &[],
     )
     .await;
+    // The run waits an hour for its signal, so no worker has to serve it now.
     assert!(kept.is_empty(), "{kept:?}");
     let without_signal = [
         ("wf.main", &[][..]),
@@ -659,6 +704,46 @@ fn polling() -> RelayWake {
     }
 }
 
+/// An outbox table that another horsies installation owns is a problem of its
+/// own: the workers of this app would not relay its calls.
+#[tokio::test]
+async fn check_live_reports_an_outbox_of_another_installation() {
+    let harness = GraphTestHarness::default_harness().await;
+    let app = TestDatabase::create_empty().await;
+    let config = config_of(harness.db.url());
+    let request = declared(&ALL_TASKS, &ALL_WORKFLOWS);
+    let connection = separate_connection("orders", app.url(), polling());
+    ensure_app_outbox_schema(&connection.pool, &connection.outbox, StatementLog::Off)
+        .await
+        .expect("install the outbox");
+    let _owned = crate::test_support::connect(app.url())
+        .await
+        .execute(
+            "INSERT INTO public.horsies_app_outbox_owner (installation_id) \
+             VALUES (gen_random_uuid())",
+            &[],
+        )
+        .await
+        .expect("another installation owns the outbox");
+    let of_another = run(
+        &harness,
+        &request,
+        &config,
+        None,
+        std::slice::from_ref(&connection),
+    )
+    .await;
+    assert!(
+        matches!(
+            of_another.as_slice(),
+            [LiveFinding::AppOutboxOfAnotherInstallation { .. }]
+        ),
+        "{of_another:?}"
+    );
+    connection.pool.close();
+    app.drop().await;
+}
+
 #[tokio::test]
 async fn check_live_separate_db_outbox_schema() {
     let harness = GraphTestHarness::default_harness().await;
@@ -924,8 +1009,28 @@ async fn route_findings_of(
     }
 }
 
+/// The seats of a worker in a snapshot of a test.
+struct SeatsOf {
+    isolated: i32,
+    shared_async: i32,
+}
+
 /// A snapshot of a live worker that serves `queue_id` with two isolated seats.
 async fn insert_serving_worker(client: &tokio_postgres::Client, worker_id: i32, queue_id: i16) {
+    let seats = SeatsOf {
+        isolated: 2,
+        shared_async: 0,
+    };
+    insert_snapshot(client, worker_id, queue_id, &seats).await;
+}
+
+/// A snapshot of a live worker that serves `queue_id` with `seats`.
+async fn insert_snapshot(
+    client: &tokio_postgres::Client,
+    worker_id: i32,
+    queue_id: i16,
+    seats: &SeatsOf,
+) {
     let queue_ids = vec![queue_id];
     let empty_i32: Vec<i32> = Vec::new();
     let empty_i16: Vec<i16> = Vec::new();
@@ -942,16 +1047,117 @@ async fn insert_serving_worker(client: &tokio_postgres::Client, worker_id: i32, 
              ) VALUES ( \
                  $1, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
                  9001, NULL, 0, 0, 0, \
-                 2, 0, 0, 0, \
+                 $5, $6, 0, 0, \
                  0, 0, 1, 1, $2, \
                  $3, $4, $4, $4, $4, \
                  '{}', '{}', \
                  $3, 'test-worker-host', NULL \
              )",
-            &[&worker_id, &queue_ids, &empty_i32, &empty_i16],
+            &[
+                &worker_id,
+                &queue_ids,
+                &empty_i32,
+                &empty_i16,
+                &seats.isolated,
+                &seats.shared_async,
+            ],
         )
         .await
         .expect("insert the worker state snapshot");
+}
+
+/// The unserved routes that one live check of `harness` finds.
+async fn unserved_routes_of(harness: &GraphTestHarness) -> Vec<(String, ExecutionMode)> {
+    let config = config_of(harness.db.url());
+    let request = declared(&ALL_TASKS, &ALL_WORKFLOWS);
+    run(harness, &request, &config, None, &[])
+        .await
+        .into_iter()
+        .filter_map(|finding| {
+            let LiveFinding::WaitingWorkOnUnservedRoute { queue, execution } = finding else {
+                return None;
+            };
+            Some((queue, execution))
+        })
+        .collect()
+}
+
+/// A workflow run waits on the route of its wake-ups. After a loss with a
+/// shared child, its next wake-up must run alone, on the `ISOLATED` route of its
+/// version: a worker with shared children only never claims it, and the live
+/// check says so. A worker with an isolated child serves that route.
+#[tokio::test]
+async fn check_live_a_waiting_wake_up_on_a_route_that_no_live_worker_serves() {
+    let harness = GraphTestHarness::default_harness().await;
+    let _run = harness.start_graph("wf.main", 1, b"{}").await;
+    let client = crate::test_support::connect(harness.db.url()).await;
+    let (worker_id, queue_id) = (harness.ids.worker_id, harness.ids.queues["default"]);
+    let shared_only = SeatsOf {
+        isolated: 0,
+        shared_async: 4,
+    };
+    let isolated_only = SeatsOf {
+        isolated: 1,
+        shared_async: 0,
+    };
+
+    let with_no_worker = unserved_routes_of(&harness).await;
+    insert_snapshot(&client, worker_id, queue_id, &shared_only).await;
+    let with_shared_children = unserved_routes_of(&harness).await;
+    let moved = client
+        .execute(
+            "UPDATE horsies.horsies_wake_up_queue w SET route_id = alone.route_id \
+             FROM horsies.horsies_claim_routes declared \
+             JOIN horsies.horsies_claim_routes alone \
+               ON alone.kind = 2 AND alone.execution_mode = 1 \
+              AND alone.workflow_version_id = declared.workflow_version_id \
+              AND alone.queue_id = declared.queue_id \
+             WHERE declared.route_id = w.route_id",
+            &[],
+        )
+        .await
+        .expect("the next wake-up of the run must run alone");
+    let alone_with_shared_children = unserved_routes_of(&harness).await;
+    insert_snapshot(&client, worker_id, queue_id, &isolated_only).await;
+    let alone_with_an_isolated_child = unserved_routes_of(&harness).await;
+
+    assert_eq!(moved, 1);
+    let on_the_queue = |mode: ExecutionMode| vec![("default".to_owned(), mode)];
+    assert_eq!(with_no_worker, on_the_queue(ExecutionMode::SharedAsync));
+    assert!(with_shared_children.is_empty(), "{with_shared_children:?}");
+    assert_eq!(
+        alone_with_shared_children,
+        on_the_queue(ExecutionMode::Isolated)
+    );
+    assert!(
+        alone_with_an_isolated_child.is_empty(),
+        "{alone_with_an_isolated_child:?}"
+    );
+    harness.teardown().await;
+}
+
+/// A run that sleeps keeps its entry in the wake-up queue until its time. No
+/// worker can claim it before, so the entry is no waiting work of its route.
+#[tokio::test]
+async fn check_live_a_run_that_sleeps_needs_no_worker_that_serves_its_route() {
+    let harness = GraphTestHarness::default_harness().await;
+    let _run = harness.start_graph("wf.main", 1, b"{}").await;
+
+    let due = unserved_routes_of(&harness).await;
+    let moved = crate::test_support::connect(harness.db.url())
+        .await
+        .execute(
+            "UPDATE horsies.horsies_wake_up_queue SET due_at = due_at + interval '1 day'",
+            &[],
+        )
+        .await
+        .expect("the run sleeps for a day");
+    let asleep = unserved_routes_of(&harness).await;
+
+    assert_eq!(moved, 1);
+    assert_eq!(due, [("default".to_owned(), ExecutionMode::SharedAsync)]);
+    assert!(asleep.is_empty(), "{asleep:?}");
+    harness.teardown().await;
 }
 
 #[tokio::test]
@@ -1001,9 +1207,7 @@ fn the_lock_entries_needed_follow_the_sizing_formula() {
 
 use super::settings::{findings_of_settings, read_server_settings, ServerSettings};
 use super::{SynchronousCommit, SynchronousReplicationGap};
-use crate::broker::registries::{
-    register_worker, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-};
+use crate::broker::registries::{RetentionClassDeclaration, RetentionFamily, RetentionKind};
 use crate::check::CheckText;
 use crate::host::{StoredValueOwner, StoredValueTypeCheck, TypeMismatch, WorkflowCodeKey};
 use crate::refusal::RegisteredName;
@@ -1252,6 +1456,184 @@ async fn a_changed_version_definition_is_the_version_definition_conflict() {
     harness.teardown().await;
 }
 
+fn end_hook(task: &str, deadline: EndHookDeadline) -> HookTargetSpec {
+    HookTargetSpec::Task {
+        task_name: task.to_owned(),
+        deadline,
+    }
+}
+
+/// The names of [`own_registry`] with the durable function `dur.live`: two steps,
+/// one observed workflow and two end hooks.
+fn registry_with_a_durable_function() -> RegistrationRequest {
+    let mut request = declared(
+        &["t.live", "t.live2"],
+        &[("wf.live", &[]), ("dur.live", &[])],
+    );
+    request.workflows[1].form = WorkflowForm::DurableFunction;
+    let version = &mut request.workflow_versions[1];
+    version.body = test_durable_body();
+    *version.observed_definitions_mut() = vec![WaitTarget::Workflow("wf.live".to_owned())];
+    version.step_definitions = task_steps(&["t.live", "t.live2"]);
+    version.run_hooks = ["t.live", "t.live2"]
+        .map(|task| end_hook(task, EndHookDeadline::NoDeadline))
+        .to_vec();
+    request
+}
+
+/// The field of the refusal of a registration of `request`, which writes nothing;
+/// `form` for another form of a workflow.
+async fn refused_field(harness: &GraphTestHarness, request: &RegistrationRequest) -> &'static str {
+    let mut client = crate::test_support::connect(harness.db.url()).await;
+    match register_worker(&mut client, request).await {
+        Err(RegistrationError::VersionDefinitionConflict { field, .. }) => field,
+        Err(RegistrationError::WorkflowFormConflict { .. }) => "form",
+        Err(other) => panic!("another refusal than of a definition: {other}"),
+        Ok(ids) => panic!("worker {} registered the changed build", ids.worker_id),
+    }
+}
+
+/// The fields of the workflow conflicts that the live check of `request` finds.
+async fn conflict_fields(
+    harness: &GraphTestHarness,
+    request: &RegistrationRequest,
+) -> Vec<&'static str> {
+    let config = config_of(harness.db.url());
+    let found = run(harness, request, &config, None, &[]).await;
+    conflicts_of(&found)
+        .into_iter()
+        .map(|conflict| match conflict {
+            RegistryConflict::VersionDefinition { field, .. } => *field,
+            RegistryConflict::WorkflowForm { .. } => "form",
+            other @ (RegistryConflict::RunLimitDefinition { .. }
+            | RegistryConflict::TaskRunLimit { .. }
+            | RegistryConflict::ScheduleNameOwnedByData { .. }
+            | RegistryConflict::EndHookTargetMaximum { .. }) => {
+                panic!("another conflict than of a workflow: {other:?}")
+            }
+        })
+        .collect()
+}
+
+/// A change of a build, in words, and how to make it.
+type BuildChange = (&'static str, fn(&mut RegistrationRequest));
+
+/// Each change of the registered build is refused at the start of each worker on
+/// `field`, and the live check says the same before the deploy.
+async fn assert_live_check_finds_what_a_start_refuses(changes: &[BuildChange], field: &str) {
+    let harness = GraphTestHarness::default_harness().await;
+    let stored = registry_with_a_durable_function();
+    register(&harness, &stored).await;
+    for (what, change) in changes {
+        let mut changed = stored.clone();
+        change(&mut changed);
+        assert_eq!(conflict_fields(&harness, &changed).await, [field], "{what}");
+        assert_eq!(refused_field(&harness, &changed).await, field, "{what}");
+    }
+    harness.teardown().await;
+}
+
+#[tokio::test]
+async fn changed_steps_and_observed_runs_of_a_version_are_the_conflict_of_a_worker_start() {
+    let changes: [BuildChange; 5] = [
+        ("one step less", |build| {
+            build.workflow_versions[1].step_definitions = task_steps(&["t.live"]);
+        }),
+        ("a step of a new task", |build| {
+            let mut sent = build.tasks[0].clone();
+            sent.name = "t.live3".to_owned();
+            build.tasks.push(sent);
+            build.workflow_versions[1].step_definitions =
+                task_steps(&["t.live", "t.live2", "t.live3"]);
+        }),
+        ("a child instead of a step", |build| {
+            build.workflow_versions[1].step_definitions[1] =
+                WaitTarget::Workflow("wf.live".to_owned());
+        }),
+        ("no observed workflow", |build| {
+            build.workflow_versions[1]
+                .observed_definitions_mut()
+                .clear();
+        }),
+        ("a step less of a graph", |build| {
+            let _step = build.workflow_versions[0].step_definitions.pop();
+        }),
+    ];
+    assert_live_check_finds_what_a_start_refuses(&changes, "wait_edges").await;
+}
+
+#[tokio::test]
+async fn changed_end_hooks_of_a_version_are_the_conflict_of_a_worker_start() {
+    let changes: [BuildChange; 4] = [
+        ("no hook", |build| {
+            build.workflow_versions[1].run_hooks.clear();
+        }),
+        ("the hooks in the other order", |build| {
+            build.workflow_versions[1].run_hooks.reverse();
+        }),
+        ("a hook with a deadline", |build| {
+            build.workflow_versions[1].run_hooks[1] = end_hook(
+                "t.live2",
+                EndHookDeadline::AfterEnd(Duration::from_secs(120)),
+            );
+        }),
+        ("a hook of a graph that had none", |build| {
+            build.workflow_versions[0]
+                .run_hooks
+                .push(end_hook("t.live", EndHookDeadline::NoDeadline));
+        }),
+    ];
+    assert_live_check_finds_what_a_start_refuses(&changes, "hook_target_ids").await;
+}
+
+/// The form belongs to the workflow: a new version number does not change it.
+#[tokio::test]
+async fn another_form_of_a_workflow_is_the_conflict_of_a_worker_start() {
+    let changes: [BuildChange; 3] = [
+        ("a graph as a durable function", |build| {
+            build.workflows[0].form = WorkflowForm::DurableFunction;
+            build.workflow_versions[0].body = test_durable_body();
+        }),
+        ("a graph as a durable function of a new version", |build| {
+            build.workflows[0].form = WorkflowForm::DurableFunction;
+            build.workflow_versions[0].body = test_durable_body();
+            build.workflow_versions[0].version = 2;
+        }),
+        ("a durable function as a graph of a new version", |build| {
+            build.workflows[1].form = WorkflowForm::Graph;
+            build.workflow_versions[1].body = WorkflowVersionBody::Graph;
+            build.workflow_versions[1].version = 2;
+        }),
+    ];
+    assert_live_check_finds_what_a_start_refuses(&changes, "form").await;
+}
+
+/// The other side: what a worker start accepts is no conflict. The definition
+/// lists have no order and no repeats, and a new version number may change all.
+#[tokio::test]
+async fn a_build_that_a_worker_start_accepts_has_no_registry_conflict() {
+    let harness = GraphTestHarness::default_harness().await;
+    let stored = registry_with_a_durable_function();
+    register(&harness, &stored).await;
+    let mut other_order = stored.clone();
+    other_order.workflow_versions[1].step_definitions =
+        task_steps(&["t.live2", "t.live", "t.live2"]);
+    let mut new_version = stored.clone();
+    let mut second = stored.workflow_versions[1].clone();
+    second.version = 2;
+    second.step_definitions = task_steps(&["t.live"]);
+    second.run_hooks = vec![end_hook("t.live2", EndHookDeadline::NoDeadline)];
+    second.observed_definitions_mut().clear();
+    new_version.workflow_versions.push(second);
+
+    for accepted in [&stored, &other_order, &new_version] {
+        let found = conflict_fields(&harness, accepted).await;
+        assert!(found.is_empty(), "{found:?}");
+        register(&harness, accepted).await;
+    }
+    harness.teardown().await;
+}
+
 fn code_schedule(name: &str, retention: RetentionClassDeclaration) -> CodeScheduleDeclaration {
     CodeScheduleDeclaration {
         name: name.to_owned(),
@@ -1458,8 +1840,12 @@ async fn findings_of(fx: &TaskSendFixture, inputs: &LiveCheckInputs<'_>) -> Vec<
     }
 }
 
-async fn send_plain_task(fx: &TaskSendFixture) -> uuid::Uuid {
-    let item = TaskSendItem::new("plain_task", fx.period_14d_class, br#"{"m":1}"#.to_vec());
+pub(in crate::broker::ops) async fn send_plain_task(fx: &TaskSendFixture) -> uuid::Uuid {
+    send_run_of(fx, "plain_task").await
+}
+
+async fn send_run_of(fx: &TaskSendFixture, task_name: &str) -> uuid::Uuid {
+    let item = TaskSendItem::new(task_name, fx.period_14d_class, br#"{"m":1}"#.to_vec());
     let prepared = prepare_task_send(&item, &PrepareSendConfig::default()).expect("prepare");
     let sent = send_task(
         &fx.core,
@@ -1551,6 +1937,105 @@ async fn waiting_task_runs_of_a_task_that_a_stopped_worker_registered_are_task_r
             LiveFinding::TaskRunsWithoutLiveWorker { task_runs: 1, .. }
         )),
         "{stopped:?}"
+    );
+}
+
+/// The worker that registered the task last stops, and another live worker has
+/// the task too. The registry refresh of that worker makes it the registrant.
+#[tokio::test]
+async fn waiting_task_runs_of_a_task_that_another_live_worker_has_are_no_finding_after_its_refresh()
+{
+    let fx = TaskSendFixture::new().await;
+    let mut client = crate::test_support::connect(fx.pool.url()).await;
+    let _task_run_id = send_plain_task(&fx).await;
+    let request = declared(&["plain_task"], &[]);
+    let last = register_worker(&mut client, &request)
+        .await
+        .expect("register the task again")
+        .worker_id;
+    client
+        .execute(
+            "UPDATE horsies.horsies_workers SET stopped_at = alive_at WHERE worker_id = $1",
+            &[&last],
+        )
+        .await
+        .expect("stop the last registrant");
+
+    let duty = do_registry_duty(&mut client, fx.ids.worker_id, &request, None)
+        .await
+        .expect("the refresh of the worker that serves on");
+
+    assert_eq!(duty, RegistryDuty::WholeDeclaration);
+    let config = config_of(fx.pool.url());
+    let host = empty_host();
+    let findings = findings_of(&fx, &inputs_with(&request, &config, &host)).await;
+    assert!(
+        !findings
+            .iter()
+            .any(|finding| matches!(finding, LiveFinding::TaskRunsWithoutLiveWorker { .. })),
+        "{findings:?}"
+    );
+}
+
+/// A deploy changes the mode of a task while a run of it waits. The worker of
+/// the later build serves the queue of the task and has seats of the old mode.
+/// It claims the route on which the run waits, or the live check reports that
+/// route: a run that waits for ever is not silent.
+#[tokio::test]
+async fn a_waiting_run_on_a_route_that_no_live_worker_claims_is_a_finding() {
+    let fx = TaskSendFixture::new().await;
+    let mut client = crate::test_support::connect(fx.pool.url()).await;
+    let run = send_run_of(&fx, "shared_task").await;
+    client
+        .execute(
+            "UPDATE horsies.horsies_workers SET stopped_at = alive_at WHERE worker_id = $1",
+            &[&fx.ids.worker_id],
+        )
+        .await
+        .expect("stop the worker of the old build");
+    let mut request = declared(&["shared_task"], &[]);
+    request.queues.push(QueueDeclaration {
+        name: "default".to_owned(),
+        priority: 50,
+        permit_limit: None,
+        stripe_count: None,
+    });
+    for task in &mut request.tasks {
+        task.placement = TaskPlacement::Queued {
+            queue_name: "default".to_owned(),
+            execution_mode: ExecutionMode::Isolated,
+            run_limit: None,
+            retention: Some(RetentionKind::Period { days: 14 }),
+        };
+    }
+    let later = register_worker(&mut client, &request)
+        .await
+        .expect("the later build registers");
+    let seats = SeatsOf {
+        isolated: 2,
+        shared_async: 4,
+    };
+    insert_snapshot(&client, later.worker_id, later.queues["default"], &seats).await;
+
+    let config = config_of(fx.pool.url());
+    let host = empty_host();
+    let reported = route_findings_of(&fx, &inputs_with(&request, &config, &host)).await;
+
+    let waits_on: i32 = client
+        .query_one(
+            "SELECT route_id FROM horsies.horsies_attempt_queue WHERE task_run_id = $1",
+            &[&run],
+        )
+        .await
+        .expect("the entry of the run")
+        .get(0);
+    let claimed = later
+        .attempt_routes
+        .values()
+        .any(|route_id| *route_id == waits_on);
+    assert!(
+        claimed || reported == [("default".to_owned(), ExecutionMode::SharedAsync)],
+        "no live worker claims the route, and the live check reports {reported:?}"
     );
 }
 
@@ -1658,33 +2143,47 @@ fn one_step_body(
     })
 }
 
-/// A database with `runs` completed runs of the durable function `dur.step`,
-/// each with one stored step outcome and one stored run outcome.
-async fn completed_durable_step_runs(runs: usize) -> GraphTestHarness {
-    use crate::workflow_engine::durable::DurableTurnOutcome;
-    use crate::workflow_engine::port_tests::support::TaskHandlerOutcome;
+/// The registry of `dur.step`, a durable function with one step of `t.a`.
+async fn durable_step_harness() -> GraphTestHarness {
     let durable = WorkflowSpecConfig {
         form: WorkflowForm::DurableFunction,
         ..WorkflowSpecConfig::graph("dur.step")
     }
     .with_step_definitions(vec![WaitTarget::Task("t.a".to_owned())]);
-    let mut h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
+    GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await
+}
+
+/// Starts a run of `dur.step` and ends its step: the outcome of the step is
+/// stored, and the run is open.
+async fn open_run_with_an_ended_step(h: &mut GraphTestHarness) {
+    use crate::workflow_engine::durable::DurableTurnOutcome;
+    use crate::workflow_engine::port_tests::support::TaskHandlerOutcome;
     let output = || TaskHandlerOutcome::ok_json(&serde_json::json!({"a": 1}));
     h.on_task("t.a", move |_| output());
+    let _run = h.start_graph("dur.step", 1, b"{}").await;
+    let first = h.durable_turn_of("dur.step", one_step_body).await;
+    assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
+    let running = h
+        .claim_and_begin_one_task()
+        .await
+        .expect("the step task is due");
+    h.finish_running_attempt(&running, output(), None).await;
+}
+
+/// Runs the next wake-up of a run of `dur.step`, which ends it.
+async fn end_the_durable_run(h: &GraphTestHarness) {
+    use crate::workflow_engine::durable::DurableTurnOutcome;
+    let last = h.durable_turn_of("dur.step", one_step_body).await;
+    assert!(matches!(last.outcome, DurableTurnOutcome::Completed { .. }));
+}
+
+/// A database with `runs` completed runs of the durable function `dur.step`,
+/// each with one stored step outcome and one stored run outcome.
+async fn completed_durable_step_runs(runs: usize) -> GraphTestHarness {
+    let mut h = durable_step_harness().await;
     for _ in 0..runs {
-        let _run = h.start_graph("dur.step", 1, b"{}").await;
-        let first = h.durable_turn_of("dur.step", one_step_body).await;
-        assert!(matches!(first.outcome, DurableTurnOutcome::Suspend { .. }));
-        let running = h
-            .claim_and_begin_one_task()
-            .await
-            .expect("the step task is due");
-        h.finish_running_attempt(&running, output(), None).await;
-        let second = h.durable_turn_of("dur.step", one_step_body).await;
-        assert!(matches!(
-            second.outcome,
-            DurableTurnOutcome::Completed { .. }
-        ));
+        open_run_with_an_ended_step(&mut h).await;
+        end_the_durable_run(&h).await;
     }
     h
 }
@@ -2055,6 +2554,51 @@ fn the_server_settings_that_bound_a_frozen_holder_and_an_unreadable_app_database
     }
 }
 
+/// The stored step outcome of a run blocks a deploy while the run is open: the
+/// next wake-up would quarantine it. After the end of the run it is advice.
+#[tokio::test]
+async fn a_stored_outcome_of_another_type_is_a_problem_until_its_run_ends() {
+    let mut harness = durable_step_harness().await;
+    open_run_with_an_ended_step(&mut harness).await;
+    let config = config_of(harness.db.url());
+    let request = durable_step_registration_request();
+    let owner = StoredValueOwner::DurableStepOutcome {
+        function: name("dur.step"),
+        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("version"),
+        step: name("t.a"),
+    };
+    let host = host_with(owner, vec![]);
+    let inputs = inputs_with(&request, &config, &host);
+
+    let while_open = stored_outcome_severities(&harness.pool, &inputs).await;
+    end_the_durable_run(&harness).await;
+    let after_the_end = stored_outcome_severities(&harness.pool, &inputs).await;
+
+    assert_eq!(while_open, [crate::check::CheckSeverity::Problem]);
+    assert_eq!(after_the_end, [crate::check::CheckSeverity::Finding]);
+    harness.teardown().await;
+}
+
+/// The severity of each stored outcome of another type that a live check of
+/// `inputs` names.
+async fn stored_outcome_severities(
+    pool: &CorePool,
+    inputs: &LiveCheckInputs<'_>,
+) -> Vec<crate::check::CheckSeverity> {
+    let findings = match check_live(pool, StatementLog::Off, inputs)
+        .await
+        .expect("the live check runs")
+    {
+        LiveCheckAnswer::Passed { .. } => Vec::new(),
+        LiveCheckAnswer::Problems { findings, .. } => findings,
+    };
+    findings
+        .iter()
+        .filter(|finding| matches!(finding, LiveFinding::StoredOutcomeTypeChanged { .. }))
+        .map(|finding| super::live_problems_of(finding, &super::LiveSites::empty()).severity)
+        .collect()
+}
+
 #[test]
 fn a_value_codec_that_cannot_decode_a_sample_is_a_problem_that_blocks() {
     use super::live_problems_of;
@@ -2066,6 +2610,36 @@ fn a_value_codec_that_cannot_decode_a_sample_is_a_problem_that_blocks() {
     assert_eq!(
         live_problems_of(&finding, &super::LiveSites::empty()).severity,
         CheckSeverity::Problem
+    );
+}
+
+/// A workflow in the other form and a changed version are two causes with two
+/// remedies, so each has its own code. A worker start gives the same codes.
+#[test]
+fn a_workflow_in_the_other_form_and_a_changed_version_have_two_codes() {
+    let code_of = |conflict| {
+        super::live_problems_of(
+            &LiveFinding::RegistryConflict(conflict),
+            &super::LiveSites::empty(),
+        )
+        .code
+    };
+    assert_eq!(
+        code_of(RegistryConflict::WorkflowForm {
+            workflow: "orders".to_owned(),
+            stored: WorkflowForm::Graph,
+            declared: WorkflowForm::DurableFunction,
+        }),
+        crate::check::CheckProblemCode::WorkflowFormConflict
+    );
+    assert_eq!(
+        code_of(RegistryConflict::VersionDefinition {
+            workflow: "orders".to_owned(),
+            version: 1,
+            field: "wake_up_priority",
+            detail: "stored 50, declared 60".to_owned(),
+        }),
+        crate::check::CheckProblemCode::VersionDefinitionConflict
     );
 }
 
@@ -2087,6 +2661,11 @@ fn every_live_finding_has_a_problem_with_a_live_code() {
             task_runs: 2,
         },
         LiveFinding::RegistryConflict(RegistryConflict::EndHookTargetMaximum { rows: 5 }),
+        LiveFinding::RegistryConflict(RegistryConflict::WorkflowForm {
+            workflow: "w".to_owned(),
+            stored: WorkflowForm::Graph,
+            declared: WorkflowForm::DurableFunction,
+        }),
         LiveFinding::GraphBuilderRemoved {
             workflow: "w".to_owned(),
             version: 1,
@@ -2137,7 +2716,7 @@ async fn the_live_check_answer_carries_the_recorded_installation_id() {
         panic!("expected a recorded installation, met {stored:?}")
     };
     let installation = match answer {
-        LiveCheckAnswer::Passed { installation } => installation,
+        LiveCheckAnswer::Passed { installation, .. } => installation,
         LiveCheckAnswer::Problems { installation, .. } => installation,
     };
     assert_eq!(installation, RecordedInstallation::Recorded(stored_id));

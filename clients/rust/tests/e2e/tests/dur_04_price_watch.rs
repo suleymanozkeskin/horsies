@@ -6,18 +6,18 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, CommandOutcome, EndedBy, NodeEndFailure, NodeEndReason,
-    Origin, PublishedAnswer, QuarantineReason, RunEndKind, RunningSteps, StartOutcome, StepError,
-    StepFacts, StepKind, WorkflowRunEvent, WorkflowRunStatus,
+    Origin, PublishedAnswer, PublishedWaitAnswer, QuarantineReason, RunEndKind, RunningSteps,
+    StartOutcome, StepError, StepFacts, StepKind, WorkflowRunEvent, WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
-use horsies_e2e::helpers::wait_for_end;
+use horsies_e2e::helpers::{wait_for_end, wait_for_open_step};
 use horsies_e2e::invariants::{self, StepAddress, body_key, completed_text, effect_set, task_id};
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
 use horsies_e2e::mix;
 use horsies_e2e::programs::price_watch::{
-    self as program, BAND_BASE, BULK, PERSIST_GATE, PeerOut, PersistIn, Persisted, QUOTE,
-    QUOTE_COUNT, STORED_VALUE_LIMIT_BYTES, WATCH, WatchIn, args_key, quote_gate,
+    self as program, BULK, PERSIST_GATE, PeerOut, PersistIn, Persisted, QUOTE, QUOTE_COUNT,
+    STORED_VALUE_LIMIT_BYTES, WATCH, WatchIn, args_key, band_key, quote_gate,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
@@ -25,7 +25,6 @@ use horsies_e2e::selection::{Mode, Program, Selection};
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const SKU: &str = "s1";
 const OVERSIZE_SKU: &str = "big";
-const EXPECTED_BAND: u32 = BAND_BASE + 2;
 
 async fn ended_steps_of_kind<W: horsies::WorkflowRef>(
     app: &horsies::Client,
@@ -90,7 +89,19 @@ async fn scenario(mode: Mode) {
         "the wait for quote 1 ended",
     )
     .await;
+    let progress = match app.wait_published(&run, WATCH, Duration::ZERO).await {
+        Ok(PublishedWaitAnswer::Seen(seen)) if seen.value == 1 => seen,
+        other => panic!("the first published progress: {other:?}"),
+    };
     for number in 2..=QUOTE_COUNT {
+        // The wait is open before its quote comes: a later wake-up ends it, and replays the body from its first line.
+        wait_for_open_step(
+            &app,
+            &run,
+            StepKind::WaitForFirst,
+            &format!("the wait for quote {number} open"),
+        )
+        .await;
         ledger::open_gate(&url, &quote_gate(number))
             .await
             .expect("a quote gate opens");
@@ -116,7 +127,6 @@ async fn scenario(mode: Mode) {
         "persist standing at its gate",
     )
     .await;
-    // guarantee: D29p
     assert_eq!(first_try.len(), 1, "{first_try:?}");
     let mut first_pids = scenario
         .workers
@@ -124,11 +134,39 @@ async fn scenario(mode: Mode) {
         .descendants()
         .expect("the children of the first worker");
     let _inserted = first_pids.insert(first_pid);
-    // guarantee: D28p
     assert!(
         first_pids.contains(&first_try[0].pid),
         "persist pid {} is not in {first_pids:?}",
         first_try[0].pid
+    );
+
+    // The wake-ups that ended the waits for quotes 2 and 3 replayed the record and the publish of the first wake-up. The
+    // body stands in persist, before its second publish.
+    let ended_wake_ups = invariants::history(&app, &run)
+        .await
+        .iter()
+        .filter(|row| matches!(row.event, WorkflowRunEvent::WakeUpEnded { .. }))
+        .count();
+    assert!(
+        ended_wake_ups >= 2,
+        "{ended_wake_ups} wake-ups ended before persist"
+    );
+    let band_calls = ledger::body_starts(&url, Some("band"))
+        .await
+        .expect("read the calls of the recorded function");
+    // guarantee: D29p
+    assert_eq!(
+        band_calls.len(),
+        1,
+        "a replay called the recorded function: {band_calls:?}"
+    );
+    let after_replays = app
+        .wait_published_after(&run, WATCH, &progress.token, Duration::ZERO)
+        .await;
+    // guarantee: D28p
+    assert!(
+        matches!(after_replays, Ok(PublishedWaitAnswer::NoNewValueYet { .. })),
+        "a replay published again: {after_replays:?}"
     );
     let _exit = scenario
         .workers
@@ -149,8 +187,9 @@ async fn scenario(mode: Mode) {
         Ok(watch) => {
             // guarantee: P8-5
             assert_eq!(watch.sku, SKU);
+            // guarantee: D29p
             // guarantee: R17p
-            assert_eq!(watch.band, EXPECTED_BAND);
+            assert_eq!(band_key(SKU, watch.band), band_calls[0].key, "{watch:?}");
             // guarantee: T03p
             assert_eq!(watch.quotes, (1..=QUOTE_COUNT).collect::<Vec<_>>());
             // guarantee: D30p
@@ -199,7 +238,8 @@ async fn scenario(mode: Mode) {
     );
     fresh.close().await;
 
-    // effects_once, bodies_bounded: persist started twice (one try lost), each try with the same recorded values.
+    // effects_once, bodies_bounded: persist started twice (one try lost), each try with the same recorded values; the
+    // recorded function ran once, over the replay in the process of the new worker too.
     let quote_keys: Vec<String> = (1..=QUOTE_COUNT)
         .map(|number| format!("{SKU}-{number}"))
         .collect();
@@ -210,6 +250,7 @@ async fn scenario(mode: Mode) {
     )
     .await;
     let mut expected_starts = BTreeMap::new();
+    let _previous = expected_starts.insert(body_key("band", &band_key(SKU, watch.band)), 1);
     let _previous = expected_starts.insert(body_key("persist", SKU), 2);
     let _previous = expected_starts.insert(body_key("persist_args", &args_key(&received)), 2);
     for key in &quote_keys {
@@ -236,6 +277,19 @@ async fn scenario(mode: Mode) {
         Ok(PublishedAnswer::Published(value)) => assert_eq!(value, 2),
         other => panic!("published WATCH: {other:?}"),
     }
+    let last_progress = match app
+        .wait_published_after(&run, WATCH, &progress.token, Duration::ZERO)
+        .await
+    {
+        Ok(PublishedWaitAnswer::Seen(seen)) => seen,
+        other => panic!("the last published progress: {other:?}"),
+    };
+    // guarantee: D28p
+    assert_eq!(
+        (last_progress.value, last_progress.skipped),
+        (2, 0),
+        "the second publish of the body is not the next one after the first: {last_progress:?}"
+    );
     let inline_numbers: Vec<u32> = steps
         .iter()
         .filter(|step| step.kind() == StepKind::InlineTask)

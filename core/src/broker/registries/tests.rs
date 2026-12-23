@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::test_support::TestDatabase;
+use crate::worker::own_stop::{write_own_stop, OwnStopWrite};
 
 fn default_worker(name: &str) -> WorkerIdentity {
     WorkerIdentity {
@@ -12,6 +13,8 @@ fn default_worker(name: &str) -> WorkerIdentity {
         hostname: "worker-host-1".to_owned(),
         process_name: name.to_owned(),
         capabilities: vec![1, 2, 3],
+        death_span: TEST_DEATH_SPAN,
+        claim_lease: TEST_CLAIM_LEASE,
     }
 }
 
@@ -41,7 +44,7 @@ async fn stored_cluster_settings(client: &tokio_postgres::Client) -> StoredClust
     }
 }
 
-fn cap_of(limit: i32, stripes: Option<i16>) -> ClusterCapDeclaration {
+pub(super) fn cap_of(limit: i32, stripes: Option<i16>) -> ClusterCapDeclaration {
     ClusterCapDeclaration { limit, stripes }
 }
 
@@ -57,7 +60,7 @@ fn default_cluster_settings() -> ClusterSettingsDeclaration {
     }
 }
 
-fn empty_request(worker_name: &str) -> RegistrationRequest {
+pub(super) fn empty_request(worker_name: &str) -> RegistrationRequest {
     RegistrationRequest {
         worker: default_worker(worker_name),
         prefetch_buffer: 0,
@@ -82,7 +85,7 @@ fn empty_request(worker_name: &str) -> RegistrationRequest {
     }
 }
 
-fn uncapped_queue(name: &str, priority: i16) -> QueueDeclaration {
+pub(super) fn uncapped_queue(name: &str, priority: i16) -> QueueDeclaration {
     QueueDeclaration {
         name: name.to_owned(),
         priority,
@@ -91,7 +94,7 @@ fn uncapped_queue(name: &str, priority: i16) -> QueueDeclaration {
     }
 }
 
-fn queued_task(name: &str, queue: &str, mode: ExecutionMode) -> TaskDeclaration {
+pub(super) fn queued_task(name: &str, queue: &str, mode: ExecutionMode) -> TaskDeclaration {
     TaskDeclaration {
         name: name.to_owned(),
         placement: TaskPlacement::Queued {
@@ -105,7 +108,7 @@ fn queued_task(name: &str, queue: &str, mode: ExecutionMode) -> TaskDeclaration 
     }
 }
 
-fn simple_workflow(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
+pub(super) fn simple_workflow(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
     WorkflowDeclaration {
         name: name.to_owned(),
         form,
@@ -117,7 +120,7 @@ fn simple_workflow(name: &str, form: WorkflowForm) -> WorkflowDeclaration {
 /// The graph workflows that `simple_version` declares versions of.
 const GRAPH_WORKFLOWS_WITH_VERSIONS: [&str; 2] = ["wf.long_hook", "wf.timed"];
 
-fn simple_version(
+pub(super) fn simple_version(
     workflow_name: &str,
     version: i16,
     wake_up_queue: &str,
@@ -1218,7 +1221,8 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
         RegistrationError::ScheduleNameOwnedByData { ref name } if name == "data.owned"
     ));
 
-    // Re-register dropping `code.drop`: definition & state deleted, schedule_name kept, data.owned untouched.
+    // Re-register dropping `code.drop`: definition deleted, state row and schedule_name kept,
+    // data.owned untouched.
     let mut req2 = req1.clone();
     req2.worker = default_worker("sched-w2");
     req2.code_schedules = vec![make_sched("code.keep")];
@@ -1243,7 +1247,10 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
         )
         .await
         .unwrap();
-    assert!(drop_state.is_none(), "dropped code schedule state removed");
+    assert!(
+        drop_state.is_some(),
+        "the pause and the counts of a dropped code schedule stay"
+    );
 
     let drop_name: String = client
         .query_one(
@@ -1429,12 +1436,91 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
     assert_eq!(edge_count, 0);
 }
 
+/// A later build changes the mode of `task.moved` on the queue `kept`, and it no
+/// longer declares the queue `dropped`. Its worker gets the route of the old
+/// mode, and no route of the queue that it does not serve.
+#[tokio::test]
+async fn a_registration_gives_each_attempt_route_of_its_declared_queues() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut first = empty_request("first-build");
+    first.queues.push(uncapped_queue("kept", 50));
+    first.queues.push(uncapped_queue("dropped", 50));
+    first.tasks = vec![
+        queued_task("task.moved", "kept", ExecutionMode::SharedAsync),
+        queued_task("task.dropped", "dropped", ExecutionMode::SharedThread),
+    ];
+    let first = register_worker(&mut client, &first)
+        .await
+        .expect("the first build registers");
+    let mut later = empty_request("later-build");
+    later.queues.push(uncapped_queue("kept", 50));
+    later.tasks = vec![queued_task("task.moved", "kept", ExecutionMode::Isolated)];
+
+    let later = register_worker(&mut client, &later)
+        .await
+        .expect("the later build registers");
+
+    let kept = first.queues["kept"];
+    let expected: HashMap<(i16, ExecutionMode), i32> =
+        [ExecutionMode::SharedAsync, ExecutionMode::Isolated]
+            .into_iter()
+            .map(|mode| ((kept, mode), first.attempt_routes[&(kept, mode)]))
+            .collect();
+    assert_eq!(later.attempt_routes, expected);
+}
+
+/// The count of the workflow versions that the worker `worker_id` serves.
+async fn served_versions(client: &tokio_postgres::Client, worker_id: i32) -> i64 {
+    client
+        .query_one(
+            "SELECT count(*) FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("count the served versions")
+        .get(0)
+}
+
+/// An own stop that matches no row writes nothing: the versions of a worker that
+/// was declared dead stay for the reaper, which deletes them with its claims.
+#[tokio::test]
+async fn an_own_stop_that_matches_no_row_keeps_the_served_versions() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut request = empty_request("declared-dead");
+    request.queues.push(uncapped_queue("default", 50));
+    request
+        .workflows
+        .push(simple_workflow("wf.served", WorkflowForm::DurableFunction));
+    let version = simple_version("wf.served", 1, "default", ExecutionMode::Isolated);
+    request.workflow_versions.push(version);
+    let worker_id = register_worker(&mut client, &request)
+        .await
+        .expect("register the worker")
+        .worker_id;
+    client
+        .execute(
+            "UPDATE horsies.horsies_workers SET dead_at = alive_at WHERE worker_id = $1",
+            &[&worker_id],
+        )
+        .await
+        .expect("declare the worker dead");
+
+    let pool = crate::broker::pools::session_core_pool_for_test_url(db.url(), 1);
+    let log = crate::broker::core_rows::StatementLog::Off;
+    let stopped = write_own_stop(&pool, log, worker_id).await;
+
+    assert!(matches!(stopped, OwnStopWrite::NotMatched), "{stopped:?}");
+    assert_eq!(served_versions(&client, worker_id).await, 1);
+}
+
 #[tokio::test]
 async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
     let db = TestDatabase::create().await;
     let mut client = db.connect().await;
 
-    // Part A: retired source version still served by an unreaped worker blocks cycle until reaped.
+    // Part A: retired source version still served by a live worker blocks cycle until that worker stops.
     let mut req1 = empty_request("source-w1");
     req1.queues.push(uncapped_queue("default", 50));
     req1.run_limits.push(RunLimitDeclaration {
@@ -1507,14 +1593,15 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
         Err(RegistrationError::RunLimitWaitCycle { .. })
     ));
 
-    // Reap worker 1 (delete its horsies_worker_workflow_versions rows): wf.src_a v1 is no longer a source.
-    client
-        .execute(
-            "DELETE FROM horsies.horsies_worker_workflow_versions WHERE worker_id = $1",
-            &[&ids1.worker_id],
-        )
-        .await
-        .unwrap();
+    // Worker 1 stops cleanly: wf.src_a v1 is no longer a source.
+    let pool = crate::broker::pools::session_core_pool_for_test_url(db.url(), 1);
+    let log = crate::broker::core_rows::StatementLog::Off;
+    let stopped = write_own_stop(&pool, log, ids1.worker_id).await;
+    assert!(
+        matches!(stopped, OwnStopWrite::Written { .. }),
+        "{stopped:?}"
+    );
+    assert_eq!(served_versions(&client, ids1.worker_id).await, 0);
     let _ids3 = register_worker(&mut client, &req3)
         .await
         .expect("cycle clears once retired v1 is no longer served");
@@ -1710,232 +1797,8 @@ async fn concurrent_registrations_serialize_on_advisory_lock_and_refuse_closing_
     assert!(stored_cycle.is_none(), "no cycle committed to database");
 }
 
-// ---------------------------------------------------------------------------
-// Integration Test 5: Dead-registrant CAS takeover
-// ---------------------------------------------------------------------------
-
 #[tokio::test]
-async fn dead_registrant_cas_takeover_updates_once_under_race_and_skips_live_registrant() {
-    let db = TestDatabase::create().await;
-    let mut admin = db.connect().await;
-
-    // Register two live replacement workers first so their worker rows exist,
-    // then register the old worker last so it owns the task and cluster settings.
-    let mut setup_live = empty_request("live-1");
-    setup_live.queues.push(uncapped_queue("old_q", 50));
-    setup_live.queues.push(uncapped_queue("new_q_a", 50));
-    setup_live.queues.push(uncapped_queue("new_q_b", 50));
-    let live1_ids = register_worker(&mut admin, &setup_live).await.unwrap();
-
-    let setup_live2 = empty_request("live-2");
-    let live2_ids = register_worker(&mut admin, &setup_live2).await.unwrap();
-
-    let mut old_req = empty_request("old-worker");
-    old_req.tasks.push(TaskDeclaration {
-        name: "t.takeover".to_owned(),
-        placement: TaskPlacement::Queued {
-            queue_name: "old_q".to_owned(),
-            execution_mode: ExecutionMode::SharedAsync,
-            run_limit: None,
-            retention: Some(RetentionKind::Period { days: 14 }),
-        },
-        options: TaskOptionsSpec::from_encoded(b"old-options".to_vec()),
-        published_value_names: vec![],
-    });
-    old_req.cluster_settings.stored_value_limit = 2_048;
-    old_req.cluster_settings.cluster_cap = None;
-    let old_ids = register_worker(&mut admin, &old_req).await.unwrap();
-    let task_id = *old_ids.task_names.get("t.takeover").unwrap();
-
-    let proposal_a = TaskDeclaration {
-        name: "t.takeover".to_owned(),
-        placement: TaskPlacement::Queued {
-            queue_name: "new_q_a".to_owned(),
-            execution_mode: ExecutionMode::SharedThread,
-            run_limit: None,
-            retention: Some(RetentionKind::Period { days: 14 }),
-        },
-        options: TaskOptionsSpec::from_encoded(b"new-options-a".to_vec()),
-        published_value_names: vec![],
-    };
-    let proposal_b = TaskDeclaration {
-        name: "t.takeover".to_owned(),
-        placement: TaskPlacement::Queued {
-            queue_name: "new_q_b".to_owned(),
-            execution_mode: ExecutionMode::Isolated,
-            run_limit: None,
-            retention: Some(RetentionKind::Period { days: 14 }),
-        },
-        options: TaskOptionsSpec::from_encoded(b"new-options-b".to_vec()),
-        published_value_names: vec![],
-    };
-
-    let mut settings_a = default_cluster_settings();
-    settings_a.stored_value_limit = 4_096;
-    settings_a.cluster_cap = Some(cap_of(25, Some(5)));
-
-    let mut settings_b = default_cluster_settings();
-    settings_b.stored_value_limit = 8_192;
-    settings_b.cluster_cap = Some(cap_of(30, Some(6)));
-
-    // 1. While old worker is LIVE (dead_at IS NULL), takeover MUST NOT overwrite.
-    let taken_live = takeover_dead_task_registrations(
-        &mut admin,
-        live1_ids.worker_id,
-        std::slice::from_ref(&proposal_a),
-    )
-    .await
-    .unwrap();
-    assert!(taken_live.is_empty());
-
-    let cs_taken_live =
-        takeover_dead_cluster_settings(&mut admin, live1_ids.worker_id, &settings_a)
-            .await
-            .unwrap();
-    assert!(!cs_taken_live);
-
-    // 2. Mark old worker dead. Identical declaration still does not take over.
-    admin
-        .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE worker_id = $1",
-            &[&old_ids.worker_id],
-        )
-        .await
-        .unwrap();
-    let identical_taken =
-        takeover_dead_task_registrations(&mut admin, live1_ids.worker_id, &old_req.tasks)
-            .await
-            .unwrap();
-    assert!(identical_taken.is_empty());
-
-    // 3. Race live1 and live2 on task takeover behind the advisory lock barrier.
-    let mut barrier = db.connect().await;
-    let barrier_tx = barrier.transaction().await.unwrap();
-    barrier_tx
-        .execute(
-            "SELECT pg_advisory_xact_lock($1, $2)",
-            &[&REGISTRY_ORDER_LOCK_KEY1, &REGISTRY_ORDER_LOCK_KEY2],
-        )
-        .await
-        .unwrap();
-
-    let mut c1 = db.connect().await;
-    let mut c2 = db.connect().await;
-    let w1 = live1_ids.worker_id;
-    let w2 = live2_ids.worker_id;
-    let p_a = proposal_a.clone();
-    let p_b = proposal_b.clone();
-
-    let h1 = tokio::spawn(async move {
-        takeover_dead_task_registrations(&mut c1, w1, std::slice::from_ref(&p_a)).await
-    });
-    let h2 = tokio::spawn(async move {
-        takeover_dead_task_registrations(&mut c2, w2, std::slice::from_ref(&p_b)).await
-    });
-
-    tokio::time::sleep(Duration::from_millis(40)).await;
-    barrier_tx.commit().await.unwrap();
-
-    let t1 = h1.await.unwrap().unwrap();
-    let t2 = h2.await.unwrap().unwrap();
-    assert_eq!(t1.len() + t2.len(), 1, "exactly one worker wins task CAS");
-
-    let (expected_worker, expected_queue, expected_mode) = if t1 == vec![task_id] {
-        (w1, "new_q_a", ExecutionMode::SharedThread)
-    } else {
-        assert_eq!(t2, vec![task_id]);
-        (w2, "new_q_b", ExecutionMode::Isolated)
-    };
-    let expected_qid = *live1_ids.queues.get(expected_queue).unwrap();
-    let row = admin
-        .query_one(
-            "SELECT registered_by, queue_id, execution_mode FROM horsies.horsies_task_names WHERE task_name_id = $1",
-            &[&task_id],
-        )
-        .await
-        .unwrap();
-    assert_eq!(row.get::<_, i32>(0), expected_worker);
-    assert_eq!(row.get::<_, i16>(1), expected_qid);
-    assert_eq!(row.get::<_, i16>(2), expected_mode.to_db_code());
-
-    // Confirm the winning attempt route (and Isolated route when shared) exists in horsies_claim_routes.
-    let declared_route_exists: bool = admin
-        .query_one(
-            "SELECT EXISTS ( \
-                 SELECT 1 FROM horsies.horsies_claim_routes \
-                 WHERE kind = 1 AND queue_id = $1 AND execution_mode = $2 \
-             )",
-            &[&expected_qid, &expected_mode.to_db_code()],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert!(declared_route_exists);
-    let iso_route_exists: bool = admin
-        .query_one(
-            "SELECT EXISTS ( \
-                 SELECT 1 FROM horsies.horsies_claim_routes \
-                 WHERE kind = 1 AND queue_id = $1 AND execution_mode = 1 \
-             )",
-            &[&expected_qid],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert!(iso_route_exists);
-
-    // 4. Race live1 and live2 on cluster settings takeover.
-    let barrier_tx2 = barrier.transaction().await.unwrap();
-    barrier_tx2
-        .execute(
-            "SELECT pg_advisory_xact_lock($1, $2)",
-            &[&REGISTRY_ORDER_LOCK_KEY1, &REGISTRY_ORDER_LOCK_KEY2],
-        )
-        .await
-        .unwrap();
-
-    let mut c3 = db.connect().await;
-    let mut c4 = db.connect().await;
-    let s_a = settings_a.clone();
-    let s_b = settings_b.clone();
-
-    let hc1 = tokio::spawn(async move { takeover_dead_cluster_settings(&mut c3, w1, &s_a).await });
-    let hc2 = tokio::spawn(async move { takeover_dead_cluster_settings(&mut c4, w2, &s_b).await });
-
-    tokio::time::sleep(Duration::from_millis(40)).await;
-    barrier_tx2.commit().await.unwrap();
-
-    let won1 = hc1.await.unwrap().unwrap();
-    let won2 = hc2.await.unwrap().unwrap();
-    assert_ne!(won1, won2, "exactly one worker wins cluster settings CAS");
-
-    let cs = stored_cluster_settings(&admin).await;
-    if won1 {
-        assert_eq!(cs.registered_by, w1);
-        assert_eq!(cs.stored_value_limit, 4_096);
-        assert_eq!(cs.cluster_cap, Some(25));
-    } else {
-        assert_eq!(cs.registered_by, w2);
-        assert_eq!(cs.stored_value_limit, 8_192);
-        assert_eq!(cs.cluster_cap, Some(30));
-    }
-
-    let pool_sum: i32 = admin
-        .query_one(
-            "SELECT SUM(s.capacity)::int \
-             FROM horsies.horsies_queue_permit_stripes AS s \
-             JOIN horsies.horsies_queue_permit_pools AS p ON p.pool_id = s.pool_id \
-             WHERE p.kind = 2",
-            &[],
-        )
-        .await
-        .unwrap()
-        .get(0);
-    assert_eq!(pool_sum, cs.cluster_cap.unwrap());
-}
-
-#[tokio::test]
-async fn takeover_refuses_run_limit_conflict_and_cluster_cap_with_prefetch_writes_nothing() {
+async fn a_registration_with_a_cluster_cap_and_a_prefetch_buffer_writes_nothing() {
     let db = TestDatabase::create().await;
     let mut client = db.connect().await;
 
@@ -1952,53 +1815,6 @@ async fn takeover_refuses_run_limit_conflict_and_cluster_cap_with_prefetch_write
         .unwrap()
         .get(0);
     assert_eq!(workers, 0);
-
-    // Seed live replacement worker and a dead worker owning a limited task.
-    let mut live_req = empty_request("live-taker");
-    live_req.queues.push(uncapped_queue("default", 50));
-    live_req.run_limits.push(RunLimitDeclaration {
-        name: "lim.fixed".to_owned(),
-        initial_max_open: 2,
-        place_reuse_after: None,
-        when_full: RunLimitWhenFull::Wait,
-        key_field: None,
-        scope: RunLimitScope::WholeLimit,
-    });
-    let live_ids = register_worker(&mut client, &live_req).await.unwrap();
-
-    let mut dead_req = empty_request("dead-owner");
-    let mut t = queued_task("task.locked_limit", "default", ExecutionMode::Isolated);
-    t.set_run_limit(Some(RunLimitBinding {
-        limit_name: "lim.fixed".to_owned(),
-        scope: RunLimitScope::WholeLimit,
-    }));
-    dead_req.tasks.push(t);
-    let dead_ids = register_worker(&mut client, &dead_req).await.unwrap();
-    client
-        .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE worker_id = $1",
-            &[&dead_ids.worker_id],
-        )
-        .await
-        .unwrap();
-
-    // Attempting takeover with a changed run_limit_scope is refused.
-    let mut conflicting = queued_task("task.locked_limit", "default", ExecutionMode::SharedAsync);
-    conflicting.set_run_limit(Some(RunLimitBinding {
-        limit_name: "lim.fixed".to_owned(),
-        scope: RunLimitScope::InputField,
-    }));
-    let err = takeover_dead_task_registrations(
-        &mut client,
-        live_ids.worker_id,
-        std::slice::from_ref(&conflicting),
-    )
-    .await
-    .unwrap_err();
-    assert!(matches!(
-        err,
-        RegistrationError::TaskRunLimitConflict { .. }
-    ));
 }
 
 #[tokio::test]
@@ -2172,6 +1988,26 @@ async fn registration_writes_the_run_deadline_of_a_version_and_refuses_another_f
         validate_registration_request(&zero),
         Err(RegistrationError::InvalidDeclaration(_))
     ));
+}
+
+/// A length above the longest one leaves the time range when it is added to the
+/// end of a run, so the read of its row refuses it.
+#[test]
+fn a_stored_deadline_with_a_length_that_no_definition_stores_is_refused() {
+    let longest = i64::try_from(DEADLINE_LENGTH_MAXIMUM.as_micros()).expect("an int8");
+    assert_eq!(
+        EndHookDeadline::from_stored(1, Some(longest)),
+        Ok(EndHookDeadline::AfterEnd(DEADLINE_LENGTH_MAXIMUM))
+    );
+    assert_eq!(
+        WorkflowRunDeadline::from_stored(1, Some(longest)),
+        Ok(WorkflowRunDeadline::AfterDue(DEADLINE_LENGTH_MAXIMUM))
+    );
+    for micros in [longest + 1, i64::MAX, 0, -1].map(Some) {
+        let refused = StoredDeadlineError { kind: 1, micros };
+        assert_eq!(EndHookDeadline::from_stored(1, micros), Err(refused));
+        assert_eq!(WorkflowRunDeadline::from_stored(1, micros), Err(refused));
+    }
 }
 
 #[tokio::test]
@@ -2373,6 +2209,59 @@ async fn retired_b_v1(client: &mut tokio_postgres::Client) -> i16 {
     ids.retention_classes[&class]
 }
 
+/// A later build has no `wf.removed`, and its `wf.kept` v2 runs a task with the
+/// run limit that `wf.removed` v1 has. The worker of the first build stopped, so
+/// no run of `wf.removed` takes a wake-up, and none can wait for a place.
+#[tokio::test]
+async fn a_removed_workflow_that_no_worker_serves_refuses_no_later_build() {
+    /// The limit of `wf.removed` and of the task.
+    const SHARED_LIMIT: &str = "lim.shared";
+    /// The limit of `wf.kept` v2.
+    const KEPT_LIMIT: &str = "lim.kept";
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut removed = limited_version("wf.removed", 1, SHARED_LIMIT);
+    removed
+        .step_definitions
+        .push(WaitTarget::Workflow("wf.kept".to_owned()));
+    let kept_v1 = simple_version("wf.kept", 1, "default", ExecutionMode::Isolated);
+    let mut first = serving("first-build", vec![removed, kept_v1]);
+    first.queues.push(uncapped_queue("default", 50));
+    for limit in [SHARED_LIMIT, KEPT_LIMIT] {
+        first.run_limits.push(cycle_limit(limit));
+    }
+    for name in ["wf.removed", "wf.kept"] {
+        first
+            .workflows
+            .push(simple_workflow(name, WorkflowForm::DurableFunction));
+    }
+    let mut task = queued_task("task.kept", "default", ExecutionMode::Isolated);
+    task.set_run_limit(Some(RunLimitBinding {
+        limit_name: SHARED_LIMIT.to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    }));
+    first.tasks.push(task);
+    let worker_id = register_worker(&mut client, &first)
+        .await
+        .expect("the first build registers")
+        .worker_id;
+    let pool = crate::broker::pools::session_core_pool_for_test_url(db.url(), 1);
+    let log = crate::broker::core_rows::StatementLog::Off;
+    let stopped = write_own_stop(&pool, log, worker_id).await;
+    assert!(
+        matches!(stopped, OwnStopWrite::Written { .. }),
+        "{stopped:?}"
+    );
+
+    let mut kept_v2 = limited_version("wf.kept", 2, KEPT_LIMIT);
+    kept_v2
+        .step_definitions
+        .push(WaitTarget::Task("task.kept".to_owned()));
+    let later = register_worker(&mut client, &serving("later-build", vec![kept_v2])).await;
+
+    assert!(later.is_ok(), "{later:?}");
+}
+
 /// A start of a run of `wf.cyc_b` v1 by its explicit version.
 fn start_of_b_v1(class: i16) -> crate::workflow_engine::start::PreparedWorkflowStart {
     use crate::core::history::enqueue::DeclaredRunLimitBinding;
@@ -2454,48 +2343,6 @@ async fn a_registration_does_not_wait_for_an_uncommitted_start_of_a_retired_vers
 /// The statement that the cycle race checks out its start connection with.
 static REGISTRATION_TEST_CHECKOUT: crate::db::TypedStatement =
     crate::db::TypedStatement::new("registration_test_checkout", "SELECT 1", &[]);
-
-/// A takeover by a worker that the reaper declared dead is refused
-/// `WorkerNotLive`, and one by a worker id with no row `WorkerNotRegistered`:
-/// two causes, two variants. Neither writes a row.
-#[tokio::test]
-async fn a_takeover_by_a_dead_or_unknown_worker_is_refused_with_its_own_cause() {
-    let db = TestDatabase::create().await;
-    let mut client = db.connect().await;
-    let ids = register_worker(&mut client, &empty_request("refused-takeover-worker"))
-        .await
-        .unwrap();
-    client
-        .execute(
-            "UPDATE horsies.horsies_workers SET dead_at = horsies.horsies_now() WHERE worker_id = $1",
-            &[&ids.worker_id],
-        )
-        .await
-        .unwrap();
-    let dead = takeover_dead_task_registrations(&mut client, ids.worker_id, &[])
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(dead, RegistrationError::WorkerNotLive { worker_id } if worker_id == ids.worker_id),
-        "{dead:?}"
-    );
-    let dead_settings =
-        takeover_dead_cluster_settings(&mut client, ids.worker_id, &default_cluster_settings())
-            .await
-            .unwrap_err();
-    assert!(
-        matches!(dead_settings, RegistrationError::WorkerNotLive { .. }),
-        "{dead_settings:?}"
-    );
-    let unknown = ids.worker_id + 1_000;
-    let absent = takeover_dead_task_registrations(&mut client, unknown, &[])
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(absent, RegistrationError::WorkerNotRegistered { worker_id } if worker_id == unknown),
-        "{absent:?}"
-    );
-}
 
 #[tokio::test]
 async fn a_limit_stores_its_key_field_and_a_registration_with_another_field_is_refused() {
@@ -3133,16 +2980,19 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
     let db = TestDatabase::create().await;
     let mut client = db.connect().await;
 
-    // Pin horsies.horsies_now() to a fixed future timestamp to prove next_fire_at uses
-    // the database clock rather than wall clock.
+    // Pin the clock of the database to a fixed future time, to prove that next_fire_at uses it
+    // rather than the wall clock. The transaction began an hour earlier: it waited for the
+    // registry order lock.
     let pinned_clock = Utc.with_ymd_and_hms(2031, 4, 15, 10, 0, 0).unwrap();
     client
         .batch_execute(
             "CREATE OR REPLACE FUNCTION horsies.horsies_now() RETURNS timestamptz \
-             LANGUAGE sql STABLE AS $$ SELECT '2031-04-15T10:00:00Z'::timestamptz $$",
+             LANGUAGE sql STABLE AS $$ SELECT '2031-04-15T09:00:00Z'::timestamptz $$; \
+             CREATE OR REPLACE FUNCTION horsies.horsies_clock_timestamp() RETURNS timestamptz \
+             LANGUAGE sql VOLATILE AS $$ SELECT '2031-04-15T10:00:00Z'::timestamptz $$",
         )
         .await
-        .expect("pin database clock");
+        .expect("pin the clock of the database");
 
     let task_rc = RetentionClassDeclaration {
         family: RetentionFamily::Task,
@@ -3547,93 +3397,6 @@ async fn offline_wait_cycle_check_and_registration_name_the_same_limit_pairs_for
 }
 
 // ---------------------------------------------------------------------------
-// A stopped registrant is not live
-// ---------------------------------------------------------------------------
-
-#[tokio::test]
-async fn a_stopped_registrant_loses_its_rows_to_a_takeover_and_a_stopped_worker_takes_nothing() {
-    let db = TestDatabase::create().await;
-    let mut admin = db.connect().await;
-
-    let mut live_request = empty_request("live");
-    live_request.queues.push(uncapped_queue("old_q", 50));
-    live_request.queues.push(uncapped_queue("new_q", 50));
-    let live = register_worker(&mut admin, &live_request).await.unwrap();
-
-    let mut old_request = empty_request("old-worker");
-    old_request.tasks.push(TaskDeclaration {
-        name: "t.stopped".to_owned(),
-        placement: TaskPlacement::Queued {
-            queue_name: "old_q".to_owned(),
-            execution_mode: ExecutionMode::Isolated,
-            run_limit: None,
-            retention: Some(RetentionKind::Period { days: 14 }),
-        },
-        options: TaskOptionsSpec::from_encoded(b"old-options".to_vec()),
-        published_value_names: vec![],
-    });
-    let old = register_worker(&mut admin, &old_request).await.unwrap();
-    let task_id = *old.task_names.get("t.stopped").unwrap();
-    let proposal = TaskDeclaration {
-        name: "t.stopped".to_owned(),
-        placement: TaskPlacement::Queued {
-            queue_name: "new_q".to_owned(),
-            execution_mode: ExecutionMode::Isolated,
-            run_limit: None,
-            retention: Some(RetentionKind::Period { days: 14 }),
-        },
-        options: TaskOptionsSpec::from_encoded(b"new-options".to_vec()),
-        published_value_names: vec![],
-    };
-
-    let while_live = takeover_dead_task_registrations(
-        &mut admin,
-        live.worker_id,
-        std::slice::from_ref(&proposal),
-    )
-    .await
-    .unwrap();
-    assert!(while_live.is_empty(), "a live registrant keeps its rows");
-
-    admin
-        .execute(
-            "UPDATE horsies.horsies_workers SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
-             WHERE worker_id = $1",
-            &[&old.worker_id],
-        )
-        .await
-        .unwrap();
-    let taken = takeover_dead_task_registrations(
-        &mut admin,
-        live.worker_id,
-        std::slice::from_ref(&proposal),
-    )
-    .await
-    .unwrap();
-    assert_eq!(taken, vec![task_id], "a stopped registrant loses its row");
-
-    admin
-        .execute(
-            "UPDATE horsies.horsies_workers SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
-             WHERE worker_id = $1",
-            &[&live.worker_id],
-        )
-        .await
-        .unwrap();
-    let refused = takeover_dead_task_registrations(
-        &mut admin,
-        live.worker_id,
-        std::slice::from_ref(&proposal),
-    )
-    .await;
-    assert!(
-        matches!(refused, Err(RegistrationError::WorkerNotLive { worker_id }) if worker_id == live.worker_id),
-        "{refused:?}"
-    );
-    db.drop().await;
-}
-
-// ---------------------------------------------------------------------------
 // One owner per bound
 // ---------------------------------------------------------------------------
 
@@ -3716,7 +3479,7 @@ async fn the_registry_bounds_are_the_bounds_of_the_schema_checks() {
 }
 
 #[tokio::test]
-async fn registration_and_takeover_refuse_missing_or_unregistered_retention_class() {
+async fn a_registration_refuses_a_missing_or_unregistered_retention_class() {
     let db = TestDatabase::create().await;
     let mut admin = db.connect().await;
 
@@ -3754,42 +3517,6 @@ async fn registration_and_takeover_refuse_missing_or_unregistered_retention_clas
     missing_wf_ret.workflow_versions.push(bad_wf);
     assert!(matches!(
         register_worker(&mut admin, &missing_wf_ret).await,
-        Err(RegistrationError::RetentionClassNotRegistered { .. })
-    ));
-
-    let mut live_req = empty_request("live-takeover");
-    live_req.queues.push(uncapped_queue("default", 50));
-    let live = register_worker(&mut admin, &live_req).await.unwrap();
-
-    let mut old_req = empty_request("old-takeover");
-    old_req
-        .tasks
-        .push(queued_task("t.take", "default", ExecutionMode::SharedAsync));
-    let old = register_worker(&mut admin, &old_req).await.unwrap();
-    admin
-        .execute(
-            "UPDATE horsies.horsies_workers SET stopped_at = greatest(horsies.horsies_now(), alive_at) \
-             WHERE worker_id = $1",
-            &[&old.worker_id],
-        )
-        .await
-        .unwrap();
-
-    let mut proposal_none = queued_task("t.take", "default", ExecutionMode::SharedAsync);
-    if let TaskPlacement::Queued { retention, .. } = &mut proposal_none.placement {
-        *retention = None;
-    }
-    assert!(matches!(
-        takeover_dead_task_registrations(&mut admin, live.worker_id, &[proposal_none]).await,
-        Err(RegistrationError::RetentionClassNotRegistered { .. })
-    ));
-
-    let mut proposal_unlisted = queued_task("t.take", "default", ExecutionMode::SharedAsync);
-    if let TaskPlacement::Queued { retention, .. } = &mut proposal_unlisted.placement {
-        *retention = Some(RetentionKind::Period { days: 99 });
-    }
-    assert!(matches!(
-        takeover_dead_task_registrations(&mut admin, live.worker_id, &[proposal_unlisted]).await,
         Err(RegistrationError::RetentionClassNotRegistered { .. })
     ));
 

@@ -17,16 +17,15 @@ use serde_json::{json, Value};
 
 use super::tests::{
     app_call, app_call_within, definitions, end_outcome, failing_stand_in, idle, runtime_on,
-    runtime_with, send_echo, start_flow, ECHO, GRAPH_FLOW, PARENT_FLOW, PUBLISHED_VALUE,
-    SHORT_GIVE_UP_MICROS, SLEEP_LENGTH,
+    runtime_with, send_echo, start_flow, workflow_state, ECHO, GRAPH_FLOW, PARENT_FLOW,
+    PUBLISHED_VALUE, SHORT_GIVE_UP_MICROS, SLEEP_LENGTH,
 };
 use super::*;
 use crate::broker::output_chunks::{read_output_chunks, OutputChunkData, ReadOutputOutcome};
-use crate::catalog::CodeEnum;
+use crate::catalog::{CodeEnum, WorkflowRunState};
 use crate::check::{DeclaredErrorCode, DefinitionSite};
 use crate::client::AttemptHandle;
 use crate::core::value_codec::{CodecRoot, ValueCodec};
-use crate::operations::wire::families::attempts::run_attempt_wire;
 use crate::operations::wire::test_support::{answered, refused};
 use crate::operations::wire::{WireCall, WireReply};
 use crate::refusal::{defect_of_panic, CoreComponent, DefectCause, DefectSubject, RefusalCode};
@@ -34,6 +33,12 @@ use crate::test_support::TestDatabase;
 use crate::testing::refusal::CreateRefusal;
 use crate::testing::wire::{TestOperation, TEST_WIRE_META_MAXIMUM};
 use crate::worker::from_manifest::AppCodec;
+use crate::workflow_engine::args_merge::{encode_plain_json_bytes, NodeInputBinding};
+use crate::workflow_engine::graph_runtime::{
+    GraphBlueprint, GraphBuildContext, GraphBuildUserError, GraphEdge, GraphEndRule, GraphNodeSpec,
+    GraphTaskNodeSpec,
+};
+use crate::workflow_engine::port_tests::support::SealingCodec;
 use uuid::Uuid;
 
 /// A runtime of `family` on a fresh database, and the family that the database
@@ -93,15 +98,15 @@ fn note(seen: &Seen, op: &str, reply: &WireReply) {
 
 /// A stand-in that writes two chunks, publishes a value and reads it back;
 /// after the answer `OutcomeUnknownCallAgain` of a write or a publish it calls
-/// again with the same number and value.
+/// again with the same value.
 fn writing_stand_in(seen: &Seen) -> AsyncStandIn {
     let seen = Arc::clone(seen);
     Arc::new(move |handle: AttemptHandle, view: AttemptView| {
         let seen = Arc::clone(&seen);
         Box::pin(async move {
             let run = json!({"id": view.task_run_id.to_string(), "retention_class": view.retention_class_id});
-            for (seq, chunk) in [(1, b"ab".as_slice()), (2, b"cd".as_slice())] {
-                let args = json!({"run": run, "seq": seq, "chunk": {"offset": 0, "length": 2}});
+            for chunk in [b"ab".as_slice(), b"cd".as_slice()] {
+                let args = json!({"run": run, "chunk": {"offset": 0, "length": 2}});
                 call_until_known(&handle, &seen, "write_output", args, chunk).await;
             }
             let value = br#"{"pct":40}"#;
@@ -129,7 +134,7 @@ async fn call_until_known(
             meta: serde_json::to_vec(&json!({"op": op, "args": args})).expect("meta"),
             values: values.to_vec(),
         };
-        let reply = run_attempt_wire(call, handle, ClientFamily::Rust).await;
+        let reply = handle.run_wire(call, ClientFamily::Rust).await;
         note(seen, op, &reply);
         if matches!(reply, WireReply::Answered { .. }) {
             return;
@@ -141,8 +146,8 @@ fn seen_of(seen: &Seen) -> Vec<(String, String)> {
     seen.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
-/// A stand-in that writes output numbers its own chunks, repeats a number
-/// after `OutcomeUnknownCallAgain`, and the chunks are stored once.
+/// A lost reply of an output write is recorded and answers success, so a
+/// stand-in writes each chunk once, and each chunk is stored once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_stand_in_writes_output_and_a_lost_write_is_recorded_and_the_chunks_are_stored_once() {
     let database = TestDatabase::create_empty().await;
@@ -627,7 +632,7 @@ fn publishing_stand_in(run: &Arc<Mutex<Option<Uuid>>>) -> AsyncStandIn {
                     .expect("meta"),
                 values: value.to_vec(),
             };
-            let reply = run_attempt_wire(call, &handle, ClientFamily::Rust).await;
+            let reply = handle.run_wire(call, ClientFamily::Rust).await;
             assert!(
                 matches!(reply, WireReply::Answered { .. }),
                 "the publish answers success: {reply:?}"
@@ -680,6 +685,102 @@ async fn a_stand_in_attempt_in_a_child_workflow_tree_writes_its_values_under_the
         Some(CodecRoot::workflow_run(tree_root));
     let record = refused(app_call(&runtime, "read_task_published", read, &[]).await);
     assert_eq!(record["class"], "ValueErased", "{record}");
+    runtime.close().await.expect("close");
+}
+
+/// The graph [`BOUND_FLOW`]: node 2 takes the value of node 1 as its field
+/// `earlier`; both run the echo task.
+const BOUND_FLOW: &str = "wf.bound_value";
+
+fn bound_value_graph(_ctx: &GraphBuildContext) -> Result<GraphBlueprint, GraphBuildUserError> {
+    let mut first = GraphTaskNodeSpec::new(ECHO);
+    first.static_input = Some(encode_plain_json_bytes(r#"{"n":1}"#));
+    let mut second = GraphTaskNodeSpec::new(ECHO);
+    second.input_bindings.push(NodeInputBinding::NodeValue {
+        field: "earlier".to_owned(),
+        source_step_seq: 1,
+    });
+    Ok(GraphBlueprint {
+        nodes: vec![
+            GraphNodeSpec::task(1, "first", first, vec![]),
+            GraphNodeSpec::task(2, "second", second, vec![GraphEdge::succeeded(1)]),
+        ],
+        end: GraphEndRule::all_of(Some(2), vec![GraphEdge::succeeded(2)]),
+    })
+}
+
+/// The definitions of the test app with the graph [`BOUND_FLOW`], declared as
+/// [`GRAPH_FLOW`] is, and with the codec `codec`.
+fn definitions_with_a_bound_value(codec: Arc<dyn ValueCodec>) -> TestRuntimeInputs {
+    let mut inputs = definitions();
+    let mut declared = inputs
+        .definitions
+        .workflow(GRAPH_FLOW)
+        .expect("the graph of the test app")
+        .clone();
+    declared.name = BOUND_FLOW.to_owned();
+    inputs.definitions.workflows.push(declared);
+    let mut version = inputs
+        .definitions
+        .workflow_versions
+        .iter()
+        .find(|version| version.workflow_name == GRAPH_FLOW)
+        .expect("the version of the graph")
+        .clone();
+    version.workflow_name = BOUND_FLOW.to_owned();
+    inputs.definitions.workflow_versions.push(version);
+    let key = WorkflowCodeKey {
+        name: RegisteredName::new(BOUND_FLOW.to_owned()).expect("a name"),
+        version: crate::core::workflow::WorkflowVersionNumber::new(1).expect("a version"),
+    };
+    inputs
+        .code
+        .workflows
+        .register_graph(&key, Arc::new(bound_value_graph))
+        .expect("the graph registers");
+    inputs.code.codec = AppCodec::Codec(codec);
+    inputs
+}
+
+/// A stand-in that notes the input of each attempt and returns it.
+fn input_noting_stand_in(inputs: &Arc<Mutex<Vec<String>>>) -> AsyncStandIn {
+    let inputs = Arc::clone(inputs);
+    Arc::new(move |_handle: AttemptHandle, view: AttemptView| {
+        let inputs = Arc::clone(&inputs);
+        Box::pin(async move {
+            inputs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(String::from_utf8_lossy(&view.input).into_owned());
+            StandInResult::Completed(view.input)
+        })
+    })
+}
+
+/// A graph whose node takes the value of an earlier node runs to its end in an
+/// app with a value codec: the worker claims the attempt of the node, decodes
+/// its input and gives the body the plain fields.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_node_that_takes_the_value_of_an_earlier_node_runs_in_an_app_with_a_value_codec() {
+    let database = TestDatabase::create_empty().await;
+    let inputs = definitions_with_a_bound_value(Arc::new(SealingCodec));
+    let runtime = runtime_with(inputs, &database).await;
+    let bodies = Arc::new(Mutex::new(Vec::new()));
+    runtime
+        .with_body(ECHO, input_noting_stand_in(&bodies))
+        .expect("declared");
+    let run = start_flow(&runtime, BOUND_FLOW).await;
+    idle(&runtime).await;
+
+    let bodies = bodies
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    assert_eq!(bodies, [r#"{"n":1}"#, r#"{"earlier":{"n":1}}"#]);
+    assert_eq!(
+        workflow_state(&database, run).await,
+        WorkflowRunState::Completed
+    );
     runtime.close().await.expect("close");
 }
 
@@ -769,7 +870,7 @@ fn app_reading_stand_in(observed: &Arc<Mutex<Option<(Uuid, String)>>>) -> AsyncS
                 .expect("meta"),
                 values: Vec::new(),
             };
-            let (answer, _) = answered(run_attempt_wire(call, &handle, ClientFamily::Rust).await);
+            let (answer, _) = answered(handle.run_wire(call, ClientFamily::Rust).await);
             let wire_name = answer["run"]["task_name"]
                 .as_str()
                 .expect("task_name")
@@ -782,7 +883,7 @@ fn app_reading_stand_in(observed: &Arc<Mutex<Option<(Uuid, String)>>>) -> AsyncS
 }
 
 /// An attempt inside a `TestRuntime` serves `attempt.app.*` through both typed
-/// `AttemptHandle::run_app` and wire `run_attempt_wire`.
+/// `AttemptHandle::run_app` and wire `AttemptHandle::run_wire`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_attempt_in_a_test_runtime_serves_attempt_app_calls() {
     let database = TestDatabase::create_empty().await;
@@ -837,8 +938,9 @@ async fn rerun_of(runtime: &TestRuntime, source: Uuid) -> Uuid {
 /// A rerun of a rerun is claimed and runs: the claim reads the first run of its
 /// chain from the row of the run, not from its direct source (which is a rerun
 /// itself). The view of each attempt names what made it: the caller for the
-/// first run, the run it reruns for a rerun; the root origin and the operation
-/// key are those of the first run of the chain.
+/// first run, the run it reruns for a rerun. A rerun starts a new tree, so its
+/// root origin is its own origin; the operation key is the one of the first run
+/// of the chain.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_rerun_of_a_rerun_runs_and_its_attempt_sees_the_run_it_reruns_as_its_origin() {
     use crate::core::task::lineage::{AttemptOrigin, RootOrigin};
@@ -870,29 +972,15 @@ async fn a_rerun_of_a_rerun_runs_and_its_attempt_sees_the_run_it_reruns_as_its_o
             )
         })
         .collect();
-    let task = |id: Uuid| RunId::Task(TaskRunId::new(id));
-    let root = RootOrigin::Known(AttemptOrigin::SentByCaller);
-    assert_eq!(
-        origins,
-        vec![
-            (first, AttemptOrigin::SentByCaller, root.clone(), first),
-            (
-                second,
-                AttemptOrigin::RerunOf {
-                    source: task(first)
-                },
-                root.clone(),
-                first
-            ),
-            (
-                third,
-                AttemptOrigin::RerunOf {
-                    source: task(second)
-                },
-                root,
-                first
-            ),
-        ]
-    );
+    let rerun_of_task = |id: Uuid| AttemptOrigin::RerunOf {
+        source: RunId::Task(TaskRunId::new(id)),
+    };
+    let expected = [
+        (first, AttemptOrigin::SentByCaller),
+        (second, rerun_of_task(first)),
+        (third, rerun_of_task(second)),
+    ]
+    .map(|(run, origin)| (run, origin.clone(), RootOrigin::Known(origin), first));
+    assert_eq!(origins, expected);
     runtime.close().await.expect("close");
 }

@@ -17,17 +17,17 @@ use tokio::sync::oneshot::error::TryRecvError;
 use uuid::Uuid;
 
 use super::scripted::{
-    act_on_runs, answer_of, boot, ended, layout, leftover_cancel, leftover_stuck, loop_blocked,
-    ok_envelope, process_ended, read_frame, reported, run_ref, run_stuck, send, send_later,
-    serving, serving_pid, shared_async_init, shared_config, shared_result, shared_result_with_rss,
-    shared_timed_out, shell, start_shared, started_at, submit_shared, task, ticket, tickets, until,
-    Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    act_on_runs, act_on_runs_then, answer_of, boot, ended, keep_socket_open, layout,
+    leftover_cancel, leftover_stuck, loop_blocked, ok_envelope, process_ended, read_frame,
+    reported, run_ref, run_stuck, send, send_later, serving, serving_pid, shared_async_init,
+    shared_config, shared_result, shared_result_with_rss, shared_timed_out, shell, start_shared,
+    started_at, submit_shared, task, ticket, tickets, until, Shown, TestDir, SPAWNER_STOP_WAIT,
+    STATE_WAIT,
 };
 use super::seat_runs::{
     backstop_step, place_on_shared_child, shared_recycle, Backstop, BackstopStep, CloseCulprit,
     LossSight, OpenChildLoad, Placement, Recycle, RunStopReport, RunWork, SeatRun,
 };
-use super::shared_stop::ChildKill;
 use super::*;
 use crate::worker::executor::protocol::{
     ChildAfterFrame, ChildFrame, ChildKind, LoopCulprit, ProcessId, RefusalReason, RssMb,
@@ -96,6 +96,18 @@ fn child_by_task(dir: &TestDir) -> HashMap<Uuid, String> {
             (Uuid::parse_str(task_id).unwrap(), child.to_owned())
         })
         .collect()
+}
+
+/// The open child that slot 0 of `board` serves.
+fn served_by(board: &PoolBoard) -> Option<ProcessId> {
+    match board.phase(0) {
+        SlotPhase::Serving { pid, runs: _ } => Some(pid),
+        SlotPhase::NoChildNeeded
+        | SlotPhase::Booting
+        | SlotPhase::Closing { .. }
+        | SlotPhase::Retiring
+        | SlotPhase::Down(_) => None,
+    }
 }
 
 async fn stop_shared(pool: SharedPool, spawner: Spawner) {
@@ -274,6 +286,46 @@ async fn a_shared_run_that_stopped_at_a_drain_is_the_release_of_its_attempt() {
         }
     );
     assert_eq!(answers[1], reported(2));
+    stop_shared(pool, spawner).await;
+}
+
+/// The child of slot 0 dies while it holds no run, and a process that it
+/// started keeps its socket open. The worker reads on from that socket for
+/// 5 s, and the child still has the fewest runs of the pool. The next run goes
+/// to the other child at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dead_child_whose_socket_stays_open_holds_no_run_back() {
+    let dir = TestDir::new();
+    let next = shared_task(1);
+    let script = format!(
+        "{}{}{}",
+        keep_socket_open(&dir),
+        boot(&shared_async_init(1)),
+        act_on_runs(&[(&next, send(&[shared_result(run_ref(&next, 1), 1)]))], 1),
+    );
+    let spawner = Spawner::start().unwrap();
+    let (pool, board) = async_pool(
+        &spawner,
+        2,
+        shared_config(shell(&script), shared_async_init(1)),
+    );
+    let dead = serving(&board, 0).await.as_pid_t();
+    let _other = serving(&board, 1).await;
+    // SAFETY: a signal to a process that this test started.
+    let killed = unsafe { libc::kill(dead, libc::SIGKILL) };
+    assert_eq!(killed, 0, "SIGKILL to {dead}");
+    ended(dead).await;
+
+    let sent_at = Instant::now();
+    let answer = answer_of(submit_shared(&pool, &next, long_work())).await;
+
+    assert_eq!(answer, reported(1));
+    assert!(
+        sent_at.elapsed() < Duration::from_secs(4),
+        "the run waited for the dead child: {:?}",
+        sent_at.elapsed()
+    );
+    std::fs::write(dir.file("free"), b"").unwrap();
     stop_shared(pool, spawner).await;
 }
 
@@ -479,6 +531,78 @@ async fn a_closing_child_finishes_its_runs_beside_its_replacement_before_it_reti
     stop_shared(pool, spawner).await;
 }
 
+/// A shared child reached its task limit and goes on with its last run beside
+/// its replacement when the pool stops. That run is told that its worker
+/// drains, as a run of an open child is: its body ends and gives the run back,
+/// long before the drain deadline of the stop. The child of the test answers
+/// its run only after that notice.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_of_a_closing_child_hears_the_stop_of_its_worker() {
+    let dir = TestDir::new();
+    let (last, limit) = (shared_task(1), shared_task(2));
+    let given_back = ChildFrame::SharedResult(SharedResultFrame {
+        run: run_ref(&last, 1),
+        end: SeatEnd::Finished(RunEnd::StoppedAtDrain),
+        started_at: crate::events::AttemptStart::Reported {
+            started_at: started_at(),
+        },
+        rss: RssReading::Unreadable,
+        child: ChildAfterFrame::ServesOn,
+    });
+    let after_the_notice = format!(
+        "{}case $meta in *worker_draining*) {};; *) exit 3;; esac; {}exit 3",
+        read_frame(),
+        send(&[given_back]),
+        read_frame(),
+    );
+    let runs = [
+        (&last, ":".to_owned()),
+        (&limit, send(&[shared_result(run_ref(&limit, 2), 2)])),
+    ];
+    let script = format!(
+        "{}{}{}",
+        ticket(&dir),
+        boot(&shared_async_init(2)),
+        act_on_runs_then(&runs, 2, &after_the_notice),
+    );
+    let spawner = Spawner::start().unwrap();
+    let config = SharedPoolConfig {
+        tasks_per_child: TaskLimit::After(NonZeroU64::MIN),
+        ..shared_config(shell(&script), shared_async_init(2))
+    };
+    let (pool, board) = async_pool(&spawner, 1, config);
+    let closing = serving(&board, 0).await;
+    let last_answer = submit_shared(&pool, &last, long_work());
+    let limit_answer = submit_shared(&pool, &limit, long_work());
+    assert_eq!(answer_of(limit_answer).await, reported(2));
+    until(
+        "the closing child drains beside its replacement",
+        STATE_WAIT,
+        &[Shown::Board(&board), Shown::Tickets(&dir)],
+        || {
+            board.draining_child(0)
+                == DrainingChild::Closing {
+                    pid: closing,
+                    runs: 1,
+                }
+        },
+    )
+    .await;
+
+    let report = pool.stop(Duration::from_secs(10)).await;
+
+    assert_eq!(
+        answer_of(last_answer).await,
+        AttemptEnd::ReleasedAtDrain {
+            start: crate::events::AttemptStart::Reported {
+                started_at: started_at(),
+            },
+        }
+    );
+    assert_eq!(report, PoolStopReport::Drained);
+    let _ = spawner.stop(SPAWNER_STOP_WAIT);
+}
+
 /// A shared result frame that says the child ends itself (its core
 /// stopped) answers its run and closes the child to new runs: the second
 /// task, queued at once, runs on a new child. The first child waits 0.5 s
@@ -593,7 +717,7 @@ async fn a_child_that_ends_itself_drains_beside_a_replacement() {
         || board.draining_children(0).is_empty(),
     )
     .await;
-    assert_eq!(board.phase(0), SlotPhase::Serving { pid: replacement });
+    assert_eq!(served_by(&board), Some(replacement));
     stop_shared(pool, spawner).await;
 }
 
@@ -1022,9 +1146,9 @@ async fn the_backstop_of_an_ended_run_kills_nothing() {
 /// makes its child drain, and the child goes on in its own task with its
 /// two runs while the slot boots a replacement. The board keeps the drained
 /// child as the slot's draining child and the phase of the slot serves the
-/// replacement; the claim counts the seats of both, and only the free seats
-/// of the replacement are free. A task submitted then runs on the
-/// replacement while the drained child holds its runs. Once the neighbour
+/// replacement. The two runs of the drained child keep the two seats of the
+/// pool, so the claim finds no free seat. A task submitted all the same runs on
+/// the replacement while the drained child holds its runs. Once the neighbour
 /// ends, only the stuck run is left, the child is killed, and the stuck run
 /// ends with seat end 14; the slot's phase still serves the replacement,
 /// and no third child boots.
@@ -1075,7 +1199,7 @@ async fn a_stuck_run_drains_its_child_beside_a_replacement_that_serves_the_next_
                     stuck: 1,
                     ..
                 } if pid == first_child
-            ) && pool.free_seats() == 2
+            ) && serving_pid(&board, 0).is_some()
         },
     )
     .await;
@@ -1095,6 +1219,7 @@ async fn a_stuck_run_drains_its_child_beside_a_replacement_that_serves_the_next_
     assert_ne!(replacement, first_child);
     assert_eq!(shared_capacity(&pool.service()), 4);
     assert_eq!(pool.taken().taken, 2);
+    assert_eq!(pool.free_seats(), 0, "the drained child holds both seats");
 
     assert_eq!(
         answer_of(submit_shared(&pool, &next, long_work())).await,
@@ -1115,8 +1240,9 @@ async fn a_stuck_run_drains_its_child_beside_a_replacement_that_serves_the_next_
         || board.draining_child(0) == DrainingChild::NoChild,
     )
     .await;
-    assert_eq!(board.phase(0), SlotPhase::Serving { pid: replacement });
+    assert_eq!(served_by(&board), Some(replacement));
     assert_eq!(pool.taken().taken, 0);
+    assert_eq!(pool.free_seats(), 2);
     assert_eq!(tickets(&dir), 2);
     stop_shared(pool, spawner).await;
 }
@@ -1246,7 +1372,7 @@ async fn a_child_closed_by_a_second_cancel_drains_beside_a_replacement_that_serv
         || board.draining_child(0) == DrainingChild::NoChild,
     )
     .await;
-    assert_eq!(board.phase(0), SlotPhase::Serving { pid: replacement });
+    assert_eq!(served_by(&board), Some(replacement));
     assert_eq!(tickets(&dir), 2);
     stop_shared(pool, spawner).await;
 }
@@ -1355,7 +1481,7 @@ async fn two_closed_children_drain_beside_one_open_replacement() {
         || board.draining_children(0).is_empty(),
     )
     .await;
-    assert_eq!(board.phase(0), SlotPhase::Serving { pid: third });
+    assert_eq!(served_by(&board), Some(third));
     stop_shared(pool, spawner).await;
 }
 

@@ -38,8 +38,26 @@ The Python client writes these JSON forms:
 | `Decimal` | Text. A value that is not finite is refused |
 | `timedelta` | An integer count of microseconds |
 | `Enum` | The form of its value |
+| `list`, `tuple` | A JSON array |
+| `set`, `frozenset` | A JSON array. The items are in the order of their JSON texts, so equal sets have one text in every process |
+| A dataclass, a `TypedDict`, a pydantic model | A JSON object of its fields. Each field has the form of its declared type in this table |
 
 TypeScript writes an `Instant` as `YYYY-MM-DDTHH:MM:SS[.ffffff]Z` text and `bytes` as padded base64 text. See [Wire Types](/horsies/typescript/tasks/wire-types/) for each TypeScript type.
+
+### Unions
+
+A stored value holds the JSON form and not the type that wrote it. The Python client gives the JSON value to the first type of the union that writes this value: `int | str`, `float | int` and a union of dataclasses with a required `Literal` field of their own read back as they were written.
+
+Two types that share one JSON form cannot stand in one union, because a value of one type would read back as a value of the other. `horsies check` and the start of an app refuse such a union with `UNION_MEMBERS_SHARE_JSON_FORM`:
+
+| Union | Shared form |
+|-------|-------------|
+| `bytes \| str`, `datetime \| str`, `uuid.UUID \| str` | Text |
+| `timedelta \| int` | An integer |
+| `set[int] \| list[int]` | A JSON array |
+| `dict[str, int] \| Point`, where `Point` is a dataclass with `int` fields | A JSON object |
+
+Keep one of the two types, or put each type into a dataclass of its own with a required `Literal` field.
 
 ## Where Results and Errors Are Stored
 
@@ -259,9 +277,16 @@ A value codec transforms stored values, for example to encrypt or to compress th
 | `decode` | `data: bytes`, `context: CodecContext` | The canonical bytes, or `None` when the key of the run tree was destroyed |
 
 - `data` is the canonical bytes without the header.
-- `context.role` is the role of the value. `context.root` is the root of its run tree.
+- `context.role` is the role of the value. `context.root` is the root of its run tree. Every reader gives the codec the role and the root that the writer gave: also a durable body that reads or awaits a value of another run.
 - A `decode` that returns `None` makes the value read as erased.
 - A codec that raises is reported as the refusal `VALUE_CODEC_REFUSED`. It does not crash the process.
+- A codec that raises while a worker applies a [held call](/horsies/operations/send-in-your-transaction/) does not end the call. The call stays queued, the worker applies the calls after it, and it tries the call again until the codec reads the value.
+- When the codec raises on the value of a `ctx` call of a durable body, the call records nothing and the wake-up ends. The worker releases the run, and the run is due again after 5 seconds. The next wake-up makes the call again. The run is not quarantined, and no crash is counted.
+- The same applies when the codec raises on the input of a durable run, or when the worker has no `value_codec` and the stored input needs one. The worker writes a warning that names the `value_codec` setting.
+- A durable body that returns a result, or fails with error data, that the codec refuses does not end the run: the run is quarantined. Repair the codec, then unblock the run: the next wake-up replays the body to its end.
+- A codec that raises for the result of a task run does not lose the end of the run. The worker encodes the result again for half of `self_stop_after`. If the codec still raises, the run ends failed with the code `WORKER_SERIALIZATION_ERROR`, and the result is not stored. Error data that the codec refuses is left out, and the failure keeps its code and its message.
+- A codec that raises for the output of an inline step ends the step failed with the code `WORKER_SERIALIZATION_ERROR`. No other attempt starts, whatever the retry policy names, because the body ran already. The function gets the failure and decides what follows.
+- The codec does not see the text of an error. So the text about a refused value holds no part of the value: it names the place by declared names and by positions, as `prices[entry 2]`, what the type wants, and the kind that was found. The words of your own validator, reader or exception are stored as you write them.
 - Every process of a deployment must configure the same codec.
 
 The root of a value is the first of these that exists: the root workflow run of its tree, the first task run of its rerun chain, the run itself. All values of one tree have one root. When the key of a root is destroyed, all values of the tree are erased together. A schedule input has the schedule as its root. A signal that a caller transaction holds has its call as its root.

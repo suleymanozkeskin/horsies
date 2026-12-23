@@ -106,7 +106,7 @@ fn every_state_change_cause_names_an_end_or_nothing_and_each_ending_gives_the_ap
         endings += 1;
         assert_eq!(
             run_end_cause(run(), end, recorded(ending)),
-            resolved,
+            Ok(resolved),
             "{cause:?}"
         );
     }
@@ -114,7 +114,7 @@ fn every_state_change_cause_names_an_end_or_nothing_and_each_ending_gives_the_ap
     let returned = recorded(EndingEventCause::RunsOwnEnd);
     assert_eq!(
         run_end_cause(run(), RunEndKind::Failed, returned),
-        ResolvedEndCause::StoredError,
+        Ok(ResolvedEndCause::StoredError),
         "a return that ends the run failed: its stored error"
     );
 }
@@ -123,35 +123,52 @@ fn every_state_change_cause_names_an_end_or_nothing_and_each_ending_gives_the_ap
 fn a_direct_end_is_completed_with_no_cause_failed_by_its_stored_error_or_cancelled_by_an_accepted_end_request(
 ) {
     let direct = |end| run_end_cause(run(), end, RunEndingEvent::DirectEnd);
-    assert_eq!(direct(RunEndKind::Completed), ResolvedEndCause::NoCause);
-    assert_eq!(direct(RunEndKind::Failed), ResolvedEndCause::StoredError);
+    assert_eq!(direct(RunEndKind::Completed), Ok(ResolvedEndCause::NoCause));
+    assert_eq!(
+        direct(RunEndKind::Failed),
+        Ok(ResolvedEndCause::StoredError)
+    );
     assert_eq!(
         direct(RunEndKind::Cancelled),
-        ResolvedEndCause::Cancel(CancelCause::EndRequestAcceptedByCode)
+        Ok(ResolvedEndCause::Cancel(
+            CancelCause::EndRequestAcceptedByCode
+        ))
     );
 }
 
+/// An end that no end path writes (a direct expired end, an ending cause of
+/// another end kind, a fail command with no reason) is refused with its run.
 #[test]
-#[should_panic(expected = "which no end path writes")]
-fn a_direct_expired_end_has_no_end_path_and_fails_loud() {
-    let _cause = run_end_cause(run(), RunEndKind::DeadlinePassed, RunEndingEvent::DirectEnd);
-}
-
-#[test]
-#[should_panic(expected = "which no end path writes")]
-fn an_ending_cause_of_another_end_kind_fails_loud() {
-    let cancel = recorded(EndingEventCause::Cancel(CancelCause::CancelledByOperator));
-    let _cause = run_end_cause(run(), RunEndKind::Completed, cancel);
-}
-
-#[test]
-#[should_panic(expected = "whose event holds no reason")]
-fn a_fail_command_event_with_no_reason_fails_loud() {
-    let event = RunEndingEvent::Recorded {
+fn a_run_end_that_no_end_path_writes_is_refused_with_its_run() {
+    let no_reason = RunEndingEvent::Recorded {
         cause: EndingEventCause::FailCommand(FailCommandIssuer::Operator),
         reason: None,
     };
-    let _cause = run_end_cause(run(), RunEndKind::Failed, event);
+    for (end, event, what) in [
+        (
+            RunEndKind::DeadlinePassed,
+            RunEndingEvent::DirectEnd,
+            "breaks its contract: it ended DEADLINE_PASSED with the ending cause RunsOwnEnd, \
+             which no end path writes",
+        ),
+        (
+            RunEndKind::Completed,
+            recorded(EndingEventCause::Cancel(CancelCause::CancelledByOperator)),
+            "breaks its contract: it ended COMPLETED with the ending cause \
+             Cancel(CancelledByOperator), which no end path writes",
+        ),
+        (
+            RunEndKind::Failed,
+            no_reason,
+            "has no reason in the event of the command that failed it",
+        ),
+    ] {
+        let refused = run_end_cause(run(), end, event).expect_err("no end path writes it");
+        assert_eq!(
+            refused.to_string(),
+            format!("workflow run {} {what}", run())
+        );
+    }
 }
 
 #[test]
@@ -160,12 +177,12 @@ fn a_task_run_end_names_its_stopper_its_stored_error_or_where_its_deadline_passe
     let cause = |outcome, ended_by, code| task_run_end_cause(task, outcome, ended_by, code);
     assert_eq!(
         cause(RunEndKind::Completed, AttemptEndedBy::Worker, None),
-        ResolvedEndCause::NoCause
+        Ok(ResolvedEndCause::NoCause)
     );
     for ended_by in [AttemptEndedBy::Worker, AttemptEndedBy::Recovery] {
         assert_eq!(
             cause(RunEndKind::Failed, ended_by, Some("BOOM")),
-            ResolvedEndCause::StoredError
+            Ok(ResolvedEndCause::StoredError)
         );
     }
     let stoppers = [
@@ -193,7 +210,7 @@ fn a_task_run_end_names_its_stopper_its_stored_error_or_where_its_deadline_passe
     for (ended_by, cancel) in stoppers {
         assert_eq!(
             cause(RunEndKind::Cancelled, ended_by, Some("TASK_CANCELLED")),
-            ResolvedEndCause::Cancel(cancel),
+            Ok(ResolvedEndCause::Cancel(cancel)),
             "{ended_by:?}"
         );
     }
@@ -209,29 +226,37 @@ fn a_task_run_end_names_its_stopper_its_stored_error_or_where_its_deadline_passe
                 AttemptEndedBy::DeadlineExpiry,
                 code
             ),
-            ResolvedEndCause::Deadline(deadline)
+            Ok(ResolvedEndCause::Deadline(deadline))
         );
     }
 }
 
+/// A cancelled task run end that names no stopper, and an expired one whose code
+/// is no deadline cause, are refused with their task run.
 #[test]
-#[should_panic(expected = "which writes no cancelled end")]
-fn a_cancelled_task_run_end_that_names_no_stopper_fails_loud() {
-    let _cause = task_run_end_cause(
-        run(),
-        RunEndKind::Cancelled,
-        AttemptEndedBy::Worker,
-        Some("TASK_CANCELLED"),
-    );
-}
-
-#[test]
-#[should_panic(expected = "which is no deadline cause")]
-fn an_expired_task_run_end_whose_code_is_no_deadline_cause_fails_loud() {
-    let _cause = task_run_end_cause(
-        run(),
-        RunEndKind::DeadlinePassed,
-        AttemptEndedBy::DeadlineExpiry,
-        Some("BOOM"),
-    );
+fn a_task_run_end_that_no_writer_writes_is_refused_with_its_task_run() {
+    for (outcome, ended_by, code, what) in [
+        (
+            RunEndKind::Cancelled,
+            AttemptEndedBy::Worker,
+            "TASK_CANCELLED",
+            format!(
+                "it ended cancelled by {}, which writes no cancelled end",
+                AttemptEndedBy::Worker.as_str()
+            ),
+        ),
+        (
+            RunEndKind::DeadlinePassed,
+            AttemptEndedBy::DeadlineExpiry,
+            "BOOM",
+            "it expired with the error code Some(\"BOOM\"), no deadline cause".to_owned(),
+        ),
+    ] {
+        let refused = task_run_end_cause(run(), outcome, ended_by, Some(code))
+            .expect_err("no writer writes it");
+        assert_eq!(
+            refused.to_string(),
+            format!("task run {} breaks its contract: {what}", run())
+        );
+    }
 }

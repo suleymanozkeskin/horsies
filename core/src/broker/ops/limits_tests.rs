@@ -13,8 +13,8 @@
 use uuid::Uuid;
 
 use super::limits::{
-    limit_standing_of, list_limit_runs, LimitKeyFilter, LimitKeyValue, LimitRole, LimitRunsRead,
-    LimitRunsRequest, LimitStanding,
+    list_limit_runs, member_standing_of, LimitKeyFilter, LimitKeyValue, LimitRole, LimitRunsRead,
+    LimitRunsRequest, MemberStanding,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
@@ -83,7 +83,7 @@ async fn holders_list_first_then_waiters_in_arrival_order() {
     let standings: Vec<bool> = all
         .runs
         .iter()
-        .map(|run| matches!(run.standing, LimitStanding::HoldsPlace { .. }))
+        .map(|run| matches!(run.standing, MemberStanding::HoldsPlace { .. }))
         .collect();
     assert_eq!(standings, [true, true, false, false]);
     let waiter_ids: Vec<Uuid> = all.runs[2..]
@@ -116,7 +116,7 @@ async fn holders_list_first_then_waiters_in_arrival_order() {
         first
             .runs
             .iter()
-            .all(|run| matches!(run.standing, LimitStanding::HoldsPlace { .. })),
+            .all(|run| matches!(run.standing, MemberStanding::HoldsPlace { .. })),
         "the first page holds the three holders"
     );
     let cursor = first.next.expect("a next page");
@@ -128,7 +128,7 @@ async fn holders_list_first_then_waiters_in_arrival_order() {
         second
             .runs
             .iter()
-            .all(|run| matches!(run.standing, LimitStanding::WaitsForPlace { .. })),
+            .all(|run| matches!(run.standing, MemberStanding::WaitsForPlace { .. })),
         "the second page holds the three waiters"
     );
 }
@@ -160,7 +160,7 @@ async fn the_role_filter_and_the_page_cursor_split_the_list() {
     assert!(second.next.is_none());
     assert!(matches!(
         second.runs[0].standing,
-        LimitStanding::WaitsForPlace { .. }
+        MemberStanding::WaitsForPlace { .. }
     ));
 }
 
@@ -357,16 +357,20 @@ async fn every_key_reads_a_page_of_a_limit_of_each_scope() {
 /// error text, never a waiter.
 #[test]
 fn a_limit_member_role_other_than_holder_or_waiter_is_refused_and_never_a_waiter() {
+    let taken_at = chrono::DateTime::UNIX_EPOCH;
     assert_eq!(
-        limit_standing_of(1, 7),
-        Ok(LimitStanding::HoldsPlace { place: 7 })
+        member_standing_of(1, 7, Some(taken_at)),
+        Ok(MemberStanding::HoldsPlace { place: 7, taken_at })
     );
     assert_eq!(
-        limit_standing_of(2, 9),
-        Ok(LimitStanding::WaitsForPlace { arrival_seq: 9 })
+        member_standing_of(2, 9, None),
+        Ok(MemberStanding::WaitsForPlace { arrival_seq: 9 })
     );
     for role in [0, 3, -1] {
-        let refused = limit_standing_of(role, 1).expect_err("a role outside 1 and 2");
+        let refused =
+            member_standing_of(role, 1, Some(taken_at)).expect_err("a role outside 1 and 2");
         assert!(refused.contains(&format!("role {role}")), "{refused}");
     }
+    let no_time = member_standing_of(1, 7, None).expect_err("a holder with no time");
+    assert!(no_time.contains("place 7"), "{no_time}");
 }

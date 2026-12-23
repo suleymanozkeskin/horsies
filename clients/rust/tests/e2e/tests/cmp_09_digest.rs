@@ -1,12 +1,12 @@
 //! Scenario CMP-09 (composition): runs that runs make and never wait for survive a kill and a replay.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptFacts, BuiltInCode, Client, GraphRunEndReason, NodeEndReason, Origin,
     PageRequest, RunEndKind, RunFilter, RunId, RunSummary, StartOutcome, StepError, StepKind,
-    WaitAnswer, WaitError,
+    TaskRunOpenCode, TaskRunStatus, WaitAnswer, WaitError, WorkflowRunStateCode,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{child_run, wait_body_keys, wait_effect_keys, wait_for_end};
@@ -16,11 +16,14 @@ use horsies_e2e::invariants::{
 };
 use horsies_e2e::ledger;
 use horsies_e2e::liveness::{RECOVERY_BOUND, STEP_BOUND};
+use horsies_e2e::obs_ver_helpers::task_run_refs;
 use horsies_e2e::programs::digest::{
-    self as program, CleanedUp, DIGEST_GATE, DigestIn, Digested, EMAILS,
+    self as program, CleanedUp, DIGEST_GATE, DigestIn, Digested, EMAIL3_GATE, EMAILS, Emailed,
+    HELD_EMAIL_DAY,
 };
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
+use horsies_e2e::wrk_txn_helpers::wait_for_task_end;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
 const DAY: &str = "d1";
@@ -392,5 +395,116 @@ scenario_per_mode!(
         Isolated => cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_a_replay_isolated,
         SharedAsync => cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_a_replay_shared_async,
         SharedThread => cmp_09_runs_that_runs_make_and_never_wait_for_survive_a_kill_and_a_replay_shared_thread,
+    ]
+);
+
+async fn sent_run_untouched(mode: Mode) {
+    let mut scenario = Scenario::start(WORKER, "cmp09_sent")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let selection = Selection::standard(Program::Digest, mode);
+    let first = scenario
+        .workers
+        .start(selection, "w1", &[])
+        .expect("the worker starts");
+    let first_pid = scenario.workers.pid(first);
+    let app = producer(program::definitions(mode), &url).expect("the app");
+    let _worker = live_worker_id(&app, first_pid).await;
+    let call = program::digest_call(
+        mode,
+        DigestIn {
+            day: HELD_EMAIL_DAY.to_owned(),
+        },
+    );
+    let root = match when_range_open(async || app.start(call.clone()).await).await {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("the start of nightly_digest: {other:?}"),
+    };
+    // Every email body stands at its gate, so each sent run is open when the digest returns.
+    let keys: Vec<String> = (1..=EMAILS)
+        .map(|number| format!("{HELD_EMAIL_DAY}:{number}"))
+        .collect();
+    let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
+    wait_body_keys(&url, "email", &key_refs, 1).await;
+    wait_body_keys(&url, "mark_sent", &[HELD_EMAIL_DAY], 1).await;
+    ledger::open_gate(&url, DIGEST_GATE)
+        .await
+        .expect("the digest gate opens");
+    let expected = Digested {
+        day: HELD_EMAIL_DAY.to_owned(),
+    };
+    match wait_for_end(&app, &root, STEP_BOUND).await {
+        Ok(actual) => assert_eq!(actual, expected),
+        Err(failure) => panic!("nightly_digest end: {failure}"),
+    }
+    let refs = task_run_refs(&app, &root, &[EMAILS], program::send_email_ref).await;
+    let email = &refs[0];
+    let state = app.state(email).await;
+    // guarantee: D16p
+    assert!(
+        matches!(&state, Ok(found) if matches!(&found.state, TaskRunStatus::Open(open) if open.code == TaskRunOpenCode::Running)),
+        "sent run of the returned sender: {state:?}"
+    );
+    let waited = app.wait(email, Duration::ZERO).await;
+    // guarantee: D16p
+    assert!(
+        matches!(&waited, Ok(WaitAnswer::StillOpen(_))),
+        "sent run of the returned sender: {waited:?}"
+    );
+    let open = invariants::attempts(&app, email).await;
+    // guarantee: D16p
+    assert!(
+        matches!(open.as_slice(), [AttemptFacts::Open(_)]),
+        "sent run of the returned sender: {open:?}"
+    );
+
+    ledger::open_gate(&url, EMAIL3_GATE)
+        .await
+        .expect("the email gate opens");
+    let done = wait_for_task_end(&app, email, STEP_BOUND).await;
+    let expected_email = Emailed {
+        day: HELD_EMAIL_DAY.to_owned(),
+        number: EMAILS,
+    };
+    // guarantee: D16p
+    assert!(
+        matches!(&done, Ok(actual) if *actual == expected_email),
+        "sent run of the returned sender: {done:?}"
+    );
+    let stops: BTreeSet<String> = ledger::effects(&url)
+        .await
+        .expect("the effects")
+        .into_iter()
+        .filter(|effect| effect.effect == "email3_stop")
+        .map(|effect| effect.key)
+        .collect();
+    // guarantee: D16p
+    assert_eq!(
+        stops,
+        BTreeSet::from([format!("{HELD_EMAIL_DAY}|none")]),
+        "sent run of the returned sender"
+    );
+    // The digest did not wait for its rollup, and the rollup starts a clean-up that nobody waits for: both end alone.
+    wait_until(
+        async || {
+            let open = RunFilter::workflow_runs().workflow_state(WorkflowRunStateCode::Active);
+            list_runs(&app, open).await.is_empty().then_some(())
+        },
+        STEP_BOUND,
+        "the rollup and its clean-up ended",
+    )
+    .await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+scenario_per_mode!(
+    sent_run_untouched,
+    [
+        Isolated => cmp_09_a_sent_run_is_untouched_when_the_sender_returns_isolated,
+        SharedAsync => cmp_09_a_sent_run_is_untouched_when_the_sender_returns_shared_async,
+        SharedThread => cmp_09_a_sent_run_is_untouched_when_the_sender_returns_shared_thread,
     ]
 );

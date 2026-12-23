@@ -24,7 +24,7 @@ use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, SignalDeclaration,
     TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkerIdentity,
     WorkflowDeclaration, WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration,
-    TEST_DURABLE_SEGMENT_STEPS,
+    TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
 };
 use crate::broker::terminalization::{
     end_task_run, EndBatchOptions, EndTaskRunItem, EndTaskRunItemOutcome,
@@ -119,6 +119,8 @@ impl DurableFixture {
                     hostname: "durable-test".to_owned(),
                     process_name: "durable-test-worker".to_owned(),
                     capabilities: vec![1, 2, 3],
+                    death_span: TEST_DEATH_SPAN,
+                    claim_lease: TEST_CLAIM_LEASE,
                 },
                 prefetch_buffer: 0,
                 retention_classes: vec![wf_rc, task_rc],
@@ -136,7 +138,11 @@ impl DurableFixture {
                     BuiltInCode::InlineStepStoppedByWakeUpTimeLimit
                         .as_str()
                         .to_owned(),
+                    BuiltInCode::InlineStepStoppedByDatabaseFailure
+                        .as_str()
+                        .to_owned(),
                     BuiltInCode::ResultTooLarge.as_str().to_owned(),
+                    BuiltInCode::WorkerSerializationError.as_str().to_owned(),
                     "APP_DECLARED_ERR".to_owned(),
                 ],
                 queues: vec![QueueDeclaration {
@@ -1529,13 +1535,15 @@ async fn inline_step_time_limit_keeps_inline_phase_during_end_write() {
     let body_started = Arc::new(tokio::sync::Notify::new());
     let body_started_in = Arc::clone(&body_started);
     let tight_opts = DurableRunOptions {
-        wake_up_time_limit: Duration::from_millis(120),
+        // The limit counts from the start of the wake-up: the begin of the step
+        // must fit in it on a loaded host, or the body never starts.
+        wake_up_time_limit: Duration::from_secs(2),
         phase: phase.clone(),
         ..DurableRunOptions::for_test_url(fx.db.url())
     };
     let pool = Arc::clone(&fx.pool);
 
-    let turn = tokio::spawn(async move {
+    let mut turn = tokio::spawn(async move {
         run_durable_wake_up(pool, StatementLog::Off, &begun, &tight_opts, |ctx| {
             let body_started_in = Arc::clone(&body_started_in);
             Box::pin(async move {
@@ -1564,7 +1572,10 @@ async fn inline_step_time_limit_keeps_inline_phase_during_end_write() {
     // Wait until the inline body is running under WakeUpPhase::InlineStep, then
     // lock the workflow run row on a separate connection so the step's
     // `finish_inline_failure_tx` blocks deterministically on Postgres.
-    body_started.notified().await;
+    tokio::select! {
+        () = body_started.notified() => {}
+        ended = &mut turn => panic!("the wake-up ended before the inline body started: {ended:?}"),
+    }
     let lock_client = fx.db.client();
     lock_client.batch_execute("BEGIN").await.unwrap();
     let _locked = lock_client
@@ -1976,8 +1987,9 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
         "caller-tx task send must roll back with savepoint"
     );
 
-    // Part C: Two-session lock-blocked query cancelled promptly via
-    // SET LOCAL + pg_cancel_backend with ZERO committed state and ZERO code 22!
+    // Part C: a statement that waits for the lock of another session ends at
+    // the limit of its wake-up (the SET LOCAL timeouts, or a cancel request).
+    // Nothing of the attempt commits, and no attempt ends with code 22.
     let blocker = crate::test_support::connect(fx.db.url()).await;
     blocker.batch_execute("BEGIN").await.unwrap();
     let _locked: i32 = blocker
@@ -2033,7 +2045,7 @@ async fn a_database_step_commits_its_sql_and_sends_once_rolls_both_back_on_a_dec
     let elapsed = started.elapsed();
     assert!(
         elapsed < Duration::from_secs(3),
-        "blocked database step must cancel promptly via SET LOCAL / pg_cancel_backend, took {elapsed:?}"
+        "a blocked database step ends at the limit of its wake-up, took {elapsed:?}"
     );
     assert!(matches!(
         ry7.outcome,
@@ -2755,7 +2767,7 @@ async fn a_panicking_durable_body_quarantines_its_run_as_code_raised() {
 }
 
 /// A body that starts a `work.echo` step with a deadline `deadline` after its
-/// due time, has a second start with a deadline in the past refused, and
+/// due time, has a second start with a deadline of zero length refused, and
 /// returns the first step's output.
 pub(super) async fn deadline_step_body(
     ctx: &mut DurableContext,
@@ -2768,8 +2780,8 @@ pub(super) async fn deadline_step_body(
     });
     let handle = ctx.start_task(timed).await?;
     let mut late = DurableTaskRequest::new("work.echo", b"{\"n\":2}".to_vec());
-    late.deadline = Some(TaskSendDeadline::At {
-        instant: chrono::DateTime::from_timestamp(1_000, 0).expect("a time"),
+    late.deadline = Some(TaskSendDeadline::AfterDue {
+        duration: Duration::ZERO,
         scope: DeadlineScope::BeforeFirstAttempt,
     });
     let refusal = match ctx.start_task(late).await {
@@ -2790,9 +2802,9 @@ pub(super) async fn deadline_step_body(
 }
 
 /// The deadline of a queued task step is written on its task run, with its
-/// scope, and on its entry, resolved at the step's due time. A deadline not
-/// after the due time is refused to the body (`DEADLINE_NOT_AFTER_DUE_TIME`)
-/// and writes nothing. The deadline is a call option, not the call's
+/// scope, and on its entry, resolved at the step's due time. A deadline of
+/// zero length is refused to the body (`DEADLINE_NOT_AFTER_DUE_TIME`) and
+/// writes nothing. The deadline is a call option, not the call's
 /// identity: a replay that passes another deadline replays the step.
 #[tokio::test]
 async fn a_task_step_deadline_is_written_at_its_due_time_and_is_no_part_of_the_call() {

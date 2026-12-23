@@ -28,7 +28,7 @@ database = Database(
 |-------|---------|---------|
 | `url` | required | The PostgreSQL URL of the horsies database. It starts with `postgresql://` or `postgres://`. horsies never logs it. |
 | `pool_size` | 5 | The size of the connection pool for the calls of your own code. The pool opens at most `pool_size` + 10 connections. A worker has its own pools: see [Connections of a Worker](/horsies/workers/worker-architecture/#connections-of-a-worker). |
-| `acquire_timeout` | 30 s | How long a call waits for a free connection of the pool. |
+| `acquire_timeout` | 30 s | How long a call waits for a free connection of the pool. It is above zero: zero is refused with `DURATION_NOT_ABOVE_ZERO`. It does not limit the statements of the call: they have at least 30 s. |
 | `recycle_after` | 30 min | The age after which the pool replaces a connection. |
 | `tcp_user_timeout` | 30 s | How long unacknowledged data may stay on a connection before the operating system closes it. It ends a connection to a database that vanished. |
 | `pooler_session_url` | none | The direct, session-capable URL, for a `url` that goes through a transaction pooler. |
@@ -39,6 +39,7 @@ database = Database(
 - The scheme is `postgresql://` or `postgres://`. A driver suffix such as `postgresql+psycopg://` is refused with `DATABASE_URL_MALFORMED`.
 - Percent-encode special characters of the password.
 - Read the URL from the environment. Do not write the password in code.
+- horsies does not use libpq. When the URL has no password, it reads `PGPASSWORD`, then `~/.pgpass`. Another `PG*` variable that libpq would apply is refused at the first connection with `DATABASE_CONNECTION_SETTINGS_UNREADABLE`, and the detail names it: `PGSSLMODE` when the URL does not set `sslmode`, and `PGSERVICE` always. Set the parameter in the URL, or unset the variable.
 
 ```python
 import os

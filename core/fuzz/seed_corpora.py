@@ -150,7 +150,7 @@ def seed_stored_forms() -> None:
 
 def seed_frames() -> None:
     child = {
-        "ready": (b'{"kind":"ready","protocol":21,"pid":4242,"rss_mb":27.25}', b""),
+        "ready": (b'{"kind":"ready","protocol":22,"pid":4242,"rss_mb":27.25}', b""),
         "ready_bad_protocol": (b'{"kind":"ready","protocol":4,"pid":4242,"rss_mb":27.25}', b""),
         "boot_failed": (
             b'{"kind":"boot_failed","cause":{"kind":"resource_shortage","errno":"EMFILE"},"error_name":"OSError","detail":"[Errno 24] Too many open files"}',
@@ -217,7 +217,7 @@ def seed_frames() -> None:
             b"",
         ),
         "init_host": (
-            b'{"kind":"init","protocol":21,"program":{"kind":"host"},"log_level":"info","database":{"database_url":"postgresql://u@h/db","connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","microseconds":30000000},"server_sessions":{"kind":"kept"}}},"process_name":"horsies-child","child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"check":true}},"start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}',
+            b'{"kind":"init","protocol":22,"program":{"kind":"host"},"log_level":"info","database":{"database_url":"postgresql://u@h/db","connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","microseconds":30000000},"server_sessions":{"kind":"kept"}}},"process_name":"horsies-child","child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"check":true}},"start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}',
             b"",
         ),
         "run_isolated": (
@@ -232,7 +232,7 @@ def seed_frames() -> None:
             b'{"kind":"attempt_reply","call_id":4,"reply":{"kind":"answered","meta_bytes":13}}',
             b"",
         ),
-        "unknown_kind": (b'{"kind":"ready","protocol":21,"pid":1}', b""),
+        "unknown_kind": (b'{"kind":"ready","protocol":22,"pid":1}', b""),
     }
     for name, (meta, body) in parent.items():
         write("parent_frame", f"{name}.bin", frame_bytes(meta, body))

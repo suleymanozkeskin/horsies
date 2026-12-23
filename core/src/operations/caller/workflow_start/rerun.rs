@@ -4,7 +4,10 @@
 //! The call first reads and checks its source on the client's own pool (the
 //! prelude: a failure there leaves the caller's transaction untouched and
 //! answers `TransientError` or a refusal). Then it writes on the caller's
-//! transaction: see [`write_workflow_rerun_in_caller`].
+//! transaction: see [`write_workflow_rerun_in_caller`]. A database step reads
+//! and checks the source on its own transaction
+//! ([`RerunWorkflowRunInCaller::apply_in_tx`]): in an isolated child process
+//! that transaction holds the only connection.
 
 #![deny(
     clippy::too_many_lines,
@@ -15,15 +18,19 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::call_names::OutboxRow;
 use crate::broker::outbox::HeldCallOrigin;
 use crate::client::Connected;
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::history::rerun::caller::OwedAtCommit;
+use crate::core::history::rerun::caller::{OwedAtCommit, OwnTransaction};
+use crate::core::history::rerun::workflow::prepare_workflow_rerun_in_tx;
 use crate::core::history::rerun::{
     prepare_workflow_rerun_in_caller, write_workflow_rerun_in_caller, CallerCommit,
     CallerRerunWriteError, CallerTransaction, CallerWorkflowRerunOutcome, WorkflowRerunRequest,
 };
+use crate::core::value_codec::ValueCodec;
+use crate::db::{Transaction, WorkDeadline};
 use crate::operations::caller::database::CallerDatabase;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::workflow_start::answer::{held_failure, transaction_site};
@@ -98,12 +105,14 @@ impl RerunWorkflowRunInCaller {
         self
     }
 
+    /// Runs this rerun: the read of the source on `pool`, then the write on
+    /// the transaction of `run`.
     pub(crate) async fn apply_with_pool<T: CallerTransaction>(
         self,
         pool: &crate::db::CorePool,
         log: crate::broker::core_rows::StatementLog,
         codec: &dyn crate::core::value_codec::ValueCodec,
-        caller: &mut T,
+        mut run: CallerRun<'_, T>,
     ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, crate::refusal::Failure> {
         let site = transaction_site(Self::CALL);
         let (request, database, main_database) = match self.source {
@@ -113,7 +122,6 @@ impl RerunWorkflowRunInCaller {
                 main_database,
             } => (request, database, main_database),
             RerunWorkflowSource::Outbox { row, .. } => {
-                let mut run = CallerRun::new(caller);
                 return row
                     .write(&mut run)
                     .await
@@ -135,11 +143,53 @@ impl RerunWorkflowRunInCaller {
             CallerDatabase::Horsies => main_database,
             CallerDatabase::App(outbox) => outbox.database().clone(),
         };
-        let mut run = CallerRun::new(caller);
         write_workflow_rerun_in_caller(
             &mut run,
             app_database,
             &database,
+            &request.key,
+            &command,
+            &definition,
+            self.origin,
+        )
+        .await
+        .map_err(|error| write_failure(error, &site))
+    }
+}
+
+impl RerunWorkflowRunInCaller {
+    /// Runs this rerun on the open transaction `tx` of a database step: the
+    /// reads of the source, the route priority pair and the write, with no
+    /// other connection.
+    ///
+    /// Panics (a defect) on an outbox call: a step runs on the horsies
+    /// database.
+    pub(crate) async fn apply_in_tx(
+        self,
+        tx: &mut Transaction<'_>,
+        log: StatementLog,
+        codec: &dyn ValueCodec,
+        deadline: WorkDeadline,
+    ) -> Result<CallerCommit<CallerWorkflowRerunOutcome>, Failure> {
+        let site = transaction_site(Self::CALL);
+        let RerunWorkflowSource::Prepared {
+            request,
+            database: CallerDatabase::Horsies,
+            main_database,
+        } = self.source
+        else {
+            panic!("RerunWorkflowRunInCaller: a database step has no outbox call")
+        };
+        let (command, definition) =
+            prepare_workflow_rerun_in_tx(tx, log, Some(codec), &request, deadline)
+                .await
+                .map_err(|error| error.failure(&site))?;
+        let mut own = OwnTransaction::new(tx, deadline);
+        let mut run = CallerRun::new(&mut own);
+        write_workflow_rerun_in_caller(
+            &mut run,
+            main_database,
+            &CallerDatabase::Horsies,
             &request.key,
             &command,
             &definition,
@@ -242,7 +292,7 @@ impl CallerOperation for RerunWorkflowRunInCaller {
                 pools.main(),
                 on.statement_log(),
                 on.codec().as_ref(),
-                caller,
+                CallerRun::of_client(caller, on),
             )
             .await
         })

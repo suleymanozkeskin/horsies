@@ -1,8 +1,5 @@
 //! Scenario CTL-05: the claims desk, a paused durable run that keeps taking facts.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::time::Duration;
-
 use horsies::{
     ChildProcessFacts, ChildProcessState, Client, CommandOutcome, DurableRunEndReason, HistoryRow,
     PauseReason, RunEndKind, RunId, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome,
@@ -24,10 +21,15 @@ use horsies_e2e::programs::claims_desk::{
 use horsies_e2e::run_lock::{HeldRunLock, wait_for_step_at_rest};
 use horsies_e2e::scenario_per_mode;
 use horsies_e2e::selection::{Mode, Program, Selection};
+use std::collections::{BTreeMap, BTreeSet};
+use std::time::Duration;
 
 const WORKER: &str = env!("CARGO_BIN_EXE_e2e-worker");
+
 const C1_SLEEP_SECONDS: u64 = 10;
+
 const SHORT_SLEEP_SECONDS: u64 = 1;
+
 const C2_DEADLINE: Duration = Duration::from_secs(25);
 
 async fn step_facts(app: &Client, run: &ClaimRef, kind: StepKind) -> Vec<StepFacts> {
@@ -786,6 +788,492 @@ async fn ctl_05_a_signal_and_a_cancel_are_ordered_by_the_run_lock() {
         "a refused signal stands in the history: {events:?}"
     );
     invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ctl_01_a_cancel_with_no_open_attempt_ends_the_same_under_both_policies() {
+    use horsies_e2e::harness::live_worker_id;
+    use horsies_e2e::programs::claims_desk::{Done, Label};
+
+    let mut scenario = Scenario::start(WORKER, "ctl01_no_attempt")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::ClaimsDesk, Mode::SharedAsync),
+            "w1",
+            &[],
+        )
+        .expect("the worker starts");
+    let app = producer(program::definitions(Mode::SharedAsync, true), &url).expect("the app");
+    let _worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
+    let run_a = match when_range_open(async || {
+        app.start(program::idle_wait_call(Label {
+            label: "idle-a".to_owned(),
+        }))
+        .await
+    })
+    .await
+    {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start idle-a: {other:?}"),
+    };
+    let run_b = match when_range_open(async || {
+        app.start(program::idle_wait_call(Label {
+            label: "idle-b".to_owned(),
+        }))
+        .await
+    })
+    .await
+    {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start idle-b: {other:?}"),
+    };
+    for (run, name) in [(&run_a, "idle-a"), (&run_b, "idle-b")] {
+        wait_until(
+            async || {
+                invariants::steps(&app, run)
+                    .await
+                    .iter()
+                    .any(|step| {
+                        step.kind() == StepKind::WaitForFirst && matches!(step, StepFacts::Open(_))
+                    })
+                    .then_some(())
+            },
+            STEP_BOUND,
+            &format!("{name}: waiting for signal"),
+        )
+        .await;
+        let steps = invariants::steps(&app, run).await;
+        assert!(
+            !steps.iter().any(|step| step.kind() == StepKind::Task),
+            "{name}: {steps:?}"
+        );
+    }
+    match app
+        .cancel(&run_a, RunningSteps::StopRunningSteps, "stop policy")
+        .await
+    {
+        CommandOutcome::Applied { .. } => {}
+        other => panic!("cancel run_a: {other:?}"),
+    }
+    match app
+        .cancel(
+            &run_b,
+            RunningSteps::LetRunningStepsFinish,
+            "let finish policy",
+        )
+        .await
+    {
+        CommandOutcome::Applied { .. } => {}
+        other => panic!("cancel run_b: {other:?}"),
+    }
+    for run in [&run_a, &run_b] {
+        let _: Result<Done, _> = wait_for_end(&app, run, STEP_BOUND).await;
+    }
+    let state_a = app.state(&run_a).await.expect("the state of run a").state;
+    let state_b = app.state(&run_b).await.expect("the state of run b").state;
+    // guarantee: R31p
+    assert_eq!(state_a.to_string(), state_b.to_string());
+    for run in [&run_a, &run_b] {
+        invariants::check_workflow_not_completed(
+            &app,
+            run,
+            RunEndKind::Cancelled,
+            horsies::ReasonCode::CancelledByOperator,
+        )
+        .await;
+        let waits: Vec<_> = invariants::steps(&app, run)
+            .await
+            .into_iter()
+            .filter(|step| step.kind() == StepKind::WaitForFirst)
+            .collect();
+        assert!(
+            waits.len() == 1
+                && matches!(&waits[0], StepFacts::Ended(ended) if ended.end == RunEndKind::Cancelled),
+            "{waits:?}"
+        );
+    }
+    let causes_a = invariants::state_causes(&app, &run_a).await;
+    let causes_b = invariants::state_causes(&app, &run_b).await;
+    // guarantee: R31p
+    assert_eq!(causes_a, causes_b);
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ctl_05_a_run_quarantined_while_paused_can_be_failed() {
+    use horsies::DurableFunction;
+    use horsies_e2e::harness::live_worker_id;
+    use horsies_e2e::programs::surface_reasons::{self as surface, label_of};
+
+    // A paused run does not run its body, so only the engine can quarantine it then: here the wake-up that ran at the
+    // pause loses its child process, on a worker whose crash limit is 1.
+    let mut scenario = Scenario::start(WORKER, "ctl05_quar_paused")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::SurfaceReasonsCrashOne, Mode::SharedAsync),
+            "w1",
+            &[],
+        )
+        .expect("the worker starts");
+    let app = producer(surface::definitions(), &url).expect("the app");
+    let _worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
+    let run = match when_range_open(async || {
+        app.start(surface::SrPausePoison::call(label_of("qp")))
+            .await
+    })
+    .await
+    {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start sr_pause_poison: {other:?}"),
+    };
+    let wake_up = wait_until(
+        async || {
+            ledger::body_starts(&url, Some("sr_pause_kill"))
+                .await
+                .expect("the body starts")
+                .into_iter()
+                .find(|start| start.key == "qp")
+        },
+        STEP_BOUND,
+        "qp: the inline step of the wake-up at its gate",
+    )
+    .await;
+    match app.pause(&run, "pause before the crash").await {
+        CommandOutcome::Applied { .. } => {}
+        other => panic!("pause qp: {other:?}"),
+    }
+    let child = i32::try_from(wake_up.pid).expect("a process id");
+    // SAFETY: `kill` takes a process id and a signal number and touches no memory of this process.
+    let killed = unsafe { libc::kill(child, libc::SIGKILL) };
+    assert_eq!(killed, 0, "kill of the wake-up child {child}");
+    wait_state(
+        &app,
+        &run,
+        |state| matches!(state, WorkflowRunStatus::QuarantinedWhilePaused(_)),
+        "qp: quarantined while paused",
+    )
+    .await;
+    let failed = app
+        .fail(
+            &run,
+            RunningSteps::StopRunningSteps,
+            "fail a run quarantined while paused",
+        )
+        .await;
+    // guarantee: R42p
+    assert!(
+        matches!(failed, CommandOutcome::Applied { .. }),
+        "fail qp: {failed:?}"
+    );
+    let _ = wait_for_end(&app, &run, STEP_BOUND).await;
+    invariants::check_workflow_not_completed(
+        &app,
+        &run,
+        RunEndKind::Failed,
+        horsies::ReasonCode::FailedByOperator,
+    )
+    .await;
+    invariants::check_no_stuck_run(&app).await;
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ctl_05_a_change_wait_resolves_during_pause() {
+    use horsies_e2e::harness::live_worker_id;
+    use horsies_e2e::programs::claims_desk::{Done, Label};
+
+    let mut scenario = Scenario::start(WORKER, "ctl05_wait_paused")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::ClaimsDesk, Mode::SharedAsync),
+            "w1",
+            &[],
+        )
+        .expect("the worker starts");
+    let app = producer(program::definitions(Mode::SharedAsync, true), &url).expect("the app");
+    let _worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
+    let run = match when_range_open(async || {
+        app.start(program::watch_call(Label {
+            label: "cw".to_owned(),
+        }))
+        .await
+    })
+    .await
+    {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start watch: {other:?}"),
+    };
+    wait_until(
+        async || {
+            invariants::steps(&app, &run)
+                .await
+                .iter()
+                .any(|step| {
+                    step.kind() == StepKind::WaitForFirst && matches!(step, StepFacts::Open(_))
+                })
+                .then_some(())
+        },
+        STEP_BOUND,
+        "cw: waiting on change",
+    )
+    .await;
+    wait_until(
+        async || {
+            invariants::ledger_starts(&url, Some("watch_task"))
+                .await
+                .iter()
+                .any(|start| start.key == "cw")
+                .then_some(())
+        },
+        STEP_BOUND,
+        "cw: watch_task standing at its gate",
+    )
+    .await;
+    match app.pause(&run, "pause during change wait").await {
+        CommandOutcome::Applied { .. } => {}
+        other => panic!("pause watch: {other:?}"),
+    }
+    wait_state(
+        &app,
+        &run,
+        |status| {
+            matches!(
+                status,
+                WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator
+            )
+        },
+        "cw: paused",
+    )
+    .await;
+    ledger::open_gate(&url, &program::gate_name("watch_task", "cw"))
+        .await
+        .expect("open watch_task gate");
+    wait_until(
+        async || {
+            invariants::history(&app, &run)
+                .await
+                .iter()
+                .any(|row| {
+                    matches!(
+                        &row.event,
+                        WorkflowRunEvent::StepRecorded {
+                            kind: StepKind::WaitForFirst,
+                            state: StepStateCode::Succeeded,
+                            ..
+                        }
+                    )
+                })
+                .then_some(())
+        },
+        STEP_BOUND,
+        "cw: change wait succeeded during pause",
+    )
+    .await;
+    match app.resume(&run, "resume after change wait").await {
+        CommandOutcome::Applied { .. } => {}
+        other => panic!("resume watch: {other:?}"),
+    }
+    match wait_for_end(&app, &run, STEP_BOUND).await {
+        Ok(done) => assert_eq!(
+            done,
+            Done {
+                stage: "watch_task".to_owned(),
+                label: "cw".to_owned(),
+            }
+        ),
+        Err(failure) => panic!("watch end: {failure}"),
+    }
+    let events = invariants::history(&app, &run).await;
+    let paused_at = events
+        .iter()
+        .position(|row| {
+            matches!(
+                &row.event,
+                WorkflowRunEvent::StateChanged {
+                    cause: StateChangeCause::PausedByOperator,
+                    ..
+                }
+            )
+        })
+        .expect("paused event");
+    let resumed_at = events
+        .iter()
+        .position(|row| {
+            matches!(
+                &row.event,
+                WorkflowRunEvent::StateChanged {
+                    cause: StateChangeCause::ResumedByOperator,
+                    ..
+                }
+            )
+        })
+        .expect("resumed event");
+    let succeeded_at = events
+        .iter()
+        .position(|row| {
+            matches!(
+                &row.event,
+                WorkflowRunEvent::StepRecorded {
+                    kind: StepKind::WaitForFirst,
+                    state: StepStateCode::Succeeded,
+                    ..
+                }
+            )
+        })
+        .expect("wait_first succeeded event");
+    // guarantee: R34p
+    assert!(
+        paused_at < succeeded_at && succeeded_at < resumed_at,
+        "{paused_at}, {succeeded_at}, {resumed_at}"
+    );
+    app.close().await;
+    scenario.finish().expect("no child process leaked");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn ctl_05_a_new_work_call_of_a_running_wake_up_suspends_while_paused() {
+    use horsies_e2e::harness::live_worker_id;
+    use horsies_e2e::programs::claims_desk::{Done, Label};
+
+    let mut scenario = Scenario::start(WORKER, "ctl05_work_paused")
+        .await
+        .expect("the scenario starts");
+    let url = scenario.url.clone();
+    let worker = scenario
+        .workers
+        .start(
+            Selection::standard(Program::ClaimsDesk, Mode::SharedAsync),
+            "w1",
+            &[],
+        )
+        .expect("the worker starts");
+    let app = producer(program::definitions(Mode::SharedAsync, true), &url).expect("the app");
+    let _worker_id = live_worker_id(&app, scenario.workers.pid(worker)).await;
+    let run = match when_range_open(async || {
+        app.start(program::inline_then_settle_call(Label {
+            label: "nw".to_owned(),
+        }))
+        .await
+    })
+    .await
+    {
+        StartOutcome::Started(started) => started.run,
+        other => panic!("start inline_then_settle: {other:?}"),
+    };
+    wait_until(
+        async || {
+            invariants::ledger_starts(&url, Some("inline_assess"))
+                .await
+                .iter()
+                .any(|start| start.key == "nw")
+                .then_some(())
+        },
+        STEP_BOUND,
+        "nw: inline step standing at its gate",
+    )
+    .await;
+    match app.pause(&run, "pause during inline step").await {
+        CommandOutcome::Applied { .. } => {}
+        other => panic!("pause inline_then_settle: {other:?}"),
+    }
+    wait_state(
+        &app,
+        &run,
+        |status| {
+            matches!(
+                status,
+                WorkflowRunStatus::Paused(paused) if paused.pause_reason == PauseReason::Operator
+            )
+        },
+        "nw: paused",
+    )
+    .await;
+    ledger::open_gate(&url, &program::gate_name("inline_assess", "nw"))
+        .await
+        .expect("open inline_assess gate");
+    wait_until(
+        async || {
+            let events = invariants::history(&app, &run).await;
+            let paused_at = events.iter().position(|row| {
+                matches!(
+                    &row.event,
+                    WorkflowRunEvent::StateChanged {
+                        cause: StateChangeCause::PausedByOperator,
+                        ..
+                    }
+                )
+            })?;
+            events
+                .iter()
+                .skip(paused_at + 1)
+                .any(|row| matches!(&row.event, WorkflowRunEvent::WakeUpEnded { .. }))
+                .then_some(())
+        },
+        STEP_BOUND,
+        "nw: wake-up ended while paused",
+    )
+    .await;
+    let settle_starts = invariants::ledger_starts(&url, Some("settle")).await;
+    // guarantee: R34p
+    assert!(
+        !settle_starts.iter().any(|start| start.key == "nw"),
+        "nw: settle started while paused: {settle_starts:?}"
+    );
+    let events_before = invariants::history(&app, &run).await;
+    // guarantee: R34p
+    assert!(
+        !events_before.iter().any(|row| matches!(
+            &row.event,
+            WorkflowRunEvent::StepRecorded {
+                kind: StepKind::Task,
+                state: StepStateCode::Started,
+                ..
+            }
+        )),
+        "{events_before:?}"
+    );
+    ledger::open_gate(&url, &program::gate_name("settle", "nw"))
+        .await
+        .expect("open settle gate");
+    match app.resume(&run, "resume after suspended new work").await {
+        CommandOutcome::Applied { .. } => {}
+        other => panic!("resume inline_then_settle: {other:?}"),
+    }
+    match wait_for_end(&app, &run, STEP_BOUND).await {
+        Ok(done) => assert_eq!(
+            done,
+            Done {
+                stage: "settle".to_owned(),
+                label: "nw".to_owned(),
+            }
+        ),
+        Err(failure) => panic!("inline_then_settle end: {failure}"),
+    }
+    invariants::check_body_starts(
+        &url,
+        &BTreeMap::from([
+            (body_key("inline_assess", "nw"), 1),
+            (body_key("settle", "nw"), 1),
+        ]),
+    )
+    .await;
     app.close().await;
     scenario.finish().expect("no child process leaked");
 }

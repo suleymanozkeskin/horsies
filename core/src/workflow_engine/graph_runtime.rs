@@ -28,17 +28,21 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, first_row, query_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
 use crate::catalog::WorkflowOrigin;
 pub use crate::core::defaults::{GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES};
-use crate::core::defaults::{GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE};
+use crate::core::defaults::{GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE, STORED_VALUE_MAXIMUM};
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_birth_at};
 use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
-use crate::workflow_engine::args_merge::{static_json_object_keys, NodeInputBinding};
+use crate::workflow_engine::args_merge::{
+    encode_static_input, static_json_object_keys, ArgsMergeError, NodeInputBinding,
+    StepInputEncoding,
+};
 pub use crate::workflow_engine::durable::origin::WorkflowRunOrigin;
 use crate::workflow_engine::graph_blueprint_data::GraphBlueprintDataRefused;
 use crate::workflow_engine::hooks::model::DeclaredEndHooks;
@@ -88,10 +92,13 @@ static LOCK_SHAPE_ALLOC_EXCL: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
+// The digest too: the shape sweep deletes a shape that no run names, and the id of
+// the newest shape is free again then, for another graph.
 static VERIFY_GRAPH_SHAPE_EXISTS: TypedStatement = TypedStatement::new(
     "graph_shapes_verify_exists",
-    "SELECT shape_id FROM horsies.horsies_graph_shapes WHERE shape_id = $1",
-    &[ParameterType::Int4],
+    "SELECT shape_id FROM horsies.horsies_graph_shapes \
+     WHERE shape_id = $1 AND shape_digest = $2",
+    &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static INSERT_GRAPH_SHAPE_NEXT_ID: TypedStatement = TypedStatement::new(
@@ -131,66 +138,66 @@ static LOAD_GRAPH_SHAPE_BY_ID: TypedStatement = TypedStatement::new(
 // Deterministic engine-minted step task & child workflow IDs
 // ---------------------------------------------------------------------------
 
+/// The birth time of the root workflow run, in milliseconds since 1970: each id
+/// that the engine makes for its tree carries it. Pure.
+///
+/// Errors: the id of the root carries no time, or one before 1970.
+fn birth_millis_of_root(root_workflow_run_id: Uuid) -> Result<i64, ContractBreach> {
+    uuid_time_birth_at(root_workflow_run_id)
+        .map(|birth| birth.timestamp_millis())
+        .filter(|birth_ms| *birth_ms >= 0)
+        .ok_or_else(|| {
+            ContractBreach::does_not_decode(
+                format!("the id of the root workflow run {root_workflow_run_id}"),
+                "it carries no birth time",
+            )
+        })
+}
+
 /// Mints the deterministic UUIDv8 for a workflow step task run (`origin = 4`)
 /// anchored to the root workflow run's birth timestamp so it lands in the exact
-/// same retention leaf partition as the root tree.
+/// same retention leaf partition as the root tree. Pure.
+///
+/// Errors: the id of the root carries no birth time.
 pub fn mint_step_task_run_id(
     root_workflow_run_id: Uuid,
     owner_workflow_run_id: Uuid,
     step_seq: i32,
-) -> Result<Uuid, BrokerError> {
-    let birth = uuid_time_birth_at(root_workflow_run_id).ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "cannot extract birth timestamp from root_workflow_run_id {root_workflow_run_id}"
-        ))
-    })?;
-    let birth_ms = birth.timestamp_millis();
-    if birth_ms < 0 {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "negative birth timestamp on root_workflow_run_id {root_workflow_run_id}"
-        )));
-    }
+) -> Result<Uuid, ContractBreach> {
+    let birth_ms = birth_millis_of_root(root_workflow_run_id)?;
     let seq_bytes = step_seq.to_be_bytes();
     try_mint_engine_v8_id(
         birth_ms,
         STEP_TASK_ID_DOMAIN,
         &[owner_workflow_run_id.as_bytes(), &seq_bytes],
     )
-    .map_err(|err| {
-        BrokerError::HistoryReadContract(format!(
-            "failed to mint step task_run_id for {owner_workflow_run_id} step {step_seq}: {err}"
-        ))
+    .map_err(|cause| {
+        let id =
+            format!("the task run id of step {step_seq} of workflow run {owner_workflow_run_id}");
+        ContractBreach::does_not_encode(id, cause)
     })
 }
 
 /// Mints the deterministic UUIDv8 for a child workflow run (`origin = 3`)
-/// anchored to the root workflow run's birth timestamp.
+/// anchored to the root workflow run's birth timestamp. Pure.
+///
+/// Errors: the id of the root carries no birth time.
 pub fn mint_child_workflow_run_id(
     root_workflow_run_id: Uuid,
     parent_workflow_run_id: Uuid,
     step_seq: i32,
-) -> Result<Uuid, BrokerError> {
-    let birth = uuid_time_birth_at(root_workflow_run_id).ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "cannot extract birth timestamp from root_workflow_run_id {root_workflow_run_id}"
-        ))
-    })?;
-    let birth_ms = birth.timestamp_millis();
-    if birth_ms < 0 {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "negative birth timestamp on root_workflow_run_id {root_workflow_run_id}"
-        )));
-    }
+) -> Result<Uuid, ContractBreach> {
+    let birth_ms = birth_millis_of_root(root_workflow_run_id)?;
     let seq_bytes = step_seq.to_be_bytes();
     try_mint_engine_v8_id(
         birth_ms,
         CHILD_WORKFLOW_ID_DOMAIN,
         &[parent_workflow_run_id.as_bytes(), &seq_bytes],
     )
-    .map_err(|err| {
-        BrokerError::HistoryReadContract(format!(
-            "failed to mint child workflow_run_id for {parent_workflow_run_id} step {step_seq}: {err}"
-        ))
+    .map_err(|cause| {
+        let id =
+            format!("the child run id of step {step_seq} of workflow run {parent_workflow_run_id}");
+        ContractBreach::does_not_encode(id, cause)
     })
 }
 
@@ -286,11 +293,15 @@ impl GraphTimerTarget {
     }
 
     /// Resolves this target to a concrete UTC timestamp against `now`.
+    ///
+    /// A duration has no upper cap. One whose end is past the last time of
+    /// `DateTime<Utc>` (the year 262142, inside the range of a `timestamptz`)
+    /// ends at that last time.
     pub fn resolve_due_at(self, now: DateTime<Utc>) -> DateTime<Utc> {
         match self {
-            Self::AfterDuration { duration_micros } => {
-                now + chrono::TimeDelta::microseconds(duration_micros.max(0))
-            }
+            Self::AfterDuration { duration_micros } => now
+                .checked_add_signed(chrono::TimeDelta::microseconds(duration_micros.max(0)))
+                .unwrap_or(DateTime::<Utc>::MAX_UTC),
             Self::Until(ts) => ts,
         }
     }
@@ -303,7 +314,8 @@ pub struct GraphTaskNodeSpec {
     pub queue_override: Option<String>,
     pub priority_override: Option<i16>,
     /// Optional per-run static input bytes (1-byte codec header + payload).
-    /// Stored on `horsies_workflow_run_steps.static_input` (NOT inside the shared shape).
+    /// Stored on `horsies_workflow_run_steps.static_input` (NOT inside the shared shape),
+    /// encoded with the value codec by the build.
     #[serde(default, skip_serializing)]
     pub static_input: Option<Vec<u8>>,
     /// Dataflow bindings resolved from upstream steps at dispatch time.
@@ -852,8 +864,18 @@ impl GraphBuilderRegistry {
 // Graph Validation & Caller-Side `check_inputs`
 // ---------------------------------------------------------------------------
 
+/// The join of a graph that a problem is about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JoinPlace {
+    /// The join that the node waits for: `waits_for`, or the members of a join
+    /// node.
+    Node { step_seq: i32, node_id: String },
+    /// The join that completes the graph: `g.end(completes_when=...)`.
+    End,
+}
+
 /// Descriptive validation problem returned by [`validate_graph_blueprint`] and
-/// [`check_graph_inputs`].
+/// [`check_graph_inputs`]. Its sentence for a user is in `graph_problem_text`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GraphValidationProblem {
     /// `check_inputs` was empty (at least one sample input is required).
@@ -885,15 +907,15 @@ pub enum GraphValidationProblem {
         refusal: EndHookDeclarationRefusal,
     },
     /// Join node or end join has zero members.
-    EmptyJoin { context: String },
+    EmptyJoin { place: JoinPlace },
     /// `QuorumOf(k)` has `k = 0`: a quorum needs at least one member.
     QuorumNotAboveZero {
-        context: String,
+        place: JoinPlace,
         member_count: usize,
     },
     /// `QuorumOf(k)` has `k` above the member count.
     QuorumAboveMemberCount {
-        context: String,
+        place: JoinPlace,
         min_met: u16,
         member_count: usize,
     },
@@ -939,7 +961,7 @@ pub enum GraphValidationProblem {
     /// Sleep or signal-wait relative duration is `<= 0` (no upper cap!).
     TimerDurationNotPositive { step_seq: i32, duration_micros: i64 },
     /// Task or child node relative deadline duration is zero or past the time range.
-    InvalidDeadline { step_seq: i32 },
+    InvalidDeadline { step_seq: i32, duration: Duration },
     /// Graph signal wait names reserved `horsies.end_request` (forbidden on graphs).
     SignalWaitEndRequestForbidden { step_seq: i32 },
     /// Signal wait has empty signal name.
@@ -976,13 +998,13 @@ pub enum GraphValidationProblem {
     NodeDefinitionNotInDefinitions { step_seq: i32, definition: String },
     /// A join tree exceeds [`GRAPH_JOIN_TREE_MAX_DEPTH`].
     JoinTreeTooDeep {
-        context: String,
+        place: JoinPlace,
         depth: usize,
         max_depth: usize,
     },
     /// A join tree exceeds [`GRAPH_JOIN_TREE_MAX_NODES`].
     JoinTreeTooLarge {
-        context: String,
+        place: JoinPlace,
         items: usize,
         max_items: usize,
     },
@@ -1120,6 +1142,7 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                     if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
                         problems.push(GraphValidationProblem::InvalidDeadline {
                             step_seq: node.step_seq,
+                            duration,
                         });
                     }
                 }
@@ -1137,6 +1160,7 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                     if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
                         problems.push(GraphValidationProblem::InvalidDeadline {
                             step_seq: node.step_seq,
+                            duration,
                         });
                     }
                 }
@@ -1173,7 +1197,10 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
             GraphNodeKind::Join => {
                 if node.waits_for.is_none() {
                     problems.push(GraphValidationProblem::EmptyJoin {
-                        context: format!("join node {}", node.node_id),
+                        place: JoinPlace::Node {
+                            step_seq: node.step_seq,
+                            node_id: node.node_id.clone(),
+                        },
                     });
                 }
             }
@@ -1244,10 +1271,17 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                 .waits_for
                 .as_ref()
                 .map_or_else(HashSet::new, GraphJoinTree::leaf_step_seqs);
-            // The expansion walks every Join node below the node: only a node with bindings reads it.
-            let expanded_join_deps = match bindings.is_empty() {
-                true => HashSet::new(),
-                false => expanded_join_members(&direct_deps, &node_by_seq),
+            // One walk of the join tree answers every binding of the node; only a node with
+            // bindings needs it.
+            let tree_facts = match (&node.waits_for, bindings.is_empty()) {
+                (Some(tree), false) => Some(guarantees.facts_of(tree)),
+                (Some(_), true) | (None, _) => None,
+            };
+            // A dependency, itself or through the Join nodes that the node waits for.
+            let is_reached = |src: i32| {
+                tree_facts
+                    .as_ref()
+                    .is_some_and(|facts| guarantees.reaches(facts, src))
             };
 
             let mut seen_fields: HashSet<&str> = HashSet::with_capacity(bindings.len());
@@ -1277,10 +1311,11 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                     };
                     if binding.requires_succeeded() {
                         let produces = source.kind.produces_value();
-                        let is_dependency =
-                            direct_deps.contains(&src) || expanded_join_deps.contains(&src);
+                        let is_dependency = is_reached(src);
                         let guarantee = match (produces, is_dependency) {
-                            (true, true) => Some(node_guarantees_step(&mut guarantees, node, src)),
+                            (true, true) => tree_facts
+                                .as_ref()
+                                .map(|facts| guarantees.guarantee(facts, src)),
                             (false, _) | (true, false) => None,
                         };
                         let problem = match (produces, is_dependency) {
@@ -1310,9 +1345,7 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                         problems.extend(problem);
                     } else {
                         let allowed = match binding {
-                            NodeInputBinding::JoinOutcomesOf { .. } => {
-                                direct_deps.contains(&src) || expanded_join_deps.contains(&src)
-                            }
+                            NodeInputBinding::JoinOutcomesOf { .. } => is_reached(src),
                             NodeInputBinding::NodeValue { .. }
                             | NodeInputBinding::ValuesOf { .. }
                             | NodeInputBinding::NodeOutcome { .. }
@@ -1368,7 +1401,8 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                 }
                 Some(_) => {
                     if is_acyclic {
-                        let required = guarantees.tree_guarantees(&bp.end.completes_when, out_seq);
+                        let end_facts = guarantees.facts_of(&bp.end.completes_when);
+                        let required = guarantees.guarantee(&end_facts, out_seq);
                         if required == StepGuarantee::NotGuaranteed {
                             problems.push(GraphValidationProblem::OutputNodeNotRequiredByEndJoin {
                                 output_step_seq: out_seq,
@@ -1385,46 +1419,6 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
     } else {
         Err(problems)
     }
-}
-
-/// Whether the `waits_for` tree of `node` guarantees that step `source` has
-/// `Succeeded`. A node with no tree guarantees nothing. Pure.
-fn node_guarantees_step(
-    guarantees: &mut StepGuarantees<'_, '_>,
-    node: &GraphNodeSpec,
-    source: i32,
-) -> StepGuarantee {
-    match &node.waits_for {
-        Some(tree) => guarantees.tree_guarantees(tree, source),
-        None => StepGuarantee::NotGuaranteed,
-    }
-}
-
-/// Expands direct `Join`-node dependencies to their underlying members (for
-/// `join_outcomes_of(...)` validation).
-fn expanded_join_members(
-    direct_deps: &HashSet<i32>,
-    node_by_seq: &HashMap<i32, &GraphNodeSpec>,
-) -> HashSet<i32> {
-    let mut out = HashSet::new();
-    let mut stack: Vec<i32> = direct_deps.iter().copied().collect();
-    let mut seen = HashSet::new();
-    while let Some(seq) = stack.pop() {
-        if !seen.insert(seq) {
-            continue;
-        }
-        if let Some(node) = node_by_seq.get(&seq) {
-            if matches!(node.kind, GraphNodeKind::Join) {
-                if let Some(ref tree) = node.waits_for {
-                    for dep_seq in tree.leaf_step_seqs() {
-                        out.insert(dep_seq);
-                        stack.push(dep_seq);
-                    }
-                }
-            }
-        }
-    }
-    out
 }
 
 /// Offline caller-side `check_inputs` validation: executes `builder`
@@ -1489,6 +1483,53 @@ pub async fn check_graph_inputs(
     } else {
         Err(all_problems)
     }
+}
+
+/// The static input of a node that has no stored form.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("the static input of step {step_seq} ({node_id}) does not encode for storage: {cause}")]
+pub(crate) struct StaticInputNotEncoded {
+    pub(crate) step_seq: i32,
+    pub(crate) node_id: String,
+    pub(crate) cause: ArgsMergeError,
+}
+
+/// `blueprint` with the static input of every node in the form that its step
+/// row stores: encoded with the codec of `encoding` for the `Input` role of the
+/// run's tree. Pure but for the codec.
+///
+/// The stored value limit of the cluster is not applied: a node whose input is
+/// above it fails when it starts.
+///
+/// Errors: [`StaticInputNotEncoded`] for the first static input that the codec
+/// does not encode, or whose stored form is above [`STORED_VALUE_MAXIMUM`], the
+/// bound of the column.
+pub(crate) fn encode_static_inputs(
+    mut blueprint: GraphBlueprint,
+    encoding: StepInputEncoding<'_>,
+) -> Result<GraphBlueprint, StaticInputNotEncoded> {
+    for node in &mut blueprint.nodes {
+        let static_input = match &mut node.kind {
+            GraphNodeKind::Task(spec) => &mut spec.static_input,
+            GraphNodeKind::ChildWorkflow(spec) => &mut spec.static_input,
+            GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => {
+                continue;
+            }
+        };
+        let Some(framed) = static_input.as_deref() else {
+            continue;
+        };
+        let stored =
+            encode_static_input(framed, STORED_VALUE_MAXIMUM, encoding).map_err(|cause| {
+                StaticInputNotEncoded {
+                    step_seq: node.step_seq,
+                    node_id: node.node_id.clone(),
+                    cause,
+                }
+            })?;
+        *static_input = Some(stored);
+    }
+    Ok(blueprint)
 }
 
 // ---------------------------------------------------------------------------
@@ -1559,16 +1600,19 @@ pub struct EncodedGraphShape {
 /// Encodes a validated [`GraphBlueprint`] into canonical `horsies_graph_shapes`
 /// byte columns and computes its deterministic 128-bit `shape_digest`.
 /// `node_hooks` holds the registered hook list of each node that declares end
-/// hooks, by step number.
+/// hooks, by step number. Pure.
+///
+/// Errors: the nodes are more than their count column holds, or a part does
+/// not encode as JSON.
 pub fn encode_graph_shape(
     bp: &GraphBlueprint,
     node_hooks: &BTreeMap<i32, DeclaredEndHooks>,
-) -> Result<EncodedGraphShape, BrokerError> {
+) -> Result<EncodedGraphShape, ContractBreach> {
     let node_count = i16::try_from(bp.nodes.len()).map_err(|_| {
-        BrokerError::HistoryReadContract(format!(
-            "graph node count {} exceeds smallint range",
-            bp.nodes.len()
-        ))
+        ContractBreach::does_not_encode(
+            "the node count of a graph shape",
+            format!("{} nodes do not fit a smallint", bp.nodes.len()),
+        )
     })?;
 
     let mut shape_nodes = Vec::with_capacity(bp.nodes.len());
@@ -1614,15 +1658,14 @@ pub fn encode_graph_shape(
     }
     edge_tuples.sort_by_key(|e| (e.from_step_seq, e.to_step_seq, e.allow_failure));
 
-    let nodes = serde_json::to_vec(&shape_nodes).map_err(|err| {
-        BrokerError::HistoryReadContract(format!("failed to encode graph shape nodes: {err}"))
+    let nodes = serde_json::to_vec(&shape_nodes).map_err(|cause| {
+        ContractBreach::does_not_encode("the node list of a graph shape", cause)
     })?;
-    let edges = serde_json::to_vec(&edge_tuples).map_err(|err| {
-        BrokerError::HistoryReadContract(format!("failed to encode graph shape edges: {err}"))
+    let edges = serde_json::to_vec(&edge_tuples).map_err(|cause| {
+        ContractBreach::does_not_encode("the edge list of a graph shape", cause)
     })?;
-    let policy = serde_json::to_vec(&bp.end).map_err(|err| {
-        BrokerError::HistoryReadContract(format!("failed to encode graph shape policy: {err}"))
-    })?;
+    let policy = serde_json::to_vec(&bp.end)
+        .map_err(|cause| ContractBreach::does_not_encode("the policy of a graph shape", cause))?;
 
     let mut hasher = Sha256::new();
     hasher.update(GRAPH_SHAPE_DIGEST_DOMAIN);
@@ -1649,7 +1692,9 @@ pub fn encode_graph_shape(
     })
 }
 
-/// Decodes a `horsies_graph_shapes` row into [`DecodedGraphShape`].
+/// Decodes a `horsies_graph_shapes` row into [`DecodedGraphShape`]. Pure.
+///
+/// Errors: the nodes, the edges or the policy do not decode.
 pub fn decode_graph_shape(
     shape_id: i32,
     shape_digest: Uuid,
@@ -1657,22 +1702,17 @@ pub fn decode_graph_shape(
     nodes_bytes: &[u8],
     edges_bytes: &[u8],
     policy_bytes: &[u8],
-) -> Result<DecodedGraphShape, BrokerError> {
-    let nodes: Vec<ShapeNodeMeta> = serde_json::from_slice(nodes_bytes).map_err(|err| {
-        BrokerError::HistoryReadContract(format!(
-            "failed to decode horsies_graph_shapes({shape_id}).nodes: {err}"
-        ))
-    })?;
-    let edge_tuples: Vec<ShapeEdgeTuple> = serde_json::from_slice(edges_bytes).map_err(|err| {
-        BrokerError::HistoryReadContract(format!(
-            "failed to decode horsies_graph_shapes({shape_id}).edges: {err}"
-        ))
-    })?;
-    let policy: GraphEndRule = serde_json::from_slice(policy_bytes).map_err(|err| {
-        BrokerError::HistoryReadContract(format!(
-            "failed to decode horsies_graph_shapes({shape_id}).policy: {err}"
-        ))
-    })?;
+) -> Result<DecodedGraphShape, ContractBreach> {
+    let broken = |column: &str, cause: serde_json::Error| {
+        let part = format!("the column {column} of graph shape {shape_id}");
+        ContractBreach::does_not_decode(part, cause)
+    };
+    let nodes: Vec<ShapeNodeMeta> =
+        serde_json::from_slice(nodes_bytes).map_err(|cause| broken("nodes", cause))?;
+    let edge_tuples: Vec<ShapeEdgeTuple> =
+        serde_json::from_slice(edges_bytes).map_err(|cause| broken("edges", cause))?;
+    let policy: GraphEndRule =
+        serde_json::from_slice(policy_bytes).map_err(|cause| broken("policy", cause))?;
 
     let mut outgoing_edges: BTreeMap<i32, Vec<(i32, bool)>> = BTreeMap::new();
     for edge in edge_tuples {
@@ -1703,8 +1743,10 @@ pub enum ShapePersistOutcome {
 }
 
 /// Finds or inserts `encoded` in `horsies_graph_shapes`, acquires
-/// `pg_advisory_xact_lock_shared(LOCK_NS_SHAPE, shape_id)`, and verifies the
-/// row still exists, retrying up to `max_tries` times (`DEFAULT_SHAPE_TRIES`).
+/// `pg_advisory_xact_lock_shared(LOCK_NS_SHAPE, shape_id)`, and verifies that the
+/// row still holds this shape, retrying up to `max_tries` times
+/// (`DEFAULT_SHAPE_TRIES`): the shape sweep of the recovery pass can delete it
+/// before the lock.
 ///
 /// Lock order: caller has already locked the workflow run row + `1213354823`
 /// and has NOT yet acquired `1213354828` or locked any in-flight rows.
@@ -1793,7 +1835,11 @@ pub async fn persist_and_lock_graph_shape_in(
         let verified = query_in(
             tx,
             log,
-            &VERIFY_GRAPH_SHAPE_EXISTS.bind().value(&shape_id).finish(),
+            &VERIFY_GRAPH_SHAPE_EXISTS
+                .bind()
+                .value(&shape_id)
+                .value(&encoded.shape_digest)
+                .finish(),
             deadline,
         )
         .await?;
@@ -2182,25 +2228,17 @@ mod tests {
 
         let problems = validate_graph_blueprint(&blueprint).unwrap_err();
 
-        let empty_joins: Vec<&String> = problems
+        let empty_joins: Vec<(i32, &str)> = problems
             .iter()
             .filter_map(|problem| match problem {
-                GraphValidationProblem::EmptyJoin { context } => Some(context),
+                GraphValidationProblem::EmptyJoin {
+                    place: JoinPlace::Node { step_seq, node_id },
+                } => Some((*step_seq, node_id.as_str())),
                 _ => None,
             })
             .collect();
-        assert!(
-            empty_joins
-                .iter()
-                .any(|context| context.contains("empty_join")),
-            "{problems:?}"
-        );
-        assert!(
-            empty_joins
-                .iter()
-                .any(|context| context.contains("empty_any")),
-            "{problems:?}"
-        );
+        assert!(empty_joins.contains(&(2, "empty_join")), "{problems:?}");
+        assert!(empty_joins.contains(&(3, "empty_any")), "{problems:?}");
     }
 
     /// A static input that is no JSON, or that repeats a key, is refused at
@@ -2225,6 +2263,86 @@ mod tests {
                 "{text}: {problems:?}"
             );
         }
+    }
+
+    /// A timer has no longest duration: one whose end is past the last time of
+    /// the time type ends at that time, and every shorter one keeps its length.
+    #[test]
+    fn a_duration_past_the_last_time_ends_at_the_last_time() {
+        let now = DateTime::from_timestamp(1_800_000_000, 0).expect("a time");
+        let end_of = |days: u64| {
+            let duration = Duration::from_secs(days * 86_400);
+            GraphTimerTarget::after_duration(duration).resolve_due_at(now)
+        };
+        for days in [96_000_000, 1_000_000_000] {
+            assert_eq!(end_of(days), DateTime::<Utc>::MAX_UTC, "{days} days");
+        }
+        assert_eq!(
+            end_of(90_000_000) - now,
+            chrono::TimeDelta::days(90_000_000),
+            "an end inside the range"
+        );
+    }
+
+    /// The codec of [`encode_static_inputs`] in its test: it raises for `no`.
+    struct TaggingCodec;
+
+    impl crate::core::value_codec::ValueCodec for TaggingCodec {
+        fn encode(&self, data: &[u8], context: &crate::core::value_codec::CodecContext) -> Vec<u8> {
+            assert!(data != b"\"no\"", "the codec refuses the value");
+            let mut framed = format!("{}:", context.role.as_str()).into_bytes();
+            framed.extend_from_slice(data);
+            framed
+        }
+
+        fn decode(
+            &self,
+            _data: &[u8],
+            _context: &crate::core::value_codec::CodecContext,
+        ) -> Option<Vec<u8>> {
+            None
+        }
+    }
+
+    /// The build stores the static input of a task and of a child through the
+    /// codec; an input that the codec refuses names its step.
+    #[test]
+    fn the_static_inputs_of_a_build_are_encoded_and_a_refused_one_names_its_step() {
+        let blueprint = |second: &str| {
+            let mut task = GraphTaskNodeSpec::new("t");
+            task.static_input = Some(encode_plain_json_bytes("1"));
+            let mut child = GraphChildNodeSpec::new("wf");
+            child.static_input = Some(encode_plain_json_bytes(second));
+            GraphBlueprint {
+                nodes: vec![
+                    GraphNodeSpec::task(1, "task", task, vec![]),
+                    GraphNodeSpec::child(2, "child", child, vec![]),
+                    GraphNodeSpec::task(3, "no_input", GraphTaskNodeSpec::new("t"), vec![]),
+                ],
+                end: GraphEndRule::all_of(None, vec![GraphEdge::succeeded(1)]),
+            }
+        };
+        let encoding = StepInputEncoding {
+            codec: Some(&TaggingCodec),
+            tree_root: crate::core::value_codec::CodecRoot::workflow_run(Uuid::from_u128(7)),
+        };
+        let encoded = encode_static_inputs(blueprint("2"), encoding).expect("both encode");
+        let stored: Vec<Option<&[u8]>> = encoded
+            .nodes
+            .iter()
+            .map(|node| node.kind.static_input())
+            .collect();
+        assert_eq!(
+            stored,
+            [
+                Some(b"\x01INPUT:1".as_slice()),
+                Some(b"\x01INPUT:2".as_slice()),
+                None
+            ]
+        );
+        let refused = encode_static_inputs(blueprint("\"no\""), encoding).expect_err("a refusal");
+        assert_eq!((refused.step_seq, refused.node_id.as_str()), (2, "child"));
+        assert!(matches!(refused.cause, ArgsMergeError::Codec(_)));
     }
 
     #[test]

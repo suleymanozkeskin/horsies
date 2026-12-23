@@ -38,18 +38,19 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `REFERENCED_TASK_REMOVED` | PROBLEM | A workflow version with open runs waits on or hooks a task that this build does not declare. |
 | `GRAPH_BUILDER_REMOVED_WITH_UNBUILT_RUNS` | PROBLEM | `<k> runs wait to be built; this build has no builder`. |
 | `BUILDER_WITH_PENDING_CHILD_CHANGED` | PROBLEM | A run has a pending child and another graph shape. |
-| `STORED_OUTCOME_TYPE_CHANGED` | PROBLEM | A stored outcome does not decode into the output type that this build declares. The check reads the newest 100 outcomes of each task, of each workflow version and of each step of a durable function version. The subject names it: `task <name>`, `workflow <name> version <n>` or `workflow <name> version <n> step <task>`. |
-| `VERSION_DEFINITION_CONFLICT` | PROBLEM | A version that the database holds has other settings than this build declares (a field is named). |
+| `STORED_OUTCOME_TYPE_CHANGED` | PROBLEM or FINDING | A stored outcome does not decode into the output type that this build declares. The check reads the newest 100 outcomes of each task, of each workflow version and of each step of a durable function version. The subject names it: `task <name>`, `workflow <name> version <n>` or `workflow <name> version <n> step <task>`. It is a problem when an open run reads the outcome again: the run of the step, or the parent of the workflow run. It is a finding when each run that reads it has ended: only a read of the old result fails. |
+| `VERSION_DEFINITION_CONFLICT` | PROBLEM | The database holds the version with other settings, end hooks, steps or observed runs than this build declares (a field is named). No worker of this build can start. |
+| `WORKFLOW_FORM_CONFLICT` | PROBLEM | The database holds the workflow in the other form: a graph workflow became a durable function under the same name, or the reverse. No worker of this build can start. Give the workflow of the other form a new name. |
 | `RUN_LIMIT_DEFINITION_CONFLICT`, `TASK_RUN_LIMIT_CONFLICT` | PROBLEM | A run limit or the limit of a task differs from the stored one. |
 | `END_HOOK_TARGET_MAXIMUM_REACHED` | PROBLEM | The run hooks of this build make more end hook target rows than the maximum. |
 | `SCHEDULE_NAME_OWNED_BY_DATA` | PROBLEM | The name belongs to a schedule that an operator made. |
 | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | PROBLEM | The stored input of a schedule does not fit the input type of its target. |
 | `VALUE_CODEC_CANNOT_DECODE` | PROBLEM | The codec of this build cannot decode a stored task result (a bounded sample). |
-| `APP_DATABASE_OUTBOX_MISSING`, `APP_DATABASE_OUTBOX_SCHEMA_OLD`, `APP_DATABASE_IS_HORSIES_DATABASE`, `APP_DATABASE_UNREADABLE` | PROBLEM | An app database has no outbox table, an old one, is the horsies database, or cannot be read. |
+| `APP_DATABASE_OUTBOX_MISSING`, `APP_DATABASE_OUTBOX_SCHEMA_OLD`, `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`, `APP_DATABASE_IS_HORSIES_DATABASE`, `APP_DATABASE_UNREADABLE` | PROBLEM | An app database has no outbox table, an old one, or the one of another horsies installation, is the horsies database, or cannot be read. |
 | `CONNECTIONS_ABOVE_SERVER_LIMIT` | PROBLEM | `needs <n> connections; the server allows <m>`, with the parts of the sum. The sum is for one worker of this build. |
 | `RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL` | FINDING | `live max_open 2, seed of this build 1`. An operator changed the bound with `app.limits.set_max_open`. |
 | `WORKERS_DISAGREE_ON_TASK_MODE`, `WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS`, `WORKERS_DISAGREE_ON_CLUSTER_SETTINGS` | FINDING | A live worker registered another mode, another queue or options, or other cluster settings than this build declares. |
-| `WAITING_WORK_ON_UNSERVED_ROUTE` | FINDING | Work waits on a queue and an execution mode that no live worker serves, or whose live workers have every seat down. |
+| `WAITING_WORK_ON_UNSERVED_ROUTE` | FINDING | Due work waits on a queue and an execution mode that no live worker can claim: no worker serves them, or every seat is down, or a drain was requested. A delayed send and a run that sleeps are due from their time on. |
 | `TASK_RUNS_WITHOUT_LIVE_WORKER` | FINDING | `<k> task runs wait, and the worker that registered the task is dead`. |
 | `CHILD_PROCESS_EXIT_NOT_SEEN` | FINDING | A child process was killed and its exit was not seen. |
 | `SHARED_LOCK_TABLE_SMALL_FOR_BATCHES`, `SERVER_CONNECTION_LIMIT_UNREADABLE` | FINDING | The lock table of the server is small for the batches, or the connection limit could not be read. |
@@ -74,6 +75,18 @@ The command exits with 2 when it prints a problem and with 1 when it prints find
   --> no source: a setting of the database server
   = fix: Set `autovacuum_naptime` of the server to 1 s.
 ```
+
+### The Samples of Stored Values
+
+The live check judges the newest 100 stored values of each owner: the results of each task, the results of each workflow version, the outcomes of each step of a durable function, and the open runs of each graph version that have a pending child. The codec check decodes the newest 100 task results.
+
+The check reads each table from its newest row on. It stops when each owner has 100 values, at the oldest row, or after 15 seconds. When the time stops it, the check judges the values that it found and goes on with the other checks. A warning line on standard error then gives the rows that it read, the time, and each owner with fewer than 100 values, with the count of its values:
+
+```text
+the live check read the newest 9650000 ended task runs and stopped at its time bound of 15s; it judges fewer than 100 stored values of: task close_books (3), task yearly_report (0)
+```
+
+The line does not change the exit code. The call `app.ops.check_live()` gives the same facts in `short_samples` of its answer (`shortSamples` in TypeScript). The outcomes of such an owner that are older were not compared with the types of this build.
 
 ## Change a Stored Type
 
@@ -118,7 +131,7 @@ A durable function or a graph names its `version` (1 to 32,767). A start runs th
 1. Add the new code as a new version, and keep the old version declared in `Definitions` until its open runs end. `horsies check --live` reports `VERSION_WITH_OPEN_RUNS_REMOVED` when an open run's version is missing.
 2. Start new runs on the new version.
 3. For a change that is safe inside one version, declare a `Patch("name")` and branch on `ctx.patch_applies(patch)`: it is true in a run that reaches the call for the first time on the new build, and false in a run whose record already goes past it. Call it at one place and keep the answer in a variable.
-4. `await app.move_to_version(run, version=, reason=)` moves an open durable-function run to another registered version. `await app.ops.replay_test(max_runs=)` replays the open runs on this build, with no side effects, and reports the runs that this build cannot replay.
+4. `await app.move_to_version(run, version=, reason=)` moves an open durable-function run to another registered version. `await app.ops.replay_test(max_runs=)` replays the open runs on this build, with no side effects, and reports the runs that this build cannot replay. It runs no step. It also reports a run whose next inline or database step has no body in this build.
 
 ## A Rolling Deploy
 
@@ -126,7 +139,7 @@ Each worker writes its definitions to the database when it starts: the queue, th
 
 1. In CI: `horsies check app:app`.
 2. Before the deploy: `horsies check app:app --live` against the database. Fix each problem.
-3. Start the workers of the new build. Both builds run at once for a while. A worker of the old build that starts again deletes a code schedule that only the new build lists: see [List the Same Code Schedules in Every Worker](/horsies/scheduling/scheduler-overview/#list-the-same-code-schedules-in-every-worker).
+3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/horsies/workers/worker-architecture/#the-files-of-a-running-worker)). A worker of the old build that starts again deletes a code schedule that only the new build lists: see [List the Same Code Schedules in Every Worker](/horsies/scheduling/scheduler-overview/#list-the-same-code-schedules-in-every-worker).
 4. Drain each worker of the old build with `app.ops.drain_worker(worker_id, reason=)`. A drained worker stops claiming, finishes its running work and stops. See [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/).
 5. A producer that must make no run during the switch is built with `refuse_sends_and_starts=True`. Its sends and starts answer `SENDS_AND_STARTS_TURNED_OFF`. Reads, waits and operator calls work.
 

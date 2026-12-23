@@ -2,11 +2,11 @@
 //!
 //! A transaction that can write a run, wake-up, step or wait end fact marks
 //! the workflow run it watches. Before `COMMIT` this module reads the rows
-//! that this transaction wrote (`xmin` is the current transaction id) and
-//! returns them unchanged. After `COMMIT` succeeds, [`submit_commit_spans`]
-//! decodes those rows, builds one span record for each end fact the
-//! transaction wrote, and hands the records to the process sink. A row that
-//! does not decode is logged and dropped; it never changes the end outcome.
+//! that this transaction wrote (`written_by!`) and returns them unchanged.
+//! After `COMMIT` succeeds, [`submit_commit_spans`] decodes those rows, builds
+//! one span record for each end fact the transaction wrote, and hands the
+//! records to the process sink. A row that does not decode is logged and
+//! dropped; it never changes the end outcome.
 
 use std::collections::HashMap;
 
@@ -16,10 +16,23 @@ use opentelemetry::KeyValue;
 use uuid::Uuid;
 
 use super::{SpanEvent, SpanRecord, SPAN_EVENT_MAXIMUM};
+use crate::broker::core_rows::RowDecodeError;
 use crate::broker::error::BrokerError;
 use crate::db::{ParameterType, Row, SqlScript, Transaction, WorkDeadline};
+use crate::telemetry::logs::{FieldForm, IdField};
+use crate::telemetry::otlp::id_attribute;
 
-const READ_ENDED_RUN: &str = "SELECT r.id, r.root_workflow_run_id, r.trace_carrier, \
+/// The predicate "the transaction with the 64-bit id `$id` wrote the row `$row`".
+/// `xmin` holds the lower 32 bits of an id, so the predicate compares those: the
+/// upper half is above zero after the first 2^32 transactions of a server.
+macro_rules! written_by {
+    ($row:literal, $id:literal) => {
+        concat!($row, ".xmin = (", $id, ")::xid")
+    };
+}
+
+const READ_ENDED_RUN: &str = concat!(
+    "SELECT r.id, r.root_workflow_run_id, r.trace_carrier, \
      r.run_trace_id, r.run_span_id, r.started_at, r.ended_at, r.state, r.form, r.depth, \
      r.origin, r.workflow_version_id, wf.name AS workflow_name \
      FROM horsies.horsies_workflow_runs r \
@@ -27,7 +40,9 @@ const READ_ENDED_RUN: &str = "SELECT r.id, r.root_workflow_run_id, r.trace_carri
      JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
      WHERE r.id = $1 AND r.retention_class_id = $2 \
        AND r.ended_at IS NOT NULL AND r.state BETWEEN 7 AND 10 \
-       AND r.xmin::text::bigint = pg_current_xact_id()::text::bigint";
+       AND ",
+    written_by!("r", "pg_current_xact_id()"),
+);
 
 const READ_RUN_SIGNALS: &str = "SELECT s.signal_seq, s.signal_name_id, n.name, \
      s.accept_answer, s.consumed_by_step_seq, s.arrived_at, st.ended_at AS consumed_step_ended_at \
@@ -40,7 +55,8 @@ const READ_RUN_SIGNALS: &str = "SELECT s.signal_seq, s.signal_name_id, n.name, \
      WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
      ORDER BY s.signal_seq LIMIT $3";
 
-const READ_ENDED_WAKE_UPS: &str = "SELECT wu.workflow_run_id, wu.span_id, wu.wake_up_generation, \
+const READ_ENDED_WAKE_UPS: &str = concat!(
+    "SELECT wu.workflow_run_id, wu.span_id, wu.wake_up_generation, \
      wu.began_at, wu.ended_at, wu.worker_id, wu.steps_recorded, wu.ended_how, \
      r.run_trace_id, r.run_span_id, r.root_workflow_run_id, wf.name AS workflow_name \
      FROM horsies.horsies_workflow_run_wake_ups wu \
@@ -50,26 +66,33 @@ const READ_ENDED_WAKE_UPS: &str = "SELECT wu.workflow_run_id, wu.span_id, wu.wak
      JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
      WHERE wu.workflow_run_id = $1 AND wu.retention_class_id = $2 \
        AND wu.ended_at IS NOT NULL \
-       AND wu.xmin::text::bigint = pg_current_xact_id()::text::bigint \
-     ORDER BY wu.wake_up_generation";
+       AND ",
+    written_by!("wu", "pg_current_xact_id()"),
+    " ORDER BY wu.wake_up_generation",
+);
 
-const READ_ENDED_STEPS: &str = "SELECT s.workflow_run_id, s.span_id, s.wake_up_span_id, \
+const READ_ENDED_STEPS: &str = concat!(
+    "SELECT s.workflow_run_id, s.span_id, s.wake_up_span_id, \
      s.step_seq, s.kind, s.state, s.started_at, s.ended_at, r.run_trace_id, \
-     r.root_workflow_run_id, r.form \
+     r.root_workflow_run_id \
      FROM horsies.horsies_workflow_run_steps s \
      JOIN horsies.horsies_workflow_runs r \
        ON r.id = s.workflow_run_id AND r.retention_class_id = s.retention_class_id \
      WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
        AND s.ended_at IS NOT NULL AND s.state BETWEEN 4 AND 8 \
-       AND s.xmin::text::bigint = pg_current_xact_id()::text::bigint \
-     ORDER BY s.step_seq";
+       AND ",
+    written_by!("s", "pg_current_xact_id()"),
+    " ORDER BY s.step_seq",
+);
 
-const READ_ENDED_STEP_SIGNALS: &str = "WITH ended AS ( \
-         SELECT workflow_run_id, step_seq FROM horsies.horsies_workflow_run_steps \
-         WHERE workflow_run_id = $1 AND retention_class_id = $2 \
-           AND ended_at IS NOT NULL AND state BETWEEN 4 AND 8 \
-           AND xmin::text::bigint = pg_current_xact_id()::text::bigint \
-     ), numbered AS ( \
+const READ_ENDED_STEP_SIGNALS: &str = concat!(
+    "WITH ended AS ( \
+         SELECT s.workflow_run_id, s.step_seq FROM horsies.horsies_workflow_run_steps s \
+         WHERE s.workflow_run_id = $1 AND s.retention_class_id = $2 \
+           AND s.ended_at IS NOT NULL AND s.state BETWEEN 4 AND 8 \
+           AND ",
+    written_by!("s", "pg_current_xact_id()"),
+    " ), numbered AS ( \
          SELECT sig.consumed_by_step_seq AS step_seq, sig.signal_seq, n.name, sig.arrived_at, \
                 row_number() OVER ( \
                     PARTITION BY sig.consumed_by_step_seq ORDER BY sig.signal_seq \
@@ -83,7 +106,8 @@ const READ_ENDED_STEP_SIGNALS: &str = "WITH ended AS ( \
            AND sig.consumed_by_step_seq IS NOT NULL \
      ) \
      SELECT step_seq, signal_seq, name, arrived_at FROM numbered \
-     WHERE rn <= $3 ORDER BY step_seq, signal_seq";
+     WHERE rn <= $3 ORDER BY step_seq, signal_seq",
+);
 
 static SAVEPOINT_SPANS: SqlScript = SqlScript::new(
     "hierarchy_commit_spans_savepoint",
@@ -118,6 +142,7 @@ async fn query_rows(
 ) -> Result<Vec<Row>, BrokerError> {
     tx.query_unnamed(name, sql, types, values, deadline)
         .await
+        .map(|answer| answer.rows)
         .map_err(|cause| {
             let _ = name;
             BrokerError::Statement(cause)
@@ -226,13 +251,33 @@ pub(crate) async fn read_commit_span_rows_in(
     }
 }
 
-fn get<T>(row: &Row, name: &'static str) -> Result<T, BrokerError>
+/// The id column `name` of `row` for a log record: no value when the row
+/// does not hold a readable id.
+fn logged_id(row: &Row, name: &'static str) -> Option<tracing::field::DisplayValue<Uuid>> {
+    get::<Uuid>(row, name).ok().map(tracing::field::display)
+}
+
+/// The column `name` of a row that [`read_commit_span_rows_in`] read. Pure.
+///
+/// Errors: the column does not decode.
+fn get<T>(row: &Row, name: &'static str) -> Result<T, RowDecodeError>
 where
     T: for<'a> crate::db::FromSql<'a>,
 {
-    row.try_get(name).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!("hierarchy span read: column {name}: {cause}"))
+    row.try_get(name).map_err(|cause| RowDecodeError::Column {
+        statement: "hierarchy_commit_spans",
+        column: name,
+        cause,
     })
+}
+
+/// The attribute `key` of the workflow run `run_id`.
+fn run_attribute(key: &'static str, run_id: Uuid) -> KeyValue {
+    id_attribute(
+        key,
+        IdField::WorkflowRun,
+        &FieldForm::Text(run_id.to_string()),
+    )
 }
 
 fn run_text(state: i16) -> &'static str {
@@ -311,6 +356,7 @@ fn wake_up_end_text(ended_how: i16) -> &'static str {
         21 => "neighbour_stuck",
         24 => "seat_lease_expired",
         25 => "seat_defect",
+        26 => "database_call_failed",
         _ => "unknown",
     }
 }
@@ -399,14 +445,14 @@ fn build_run_span(run_row: &Row, signal_rows: &[Row]) -> Result<SpanRecord, Brok
     let run_parent = super::parent_span_of_carrier(trace_carrier.as_deref(), trace_id);
     let run_end = run_text(state);
     let mut run_attrs = vec![
-        KeyValue::new("horsies.workflow.id", run_id.to_string()),
+        run_attribute("horsies.workflow.id", run_id),
         KeyValue::new("horsies.workflow.name", workflow_name.clone()),
         KeyValue::new(
             "horsies.workflow.form",
             if form == 1 { "graph" } else { "durable" }.to_owned(),
         ),
         KeyValue::new("horsies.workflow.version", i64::from(version_id)),
-        KeyValue::new("horsies.workflow.root_id", root_id.to_string()),
+        run_attribute("horsies.workflow.root_id", root_id),
         KeyValue::new("horsies.workflow.depth", i64::from(depth)),
         KeyValue::new("horsies.workflow.origin", i64::from(origin)),
         KeyValue::new("horsies.workflow.end", run_end.to_owned()),
@@ -447,10 +493,14 @@ fn build_wake_up_span(row: &Row) -> Result<SpanRecord, BrokerError> {
     let ended_how: i16 = get(row, "ended_how")?;
     let end_text = wake_up_end_text(ended_how);
     let mut attributes = vec![
-        KeyValue::new("horsies.workflow.id", run_id.to_string()),
-        KeyValue::new("horsies.workflow.root_id", root_id.to_string()),
+        run_attribute("horsies.workflow.id", run_id),
+        run_attribute("horsies.workflow.root_id", root_id),
         KeyValue::new("horsies.wake_up.generation", generation),
-        KeyValue::new("horsies.worker.id", i64::from(worker_id)),
+        id_attribute(
+            "horsies.worker.id",
+            IdField::Worker,
+            &FieldForm::Signed(i64::from(worker_id)),
+        ),
         KeyValue::new("horsies.wake_up.end", end_text.to_owned()),
         KeyValue::new("horsies.wake_up.steps_recorded", i64::from(steps_recorded)),
     ];
@@ -478,7 +528,6 @@ fn build_step_span(row: &Row, signal_rows: &[&Row]) -> Result<SpanRecord, Broker
     let run_id: Uuid = get(row, "workflow_run_id")?;
     let trace_id: Uuid = get(row, "run_trace_id")?;
     let root_id: Uuid = get(row, "root_workflow_run_id")?;
-    let form: i16 = get(row, "form")?;
     let span_id: i64 = get(row, "span_id")?;
     let wake_up_span_id: i64 = get(row, "wake_up_span_id")?;
     let step_seq: i32 = get(row, "step_seq")?;
@@ -496,16 +545,10 @@ fn build_step_span(row: &Row, signal_rows: &[&Row]) -> Result<SpanRecord, Broker
         format!("horsies.step.{kind_text}")
     };
     let mut attrs = vec![
-        KeyValue::new("horsies.workflow.id", run_id.to_string()),
-        KeyValue::new("horsies.workflow.root_id", root_id.to_string()),
+        run_attribute("horsies.workflow.id", run_id),
+        run_attribute("horsies.workflow.root_id", root_id),
         KeyValue::new("horsies.step.seq", i64::from(step_seq)),
     ];
-    if form == 1 {
-        attrs.push(KeyValue::new(
-            "horsies.workflow.node_index",
-            i64::from(step_seq - 1),
-        ));
-    }
     if is_wait {
         attrs.push(KeyValue::new("horsies.wait.kind", kind_text.to_owned()));
         attrs.push(KeyValue::new("horsies.wait.outcome", end_text.to_owned()));
@@ -565,7 +608,10 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
         match build_run_span(run_row, &rows.run_signals) {
             Ok(span) => spans.push(span),
             Err(error) => {
-                tracing::warn!("a run span could not be built and is dropped: {error}");
+                tracing::warn!(
+                    workflow_run_id = logged_id(run_row, "id"),
+                    "a run span could not be built and is dropped: {error}"
+                );
             }
         }
     }
@@ -573,7 +619,11 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
         match build_wake_up_span(row) {
             Ok(span) => spans.push(span),
             Err(error) => {
-                tracing::warn!("a wake-up span could not be built and is dropped: {error}");
+                tracing::warn!(
+                    workflow_run_id = logged_id(row, "workflow_run_id"),
+                    wake_up_generation = get::<i64>(row, "wake_up_generation").ok(),
+                    "a wake-up span could not be built and is dropped: {error}"
+                );
             }
         }
     }
@@ -587,7 +637,10 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
         let step_seq = match get::<i32>(row, "step_seq") {
             Ok(step_seq) => step_seq,
             Err(error) => {
-                tracing::warn!("a step span could not be built and is dropped: {error}");
+                tracing::warn!(
+                    workflow_run_id = logged_id(row, "workflow_run_id"),
+                    "a step span could not be built and is dropped: {error}"
+                );
                 continue;
             }
         };
@@ -595,9 +648,74 @@ pub(crate) fn submit_commit_spans(rows: &CommitSpanRows) {
         match build_step_span(row, &signal_rows) {
             Ok(span) => spans.push(span),
             Err(error) => {
-                tracing::warn!("a step span could not be built and is dropped: {error}");
+                tracing::warn!(
+                    workflow_run_id = logged_id(row, "workflow_run_id"),
+                    step_seq,
+                    "a step span could not be built and is dropped: {error}"
+                );
             }
         }
     }
     super::submit(spans);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashSet;
+
+    use super::{wake_up_end_text, wake_up_is_error};
+    use crate::catalog::WakeUpEndCode;
+    use crate::test_support::TestDatabase;
+
+    /// Every row of a catalog table, with the id of its writer as a server gives
+    /// it in the first three epochs of 2^32 transactions, and with the next id.
+    #[tokio::test]
+    async fn the_writer_of_a_row_is_found_above_the_first_2_to_the_32_transactions() {
+        let database = TestDatabase::create_empty().await;
+        let client = database.connect().await;
+        let row = client
+            .query_one(
+                concat!(
+                    "SELECT bool_and(",
+                    written_by!(
+                        "r",
+                        "((r.xmin::text::bigint + epoch * 4294967296)::text)::xid8"
+                    ),
+                    "), bool_or(",
+                    written_by!(
+                        "r",
+                        "((r.xmin::text::bigint + epoch * 4294967296 + 1)::text)::xid8"
+                    ),
+                    ") FROM pg_catalog.pg_namespace r, generate_series(0::bigint, 2) AS epoch"
+                ),
+                &[],
+            )
+            .await
+            .expect("compare the writers");
+        assert_eq!(
+            (row.get::<_, bool>(0), row.get::<_, bool>(1)),
+            (true, false),
+            "(the writer is found, the next transaction is not)"
+        );
+        database.drop().await;
+    }
+
+    /// The span of a wake-up names each end code of the catalog with a text of
+    /// its own.
+    #[test]
+    fn the_span_of_a_wake_up_names_each_end_code_of_the_catalog() {
+        let mut texts = HashSet::new();
+        for code in WakeUpEndCode::ALL {
+            let text = wake_up_end_text(code.to_db_code());
+            assert_ne!(text, "unknown", "{code}");
+            assert!(texts.insert(text), "{code} has the text {text} of another");
+        }
+    }
+
+    #[test]
+    fn the_span_of_a_wake_up_that_a_failed_database_call_ended_is_an_error() {
+        let failed = WakeUpEndCode::DatabaseCallFailed.to_db_code();
+        assert_eq!(wake_up_end_text(failed), "database_call_failed");
+        assert!(wake_up_is_error(failed));
+    }
 }

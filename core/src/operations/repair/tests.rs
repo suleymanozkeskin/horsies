@@ -1,7 +1,8 @@
 //! Tests of the retry and the repair inside one call of the app: the judgement
 //! of one try, each path of the loop on scripted operations (a transient
-//! fault, a lost reply, a first call that did not commit, the bound passed for
-//! a call with a repeat, a call with the same call again and a read), and the
+//! fault, a lost reply, a database that refuses the next try, a first call
+//! that did not commit, the bound passed for a call with a repeat, a call with
+//! the same call again and a read, and a call that names a lost call), and the
 //! three write paths on a real send.
 
 #![deny(
@@ -25,7 +26,7 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{SendItemOutcome, SendLimitDisposition};
 use crate::broker::pools::open_pools_for_test_url;
 use crate::broker::registries::WorkflowForm;
-use crate::catalog::TransientCode;
+use crate::catalog::{DeployCode, TransientCode};
 use crate::client::{
     AnyAnswer, ConnectedScope, CrashOr, LostReplyArm, RecoveryFuture, RepairCountsSnapshot,
     TestFaultHooks,
@@ -44,6 +45,20 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 /// A URL that no server answers: the scripted operations never check out a
 /// connection.
 const UNUSED_URL: &str = "postgresql://postgres@127.0.0.1:1/horsies_v10r_unused";
+
+/// The record of a call is gone for a repeat only: the caller of a repeat gets
+/// that answer, also from a call that does not list it; a first copy keeps its
+/// own list.
+#[test]
+fn only_a_repeat_adds_the_answer_that_its_record_is_gone() {
+    let listed: &'static [RefusalCode] = &[RefusalCode::OutcomeUnknown];
+
+    assert_eq!(*refusals_of_copy(CallCopy::First, listed), *listed);
+    assert_eq!(
+        *refusals_of_copy(CallCopy::Repeat, listed),
+        [RefusalCode::OutcomeUnknown, RefusalCode::OutcomeUnknowable]
+    );
+}
 
 fn scripted_connection() -> Connected {
     Connected::new(
@@ -85,6 +100,21 @@ fn lost_reply() -> Failure {
     )
 }
 
+/// The refusal of a database that takes no write now.
+fn read_only() -> Failure {
+    Failure::refused(
+        RefusalKind::Deploy(DeployCode::DatabaseReadOnly),
+        "scripted read-only database",
+    )
+}
+
+/// The answer of a call that may have written.
+fn outcome_unknown() -> RefusalKind {
+    RefusalKind::OutcomeUnknown {
+        lost_call: record(),
+    }
+}
+
 /// A bound of `bound` and the counts that its call writes.
 struct Bounded {
     bound: GiveUpAfter,
@@ -111,7 +141,7 @@ fn bound(milliseconds: u32) -> Bounded {
 // ---- The judgement of one try ----
 
 fn judged(failure: Failure, ran: CallCopy, reach: WriteReach) -> Judged<u32> {
-    judge(Applied::Failed(failure), ran, reach)
+    judge(Applied::Failed(failure), ran, reach, CallCopy::First)
 }
 
 fn again_of(judged: Judged<u32>) -> Again {
@@ -127,7 +157,12 @@ fn an_answer_and_a_crash_finish_the_call() {
         Applied::Answered(1_u32),
         Applied::Crashed(CrashPoint::AfterSendCommit),
     ] {
-        let judged = judge(applied, CallCopy::First, WriteReach::NothingWritten);
+        let judged = judge(
+            applied,
+            CallCopy::First,
+            WriteReach::NothingWritten,
+            CallCopy::First,
+        );
         assert!(matches!(judged, Judged::Finished(_)), "{judged:?}");
     }
 }
@@ -144,6 +179,25 @@ fn a_transient_fault_runs_the_same_copy_again_and_keeps_the_reach() {
             (ran, reach, RepairEvent::TransientRetried)
         );
     }
+}
+
+#[test]
+fn a_database_that_refuses_a_try_ends_the_call_only_when_no_earlier_try_may_have_written() {
+    let again = again_of(judged(
+        read_only(),
+        CallCopy::Repeat,
+        WriteReach::MayHaveWritten,
+    ));
+    assert_eq!(
+        (again.copy, again.reach, again.event),
+        (
+            CallCopy::Repeat,
+            WriteReach::MayHaveWritten,
+            RepairEvent::TransientRetried
+        )
+    );
+    let first = judged(read_only(), CallCopy::First, WriteReach::NothingWritten);
+    assert!(matches!(first, Judged::Finished(_)), "{first:?}");
 }
 
 #[test]
@@ -171,6 +225,25 @@ fn a_lost_reply_of_a_call_with_the_same_call_again_runs_the_first_copy() {
         (again.copy, again.reach, again.event),
         (
             CallCopy::First,
+            WriteReach::MayHaveWritten,
+            RepairEvent::LostReplyCalledAgain
+        )
+    );
+}
+
+#[test]
+fn a_lost_reply_of_a_keyed_call_whose_key_can_name_another_run_runs_the_repeat_copy() {
+    let failure = Failure::refused(RefusalKind::OutcomeUnknownCallAgain, "lost");
+    let again = again_of(judge(
+        Applied::Failed(failure),
+        CallCopy::First,
+        WriteReach::NothingWritten,
+        CallCopy::Repeat,
+    ));
+    assert_eq!(
+        (again.copy, again.reach, again.event),
+        (
+            CallCopy::Repeat,
             WriteReach::MayHaveWritten,
             RepairEvent::LostReplyCalledAgain
         )
@@ -257,6 +330,7 @@ struct Sequence {
     replies: Arc<Mutex<VecDeque<Reply>>>,
     copies: Arc<Mutex<Vec<CallCopy>>>,
     repair: LostReplyRepair,
+    earlier: EarlierCall,
 }
 
 impl Sequence {
@@ -265,6 +339,7 @@ impl Sequence {
             replies: Arc::new(Mutex::new(replies.into())),
             copies: Arc::new(Mutex::new(Vec::new())),
             repair,
+            earlier: EarlierCall::NoneNamed,
         }
     }
 
@@ -290,9 +365,11 @@ impl CoreOperation for Sequence {
     const CALL: CallName = CallName::Send;
     const REFUSALS: &'static [RefusalCode] = &[
         RefusalCode::DatabaseConnectionLost,
+        RefusalCode::DatabaseReadOnly,
         RefusalCode::OutcomeUnknown,
         RefusalCode::OutcomeUnknownCallAgain,
         RefusalCode::KeyConflict,
+        RefusalCode::RepeatRefusedFirstCallNotCommitted,
     ];
     type Answer = u32;
 
@@ -302,6 +379,10 @@ impl CoreOperation for Sequence {
 
     fn lost_reply(&self) -> LostReplyRepair {
         self.repair.clone()
+    }
+
+    fn earlier_call(&self) -> EarlierCall {
+        self.earlier.clone()
     }
 
     fn apply<'a>(self, _on: &'a Connected, mode: CallMode) -> OperationFuture<'a, u32> {
@@ -331,6 +412,14 @@ async fn run(op: Sequence, within: &CallBound<'_>) -> Result<u32, Refusal> {
 
 fn creating(replies: Vec<Reply>) -> Sequence {
     Sequence::new(LostReplyRepair::Repeat(record()), replies)
+}
+
+/// A call that repeats the lost call of [`record`].
+fn repeating(replies: Vec<Reply>) -> Sequence {
+    Sequence {
+        earlier: EarlierCall::LostItsReply(record()),
+        ..creating(replies)
+    }
 }
 
 #[tokio::test(start_paused = true)]
@@ -405,6 +494,86 @@ async fn the_bound_passed_after_a_lost_reply_of_an_unkeyed_call_answers_its_text
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_read_only_database_after_a_lost_reply_answers_that_the_outcome_is_unknown_with_the_fault(
+) {
+    let op = creating(vec![Reply::Fail(lost_reply()), Reply::Fail(read_only())]);
+    let within = bound(200);
+    let refusal = run(op.clone(), &within.call())
+        .await
+        .expect_err("the bound passes");
+    assert_eq!(refusal.kind, outcome_unknown());
+    assert_eq!(
+        refusal.detail.as_str(),
+        "scripted lost reply; the last try met DATABASE_READ_ONLY: scripted read-only database"
+    );
+    assert!(op.copies().len() > 2, "the bound allowed another repeat");
+    assert_eq!(within.counts.snapshot().gave_up_outcome_unknown, 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_database_that_takes_writes_again_inside_the_bound_answers_the_repeat() {
+    let op = creating(vec![
+        Reply::Fail(lost_reply()),
+        Reply::Fail(read_only()),
+        Reply::Answer(8),
+    ]);
+    let within = bound(5_000);
+    assert_eq!(run(op.clone(), &within.call()).await, Ok(8));
+    assert_eq!(
+        op.copies(),
+        vec![CallCopy::First, CallCopy::Repeat, CallCopy::Repeat]
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_read_only_database_at_the_first_try_is_answered_after_one_try() {
+    let op = creating(vec![Reply::Fail(read_only())]);
+    let within = bound(5_000);
+    let refusal = run(op.clone(), &within.call()).await.expect_err("refused");
+    assert_eq!(
+        refusal.kind,
+        RefusalKind::Deploy(DeployCode::DatabaseReadOnly)
+    );
+    assert_eq!(op.copies(), vec![CallCopy::First]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repeat_that_meets_only_database_faults_answers_that_its_lost_call_is_unknown() {
+    for fault in [transient(), read_only()] {
+        let within = bound(200);
+        let refusal = run(repeating(vec![Reply::Fail(fault)]), &within.call())
+            .await
+            .expect_err("the bound passes");
+        assert_eq!(refusal.kind, outcome_unknown());
+        let counts = within.counts.snapshot();
+        assert_eq!(
+            (
+                counts.gave_up_outcome_unknown,
+                counts.gave_up_nothing_written
+            ),
+            (1, 0)
+        );
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_repeat_that_looked_for_its_lost_call_answers_what_it_found() {
+    for found in [
+        RefusalKind::KeyConflict { existing: run_id() },
+        RefusalKind::RepeatRefusedFirstCallNotCommitted,
+    ] {
+        let op = repeating(vec![
+            Reply::Fail(transient()),
+            Reply::Fail(Failure::refused(found.clone(), "looked for the lost call")),
+        ]);
+        let within = bound(5_000);
+        let refusal = run(op.clone(), &within.call()).await.expect_err("refused");
+        assert_eq!(refusal.kind, found);
+        assert_eq!(op.copies().len(), 2);
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn the_bound_passed_after_a_lost_reply_of_a_keyed_call_answers_the_same_call_again() {
     let lost = Failure::refused(RefusalKind::OutcomeUnknownCallAgain, "lost");
     let op = Sequence::new(
@@ -450,6 +619,175 @@ async fn a_read_retries_a_transient_fault_inside_the_bound_and_a_bound_of_zero_i
         RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
     );
     assert_eq!(once.copies().len(), 1);
+}
+
+// ---- An outside wait ----
+
+/// What one try of a scripted wait does, one for each try.
+#[derive(Debug, Clone, Copy)]
+enum WaitStep {
+    /// The wait reads well for this long, then a read meets a fault.
+    FaultAfterGoodReadsFor(Duration),
+    /// The first read meets a fault after this long.
+    FaultAfter(Duration),
+    /// The wait reads well up to its bound.
+    TimesOut,
+}
+
+/// A wait of `max_wait` that does what its steps say. The answer is the length
+/// that its last try waited, in milliseconds.
+#[derive(Clone)]
+struct ScriptedWait {
+    max_wait: Duration,
+    steps: Arc<Mutex<VecDeque<WaitStep>>>,
+}
+
+impl ScriptedWait {
+    fn new(max_wait: Duration, steps: Vec<WaitStep>) -> Self {
+        Self {
+            max_wait,
+            steps: Arc::new(Mutex::new(steps.into())),
+        }
+    }
+
+    async fn run_try(self, wait_try: WaitTry) -> Result<u128, Failure> {
+        let step = self
+            .steps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .expect("a script has a step for each try");
+        match step {
+            WaitStep::FaultAfterGoodReadsFor(length) => {
+                sleep(length).await;
+                wait_try.good_reads.note();
+                Err(transient())
+            }
+            WaitStep::FaultAfter(length) => {
+                sleep(length).await;
+                Err(transient())
+            }
+            WaitStep::TimesOut => {
+                wait_try.good_reads.note();
+                sleep(wait_try.left).await;
+                Ok(wait_try.left.as_millis())
+            }
+        }
+    }
+}
+
+impl sealed::Sealed for ScriptedWait {}
+
+impl CoreOperation for ScriptedWait {
+    const CALL: CallName = CallName::Wait;
+    const REFUSALS: &'static [RefusalCode] = &[RefusalCode::DatabaseConnectionLost];
+    type Answer = u128;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(run_id())
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn outside_wait(&self) -> OutsideWait {
+        OutsideWait::AtMost(self.max_wait)
+    }
+
+    fn apply_try_of_wait<'a>(
+        self,
+        _on: &'a Connected,
+        _mode: CallMode,
+        wait_try: WaitTry,
+    ) -> OperationFuture<'a, u128> {
+        Box::pin(self.run_try(wait_try))
+    }
+
+    fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, u128> {
+        let wait_try = WaitTry::alone(self.max_wait);
+        self.apply_try_of_wait(on, mode, wait_try)
+    }
+}
+
+/// Asserts that a call took `length`: a timer of the runtime can end some
+/// milliseconds late.
+fn assert_ends_at(took: Duration, length: Duration) {
+    assert!(
+        took >= length && took < length + Duration::from_millis(20),
+        "{took:?} is not {length:?}"
+    );
+}
+
+/// The answer of the wait `op`, and how long its call took.
+async fn waited(op: ScriptedWait, within: &Bounded) -> (Result<u128, Refusal>, Duration) {
+    let started = Instant::now();
+    let answer = dispatch_within_bound(
+        &scripted_connection(),
+        op,
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+        &within.call(),
+    )
+    .await;
+    (answer, started.elapsed())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_that_met_a_fault_near_its_bound_still_ends_at_its_bound() {
+    let max_wait = Duration::from_secs(5);
+    let op = ScriptedWait::new(
+        max_wait,
+        vec![
+            WaitStep::FaultAfterGoodReadsFor(Duration::from_millis(4_800)),
+            WaitStep::TimesOut,
+        ],
+    );
+
+    let (answer, took) = waited(op, &bound(5_000)).await;
+
+    assert!(answer.is_ok_and(|left| left <= 200), "a rest of the bound");
+    assert_ends_at(took, max_wait);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_wait_tries_each_fault_after_a_good_read_again() {
+    let minute = Duration::from_secs(60);
+    let op = ScriptedWait::new(
+        10 * minute,
+        vec![
+            WaitStep::FaultAfterGoodReadsFor(3 * minute),
+            WaitStep::FaultAfter(Duration::from_secs(2)),
+            WaitStep::FaultAfterGoodReadsFor(3 * minute),
+            WaitStep::TimesOut,
+        ],
+    );
+
+    let (answer, took) = waited(op, &bound(5_000)).await;
+
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_ends_at(took, 10 * minute);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_gives_up_after_its_bound_from_the_first_fault_after_the_last_good_read() {
+    let minute = Duration::from_secs(60);
+    let mut steps = vec![WaitStep::FaultAfterGoodReadsFor(3 * minute)];
+    steps.extend([WaitStep::FaultAfter(Duration::from_secs(2)); 4]);
+    let op = ScriptedWait::new(10 * minute, steps);
+
+    let (answer, took) = waited(op, &bound(5_000)).await;
+
+    assert_eq!(
+        answer.expect_err("the database stays away").kind,
+        RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
+    );
+    let after_the_last_good_read = took - 3 * minute;
+    assert!(
+        after_the_last_good_read >= Duration::from_secs(5)
+            && after_the_last_good_read < Duration::from_secs(8),
+        "{after_the_last_good_read:?}"
+    );
 }
 
 #[tokio::test(start_paused = true)]
@@ -748,5 +1086,273 @@ async fn a_signal_with_a_dedup_key_whose_reply_is_lost_after_the_commit_is_calle
     );
     assert_eq!(script.tries(), 2);
     assert_eq!(counts.snapshot().lost_reply_called_again, 1);
+    h.teardown().await;
+}
+
+/// A [`FaultScript`] that ends a workflow run after a try that failed, before
+/// the next try: the run of a lost call can end while the call waits.
+struct EndsARunAfterTheLostTry {
+    script: Arc<FaultScript>,
+    url: String,
+    run: Uuid,
+    retention_class_id: i16,
+}
+
+impl sealed::Sealed for EndsARunAfterTheLostTry {}
+
+impl TestFaultHooks for EndsARunAfterTheLostTry {
+    fn guard_crash<'a>(
+        &'a self,
+        apply: OperationFuture<'a, AnyAnswer>,
+    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        Box::pin(async move {
+            let tried = self.script.guard_crash(apply).await;
+            if tried.is_err() {
+                let client = crate::test_support::connect(&self.url).await;
+                let _ended = client
+                    .query_one(
+                        "SELECT write_status FROM horsies.horsies_end_workflow_run($1, $2, 7::smallint)",
+                        &[&self.run, &self.retention_class_id],
+                    )
+                    .await
+                    .expect("end the run");
+            }
+            tried
+        })
+    }
+
+    fn take_lost_reply(&self, call: CallName) -> LostReplyArm {
+        self.script.take_lost_reply(call)
+    }
+
+    fn recover_after_crash(&self, point: CrashPoint) -> RecoveryFuture<'_> {
+        self.script.recover_after_crash(point)
+    }
+}
+
+/// A signal-or-start of `dur.repair` with one key for every call, whose window
+/// ends with the run, and with the dedup key `dedup_key`.
+fn keyed_signal_or_start(
+    retention_class_id: i16,
+    dedup_key: &str,
+) -> crate::operations::sends::signals::SignalOrStartWorkflow {
+    use crate::operations::sends::signals::SignalOrStartWorkflow;
+    use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalOrStartRequest};
+    use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+    let mut item =
+        WorkflowStartItem::new("dur.repair", Some(1), retention_class_id, b"{}".to_vec());
+    item.once = Some(crate::core::SendOnce::new("repair-sos", 0).expect("a key"));
+    let request = SignalOrStartRequest {
+        start: prepare_workflow_start(&item, &Default::default()).expect("a start"),
+        signal_name: "approval".to_owned(),
+        payload: b"\"yes\"".to_vec(),
+        match_key: SignalMatchKey::NoKey,
+        dedup: SignalDedup::ByKey(dedup_key.to_owned()),
+    };
+    SignalOrStartWorkflow::prepare(request, WorkflowForm::DurableFunction).expect("a valid call")
+}
+
+/// The signal of the lost call is in the run that the key named then. The run
+/// ends before the next try, so the key lets a call start a new run.
+#[tokio::test]
+async fn a_signal_or_start_with_a_dedup_key_whose_run_ends_before_it_is_called_again_is_applied_once(
+) {
+    use crate::workflow_engine::port_tests::support::{
+        GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+    };
+    use crate::workflow_engine::signals::{signal_or_start, SignalOrStartAnswer, SignalSendAnswer};
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph("dur.repair")
+    }
+    .with_signal("approval", 2);
+    let cfg = HarnessConfig::default()
+        .with_workflow(durable)
+        .observing_all_definitions();
+    let h = GraphTestHarness::new(cfg).await;
+    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let first = keyed_signal_or_start(h.workflow_class_id, "approval-1");
+    let run = first.new_run_id();
+    let started = signal_or_start(&h.pool, StatementLog::Off, None, None, first.prepared())
+        .await
+        .expect("the key is free");
+    assert!(started.started_run(run), "got {started:?}");
+    let op = keyed_signal_or_start(h.workflow_class_id, "approval-2");
+    let LostReplyRepair::Repeat(lost) = op.lost_reply() else {
+        panic!("a signal-or-start is repaired by its record");
+    };
+    let faults = FaultSeam::TestRuntime(Arc::new(EndsARunAfterTheLostTry {
+        script: FaultScript::new(vec![Step::CommitThenLoseReply], lost),
+        url: h.db.url().to_owned(),
+        run,
+        retention_class_id: h.workflow_class_id,
+    }));
+    let within = bound(10_000);
+    let answer =
+        dispatch_within_bound(&on, op, CallMode::FIRST_FROM_APP, &faults, &within.call()).await;
+    assert!(
+        matches!(
+            answer,
+            Ok(SignalOrStartAnswer::SignaledOpenRun {
+                workflow_run_id,
+                signal: SignalSendAnswer::AlreadyApplied { .. },
+                ..
+            }) if workflow_run_id == run
+        ),
+        "the lost call signaled {run}, and the call again answered {answer:?}"
+    );
+    assert_eq!(within.counts.snapshot().lost_reply_called_again, 1);
+    h.teardown().await;
+}
+
+/// A fault that ends the run of the lost call, and then starts a later run with
+/// its key by the call `later`, before the next try.
+struct MovesTheKeyAfterTheLostTry {
+    ends: EndsARunAfterTheLostTry,
+    pool: Arc<crate::db::CorePool>,
+    later: crate::operations::sends::signals::SignalOrStartWorkflow,
+}
+
+impl sealed::Sealed for MovesTheKeyAfterTheLostTry {}
+
+impl TestFaultHooks for MovesTheKeyAfterTheLostTry {
+    fn guard_crash<'a>(
+        &'a self,
+        apply: OperationFuture<'a, AnyAnswer>,
+    ) -> OperationFuture<'a, CrashOr<AnyAnswer>> {
+        Box::pin(async move {
+            let tried = self.ends.guard_crash(apply).await;
+            if tried.is_err() {
+                let call = self.later.prepared();
+                let later = crate::workflow_engine::signals::signal_or_start(
+                    &self.pool,
+                    StatementLog::Off,
+                    None,
+                    None,
+                    call,
+                )
+                .await
+                .expect("the key is free again");
+                assert!(later.started_run(call.new_run_id()), "got {later:?}");
+            }
+            tried
+        })
+    }
+
+    fn take_lost_reply(&self, call: CallName) -> LostReplyArm {
+        self.ends.take_lost_reply(call)
+    }
+
+    fn recover_after_crash(&self, point: CrashPoint) -> RecoveryFuture<'_> {
+        self.ends.recover_after_crash(point)
+    }
+}
+
+/// The signal of the lost call is in the run that the key named then. The run
+/// ends, and the key names the run of another call before the next try.
+#[tokio::test]
+async fn a_signal_or_start_whose_key_names_a_later_run_when_it_is_called_again_is_applied_once() {
+    use crate::workflow_engine::port_tests::support::{
+        GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+    };
+    use crate::workflow_engine::signals::{signal_or_start, SignalOrStartAnswer, SignalSendAnswer};
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph("dur.repair")
+    }
+    .with_signal("approval", 2);
+    let cfg = HarnessConfig::default()
+        .with_workflow(durable)
+        .observing_all_definitions();
+    let h = GraphTestHarness::new(cfg).await;
+    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let first = keyed_signal_or_start(h.workflow_class_id, "approval-1");
+    let run = first.new_run_id();
+    let started = signal_or_start(&h.pool, StatementLog::Off, None, None, first.prepared())
+        .await
+        .expect("the key is free");
+    assert!(started.started_run(run), "got {started:?}");
+    let op = keyed_signal_or_start(h.workflow_class_id, "approval-2");
+    let LostReplyRepair::Repeat(lost) = op.lost_reply() else {
+        panic!("a signal-or-start is repaired by its record");
+    };
+    let faults = FaultSeam::TestRuntime(Arc::new(MovesTheKeyAfterTheLostTry {
+        ends: EndsARunAfterTheLostTry {
+            script: FaultScript::new(vec![Step::CommitThenLoseReply], lost),
+            url: h.db.url().to_owned(),
+            run,
+            retention_class_id: h.workflow_class_id,
+        },
+        pool: Arc::clone(&h.pool),
+        later: keyed_signal_or_start(h.workflow_class_id, "approval-3"),
+    }));
+    let within = bound(10_000);
+    let answer =
+        dispatch_within_bound(&on, op, CallMode::FIRST_FROM_APP, &faults, &within.call()).await;
+    assert!(
+        matches!(
+            answer,
+            Ok(SignalOrStartAnswer::SignaledOpenRun {
+                workflow_run_id,
+                signal: SignalSendAnswer::AlreadyApplied { .. },
+                ..
+            }) if workflow_run_id == run
+        ),
+        "the lost call signaled {run}, and the call again answered {answer:?}"
+    );
+    assert_eq!(within.counts.snapshot().lost_reply_called_again, 1);
+    h.teardown().await;
+}
+
+/// The key of the lost start is kept until its run ends. The run ends before
+/// the next try: the key row still names the run, and its window passed.
+#[tokio::test]
+async fn a_keyed_start_whose_run_ends_before_it_is_called_again_answers_its_own_run() {
+    use crate::operations::sends::workflow_start::StartWorkflow;
+    use crate::workflow_engine::port_tests::support::{
+        GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
+    };
+    use crate::workflow_engine::start::{prepare_workflow_start, WorkflowStartItem};
+    use crate::workflow_engine::start_statement::StartWorkflowItemOutcome;
+    let durable = WorkflowSpecConfig {
+        form: WorkflowForm::DurableFunction,
+        ..WorkflowSpecConfig::graph("dur.repair")
+    };
+    let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(durable)).await;
+    let on = Connected::for_test_url(h.db.url(), 4).await;
+    let mut item =
+        WorkflowStartItem::new("dur.repair", Some(1), h.workflow_class_id, b"{}".to_vec());
+    item.once = Some(crate::core::SendOnce::new("repair-start", 0).expect("a key"));
+    let prepared = prepare_workflow_start(&item, &Default::default()).expect("a start");
+    let run = prepared.workflow_run_id;
+    let op =
+        StartWorkflow::of_prepared(prepared, WorkflowForm::DurableFunction).expect("a start op");
+    let LostReplyRepair::Repeat(lost) = op.lost_reply() else {
+        panic!("a start is repaired by its record");
+    };
+    let faults = FaultSeam::TestRuntime(Arc::new(EndsARunAfterTheLostTry {
+        script: FaultScript::new(vec![Step::CommitThenLoseReply], lost),
+        url: h.db.url().to_owned(),
+        run,
+        retention_class_id: h.workflow_class_id,
+    }));
+    let within = bound(10_000);
+    let bounds = within.call();
+    let called = dispatch_within_bound(&on, op, CallMode::FIRST_FROM_APP, &faults, &bounds);
+    let answer = crate::caught_future::caught(called).await;
+    let own_run = match &answer {
+        Ok(Ok(answered)) => match answered.answer.item {
+            StartWorkflowItemOutcome::Started {
+                workflow_run_id, ..
+            } => Some(workflow_run_id),
+            StartWorkflowItemOutcome::Replayed { .. } => None,
+        },
+        Ok(Err(_)) | Err(_) => None,
+    };
+    assert_eq!(
+        own_run,
+        Some(run),
+        "the lost start made {run}, and the call again gave {answer:?}"
+    );
     h.teardown().await;
 }

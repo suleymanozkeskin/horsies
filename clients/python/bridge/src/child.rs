@@ -14,7 +14,10 @@
 )]
 
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{self, Write};
+use std::mem::ManuallyDrop;
+use std::os::fd::{FromRawFd, RawFd};
+use std::os::unix::net::UnixStream;
 use std::sync::Arc;
 
 use horsies_core::host::{
@@ -174,6 +177,21 @@ fn start_child_log(output: RecordOutput) {
     }
 }
 
+/// A close-on-exec duplicate of the socket `socket_fd` to the worker. The
+/// socket stays open until the duplicate is dropped too.
+///
+/// Failure exits: the `io::Error` of a number that is no open descriptor, and
+/// of a duplicate that the OS refuses. `socket_fd` stays as it was.
+fn hold_socket(socket_fd: RawFd) -> io::Result<UnixStream> {
+    if socket_fd < 0 {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    // SAFETY: the worker gave this process the descriptor of its socket. The
+    // stream only borrows it: `ManuallyDrop` never closes it.
+    let socket = ManuallyDrop::new(unsafe { UnixStream::from_raw_fd(socket_fd) });
+    socket.try_clone()
+}
+
 /// Serve as a worker child host on the calling thread (blocking until stop or exit).
 /// Releases the GIL while the core child host runs. `log_format` is the
 /// `Telemetry.logs` of the app (`"TEXT"` or `"JSON"`): the output of the
@@ -218,7 +236,20 @@ pub fn serve_child_blocking(
         },
     };
     start_child_log(output);
-    let exit = py.detach(move || run_child_host(child_app, child_args));
+    // The worker kills a child 200 ms after the end of its socket and then
+    // reads the signal in place of the exit code. A host that ends at its boot
+    // (a start hook failed) closes the socket when it returns, so this
+    // duplicate keeps it open for the time of the drain. A socket that is not
+    // open has nothing to keep: the host names it.
+    let held_socket = hold_socket(socket_fd).ok();
+    let exit = py.detach(move || {
+        let exit = run_child_host(child_app, child_args);
+        // The caller ends the process with `os._exit`: the last records, such
+        // as the cause of a start hook that failed, reach their output first.
+        logging::drain_before_exit();
+        drop(held_socket);
+        exit
+    });
     Ok(exit.exit_code())
 }
 
@@ -292,6 +323,35 @@ mod tests {
                 .to_text()
                 .expect("a task run id has a text form")
         );
+    }
+
+    /// The worker reads the end of the socket only when the duplicate is gone
+    /// too.
+    #[test]
+    fn a_held_socket_stays_open_after_the_child_host_closed_its_own() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+
+        let (child, mut worker) = UnixStream::pair().expect("a socket pair");
+        let held = hold_socket(child.as_raw_fd()).expect("the socket is open");
+        drop(child);
+        worker
+            .set_read_timeout(Some(Duration::from_millis(50)))
+            .expect("a read timeout");
+        let mut byte = [0_u8; 1];
+        let while_held = worker.read(&mut byte);
+        assert!(
+            matches!(&while_held, Err(error) if error.kind() == io::ErrorKind::WouldBlock),
+            "{while_held:?}"
+        );
+        drop(held);
+        assert_eq!(worker.read(&mut byte).expect("the end of the socket"), 0);
+    }
+
+    #[test]
+    fn a_number_that_is_no_open_descriptor_gives_no_held_socket() {
+        assert!(hold_socket(-1).is_err());
+        assert!(hold_socket(RawFd::MAX).is_err());
     }
 
     #[test]

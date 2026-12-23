@@ -14,8 +14,9 @@
 //! run drain once more after its current drain, so the rows of a write that
 //! committed after that drain read the outbox go out with the next one. The
 //! handle pokes its pump when a write ends
-//! ([`crate::broker::pools::WriteInFlight`]), at each turn of a worker's
-//! claim loop, and when a watched caller's transaction commits. The close of
+//! ([`crate::broker::pools::WriteInFlight`]), a worker after each write that
+//! can owe a notice and once in each claim poll interval, and the pump itself
+//! when a watched caller's transaction commits. The close of
 //! a handle whose pump was poked drains once more.
 //!
 //! The watch of a caller's transaction: a send or rerun in the caller's
@@ -322,6 +323,8 @@ pub(crate) struct NoticePump {
     watch: Mutex<WatchList>,
     /// Stops the watch task at the close of the handle.
     watch_stop: CancellationToken,
+    /// Holds one permit after a poke, for [`NoticePump::next_poke`].
+    poked: Notify,
     /// Wakes [`NoticePump::stop_watch`] when the watch task ends.
     watch_done: Notify,
     counters: PumpCounters,
@@ -358,12 +361,26 @@ impl NoticePump {
             stage: Mutex::new(RunStage::Idle),
             watch: Mutex::new(WatchList::default()),
             watch_stop: CancellationToken::new(),
+            poked: Notify::new(),
             watch_done: Notify::new(),
             counters: PumpCounters::default(),
             death: PumpDeath::default(),
             #[cfg(test)]
             panic_at_next_run: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    /// Wakes the waiter of [`NoticePump::next_poke`] and starts no drain: for
+    /// a write whose process drains its own notices.
+    pub(crate) fn note_write_elsewhere(&self) {
+        self.poked.notify_one();
+    }
+
+    /// Resolves at the next poke, or at once when a poke came since the last
+    /// call returned: several pokes between two calls are one. One task waits
+    /// here at a time: a poke wakes one waiter.
+    pub(crate) async fn next_poke(&self) {
+        self.poked.notified().await;
     }
 
     /// Resolves with the text of the panic when a task of this pump
@@ -442,6 +459,7 @@ impl NoticePump {
     /// the running one drain once more. Never waits.
     pub(crate) fn poke<P: PumpPool>(owner: &Arc<P>) {
         add(&owner.pump().counters.pokes, 1);
+        owner.pump().poked.notify_one();
         let start = {
             let mut stage = lock(&owner.pump().stage);
             match *stage {

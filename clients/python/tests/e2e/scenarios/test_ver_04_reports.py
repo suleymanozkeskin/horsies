@@ -18,6 +18,7 @@ from tests.e2e.scenarios.helpers_a import check_fresh_app_reads, live_worker_id
 from tests.e2e.scenarios.helpers_h import STEP_BOUND
 from tests.e2e.scenarios.programs.common import Mode
 from tests.e2e.scenarios.programs.monthly_report import (
+    BAD_INPUT_BUILD,
     BUILD_VARIABLE,
     FOUR_SECTIONS_BUILD,
     NO_REPORT_BUILD,
@@ -167,6 +168,72 @@ async def test_ver_04_a_built_graph_keeps_its_nodes_across_a_deploy_and_an_unbui
         starts.update({('assemble', month): 1 for month in (M1, M2, M3)})
         starts.update({('ping', 'alive'): 1})
         inv.check_body_starts(url, starts)
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODES)
+async def test_ver_04_an_unreadable_builder_input_quarantines_with_record_unreadable(
+    scenario: Scenario, mode: Mode
+) -> None:
+    report = program(mode, THREE_SECTIONS_BUILD)
+    locator = f'tests.e2e.scenarios.programs.monthly_report:app_{mode.value}'
+    url = scenario.url
+    report_graph = report.monthly_report
+    assert report_graph is not None
+    # Build 1 installs the schema and registers version 1, then stops: M4 is started while no worker runs.
+    w1 = scenario.workers.start(locator, name='build1', env={BUILD_VARIABLE: str(THREE_SECTIONS_BUILD)})
+    async with open_app(report.definitions, url) as app:
+        await live_worker_id(app, w1.pid)
+        w1.terminate()
+        m4_started = await when_range_open(lambda: app.start(report_graph, Month(month='2027-02')))
+        assert isinstance(m4_started, horsies.Started), m4_started
+        m4 = m4_started.run
+        w5 = scenario.workers.start(locator, name='build5', env={BUILD_VARIABLE: str(BAD_INPUT_BUILD)})
+        await live_worker_id(app, w5.pid)
+
+        async def m4_quarantined() -> horsies.Quarantine | None:
+            st = await app.state(m4)
+            assert isinstance(st, horsies.Found), st
+            return st.value.state.quarantine if isinstance(st.value.state, horsies.WorkflowRunQuarantined) else None
+
+        m4_held = await wait_until(m4_quarantined, bound=STEP_BOUND, what='M4 quarantined by build 5')
+        # guarantee: G10p
+        assert m4_held.reason is horsies.QuarantineReason.RECORD_UNREADABLE, m4_held
+        # guarantee: G10p
+        assert await nodes_of(app, m4) == [], 'M4 built a step despite unreadable builder input'
+        cancelled = await app.cancel(m4, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='scenario end')
+        assert isinstance(cancelled, horsies.Applied), cancelled
+        assert isinstance(await app.wait(m4, max_wait=END_BOUND), horsies.NotCompleted)
+        await inv.check_no_stuck_run(app)
+
+
+@pytest.mark.e2e
+@pytest.mark.asyncio
+@pytest.mark.parametrize('mode', MODES)
+async def test_ver_04_a_build_without_the_builder_registers_no_version(
+    scenario: Scenario, mode: Mode
+) -> None:
+    report = program(mode, THREE_SECTIONS_BUILD)
+    no_report = program(mode, NO_REPORT_BUILD)
+    locator = f'tests.e2e.scenarios.programs.monthly_report:app_{mode.value}'
+    url = scenario.url
+    report_graph = report.monthly_report
+    assert report_graph is not None
+    w3 = scenario.workers.start(locator, name='build3', env={BUILD_VARIABLE: str(NO_REPORT_BUILD)})
+    async with open_app(report.definitions, url) as app, open_app(no_report.definitions, url) as app_no_report:
+        await live_worker_id(app_no_report, w3.pid)
+        reg = await app_no_report.ops.registered_workflow('ver04_monthly_report')
+        # guarantee: G10p
+        assert isinstance(reg, horsies.NotRead) or (
+            isinstance(reg, horsies.Found) and 1 not in {v.version for v in reg.value.versions}
+        ), reg
+        started = await app.start(report_graph, Month(month='2027-03'))
+        # guarantee: G10p
+        assert isinstance(started, horsies.NotStarted) and isinstance(started.reason, horsies.DeployError), started
+        # guarantee: G10p
+        assert started.reason.code is horsies.DeployCode.WORKFLOW_VERSION_NOT_REGISTERED, started
         await inv.check_no_stuck_run(app)
 
 

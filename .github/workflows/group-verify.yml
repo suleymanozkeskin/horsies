@@ -267,6 +267,17 @@ jobs:
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
         run: group-verify-step.sh fmt cargo fmt --all --check
 
+      - name: Check the generated files of the Rust client
+        id: rust-client-generated
+        if: ${{ !cancelled() && steps.ready.outcome == 'success' }}
+        run: |
+          group-verify-step.sh rust-client-generated bash -euo pipefail -c '
+            cd clients/rust
+            python3 -I scripts/gen_code_sets.py --check
+            python3 -I scripts/gen_mirror.py --check
+            python3 -I scripts/gen_blocking.py --check
+          '
+
       - name: Check the workspace with its targets
         id: workspace-check
         if: ${{ !cancelled() && steps.ready.outcome == 'success' }}

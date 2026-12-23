@@ -1,7 +1,8 @@
 //! Scenario DUR-04: price watch.
 //!
-//! Durable function `price_watch(sku)` records the time (`ctx.now`), an id (`ctx.new_id`) and a band (`ctx.record`),
-//! publishes `WATCH` 1, sends the task `quote_feed` (it publishes `QUOTE` 1, 2, 3, each after the gate `quote_go_<n>`),
+//! Durable function `price_watch(sku)` records the time (`ctx.now`), an id (`ctx.new_id`) and a band (`ctx.record`; the
+//! recorded function gives another band at each call and writes each call to the ledger), publishes `WATCH` 1, sends the
+//! task `quote_feed` (it publishes `QUOTE` 1, 2, 3; 2 and 3 after the gate `quote_go_<n>`),
 //! waits for each change of `QUOTE` (`ChangeOf.published`, with the token of the one before), starts the durable `peer`
 //! (a 2 s sleep) and waits for its state and then its end, runs the inline step `persist` with the recorded values (it
 //! stands at the gate `persist`; a lost try is repeated by the body), and publishes `WATCH` 2.
@@ -18,13 +19,18 @@ use horsies::{
     TaskSpec, Worker, WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
+use uuid::Uuid;
 
+use crate::ledger::{self, BodyAttempt};
 use crate::programs::common::{
     GATED_BODY_TIMEOUT, WORKFLOW_DEADLINE, apply, mixed_worker, start_only, wait_at_gate,
 };
 use crate::selection::Mode;
 
+/// The bands are `BAND_BASE` and the `BAND_COUNT` - 1 numbers above it: two calls of the recorded function give the same
+/// band once in a million times.
 pub const BAND_BASE: u32 = 100;
+pub const BAND_COUNT: u128 = 1_000_000;
 pub const QUOTE_COUNT: i64 = 3;
 pub const PEER_SLEEP: Duration = Duration::from_secs(2);
 pub const WAIT_WINDOW: Duration = Duration::from_secs(10 * 60);
@@ -96,6 +102,28 @@ pub struct Watch {
 
 pub fn args_key(value: &PersistIn) -> String {
     format!("{}|{}|{}", value.t0.to_rfc3339(), value.id, value.band)
+}
+
+/// The ledger key of a call of the recorded function: the sku and the band that the call gave.
+pub fn band_key(sku: &str, band: u32) -> String {
+    format!("{sku}|{band}")
+}
+
+/// The recorded function of the band: another band at each call, so a replay that calls it again, instead of reading the
+/// record, gives the body another band. (The ledger row is the test's instrument: the recorded function of an app does
+/// no I/O.)
+fn compute_band(sku: &str) -> u32 {
+    let drawn =
+        u32::try_from(Uuid::new_v4().as_u128() % BAND_COUNT).expect("a band number fits u32");
+    let band = BAND_BASE + drawn;
+    let not_an_attempt = BodyAttempt {
+        operation_key: "recorded-function".to_owned(),
+        attempt: 0,
+        fencing_token: 0,
+    };
+    ledger::record_start_blocking("band", &band_key(sku, band), &not_an_attempt)
+        .unwrap_or_else(|error| panic!("the call of the recorded function: {error}"));
+    band
 }
 
 macro_rules! async_program {
@@ -205,9 +233,9 @@ macro_rules! async_program {
                 ) -> Result<Watch, RunStop<NoError>> {
                     let t0 = ctx.now().await;
                     let id = ctx.new_id().await;
-                    let sku_len = u32::try_from(value.sku.len()).expect("the sku length fits u32");
+                    let sku = value.sku.clone();
                     let band = ctx
-                        .record(move || BAND_BASE + sku_len)
+                        .record(move || compute_band(&sku))
                         .await
                         .unwrap_or_else(|refused| panic!("record refused: {refused:?}"));
                     ctx.publish(WATCH, 1).await;

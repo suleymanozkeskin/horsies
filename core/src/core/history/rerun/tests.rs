@@ -1,10 +1,11 @@
 use chrono::Utc;
 use uuid::Uuid;
 
+use super::definition::RerunDefinition;
 use super::provenance::{disposition_of, RerunFieldDisposition};
 use super::steps::{
-    prepare_task_rerun_from_source, PrepareTaskRerunOutcome, RerunSourceSnapshot, TaskRerunError,
-    TaskRerunRefusal, TaskRerunRequest,
+    prepare_task_rerun_from_source, rerun_retention, PrepareTaskRerunOutcome, RerunRetention,
+    RerunSourceSnapshot, TaskRerunError, TaskRerunRefusal, TaskRerunRequest,
 };
 use crate::broker::schedules::ScheduleFiredBy;
 use crate::catalog::{AttemptEndedBy, RunEndKind, SeatEndCode, TaskRunStateCode};
@@ -20,6 +21,7 @@ use crate::core::value_codec::{
     ValueErased, CODEC_HEADER_CUSTOM,
 };
 use crate::feed::event::TaskRunEndCause;
+use crate::workflow_engine::limit_keying::RegisteredRunLimit;
 
 struct TagXorCodec(u8);
 
@@ -121,6 +123,16 @@ pub(super) fn sample_end(run: &TaskRunRecord, outcome: RunEndKind) -> TaskRunEnd
     }
 }
 
+/// The registration of the task of a test source, with the run limit
+/// `run_limit`.
+pub(super) fn sample_definition(run_limit: Option<RegisteredRunLimit>) -> Box<RerunDefinition> {
+    Box::new(RerunDefinition {
+        queue_priority: 60,
+        max_attempts: 5,
+        run_limit,
+    })
+}
+
 /// The provenance table classifies every column of `horsies_task_runs`, and
 /// each of its fields is a column of `horsies_task_runs` or of
 /// `horsies_attempt_queue`: a column that a migration adds or removes shows
@@ -164,6 +176,44 @@ async fn the_provenance_table_matches_the_columns_of_the_schema() {
         .filter(|field| !task_runs.contains(*field) && !attempt_queue.contains(*field))
         .collect();
     assert!(unknown.is_empty(), "fields that are no column: {unknown:?}");
+}
+
+/// The new run of a rerun has no workflow run, so the class of a workflow run
+/// cannot hold it.
+#[test]
+fn a_rerun_of_a_failed_step_run_or_hook_run_takes_the_class_of_its_task_and_any_other_its_source() {
+    for origin in TaskRunOrigin::ALL {
+        let source = sample_run(origin, None);
+        let of_source = RerunRetention::OfSource(source.retention_class_id);
+        let expected = match origin {
+            TaskRunOrigin::WorkflowStep | TaskRunOrigin::StepHook | TaskRunOrigin::RunHook => {
+                RerunRetention::OfTask
+            }
+            TaskRunOrigin::Send
+            | TaskRunOrigin::ScheduleFire
+            | TaskRunOrigin::Rerun
+            | TaskRunOrigin::SentByDurableFunction
+            | TaskRunOrigin::SentByTaskRun => of_source,
+        };
+        for outcome in [
+            RunEndKind::Failed,
+            RunEndKind::Cancelled,
+            RunEndKind::DeadlinePassed,
+        ] {
+            assert_eq!(
+                rerun_retention(&source, Some(outcome)),
+                expected,
+                "the rerun of a run of {origin:?} that ended as {outcome:?}"
+            );
+        }
+        for refused in [Some(RunEndKind::Completed), None] {
+            assert_eq!(
+                rerun_retention(&source, refused),
+                of_source,
+                "the state of the source refuses the rerun of a run of {origin:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -231,13 +281,10 @@ fn prepare_refuses_live_completed_absent_and_erased_source() {
     );
 
     let run = sample_run(TaskRunOrigin::Send, None);
-    let end_ok = sample_end(&run, RunEndKind::Completed);
     let completed = prepare_task_rerun_from_source(
         &req,
-        RerunSourceSnapshot::Ended {
-            run: Box::new(run.clone()),
-            end: Box::new(end_ok),
-            decoded_input: Some(DecodedValue::Decoded(b"{}".to_vec())),
+        RerunSourceSnapshot::Completed {
+            source_task_run_id: run.task_run_id,
         },
         &cfg,
     )
@@ -260,6 +307,7 @@ fn prepare_refuses_live_completed_absent_and_erased_source() {
             run: Box::new(run.clone()),
             end: Box::new(end_fail),
             decoded_input: Some(DecodedValue::Erased(erased)),
+            definition: sample_definition(None),
         },
         &cfg,
     )
@@ -295,6 +343,7 @@ fn prepare_preserves_chain_root_reframes_codec_and_never_copies_source_trace() {
             run: Box::new(run.clone()),
             end: Box::new(end),
             decoded_input: Some(DecodedValue::Decoded(b"{\"order\":7}".to_vec())),
+            definition: sample_definition(None),
         },
         &cfg,
     )
@@ -305,8 +354,10 @@ fn prepare_preserves_chain_root_reframes_codec_and_never_copies_source_trace() {
     };
     assert_eq!(prepared.lineage.rerun_of_task_run_id, run.task_run_id);
     assert_eq!(prepared.lineage.rerun_root_task_run_id, original_root);
-    assert_eq!(prepared.send.priority, 42);
-    assert_eq!(prepared.send.max_attempts, 3);
+    // The source has the priority 42 and 3 attempts: the task registers others now.
+    assert_eq!(prepared.send.priority, 60);
+    assert_eq!(prepared.send.max_attempts, 5);
+    assert_eq!(prepared.send.queue_override, None);
     assert_eq!(
         prepared.send.trace.as_ref().map(|t| t.trace_id),
         Some(caller_trace_id)
@@ -337,6 +388,7 @@ fn prepare_preserves_chain_root_reframes_codec_and_never_copies_source_trace() {
             run: Box::new(run.clone()),
             end: Box::new(sample_end(&run, RunEndKind::Cancelled)),
             decoded_input: Some(DecodedValue::Decoded(b"{}".to_vec())),
+            definition: sample_definition(None),
         },
         &cfg,
     )
@@ -366,6 +418,7 @@ fn prepare_supports_workflow_step_and_hook_origins_and_validates_reason_bounds()
                 run: Box::new(run.clone()),
                 end: Box::new(end),
                 decoded_input: None,
+                definition: sample_definition(None),
             },
             &cfg,
         )

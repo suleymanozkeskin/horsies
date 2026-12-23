@@ -4,17 +4,18 @@
 //! A host program that runs task code on an event loop of its own (for
 //! example a JavaScript event loop) gives the child a [`HostLoop`]. A timer
 //! of that loop calls [`HostLoop::turned`] every [`HOST_LOOP_TURN_TICK`],
-//! and the host marks the run whose code the loop runs now
-//! ([`HostLoop::hold`], [`HostLoop::release`]). The core knows no host
-//! language: a host loop is a loop with turns and a holder mark.
+//! and the host marks the run, or the wake-up, whose code the loop runs now
+//! ([`HostLoop::hold`], [`HostLoop::hold_wake_up`], [`HostLoop::release`]).
+//! The core knows no host language: a host loop is a loop with turns and a
+//! holder mark.
 //!
 //! The watch thread of the child reads the loop at each pass. When the loop
 //! has not turned for `LOOP_BLOCK_LIMIT`, the child sends one `loop_blocked`
 //! frame, and the parent kills the child at once; the watch sends no later
-//! frame for the loop. The culprit is the held run only when every sample of
-//! the block saw it: a sample counts once the loop has not turned for
-//! [`CULPRIT_SAMPLE_AFTER`], and the read at the report is a sample too.
-//! Samples that saw two runs, or no held run, give an unknown culprit.
+//! frame for the loop. The culprit is the held run or wake-up only when every
+//! sample of the block saw it: a sample counts once the loop has not turned
+//! for [`CULPRIT_SAMPLE_AFTER`], and the read at the report is a sample too.
+//! Samples that saw two holders, or none, give an unknown culprit.
 //!
 //! Time that the host spends on the end path of a returned result is not
 //! charged to the block: the encode, the read-back and the copy of the
@@ -34,6 +35,12 @@
 //! that receives a message from another thread of the host, is outside every
 //! span and counts toward the block.
 //!
+//! Time in which this process stood still is no block: its container or its
+//! host was paused, or it got no processor. The loop could not turn then, and
+//! the watch thread did not run either. A pass that comes
+//! [`STOOD_STILL_AFTER`] or more after the pass before it starts the block
+//! again ([`WatchPasses`]). The poll watch follows the same rule.
+//!
 //! The watch runs in a shared async child, next to the poll watch of its
 //! Rust futures, and in a shared thread child, for its main thread. An
 //! isolated child has no watch: the parent holds the deadline.
@@ -46,8 +53,7 @@
 //!   the last turn.
 //! - In a shared async child the poll watch of the Rust futures and this
 //!   watch can each send a `loop_blocked` frame in the same pass. The parent
-//!   kills the child at the first frame and takes no action at the second
-//!   (`AlreadyKilled`).
+//!   kills the child at the first frame and takes no action at the second.
 
 use std::fmt;
 #[cfg(test)]
@@ -58,7 +64,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::run_work::millis_since;
-use crate::worker::executor::protocol::LOOP_BLOCK_LIMIT;
+use crate::worker::executor::protocol::{LOOP_BLOCK_LIMIT, STOOD_STILL_AFTER};
 
 /// How often the host's timer records a turn of its loop (Python
 /// `LOOP_TURN_TICK_S`). The timer also wakes an idle loop.
@@ -88,11 +94,14 @@ pub enum EventLoopWatch {
     Host(Arc<HostLoop>),
 }
 
-/// The run whose code a host loop runs now.
+/// The run or the wake-up whose code a host loop runs now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LoopHolder {
     NoRun,
+    /// The run of this task.
     Run(Uuid),
+    /// The wake-up of this workflow run.
+    WakeUp(Uuid),
 }
 
 /// The most spans that a host loop holds open at once. A user callback
@@ -363,7 +372,15 @@ impl HostLoop {
         self.lock_record().holder = LoopHolder::Run(task_id);
     }
 
-    /// The loop runs code of no run now.
+    /// The loop runs code of the wake-up of the workflow run
+    /// `workflow_run_id` now: its durable body, an inline step or a database
+    /// step that runs inside the wake-up, or work that one of them started.
+    /// A block then names the wake-up, while it is in flight on a seat.
+    pub fn hold_wake_up(&self, workflow_run_id: Uuid) {
+        self.lock_record().holder = LoopHolder::WakeUp(workflow_run_id);
+    }
+
+    /// The loop runs code of no run and of no wake-up now.
     pub fn release(&self) {
         self.lock_record().holder = LoopHolder::NoRun;
     }
@@ -462,34 +479,46 @@ enum BlockSamples {
     NoSample,
     /// Every sample saw the run of this task.
     OneRun(Uuid),
-    /// Two samples saw different runs, or one saw no run.
-    NotOneRun,
+    /// Every sample saw the wake-up of this workflow run.
+    OneWakeUp(Uuid),
+    /// Two samples saw different holders, or one saw none.
+    NotOneHolder,
 }
 
 /// `samples` with one more sample, `holder`. Pure.
 fn with_sample(samples: BlockSamples, holder: LoopHolder) -> BlockSamples {
-    match (samples, holder) {
-        (_, LoopHolder::NoRun) => BlockSamples::NotOneRun,
-        (BlockSamples::NoSample, LoopHolder::Run(task_id)) => BlockSamples::OneRun(task_id),
-        (BlockSamples::OneRun(seen), LoopHolder::Run(task_id)) if seen == task_id => samples,
-        (BlockSamples::OneRun(_) | BlockSamples::NotOneRun, LoopHolder::Run(_)) => {
-            BlockSamples::NotOneRun
+    let alone = match holder {
+        LoopHolder::NoRun => BlockSamples::NotOneHolder,
+        LoopHolder::Run(task_id) => BlockSamples::OneRun(task_id),
+        LoopHolder::WakeUp(workflow_run_id) => BlockSamples::OneWakeUp(workflow_run_id),
+    };
+    match samples {
+        BlockSamples::NoSample => alone,
+        BlockSamples::OneRun(_) | BlockSamples::OneWakeUp(_) | BlockSamples::NotOneHolder => {
+            match samples == alone {
+                true => samples,
+                false => BlockSamples::NotOneHolder,
+            }
         }
     }
 }
 
-/// The run that held a blocked host loop, as its samples name it.
+/// The run or the wake-up that held a blocked host loop, as its samples name
+/// it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HostCulprit {
     /// Every sample saw the run of this task.
     Run(Uuid),
+    /// Every sample saw the wake-up of this workflow run.
+    WakeUp(Uuid),
     Unknown,
 }
 
 fn culprit_of(samples: BlockSamples) -> HostCulprit {
     match samples {
         BlockSamples::OneRun(task_id) => HostCulprit::Run(task_id),
-        BlockSamples::NoSample | BlockSamples::NotOneRun => HostCulprit::Unknown,
+        BlockSamples::OneWakeUp(workflow_run_id) => HostCulprit::WakeUp(workflow_run_id),
+        BlockSamples::NoSample | BlockSamples::NotOneHolder => HostCulprit::Unknown,
     }
 }
 
@@ -533,13 +562,80 @@ fn stage_of(blocked_ms: u64) -> BlockStage {
     }
 }
 
+/// The passes of the watch thread of a child, on one clock in milliseconds.
+/// Pure: the thread gives the time of each pass.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct WatchPasses {
+    last_ms: u64,
+    /// No block counts from before this time: the start of the watch, or the
+    /// last pass that found that this process had stood still.
+    count_from_ms: u64,
+}
+
+impl WatchPasses {
+    /// The passes of a watch that starts at `now_ms`.
+    pub(super) const fn starting_at(now_ms: u64) -> Self {
+        Self {
+            last_ms: now_ms,
+            count_from_ms: now_ms,
+        }
+    }
+
+    /// Notes a pass at `now_ms`, and gives the time from which a block counts
+    /// at this pass. The thread only sleeps between two passes, so a pass that
+    /// comes [`STOOD_STILL_AFTER`] or more after the pass before it means that
+    /// this process stood still: a block counts from this pass.
+    pub(super) fn count_from(&mut self, now_ms: u64) -> u64 {
+        let since_last_ms = now_ms.saturating_sub(self.last_ms);
+        let stood_still_after_ms = u64::try_from(STOOD_STILL_AFTER.as_millis()).unwrap_or(u64::MAX);
+        self.last_ms = now_ms;
+        if since_last_ms >= stood_still_after_ms {
+            self.count_from_ms = now_ms;
+        }
+        self.count_from_ms
+    }
+}
+
+/// From when a block counts, when no later turn starts a new one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct CountFrom {
+    at_ms: u64,
+    /// The last turn before `at_ms`, and the end-path time that was spent
+    /// since that turn and before `at_ms`.
+    turn_ms: u64,
+    excluded_ms: u64,
+}
+
+impl CountFrom {
+    /// Milliseconds that the block of `read` charges, counted from this time
+    /// or from a later turn. Pure.
+    fn charged_ms(&self, read: &LoopRead) -> u64 {
+        let excluded_before_ms = match read.last_turn_ms == self.turn_ms {
+            true => self.excluded_ms,
+            false => 0,
+        };
+        let counted = LoopRead {
+            excluded_ms: read.excluded_ms.saturating_sub(excluded_before_ms),
+            ..*read
+        };
+        counted.charged_ms(self.turn_of(read))
+    }
+
+    /// The turn that the block of `read` follows: its last turn, or this time
+    /// when it is later. Pure.
+    fn turn_of(&self, read: &LoopRead) -> u64 {
+        read.last_turn_ms.max(self.at_ms)
+    }
+}
+
 /// The state of the watch of one host loop between its passes. Pure: each
 /// pass takes one read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct LoopWatchState {
-    /// The time the watch started: a turn before it counts as a turn then,
-    /// so a loop that the boot held (a start hook) is not blocked at once.
-    started_ms: u64,
+    /// The start of the watch: a turn before it counts as a turn then, so a
+    /// loop that the boot held (a start hook) is not blocked at once. Later,
+    /// the last pass after this process stood still.
+    count_from: CountFrom,
     /// The turn that the current block follows.
     block_after_ms: u64,
     samples: BlockSamples,
@@ -549,10 +645,26 @@ pub(super) struct LoopWatchState {
 impl LoopWatchState {
     fn new(started_ms: u64) -> Self {
         Self {
-            started_ms,
+            count_from: CountFrom {
+                at_ms: started_ms,
+                turn_ms: started_ms,
+                excluded_ms: 0,
+            },
             block_after_ms: started_ms,
             samples: BlockSamples::NoSample,
             report: Report::NotSent,
+        }
+    }
+
+    /// Counts a block from `at_ms` at the earliest, when that is later than
+    /// before; `read` is the read of the pass at that time.
+    fn count_block_from(&mut self, at_ms: u64, read: &LoopRead) {
+        if at_ms > self.count_from.at_ms {
+            self.count_from = CountFrom {
+                at_ms,
+                turn_ms: read.last_turn_ms,
+                excluded_ms: read.excluded_ms,
+            };
         }
     }
 
@@ -568,8 +680,8 @@ impl LoopWatchState {
             Report::Sent => return HostPass::NoReport,
             Report::NotSent => {}
         }
-        let turn = read.last_turn_ms.max(self.started_ms);
-        let blocked_ms = read.charged_ms(turn);
+        let turn = self.count_from.turn_of(&read);
+        let blocked_ms = self.count_from.charged_ms(&read);
         let stage = stage_of(blocked_ms);
         match stage {
             BlockStage::Turning => return HostPass::NoReport,
@@ -608,8 +720,12 @@ impl HostLoopWatched {
         match self {
             Self::NotWatched => HostWatch::NotWatched,
             Self::Watched(host) => {
-                let state = LoopWatchState::new(host.now_ms());
-                HostWatch::Watching { host, state }
+                let started_ms = host.now_ms();
+                HostWatch::Watching {
+                    host,
+                    passes: WatchPasses::starting_at(started_ms),
+                    state: LoopWatchState::new(started_ms),
+                }
             }
         }
     }
@@ -620,6 +736,7 @@ pub(super) enum HostWatch {
     NotWatched,
     Watching {
         host: Arc<HostLoop>,
+        passes: WatchPasses,
         state: LoopWatchState,
     },
 }
@@ -629,7 +746,15 @@ impl HostWatch {
     pub(super) fn pass(&mut self) -> HostPass {
         match self {
             Self::NotWatched => HostPass::NoReport,
-            Self::Watching { host, state } => state.pass(host.read()),
+            Self::Watching {
+                host,
+                passes,
+                state,
+            } => {
+                let read = host.read();
+                state.count_block_from(passes.count_from(read.now_ms), &read);
+                state.pass(read)
+            }
         }
     }
 }
@@ -738,6 +863,33 @@ mod tests {
                 }
             )]
         );
+    }
+
+    /// No turn for 5 s with one held wake-up in every sample: the report names
+    /// the wake-up. A run and a wake-up in one block, also with the same id,
+    /// give an unknown culprit.
+    #[test]
+    fn a_block_held_by_one_wake_up_names_it() {
+        let held_by_wake_up = passes(0, LIMIT_MS, |_| LoopHolder::WakeUp(run(1)));
+        let held_by_both = passes(0, LIMIT_MS, |now_ms| match now_ms < 2_500 {
+            true => LoopHolder::WakeUp(run(1)),
+            false => LoopHolder::Run(run(1)),
+        });
+        for (reports, culprit) in [
+            (held_by_wake_up, HostCulprit::WakeUp(run(1))),
+            (held_by_both, HostCulprit::Unknown),
+        ] {
+            assert_eq!(
+                reports,
+                vec![(
+                    LIMIT_MS,
+                    HostPass::Blocked {
+                        blocked_ms: LIMIT_MS,
+                        culprit,
+                    }
+                )]
+            );
+        }
     }
 
     /// Samples with no held run (code that belongs to no run, such as the
@@ -918,13 +1070,15 @@ mod tests {
         assert_eq!(watch.pass(), HostPass::NoReport);
     }
 
-    /// The holder mark of a real loop: a held run, then no run.
+    /// The holder mark of a real loop: a held run, a held wake-up, then no run.
     #[test]
-    fn the_holder_mark_names_the_held_run_until_its_release() {
+    fn the_holder_mark_names_the_held_run_or_wake_up_until_its_release() {
         let host = HostLoop::new();
         assert_eq!(host.read().holder, LoopHolder::NoRun);
         host.hold(run(3));
         assert_eq!(host.read().holder, LoopHolder::Run(run(3)));
+        host.hold_wake_up(run(4));
+        assert_eq!(host.read().holder, LoopHolder::WakeUp(run(4)));
         host.release();
         assert_eq!(host.read().holder, LoopHolder::NoRun);
     }
@@ -1302,6 +1456,81 @@ mod tests {
         host.turned().expect("no span is open");
         advance(&now_ms, 5_000);
         assert_eq!(pass_over(&mut state, &host), blocked(5_000, 1));
+    }
+
+    /// The watch of a loop on a clock that the test sets, at the time 0.
+    fn manual_watch() -> (Arc<HostLoop>, Arc<AtomicU64>, HostWatch) {
+        let (host, now_ms) = manual_loop();
+        let host = Arc::new(host);
+        let watch = HostLoopWatched::Watched(Arc::clone(&host)).start();
+        (host, now_ms, watch)
+    }
+
+    /// The reports of `count` passes, each `every_ms` after the one before it.
+    fn reports_of(
+        watch: &mut HostWatch,
+        now_ms: &AtomicU64,
+        every_ms: u64,
+        count: usize,
+    ) -> Vec<HostPass> {
+        (0..count)
+            .map(|_| {
+                advance(now_ms, every_ms);
+                watch.pass()
+            })
+            .filter(|found| *found != HostPass::NoReport)
+            .collect()
+    }
+
+    /// The container of the worker is paused for 20 s, and the watch passes
+    /// before the loop has turned: the loop did not block in the pause. A loop
+    /// that stays blocked is reported one limit after that pass, with the run
+    /// that holds it.
+    #[test]
+    fn a_pause_of_the_process_is_no_block() {
+        let (host, now_ms, mut watch) = manual_watch();
+        host.hold(run(1));
+        advance(&now_ms, PASS_MS);
+        assert_eq!(watch.pass(), HostPass::NoReport);
+
+        advance(&now_ms, 20_000);
+        assert_eq!(watch.pass(), HostPass::NoReport, "no code ran for 20 s");
+
+        assert_eq!(
+            reports_of(&mut watch, &now_ms, PASS_MS, 20),
+            vec![blocked(LIMIT_MS, 1)]
+        );
+    }
+
+    /// The pause comes in an end-path span of the loop. The end-path time
+    /// before the pass that starts the block again does not shorten the block
+    /// that follows.
+    #[test]
+    fn a_pause_in_an_end_path_span_does_not_hide_the_block_after_it() {
+        let (host, now_ms, mut watch) = manual_watch();
+        host.hold(run(1));
+        host.enter_end_path().expect("enter");
+        advance(&now_ms, 20_000);
+        assert_eq!(watch.pass(), HostPass::NoReport);
+        host.leave_end_path().expect("leave");
+
+        assert_eq!(
+            reports_of(&mut watch, &now_ms, PASS_MS, 20),
+            vec![blocked(LIMIT_MS, 1)]
+        );
+    }
+
+    /// A busy machine wakes the watch thread 1 s late at each pass: a blocked
+    /// loop is still reported at the limit.
+    #[test]
+    fn a_watch_that_wakes_late_at_each_pass_still_reports_a_block() {
+        let (host, now_ms, mut watch) = manual_watch();
+        host.hold(run(1));
+
+        assert_eq!(
+            reports_of(&mut watch, &now_ms, PASS_MS + 1_000, 4),
+            vec![blocked(LIMIT_MS, 1)]
+        );
     }
 
     /// A leave with no open span is refused.

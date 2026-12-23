@@ -22,8 +22,11 @@ use crate::broker::core_rows::{
     checkout_batch, first_row, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
+use crate::broker::good_reads::GoodReads;
 use crate::broker::process_listener::{fixed_channel, ProcessListener, RUN_DONE_CHANNEL};
-use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
+use crate::broker::workflow_reads::{
+    classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
+};
 use crate::catalog::WorkflowRunState;
 use crate::core::value_codec::{
     decode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
@@ -40,6 +43,7 @@ const REPLY_POLL_FIRST_PAUSE: Duration = Duration::from_millis(10);
 const REPLY_POLL_LONGEST_PAUSE: Duration = Duration::from_secs(1);
 
 const READ_REPLY_FACT: &str = "signals_read_reply_fact";
+const READ_REPLY_FACTS: &str = "signals_read_reply_facts_of_receiver";
 
 static CHECKOUT_TAG: TypedStatement = TypedStatement::new(READ_REPLY_FACT, "SELECT 1", &[]);
 
@@ -60,14 +64,21 @@ pub enum ReplyNotComingCause {
     ConsumedWithNoReply,
 }
 
-/// The reply state of one sent signal, from one snapshot.
+/// A stored value that a read left in the database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LeftInDatabase {
+    pub(crate) bytes: usize,
+}
+
+/// The reply state of one sent signal, from one snapshot. `Value` is what the read
+/// took of the value of a reply: the stored value, or [`LeftInDatabase`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ReplyFact {
+pub(crate) enum ReplyFact<Value> {
     /// The receiver replied: the stored reply value (its reply step's outcome)
     /// and the receiver's root, which the codec context of the value names.
     Replied {
         reply_step_seq: i32,
-        stored_value: Vec<u8>,
+        stored_value: Value,
         receiver_root: Uuid,
     },
     /// The receiver ended with no reply.
@@ -83,13 +94,14 @@ pub(crate) enum ReplyFact {
     ReceiverAbsent(WorkflowAbsenceReason),
 }
 
-/// Reads the reply fact of one sent signal in one statement.
+/// Reads the reply fact of one sent signal in one statement. A receiver with no
+/// row is classified by the id range that covers its id, in a second one.
 pub(crate) async fn read_reply_fact_in_tx(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     sent: SentSignalRef,
     deadline: WorkDeadline,
-) -> Result<ReplyFact, BrokerError> {
+) -> Result<ReplyFact<Vec<u8>>, BrokerError> {
     let Some(leaves) = workflow_run_leaves_in(tx, log, sent.receiver, deadline).await? else {
         return Ok(ReplyFact::ReceiverAbsent(
             WorkflowAbsenceReason::RunDroppedByRetention,
@@ -113,17 +125,33 @@ pub(crate) async fn read_reply_fact_in_tx(
         deadline,
     )
     .await?;
-    match first_row(rows) {
-        Some(row) => Ok(decode_reply_fact(&row)?),
-        None => Ok(ReplyFact::ReceiverAbsent(
-            WorkflowAbsenceReason::RunNotFound,
-        )),
-    }
+    let Some(row) = first_row(rows) else {
+        let reason = absence_of_receiver_in(tx, log, sent.receiver, deadline).await?;
+        return Ok(ReplyFact::ReceiverAbsent(reason));
+    };
+    let stored = |value: Vec<u8>| value;
+    Ok(decode_reply_fact(&row, READ_REPLY_FACT, stored)?)
+}
+
+/// Why `receiver`, whose leaf exists, has no row in it: by the id range that covers
+/// its id. The purge removes an ended run from a leaf that an open run pins, so the leaf
+/// is there and the row is not. Reads only.
+///
+/// Errors: the statement failed.
+async fn absence_of_receiver_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    receiver: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<WorkflowAbsenceReason, BrokerError> {
+    let run = (receiver.workflow_run_id, receiver.retention_class_id);
+    classify_absent_run_in(tx, log, run, LeafPresence::Present, deadline).await
 }
 
 fn reply_fact_sql(leaves: &WorkflowRunLeaves) -> String {
     format!(
-        "SELECT r.state, r.root_workflow_run_id, rep.step_seq AS reply_step, o.envelope AS reply_value, \
+        "SELECT r.state, r.root_workflow_run_id, rep.step_seq AS reply_step, \
+                o.envelope AS reply_value, \
                 sg.signal_seq, sg.consumed_by_step_seq \
          FROM horsies.{runs} r \
          LEFT JOIN horsies.{signals} sg \
@@ -140,28 +168,131 @@ fn reply_fact_sql(leaves: &WorkflowRunLeaves) -> String {
     )
 }
 
-fn decode_reply_fact(row: &Row) -> Result<ReplyFact, RowDecodeError> {
-    let state_code: i16 = value(row, "state")?;
+/// Reads the reply facts of the signals `dedup_digests`, sent to `receiver` with the
+/// tables `leaves`, in their order and in one statement. The values of the replies stay
+/// in the database. A receiver with no row gives each signal the same answer, from a
+/// second statement ([`absence_of_receiver_in`]).
+///
+/// Errors: a statement failed, or a row breaks its contract.
+pub(crate) async fn read_reply_facts_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    leaves: &WorkflowRunLeaves,
+    receiver: WorkflowRunLocation,
+    dedup_digests: &[Uuid],
+    deadline: WorkDeadline,
+) -> Result<Vec<ReplyFact<LeftInDatabase>>, BrokerError> {
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        READ_REPLY_FACTS,
+        &reply_facts_sql(leaves),
+        &[
+            ParameterType::Uuid,
+            ParameterType::UuidArray,
+            ParameterType::Int2,
+        ],
+        &[
+            &receiver.workflow_run_id,
+            &dedup_digests,
+            &receiver.retention_class_id,
+        ],
+        deadline,
+    )
+    .await?;
+    if rows.is_empty() {
+        let reason = absence_of_receiver_in(tx, log, receiver, deadline).await?;
+        return Ok(vec![ReplyFact::ReceiverAbsent(reason); dedup_digests.len()]);
+    }
+    if rows.len() != dedup_digests.len() {
+        return Err(RowDecodeError::Shape {
+            statement: READ_REPLY_FACTS,
+            reason: format!(
+                "{} rows for {} signals of one receiver",
+                rows.len(),
+                dedup_digests.len()
+            ),
+        }
+        .into());
+    }
+    let left = |bytes: i32| LeftInDatabase {
+        bytes: usize::try_from(bytes.unsigned_abs()).unwrap_or(usize::MAX),
+    };
+    let facts = rows
+        .iter()
+        .map(|row| decode_reply_fact(row, READ_REPLY_FACTS, left));
+    Ok(facts.collect::<Result<Vec<_>, RowDecodeError>>()?)
+}
+
+/// The statement of [`read_reply_facts_in_tx`]: for each signal, one probe of an index of
+/// each table. `OFFSET 0` keeps the planner from a join over all rows of the receiver.
+fn reply_facts_sql(leaves: &WorkflowRunLeaves) -> String {
+    format!(
+        "SELECT r.state, r.root_workflow_run_id, sg.signal_seq, sg.consumed_by_step_seq, \
+                rep.step_seq AS reply_step, o.reply_bytes AS reply_value \
+         FROM horsies.{runs} r \
+         CROSS JOIN unnest($2::uuid[]) WITH ORDINALITY AS u(dedup_digest, place) \
+         LEFT JOIN LATERAL ( \
+             SELECT s.signal_seq, s.consumed_by_step_seq FROM horsies.{signals} s \
+             WHERE s.workflow_run_id = $1 AND s.dedup_digest = u.dedup_digest \
+               AND s.retention_class_id = $3 \
+             OFFSET 0 \
+         ) AS sg ON true \
+         LEFT JOIN LATERAL ( \
+             SELECT p.step_seq FROM horsies.{replies} p \
+             WHERE p.workflow_run_id = $1 AND p.dedup_digest = u.dedup_digest \
+               AND p.retention_class_id = $3 \
+             OFFSET 0 \
+         ) AS rep ON true \
+         LEFT JOIN LATERAL ( \
+             SELECT octet_length(e.envelope) AS reply_bytes FROM horsies.{outcomes} e \
+             WHERE e.workflow_run_id = $1 AND e.step_seq = rep.step_seq \
+               AND e.retention_class_id = $3 \
+             OFFSET 0 \
+         ) AS o ON true \
+         WHERE r.id = $1 AND r.retention_class_id = $3 \
+         ORDER BY u.place",
+        runs = leaves.run,
+        signals = leaves.signals,
+        replies = leaves.replies,
+        outcomes = leaves.outcomes,
+    )
+}
+
+/// The reply fact of `row`, a row of `statement`. `of_column` makes the value of a reply
+/// from the column `reply_value`. Pure.
+///
+/// Errors: a column that does not decode, an unknown run state, or a reply step with no
+/// outcome.
+fn decode_reply_fact<'row, Column, Value>(
+    row: &'row Row,
+    statement: &'static str,
+    of_column: impl FnOnce(Column) -> Value,
+) -> Result<ReplyFact<Value>, RowDecodeError>
+where
+    Column: tokio_postgres::types::FromSql<'row>,
+{
+    let state_code: i16 = value(row, statement, "state")?;
     let state = WorkflowRunState::from_db_code(state_code).ok_or(RowDecodeError::Shape {
-        statement: READ_REPLY_FACT,
+        statement,
         reason: format!("unknown workflow run state {state_code}"),
     })?;
-    let signal_seq: Option<i64> = value(row, "signal_seq")?;
-    let reply_step: Option<i32> = value(row, "reply_step")?;
-    let consumed_by: Option<i32> = value(row, "consumed_by_step_seq")?;
+    let signal_seq: Option<i64> = value(row, statement, "signal_seq")?;
+    let reply_step: Option<i32> = value(row, statement, "reply_step")?;
+    let consumed_by: Option<i32> = value(row, statement, "consumed_by_step_seq")?;
     if signal_seq.is_none() {
         return Ok(ReplyFact::SignalNotFound);
     }
     if let Some(reply_step_seq) = reply_step {
-        let stored: Option<Vec<u8>> = value(row, "reply_value")?;
-        let stored_value = stored.ok_or(RowDecodeError::Shape {
-            statement: READ_REPLY_FACT,
+        let stored: Option<Column> = value(row, statement, "reply_value")?;
+        let stored = stored.ok_or(RowDecodeError::Shape {
+            statement,
             reason: format!("reply step {reply_step_seq} has no outcome row"),
         })?;
         return Ok(ReplyFact::Replied {
             reply_step_seq,
-            stored_value,
-            receiver_root: value(row, "root_workflow_run_id")?,
+            stored_value: of_column(stored),
+            receiver_root: value(row, statement, "root_workflow_run_id")?,
         });
     }
     Ok(match state {
@@ -188,10 +319,11 @@ fn decode_reply_fact(row: &Row) -> Result<ReplyFact, RowDecodeError> {
 
 fn value<'row, T: tokio_postgres::types::FromSql<'row>>(
     row: &'row Row,
+    statement: &'static str,
     name: &'static str,
 ) -> Result<T, RowDecodeError> {
     row.try_get(name).map_err(|cause| RowDecodeError::Column {
-        statement: READ_REPLY_FACT,
+        statement,
         column: name,
         cause,
     })
@@ -235,12 +367,21 @@ pub async fn wait_for_reply(
     sent: SentSignalRef,
     max_wait: Duration,
 ) -> Result<ReplyWaitAnswer, ReplyWaitError> {
-    wait_for_reply_listening(pool, None, log, codec, sent, max_wait).await
+    wait_for_reply_listening(
+        pool,
+        None,
+        log,
+        codec,
+        (sent, max_wait),
+        &GoodReads::default(),
+    )
+    .await
 }
 
 /// Waits up to `max_wait` for the reply to `sent`. With a listener, the wait
 /// reads again at the `run_done` notice of the receiver; a listener that
-/// cannot subscribe, or that stops, leaves the wait on the backoff.
+/// cannot subscribe, or that stops, leaves the wait on the backoff. Each read
+/// that answered is noted in `good_reads`.
 ///
 /// Errors: a failed read; a receiver or a
 /// signal that is not there; a reply that does not decode.
@@ -249,14 +390,15 @@ pub async fn wait_for_reply_listening(
     listener: Option<&ProcessListener>,
     log: StatementLog,
     codec: Option<&dyn ValueCodec>,
-    sent: SentSignalRef,
-    max_wait: Duration,
+    (sent, max_wait): (SentSignalRef, Duration),
+    good_reads: &GoodReads,
 ) -> Result<ReplyWaitAnswer, ReplyWaitError> {
     let started = Instant::now();
     let mut pause = REPLY_POLL_FIRST_PAUSE;
     let mut wake = subscribe_receiver_end(listener, sent, max_wait).await;
     loop {
         let fact = read_reply_fact(pool, log, sent).await?;
+        good_reads.note();
         let receiver_state = match fact {
             ReplyFact::Replied {
                 stored_value,
@@ -331,7 +473,7 @@ async fn read_reply_fact(
     pool: &CorePool,
     log: StatementLog,
     sent: SentSignalRef,
-) -> Result<ReplyFact, BrokerError> {
+) -> Result<ReplyFact<Vec<u8>>, BrokerError> {
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &CHECKOUT_TAG, deadline).await?;
     let mut tx = conn

@@ -1,5 +1,5 @@
 //! The static rules about the configuration of a client: the database
-//! settings, the worker, the scheduler.
+//! settings, the app databases, the worker, the scheduler, the telemetry.
 
 #![deny(
     clippy::too_many_lines,
@@ -10,6 +10,8 @@
     clippy::unused_result_ok
 )]
 
+use std::collections::BTreeMap;
+
 use super::found::Found;
 use crate::broker::PoolProfile;
 use crate::check::declared::DeclaredDefinitions;
@@ -17,9 +19,16 @@ use crate::check::CheckProblemCode;
 use crate::check::DefinitionSite;
 use crate::client::config::{CheckedWorker, DurationSettingRefused};
 use crate::client::{
-    ClientConfigData, ConfigSites, ConnectInputs, ConnectInputsRefused, WorkerChoice,
+    ClientConfigData, ConfigSites, ConnectInputs, ConnectInputsRefused, OtlpEndpoint, WorkerChoice,
 };
+use crate::core::config::app_databases::{
+    AppDatabaseManifest, AppDatabaseName, AppDatabasesManifest, RelayWakeManifest,
+    APP_DATABASE_NAME_MAX_BYTES, MAX_APP_DATABASES,
+};
+use crate::core::config::worker_profile::{is_valid_profile_name, PROFILE_NAME_MAX_BYTES};
 use crate::core::PostgresConfigError;
+use crate::db::{parse_connection_url, ConnectionEnvironment};
+use crate::telemetry::otlp::check_endpoint;
 use crate::worker_manifest::{
     scheduler_refusals, BeatAndSelfStopAfter, ClaimSection, ClusterWideCap, CustomQueueManifest,
     Isolated, Queues, RecoveryManifest, SharedAsync, SharedThread, WakeUpCrashLimitChoice,
@@ -38,6 +47,7 @@ pub(crate) fn database_problem_code(refusal: &ConnectInputsRefused) -> CheckProb
         ConnectInputsRefused::Duration { cause, .. } => match cause {
             DurationSettingRefused::NotWholeUnits => CheckProblemCode::DurationNotWholeMicroseconds,
             DurationSettingRefused::AboveMaximum { .. } => CheckProblemCode::ValueOutOfBound,
+            DurationSettingRefused::NotAboveZero => CheckProblemCode::DurationNotAboveZero,
         },
         ConnectInputsRefused::Sizing { .. } => CheckProblemCode::ValueOutOfBound,
         ConnectInputsRefused::Config(cause) => match cause {
@@ -73,6 +83,141 @@ pub(crate) fn database_problems(
             );
             None
         }
+    }
+}
+
+/// One refused setting of a declared app database.
+struct AppDatabaseRefused<'a> {
+    name: &'a str,
+    code: CheckProblemCode,
+    detail: String,
+}
+
+/// The URLs that a worker connects to for the outbox relay of `entry`, each
+/// with the name that a problem gives it. Pure.
+fn app_database_urls(entry: &AppDatabaseManifest) -> Vec<(&'static str, &str)> {
+    let AppDatabaseManifest::Separate {
+        database_url,
+        schema: _,
+        relay_wake,
+    } = entry
+    else {
+        return Vec::new();
+    };
+    let mut urls = vec![("URL", database_url.expose())];
+    if let RelayWakeManifest::ListenOnSessionUrl { session_url } = relay_wake {
+        urls.push(("relay session URL", session_url.expose()));
+    }
+    urls
+}
+
+/// The refused settings of the declared app databases, in name order: a name
+/// outside the rule of an app database name, and a URL that the parser of the
+/// database URL of the client refuses. Pure.
+fn app_database_refusals(
+    entries: &BTreeMap<String, AppDatabaseManifest>,
+) -> Vec<AppDatabaseRefused<'_>> {
+    let mut refusals = Vec::new();
+    for (name, entry) in entries {
+        if let Err(refused) = AppDatabaseName::parse(name) {
+            refusals.push(AppDatabaseRefused {
+                name,
+                code: CheckProblemCode::NameInvalid,
+                detail: format!(
+                    "{refused}; an app database name is 1 to {APP_DATABASE_NAME_MAX_BYTES} \
+                     bytes: a lowercase ASCII letter, then lowercase ASCII letters, digits or `_`"
+                ),
+            });
+        }
+        for (setting, url) in app_database_urls(entry) {
+            if let Err(refused) = parse_connection_url(url, &ConnectionEnvironment::isolated()) {
+                refusals.push(AppDatabaseRefused {
+                    name,
+                    code: CheckProblemCode::DatabaseUrlMalformed,
+                    detail: format!("its {setting} is refused: {refused}"),
+                });
+            }
+        }
+    }
+    refusals
+}
+
+/// The parsed app databases of the config, or none when one is refused: one
+/// problem for each refused setting, at the site of its app database, and
+/// `DEFINITION_LIST_ABOVE_MAXIMUM` for more than [`MAX_APP_DATABASES`]
+/// entries.
+///
+/// # Panics
+///
+/// When no rule here refuses an entry and the set is refused: the set has no
+/// rule that this function does not report.
+pub(crate) fn app_database_problems(
+    config: &ClientConfigData,
+    found: &mut Found,
+) -> Option<AppDatabasesManifest> {
+    let entries = &config.app_databases;
+    let refusals = app_database_refusals(entries);
+    for refused in &refusals {
+        found.add(
+            refused.code,
+            &format!("app database {}", refused.name),
+            &refused.detail,
+            config.sites.app_database(refused.name).location(),
+        );
+    }
+    let above_maximum = entries.len() > MAX_APP_DATABASES;
+    if above_maximum {
+        found.add(
+            CheckProblemCode::DefinitionListAboveMaximum,
+            "app databases",
+            &format!(
+                "the config has {} app databases; the maximum is {MAX_APP_DATABASES}",
+                entries.len()
+            ),
+            DefinitionSite::NotCaptured.location(),
+        );
+    }
+    if above_maximum || !refusals.is_empty() {
+        return None;
+    }
+    match AppDatabasesManifest::try_from(entries.clone()) {
+        Ok(app_databases) => Some(app_databases),
+        Err(refused) => {
+            panic!("the app databases build when the check refuses none of them: {refused}")
+        }
+    }
+}
+
+/// `NAME_INVALID` for a worker name that is no profile name
+/// ([`is_valid_profile_name`]): the snapshots of the worker store it.
+fn worker_name_problem(name: &str, worker_site: &DefinitionSite, found: &mut Found) {
+    if is_valid_profile_name(name) {
+        return;
+    }
+    found.add(
+        CheckProblemCode::NameInvalid,
+        "worker",
+        &format!(
+            "a worker name is 1 to {PROFILE_NAME_MAX_BYTES} bytes with no character U+0000; the \
+             name is {name:?}"
+        ),
+        worker_site.location(),
+    );
+}
+
+/// The problem of an OTLP trace endpoint to which no span can be sent. A
+/// process with no worker has it too: a client exports the spans of its calls.
+pub(crate) fn telemetry_problems(config: &ClientConfigData, found: &mut Found) {
+    let OtlpEndpoint::Endpoint(endpoint) = &config.telemetry.otlp_trace else {
+        return;
+    };
+    if let Err(unusable) = check_endpoint(endpoint) {
+        found.add(
+            CheckProblemCode::ValueOutOfBound,
+            "telemetry",
+            &unusable.to_string(),
+            config.sites.telemetry.location(),
+        );
     }
 }
 
@@ -144,12 +289,14 @@ fn add_setting_problems(refusals: &[WorkerSettingRefused], sites: &ConfigSites, 
 /// with or without a worker.
 ///
 /// Every section of the settings is built on its own and its rules run on
-/// it, so a refused section, refused database settings (`connect` is none)
-/// or refused queues or cluster settings of the definitions hide no problem
-/// of another section. The worker serves the queues of the definitions; the
-/// definitions rules report a refusal of those queues and of the cluster
-/// settings, which this rule only reads. The worker is none when anything
-/// that its manifest reads is refused.
+/// it, so a refused section, refused database settings (`connect` is none),
+/// refused app databases (`app_databases` is none) or refused queues or
+/// cluster settings of the definitions hide no problem of another section.
+/// The worker serves the queues of the definitions; the definitions rules
+/// report a refusal of those queues and of the cluster settings, which this
+/// rule only reads. The worker is none when a setting of its manifest has no
+/// form there. A refused name has one, so the manifest of that worker still
+/// serves the rules that read it.
 ///
 /// # Panics
 ///
@@ -158,6 +305,7 @@ fn add_setting_problems(refusals: &[WorkerSettingRefused], sites: &ConfigSites, 
 pub(crate) fn worker_problems(
     config: &ClientConfigData,
     connect: Option<&ConnectInputs>,
+    app_databases: Option<&AppDatabasesManifest>,
     defs: &DeclaredDefinitions,
     found: &mut Found,
 ) -> Option<CheckedWorker> {
@@ -165,6 +313,7 @@ pub(crate) fn worker_problems(
         add_setting_problems(&scheduler_refusals(&config.scheduler), &config.sites, found);
         return Some(CheckedWorker::NoWorker);
     };
+    worker_name_problem(&settings.name, &config.sites.worker, found);
     // The definitions rules parse the same queues and cluster settings and
     // report each refusal; this parse only reads them, so one cause gives one
     // problem.
@@ -175,21 +324,24 @@ pub(crate) fn worker_problems(
         &mut reported_by_the_definitions_rules,
     );
     let definitions = queues.as_deref().zip(cluster.as_ref());
-    let sections = WorkerSections::of(settings, &config.scheduler, definitions);
+    let steps = super::modes::database_step_modes(defs, config.database.pool_size);
+    let sections = WorkerSections::of(settings, &config.scheduler, definitions, steps);
     let refusals = sections.refusals();
     add_setting_problems(&refusals, &config.sites, found);
     section_problems(&settings.name, &sections, defs, &config.sites.worker, found);
-    let (Some(connect), Some((queues, cluster)), true) =
-        (connect, definitions, refusals.is_empty())
+    super::modes::database_step_problems(settings, defs, &config.sites.worker, found);
+    let (Some(connect), Some(app_databases), Some((queues, cluster)), true) =
+        (connect, app_databases, definitions, refusals.is_empty())
     else {
         return None;
     };
     let parts = WorkerManifestParts {
+        database_steps: steps,
         worker: settings,
         queues,
         database: &config.database,
         connect: connect.config(),
-        app_databases: &config.app_databases,
+        app_databases,
         scheduler: &config.scheduler,
         telemetry: &config.telemetry,
         cluster,

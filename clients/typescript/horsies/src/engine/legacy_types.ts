@@ -216,13 +216,6 @@ type FlatRefusal<C extends string, R extends RetryCondition> = RefusalBase<C, C,
 // The three infrastructure kinds
 // ---------------------------------------------------------------------------------------------------------------------
 
-/** (`requestEnd`) The run is a graph run. A graph takes no end request. Stop it gracefully with
- * `cancel(run, { runningSteps: "LET_RUNNING_STEPS_FINISH", ... })`; an end hook sees the end. */
-export interface GraphRunRefusesEndRequest extends FlatRefusal<"GRAPH_RUN_REFUSES_END_REQUEST", "AFTER_CALL_CHANGE"> {}
-
-/** (`moveToVersion`) A graph run cannot move to another version. */
-export interface VersionMoveOfGraphRun extends FlatRefusal<"VERSION_MOVE_OF_GRAPH_RUN", "AFTER_CALL_CHANGE"> {}
-
 /** This attempt no longer holds its task run; its write is refused. Stop the body. */
 export interface AttemptLostClaim extends FlatRefusal<"ATTEMPT_LOST_CLAIM", "NEVER"> {}
 
@@ -265,7 +258,6 @@ export type Refusal =
   | KeyConflict
   | RunOfAnotherDefinition
   | TaskRunIsStepOfWorkflowRun
-  | GraphRunRefusesEndRequest
   | SignalDedupKeyConflict
   | ScheduleNameTaken
   | StepLimitReached
@@ -275,7 +267,6 @@ export type Refusal =
   | CommandOnOwnRun
   | CommandIdReused
   | NewSegmentWithOpenSteps
-  | VersionMoveOfGraphRun
   | VersionMoveChangesRunLimit
   | VersionMoveDropsBufferedSignal
   | FireTimeTakenByAnotherRun

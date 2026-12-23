@@ -20,7 +20,6 @@ import {
 import * as ledger from "../ledger.ts";
 import {
   BODY_TIMEOUT,
-  RETENTION,
   WORKFLOW_DEADLINE,
   executionOf,
   factsOf,
@@ -34,7 +33,10 @@ export const BUILD_VARIABLE = "HORSIES_E2E_VER04_BUILD";
 export const THREE_SECTIONS_BUILD = 1;
 export const FOUR_SECTIONS_BUILD = 2;
 export const NO_REPORT_BUILD = 3;
-export const BUILDS = [THREE_SECTIONS_BUILD, FOUR_SECTIONS_BUILD, NO_REPORT_BUILD] as const;
+
+/** Declares the report graph with an input type that does not read a stored `Month`. */
+export const BAD_INPUT_BUILD = 5;
+export const BUILDS = [THREE_SECTIONS_BUILD, FOUR_SECTIONS_BUILD, NO_REPORT_BUILD, BAD_INPUT_BUILD] as const;
 
 export const SECTIONS_OF_BUILD = new Map<number, number>([
   [THREE_SECTIONS_BUILD, 3],
@@ -118,7 +120,6 @@ export function program(mode: Mode, build: number): Program {
     execution,
     timeout: BODY_TIMEOUT,
     retry: Retry.none(),
-    retention: RETENTION,
   });
 
   const assemble = defineTask({
@@ -131,7 +132,6 @@ export function program(mode: Mode, build: number): Program {
     execution,
     timeout: BODY_TIMEOUT,
     retry: Retry.none(),
-    retention: RETENTION,
   });
 
   const ping = defineTask({
@@ -141,7 +141,6 @@ export function program(mode: Mode, build: number): Program {
     execution,
     timeout: BODY_TIMEOUT,
     retry: Retry.none(),
-    retention: RETENTION,
   });
 
   const sectionBody = implement(section, async (attempt: Attempt, value) => {
@@ -190,6 +189,44 @@ export function program(mode: Mode, build: number): Program {
     return result;
   }
 
+  if (build === BAD_INPUT_BUILD) {
+    const intReport = defineGraph({
+      name: "ver04_monthly_report",
+      version: 1,
+      input: h.object({ month: h.int() }),
+      output: h.object({ month: h.string(), sections: h.int() }),
+      execution,
+      deadline: WORKFLOW_DEADLINE,
+      signals: [Approve],
+    });
+
+    const intReportBody = implement(intReport, {
+      checkInputs: [{ month: 202611 }],
+      build(g, value) {
+        const month = String(value.month);
+        const approval = g.signalWait("approval", Approve, { until: APPROVAL_WINDOW, matchKey: month });
+        const part = g.task("section_1", section, { month, number: 1 }, { waitsFor: AllOf([approval]) });
+        const done = g.task("assemble", assemble, { month, sections: valuesOf([part]) }, { waitsFor: AllOf([part]) });
+
+        return g.end({ output: done, completesWhen: AllOf([done]) });
+      },
+    });
+
+    const result: Program = {
+      mode,
+      build,
+      definitions: scenarioDefinitions({ tasks: [sectionBody, assembleBody, pingBody], workflows: [intReportBody] }),
+      monthlyReport: undefined,
+      section,
+      assemble,
+      ping,
+    };
+
+    programs.set(cacheKey, result);
+
+    return result;
+  }
+
   const sections = SECTIONS_OF_BUILD.get(build);
 
   if (sections === undefined) {
@@ -203,7 +240,6 @@ export function program(mode: Mode, build: number): Program {
     output: h.object({ month: h.string(), sections: h.int() }),
     execution,
     deadline: WORKFLOW_DEADLINE,
-    retention: RETENTION,
     signals: [Approve],
   });
 

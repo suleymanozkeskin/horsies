@@ -89,7 +89,7 @@ async fn class_coverage_reads_typed_worker_states_and_waiting_streams() {
         .unwrap();
     }
 
-    // Worker 1 serves ONLY `default` with 2 isolated seats and 0 shared_async seats.
+    // Worker 1 serves ONLY `default`, with 2 isolated seats: they run its shared work too.
     insert_worker_state(&client, fx.ids.worker_id, &[default_qid], 2, 0, 0, 0).await;
 
     let cov = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
@@ -114,7 +114,10 @@ async fn class_coverage_reads_typed_worker_states_and_waiting_streams() {
     );
     assert_eq!(
         find("default", ExecutionMode::SharedAsync),
-        StreamCoverageState::Unserved
+        StreamCoverageState::Served {
+            workers: 1,
+            capacity: 2,
+        }
     );
     assert_eq!(
         find("capped", ExecutionMode::Isolated),
@@ -168,6 +171,54 @@ async fn a_stopped_worker_serves_nothing_although_its_snapshot_is_fresh() {
         .all(|s| s.coverage == StreamCoverageState::Unserved));
 }
 
+/// The seats out of service of a snapshot are of a mode with no child process
+/// that serves: a worker whose shared async child was killed with its exit not
+/// seen serves the isolated stream, and has no capacity for the shared one.
+#[tokio::test]
+async fn the_seats_out_of_service_are_of_the_mode_with_no_serving_child() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default_qid = fx.ids.queues["default"];
+    send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
+    send_on_default(&fx, "shared_task", TaskSendDue::Immediate).await;
+    insert_worker_state(&client, fx.ids.worker_id, &[default_qid], 1, 8, 0, 8).await;
+    client
+        .execute(
+            "UPDATE horsies.horsies_worker_states \
+             SET child_process_count = 2, child_pids = '{41, 42}', child_modes = '{1, 2}', \
+                 child_states = '{1, 3}', child_occupants = '{0, 5}', child_stuck = '{0, 0}'",
+            &[],
+        )
+        .await
+        .expect("name the children of the snapshot");
+
+    let coverage = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read coverage");
+
+    let states: Vec<(ExecutionMode, StreamCoverageState)> = coverage
+        .streams
+        .iter()
+        .map(|stream| (stream.execution, stream.coverage))
+        .collect();
+    assert_eq!(
+        states,
+        [
+            (
+                ExecutionMode::Isolated,
+                StreamCoverageState::Served {
+                    workers: 1,
+                    capacity: 1,
+                }
+            ),
+            (
+                ExecutionMode::SharedAsync,
+                StreamCoverageState::NoCapacity { workers: 1 }
+            ),
+        ]
+    );
+}
+
 async fn send_on_default(fx: &TaskSendFixture, task_name: &str, due: TaskSendDue) -> uuid::Uuid {
     let item = TaskSendItem {
         due,
@@ -215,8 +266,10 @@ async fn a_snapshot_older_than_the_live_window_serves_nothing() {
     assert_eq!(cov.streams[0].coverage, StreamCoverageState::Unserved);
 }
 
+/// A row that no worker can claim yet needs none: a delayed send is no pending
+/// stream until it is due. A claimed row is none either.
 #[tokio::test]
-async fn a_delayed_row_is_pending_and_a_claimed_row_is_not() {
+async fn a_row_that_is_not_due_and_a_claimed_row_are_not_pending() {
     let fx = TaskSendFixture::new().await;
     let client = crate::test_support::connect(fx.pool.url()).await;
     let default_qid = fx.ids.queues["default"];
@@ -257,16 +310,69 @@ async fn a_delayed_row_is_pending_and_a_claimed_row_is_not() {
     .expect("claim the shared row");
     assert_eq!(pass.claimed[0].task_run_id, claimed);
 
-    let cov = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+    let before_the_due_time = pending_streams(&fx).await;
+    let _now = fx.advance_clock(Duration::from_secs(3600)).await;
+    let at_the_due_time = pending_streams(&fx).await;
+
+    assert!(before_the_due_time.is_empty(), "{before_the_due_time:?}");
+    assert_eq!(
+        at_the_due_time,
+        [("default".to_owned(), ExecutionMode::Isolated)]
+    );
+}
+
+/// The queue and the class of each pending stream of one read.
+async fn pending_streams(fx: &TaskSendFixture) -> Vec<(String, ExecutionMode)> {
+    read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
+        .await
+        .expect("read class coverage")
+        .streams
+        .into_iter()
+        .map(|stream| (stream.queue, stream.execution))
+        .collect()
+}
+
+async fn coverage_of_the_one_stream(fx: &TaskSendFixture) -> StreamCoverageState {
+    let read = read_class_coverage(&fx.core, StatementLog::Off, ReadUnit::Caller)
         .await
         .expect("read class coverage");
+    let [stream] = read.streams.as_slice() else {
+        panic!("one pending stream, not {:?}", read.streams);
+    };
+    stream.coverage
+}
 
-    let streams: Vec<(&str, ExecutionMode)> = cov
-        .streams
-        .iter()
-        .map(|stream| (stream.queue.as_str(), stream.execution))
-        .collect();
-    assert_eq!(streams, [("default", ExecutionMode::Isolated)]);
+/// A worker with a drain request claims nothing more: it serves no stream,
+/// although it is live and its snapshot is fresh.
+#[tokio::test]
+async fn a_worker_with_a_drain_request_serves_nothing() {
+    let fx = TaskSendFixture::new().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let default_qid = fx.ids.queues["default"];
+    send_on_default(&fx, "plain_task", TaskSendDue::Immediate).await;
+    insert_worker_state(&client, fx.ids.worker_id, &[default_qid], 2, 0, 0, 0).await;
+
+    let before = coverage_of_the_one_stream(&fx).await;
+    let requested = client
+        .execute(
+            "UPDATE horsies.horsies_workers \
+             SET drain_requested_at = horsies.horsies_now(), drain_command_id = gen_random_uuid() \
+             WHERE worker_id = $1",
+            &[&fx.ids.worker_id],
+        )
+        .await
+        .expect("request a drain");
+    let after = coverage_of_the_one_stream(&fx).await;
+
+    assert_eq!(requested, 1);
+    assert_eq!(
+        before,
+        StreamCoverageState::Served {
+            workers: 1,
+            capacity: 2,
+        }
+    );
+    assert_eq!(after, StreamCoverageState::Unserved);
 }
 
 /// Stores `count` snapshots of the fixture worker, one millisecond apart, the
@@ -317,7 +423,8 @@ async fn the_snapshot_bound_refuses_one_row_past_it() {
         .await
         .expect_err("a read past the bound is refused");
     match past {
-        BrokerError::HistoryReadContract(reason) => {
+        BrokerError::ReadContract(breach) => {
+            let reason = breach.to_string();
             assert!(
                 reason.contains(&format!("bound of {LIVE_SNAPSHOT_ROW_LIMIT}")),
                 "{reason}"
@@ -352,6 +459,15 @@ async fn insert_waiting_streams(
         )
         .await
         .expect("insert routes");
+    client
+        .execute(
+            "INSERT INTO horsies.horsies_route_priorities (route_id, priority) \
+             SELECT 100000 + g * 3 + m, 50 \
+             FROM generate_series(1, $1::int) g, generate_series(1, 3) m",
+            &[&queues],
+        )
+        .await
+        .expect("insert the priorities of the routes");
     client
         .execute(
             "INSERT INTO horsies.horsies_attempt_queue ( \
@@ -391,7 +507,8 @@ async fn the_stream_bound_refuses_one_stream_past_it() {
         .await
         .expect_err("a read past the bound is refused");
     match past {
-        BrokerError::HistoryReadContract(reason) => {
+        BrokerError::ReadContract(breach) => {
+            let reason = breach.to_string();
             assert!(
                 reason.contains(&format!("bound of {PENDING_STREAM_LIMIT}")),
                 "{reason}"
@@ -420,8 +537,9 @@ async fn a_stored_class_outside_the_check_refuses_the_read() {
         .expect_err("a class outside the enum is refused");
 
     match refused {
-        BrokerError::HistoryReadContract(reason) => {
-            assert!(reason.contains("unknown execution_mode code 9"), "{reason}");
+        BrokerError::ReadContract(breach) => {
+            let reason = breach.to_string();
+            assert!(reason.contains("has the execution mode 9"), "{reason}");
         }
         other => panic!("expected the read contract refusal, got {other:?}"),
     }

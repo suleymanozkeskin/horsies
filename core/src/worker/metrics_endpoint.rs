@@ -7,7 +7,8 @@
 //! claim loop is one branch, and the snapshot shows the endpoint `off`.
 //!
 //! With an address (`WorkerEndpoint::Listen`, `serve`): the run starts one
-//! OS thread with its own current-thread runtime. The thread binds the
+//! OS thread with its own current-thread runtime before the boot of the worker,
+//! so the probes answer while the worker starts. The thread binds the
 //! address and serves `GET /metrics` (the registry of the worker),
 //! `GET /livez` and `GET /readyz` (`crate::worker::probes`). A bind that
 //! fails does not stop the worker: the worker starts and claims, the thread
@@ -16,6 +17,7 @@
 //! address is bound. The thread stops after the stop of the worker drained,
 //! so the last scrape sees the attempts of the drain.
 
+use std::future::{poll_fn, Future};
 use std::time::Duration;
 
 #[cfg(feature = "metrics-endpoint")]
@@ -41,6 +43,36 @@ pub(crate) enum WorkerEndpoint {
 }
 
 impl WorkerEndpoint {
+    /// The endpoint of the setting `setting`, before its start. A build without
+    /// the `metrics-endpoint` feature has no endpoint.
+    pub(crate) fn of_setting(setting: &crate::worker_manifest::MetricsEndpoint) -> Self {
+        match setting {
+            crate::worker_manifest::MetricsEndpoint::NoMetricsEndpoint => Self::NoMetricsEndpoint,
+            #[cfg(feature = "metrics-endpoint")]
+            crate::worker_manifest::MetricsEndpoint::ListenAddress { host, port } => {
+                let address = crate::telemetry::listen::ListenAddress::new(host.clone(), *port);
+                Self::Listen(Arc::new(ListenEndpoint::new(address)))
+            }
+            #[cfg(not(feature = "metrics-endpoint"))]
+            crate::worker_manifest::MetricsEndpoint::ListenAddress { .. } => {
+                Self::NoMetricsEndpoint
+            }
+        }
+    }
+
+    /// Serves `registry` at `GET /metrics` from now on. Call it once.
+    pub(crate) fn serve_registry(
+        &self,
+        #[cfg_attr(not(feature = "metrics-endpoint"), allow(unused_variables))]
+        registry: &std::sync::Arc<crate::telemetry::registry::Registry>,
+    ) {
+        match self {
+            Self::NoMetricsEndpoint => {}
+            #[cfg(feature = "metrics-endpoint")]
+            Self::Listen(endpoint) => endpoint.serve_registry(Arc::clone(registry)),
+        }
+    }
+
     /// The claim loop turns again within `wait` plus the probe allowance.
     /// One branch with no endpoint.
     pub(crate) fn claim_turn_within(
@@ -54,6 +86,27 @@ impl WorkerEndpoint {
         }
     }
 
+    /// Runs `step`, a step of the claim loop, and sets the deadline of the
+    /// next turn each time that the step goes on: at its start, and after each
+    /// of its waits. No wait of the step takes longer than `longest_wait`. So a
+    /// step of many database steps keeps the loop live however long they take
+    /// together, and one of them that passes its bound makes the loop late. The
+    /// step is on the heap: the returned future is small.
+    pub(crate) fn turning_while<'step, F>(
+        &'step self,
+        longest_wait: Duration,
+        step: F,
+    ) -> impl Future<Output = F::Output> + 'step
+    where
+        F: Future + 'step,
+    {
+        let mut step = Box::pin(step);
+        poll_fn(move |context| {
+            self.claim_turn_within(longest_wait);
+            step.as_mut().poll(context)
+        })
+    }
+
     /// The claim loop starts: the probes read `facts` from now on. `facts`
     /// is built only for an endpoint.
     #[cfg(feature = "metrics-endpoint")]
@@ -64,7 +117,7 @@ impl WorkerEndpoint {
         }
     }
 
-    /// The claim loop ended; the stop drains.
+    /// The worker stops: the claim loop turns no more.
     pub(crate) fn stopping(&self) {
         match self {
             Self::NoMetricsEndpoint => {}

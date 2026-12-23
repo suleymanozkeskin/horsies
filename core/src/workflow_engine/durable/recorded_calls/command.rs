@@ -4,12 +4,12 @@
 //!
 //! One frontier transaction applies the command and records its answer:
 //! - the run rows of this run and of the target, in ascending id order, as
-//!   the first rows (this run's row with its fence and lock X), then the
-//!   command's body (the target's lock X, the command id probe, the decision
-//!   and the writes; `workflow_engine::lifecycle`); a task run cancel takes
-//!   this run's row and fence, then the cancel's body
-//!   (`broker::task_run_cancel`: the limit key lock, the entry lock, the
-//!   command id probe and the writes);
+//!   the first rows, then lock X of both in ascending key with this run's
+//!   fence, then the command's body (the command id probe, the decision and
+//!   the writes; `workflow_engine::lifecycle`); a task run cancel takes this
+//!   run's row and fence, then the cancel's body (`broker::task_run_cancel`:
+//!   the limit key lock, the entry lock, the command id probe and the
+//!   writes);
 //! - the step, written ended: completed with the answer, or failed with the
 //!   recorded refusal (`RECORDED_COMMAND_REFUSED`) or the target's absence
 //!   (`RECORDED_COMMAND_TARGET_ABSENT`).
@@ -39,10 +39,11 @@ use super::{
     LocatedTaskTarget, LocatedWorkflowTarget, RecordedOutcome, RecordedRefusalCode,
     RecordedStepWrite, TaskRunTarget, WorkflowRunTarget, RECORDED_CALL_CHECKOUT,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, roll_back};
 use crate::broker::error::BrokerError;
 use crate::broker::task_run_cancel::{
-    cancel_task_run_in_tx, validate_task_run_cancel, CancelScope, CancelTaskRunError,
+    cancel_task_run_in_tx, check_cancel_reason, CancelScope, CancelTaskRunError,
     CancelTaskRunOutcome, TaskRunCancel,
 };
 use crate::broker::workflow_reads::{WorkflowAbsenceReason, WorkflowRunLocation};
@@ -55,8 +56,8 @@ use crate::workflow_engine::durable::replay::{compute_durable_input_digest, Repl
 use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, DurableStepKind};
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::lifecycle::{
-    run_command_locked_in_tx, validate_command, CommandAnswer, CommandError, CommandIssuer,
-    CommandOutcome, CommandRefusal, NoWriteAnswer, StoredAnswer, WorkflowRunCommand,
+    check_command_arguments, run_command_locked_in_tx, CommandAnswer, CommandError, CommandIssuer,
+    CommandOutcome, CommandRefusal, NoWriteAnswer, OtherCommand, StoredAnswer, WorkflowRunCommand,
     WorkflowRunCommandAction,
 };
 
@@ -101,9 +102,13 @@ fn command_digest_input(action: WorkflowRunCommandAction, reason: &str) -> Vec<u
 
 /// The recorded answer of a command from the command's outcome. Pure.
 ///
+/// Errors: a failed statement; a stored row of another command with this
+/// command's id ([`BrokerError::ReadContract`]), since the id of a recorded
+/// command is made from its run and its step.
+///
 /// Panics (a defect, with the command and the cause): an error of the command
 /// body that it never gives inside a caller's transaction (a refusal or an
-/// absence as an error, a validation error, a lost commit reply).
+/// absence as an error, a validation error).
 fn recorded_command_of(
     command: &WorkflowRunCommand,
     outcome: Result<CommandOutcome, CommandError>,
@@ -121,18 +126,32 @@ fn recorded_command_of(
         Ok(CommandOutcome::NothingWritten(NoWriteAnswer::Absent(reason))) => {
             Ok(RecordedWorkflowCommand::Absent(reason))
         }
+        Ok(CommandOutcome::NothingWritten(NoWriteAnswer::IdOfAnotherCommand(stored))) => {
+            let subject = format!(
+                "the recorded {:?} command {} on workflow run {}",
+                command.action, command.command_id, command.target.workflow_run_id
+            );
+            Err(id_of_another_command(subject, stored).into())
+        }
         Err(CommandError::Broker(broker)) => Err(DurableBodyError::Broker(broker)),
+        Err(CommandError::OutcomeUnknown { source, .. }) => Err(BrokerError::from(source).into()),
         Err(
             other @ (CommandError::Refused(_)
             | CommandError::Absent(_)
             | CommandError::Invalid(_)
-            | CommandError::OutcomeUnknown { .. }),
+            | CommandError::CommandIdReused { .. }),
         ) => panic!(
             "recorded {:?} command {} on workflow run {}: the command body gave {other}, \
              which it gives only to an app call",
             command.action, command.command_id, command.target.workflow_run_id
         ),
     }
+}
+
+/// The error of the recorded command `subject`, whose id the stored row of
+/// another command `stored` holds. Pure.
+fn id_of_another_command(subject: String, stored: OtherCommand) -> BrokerError {
+    ContractBreach::impossible(subject, format!("its id names another command, {stored:?}")).into()
 }
 
 /// How a recorded command's step ends: completed with the answer, or failed
@@ -159,8 +178,9 @@ impl DurableContext {
     /// Commands another workflow run as a recorded command (step kind 7):
     /// pause, resume, unblock, fail, cancel or a version move.
     ///
-    /// Errors: an invalid reason ([`DurableBodyError::InvalidCall`], nothing
-    /// recorded); a lost fence; a failed statement (nothing committed).
+    /// Errors: an invalid reason or version ([`DurableBodyError::InvalidCall`];
+    /// the call takes no step number, so each replay gives the same answer); a
+    /// lost fence; a failed statement (nothing committed).
     pub async fn command_workflow_run(
         &mut self,
         target: WorkflowRunLocation,
@@ -179,6 +199,9 @@ impl DurableContext {
         action: WorkflowRunCommandAction,
         reason: &str,
     ) -> Result<RecordedWorkflowCommand, DurableBodyError> {
+        check_command_arguments(action, reason).map_err(|err| {
+            DurableBodyError::InvalidCall(InvalidDurableCall::CommandRefused(err))
+        })?;
         let target_id = target.workflow_run_id();
         let target_text = target_id.to_string();
         let digest = compute_durable_input_digest(
@@ -221,9 +244,6 @@ impl DurableContext {
                     },
                     action,
                 };
-                validate_command(&command).map_err(|err| {
-                    DurableBodyError::InvalidCall(InvalidDurableCall::CommandRefused(err))
-                })?;
                 let outcome = run_command_locked_in_tx(&mut tx, self.log, &command, deadline).await;
                 recorded_command_of(&command, outcome)?
             }
@@ -238,7 +258,8 @@ impl DurableContext {
             now: db_now,
             outcome: command_step_outcome(&recorded)?,
         };
-        self.finish_recorded_call(tx, write, deadline).await?;
+        self.finish_recorded_call(tx, write, super::NoticesOfCall::CanBeOwed, deadline)
+            .await?;
         Ok(recorded)
     }
 }
@@ -246,10 +267,11 @@ impl DurableContext {
 impl DurableContext {
     /// The locks of a recorded command or a recorded end request on a
     /// located target: the run rows of this run and of the target in id
-    /// order, then this run's fence. The row of the target is locked before
-    /// lock X, as an operator command does; a row lock after lock X would
-    /// deadlock with an operator command that holds the row and waits for
-    /// lock X. A target found nowhere locks this run's row and fence only.
+    /// order, then lock X of both in key order with this run's fence. No row
+    /// is locked after a lock X: an operator command on the target, and a
+    /// frontier of the target that waits for a lock of this run, hold the
+    /// target's row then. A target found nowhere locks this run's row and
+    /// fence only.
     pub(super) async fn lock_for_recorded_command(
         &self,
         tx: &mut Transaction<'_>,
@@ -258,7 +280,7 @@ impl DurableContext {
     ) -> Result<(), DurableBodyError> {
         match located {
             LocatedWorkflowTarget::Located(loc) => {
-                self.lock_run_rows_in_id_order(tx, loc, deadline).await
+                self.lock_runs_of_command(tx, loc, deadline).await
             }
             LocatedWorkflowTarget::NotFoundAnywhere(_) => self
                 .fence_resolving_with_run_locks(tx, &[], deadline)
@@ -314,13 +336,16 @@ enum TaskCancelRecord {
 
 /// The record of a task run cancel's outcome. Pure.
 ///
+/// Errors: a stored row of another command with this cancel's id
+/// ([`BrokerError::ReadContract`]).
+///
 /// Panics (a defect, with the cancel and the outcome): an outcome that a
 /// cancel from a durable function run never gives (a run's cancel of itself;
 /// a lost record, as the sweep mark never applies to a recorded command).
 fn task_cancel_record_of(
     cancel: &TaskRunCancel,
     outcome: CancelTaskRunOutcome,
-) -> TaskCancelRecord {
+) -> Result<TaskCancelRecord, BrokerError> {
     let record = match outcome {
         CancelTaskRunOutcome::Cancelled { ended_at, .. } => RecordedTaskRunCancel::Applied {
             applied_at: ended_at,
@@ -347,9 +372,18 @@ fn task_cancel_record_of(
         }
         CancelTaskRunOutcome::TaskAbsent => RecordedTaskRunCancel::Absent,
         CancelTaskRunOutcome::MissingLeaf { .. } => {
-            return TaskCancelRecord::Defer(DeferredCallCause::TaskRunEndLeafMissing {
-                task_run_id: cancel.task_run_id,
-            })
+            return Ok(TaskCancelRecord::Defer(
+                DeferredCallCause::TaskRunEndLeafMissing {
+                    task_run_id: cancel.task_run_id,
+                },
+            ))
+        }
+        CancelTaskRunOutcome::CommandIdReused { stored } => {
+            let subject = format!(
+                "the recorded cancel {} of task run {}",
+                cancel.command_id, cancel.task_run_id
+            );
+            return Err(id_of_another_command(subject, stored));
         }
         other @ (CancelTaskRunOutcome::CommandOnOwnRun
         | CancelTaskRunOutcome::RequestRecordLostToRetention { .. }) => panic!(
@@ -358,7 +392,7 @@ fn task_cancel_record_of(
             cancel.command_id, cancel.task_run_id
         ),
     };
-    TaskCancelRecord::Record(record)
+    Ok(TaskCancelRecord::Record(record))
 }
 
 /// How a recorded task run cancel's step ends: completed with an applied or
@@ -383,24 +417,35 @@ fn task_cancel_step_outcome(
     })
 }
 
-/// The body error of a cancel that failed.
+/// The body error of a cancel that failed: a failed statement, or an answer of
+/// the end statement that does not decode ([`BrokerError::ReadContract`]).
 ///
 /// Panics (a defect): a failure that the cancel body never gives inside a
-/// caller's transaction (a validation error, a lost commit reply, an end item
-/// that the cancel built wrong).
+/// caller's transaction (a validation error, an end item that the cancel built
+/// wrong).
 fn task_cancel_failure(cancel: &TaskRunCancel, error: CancelTaskRunError) -> DurableBodyError {
     match error {
         CancelTaskRunError::Broker(broker)
         | CancelTaskRunError::Terminalization(
             crate::broker::terminalization::TerminalizationError::Broker(broker),
         ) => DurableBodyError::Broker(broker),
-        other @ (CancelTaskRunError::Invalid(_)
-        | CancelTaskRunError::OutcomeUnknown { .. }
-        | CancelTaskRunError::Terminalization(_)) => panic!(
+        CancelTaskRunError::OutcomeUnknown { source, .. } => BrokerError::from(source).into(),
+        CancelTaskRunError::Terminalization(
+            crate::broker::terminalization::TerminalizationError::Decode {
+                task_run_id,
+                source,
+            },
+        ) => {
+            let answer = format!("the answer to the end of task run {task_run_id}");
+            BrokerError::from(ContractBreach::does_not_decode(answer, source)).into()
+        }
+        other @ (CancelTaskRunError::Invalid(_) | CancelTaskRunError::Terminalization(_)) => {
+            panic!(
             "recorded cancel {} of task run {}: the cancel body gave {other}, which it never gives \
              inside a frontier",
             cancel.command_id, cancel.task_run_id
-        ),
+        )
+        }
     }
 }
 
@@ -430,6 +475,8 @@ impl DurableContext {
         scope: CancelScope,
         reason: &str,
     ) -> Result<RecordedTaskRunCancel, DurableBodyError> {
+        check_cancel_reason(reason)
+            .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::CancelRefused(err)))?;
         let target_id = target.task_run_id();
         let target_text = target_id.to_string();
         let digest = compute_durable_input_digest(
@@ -470,14 +517,11 @@ impl DurableContext {
                         step_seq,
                     },
                 };
-                validate_task_run_cancel(&cancel).map_err(|err| {
-                    DurableBodyError::InvalidCall(InvalidDurableCall::CancelRefused(err))
-                })?;
                 let (outcome, _writes) =
                     cancel_task_run_in_tx(&mut tx, self.log, &cancel, deadline)
                         .await
                         .map_err(|err| task_cancel_failure(&cancel, err))?;
-                match task_cancel_record_of(&cancel, outcome) {
+                match task_cancel_record_of(&cancel, outcome)? {
                     TaskCancelRecord::Record(recorded) => recorded,
                     TaskCancelRecord::Defer(cause) => {
                         roll_back(tx, deadline).await?;
@@ -496,7 +540,8 @@ impl DurableContext {
             now: db_now,
             outcome: task_cancel_step_outcome(&recorded)?,
         };
-        self.finish_recorded_call(tx, write, deadline).await?;
+        self.finish_recorded_call(tx, write, super::NoticesOfCall::CanBeOwed, deadline)
+            .await?;
         Ok(recorded)
     }
 }

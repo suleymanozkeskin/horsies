@@ -22,7 +22,16 @@ const BLOCK_PAST_BACKSTOP_MS = 6_000;
 
 async function served(socketFd: number, workerPid: number, flushBoundMs?: number): Promise<string> {
   try {
-    const code = await serveChildProcess({ socketFd, workerPid, definitions: Definitions({}), flushBoundMs });
+    const code = await serveChildProcess({
+      socketFd,
+      workerPid,
+      definitions: Definitions({}),
+      valueCodec: undefined,
+      noticeHandlers: undefined,
+      childProcessStart: undefined,
+      logs: undefined,
+      flushBoundMs,
+    });
 
     return `exit ${String(code)}`;
   } catch (cause) {

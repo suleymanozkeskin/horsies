@@ -28,6 +28,8 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::operations::{encode_rerun_operator_detail, OPERATOR_ANSWER_RUN_CREATED};
+use crate::broker::claims::is_undefined_table;
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, first_row, query_in, query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
@@ -37,26 +39,29 @@ use crate::broker::outbox::{OutboxError, RunDefinition};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::registries::{RunLimitScope, WorkflowForm};
-use crate::broker::repeat::{probe_operator_command_repeat, OperatorCommandRepeatProbe};
+use crate::broker::repeat::{
+    end_of_start, probe_operator_command_repeat, EndOfRepeat, OperatorCommandRepeatProbe,
+};
 use crate::broker::run_limits::RunLimitError;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, LeafPresence, WorkflowAbsenceReason, WorkflowRunLocation,
 };
 use crate::catalog::{WorkflowOrigin, WorkflowRunState};
-use crate::core::defaults::OPERATOR_REASON_MAXIMUM;
+use crate::core::defaults::{OPERATOR_REASON_MAXIMUM, STORED_VALUE_MAXIMUM};
 use crate::core::history::enqueue::{DeclaredRunLimitBinding, RunLimitKeying};
 use crate::core::history::identity::fingerprint::workflow_rerun_request_digest;
 use crate::core::history::identity::keys::no_creating_run_limit_key_digest;
 use crate::core::history::identity::uuid7::is_client_uuid7;
 use crate::core::task::send_types::SendOnce;
-use crate::core::value_codec::{decode_stored_bytes, ValueCodec};
+use crate::core::value_codec::{decode_stored_bytes, CodecContext, ValueCodec};
 use crate::core::value_codec::{ValueCodecError, ValueErased};
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, RefusalCause, Row,
     StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
 use crate::workflow_engine::hooks::input_text::EndHookInputTextError;
-use crate::workflow_engine::hooks::resolve::resolve_end_hook_input_text;
+use crate::workflow_engine::hooks::model::HookRun;
+use crate::workflow_engine::hooks::resolve::{resolve_end_hook_input_text, StoredHookInput};
 use crate::workflow_engine::signals::target_run::workflow_run_leaves_in;
 use crate::workflow_engine::start::{
     prepare_workflow_start, PrepareWorkflowStartConfig, PreparedWorkflowStart,
@@ -70,12 +75,14 @@ use crate::workflow_engine::start_statement::{
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredInputOwner};
 
 mod caller;
+mod in_step;
 
 pub(crate) use caller::{
     prepare_workflow_rerun_for_relay, prepare_workflow_rerun_in_caller,
     write_workflow_rerun_in_caller,
 };
 pub use caller::{CallerRerunWriteError, CallerWorkflowRerunOutcome};
+pub(crate) use in_step::prepare_workflow_rerun_in_tx;
 
 /// `horsies_operator_commands.kind` of a workflow run rerun.
 pub const OPERATOR_COMMAND_WORKFLOW_RERUN: i16 = 12;
@@ -264,6 +271,37 @@ impl RerunSource {
             form: self.form(),
         }
     }
+
+    /// What the stored input of the source is, with its codec context. Pure.
+    ///
+    /// Errors: the stored facts of the source fit no form of an input.
+    fn input_form(&self) -> Result<StoredInputForm, BrokerError> {
+        let owner = StoredInputOwner {
+            workflow_run_id: self.location.workflow_run_id,
+            root_workflow_run_id: self.root_workflow_run_id,
+            origin: self.origin,
+            segment: self.segment,
+            schedule_name: self.schedule_name.as_deref(),
+        };
+        owner.input_form().map_err(BrokerError::from)
+    }
+
+    /// The stored input of a source that is a hook workflow run: a reference to
+    /// the end of its subject. Pure.
+    fn stored_hook_input(&self) -> StoredHookInput<'_> {
+        StoredHookInput {
+            hook_run: HookRun::Workflow(self.location.workflow_run_id),
+            reference: &self.stored_input,
+        }
+    }
+
+    /// The error of a stored input that cannot be decoded now. Pure.
+    fn input_not_decoded(&self, cause: String) -> WorkflowRerunError {
+        WorkflowRerunError::SourceInputNotDecoded {
+            source_run: self.location.workflow_run_id,
+            cause,
+        }
+    }
 }
 
 /// The key of the run limit of a rerun, from the scope of its limit and the
@@ -291,6 +329,10 @@ enum SourceRunLimit {
 
 /// Reruns an ended workflow run that did not complete: one synchronous
 /// transaction.
+///
+/// A marked repeat first looks for the recorded command of its first copy. A
+/// first copy that still commits then is met by the start: a refused repeat
+/// looks for the command once more, and the command answers the call.
 ///
 /// Errors: a refusal (nothing written); an invalid command; a source input
 /// that cannot be decoded now; a failed start check; a lost commit reply
@@ -336,6 +378,15 @@ pub async fn rerun_workflow_run(
                     request.command_id, request.command_id
                 )
                 })
+        }
+        RerunCommit::NotStarted(failure) => {
+            let first_copy = match (mode, end_of_start(&failure)) {
+                (StartMode::Repeat, EndOfRepeat::Refused | EndOfRepeat::RangeNotOpen) => {
+                    probe_rerun_command(pool, log, request).await?
+                }
+                (StartMode::Repeat, EndOfRepeat::SaysNothing) | (StartMode::Fresh, _) => None,
+            };
+            first_copy.map_or_else(|| Err(start_failure(failure)), Ok)
         }
     }
 }
@@ -417,24 +468,51 @@ async fn read_rerun_source(
         .begin(IsolationLevel::ReadCommitted, deadline)
         .await
         .map_err(BrokerError::from)?;
-    let absent_id = (location.workflow_run_id, location.retention_class_id);
-    let read = match workflow_run_leaves_in(&mut tx, log, location, deadline).await? {
-        None => SourceRead::Absent(
-            classify_absent_run_in(&mut tx, log, absent_id, LeafPresence::Missing, deadline)
-                .await?,
-        ),
-        Some(leaves) => match read_source_row_in(&mut tx, log, &leaves.run, location, deadline)
-            .await?
-        {
-            Some(row) => SourceRead::Found(Box::new(decode_source(&row, location)?)),
-            None => SourceRead::Absent(
-                classify_absent_run_in(&mut tx, log, absent_id, LeafPresence::Present, deadline)
-                    .await?,
-            ),
-        },
-    };
+    let read = look_for_source_in(&mut tx, log, location, deadline).await?;
     roll_back(tx, deadline).await?;
-    Ok(read)
+    let leaf = match read {
+        SourceRow::Found(row) => {
+            return Ok(SourceRead::Found(Box::new(decode_source(&row, location)?)));
+        }
+        SourceRow::Absent(leaf) => leaf,
+    };
+    // A second transaction: a missing leaf ends the first one.
+    let mut tx = conn
+        .begin(IsolationLevel::ReadCommitted, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    let absent_id = (location.workflow_run_id, location.retention_class_id);
+    let reason = classify_absent_run_in(&mut tx, log, absent_id, leaf, deadline).await?;
+    roll_back(tx, deadline).await?;
+    Ok(SourceRead::Absent(reason))
+}
+
+/// The row of a rerun's source, or the state of the leaf that has none.
+enum SourceRow {
+    Found(Row),
+    Absent(LeafPresence),
+}
+
+/// Looks for the row of the source in the leaf of its id. Retention can drop
+/// the leaf between the look at the leaf and the read of its row: the leaf is
+/// then missing, and `tx` is aborted.
+async fn look_for_source_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    location: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<SourceRow, BrokerError> {
+    let Some(leaves) = workflow_run_leaves_in(tx, log, location, deadline).await? else {
+        return Ok(SourceRow::Absent(LeafPresence::Missing));
+    };
+    match read_source_row_in(tx, log, &leaves.run, location, deadline).await {
+        Ok(Some(row)) => Ok(SourceRow::Found(row)),
+        Ok(None) => Ok(SourceRow::Absent(LeafPresence::Present)),
+        Err(failure) if is_undefined_table(&failure) => {
+            Ok(SourceRow::Absent(LeafPresence::Missing))
+        }
+        Err(failure) => Err(BrokerError::from(failure)),
+    }
 }
 
 async fn read_source_row_in(
@@ -443,7 +521,7 @@ async fn read_source_row_in(
     run_leaf: &str,
     location: WorkflowRunLocation,
     deadline: WorkDeadline,
-) -> Result<Option<Row>, BrokerError> {
+) -> Result<Option<Row>, StatementFailure> {
     let sql = format!(
         "SELECT w.origin, w.state, w.root_workflow_run_id, w.rerun_root_workflow_run_id, \
                 w.input, w.segment, w.limit_key_digest, wv.version, wf.name AS workflow_name, \
@@ -480,37 +558,41 @@ fn source_value<'row, T: tokio_postgres::types::FromSql<'row>>(
     })
 }
 
-/// How the run limit `limit_name` of the source of run `run` keys its runs,
-/// from the stored scope and key field. Pure.
+/// How the run limit `limit_name` of the source `run` keys its runs, from the
+/// stored scope and key field. Pure.
 ///
-/// Panics (a defect: the row breaks its CHECKs): a scope that is not a scope,
-/// or an input-field limit with no key field
+/// Errors: a scope outside its CHECK, or an input-field limit with no key field
 /// (`horsies_run_limits_scope_matches_key_field`).
 fn source_keying(
-    run: Uuid,
+    run: &str,
     limit_name: &str,
     scope: i16,
     key_field: Option<String>,
-) -> RunLimitKeying {
+) -> Result<RunLimitKeying, ContractBreach> {
+    let limit = format!("run limit {limit_name:?} of {run}");
     let scope = RunLimitScope::from_i16(scope)
-        .unwrap_or_else(|cause| panic!("workflow run {run}: run limit scope: {cause}"));
+        .map_err(|_| ContractBreach::outside_its_set(&limit, "scope", scope))?;
     match (scope, key_field) {
-        (RunLimitScope::WholeLimit, _) => RunLimitKeying::WholeLimit,
-        (RunLimitScope::CreatingRun, _) => RunLimitKeying::CreatingRun,
-        (RunLimitScope::InputField, Some(key_field)) => RunLimitKeying::InputField { key_field },
-        (RunLimitScope::InputField, None) => panic!(
-            "workflow run {run}: the input-field run limit {limit_name:?} stores no key field"
-        ),
+        (RunLimitScope::WholeLimit, _) => Ok(RunLimitKeying::WholeLimit),
+        (RunLimitScope::CreatingRun, _) => Ok(RunLimitKeying::CreatingRun),
+        (RunLimitScope::InputField, Some(key_field)) => {
+            Ok(RunLimitKeying::InputField { key_field })
+        }
+        (RunLimitScope::InputField, None) => Err(ContractBreach::fact_missing(
+            limit,
+            "key field, and it is keyed by an input field",
+        )),
     }
 }
 
 /// Decodes the source row.
 ///
-/// Panics (a defect: the row breaks its CHECKs): an unknown origin or state,
-/// a run limit name with no scope or key, a scope that is not a scope, or an
-/// input-field limit with no key field.
-fn decode_source(row: &Row, location: WorkflowRunLocation) -> Result<RerunSource, RowDecodeError> {
-    let run = location.workflow_run_id;
+/// Errors: a column that does not decode; an origin or a state outside its
+/// CHECK, a run limit with no scope or key, or the breach of [`source_keying`].
+fn decode_source(row: &Row, location: WorkflowRunLocation) -> Result<RerunSource, BrokerError> {
+    let run = format!("workflow run {}", location.workflow_run_id);
+    let outside =
+        |column: &'static str, code: i16| ContractBreach::outside_its_set(&run, column, code);
     let origin_code: i16 = source_value(row, "origin")?;
     let state_code: i16 = source_value(row, "state")?;
     let limit_name: Option<String> = source_value(row, "run_limit_name")?;
@@ -520,21 +602,26 @@ fn decode_source(row: &Row, location: WorkflowRunLocation) -> Result<RerunSource
     let run_limit = match (limit_name, scope, key) {
         (None, None, None) => SourceRunLimit::Unlimited,
         (Some(limit_name), Some(scope), Some(limit_key_digest)) => SourceRunLimit::Limited {
-            keying: source_keying(run, &limit_name, scope, key_field),
+            keying: source_keying(&run, &limit_name, scope, key_field)?,
             limit_name,
             limit_key_digest,
         },
-        (name, scope, key) => panic!(
-            "workflow run {run}: run limit {name:?}, scope {scope:?} and key {key:?} break the \
-             run limit CHECKs"
-        ),
+        (name, scope, key) => {
+            return Err(ContractBreach::impossible(
+                &run,
+                format!(
+                    "it has the run limit {name:?} with the scope {scope:?} and the key {key:?}"
+                ),
+            )
+            .into())
+        }
     };
     Ok(RerunSource {
         location,
         origin: WorkflowOrigin::from_db_code(origin_code)
-            .unwrap_or_else(|| panic!("workflow run {run}: unknown origin {origin_code}")),
+            .ok_or_else(|| outside("origin", origin_code))?,
         state: WorkflowRunState::from_db_code(state_code)
-            .unwrap_or_else(|| panic!("workflow run {run}: unknown state {state_code}")),
+            .ok_or_else(|| outside("state", state_code))?,
         root_workflow_run_id: source_value(row, "root_workflow_run_id")?,
         rerun_root_workflow_run_id: source_value(row, "rerun_root_workflow_run_id")?,
         workflow_name: source_value(row, "workflow_name")?,
@@ -557,35 +644,56 @@ async fn source_plain_input(
     codec: Option<&dyn ValueCodec>,
     source: &RerunSource,
 ) -> Result<Vec<u8>, WorkflowRerunError> {
-    let source_run = source.location.workflow_run_id;
-    let not_decoded =
-        |cause: String| WorkflowRerunError::SourceInputNotDecoded { source_run, cause };
-    let owner = StoredInputOwner {
-        workflow_run_id: source_run,
-        root_workflow_run_id: source.root_workflow_run_id,
-        origin: source.origin,
-        segment: source.segment,
-        schedule_name: source.schedule_name.as_deref(),
-    };
-    match owner.input_form() {
+    match source.input_form()? {
         StoredInputForm::SubjectReference => {
-            match resolve_end_hook_input_text(pool, log, &source.stored_input, codec).await? {
-                Ok(text) => Ok(text),
-                Err(EndHookInputTextError::ValueErased { erased, .. }) => Err(
-                    WorkflowRerunError::Refused(WorkflowRerunRefusal::SourceInputErased(erased)),
-                ),
-                Err(other) => Err(not_decoded(other.to_string())),
-            }
+            let stored = source.stored_hook_input();
+            let text = resolve_end_hook_input_text(pool, log, stored, codec).await?;
+            plain_input_of_reference(source, text)
         }
-        StoredInputForm::Value(context) => {
-            match decode_stored_bytes(codec, &source.stored_input, &context) {
-                Ok(plain) => Ok(plain),
-                Err(ValueCodecError::Erased(erased)) => Err(WorkflowRerunError::Refused(
-                    WorkflowRerunRefusal::SourceInputErased(erased),
-                )),
-                Err(other) => Err(not_decoded(other.to_string())),
-            }
+        StoredInputForm::Value(context) => plain_input_of_value(source, codec, &context),
+    }
+}
+
+/// The plain input of the source, a hook workflow run, from the read `text` of
+/// the end that its stored input refers to. Pure.
+///
+/// Errors: an erased value, or a value that cannot be decoded now.
+fn plain_input_of_reference(
+    source: &RerunSource,
+    text: Result<Vec<u8>, EndHookInputTextError>,
+) -> Result<Vec<u8>, WorkflowRerunError> {
+    match text {
+        Ok(text) => Ok(text),
+        Err(EndHookInputTextError::ValueErased { erased, .. }) => Err(WorkflowRerunError::Refused(
+            WorkflowRerunRefusal::SourceInputErased(erased),
+        )),
+        Err(other @ EndHookInputTextError::ValueNotDecoded { .. }) => {
+            Err(source.input_not_decoded(other.to_string()))
         }
+    }
+}
+
+/// The plain input of the source from its stored value under `context`. Pure.
+///
+/// Errors: an erased value, or a value that cannot be decoded now.
+fn plain_input_of_value(
+    source: &RerunSource,
+    codec: Option<&dyn ValueCodec>,
+    context: &CodecContext,
+) -> Result<Vec<u8>, WorkflowRerunError> {
+    match decode_stored_bytes(codec, &source.stored_input, context) {
+        Ok(plain) => Ok(plain),
+        Err(ValueCodecError::Erased(erased)) => Err(WorkflowRerunError::Refused(
+            WorkflowRerunRefusal::SourceInputErased(erased),
+        )),
+        Err(
+            other @ (ValueCodecError::KeyTextTooLong { .. }
+            | ValueCodecError::StoredSizeExceeded { .. }
+            | ValueCodecError::RecordedValueTooLarge { .. }
+            | ValueCodecError::CodecPanicked { .. }
+            | ValueCodecError::CodecMissingForEncodedValue { .. }
+            | ValueCodecError::MalformedHeader { .. }),
+        ) => Err(source.input_not_decoded(other.to_string())),
     }
 }
 
@@ -628,9 +736,12 @@ fn prepare_rerun_start(
             plain_input.to_vec(),
         )
     };
-    let config = match codec {
-        Some(codec) => PrepareWorkflowStartConfig::default().with_codec(codec),
-        None => PrepareWorkflowStartConfig::default(),
+    // The transaction of the rerun checks the size of the input against the
+    // registered `stored_value_limit`.
+    let config = PrepareWorkflowStartConfig {
+        codec,
+        stored_value_limit: STORED_VALUE_MAXIMUM,
+        ..PrepareWorkflowStartConfig::default()
     };
     let mut prepared =
         prepare_workflow_start(&item, &config).map_err(WorkflowRerunError::Prepare)?;
@@ -645,11 +756,13 @@ fn prepare_rerun_start(
 }
 
 /// What the rerun's transaction did.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 enum RerunCommit {
     Committed(WorkflowRerunAnswer),
     /// The new run's id exists: a copy of this command committed before.
     CopyCommitted,
+    /// The start of the new run ended with this error: nothing committed.
+    NotStarted(StartWorkflowError),
 }
 
 /// The rerun's transaction: the root start with the rerun lineage, then the
@@ -680,7 +793,7 @@ async fn commit_rerun(
             }
             Err(failure) => {
                 roll_back(tx, deadline).await?;
-                return Err(start_failure(failure));
+                return Ok(RerunCommit::NotStarted(failure));
             }
         };
     let outcome = applied.answer.items.into_iter().next().unwrap_or_else(|| {

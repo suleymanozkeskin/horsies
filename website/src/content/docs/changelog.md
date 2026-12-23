@@ -99,8 +99,8 @@ before you upgrade a 0.8 deployment.
 - **One registry and `create`.** `Definitions` and `create` replace
   `AppConfig` and the decorated app: `AsyncHorsies.create` and
   `Horsies.create` (Python), `Horsies.create` (TypeScript), `Client::create`
-  (Rust). `create` does no I/O. It gives `Ok(app)`, or `Err(InvalidConfig)`
-  with every problem at once. A problem has a code name in place of an
+  (Rust). `create` opens no connection. It gives `Ok(app)`, or
+  `Err(InvalidConfig)` with every problem at once. A problem has a code name in place of an
   `HRS-nnn` number. Migration: list every task, workflow and schedule in
   `Definitions`, a definition that another one uses too, build the app with
   `create`, and handle `InvalidConfig`.
@@ -160,17 +160,27 @@ before you upgrade a 0.8 deployment.
   moves a delay in both directions; the jitter of 0.8.2 added up to 25%. A
   policy with different intervals has no 0.9.0 form. Migration:
   `max_retries=3` becomes `max_attempts=4`.
-- **A stop comes as a request first.** At a cancel, at a drain, and at the
-  timeout of a shared task, a body gets a stop request and runs on. When
-  `cancel_grace` (5 s by default) has passed after a cancel, horsies ends a
-  shared async attempt, and kills the child process of an `ISOLATED` task.
-  The timeout of a shared async task has the same grace. 0.8.2 cancelled a
-  shared async body at once, and killed an `ISOLATED` task after a cancel only
-  when the task declared `cancel_grace_ms`. The timeout of an `ISOLATED` task
-  kills its child process at once, as before. A grace has no upper bound;
-  0.8.2 took 100 to 10,000 ms.
+- **A stop comes as a request first.** At a cancel, at a drain, and at its
+  timeout, a body gets a stop request and runs on. When `cancel_grace` (5 s
+  by default) has passed after a cancel or the timeout, horsies cancels a
+  shared async body, and kills the child process of an `ISOLATED` task.
+  JavaScript cannot stop a running function: a shared async body in
+  TypeScript that goes on keeps its seat until it settles, or until the
+  worker replaces its child process. 0.8.2 cancelled a shared async body at
+  once, and killed an `ISOLATED` task after a cancel only when the task
+  declared `cancel_grace_ms`. At its timeout, 0.8.2 killed the child process
+  of an `ISOLATED` task at once. So such a task can now run up to
+  `cancel_grace` longer than its timeout; with `LEAVE_TO_BODY` it is 5 s. A
+  grace has no upper bound; 0.8.2 took 100 to 10,000 ms.
   Migration: to keep the cooperative cancel of an `ISOLATED` task, set
   `on_stop_request` to `LEAVE_TO_BODY` and read the stop request in the body.
+- **Python: an `ISOLATED` `async def` task waits for its calls in a thread.**
+  An attempt ends when its body, its asyncio tasks and its calls in the
+  default executor (`asyncio.to_thread`) have ended. They have `cancel_grace`
+  (5 s by default) after the body returned. Then the worker replaces the
+  child process. In 0.8.2 such an attempt did not wait for a call in a
+  thread, and it waited 1 s for its asyncio tasks. Migration: await each call
+  that the body starts.
 - **Default retention is 7 days.** 0.8.2 kept records 30 days
   (`standard_30d`). A run takes the retention of its call, else of its
   definition, else `default_retention` of `Definitions`. The runs of a
@@ -260,13 +270,15 @@ before you upgrade a 0.8 deployment.
 - **Exit codes of `horsies worker`.** The exit code names the cause, from the
   closed list `WorkerExitCode`: 0 stopped after a signal or a drain request,
   1 configuration or definition check failed, 2 the app has no worker
-  configuration, 3 incompatible schema, registration or permissions, at the
-  start or while the worker runs, 4 database unreachable at startup, 5 the
+  configuration, 3 incompatible schema, registration or permissions, or
+  child processes that cannot start, at the start or while the worker runs,
+  4 database unreachable at startup, 5 the
   worker stopped itself before its lease expired, 6 a module failed to
   import, and 64 a wrong command line. The codes 77 and 79 are removed.
   Migration: a supervisor must not restart after 1, 2, 3, 6 and 64 until the
   configuration, the code, the schema or the build changes. A restart can
-  help after 4 and 5.
+  help after 4 and 5, and after 3 when the output names a cause of the child
+  processes, such as `CHILD_START_HOOK_FAILED`.
 - **Exit codes of `horsies check`.** 0 clean, 1 findings only, 2 problems, or
   a live check that the deployment refused, 3 a transient failure, 5 the
   import of the app raised, and 64 a wrong command line. Migration: update a
@@ -323,6 +335,10 @@ before you upgrade a 0.8 deployment.
   workflow run is one trace with spans for its wake-ups, steps and waits. A
   span that a task body starts is not a child of the attempt span.
   Migration: set the endpoint, and change the queries that read span names.
+  The id attributes of a span (`horsies.workflow.id`,
+  `horsies.workflow.root_id`, `horsies.task.id`, `horsies.worker.id`) hold the
+  text form of the id (`wr_...`, `tr_...`, `wk_...`). `horsies.step.seq`
+  replaces `horsies.workflow.node` and counts from 1.
 - **Metric names and labels.** `horsies.finalize.retries` is
   `horsies.end_path.retries`, `horsies.recovery.tasks` is
   `horsies.recovery.rows`, `horsies.queue.pending.more_than` is
@@ -436,6 +452,24 @@ before you upgrade a 0.8 deployment.
 - **Producer metrics of workflow starts.** `horsies.workflow.started` and
   `horsies.workflow.start.duration` count the starts, as
   `horsies.task.sent` and `horsies.task.send.duration` count the sends.
+- **Web UI: the detail of a workflow run.** The page shows the steps or the
+  graph, what the run waits for, its signals, its published values, its end
+  hooks and its wake-ups. `GET /api/workflows/{id}` has them in `open_waits`,
+  `signals`, `published_values`, `end_hooks` and `wake_ups`.
+- **Web UI: a published value as its text.** The page shows the JSON text of
+  a published value, up to 64 KiB, read with the value codec of the app.
+  Every other value shows as a size.
+- **Web UI: an address for each run.** `<mount>/runs/<run id>` opens a run.
+  The run id is the text that a client gives, for example
+  `run.id.to_text()` in Python.
+- **Metrics of open waits, signals and end hooks.** The web route has
+  `horsies.workflow.open_waits` by `kind`. A worker has
+  `horsies.workflow.signals` by `outcome` and
+  `horsies.workflow.hooks.started` by `family`.
+- **Log fields of steps and wake-ups.** Each record about an attempt has
+  `workflow_run_id` and `step_seq`; both are empty for a task run that is no
+  step. Each record about a wake-up has `workflow_run_id` and
+  `wake_up_generation`.
 - **Metrics of the engine.** New metrics for wake-ups, recorded steps,
   quarantines, ended runs, refused schedule fires, the event feed, the outbox
   relay, retention and the end path. A counter whose labels are closed lists

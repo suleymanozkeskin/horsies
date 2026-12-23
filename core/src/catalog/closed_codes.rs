@@ -46,7 +46,7 @@ macro_rules! impl_str_code_boilerplate {
 }
 
 // ---------------------------------------------------------------------------
-// 1. BuiltInCode (64 variants) + PROCESS_LOSS_CODES (8 variants)
+// 1. BuiltInCode (62 variants) + PROCESS_LOSS_CODES (8 variants)
 // ---------------------------------------------------------------------------
 
 /// Built-in failure codes written by horsies for task runs, attempts, and steps.
@@ -61,6 +61,9 @@ pub enum BuiltInCode {
     TaskTimeout,
     TaskStuck,
     InlineStepStoppedByWakeUpTimeLimit,
+    /// The end of an inline step was not written, because a database call of
+    /// its wake-up failed.
+    InlineStepStoppedByDatabaseFailure,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
@@ -138,7 +141,7 @@ pub const PROCESS_LOSS_CODES: [BuiltInCode; 8] = [
 ];
 
 impl BuiltInCode {
-    pub const ALL: [Self; 61] = [
+    pub const ALL: [Self; 62] = [
         Self::UnhandledException,
         Self::ReturnTypeMismatch,
         Self::ReturnNotATaskResult,
@@ -147,6 +150,7 @@ impl BuiltInCode {
         Self::TaskTimeout,
         Self::TaskStuck,
         Self::InlineStepStoppedByWakeUpTimeLimit,
+        Self::InlineStepStoppedByDatabaseFailure,
         Self::AttemptCrashedItsChildProcess,
         Self::AttemptLostWithSharedChildProcess,
         Self::AttemptLostWhenReusedChildProcessDied,
@@ -212,6 +216,7 @@ impl BuiltInCode {
             Self::TaskTimeout => "TASK_TIMEOUT",
             Self::TaskStuck => "TASK_STUCK",
             Self::InlineStepStoppedByWakeUpTimeLimit => "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT",
+            Self::InlineStepStoppedByDatabaseFailure => "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
             Self::AttemptCrashedItsChildProcess => "ATTEMPT_CRASHED_ITS_CHILD_PROCESS",
             Self::AttemptLostWithSharedChildProcess => "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS",
             Self::AttemptLostWhenReusedChildProcessDied => {
@@ -281,6 +286,9 @@ impl BuiltInCode {
             "TASK_STUCK" => Some(Self::TaskStuck),
             "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT" => {
                 Some(Self::InlineStepStoppedByWakeUpTimeLimit)
+            }
+            "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" => {
+                Some(Self::InlineStepStoppedByDatabaseFailure)
             }
             "ATTEMPT_CRASHED_ITS_CHILD_PROCESS" => Some(Self::AttemptCrashedItsChildProcess),
             "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS" => {
@@ -619,7 +627,7 @@ impl DeadlineCause {
 impl_str_code_boilerplate!(DeadlineCause, "DeadlineCause");
 
 // ---------------------------------------------------------------------------
-// 5. QuarantineReason (15 variants, explicit DB smallint 1..=16 bijection; 8 is unused)
+// 5. QuarantineReason (18 variants, explicit DB smallint 1..=19 bijection; 8 is unused)
 // ---------------------------------------------------------------------------
 
 /// Why the engine quarantined a workflow run.
@@ -634,6 +642,10 @@ pub enum QuarantineReason {
     SentRunNotInDefinitions,
     ObservedRunNotInDefinitions,
     SegmentFull,
+    /// A stored record of the run cannot be read, or does not decode into its
+    /// declared type: the input of the run, a step outcome, a signal payload,
+    /// a reply; or a row that horsies keeps for the run breaks its contract.
+    /// The detail names the record.
     RecordUnreadable,
     GraphBuildRefused,
     WakeUpEndNotRecorded,
@@ -641,10 +653,20 @@ pub enum QuarantineReason {
     NewSegmentVersionNotRegistered,
     DurableSuspendSwallowed,
     StepStartDeploymentProblem,
+    /// The database refused a statement of horsies for this run, in
+    /// `wake_up_crash_limit` wake-ups in a row. The detail names the
+    /// statement, the SQLSTATE and the text of the server.
+    DatabaseStatementRefused,
+    /// `new_segment` names a version whose code has no wait for a signal that
+    /// the run buffers. The detail names the signal.
+    NewSegmentDropsBufferedSignal,
+    /// `new_segment` names a version with another run limit than the version of
+    /// the run: the limit place of a run cannot change.
+    NewSegmentChangesRunLimit,
 }
 
 impl QuarantineReason {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 18] = [
         Self::WorkflowCodeRaised,
         Self::JournalMismatch,
         Self::StepInputChanged,
@@ -660,6 +682,9 @@ impl QuarantineReason {
         Self::NewSegmentVersionNotRegistered,
         Self::DurableSuspendSwallowed,
         Self::StepStartDeploymentProblem,
+        Self::DatabaseStatementRefused,
+        Self::NewSegmentDropsBufferedSignal,
+        Self::NewSegmentChangesRunLimit,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -679,6 +704,9 @@ impl QuarantineReason {
             Self::NewSegmentVersionNotRegistered => "NEW_SEGMENT_VERSION_NOT_REGISTERED",
             Self::DurableSuspendSwallowed => "DURABLE_SUSPEND_SWALLOWED",
             Self::StepStartDeploymentProblem => "STEP_START_DEPLOYMENT_PROBLEM",
+            Self::DatabaseStatementRefused => "DATABASE_STATEMENT_REFUSED",
+            Self::NewSegmentDropsBufferedSignal => "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL",
+            Self::NewSegmentChangesRunLimit => "NEW_SEGMENT_CHANGES_RUN_LIMIT",
         }
     }
 
@@ -699,11 +727,14 @@ impl QuarantineReason {
             "NEW_SEGMENT_VERSION_NOT_REGISTERED" => Some(Self::NewSegmentVersionNotRegistered),
             "DURABLE_SUSPEND_SWALLOWED" => Some(Self::DurableSuspendSwallowed),
             "STEP_START_DEPLOYMENT_PROBLEM" => Some(Self::StepStartDeploymentProblem),
+            "DATABASE_STATEMENT_REFUSED" => Some(Self::DatabaseStatementRefused),
+            "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL" => Some(Self::NewSegmentDropsBufferedSignal),
+            "NEW_SEGMENT_CHANGES_RUN_LIMIT" => Some(Self::NewSegmentChangesRunLimit),
             _ => None,
         }
     }
 
-    /// Explicit database `smallint` code (`1..=16`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
+    /// Explicit database `smallint` code (`1..=19`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
     pub const fn to_db_code(self) -> i16 {
         match self {
             Self::WorkflowCodeRaised => 1,
@@ -721,10 +752,13 @@ impl QuarantineReason {
             Self::StepStartDeploymentProblem => 14,
             Self::ObservedRunNotInDefinitions => 15,
             Self::SentRunNotInDefinitions => 16,
+            Self::DatabaseStatementRefused => 17,
+            Self::NewSegmentDropsBufferedSignal => 18,
+            Self::NewSegmentChangesRunLimit => 19,
         }
     }
 
-    /// Decode a database `smallint` code (`1..=16`) into [`QuarantineReason`].
+    /// Decode a database `smallint` code (`1..=19`) into [`QuarantineReason`].
     pub const fn from_db_code(code: i16) -> Option<Self> {
         match code {
             1 => Some(Self::WorkflowCodeRaised),
@@ -742,6 +776,9 @@ impl QuarantineReason {
             14 => Some(Self::StepStartDeploymentProblem),
             15 => Some(Self::ObservedRunNotInDefinitions),
             16 => Some(Self::SentRunNotInDefinitions),
+            17 => Some(Self::DatabaseStatementRefused),
+            18 => Some(Self::NewSegmentDropsBufferedSignal),
+            19 => Some(Self::NewSegmentChangesRunLimit),
             _ => None,
         }
     }
@@ -980,6 +1017,7 @@ pub enum DeployCode {
     DatabaseDataCorrupted,
     AppDatabaseIsHorsiesDatabase,
     AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
     DatabaseColumnMissing,
@@ -994,7 +1032,7 @@ pub enum DeployCode {
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 70] = [
+    pub const ALL: [Self; 71] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1054,6 +1092,7 @@ impl DeployCode {
         Self::DatabaseDataCorrupted,
         Self::AppDatabaseIsHorsiesDatabase,
         Self::AppDatabaseOutboxSchemaOld,
+        Self::AppDatabaseOutboxOfAnotherInstallation,
         Self::DatabaseAuthorizationSpecificationInvalid,
         Self::DatabaseTableMissing,
         Self::DatabaseColumnMissing,
@@ -1132,6 +1171,9 @@ impl DeployCode {
             Self::DatabaseDataCorrupted => "DATABASE_DATA_CORRUPTED",
             Self::AppDatabaseIsHorsiesDatabase => "APP_DATABASE_IS_HORSIES_DATABASE",
             Self::AppDatabaseOutboxSchemaOld => "APP_DATABASE_OUTBOX_SCHEMA_OLD",
+            Self::AppDatabaseOutboxOfAnotherInstallation => {
+                "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
+            }
             Self::DatabaseAuthorizationSpecificationInvalid => {
                 "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID"
             }
@@ -1217,6 +1259,9 @@ impl DeployCode {
             "DATABASE_DATA_CORRUPTED" => Some(Self::DatabaseDataCorrupted),
             "APP_DATABASE_IS_HORSIES_DATABASE" => Some(Self::AppDatabaseIsHorsiesDatabase),
             "APP_DATABASE_OUTBOX_SCHEMA_OLD" => Some(Self::AppDatabaseOutboxSchemaOld),
+            "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION" => {
+                Some(Self::AppDatabaseOutboxOfAnotherInstallation)
+            }
             "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" => {
                 Some(Self::DatabaseAuthorizationSpecificationInvalid)
             }
@@ -1848,14 +1893,17 @@ impl EndedBy {
 impl_str_code_boilerplate!(EndedBy, "EndedBy");
 
 // ---------------------------------------------------------------------------
-// 14. SeatEndCode (25 variants, DB smallint 1..=25)
+// 14. SeatEndCode (27 variants, DB smallint 1..=27)
 // ---------------------------------------------------------------------------
 
 /// How a seat occupant (attempt or wake-up) ended on its seat (`ended_how`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SeatEndCode {
+    /// The run waits, and only an event starts its next wake-up. Its deadline can
+    /// still end it.
     Suspended,
+    /// The run waits, and its next wake-up is due at a time that this one gave.
     ReArmed,
     Yielded,
     WorkflowRunEnded,
@@ -1880,10 +1928,17 @@ pub enum SeatEndCode {
     StoredInputUnreadable,
     SeatOccupantLeaseExpired,
     SeatDefect,
+    /// A database call of the wake-up failed for a cause that can clear. The
+    /// wake-up is due again after a delay that grows with each failure in a row,
+    /// and nobody is blamed.
+    DatabaseCallFailed,
+    /// The end of an inline step was not written, because a database call of
+    /// its wake-up failed.
+    InlineStepStoppedByDatabaseFailure,
 }
 
 impl SeatEndCode {
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 27] = [
         Self::Suspended,
         Self::ReArmed,
         Self::Yielded,
@@ -1909,6 +1964,8 @@ impl SeatEndCode {
         Self::StoredInputUnreadable,
         Self::SeatOccupantLeaseExpired,
         Self::SeatDefect,
+        Self::DatabaseCallFailed,
+        Self::InlineStepStoppedByDatabaseFailure,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1938,6 +1995,8 @@ impl SeatEndCode {
             Self::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
             Self::SeatOccupantLeaseExpired => "SEAT_OCCUPANT_LEASE_EXPIRED",
             Self::SeatDefect => "SEAT_DEFECT",
+            Self::DatabaseCallFailed => "DATABASE_CALL_FAILED",
+            Self::InlineStepStoppedByDatabaseFailure => "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE",
         }
     }
 
@@ -1970,6 +2029,10 @@ impl SeatEndCode {
             "STORED_INPUT_UNREADABLE" => Some(Self::StoredInputUnreadable),
             "SEAT_OCCUPANT_LEASE_EXPIRED" => Some(Self::SeatOccupantLeaseExpired),
             "SEAT_DEFECT" => Some(Self::SeatDefect),
+            "DATABASE_CALL_FAILED" => Some(Self::DatabaseCallFailed),
+            "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE" => {
+                Some(Self::InlineStepStoppedByDatabaseFailure)
+            }
             _ => None,
         }
     }
@@ -2001,6 +2064,8 @@ impl SeatEndCode {
             Self::StoredInputUnreadable => 23,
             Self::SeatOccupantLeaseExpired => 24,
             Self::SeatDefect => 25,
+            Self::DatabaseCallFailed => 26,
+            Self::InlineStepStoppedByDatabaseFailure => 27,
         }
     }
 
@@ -2031,11 +2096,13 @@ impl SeatEndCode {
             23 => Some(Self::StoredInputUnreadable),
             24 => Some(Self::SeatOccupantLeaseExpired),
             25 => Some(Self::SeatDefect),
+            26 => Some(Self::DatabaseCallFailed),
+            27 => Some(Self::InlineStepStoppedByDatabaseFailure),
             _ => None,
         }
     }
 
-    /// Valid for `horsies_task_run_ends.ended_how` (codes 7..=14, 16, 19..=25).
+    /// Valid for `horsies_task_run_ends.ended_how` (codes 7..=14, 16, 19..=25, 27).
     pub const fn is_attempt_code(self) -> bool {
         matches!(
             self,
@@ -2055,6 +2122,7 @@ impl SeatEndCode {
                 | Self::StoredInputUnreadable
                 | Self::SeatOccupantLeaseExpired
                 | Self::SeatDefect
+                | Self::InlineStepStoppedByDatabaseFailure
         )
     }
 
@@ -2068,7 +2136,7 @@ impl SeatEndCode {
             )
     }
 
-    /// Valid for `horsies_workflow_run_wake_ups.ended_how` (codes 1..=18, 21, 24, 25).
+    /// Valid for `horsies_workflow_run_wake_ups.ended_how` (codes 1..=18, 21, 24..=26).
     pub const fn is_wake_up_code(self) -> bool {
         matches!(
             self,
@@ -2093,6 +2161,7 @@ impl SeatEndCode {
                 | Self::KilledAsNeighbourOfStuckOccupant
                 | Self::SeatOccupantLeaseExpired
                 | Self::SeatDefect
+                | Self::DatabaseCallFailed
         )
     }
 
@@ -2173,6 +2242,9 @@ impl SeatEndCode {
             Self::InlineStepStoppedByWakeUpTimeLimit => {
                 Some(BuiltInCode::InlineStepStoppedByWakeUpTimeLimit)
             }
+            Self::InlineStepStoppedByDatabaseFailure => {
+                Some(BuiltInCode::InlineStepStoppedByDatabaseFailure)
+            }
             Self::StoredInputUnreadable => Some(BuiltInCode::StoredInputUnreadable),
             Self::SeatOccupantLeaseExpired => Some(BuiltInCode::AttemptLostSeatLeaseExpired),
             Self::SeatDefect => Some(BuiltInCode::AttemptLostSeatDefect),
@@ -2185,6 +2257,7 @@ impl SeatEndCode {
             | Self::EndNotRecorded
             | Self::TimeLimitOnSharedSeat
             | Self::TimeLimitInDatabaseCall
+            | Self::DatabaseCallFailed
             | Self::BodyEnded
             | Self::StoppedAtStopRequest => None,
         }
@@ -2193,15 +2266,18 @@ impl SeatEndCode {
 
 impl_str_code_boilerplate!(SeatEndCode, "SeatEndCode");
 
-/// How a workflow wake-up ended: the 21 seat end codes that a wake-up can
+/// How a workflow wake-up ended: the 22 seat end codes that a wake-up can
 /// hold (`horsies_workflow_run_wake_ups.ended_how`). It is a [`SeatEndCode`]
 /// that no attempt ends with: the codes of a body that ended, a stop request,
-/// an unreadable input and an inline step stopped by the time limit belong to
-/// attempts only.
+/// an unreadable input and an inline step stopped by the time limit or by a
+/// database failure belong to attempts only.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WakeUpEndCode {
+    /// The run waits, and only an event starts its next wake-up. Its deadline can
+    /// still end it.
     Suspended,
+    /// The run waits, and its next wake-up is due at a time that this one gave.
     ReArmed,
     Yielded,
     WorkflowRunEnded,
@@ -2222,10 +2298,14 @@ pub enum WakeUpEndCode {
     KilledAsNeighbourOfStuckOccupant,
     SeatOccupantLeaseExpired,
     SeatDefect,
+    /// A database call of the wake-up failed for a cause that can clear. The
+    /// wake-up is due again after a delay that grows with each failure in a row,
+    /// and nobody is blamed.
+    DatabaseCallFailed,
 }
 
 impl WakeUpEndCode {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Suspended,
         Self::ReArmed,
         Self::Yielded,
@@ -2247,6 +2327,7 @@ impl WakeUpEndCode {
         Self::KilledAsNeighbourOfStuckOccupant,
         Self::SeatOccupantLeaseExpired,
         Self::SeatDefect,
+        Self::DatabaseCallFailed,
     ];
 
     /// The seat end code of this wake-up end code.
@@ -2273,6 +2354,7 @@ impl WakeUpEndCode {
             Self::KilledAsNeighbourOfStuckOccupant => SeatEndCode::KilledAsNeighbourOfStuckOccupant,
             Self::SeatOccupantLeaseExpired => SeatEndCode::SeatOccupantLeaseExpired,
             Self::SeatDefect => SeatEndCode::SeatDefect,
+            Self::DatabaseCallFailed => SeatEndCode::DatabaseCallFailed,
         }
     }
 
@@ -2306,9 +2388,11 @@ impl WakeUpEndCode {
             }
             SeatEndCode::SeatOccupantLeaseExpired => Some(Self::SeatOccupantLeaseExpired),
             SeatEndCode::SeatDefect => Some(Self::SeatDefect),
+            SeatEndCode::DatabaseCallFailed => Some(Self::DatabaseCallFailed),
             SeatEndCode::BodyEnded
             | SeatEndCode::StoppedAtStopRequest
             | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
+            | SeatEndCode::InlineStepStoppedByDatabaseFailure
             | SeatEndCode::StoredInputUnreadable => None,
         }
     }
@@ -3437,21 +3521,21 @@ mod tests {
 
     #[test]
     fn exact_variant_counts_and_string_round_trips() {
-        assert_eq!(BuiltInCode::ALL.len(), 61);
+        assert_eq!(BuiltInCode::ALL.len(), 62);
         assert_eq!(PROCESS_LOSS_CODES.len(), 8);
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
-        assert_eq!(QuarantineReason::ALL.len(), 15);
+        assert_eq!(QuarantineReason::ALL.len(), 18);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 70);
+        assert_eq!(DeployCode::ALL.len(), 71);
         assert_eq!(InvalidCallCode::ALL.len(), 49);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
         assert_eq!(LimitPlace::ALL.len(), 5);
         assert_eq!(AttemptEndedBy::ALL.len(), 8);
-        assert_eq!(SeatEndCode::ALL.len(), 25);
+        assert_eq!(SeatEndCode::ALL.len(), 27);
         assert_eq!(ChildProcessExitKind::ALL.len(), 5);
         assert_eq!(WorkflowCommand::ALL.len(), 7);
         assert_eq!(WorkflowRunStateCode::ALL.len(), 7);
@@ -3612,19 +3696,25 @@ mod tests {
 
     #[test]
     fn db_code_bijections_are_contiguous_and_exact() {
-        // QuarantineReason: 1..=16 with 8 unused (explicit schema mapping, not variant order).
-        for code in (1..=16_i16).filter(|code| *code != 8) {
-            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=16 but 8");
+        // QuarantineReason: 1..=19 with 8 unused (explicit schema mapping, not variant order).
+        for code in (1..=19_i16).filter(|code| *code != 8) {
+            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=19 but 8");
             assert_eq!(reason.to_db_code(), code);
         }
         assert_eq!(QuarantineReason::from_db_code(0), None);
         assert_eq!(QuarantineReason::from_db_code(8), None);
-        assert_eq!(QuarantineReason::from_db_code(17), None);
+        assert_eq!(QuarantineReason::from_db_code(20), None);
         assert_eq!(
             QuarantineReason::ObservedRunNotInDefinitions.to_db_code(),
             15
         );
         assert_eq!(QuarantineReason::SentRunNotInDefinitions.to_db_code(), 16);
+        assert_eq!(QuarantineReason::DatabaseStatementRefused.to_db_code(), 17);
+        assert_eq!(
+            QuarantineReason::NewSegmentDropsBufferedSignal.to_db_code(),
+            18
+        );
+        assert_eq!(QuarantineReason::NewSegmentChangesRunLimit.to_db_code(), 19);
 
         // RunEndKind: 1..=4
         for code in 1..=4_i16 {
@@ -3642,12 +3732,12 @@ mod tests {
         assert_eq!(AttemptEndedBy::from_db_code(0), None);
         assert_eq!(AttemptEndedBy::from_db_code(9), None);
 
-        // SeatEndCode: 1..=25
+        // SeatEndCode: 1..=27
         let mut attempt_codes = Vec::new();
         let mut wake_up_codes = Vec::new();
         let mut blamed_codes = Vec::new();
-        for code in 1..=25_i16 {
-            let seat = SeatEndCode::from_db_code(code).expect("valid 1..=25");
+        for code in 1..=27_i16 {
+            let seat = SeatEndCode::from_db_code(code).expect("valid 1..=27");
             assert_eq!(seat.to_db_code(), code);
             if seat.is_attempt_code() {
                 attempt_codes.push(code);
@@ -3660,14 +3750,14 @@ mod tests {
             }
         }
         assert_eq!(SeatEndCode::from_db_code(0), None);
-        assert_eq!(SeatEndCode::from_db_code(26), None);
+        assert_eq!(SeatEndCode::from_db_code(28), None);
         assert_eq!(
             attempt_codes,
-            vec![7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25]
+            vec![7, 8, 9, 10, 11, 12, 13, 14, 16, 19, 20, 21, 22, 23, 24, 25, 27]
         );
         assert_eq!(
             wake_up_codes,
-            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 24, 25]
+            vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 21, 24, 25, 26]
         );
         assert_eq!(blamed_codes, vec![8, 9, 13, 14]);
 

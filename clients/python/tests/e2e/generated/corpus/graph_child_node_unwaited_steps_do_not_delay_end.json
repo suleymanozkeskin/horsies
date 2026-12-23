@@ -1,0 +1,235 @@
+{
+  "case": {
+    "events": [],
+    "faults": [],
+    "gen_version": 10,
+    "mode": "shared_async",
+    "program": {
+      "end": {
+        "completes_when": {
+          "refs": [
+            {
+              "ended": false,
+              "node": "n3",
+              "t": "Ref"
+            },
+            {
+              "ended": false,
+              "node": "n5",
+              "t": "Ref"
+            },
+            {
+              "ended": false,
+              "node": "n6",
+              "t": "Ref"
+            }
+          ],
+          "t": "AllOf"
+        },
+        "output": "n3",
+        "t": "GraphEnd"
+      },
+      "nodes": [
+        {
+          "child": {
+            "body": [
+              {
+                "label": "L2",
+                "limit": "none",
+                "t": "StartStepList",
+                "works": [
+                  {
+                    "hook": false,
+                    "palette_task": "gen_task_none",
+                    "path": "r.n0.s1.m0",
+                    "script": [
+                      {
+                        "t": "ScriptOk"
+                      }
+                    ],
+                    "t": "Work"
+                  },
+                  {
+                    "hook": false,
+                    "palette_task": "gen_task_none",
+                    "path": "r.n0.s1.m1",
+                    "script": [
+                      {
+                        "code": "ERR_B",
+                        "t": "ScriptDeclaredError"
+                      }
+                    ],
+                    "t": "Work"
+                  },
+                  {
+                    "hook": false,
+                    "palette_task": "gen_task_none",
+                    "path": "r.n0.s1.m2",
+                    "script": [
+                      {
+                        "t": "ScriptOk"
+                      }
+                    ],
+                    "t": "Work"
+                  },
+                  {
+                    "hook": false,
+                    "palette_task": "gen_task_none",
+                    "path": "r.n0.s1.m3",
+                    "script": [
+                      {
+                        "t": "ScriptOk"
+                      }
+                    ],
+                    "t": "Work"
+                  },
+                  {
+                    "hook": false,
+                    "palette_task": "gen_task_none",
+                    "path": "r.n0.s1.m4",
+                    "script": [
+                      {
+                        "t": "ScriptOk"
+                      }
+                    ],
+                    "t": "Work"
+                  },
+                  {
+                    "hook": false,
+                    "palette_task": "gen_task_none",
+                    "path": "r.n0.s1.m5",
+                    "script": [
+                      {
+                        "code": "ERR_C",
+                        "t": "ScriptDeclaredError"
+                      }
+                    ],
+                    "t": "Work"
+                  }
+                ]
+              }
+            ],
+            "ending": {
+              "t": "ReturnOk"
+            },
+            "path": "r.n0",
+            "t": "Durable",
+            "version": 1
+          },
+          "id": "n0",
+          "t": "ChildNode",
+          "waits_for": null
+        },
+        {
+          "bind": [],
+          "id": "n3",
+          "t": "TaskNode",
+          "waits_for": null,
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_none",
+            "path": "r.n3",
+            "script": [
+              {
+                "t": "ScriptOk"
+              }
+            ],
+            "t": "Work"
+          }
+        },
+        {
+          "bind": [],
+          "id": "n4",
+          "t": "TaskNode",
+          "waits_for": {
+            "refs": [
+              {
+                "ended": false,
+                "node": "n0",
+                "t": "Ref"
+              },
+              {
+                "ended": false,
+                "node": "n3",
+                "t": "Ref"
+              }
+            ],
+            "t": "AnyOf"
+          },
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_none",
+            "path": "r.n4",
+            "script": [
+              {
+                "code": "ERR_B",
+                "t": "ScriptDeclaredError"
+              }
+            ],
+            "t": "Work"
+          }
+        },
+        {
+          "bind": [],
+          "id": "n5",
+          "t": "TaskNode",
+          "waits_for": null,
+          "work": {
+            "hook": false,
+            "palette_task": "gen_task_none",
+            "path": "r.n5",
+            "script": [
+              {
+                "code": "ERR_B",
+                "t": "ScriptDeclaredError"
+              }
+            ],
+            "t": "Work"
+          }
+        },
+        {
+          "id": "n6",
+          "t": "SleepNode",
+          "units": 1,
+          "waits_for": {
+            "refs": [
+              {
+                "ended": false,
+                "node": "n4",
+                "t": "Ref"
+              }
+            ],
+            "t": "AllOf"
+          }
+        }
+      ],
+      "path": "r",
+      "t": "Graph"
+    },
+    "root_send": null,
+    "root_start": {
+      "t": "PlainStart"
+    },
+    "runtime": "test_runtime",
+    "seed": "000000113a93b121",
+    "t": "Case"
+  },
+  "known": [
+    {
+      "difference": "",
+      "engine_code": null,
+      "invariant": "model_end",
+      "subject_kind": "PATH"
+    }
+  ],
+  "name": "graph_child_node_unwaited_steps_do_not_delay_end",
+  "reason": "D16p: the child node n0 returns without a wait on its list, so it ends in its first wake-up, before the attempt of n5. n4 is queued by that end and is cancelled when n5 fails (seed 73997201697).",
+  "saved_on": "2026-12-22",
+  "status": "fixed",
+  "target": {
+    "difference": "",
+    "engine_code": null,
+    "invariant": "model_end",
+    "subject_kind": "PATH"
+  }
+}

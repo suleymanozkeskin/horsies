@@ -6,11 +6,13 @@
 //! attempt through the production engine, and only the body between the begin
 //! and the end is the test's own.
 //!
-//! A stand-in of a queued task gets the [`AttemptHandle`] of its attempt, so
-//! it can write output and publish values as the real body does. A stand-in
-//! of a database step is the host trait [`DatabaseStepBody`]: the runtime
-//! wraps each database step of the app ([`OverridableDatabaseStep`]) and asks
-//! the table of stand-ins first.
+//! The runtime wraps each registered body of the app, and the wrapper asks the
+//! table of stand-ins first: [`overridable_task`] for a task,
+//! [`OverridableDatabaseStep`] for a database step. So a stand-in of a task
+//! runs where its registered body runs, on the seat of an attempt or as an
+//! inline step of a workflow. It has the timeout, the stop request and the
+//! grace of that body, and it gets the [`AttemptHandle`] of its attempt, so it
+//! can write output and publish values.
 
 #![deny(
     clippy::too_many_lines,
@@ -26,11 +28,23 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use tokio::runtime::Handle;
 use uuid::Uuid;
 
+use crate::catalog::BuiltInCode;
 use crate::client::AttemptHandle;
+use crate::core::codec::JsonText;
 use crate::core::task::lineage::{AttemptOrigin, RerunEpoch, RootOrigin};
-use crate::host::{DatabaseStepBody, DatabaseStepFuture};
+use crate::core::task::{
+    AsyncTaskFn, AttemptPlace, BlockingTaskFn, BuiltInTaskCode, FencingToken, OperationalCode,
+    RawTaskResult, RegisteredTask, ResultBlocks, TaskAttempt, TaskError, TestRunPlace,
+};
+use crate::events::AttemptNumber;
+use crate::host::{current_attempt, with_blocking_attempt, DatabaseStepBody, DatabaseStepFuture};
+use crate::refusal::RunId;
+use crate::worker::executor::child_host::{
+    run_cancel_signal, run_task_attempt, with_blocking_inline_step_scope,
+};
 use crate::workflow_engine::durable::database_step::{DatabaseStepBodyError, DatabaseStepTx};
 
 /// What a stand-in body sees of its attempt.
@@ -60,6 +74,75 @@ pub struct AttemptView {
     pub operation_key: Uuid,
 }
 
+impl AttemptView {
+    /// The number of the attempt.
+    ///
+    /// # Panics
+    ///
+    /// On a number outside its bound: a defect of the claim that built the
+    /// view, which checked the number when it read the row.
+    pub(crate) fn attempt_number(&self) -> AttemptNumber {
+        u32::try_from(self.attempt)
+            .ok()
+            .and_then(|number| AttemptNumber::try_from(number).ok())
+            .expect("the claimed attempt number is inside its bound")
+    }
+
+    /// The fencing token of the attempt: the token that the registered body
+    /// of the same attempt reads. It grows across the retries and the reruns
+    /// of one chain.
+    pub fn fencing_token(&self) -> FencingToken {
+        FencingToken::new(self.operation_key, self.rerun_epoch, self.attempt_number())
+    }
+
+    /// The attempt of a run whose body starts now with `input`: the facts of
+    /// `attempt`, the attempt in the scope of the body. Pure.
+    ///
+    /// # Panics
+    ///
+    /// On an attempt with no database: the test runtime runs none.
+    fn of_scope(task_name: &str, attempt: &TaskAttempt, input: Vec<u8>) -> Self {
+        let retention_class_id = match attempt.place() {
+            AttemptPlace::Claimed(claimed) => claimed.retention_class_id,
+            AttemptPlace::TestRun(TestRunPlace::OfRuntimeRun { retention_class_id }) => {
+                retention_class_id
+            }
+            AttemptPlace::TestRun(TestRunPlace::NoDatabase) => {
+                unreachable!("a test runtime runs every body for a stored run")
+            }
+        };
+        let workflow_run_id = match attempt.origin() {
+            AttemptOrigin::SentByRun {
+                run: RunId::Workflow(run),
+                step: _,
+            } => Some(run.uuid()),
+            AttemptOrigin::SentByRun {
+                run: RunId::Task(_),
+                step: _,
+            }
+            | AttemptOrigin::SentByCaller
+            | AttemptOrigin::ScheduledFire { .. }
+            | AttemptOrigin::RerunOf { .. }
+            | AttemptOrigin::EndHookOf { .. } => None,
+        };
+        Self {
+            task_run_id: attempt.task_id(),
+            task_name: task_name.to_owned(),
+            attempt: i16::try_from(attempt.attempt().get())
+                .expect("the attempt number of a run is inside its bound"),
+            max_attempts: i16::try_from(attempt.max_retries().get().saturating_add(1))
+                .expect("the attempt budget of a run is inside its bound"),
+            workflow_run_id,
+            retention_class_id,
+            input,
+            rerun_epoch: attempt.rerun_epoch(),
+            origin: attempt.origin().clone(),
+            root_origin: attempt.root_origin().clone(),
+            operation_key: attempt.fencing_token().operation_chain_root(),
+        }
+    }
+}
+
 /// The declared failure of a stand-in body.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandInFailure {
@@ -74,6 +157,9 @@ pub enum StandInResult {
     /// The plain output bytes of the run.
     Completed(Vec<u8>),
     Failed(StandInFailure),
+    /// The body returned a stop request. It ends as the registered body of the
+    /// task with the same return.
+    StopRequested,
 }
 
 /// The future of an async stand-in body.
@@ -82,8 +168,7 @@ pub type StandInFuture = Pin<Box<dyn Future<Output = StandInResult> + Send>>;
 /// An async stand-in body.
 pub type AsyncStandIn = Arc<dyn Fn(AttemptHandle, AttemptView) -> StandInFuture + Send + Sync>;
 
-/// A blocking stand-in body: the runtime runs it on a thread of the
-/// blocking pool.
+/// A blocking stand-in body: it runs on a thread that it may block.
 pub type BlockingStandIn = Arc<dyn Fn(AttemptHandle, AttemptView) -> StandInResult + Send + Sync>;
 
 /// A stand-in body of a database step: the host trait of the registered body.
@@ -94,6 +179,179 @@ pub type DatabaseStepStandIn = Arc<dyn DatabaseStepBody>;
 pub(crate) enum TaskStandIn {
     Async(AsyncStandIn),
     Blocking(BlockingStandIn),
+}
+
+/// The body of the task `task_name` in a test runtime: the stand-in of the
+/// test when it set one, else `registered`. It has the form of `registered`,
+/// so it runs on the same seat.
+///
+/// A test may put a stand-in of one form in the place of a body of the other
+/// form. An async body waits for a blocking stand-in on another thread, and a
+/// blocking body runs an async stand-in on its own thread, with the tokio
+/// runtime of the caller of this function.
+///
+/// # Panics
+///
+/// Outside a tokio runtime.
+pub(crate) fn overridable_task(
+    task_name: &str,
+    registered: &RegisteredTask,
+    stand_ins: &StandIns,
+) -> RegisteredTask {
+    match registered.clone() {
+        RegisteredTask::Async { task, metadata } => RegisteredTask::Async {
+            task: Arc::new(OverridableAsyncTask {
+                task_name: task_name.to_owned(),
+                registered: task,
+                stand_ins: stand_ins.clone(),
+            }),
+            metadata,
+        },
+        RegisteredTask::Blocking { task, metadata } => RegisteredTask::Blocking {
+            task: Arc::new(OverridableBlockingTask {
+                task_name: task_name.to_owned(),
+                registered: task,
+                stand_ins: stand_ins.clone(),
+                runtime: Handle::current(),
+            }),
+            metadata,
+        },
+    }
+}
+
+/// The attempt that runs in the scope of the calling body, as a stand-in of
+/// the task `task_name` with the plain input `input` sees it.
+///
+/// # Panics
+///
+/// Outside the scope of a body: the engine opens it before it calls a body.
+fn attempt_in_scope(task_name: &str, input: Vec<u8>) -> (AttemptHandle, AttemptView) {
+    let handle = current_attempt().expect("a body runs in the scope of its attempt");
+    let attempt = run_task_attempt().expect("a body runs in the scope of its run");
+    let view = AttemptView::of_scope(task_name, &attempt, input);
+    (handle, view)
+}
+
+/// An async task body behind the stand-ins of a test.
+struct OverridableAsyncTask {
+    task_name: String,
+    registered: Arc<dyn AsyncTaskFn>,
+    stand_ins: StandIns,
+}
+
+impl AsyncTaskFn for OverridableAsyncTask {
+    fn execute(&self, args: &[u8]) -> Pin<Box<dyn Future<Output = RawTaskResult> + Send + '_>> {
+        let Some(stand_in) = self.stand_ins.task(&self.task_name) else {
+            return self.registered.execute(args);
+        };
+        let input = args.to_vec();
+        Box::pin(async move {
+            let (handle, view) = attempt_in_scope(&self.task_name, input);
+            match stand_in {
+                TaskStandIn::Async(body) => raw_result_of(body(handle, view).await),
+                TaskStandIn::Blocking(body) => on_another_thread(body, handle, view).await,
+            }
+        })
+    }
+}
+
+/// A blocking task body behind the stand-ins of a test.
+struct OverridableBlockingTask {
+    task_name: String,
+    registered: Arc<dyn BlockingTaskFn>,
+    stand_ins: StandIns,
+    /// The runtime of the test: the thread of a seat belongs to none.
+    runtime: Handle,
+}
+
+impl BlockingTaskFn for OverridableBlockingTask {
+    fn execute(&self, args: &[u8]) -> RawTaskResult {
+        let Some(stand_in) = self.stand_ins.task(&self.task_name) else {
+            return self.registered.execute(args);
+        };
+        let (handle, view) = attempt_in_scope(&self.task_name, args.to_vec());
+        raw_result_of(match stand_in {
+            TaskStandIn::Blocking(body) => body(handle, view),
+            TaskStandIn::Async(body) => self.runtime.block_on(body(handle, view)),
+        })
+    }
+}
+
+/// Runs the blocking stand-in `body` of an async body: on a thread of the
+/// blocking pool, in the scope of the calling body, which waits for it.
+///
+/// # Panics
+///
+/// With the panic of `body`.
+async fn on_another_thread(
+    body: BlockingStandIn,
+    handle: AttemptHandle,
+    view: AttemptView,
+) -> RawTaskResult {
+    let attempt = run_task_attempt().expect("a body runs in the scope of its run");
+    let signal = run_cancel_signal().expect("a body runs in the scope of its run");
+    let thread = tokio::task::spawn_blocking(move || {
+        with_blocking_inline_step_scope(attempt, signal, || {
+            with_blocking_attempt(handle.clone(), || body(handle, view))
+        })
+    });
+    match thread.await.map_err(tokio::task::JoinError::try_into_panic) {
+        Ok(result) => raw_result_of(result),
+        Err(Ok(panic)) => std::panic::resume_unwind(panic),
+        Err(Err(not_run)) => RawTaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            format!("the thread of a blocking stand-in ended with no result: {not_run}"),
+        )),
+    }
+}
+
+/// The result of a stand-in as the result of a task body. Pure.
+fn raw_result_of(result: StandInResult) -> RawTaskResult {
+    match result {
+        StandInResult::Completed(output) => {
+            let mut blocks = ResultBlocks::new();
+            match blocks.append(&output) {
+                Ok(()) => RawTaskResult::Ok(blocks),
+                Err(over_bound) => RawTaskResult::OverBound(over_bound),
+            }
+        }
+        StandInResult::Failed(failure) => RawTaskResult::Err(task_error_of(failure)),
+        StandInResult::StopRequested => RawTaskResult::StopRequested,
+    }
+}
+
+/// The failure of a stand-in as the error of a task body. A code or error
+/// data that a task error cannot hold gives `RETURN_TYPE_MISMATCH`, as for a
+/// registered body. Pure.
+fn task_error_of(failure: StandInFailure) -> TaskError {
+    let mismatch =
+        |what: String| TaskError::from_built_in_code(BuiltInCode::ReturnTypeMismatch, what);
+    let StandInFailure {
+        error_code,
+        error_message,
+        error_data,
+    } = failure;
+    let message = error_message.unwrap_or_default();
+    let error = match BuiltInTaskCode::parse(&error_code) {
+        Some(code) => TaskError::built_in(code, message),
+        None => match TaskError::custom(error_code.as_str(), message) {
+            Ok(error) => error,
+            Err(refused) => {
+                return mismatch(format!("the error code {error_code} is refused: {refused}"))
+            }
+        },
+    };
+    let Some(bytes) = error_data else {
+        return error;
+    };
+    match std::str::from_utf8(&bytes).map(JsonText::parse) {
+        Ok(Ok(data)) => TaskError {
+            data: Some(data),
+            ..error
+        },
+        Ok(Err(refused)) => mismatch(format!("the error data is not strict JSON: {refused}")),
+        Err(refused) => mismatch(format!("the error data is not UTF-8: {refused}")),
+    }
 }
 
 /// The stand-in bodies of a runtime, by task name. A later registration

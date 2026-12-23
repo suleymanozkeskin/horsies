@@ -83,7 +83,7 @@ fn burst_routes() -> BTreeMap<i32, RingDemand> {
     [
         (3, RingDemand::AttemptOf(ExecutionMode::Isolated)),
         (5, RingDemand::AttemptOf(ExecutionMode::SharedAsync)),
-        (8, RingDemand::NoAttempt),
+        (8, RingDemand::WakeUpOf(ExecutionMode::Isolated)),
     ]
     .into_iter()
     .collect()
@@ -112,7 +112,7 @@ async fn a_burst_on_several_doorbells_wakes_once_and_a_wake_takes_at_most_its_bo
         .await
         .expect("a wake comes");
     assert!(matches!(first, ClaimWake::Rang(_)), "{first:?}");
-    let mut rung = RungBudgets::default();
+    let mut rung = RungTurns::default();
     let mut gap = ListenerGap::NoGap;
     note_wake(&mut rung, first);
     assert_eq!(
@@ -131,12 +131,50 @@ async fn a_burst_on_several_doorbells_wakes_once_and_a_wake_takes_at_most_its_bo
         "nothing is left"
     );
     assert_eq!(gap, ListenerGap::NoGap, "no reconnect");
-    assert!(rung.rang(ExecutionMode::Isolated));
-    assert!(rung.rang(ExecutionMode::SharedAsync));
-    assert!(
-        !rung.rang(ExecutionMode::SharedThread),
-        "a wake-up route and the pause notice note no budget"
-    );
+    assert!(rung.attempt_rang(ExecutionMode::Isolated));
+    assert!(rung.attempt_rang(ExecutionMode::SharedAsync));
+    assert!(!rung.attempt_rang(ExecutionMode::SharedThread));
+    assert!(rung.wake_up_rang(ExecutionMode::Isolated));
+    assert!(!rung.wake_up_rang(ExecutionMode::SharedAsync));
+    assert!(rung.asks_every_turn(), "the pause notice names no route");
+
+    drop((wakes, marker, listener));
+    database.drop().await;
+}
+
+/// No claim can take a wake-up that a worker holds, so its notice rings no claim
+/// loop. The doorbell of an armed entry on the same channel does.
+#[tokio::test]
+async fn the_notice_for_a_held_wake_up_rings_no_claim_loop() {
+    let database = TestDatabase::create_empty().await;
+    let listener = listener_on(&database);
+    let wakes = ClaimWakes::subscribe(&listener, &burst_routes())
+        .await
+        .expect("subscribe the claim wakes");
+    let marker = listener
+        .subscribe_wake(fixed_channel(MARKER_CHANNEL), PayloadFilter::AnyPayload)
+        .await
+        .expect("subscribe the marker");
+    let run = "0190a000-0000-7000-8000-000000000009";
+    let mut taken = Vec::new();
+    for payload in [format!("held:{run}"), run.to_owned()] {
+        database
+            .client()
+            .batch_execute(&format!(
+                "SELECT pg_notify('horsies_route_8', '{payload}'); \
+                 SELECT pg_notify('{MARKER_CHANNEL}', 'x')"
+            ))
+            .await
+            .expect("send the notices");
+        assert_eq!(
+            tokio::time::timeout(NOTICE_WAIT, marker.recv()).await,
+            Ok(WakeEvent::Notified),
+            "the marker arrives"
+        );
+        let (mut rung, mut gap) = (RungTurns::default(), ListenerGap::NoGap);
+        taken.push(wakes.take_pending(bound(10), &mut rung, &mut gap));
+    }
+    assert_eq!(taken, [0, 1], "the held wake-up, then the armed entry");
 
     drop((wakes, marker, listener));
     database.drop().await;
@@ -146,7 +184,7 @@ async fn a_burst_on_several_doorbells_wakes_once_and_a_wake_takes_at_most_its_bo
 async fn a_stopped_listener_wakes_once_as_stopped_and_then_never_again() {
     let database = TestDatabase::create_empty().await;
     let listener = listener_on(&database);
-    let routes: BTreeMap<i32, RingDemand> = [(1, RingDemand::NoAttempt)].into_iter().collect();
+    let routes: BTreeMap<i32, RingDemand> = [(1, RingDemand::EveryTurn)].into_iter().collect();
     let mut wakes = ClaimWakes::subscribe(&listener, &routes)
         .await
         .expect("subscribe the claim wakes");
@@ -166,7 +204,7 @@ async fn a_stopped_listener_wakes_once_as_stopped_and_then_never_again() {
     assert_eq!(
         wakes.take_pending(
             bound(10),
-            &mut RungBudgets::default(),
+            &mut RungTurns::default(),
             &mut ListenerGap::NoGap
         ),
         0

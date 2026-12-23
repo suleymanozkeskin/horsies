@@ -2,8 +2,13 @@
 
 pub mod backoff;
 pub mod cancel_router;
+#[cfg(test)]
+mod changed_mode_tests;
 pub mod children;
+#[cfg(test)]
+mod claim_hold_tests;
 pub mod claim_pass;
+pub mod claim_release;
 pub(crate) mod claim_skips;
 // pub mod cli;
 pub mod config;
@@ -18,6 +23,7 @@ pub mod held_claims;
 pub mod held_ends;
 pub mod linger_wakes;
 pub mod liveness;
+mod locked_runs;
 pub mod memory_fit;
 pub(crate) mod metrics_endpoint;
 pub mod own_stop;
@@ -39,6 +45,7 @@ pub mod scheduler;
 #[cfg(test)]
 pub(crate) mod task_path_fault_tests;
 mod thread_dispatch;
+pub(crate) mod waiting_runs;
 #[cfg(test)]
 mod wake_up_fault_tests;
 #[allow(clippy::module_inception)]

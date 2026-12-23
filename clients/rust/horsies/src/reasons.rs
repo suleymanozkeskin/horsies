@@ -204,6 +204,8 @@ pub enum DeployCode {
     AppDatabaseIsHorsiesDatabase,
     /// The outbox table of the app database is not the table of this build (pre-1.0: no migration).
     AppDatabaseOutboxSchemaOld,
+    /// The outbox table of the app database belongs to another horsies installation: a second service takes another schema.
+    AppDatabaseOutboxOfAnotherInstallation,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
     DatabaseColumnMissing,
@@ -830,7 +832,7 @@ macro_rules! domain_reasons {
 }
 
 domain_reasons! {
-    /// A typed ref names a run of another definition.
+    /// The ref names a run of another definition, or of the other workflow form.
     RunOfAnotherDefinition { found: NamedTarget } => AfterCallChange;
     /// (task run cancel) The task run is a step of a workflow run; command the workflow run.
     TaskRunIsStepOfWorkflowRun { workflow_run: WorkflowRunId } => AfterCallChange;

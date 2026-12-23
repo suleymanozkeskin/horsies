@@ -61,7 +61,8 @@ pub(super) async fn database_findings(
 }
 
 /// One finding for each separate app database that is the horsies database,
-/// has no outbox table, or cannot be read.
+/// has no outbox table, has the outbox of another installation, or cannot be
+/// read.
 async fn outbox_findings(
     pool: &CorePool,
     log: StatementLog,
@@ -80,6 +81,12 @@ async fn outbox_findings(
             Err(OutboxError::AppOutboxTableMissing) => {
                 findings.push(LiveFinding::AppOutboxTableMissing { database });
             }
+            Err(other_owner @ OutboxError::OutboxOfAnotherInstallation { .. }) => {
+                findings.push(LiveFinding::AppOutboxOfAnotherInstallation {
+                    database,
+                    detail: other_owner.to_string(),
+                });
+            }
             Err(other) => findings.push(LiveFinding::AppDatabaseUnreadable {
                 database,
                 cause: other.to_string(),
@@ -97,12 +104,8 @@ async fn outbox_schema_finding(
 ) -> Option<LiveFinding> {
     let database = connected.database.clone();
     match read_outbox_schema(&connected.pool, &connected.outbox, log).await {
-        Ok((columns, kind_check, payload_check)) => outbox_schema_difference(
-            columns.as_deref(),
-            kind_check.as_deref(),
-            payload_check.as_deref(),
-        )
-        .map(|detail| LiveFinding::AppOutboxSchemaOld { database, detail }),
+        Ok(facts) => outbox_schema_difference(&facts)
+            .map(|detail| LiveFinding::AppOutboxSchemaOld { database, detail }),
         Err(cause) => Some(LiveFinding::AppDatabaseUnreadable {
             database,
             cause: cause.to_string(),
@@ -266,7 +269,8 @@ mod tests {
     use super::*;
     use crate::broker::ops::check_live::{DecodeSample, WakeUpTimeLimit};
     use crate::broker::registries::{
-        ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity,
+        ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
+        TEST_DEATH_SPAN,
     };
     use crate::core::config::bounded::BoundedU32;
     use crate::core::config::worker_profile::{
@@ -314,6 +318,8 @@ mod tests {
                 hostname: "check".to_owned(),
                 process_name: "check".to_owned(),
                 capabilities: vec![1],
+                death_span: TEST_DEATH_SPAN,
+                claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
             retention_classes: Vec::new(),

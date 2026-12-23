@@ -14,7 +14,7 @@ use crate::broker::attempt_writes::write_attempt_output_chunk;
 use crate::broker::output_chunks::AppendOutputChunkRequest;
 use crate::client::Connected;
 use crate::operations::attempts::convert::{acknowledged, output_answer};
-use crate::operations::attempts::facts::{AttemptRun, OutputChunk, OutputSeq};
+use crate::operations::attempts::facts::{AttemptRun, OutputChunk};
 use crate::operations::attempts::refusals::WRITE_OUTPUT_REFUSALS;
 use crate::operations::attempts::scope::{queued_attempt, QueuedOnly};
 use crate::operations::{
@@ -25,14 +25,13 @@ use crate::refusal::{Failure, RefusalCode, RefusalOf, RunId, SubjectTarget};
 
 /// One output chunk of the attempt that holds `run`.
 ///
-/// The writer of the attempt numbers its chunks 1, 2, 3 with no gap. The call
-/// writes the chunk `seq` once: the same call again after a lost reply
-/// (`OutcomeUnknownCallAgain`) finds the chunk and answers success. Runs only
-/// for a queued attempt: an inline step has no output stream.
+/// The database gives the chunk the number after the last chunk of the attempt.
+/// The call is not idempotent: a repeat writes the chunk a second time. Nothing
+/// repeats it, because a lost reply is recorded and the call answers success.
+/// Runs only for a queued attempt: an inline step has no output stream.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WriteOutput {
     pub run: AttemptRun,
-    pub seq: OutputSeq,
     pub chunk: OutputChunk,
 }
 
@@ -79,7 +78,7 @@ impl AttemptOwnOperation for WriteOutput {
 ///
 /// Writes one row to the output table of the run and commits it. It never
 /// writes the end marker. A failure before the commit leaves no row; a lost
-/// reply may hide a committed row, which the same call again finds.
+/// reply may hide a committed row.
 async fn write_chunk(
     operation: WriteOutput,
     on: &Connected,
@@ -95,7 +94,6 @@ async fn write_chunk(
     let request = AppendOutputChunkRequest {
         fence: attempt.fence,
         retention_class_id: operation.run.retention_class.get(),
-        seq: operation.seq.get(),
         data: operation.chunk.into_bytes(),
         codec_root: attempt.tree_root,
     };

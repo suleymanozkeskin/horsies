@@ -177,7 +177,8 @@ pub enum ContractDefect {
     /// started, after the check of the client passed them.
     WorkerSettingsRefusedAfterCheck,
     /// A service loop of a serving worker ended or panicked while the worker
-    /// served.
+    /// served, or a task of the worker that settles an end or that serves a
+    /// child slot panicked.
     WorkerServiceLoopDied,
     /// The operating system did not start the beat writer or the watchdog
     /// thread of a starting worker. The process supervisor restarts the
@@ -207,8 +208,6 @@ pub enum ContractDefect {
     AttemptCallOutsideAttempt,
     /// An attempt call names a task run other than the run of its attempt.
     AttemptCallOfAnotherRun,
-    /// An output chunk was numbered with a gap: the chunk before it is missing.
-    OutputSequenceGap,
     /// An output append answered a row that its call did not ask for, or met
     /// an argument that its types make impossible.
     OutputAppendContract,
@@ -261,6 +260,9 @@ pub enum ContractDefect {
     /// A call of `attempt.app` was made on an attempt that no client serves (a
     /// worker that tests start without a client).
     AttemptServesNoApp,
+    /// The build of a call of an attempt read the checked inputs of a client:
+    /// an attempt has the facts of its app only.
+    ClientInputsReadInAttempt,
     /// A call that runs an operation value in this process was made on an
     /// attempt whose calls travel to the worker parent.
     RelayedAttemptRanHere,

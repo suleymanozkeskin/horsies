@@ -1,7 +1,9 @@
 //! Races at the limit key of a run limit with one place that a task and a
 //! graph workflow share: a send that holds the key's lock against a durable
-//! function's frontier that sends to the same key, and a start batch that
-//! holds the key's lock against an arrival and the end of the key's holder.
+//! function's frontier that sends to the same key, a start batch that holds
+//! the key's lock against an arrival and the end of the key's holder, a direct
+//! send behind a delayed workflow run that is due, and the deadline pass of a
+//! waiting child against its parent.
 
 #![deny(
     clippy::too_many_lines,
@@ -13,17 +15,20 @@
 )]
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
+use tokio_postgres::Client;
 use uuid::Uuid;
 
 use super::harness::{
-    in_flight_tables_written, wait_until_blocked_by, wait_until_blocked_count, LockWait,
+    in_flight_tables_written, wait_until_blocked_by, wait_until_blocked_count, Holder, LockWait,
 };
 use super::support::{checkout_statement, durable, pid_in};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::{
     apply_send_items_on_tx, send_task, NoticeDrain, SendItemOutcome, SendLimitDisposition, SendMode,
 };
+use crate::broker::expiry_and_orphans::run_wake_up_deadline_pass;
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
@@ -37,10 +42,11 @@ use crate::workflow_engine::port_tests::support::{
     DurableBodyFuture, GraphTestHarness, HarnessConfig, TaskHandlerOutcome, WorkflowSpecConfig,
 };
 use crate::workflow_engine::start::{
-    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartItem,
+    prepare_workflow_start, PrepareWorkflowStartConfig, WorkflowStartDue, WorkflowStartItem,
 };
 use crate::workflow_engine::start_statement::{
-    apply_start_items_on_tx, StartLimitDisposition, StartMode, StartWorkflowItemOutcome,
+    apply_start_items_on_tx, start_workflow, StartLimitDisposition, StartMode,
+    StartWorkflowItemOutcome,
 };
 
 /// The run limit of the races: one place, a full key waits.
@@ -265,6 +271,130 @@ async fn a_start_batch_holds_its_limit_key_lock_to_its_commit_and_the_holders_en
         place_holder(&h).await,
         (start.workflow_run_id, 2),
         "the end of the holder moves the place to the batch item, the oldest waiter"
+    );
+    h.teardown().await;
+}
+
+/// Runs of one key arrive in due order, whatever their kind: a direct send of a
+/// task does not pass a delayed workflow run that was due before it.
+#[tokio::test]
+async fn a_direct_send_waits_behind_a_delayed_workflow_run_of_its_key_that_is_due() {
+    let h = limited_fixture().await;
+    let observer = h.db.connect().await;
+    let mut delayed = limited_start(&h);
+    delayed.due = WorkflowStartDue::AfterDelay(Duration::from_secs(60));
+    let _arrives_when_due = start_workflow(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &delayed,
+        StartMode::Fresh,
+    )
+    .await
+    .expect("the delayed start");
+    let due = observer
+        .execute(
+            "UPDATE horsies.horsies_wake_up_queue \
+             SET due_at = horsies.horsies_now() - interval '1 second', \
+                 arrives_at = horsies.horsies_now() - interval '1 second' \
+             WHERE workflow_run_id = $1 AND state = 7",
+            &[&delayed.workflow_run_id],
+        )
+        .await
+        .expect("move the due time to the past");
+    assert_eq!(due, 1);
+
+    let direct = send_limited(&h, "direct").await;
+    assert!(
+        matches!(direct, SendLimitDisposition::WaitingForPlace { .. }),
+        "the direct send passed the workflow run that was due: {direct:?}"
+    );
+    assert_eq!(place_holder(&h).await, (delayed.workflow_run_id, 2));
+    h.teardown().await;
+}
+
+/// Makes the waiting run `child` the child of `parent`, with a deadline that
+/// passed: the stored shape of a child workflow step that waits for a place.
+async fn make_expired_child(observer: &Client, child: Uuid, parent: Uuid) {
+    let related = observer
+        .execute(
+            "UPDATE horsies.horsies_workflow_runs c \
+             SET origin = 3, depth = 1, parent_workflow_run_id = p.id, parent_step_seq = 1, \
+                 root_workflow_run_id = p.root_workflow_run_id \
+             FROM horsies.horsies_workflow_runs p WHERE c.id = $1 AND p.id = $2",
+            &[&child, &parent],
+        )
+        .await
+        .expect("relate the child to its parent");
+    let expired = observer
+        .execute(
+            "UPDATE horsies.horsies_wake_up_queue \
+             SET deadline = horsies.horsies_now() - interval '1 second' \
+             WHERE workflow_run_id = $1 AND state = 6",
+            &[&child],
+        )
+        .await
+        .expect("move the deadline of the child to the past");
+    assert_eq!((related, expired), (1, 1));
+}
+
+/// Whether no session holds the lock of the one key of [`ONE_PLACE`].
+async fn limit_key_is_free(observer: &Client) -> bool {
+    observer
+        .query_one(
+            "SELECT pg_try_advisory_xact_lock( \
+                 1213354828, horsies.horsies_run_limit_lock_key(k.run_limit_id, k.key_digest)) \
+             FROM horsies.horsies_run_limit_keys k \
+             JOIN horsies.horsies_run_limits l ON l.run_limit_id = k.run_limit_id \
+             WHERE l.name = $1",
+            &[&ONE_PLACE],
+        )
+        .await
+        .expect("try the limit key lock")
+        .get(0)
+}
+
+/// A wake-up of a parent holds the parent's run lock when it takes the limit
+/// keys of its steps, so the pass that ends a waiting child takes the parent's
+/// lock before the limit key: the other order is a deadlock.
+#[tokio::test]
+async fn the_deadline_pass_of_a_waiting_child_holds_no_limit_key_while_it_waits_for_its_parent() {
+    let h = limited_fixture().await;
+    let observer = h.db.connect().await;
+    let _holder = send_limited(&h, "holder").await;
+    let parent = h.start_graph(SENDER, 1, b"{}").await;
+    let start = limited_start(&h);
+    let _waits = start_workflow(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &start,
+        StartMode::Fresh,
+    )
+    .await
+    .expect("the child starts and waits");
+    make_expired_child(&observer, start.workflow_run_id, parent).await;
+
+    let gate = Holder::connect(h.db.url()).await;
+    gate.begin().await;
+    gate.lock_run_exclusive(parent).await;
+    let (pass, key_is_free) = tokio::join!(
+        run_wake_up_deadline_pass(&h.pool, StatementLog::Off, 16),
+        async {
+            let _pass = wait_until_blocked_by(&observer, gate.pid(), LockWait::Advisory).await;
+            let free = limit_key_is_free(&observer).await;
+            gate.commit().await;
+            free
+        }
+    );
+    assert!(
+        key_is_free,
+        "the pass waits for the parent and holds the limit key"
+    );
+    assert_eq!(
+        pass.expect("the pass").expired_waiting_for_limit_place,
+        1,
+        "the child ends once the parent's lock is free"
     );
     h.teardown().await;
 }

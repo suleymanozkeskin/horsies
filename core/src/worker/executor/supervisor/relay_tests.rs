@@ -19,16 +19,18 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use tokio::sync::Semaphore;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::channel::{frame_that_fits, ReplyBound};
 use super::relay::{
-    Accepted, Admissions, AttemptCallFuture, AttemptCalls, AttemptRoute, ChannelRelay,
-    RelayViolation, ReplyLine, ReplyNotSent,
+    Accepted, Admissions, AdmittedRun, AttemptCallFuture, AttemptCalls, AttemptRoute, ChannelRelay,
+    RelayEnd, RelayViolation, ReplyLine, ReplyNotSent,
 };
 use crate::core::lifecycle::AttemptFence;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::QueuedAttempt;
+use crate::telemetry::logged_step::LoggedStep;
 use crate::test_support::LogCapture;
 use crate::worker::executor::protocol::{
     AttemptCallFrame, AttemptCallId, AttemptOccupant, AttemptReply, AttemptReplyFrame,
@@ -46,7 +48,7 @@ fn answer() -> AttemptReply {
 /// A runner that records the attempt of each call and holds each call until
 /// the test gives it a place.
 struct GatedRunner {
-    seen: Mutex<Vec<QueuedAttempt>>,
+    seen: Mutex<Vec<AdmittedRun>>,
     gate: Semaphore,
     started: AtomicUsize,
 }
@@ -70,16 +72,21 @@ impl GatedRunner {
 }
 
 impl AttemptCalls for GatedRunner {
-    fn run(&self, attempt: QueuedAttempt, _call: WireCall) -> AttemptCallFuture<'_> {
+    fn run(
+        &self,
+        run: AdmittedRun,
+        _call: WireCall,
+        _run_ended: CancellationToken,
+    ) -> AttemptCallFuture<'_> {
         Box::pin(async move {
             self.seen
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .push(attempt);
+                .push(run);
             self.started.fetch_add(1, Ordering::SeqCst);
             let place = self.gate.acquire().await.expect("the gate stays open");
             place.forget();
-            answer()
+            RelayEnd::Reply(answer())
         })
     }
 }
@@ -120,11 +127,41 @@ impl ReplyLine for RecordedLine {
     }
 }
 
-fn attempt(task: u128) -> QueuedAttempt {
-    QueuedAttempt {
-        fence: AttemptFence::new(Uuid::from_u128(task), 11, 3, 2).expect("a fence"),
-        tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(task + 1000)),
+/// The run of the task `task`: its attempt 2, as the step 4 of the workflow
+/// run `task + 2000`.
+fn admitted_run(task: u128) -> AdmittedRun {
+    AdmittedRun {
+        attempt: QueuedAttempt {
+            fence: AttemptFence::new(Uuid::from_u128(task), 11, 3, 2).expect("a fence"),
+            tree_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(task + 1000)),
+        },
+        step: LoggedStep::Step {
+            workflow_run_id: Uuid::from_u128(task + 2000),
+            step_seq: 4,
+        },
     }
+}
+
+/// The id fields of the one kept line whose message holds `text`.
+fn ids_of_line(capture: &LogCapture, text: &str) -> [Option<String>; 4] {
+    let lines: Vec<_> = capture
+        .events()
+        .into_iter()
+        .filter(|event| event.message.contains(text))
+        .collect();
+    assert_eq!(lines.len(), 1, "one line holds {text:?}: {lines:?}");
+    ["task_run_id", "attempt", "workflow_run_id", "step_seq"]
+        .map(|name| lines[0].field(name).map(str::to_owned))
+}
+
+/// The id fields that a line about the run of `admitted_run(7)` has.
+fn ids_of_run_7() -> [Option<String>; 4] {
+    [
+        Some(Uuid::from_u128(7).to_string()),
+        Some("2".to_owned()),
+        Some(Uuid::from_u128(2007).to_string()),
+        Some("4".to_owned()),
+    ]
 }
 
 fn occupant(dispatch: u64, task: u128) -> AttemptOccupant {
@@ -188,7 +225,7 @@ async fn an_admitted_call_runs_with_the_fence_and_the_tree_root_of_its_claim_and
         admissions,
         line,
     } = setup(Arc::clone(&runner));
-    let held = admissions.admit(occupant(1, 7), attempt(7));
+    let held = admissions.admit(occupant(1, 7), admitted_run(7));
 
     assert_eq!(
         relay.accept(call_frame(5, occupant(1, 7))),
@@ -201,7 +238,7 @@ async fn an_admitted_call_runs_with_the_fence_and_the_tree_root_of_its_claim_and
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .clone();
-    assert_eq!(seen, vec![attempt(7)]);
+    assert_eq!(seen, vec![admitted_run(7)]);
     let written = line.written();
     assert_eq!(written[0].call_id.get(), 5);
     assert_eq!(written[0].clone().into_reply(), answer());
@@ -224,6 +261,52 @@ async fn a_call_of_a_run_that_is_not_admitted_runs_nothing_and_gets_a_parent_def
         line.written()[0].clone().into_reply(),
         AttemptReply::ParentDefect
     );
+}
+
+/// The isolated run of the task `task` under the claim `claim_generation`.
+fn isolated_occupant(task: u128, claim_generation: i64) -> AttemptOccupant {
+    AttemptOccupant::Isolated {
+        task_id: Uuid::from_u128(task),
+        claim_generation,
+    }
+}
+
+/// An isolated child runs the attempts of one task run after each other. A call
+/// that the first one left behind in the process comes while the second one
+/// runs: it runs nothing under the fence of the second one, and it takes none of
+/// its places.
+#[tokio::test]
+async fn a_call_that_an_earlier_attempt_left_behind_does_not_run_as_the_attempt_of_the_child() {
+    let runner = GatedRunner::closed();
+    let Setup {
+        relay,
+        admissions,
+        line,
+    } = setup(Arc::clone(&runner));
+    let ended = admissions.admit(isolated_occupant(7, 11), admitted_run(7));
+    drop(ended);
+    let _next = admissions.admit(isolated_occupant(7, 12), admitted_run(7));
+
+    assert_eq!(
+        relay.accept(call_frame(1, isolated_occupant(7, 11))),
+        Accepted::NotAdmitted
+    );
+    until_written(&line, 1).await;
+    assert_eq!(
+        line.written()[0].clone().into_reply(),
+        AttemptReply::ParentDefect
+    );
+    assert_eq!(runner.started.load(Ordering::SeqCst), 0);
+    for number in 0..ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT as u64 {
+        assert_eq!(
+            relay.accept(call_frame(2 + number, isolated_occupant(7, 12))),
+            Accepted::Started,
+            "the attempt that runs has all its places"
+        );
+    }
+    runner
+        .gate
+        .add_permits(ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT);
 }
 
 #[tokio::test]
@@ -250,7 +333,7 @@ async fn a_call_past_the_calls_in_flight_of_its_occupant_breaks_the_protocol_and
         admissions,
         line,
     } = setup(Arc::clone(&runner));
-    let _held = admissions.admit(occupant(1, 7), attempt(7));
+    let _held = admissions.admit(occupant(1, 7), admitted_run(7));
     for number in 1..=ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT as u64 {
         assert_eq!(
             relay.accept(call_frame(number, occupant(1, 7))),
@@ -282,8 +365,8 @@ async fn the_calls_in_flight_of_one_occupant_do_not_count_against_another() {
     let Setup {
         relay, admissions, ..
     } = setup(Arc::clone(&runner));
-    let _first = admissions.admit(occupant(1, 7), attempt(7));
-    let _second = admissions.admit(occupant(2, 8), attempt(8));
+    let _first = admissions.admit(occupant(1, 7), admitted_run(7));
+    let _second = admissions.admit(occupant(2, 8), admitted_run(8));
     for number in 1..=ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT as u64 {
         assert_eq!(
             relay.accept(call_frame(number, occupant(1, 7))),
@@ -299,17 +382,17 @@ async fn the_calls_in_flight_of_one_occupant_do_not_count_against_another() {
         .add_permits(ATTEMPT_CALLS_IN_FLIGHT_PER_OCCUPANT + 1);
 }
 
+/// A thread that outlives its attempt waits for the reply of a call that it made
+/// before the end.
 #[tokio::test]
-async fn the_reply_of_a_run_that_ended_before_its_reply_is_dropped_and_logged() {
-    let capture = LogCapture::new();
-    let _capturing = capture.set_default();
+async fn the_reply_of_a_run_that_ended_before_its_reply_goes_to_the_child() {
     let runner = GatedRunner::closed();
     let Setup {
         relay,
         admissions,
         line,
     } = setup(Arc::clone(&runner));
-    let held = admissions.admit(occupant(1, 7), attempt(7));
+    let held = admissions.admit(occupant(1, 7), admitted_run(7));
     assert_eq!(
         relay.accept(call_frame(1, occupant(1, 7))),
         Accepted::Started
@@ -320,16 +403,8 @@ async fn the_reply_of_a_run_that_ended_before_its_reply_is_dropped_and_logged() 
 
     drop(held);
     runner.gate.add_permits(1);
-    tokio::time::sleep(Duration::from_millis(100)).await;
-
-    assert!(line.written().is_empty(), "the reply is not written");
-    assert!(
-        capture
-            .events()
-            .iter()
-            .any(|event| event.message.contains("the reply is dropped")),
-        "the drop is logged"
-    );
+    until_written(&line, 1).await;
+    assert_eq!(line.written().len(), 1);
 }
 
 #[tokio::test]
@@ -342,7 +417,7 @@ async fn the_reply_for_a_child_that_exited_is_dropped_and_logged_and_the_call_ra
         admissions,
         line,
     } = setup(Arc::clone(&runner));
-    let _held = admissions.admit(occupant(1, 7), attempt(7));
+    let _held = admissions.admit(occupant(1, 7), admitted_run(7));
     assert_eq!(
         relay.accept(call_frame(1, occupant(1, 7))),
         Accepted::Started
@@ -356,11 +431,10 @@ async fn the_reply_for_a_child_that_exited_is_dropped_and_logged_and_the_call_ra
     tokio::time::sleep(Duration::from_millis(100)).await;
 
     assert!(line.written().is_empty());
-    assert!(
-        capture.events().iter().any(|event| event
-            .message
-            .contains("the child of a relayed call is gone")),
-        "the drop is logged"
+    assert_eq!(
+        ids_of_line(&capture, "the child of a relayed call is gone"),
+        ids_of_run_7(),
+        "the line of the drop names the task run, its attempt and its step"
     );
     assert_eq!(runner.started.load(Ordering::SeqCst), 1, "the call ran");
 }
@@ -368,9 +442,9 @@ async fn the_reply_for_a_child_that_exited_is_dropped_and_logged_and_the_call_ra
 #[tokio::test]
 async fn the_admission_of_a_run_ends_with_its_guard_and_a_later_admission_of_the_same_seat_stays() {
     let admissions = Admissions::default();
-    let first = admissions.admit(occupant(1, 7), attempt(7));
+    let first = admissions.admit(occupant(1, 7), admitted_run(7));
     assert_eq!(admissions.count(), 1);
-    let second = admissions.admit(occupant(1, 7), attempt(9));
+    let second = admissions.admit(occupant(1, 7), admitted_run(9));
     drop(first);
     assert_eq!(
         admissions.count(),
