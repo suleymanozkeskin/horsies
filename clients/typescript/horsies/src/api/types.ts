@@ -453,6 +453,8 @@ export interface SchemaVersions {
 export interface TextId<B extends string> {
   readonly [brand]: B;
   toText(): string;
+  /** The text form, so that `JSON.stringify` of an answer names the id. */
+  toJSON(): string;
 }
 export interface TextIdParser<I> {
   /** Refuses `TEXT_FORM_MALFORMED`, `TEXT_OF_ANOTHER_KIND` or `TEXT_FROM_NEWER_FORMAT`. */
