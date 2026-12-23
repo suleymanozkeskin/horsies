@@ -1165,7 +1165,7 @@ class WorkerStopped:
     stopped_at: datetime
 
 
-async def end_of_serve(ended: asyncio.Future[dict[str, object]], stop_signal: _core.CoreStopSignal) -> dict[str, object]:
+async def end_of_serve[Answer](ended: asyncio.Future[Answer], stop_signal: _core.CoreStopSignal) -> Answer:
     """The answer of the running worker `ended`. A cancel of this wait is a stop request: the worker drains first, in the
     bounds of its stop, and the cancel goes on after it.
 
