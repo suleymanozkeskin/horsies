@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use horsies::{
     CommandOutcome, KeyedStartOutcome, Once, QuarantineReason, RunningSteps, SignalOutcome,
-    StartOutcome, StepKind, WebUi, WorkflowRunId,
+    StartOutcome, StepKind, WebUi, WebUiRequest, WorkflowRunId,
 };
 use horsies_core::text_forms::WorkflowRunIdText;
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
@@ -27,8 +27,9 @@ fn uuid_of(run: &WorkflowRunId) -> String {
 }
 
 async fn get_json(web: &WebUi, path: &str) -> serde_json::Value {
-    let (status, body) = web.handle("GET", path).await;
-    assert_eq!(status, 200, "{path}: {body}");
+    let answer = web.handle(WebUiRequest::get(path)).await;
+    let body = String::from_utf8_lossy(&answer.body);
+    assert_eq!(answer.status, 200, "{path}: {body}");
     serde_json::from_str(&body).unwrap_or_else(|error| panic!("{path}: {error}: {body}"))
 }
 

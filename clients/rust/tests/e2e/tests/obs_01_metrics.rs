@@ -174,8 +174,9 @@ fn scrape(port: u16) -> Option<Series> {
 /// The open waits by kind that the metrics route of the web UI gives. The route reads the database at the first
 /// request, and then at most once in 15 seconds.
 async fn open_waits(web: &WebUi) -> BTreeMap<String, f64> {
-    let (status, body) = web.handle("GET", "/metrics").await;
-    assert_eq!(status, 200, "{body}");
+    let answer = web.handle(horsies::WebUiRequest::get("/metrics")).await;
+    let body = String::from_utf8_lossy(&answer.body);
+    assert_eq!(answer.status, 200, "{body}");
     parse_metrics(&body)
         .remove("horsies_workflow_open_waits")
         .unwrap_or_default()

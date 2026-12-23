@@ -561,8 +561,15 @@ export interface NativeSegmentLimit {
   readonly stepLimit: number;
 }
 
+/** The options of the page of the web UI. */
+export interface NativeWebPage {
+  readonly traceLink?: string;
+  readonly styleSheetUrl?: string;
+}
+
 export interface NativeCoreWebHandler {
   maxRequestBodyBytes(): NativeEnvelope<number>;
+  pathBelowMount(path: string, basePath: string): NativeEnvelope<string>;
   routeAccess(method: string, path: string): NativeEnvelope<NativeRouteAccess>;
   handle(request: NativeWebRequest): Promise<NativeEnvelope<NativeWebResponse>>;
 }
@@ -648,6 +655,7 @@ export interface BridgeAddon {
   createWebHandler(
     client: NativeCoreClient,
     allowCommands: boolean,
+    page: NativeWebPage,
     segmentLimits: ReadonlyArray<NativeSegmentLimit>,
   ): NativeEnvelope<NativeCoreWebHandler>;
   parseTaskRunId(text: string): NativeEnvelope<NativeTextOutcome>;

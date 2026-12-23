@@ -228,19 +228,19 @@ pub async fn repair_if_quarantined(app: &Client, run: &DurableRunRef<Job, i64, J
 
 ## Web UI
 
-`app.ops().web_ui(false)` gives a `WebUi`. `ui.handle(method, path).await` takes a method and a path with its query, and answers `(status, body)`.
-It serves the reads only. The Rust client has no router: call `handle` from your own HTTP server route.
+`app.ops().web_ui(false)` gives a `WebUi`. `web.handle(request).await` takes a `WebUiRequest` (`method`, `path` with its query, `headers`, `body`, `base_path`) and gives a `WebUiResponse` (`status`, `headers`, `body` as bytes).
+The Rust client has no router: call `handle` from your own HTTP server route. Make one `WebUi` and keep it: it keeps its last readings of the cluster.
 
 ```rust
-pub async fn read_web_meta(app: &Client) -> (u16, String) {
-    let ui = app.ops().web_ui(false);
-    ui.handle("GET", "/api/meta").await
+pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
+    web.handle(WebUiRequest::get("/api/meta")).await
 }
 ```
 
 - Reads are under `/api` (`/api/meta`, `/api/tasks`, `/api/workflows`, `/api/queues`, `/api/schedules`, `/api/quarantines`, ...). Pages take `size=` and `after=`. The JSON writes a run id in its text form (`tr_...`, `wr_...`), and a path takes that text or the UUID.
-- `web_ui(true)` turns no command on: `handle` takes no request header and no body, so each command route answers 403 `INTENT_HEADER_MISSING`. For an action, write your own route that calls the client command.
-- `handle` gives no response header and takes no mount path. Name the content type in your route, and serve the page at the root of a host or a port.
+- `web_ui(true)` serves the commands: give `handle` the headers and the body of the request. A command needs the header `X-Horsies-Intent: action`.
+- `base_path` is the mount path, such as `/ops`. `path` may have it or not.
+- Options: `.trace_link("https://traces.example.com/{trace_id}")` (one `{trace_id}`; another text is a defect) and `.style_sheet_url("/brand.css")`.
 - Put authentication in front of your route: the handler has none.
 
 ## Telemetry
