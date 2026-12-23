@@ -8,16 +8,13 @@ import { useNow } from '@/hooks/use-now';
 import { formatRelative } from '@/lib/format-duration';
 import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
-import type { ChildFacts, ChildState, ExecutionMode, WorkerSnapshot } from '@/types/api';
+import { MODE_WORDS } from '@/lib/worker-health';
+import type { ChildFacts, ChildState, WorkerSnapshot } from '@/types/api';
 
 const BUSY: KeyItem = { label: 'seat, busy', color: 'var(--info)', hint: 'The seat holds a running attempt or a running turn.' };
 const FREE: KeyItem = { label: 'seat, free', color: 'var(--muted-foreground)', style: 'outline', hint: 'The seat can take work.' };
 const STUCK: KeyItem = { label: 'seat, stuck', color: 'var(--error)', hint: 'The occupant did not end in time. The worker kills the process after its drain clock.' };
 export const SEATS_KEY: KeyItem[] = [BUSY, FREE, STUCK];
-/** The seats of a mode: the live reading does not know which occupant is stuck. */
-export const MODE_SEATS_KEY: KeyItem[] = [BUSY, FREE];
-
-export const MODE_WORDS: Record<ExecutionMode, string> = { ISOLATED: 'isolated', SHARED_ASYNC: 'async', SHARED_THREAD: 'thread' };
 
 /** The words for each state of a child process, and the ring of its box. */
 const CHILD_STATES: Record<ChildState, { hint: string; ring: string }> = {
@@ -43,26 +40,17 @@ export function seatsOfChild({ seats, children }: WorkerSnapshot, { mode }: Chil
   }
 }
 
-/** `busy` of `seats` cells. */
-export function SeatCells({ busy, seats }: { busy: number; seats: number }): ReactNode {
+/** `busy` of `seats` cells. The last `stuck` busy ones are stuck: that number is
+ * from the snapshot of the worker, and `busy` can be newer. */
+export function SeatCells({ busy, seats, stuck }: { busy: number; seats: number; stuck: number }): ReactNode {
+  const healthy = Math.max(busy - stuck, 0);
   return (
     <span className="flex flex-wrap gap-0.5" aria-hidden>
       {Array.from({ length: Math.max(seats, busy) }, (_, place) => (
-        <span key={place} className="block size-3 rounded-xs" style={markStyle(place < busy ? BUSY : FREE)} />
+        <span key={place} className="block size-3 rounded-xs" style={markStyle(place < healthy ? BUSY : place < busy ? STUCK : FREE)} />
       ))}
     </span>
   );
-}
-
-/** The child processes of a snapshot that do not simply serve, in words. */
-export function troubledChildren({ children }: WorkerSnapshot): { pid: number; words: string; hint: string }[] {
-  return children
-    .filter(child => child.state !== 'SERVING' || child.stuck > 0)
-    .map(child => ({
-      pid: child.pid,
-      words: `${MODE_WORDS[child.mode]} ${child.pid} ${child.stuck > 0 ? `has ${child.stuck} stuck` : `is ${statusLabel(child.state)}`}`,
-      hint: childWords(child, null),
-    }));
 }
 
 function childWords(child: ChildFacts, seats: number | null): string {

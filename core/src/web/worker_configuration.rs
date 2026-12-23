@@ -16,7 +16,9 @@ use axum::Json;
 use serde::Serialize;
 
 use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::worker_configuration::{read_worker_start, WorkerStart, WorkerStartRead};
+use crate::broker::ops::worker_configuration::{
+    read_worker_start, RegisteredWorker, WorkerStart, WorkerStartRead,
+};
 use crate::broker::registries::{
     ModeConfiguration, StartedConfiguration, TurnsConfiguration, WorkerConfiguration,
 };
@@ -26,7 +28,7 @@ use super::app::WebState;
 use super::common::{parse_whole, ApiCode, ApiError};
 
 /// The child processes of one execution mode.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ChildrenView {
     pub children: u32,
     pub seats_per_child: u32,
@@ -38,7 +40,7 @@ pub(crate) struct ChildrenView {
 }
 
 /// The limits of one workflow turn.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct TurnsView {
     pub linger_ms: u64,
     pub time_slice_ms: u64,
@@ -47,7 +49,7 @@ pub(crate) struct TurnsView {
 }
 
 /// The settings of the profile of a worker.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct ProfileSettingsView {
     pub beat_interval_ms: u64,
     pub self_stop_after_ms: u64,
@@ -69,13 +71,20 @@ pub(crate) struct QueuePriorityView {
 }
 
 /// What a worker started with.
-#[derive(Debug, Serialize)]
-pub(crate) struct WorkerConfigurationView {
-    pub worker_id: i32,
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct WorkerStartView {
     pub death_span_ms: u64,
     pub claim_lease_ms: u64,
     /// `None`: a test runtime registered this worker, with no profile.
     pub profile: Option<ProfileSettingsView>,
+}
+
+/// What a worker started with, and the priority of each queue.
+#[derive(Debug, Serialize)]
+pub(crate) struct WorkerConfigurationView {
+    pub worker_id: i32,
+    #[serde(flatten)]
+    pub start: WorkerStartView,
     /// Every queue of the cluster, the first one claimed first.
     pub queues: Vec<QueuePriorityView>,
 }
@@ -129,10 +138,9 @@ impl ProfileSettingsView {
     }
 }
 
-impl WorkerConfigurationView {
-    pub(crate) fn of(worker_id: i32, start: &WorkerStart) -> Self {
+impl From<&WorkerStart> for WorkerStartView {
+    fn from(start: &WorkerStart) -> Self {
         Self {
-            worker_id,
             death_span_ms: milliseconds(start.death_span),
             claim_lease_ms: milliseconds(start.claim_lease),
             profile: match &start.configuration {
@@ -141,7 +149,16 @@ impl WorkerConfigurationView {
                     Some(ProfileSettingsView::of(configuration))
                 }
             },
-            queues: start
+        }
+    }
+}
+
+impl WorkerConfigurationView {
+    pub(crate) fn of(worker_id: i32, worker: &RegisteredWorker) -> Self {
+        Self {
+            worker_id,
+            start: WorkerStartView::from(&worker.start),
+            queues: worker
                 .queues
                 .iter()
                 .map(|each| QueuePriorityView {
@@ -167,8 +184,8 @@ pub(super) async fn worker_configuration(
         .await
         .map_err(|error| ApiError::from_broker("worker configuration", &error))?;
     match read {
-        WorkerStartRead::Registered(start) => {
-            Ok(Json(WorkerConfigurationView::of(worker_id, &start)))
+        WorkerStartRead::Registered(worker) => {
+            Ok(Json(WorkerConfigurationView::of(worker_id, &worker)))
         }
         WorkerStartRead::NotRegistered => Err(ApiError::not_found(
             ApiCode::ObjectNotFound,

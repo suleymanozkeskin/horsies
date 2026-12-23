@@ -87,13 +87,13 @@ async fn the_read_gives_back_what_the_registration_wrote() {
         let read = read_worker_start(&fx.core, StatementLog::Off, worker_id)
             .await
             .expect("read the worker");
-        let WorkerStartRead::Registered(start) = read else {
+        let WorkerStartRead::Registered(worker) = read else {
             panic!("the worker {worker_id} is registered");
         };
-        assert_eq!(start.configuration, started);
-        assert_eq!(start.death_span, Duration::from_secs(185));
-        assert_eq!(start.claim_lease, Duration::from_secs(60));
-        let priorities: Vec<i16> = start.queues.iter().map(|each| each.priority).collect();
+        assert_eq!(worker.start.configuration, started);
+        assert_eq!(worker.start.death_span, Duration::from_secs(185));
+        assert_eq!(worker.start.claim_lease, Duration::from_secs(60));
+        let priorities: Vec<i16> = worker.queues.iter().map(|each| each.priority).collect();
         assert!(
             !priorities.is_empty() && priorities.is_sorted(),
             "{priorities:?}"
