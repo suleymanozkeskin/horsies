@@ -25,9 +25,26 @@ use crate::worker::executor::slots::{Settlement, WrittenEnd};
 pub(super) enum LeftOfRun {
     /// No entry: the run is over.
     Nothing,
-    /// An entry can be due. A claim of this worker passes over the runs that the
-    /// worker holds, and no notice comes when the worker forgets a run.
-    MaybeADueEntry,
+    /// An entry of the attempt can be due. A claim of this worker passes over the
+    /// runs that the worker holds, and no notice comes when the worker forgets a
+    /// run.
+    MaybeADueAttempt,
+    /// An entry of the next wake-up can be due, passed over in the same way.
+    MaybeADueWakeUp,
+}
+
+/// Whether the ends since the last look left an entry of one kind that can be due.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LeftEntry {
+    None,
+    MaybeDue,
+}
+
+/// What the ends since the last look left in the queues.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct LeftEntries {
+    pub(super) attempts: LeftEntry,
+    pub(super) wake_ups: LeftEntry,
 }
 
 impl LeftOfRun {
@@ -44,7 +61,7 @@ impl LeftOfRun {
             | Settlement::EndWriteSpanEnded(_)
             | Settlement::EndBatcherClosed(_)
             | Settlement::HeldEndsAtBound
-            | Settlement::WriteFailed => Self::MaybeADueEntry,
+            | Settlement::WriteFailed => Self::MaybeADueAttempt,
         }
     }
 
@@ -53,7 +70,7 @@ impl LeftOfRun {
     pub(super) fn of_wake_up(frame: &WakeUpEndedFrame) -> Self {
         match SeatEndCode::from_db_code(frame.ended_how) {
             Some(SeatEndCode::WorkflowRunEnded) => Self::Nothing,
-            Some(_) | None => Self::MaybeADueEntry,
+            Some(_) | None => Self::MaybeADueWakeUp,
         }
     }
 }
@@ -62,8 +79,10 @@ impl LeftOfRun {
 #[derive(Debug, Default)]
 pub(super) struct FreedSeats {
     freed: Notify,
-    /// Whether an end left an entry that can be due.
-    entry_left: AtomicBool,
+    /// Whether an end left an entry of an attempt that can be due.
+    attempt_left: AtomicBool,
+    /// Whether an end left an entry of a wake-up that can be due.
+    wake_up_left: AtomicBool,
 }
 
 impl FreedSeats {
@@ -72,7 +91,8 @@ impl FreedSeats {
     pub(super) fn give_back(&self, left: LeftOfRun) {
         match left {
             LeftOfRun::Nothing => {}
-            LeftOfRun::MaybeADueEntry => self.entry_left.store(true, Ordering::Release),
+            LeftOfRun::MaybeADueAttempt => self.attempt_left.store(true, Ordering::Release),
+            LeftOfRun::MaybeADueWakeUp => self.wake_up_left.store(true, Ordering::Release),
         }
         self.freed.notify_one();
     }
@@ -84,11 +104,19 @@ impl FreedSeats {
     }
 
     /// What the ends since the last call left of their runs.
-    pub(super) fn take_left(&self) -> LeftOfRun {
-        match self.entry_left.swap(false, Ordering::AcqRel) {
-            true => LeftOfRun::MaybeADueEntry,
-            false => LeftOfRun::Nothing,
+    pub(super) fn take_left(&self) -> LeftEntries {
+        LeftEntries {
+            attempts: take_entry(&self.attempt_left),
+            wake_ups: take_entry(&self.wake_up_left),
         }
+    }
+}
+
+/// What `left` says since the last look, and clears it.
+fn take_entry(left: &AtomicBool) -> LeftEntry {
+    match left.swap(false, Ordering::AcqRel) {
+        true => LeftEntry::MaybeDue,
+        false => LeftEntry::None,
     }
 }
 
@@ -115,7 +143,7 @@ mod tests {
         ] {
             assert_eq!(
                 LeftOfRun::of_attempt(open),
-                LeftOfRun::MaybeADueEntry,
+                LeftOfRun::MaybeADueAttempt,
                 "{open:?}"
             );
         }
@@ -124,10 +152,31 @@ mod tests {
     #[tokio::test]
     async fn a_freed_seat_wakes_a_wait_that_comes_later_and_keeps_what_was_left_until_it_is_read() {
         let seats = FreedSeats::default();
-        seats.give_back(LeftOfRun::MaybeADueEntry);
-        seats.give_back(LeftOfRun::Nothing);
-        seats.next().await;
-        assert_eq!(seats.take_left(), LeftOfRun::MaybeADueEntry);
-        assert_eq!(seats.take_left(), LeftOfRun::Nothing);
+        let nothing = LeftEntries {
+            attempts: LeftEntry::None,
+            wake_ups: LeftEntry::None,
+        };
+        for (left, entries) in [
+            (
+                LeftOfRun::MaybeADueAttempt,
+                LeftEntries {
+                    attempts: LeftEntry::MaybeDue,
+                    ..nothing
+                },
+            ),
+            (
+                LeftOfRun::MaybeADueWakeUp,
+                LeftEntries {
+                    wake_ups: LeftEntry::MaybeDue,
+                    ..nothing
+                },
+            ),
+        ] {
+            seats.give_back(left);
+            seats.give_back(LeftOfRun::Nothing);
+            seats.next().await;
+            assert_eq!(seats.take_left(), entries);
+            assert_eq!(seats.take_left(), nothing);
+        }
     }
 }

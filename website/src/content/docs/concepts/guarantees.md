@@ -453,6 +453,9 @@ These tests exist by name in this tree. They did not run for this page, so they 
 | Versions | `a_start_of_an_unregistered_version_is_refused_and_writes_no_run` | `core/src/workflow_engine/durable/semantics_tests.rs` |
 | Segments | `a_segment_full_run_is_failed_cancelled_or_unblocked_by_its_command` | `core/src/workflow_engine/durable/semantics_tests.rs` |
 | Signals | `a_signal_to_a_paused_run_is_buffered` | `core/src/workflow_engine/durable/run_end_tests.rs` |
+| Linger | `a_child_run_that_ends_within_the_linger_time_goes_on_in_the_same_wake_up` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
+| Linger | `a_parent_on_the_only_seat_gives_it_to_its_child_run_at_once` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
+| Linger | `a_crash_during_a_lingering_signal_wait_loses_no_signal` | `core/src/worker/from_manifest/lingering_wait_tests.rs` |
 | Caller transaction | `same_db_inline_unkeyed_send_and_batch_commit_and_rollback_cleanly` | `core/src/broker/outbox.rs` |
 | Outbox | `same_db_held_call_blocks_range_close_and_reports_not_committed_after_close_and_drop` | `core/src/broker/outbox.rs` |
 | Outbox | `separate_app_db_outbox_lock_three_step_call_answer_and_verification` | `core/src/broker/outbox.rs` |
