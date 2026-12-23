@@ -8,7 +8,7 @@ use std::time::Duration;
 use chrono_tz::UTC;
 use horsies::{
     Attempt, AttemptStop, Client, Config, Database, Definitions, Execution, InvalidConfig, NoError,
-    Schedule, ScheduleSet, SchedulePattern, Scheduler, Task, TaskRunRef, TaskSpec, Worker,
+    Schedule, SchedulePattern, ScheduleSet, Scheduler, Task, TaskRunRef, TaskSpec, Worker,
 };
 use serde::{Deserialize, Serialize};
 
@@ -65,28 +65,32 @@ pub fn daily_ref(id: horsies::TaskRunId) -> FireRef {
 
 pub fn definitions(program: Program) -> Definitions {
     match program {
-        Program::FireAtomic => Definitions::new()
-            .task::<AtomicTask>()
-            .schedules(ScheduleSet::new("test").schedule(Schedule::new(
-                "atomic_tick",
-                AtomicTask::call(Label {
-                    label: "atomic".to_owned(),
-                }),
-                SchedulePattern::interval(ATOMIC_EVERY),
-                UTC,
-                2,
-            ))),
-        Program::FireDaily => Definitions::new()
-            .task::<DailyTask>()
-            .schedules(ScheduleSet::new("test").schedule(Schedule::new(
-                "daily_tick",
-                DailyTask::call(Label {
-                    label: "daily".to_owned(),
-                }),
-                SchedulePattern::interval(DAILY_EVERY),
-                UTC,
-                1,
-            ))),
+        Program::FireAtomic => {
+            Definitions::new()
+                .task::<AtomicTask>()
+                .schedules(ScheduleSet::new("test").schedule(Schedule::new(
+                    "atomic_tick",
+                    AtomicTask::call(Label {
+                        label: "atomic".to_owned(),
+                    }),
+                    SchedulePattern::interval(ATOMIC_EVERY),
+                    UTC,
+                    2,
+                )))
+        }
+        Program::FireDaily => {
+            Definitions::new()
+                .task::<DailyTask>()
+                .schedules(ScheduleSet::new("test").schedule(Schedule::new(
+                    "daily_tick",
+                    DailyTask::call(Label {
+                        label: "daily".to_owned(),
+                    }),
+                    SchedulePattern::interval(DAILY_EVERY),
+                    UTC,
+                    1,
+                )))
+        }
         other => panic!("{other:?} is not a SCH-02 program"),
     }
 }

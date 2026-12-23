@@ -16,13 +16,14 @@ use horsies_core::catalog::BuiltInCode;
 use horsies_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckCodeRefused,
     ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
-    DeclaredScheduleSet, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions, DeclaredErrorCode,
-    DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredOnStopRequest,
-    DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
-    DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
-    DefinitionSite, DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
+    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions,
+    DeclaredErrorCode, DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros,
+    DeclaredOnStopRequest, DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap,
+    DeclaredRetention, DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit,
+    DeclaredScheduleSet, DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes,
+    DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
+    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, DefinitionSite,
+    DurableBodyScan, RecordLiteralField, RecordMemberShape, RecordUnionDeclaration,
     RetryCodeDeclaration, ScannedCall, SourceLocation,
 };
 use horsies_core::definitions::{

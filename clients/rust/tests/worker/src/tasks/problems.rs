@@ -11,7 +11,8 @@ use std::time::Duration;
 use chrono_tz::Tz;
 use horsies::{
     Attempt, AttemptStop, Definitions, DurableFunction, DurableFunctionSpec, Execution, NoError,
-    Retention, RunStop, Schedule, ScheduleSet, SchedulePattern, Signal, Task, TaskSpec, WorkflowContext,
+    Retention, RunStop, Schedule, SchedulePattern, ScheduleSet, Signal, Task, TaskSpec,
+    WorkflowContext,
 };
 
 use crate::instance::DEFAULT_QUEUE;

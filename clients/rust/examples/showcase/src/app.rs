@@ -9,8 +9,9 @@ use std::time::Duration;
 
 use chrono_tz::Tz;
 use horsies::{
-    Client, Config, Database, Definitions, IsolatedProcesses, Schedule, ScheduleSet, SchedulePattern, Scheduler,
-    SharedAsyncProcesses, SharedProcessSpec, Task, Weekday, Worker, WorkflowPolicy,
+    Client, Config, Database, Definitions, IsolatedProcesses, Schedule, SchedulePattern,
+    ScheduleSet, Scheduler, SharedAsyncProcesses, SharedProcessSpec, Task, Weekday, Worker,
+    WorkflowPolicy,
 };
 
 use crate::settings::{resolve_database_settings, SettingsError};

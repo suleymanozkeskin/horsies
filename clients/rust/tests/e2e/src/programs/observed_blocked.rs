@@ -9,8 +9,9 @@ use std::time::Duration;
 use chrono_tz::UTC;
 use horsies::{
     Attempt, AttemptStop, Client, Config, Database, Definitions, DurableFunction,
-    DurableFunctionSpec, Execution, InvalidConfig, NoError, RunLimit, RunStop, Schedule, ScheduleSet,
-    SchedulePattern, Scheduler, Task, TaskSpec, Telemetry, WhenFull, Worker, WorkflowContext,
+    DurableFunctionSpec, Execution, InvalidConfig, NoError, RunLimit, RunStop, Schedule,
+    SchedulePattern, ScheduleSet, Scheduler, Task, TaskSpec, Telemetry, WhenFull, Worker,
+    WorkflowContext,
 };
 use serde::{Deserialize, Serialize};
 

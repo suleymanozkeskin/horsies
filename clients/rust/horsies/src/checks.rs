@@ -293,12 +293,7 @@ mod tests {
 
     fn union_problems(members: Vec<RecordMemberShape>) -> Vec<CoreCheckCode> {
         let registry = Registry::new();
-        let compiled = compile(
-            &registry,
-            None,
-            None,
-            PanicStrategy::Unwind,
-        );
+        let compiled = compile(&registry, None, None, PanicStrategy::Unwind);
         let code = AppCode::new(compiled.parts);
         let record_unions = [RecordUnionDeclaration {
             subject: "task rust_union".to_owned(),
