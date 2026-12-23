@@ -63,6 +63,7 @@ export const TIMELINE_MARKS: Record<TimelinePhase, KeyItem> = {
 };
 
 const PUBLISH: KeyItem = { label: 'publishes a value', color: 'var(--primary)', shape: 'diamond', hint: 'The code published a value at this time.' };
+const QUARANTINED: KeyItem = { label: 'quarantined', color: 'var(--error-dark)', hint: 'The run stopped at this time, until an operator unblocks it.' };
 const ON_CHAIN: KeyItem = {
   label: 'on the longest chain',
   color: 'var(--foreground)',
@@ -182,6 +183,16 @@ function SignalDot({ signal, runEnded, scales }: { signal: Signal; runEnded: boo
   );
 }
 
+function QuarantineMark({ atMs, scales }: { atMs: number; scales: Scales }): ReactNode {
+  const words = `quarantined at ${clockTextFrom(scales.baseMs, atMs)}`;
+  return (
+    <Hint text={words} className="absolute inset-y-[5px] z-20" style={{ left: `${timePct(scales.axis, atMs)}%` }}>
+      <span className="block h-full w-2 rounded-xs ring-2 ring-background" style={markStyle(QUARANTINED)} aria-hidden />
+      <span className="sr-only">{words}</span>
+    </Hint>
+  );
+}
+
 function PublishMark({ step, scales }: { step: Step; scales: Scales }): ReactNode {
   const atMs = instantMs(step.recorded_at);
   const words = `step ${step.step_seq} published a value at ${clockTextFrom(scales.baseMs, atMs)}`;
@@ -276,13 +287,14 @@ function StepName({ row, nodes, onOpen }: { row: TimelineRow; nodes: NodeRows | 
 }
 
 /** The key: each mark that the drawing has. */
-function legendOf({ code, rows, keptSignals, publishes, axis }: Timeline, hasChain: boolean, runEnded: boolean): KeyItem[] {
+function legendOf({ code, rows, keptSignals, publishes, quarantinedMs, axis }: Timeline, hasChain: boolean, runEnded: boolean): KeyItem[] {
   const present = new Set([...code, ...rows.flatMap(row => row.spans)].map(({ phase }) => phase));
   const signals = [...rows.flatMap(row => (row.signal === null ? [] : [row.signal])), ...keptSignals];
   return [
     ...TIMELINE_PHASES.filter(phase => present.has(phase)).map(phase => TIMELINE_MARKS[phase]),
     ...signalKey(signals, runEnded).map((item): KeyItem => ({ ...item, label: `signal ${item.label}`, shape: 'dot' })),
     ...(publishes.length > 0 ? [PUBLISH] : []),
+    ...(quarantinedMs !== null ? [QUARANTINED] : []),
     ...(axis.cuts.length > 0 ? [CUT] : []),
     ...(hasChain ? [ON_CHAIN] : []),
   ];
@@ -314,7 +326,7 @@ function AxisLine({ scales }: { scales: Scales }): ReactNode {
 /** The row of the turns, with the values that the code published and the
  * signals that no step has taken. */
 function CodeRow({ run, timeline, scales }: { run: WorkflowRun; timeline: Timeline; scales: Scales }): ReactNode {
-  const { code, publishes, keptSignals } = timeline;
+  const { code, publishes, keptSignals, quarantinedMs } = timeline;
   const what = 'code';
   return (
     <Row
@@ -336,6 +348,7 @@ function CodeRow({ run, timeline, scales }: { run: WorkflowRun; timeline: Timeli
       {publishes.map(step => (
         <PublishMark key={step.step_seq} step={step} scales={scales} />
       ))}
+      {quarantinedMs !== null && <QuarantineMark atMs={quarantinedMs} scales={scales} />}
       {keptSignals.map((signal, place) => (
         <SignalDot key={place} signal={signal} runEnded={run.ended_at !== null} scales={scales} />
       ))}

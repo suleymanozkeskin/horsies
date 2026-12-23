@@ -77,7 +77,7 @@ describe('the workflows page', () => {
     fireEvent.click(await screen.findByRole('link', { name: /onboarding/ }));
 
     expect(await screen.findByLabelText('Workflow run detail')).toBeTruthy();
-    expect(screen.getByText(/Quarantined: journal mismatch/)).toBeTruthy();
+    expect(screen.getByRole('region', { name: 'Quarantine' }).textContent).toContain('the code differs from the record');
     expect(await screen.findByRole('list', { name: 'Timeline' })).toBeTruthy();
     expect(screen.getByLabelText('Key')).toBeTruthy();
     expect(screen.getByText('No turn ended yet.')).toBeTruthy();

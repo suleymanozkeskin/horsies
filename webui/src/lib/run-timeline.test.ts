@@ -240,6 +240,12 @@ describe('the whole drawing', () => {
     expect(timeline.axis.startMs).toBe(instantMs(detail.run.started_at));
   });
 
+  it('has the time of a quarantine only while one holds the run', () => {
+    expect(timelineOf(detail).quarantinedMs).toBe(instantMs(detail.run.quarantined_at!));
+    const free = { ...detail, run: { ...detail.run, quarantine_reason: null, quarantined_at: null } };
+    expect(timelineOf(free).quarantinedMs).toBeNull();
+  });
+
   it('puts a taken signal on the row of its wait', () => {
     const signals = [{ ...detail.signals[0]!, consumed_by_step_seq: 5 }];
     const timeline = timelineOf({ ...detail, signals });

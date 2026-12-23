@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { HealthView } from '@/components/views/health-view';
@@ -84,7 +84,8 @@ describe('the run detail', () => {
     renderWithQueries(<RunDetailView run={workflowRun} trail={[workflowRun]} onTrail={() => undefined} />);
 
     expect(await screen.findByLabelText('Workflow run detail')).toBeTruthy();
-    expect(await screen.findByText('This run has no task or child run step.')).toBeTruthy();
+    const steps = screen.getByRole('region', { name: 'Runs of its steps' });
+    expect(await within(steps).findByText('none')).toBeTruthy();
     const urls = calledUrls(server);
     for (const list of ['STEPS_OF', 'CHILDREN_OF', 'RERUNS_OF']) {
       expect(urls.some(url => url.includes(`list=${list}`) && url.includes(`of=${workflowRun.runId}`))).toBe(true);

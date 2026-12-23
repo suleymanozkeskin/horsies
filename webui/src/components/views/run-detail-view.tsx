@@ -33,17 +33,17 @@ export interface Relation {
 const STEPS: Relation = {
   list: 'STEPS_OF',
   label: 'Runs of its steps',
-  emptyText: 'This run has no task or child run step.',
+  emptyText: 'none',
 };
 const CHILDREN: Relation = {
   list: 'CHILDREN_OF',
   label: 'Child runs',
-  emptyText: 'This run started no child run.',
+  emptyText: 'none',
 };
 const RERUNS: Relation = {
   list: 'RERUNS_OF',
   label: 'Reruns',
-  emptyText: 'No rerun of this run exists.',
+  emptyText: 'none',
 };
 
 /** The relations that a run of `kind` has. */
