@@ -210,7 +210,7 @@ async fn settle_confirmation(
             withdraw_version_of(&dispatch, &begun);
             let cause = NotRunCause::NoChildOfItsKind;
             release_unreached(&dispatch, &confirmation, cause).await;
-            forget_settled(&dispatch, run, LeftOfRun::MaybeADueEntry);
+            forget_settled(&dispatch, run, LeftOfRun::MaybeADueWakeUp);
         }
         (end, Some(begun)) => {
             dispatch

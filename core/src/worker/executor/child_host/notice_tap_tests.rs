@@ -102,7 +102,7 @@ async fn a_commit_of_each_pool_of_a_child_rings_its_bell() {
         false,
         NoticeForwarding::NotForwarded,
         StepConnections::Own(NonZeroU32::MIN),
-        AttemptAppFacts::of_worker_parent(BuildFacts::of_test()),
+        AttemptAppFacts::of_worker(BuildFacts::of_test()),
     )
     .unwrap() else {
         panic!("a child with a database opens its pool");
