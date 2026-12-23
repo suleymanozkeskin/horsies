@@ -205,10 +205,10 @@ describe("a signal whose match key does not have the declared form", () => {
       const key = Once("rule", { keep: Duration.hours(1) });
 
       const calls = [
-        [(tx: UntypedSignals) => tx.signal(run, Keyed, { n: 1 }, {}), `NOT_SIGNALED/${MISSING}`],
-        [(tx: UntypedSignals) => tx.signal(run, Plain, { n: 1 }, { matchKey: "o-1" }), `NOT_SIGNALED/${NOT_TAKEN}`],
+        [(held: UntypedSignals) => held.signal(run, Keyed, { n: 1 }, {}), `NOT_SIGNALED/${MISSING}`],
+        [(held: UntypedSignals) => held.signal(run, Plain, { n: 1 }, { matchKey: "o-1" }), `NOT_SIGNALED/${NOT_TAKEN}`],
         [
-          (tx: UntypedSignals) => tx.signalOrStart(target, "o-2", Keyed, { n: 1 }, { key }),
+          (held: UntypedSignals) => held.signalOrStart(target, "o-2", Keyed, { n: 1 }, { key }),
           `NOT_SIGNALED_OR_STARTED/${MISSING}`,
         ],
       ] as const;
@@ -222,7 +222,7 @@ describe("a signal whose match key does not have the declared form", () => {
           let refusal = "";
 
           const ended = await rt.app.inTransaction(pg, async (tx) => {
-            refusal = refusalOf(await call(untyped(tx)));
+            refusal = refusalOf(await call(untyped(tx.afterCommit)));
           });
           assert.equal(refusal, expected);
           assert.equal(ended.kind, "ROLLED_BACK", "a refused call leaves only the rollback");

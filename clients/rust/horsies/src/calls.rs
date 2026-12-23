@@ -812,7 +812,7 @@ pub(crate) async fn signal<
     W: WorkflowRef,
     P: Value,
     R: Send + 'static,
-    K: LostReplyRepair,
+    K: SignalRepair,
     N: FromAnyRefusal,
 >(
     runner: &CallRunner,
@@ -1074,7 +1074,7 @@ fn batch_start_keyed_outcome<R: RunRef, N>(
 }
 
 /// Signal: the answer of the core, or its refusal, as the outcome of `signal`.
-pub(crate) fn signal_result<W: WorkflowRef, R: Send + 'static, K: LostReplyRepair, N>(
+pub(crate) fn signal_result<W: WorkflowRef, R: Send + 'static, K: SignalRepair, N>(
     run: &W,
     raw: Result<horsies_core::host::SignalSendAnswer, Split<N>>,
 ) -> SignalOutcome<R, N, LostReply<K>> {

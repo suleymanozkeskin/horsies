@@ -782,6 +782,11 @@ impl LostReplyRepair for RepairByRepeat {}
 impl LostReplyRepair for RepairByReadingTheState {}
 impl LostReplyRepair for RepairBySameCall {}
 
+/// The two repairs of a lost signal: [`RepairByRepeat`] with no dedup key, [`RepairBySameCall`] with one. Sealed.
+pub trait SignalRepair: LostReplyRepair {}
+impl SignalRepair for RepairByRepeat {}
+impl SignalRepair for RepairBySameCall {}
+
 impl<K: fmt::Debug> Reason for LostReply<K> {
     fn code(&self) -> ReasonCode {
         ReasonCode::LostReply

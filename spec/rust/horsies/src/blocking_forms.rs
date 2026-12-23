@@ -221,7 +221,7 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
     }
     /// The signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
     /// the commit.
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         run: &W,
         signal: SignalCall<P, R, K>,
@@ -230,7 +230,7 @@ impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
     /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
         key: Once,
@@ -313,7 +313,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     ) -> Result<StartBatchHeld<S::Run, DeferredStartBatchKeyed<S::Run>>, OutboxBatchReason> {
         unimplemented!("API design crate")
     }
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         run: &W,
         signal: SignalCall<P, R, K>,
@@ -322,7 +322,7 @@ impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     }
     /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
     /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &mut self,
         call: S,
         key: Once,
@@ -585,7 +585,7 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
@@ -915,7 +915,7 @@ impl NoWaitApp {
         unimplemented!("API design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
@@ -1185,7 +1185,7 @@ impl WorkflowContext {
     ) -> Result<KeyedStarted<S::Run>, RecordedKeyedNewRunReason> {
         unimplemented!("API design crate")
     }
-    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
@@ -1194,7 +1194,7 @@ impl WorkflowContext {
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. Recorded.
     /// The dedup key is optional here: the record of this run holds the call, so a replay sends no second signal.
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
         &self,
         call: S,
         key: Once,

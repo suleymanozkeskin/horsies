@@ -22,7 +22,7 @@ How a Rust signature gives the outcomes of a call form:
   end in a Maybe) gives a flat outcome enum and no `Result`: the comparison reports a form with `"result": true`.
 - Type parameters take the run refs of the call's targets (`R: RunRef` -> TaskRunRef, DurableRunRef, GraphRunRef),
   `S: StartCall` takes its `Run`, `M: Repeatable` the Maybe of `repeat_of`, `D: HeldCall` each deferred-call type
-  (one form per verb), `K: LostReplyRepair` both repairs (the unkeyed and the keyed form of a call whose LostReply
+  (one form per verb), `K: SignalRepair` both repairs (the unkeyed and the keyed form of a call whose LostReply
   follows a key input).
 
 Usage: python3 -I rust/tools/parity_facts.py [<crate dir>]   (prints the facts JSON)
@@ -47,6 +47,8 @@ from rust_source import UNIT, Crate, Function, Ty, TypeItem, parse_type, read_cr
 
 CODED = ("TransientError", "DeployError", "InvalidCall", "SystemFailure", "Cancelled", "DeadlinePassed",
          "CallerTransactionFailed")
+SIGNAL_REPAIRS = ("RepairByRepeat", "RepairBySameCall")
+"""The markers that implement `SignalRepair`: a signal with no dedup key, and one with it."""
 REPAIR_RETRY = {"RepairByRepeat": "ONLY_AS_REPEAT", "RepairByReadingTheState": "SAME_CALL_READS_THE_STATE", "RepairBySameCall": "SAME_CALL_AGAIN"}
 RUN_REFS = {
     "task": (Ty("TaskRunRef", (Ty("In"), Ty("T"), Ty("E"))),),
@@ -422,10 +424,10 @@ class Extractor:
             elif (converted := re.search(r"\bFrom<(\w+)>", bounds)) is not None:
                 # `E: From<TestRuntimeReason>`: the failure is that reason, converted into the caller's type.
                 choices.append([(generic.name, Ty(converted.group(1)), None)])
-            elif re.search(r"\bLostReplyRepair\b", bounds):
+            elif re.search(r"\bSignalRepair\b", bounds):
                 keyed = call.lost_reply is not None and call.lost_reply.key_input is not None
                 choices.append([(generic.name, Ty(repair), (repair == "RepairBySameCall") if keyed else None)
-                                for repair in REPAIR_RETRY])
+                                for repair in SIGNAL_REPAIRS])
         result: list[tuple[dict[str, Ty], Any]] = []
         for combination in itertools.product(*choices) if choices else [()]:
             env = {name: ty for name, ty, _ in combination}

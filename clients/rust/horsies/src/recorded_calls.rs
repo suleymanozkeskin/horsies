@@ -696,7 +696,7 @@ fn signal_refusal_any(
 }
 
 /// `WorkflowContext::signal`.
-pub(crate) async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
+pub(crate) async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: SignalRepair>(
     inner: &DurableInner,
     run: &W,
     signal: SignalCall<P, R, K>,
@@ -826,12 +826,7 @@ fn signal_or_start_refusal_any(
 }
 
 /// `WorkflowContext::signal_or_start`.
-pub(crate) async fn signal_or_start<
-    S: StartCall,
-    P: Value,
-    R: Send + 'static,
-    K: LostReplyRepair,
->(
+pub(crate) async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: SignalRepair>(
     inner: &DurableInner,
     call: S,
     key: Once,

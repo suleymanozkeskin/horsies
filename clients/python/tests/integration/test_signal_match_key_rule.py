@@ -103,10 +103,10 @@ async def test_a_caller_transaction_refuses_a_signal_of_the_wrong_form(db_url: s
         run = await _open_target(runtime, 'o-1')
         key = horsies.Once('rule', keep=HOUR)
         calls: list[tuple[Callable[[horsies.AsyncCallerTransaction], Awaitable[horsies.AnyOutcome]], horsies.InvalidCallCode]] = [
-            (lambda tx: tx.signal(run, Keyed(n=1)), MISSING),
-            (lambda tx: tx.signal(run, Plain(n=1), match_key='o-1'), NOT_TAKEN),
-            (lambda tx: tx.signal_or_start(target, 'o-2', Keyed(n=1), key=key), MISSING),
-            (lambda tx: tx.signal_or_start(target, 'o-2', Plain(n=1), key=key, match_key='o-2'), NOT_TAKEN),
+            (lambda tx: tx.after_commit.signal(run, Keyed(n=1)), MISSING),
+            (lambda tx: tx.after_commit.signal(run, Plain(n=1), match_key='o-1'), NOT_TAKEN),
+            (lambda tx: tx.after_commit.signal_or_start(target, 'o-2', Keyed(n=1), key=key), MISSING),
+            (lambda tx: tx.after_commit.signal_or_start(target, 'o-2', Plain(n=1), key=key, match_key='o-2'), NOT_TAKEN),
         ]
         for call, code in calls:
             async with await psycopg.AsyncConnection.connect(db_url) as conn, conn.transaction(force_rollback=True):
