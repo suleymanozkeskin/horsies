@@ -72,6 +72,28 @@ class SelectionTests(unittest.TestCase):
         self.assertIn("body-ends-typescript", self.names(self.select("clients/typescript/bridge/src/run_work.rs")))
         self.assertNotIn("body-ends-rust", self.names(self.select("core/src/workflow_engine/start.rs")))
 
+    def test_a_change_of_what_the_clients_read_selects_the_record_of_the_answers_and_its_readers(self) -> None:
+        readers = {"answer-record-python", "answer-record-typescript", "answer-record-rust"}
+        for path in (
+            "core/src/operations/wire/families/reads.rs",
+            "core/src/refusal/codes.rs",
+            "core/src/catalog/closed_codes.rs",
+            "core/tests/fixtures/wire_answers/shapes.json",
+            "core/tests/fixtures/event_wire/vectors.json",
+            "spec/model/reasons.toml",
+        ):
+            self.assertLessEqual(readers | {"answer-record-core"}, set(self.names(self.select(path))), path)
+        self.assertLessEqual(readers, set(self.names(self.select("core/src/events/feed_values.rs"))))
+        # A new form of an answer fails the check of the record in the core until the record is written again.
+        self.assertIn("answer-record-core", self.names(self.select("core/src/operations/reads/state.rs")))
+        # The unit tests of a client hold its readers of the record.
+        for path, group in (
+            ("clients/python/horsies/core/wire_reads.py", "python-unit"),
+            ("clients/typescript/horsies/src/engine/app.ts", "typescript-unit"),
+            ("clients/rust/horsies/src/reads.rs", "rust-client-lib"),
+        ):
+            self.assertIn(group, self.names(self.select(path)), path)
+
     def test_spec_change_selects_spec_rules(self) -> None:
         selection = self.select("spec/model/catalog.toml")
         names = self.names(selection)

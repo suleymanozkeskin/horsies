@@ -637,13 +637,14 @@ Foreign keys: `FOREIGN KEY (pool_id) REFERENCES horsies.horsies_queue_permit_poo
 
 One worker process. Rows are kept, because fact rows name `worker_id`. The reaper judges a worker by its beat counter and its death span, not by `alive_at`.
 
-Fillfactor: 50. CHECK constraints: 7.
+Fillfactor: 50. CHECK constraints: 8.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `worker_id` | `integer` | no |  |
 | `beat_count` | `bigint` | no | the worker's own beat counter: each beat writes the next value of a counter in the worker's memory, so no value repeats after a lost commit; the reaper judges death by this count |
 | `death_span` | `interval` | no | the time that `beat_count` may stand still before another worker declares this one dead: its own `self_stop_after` + `beat_interval` + the kill wait of its children + `liveness_margin`, written at its registration; each reaper counts it on its own monotonic clock |
+| `settle_span` | `interval` | no | the time from the declaration of the death to the settlement of the begun work: a worker that still runs learns of its death at its next beat and then kills its children, so its own `beat_interval` + the kill wait of its children, written at its registration; each reaper counts it on its own monotonic clock, from its first read of the dead worker |
 | `claim_lease` | `interval` | no | the time after which a wake-up that this worker claimed and never began goes back to waiting, counted from the later of the claim and the last beat (`alive_at`): the worker's own `claim_lease`, written at its registration |
 | `booted_at` | `timestamp with time zone` | no |  |
 | `alive_at` | `timestamp with time zone` | no | the database time of the last beat (display, and the lease of the claimed wake-ups; not used to judge death) |
@@ -1693,6 +1694,7 @@ A write calls no `pg_notify`. It calls `horsies_owe_notice(channel, payload)`, w
 | `horsies_relay` | `command` | A caller command is queued for the relay |
 | `horsies_waiting_runs` | `change` | A run that a durable function waits for changed |
 | `horsies_waiting_runs` | `arrival` | A run with a run limit was written in a caller transaction, or with a delay: a worker arrives it at its limit when it is due |
+| `horsies_worker_<worker id>` | `declared_dead` | A reaper declared the worker dead. A worker that still runs sends a beat at once and stops |
 | `horsies_feed_sequenced` | The last position of the transaction | The feed sequencer moved groups |
 
 A notice is a wake-up signal. It is not a public schema. A listener reads the state again after it.

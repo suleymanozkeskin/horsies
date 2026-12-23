@@ -1956,6 +1956,7 @@ async fn stop_serving(
         spawner,
         drain_timeout,
         router,
+        beat_at_death_notice,
         notices,
         handler,
         ..
@@ -1963,6 +1964,7 @@ async fn stop_serving(
     let children = children.stop(drain_timeout).await;
     let stop_routes = router.stop().await;
     drop(notices);
+    drop(beat_at_death_notice);
     let end_path = coordinator.shutdown().await;
     let HandlerParts {
         notices: notice_pipeline,

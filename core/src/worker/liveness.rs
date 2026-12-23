@@ -195,6 +195,15 @@ impl WorkerLivenessTiming {
             .saturating_add(self.child_kill_wait)
             .saturating_add(self.liveness_margin)
     }
+
+    /// The span between the declaration of the death of this worker and the
+    /// settlement of its begun work: `beat_interval + child_kill_wait`. A worker
+    /// that still runs, because its clocks did not show how long it stood still,
+    /// learns of its death at its next beat and then kills its children. So no
+    /// retry of its work begins beside them.
+    pub fn settle_span(&self) -> Duration {
+        self.beat_interval.saturating_add(self.child_kill_wait)
+    }
 }
 
 /// Why the end path of the worker asks the worker to stop by the liveness

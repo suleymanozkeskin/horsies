@@ -140,23 +140,24 @@ groups = ["core-broker", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/operations/caller/**"]
-groups = ["core-operations-caller"]
+groups = ["core-operations-caller", "answer-record-core"]
 
 [[rules]]
 paths = ["core/src/operations/sends/**"]
-groups = ["core-operations-sends"]
+groups = ["core-operations-sends", "answer-record-core"]
 
 [[rules]]
 paths = ["core/src/operations/commands/**"]
-groups = ["core-operations-commands"]
+groups = ["core-operations-commands", "answer-record-core"]
 
 [[rules]]
 paths = ["core/src/operations/reads/**"]
-groups = ["core-operations-reads"]
+groups = ["core-operations-reads", "answer-record-core"]
 
+# The wire of the core is what the three clients read: the record of its answers and its readers.
 [[rules]]
 paths = ["core/src/operations/wire/**"]
-groups = ["core-operations-wire"]
+groups = ["core-operations-wire", "answer-record-core", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
 
 # The names of the calls are an input of a generator of the Rust client.
 [[rules]]
@@ -251,7 +252,7 @@ groups = ["core-feed"]
 
 [[rules]]
 paths = ["core/src/events/**"]
-groups = ["core-events"]
+groups = ["core-events", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
 
 [[rules]]
 paths = ["core/src/db/**"]
@@ -264,7 +265,13 @@ groups = ["core-host", "body-ends-python", "body-ends-typescript", "body-ends-ru
 # The enums of the catalog and the refusal codes are inputs of a generator of the Rust client.
 [[rules]]
 paths = ["core/src/catalog.rs", "core/src/catalog/**", "core/src/refusal/**"]
-groups = ["core-contracts", "rust-client-generated"]
+groups = ["core-contracts", "rust-client-generated", "answer-record-core", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
+
+# The record of the answers of the core with the outcome of each call, the vectors of its events and of its stored
+# forms: the core writes or checks them, and each client reads them.
+[[rules]]
+paths = ["core/tests/fixtures/wire_answers/**", "core/tests/fixtures/event_wire/**", "core/tests/fixtures/stored_forms/**", "core/tests/fixtures/stored_forms_v57/**", "core/tests/fixtures/model/**"]
+groups = ["core-events", "answer-record-core", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
 
 # The list of the cases that the three suites run.
 [[rules]]
@@ -439,6 +446,11 @@ groups = ["rust-client-lib", "rust-client-generated"]
 [[rules]]
 paths = ["clients/rust/**"]
 groups = ["rust-client-lib"]
+
+# The model names the outcomes and the reasons of each call: a new one needs an answer in the record that reaches it.
+[[rules]]
+paths = ["spec/model/**"]
+groups = ["spec-rules", "rust-client-generated", "answer-record-core", "answer-record-python", "answer-record-typescript", "answer-record-rust"]
 
 # Specification, fault harness and cross-client checks.
 [[rules]]
@@ -658,6 +670,35 @@ timeout_seconds = 300
 runner = "cargo"
 lane = "live"
 targets = ["operations::wire::"]
+
+# The record of the answers of the core, one group for the core and one for each client that reads it.
+[groups.answer-record-core]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib -- operations::wire::tests::answer_fixtures operations::code_set_pins --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+lane = "live"
+targets = ["operations::wire::tests::answer_fixtures", "operations::code_set_pins"]
+
+[groups.answer-record-python]
+command = "cd clients/python && .venv/bin/pytest -q -p no:cacheprovider tests/unit/test_wire_answer_outcomes.py tests/unit/test_context_answer_outcomes.py tests/unit/test_golden_stored_forms.py"
+timeout_seconds = 240
+runner = "pytest"
+lane = "live"
+targets = ["clients/python/tests/unit/test_wire_answer_outcomes.py", "clients/python/tests/unit/test_context_answer_outcomes.py", "clients/python/tests/unit/test_golden_stored_forms.py"]
+
+[groups.answer-record-typescript]
+command = "cd clients/typescript && bun test ./tests/unit/wire_answer_outcomes.test.ts ./tests/unit/context_answer_outcomes.test.ts ./tests/unit/golden_stored_forms.test.ts"
+timeout_seconds = 240
+runner = "bun"
+lane = "live"
+targets = ["clients/typescript/tests/unit/wire_answer_outcomes.test.ts", "clients/typescript/tests/unit/context_answer_outcomes.test.ts", "clients/typescript/tests/unit/golden_stored_forms.test.ts"]
+
+[groups.answer-record-rust]
+command = "cargo test --offline -p horsies --features tokio-postgres,sqlx --lib -- golden_vector_tests --test-threads 4"
+timeout_seconds = 300
+runner = "cargo"
+lane = "live"
+targets = ["golden_vector_tests"]
 
 [groups.core-operations]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib operations:: -- --test-threads 4"
