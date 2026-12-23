@@ -100,7 +100,8 @@ use crate::workflow_engine::durable::replay::{
     decode_recorded_now, decode_segment_refusal, encode_recorded_id, encode_recorded_now,
     encode_segment_refusal, is_patch_marker_payload, DurableReplayOp, OutcomeSignal, PatchAtCursor,
     RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch,
-    StoredSignal, PATCH_MARKER_PAYLOAD, SEGMENT_REFUSAL_NAME, USER_RECORD_NAME,
+    StoredSignal, NEW_ID_NAME, NOW_NAME, PATCH_MARKER_PAYLOAD, SEGMENT_REFUSAL_NAME,
+    USER_RECORD_NAME,
 };
 use crate::workflow_engine::durable::run_stop_watch::RunStopWatch;
 use crate::workflow_engine::durable::segments::{
@@ -3707,7 +3708,7 @@ impl DurableContext {
         drop(conn);
 
         let plain = encode_recorded_now(ts);
-        let meta = DurableStepMetadata::for_record("now", DurableRecordSubtype::Now);
+        let meta = DurableStepMetadata::for_record(NOW_NAME, DurableRecordSubtype::Now);
         let _ = self
             .persist_recorded_value(step_seq, meta, &plain, RECORDED_VALUE_MAXIMUM)
             .await?;
@@ -3749,7 +3750,7 @@ impl DurableContext {
             ContractBreach::does_not_encode(id, cause)
         })?;
         let plain = encode_recorded_id(id);
-        let meta = DurableStepMetadata::for_record("new_id", DurableRecordSubtype::NewId);
+        let meta = DurableStepMetadata::for_record(NEW_ID_NAME, DurableRecordSubtype::NewId);
         let _ = self
             .persist_recorded_value(step_seq, meta, &plain, RECORDED_VALUE_MAXIMUM)
             .await?;

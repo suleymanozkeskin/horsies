@@ -1,7 +1,9 @@
 //! Pure tests of the typed quarantine detail: per reason, the stored form,
 //! the event form and the API text; the cut of a text and of a problem list.
 
+use super::super::live_call::{CodeAtStep, LiveCall, LiveCallNames, LIVE_CALL_STEPS_KEPT};
 use super::*;
+use crate::workflow_engine::durable::DurableStepKind;
 
 /// A detail of each reason, with facts that differ per field.
 pub(crate) fn sample_detail(reason: QuarantineReason) -> QuarantineDetail {
@@ -9,12 +11,16 @@ pub(crate) fn sample_detail(reason: QuarantineReason) -> QuarantineDetail {
         QuarantineReason::WorkflowCodeRaised => {
             QuarantineDetail::code_raised(CodePlace::DurableFunctionBody, "ValueError: boom")
         }
-        QuarantineReason::JournalMismatch => {
-            QuarantineDetail::journal_mismatch(3, "recorded run_step, live sleep")
-        }
-        QuarantineReason::StepInputChanged => {
-            QuarantineDetail::step_input_changed(4, "input digest changed")
-        }
+        QuarantineReason::JournalMismatch => QuarantineDetail::journal_mismatch(
+            3,
+            "recorded run_step, live sleep",
+            CodeAtStep::makes(DurableStepKind::Sleep, LiveCallNames::Nothing),
+        ),
+        QuarantineReason::StepInputChanged => QuarantineDetail::step_input_changed(
+            4,
+            "input digest changed",
+            CodeAtStep::makes(DurableStepKind::QueuedTask, LiveCallNames::name("t.charge")),
+        ),
         QuarantineReason::WakeUpCrashLimitReached => QuarantineDetail::WakeUpCrashLimitReached {
             crash_count: 3,
             crash_limit: 3,
@@ -387,4 +393,73 @@ fn the_sql_crash_limit_detail_decodes_as_the_reason_4_variant() {
         Ok(sample_detail(QuarantineReason::WakeUpCrashLimitReached))
     );
     assert!(QuarantineDetail::decode(b"\x04").is_err());
+}
+
+/// Each form of what the code does now is stored and read back as it is, and its
+/// step kind has the text of the step kinds.
+#[test]
+fn each_act_of_the_code_at_a_step_is_stored_and_read_back() {
+    let acts = [
+        CodeAtStep::Returned,
+        CodeAtStep::LeftNoRecord {
+            call: DetailText::cut("run_step"),
+        },
+        CodeAtStep::makes(DurableStepKind::Sleep, LiveCallNames::Nothing),
+        CodeAtStep::makes(DurableStepKind::QueuedTask, LiveCallNames::name("t.a")),
+        CodeAtStep::makes(
+            DurableStepKind::ChildWorkflow,
+            LiveCallNames::WorkflowVersion {
+                name: DetailText::cut("wf.child"),
+                version: 2,
+            },
+        ),
+        CodeAtStep::makes(DurableStepKind::StopSteps, LiveCallNames::steps(&[3, 4])),
+    ];
+    for act in acts {
+        let detail = QuarantineDetail::journal_mismatch(3, "differs", act);
+        assert_eq!(QuarantineDetail::decode(&detail.encode()), Ok(detail));
+    }
+    let named = QuarantineDetail::journal_mismatch(
+        3,
+        "differs",
+        CodeAtStep::makes(DurableStepKind::QueuedTask, LiveCallNames::name("t.a")),
+    );
+    let stored: serde_json::Value = serde_json::from_slice(&named.encode()).expect("JSON");
+    assert_eq!(
+        stored["code_now"],
+        serde_json::json!({
+            "does": "MAKES_CALL",
+            "call": {"step_kind": "QUEUED_TASK", "names": {"names": "NAME", "name": "t.a"}},
+        })
+    );
+}
+
+/// The longest stop and the longest texts fit the bound of the column: the count
+/// holds every step, and the list only the first ones.
+#[test]
+fn a_mismatch_with_the_longest_texts_and_steps_fits_the_bound_of_the_column() {
+    let steps: Vec<i32> = vec![i32::MIN; LIVE_CALL_STEPS_KEPT + 1];
+    let names = LiveCallNames::steps(&steps);
+    let LiveCallNames::Steps { count, first } = &names else {
+        panic!("a stop names steps, not {names:?}");
+    };
+    assert_eq!(usize::try_from(*count), Ok(LIVE_CALL_STEPS_KEPT + 1));
+    assert_eq!(first.len(), LIVE_CALL_STEPS_KEPT);
+    let long = "\u{1}".repeat(QUARANTINE_DETAIL_TEXT_MAXIMUM);
+    for code_now in [
+        CodeAtStep::makes(DurableStepKind::StopSteps, names),
+        CodeAtStep::MakesCall {
+            call: LiveCall {
+                step_kind: DurableStepKind::PublishedValue,
+                names: LiveCallNames::name(&long),
+            },
+        },
+    ] {
+        let stored = QuarantineDetail::journal_mismatch(3, &long, code_now).encode();
+        assert!(
+            stored.len() <= QUARANTINE_DETAIL_MAXIMUM,
+            "{}",
+            stored.len()
+        );
+    }
 }

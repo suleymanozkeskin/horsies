@@ -114,6 +114,7 @@ An app that must not show a published value to every viewer refuses the viewer i
 | `run.allowed_commands` | The commands that the state of the run allows now. |
 | `run.idempotency_key`, `run.idempotency_key_erased` | The key of a keyed start. When the codec key of the run was destroyed, the text is `null` and `idempotency_key_erased` is `true`. |
 | `run.quarantine_id`, `run.quarantine_reason`, `run.quarantine_detail`, `run.quarantined_at` | The id that an unblock names, why the run is in quarantine, and since when. For `JOURNAL_MISMATCH` the detail names the step, the recorded call and the call of this build. For `STEP_INPUT_CHANGED` it names the fields that changed. |
+| `run.quarantine_step_seq`, `run.quarantine_code_now` | The step that the quarantine names, and what the code does now at that step, for `JOURNAL_MISMATCH` and `STEP_INPUT_CHANGED`: `MAKES_CALL` with the kind and the names of the call in the form of `steps`, `RETURNED`, or `LEFT_NO_RECORD`. |
 | `run.wait_summary` | `waiting on a quarantined child run <id>` while an open step waits for a child run that is in quarantine. |
 | `run.limit_place_warning` | `limit place held by a quarantined run` while the run is in quarantine and holds a place of a run limit. |
 | `run.segment_fill_warning` | `segment`, `steps_used` and `step_limit`, when the current segment of a durable function holds four fifths of its step limit or more. |
