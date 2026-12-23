@@ -522,19 +522,19 @@ SELECT z57_check('Q2c the marks',
     (SELECT deleted_below FROM horsies_sweep_marks WHERE record_kind = 1) > horsies_now() - interval '61 minutes'
     AND (SELECT deleted_below FROM horsies_sweep_marks WHERE record_kind = 2) = '-infinity');
 SELECT z57_check('Q3a a typed worker snapshot with one child process and one task without body is accepted',
-    z57_try($q$INSERT INTO horsies_worker_states VALUES (1, horsies_now(), horsies_now(), 104857600, NULL, 4001, 250, 1,
+    z57_try($q$INSERT INTO horsies_worker_states VALUES (1, horsies_now(), horsies_now(), 104857600, NULL, 4001, 250, 500, 1,
              0, 0, 2, 4, 0, 0, 1, 1, 3, 3, ARRAY[1]::smallint[], ARRAY[5001], ARRAY[2]::smallint[], ARRAY[1]::smallint[],
              ARRAY[4]::smallint[], ARRAY[0]::smallint[], '{}', '{}', ARRAY[3], 'host', NULL)$q$) = 'ACCEPT');
 SELECT z57_check('Q3b the typed lists: a child list of unequal lengths and an unknown telemetry state and an unknown handler child state are refused',
     z57_try($q$INSERT INTO horsies_worker_states VALUES (1, horsies_now() + interval '1 second', horsies_now(), NULL,
-             NULL, 4001, NULL, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 3, '{}', ARRAY[5001, 5002], ARRAY[2]::smallint[],
+             NULL, 4001, NULL, NULL, 0, 0, 0, 1, 0, 0, 0, 1, 0, 3, 3, '{}', ARRAY[5001, 5002], ARRAY[2]::smallint[],
              ARRAY[1]::smallint[], ARRAY[0]::smallint[], ARRAY[0]::smallint[], '{}', '{}', '{}', 'host', NULL)$q$)
         = 'REFUSE horsies_worker_states_child_list'
     AND z57_try($q$INSERT INTO horsies_worker_states VALUES (1, horsies_now() + interval '2 seconds', horsies_now(), NULL,
-             NULL, 4001, NULL, 0, 0, 0, 1, 0, 0, 0, 0, 0, 5, 3, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}',
+             NULL, 4001, NULL, NULL, 0, 0, 0, 1, 0, 0, 0, 0, 0, 5, 3, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}',
              'host', NULL)$q$) = 'REFUSE horsies_worker_states_telemetry_known'
     AND z57_try($q$INSERT INTO horsies_worker_states VALUES (1, horsies_now() + interval '3 seconds', horsies_now(), NULL,
-             NULL, 4001, NULL, 0, 0, 0, 1, 0, 0, 0, 0, 0, 3, 5, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}',
+             NULL, 4001, NULL, NULL, 0, 0, 0, 1, 0, 0, 0, 0, 0, 3, 5, '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}', '{}',
              'host', NULL)$q$) = 'REFUSE horsies_worker_states_handler_child_known');
 SELECT z57_check('Q4 the registry foreign keys refuse a dangling id (a queue, a schedule name, a worker)',
     z57_try($q$INSERT INTO horsies_task_names VALUES (90, 1, 1, NULL, 99, 1, 1, NULL, 'dangling.queue', 1)$q$)

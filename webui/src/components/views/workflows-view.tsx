@@ -10,12 +10,13 @@ import { SelectCombobox } from '@/components/ui/select-combobox';
 import { QuarantineReasons } from '@/components/views/quarantine-reasons';
 import { OpenedRun, useOpenedRuns } from '@/components/views/run-detail-view';
 import { RunLink, type RunToOpen } from '@/components/views/run-trail';
-import { ListStates } from '@/components/views/shared';
+import { PagedList, type SetFilter } from '@/components/views/read-states';
 import { StateMark } from '@/components/views/state-mark';
 import { FORM_LABEL } from '@/components/views/workflow-detail';
 import { useNow } from '@/hooks/use-now';
 import { usePages, type PagesRead } from '@/hooks/use-pages';
 import { useQuarantines } from '@/hooks/use-quarantines';
+import { workflowFilterWords } from '@/lib/filter-words';
 import { formatMilliseconds, formatTime } from '@/lib/format-duration';
 import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
@@ -90,35 +91,30 @@ function Row({ run, on, nowMs, onOpen }: { run: ListedRun; on: boolean; nowMs: n
 /** The rows of one list, and its end. */
 function RunRows<T>({
   pages,
+  filter,
   rowOf,
   shown,
   onOpen,
 }: {
   pages: PagesRead<T>;
+  filter: SetFilter | null;
   rowOf: (entry: T) => ListedRun;
   shown: string | undefined;
   onOpen: (run: RunToOpen) => void;
 }): ReactNode {
   const nowMs = useNow();
   return (
-    <ListStates
-      isLoading={pages.isLoading}
-      error={pages.error}
-      count={pages.entries.length}
-      emptyText="No workflow run matches."
-      hasMore={pages.hasMore}
-      isLoadingMore={pages.isLoadingMore}
-      onLoadMore={pages.loadMore}
-      onRetry={pages.refetch}
-    >
+    <PagedList pages={pages} noun="no run" filter={filter}>
       <ul className="flex flex-col gap-0.5" aria-label="Workflow runs">
         {pages.entries.map(rowOf).map(run => (
           <Row key={run.runId} run={run} on={run.runId === shown} nowMs={nowMs} onOpen={onOpen} />
         ))}
       </ul>
-    </ListStates>
+    </PagedList>
   );
 }
+
+const EVERY_RUN: WorkflowFilters = { name: null, form: null, state: null };
 
 const FORM_CHOICES = [
   { value: 'DURABLE_FUNCTION', label: FORM_LABEL.DURABLE_FUNCTION },
@@ -180,10 +176,12 @@ function useListedRuns(filters: WorkflowFilters) {
 /** The runs in one page: the list at the left, a run at the right. On a narrow
  * window an opened run takes the place of the list. */
 export function WorkflowsView(): ReactNode {
-  const [filters, setFilters] = useState<WorkflowFilters>({ name: null, form: null, state: null });
+  const [filters, setFilters] = useState<WorkflowFilters>(EVERY_RUN);
   const { runId, opened, show } = useOpenedRuns('/workflows');
   const { isQuarantined, runs, quarantined, first } = useListedRuns(filters);
   const open = (run: RunToOpen): void => show([run]);
+  const noRows = workflowFilterWords(filters);
+  const filter = noRows === null ? null : { noRows, onClear: () => setFilters(EVERY_RUN) };
   // Before the reader opens a run, the first one of the list has the place.
   const place = runId ?? first?.runId;
   const trail = runId === undefined && first !== undefined ? [asRunToOpen(first)] : opened;
@@ -196,10 +194,10 @@ export function WorkflowsView(): ReactNode {
         {isQuarantined ? (
           <>
             {quarantined.entries.length > 0 && <QuarantineReasons entries={quarantined.entries} />}
-            <RunRows pages={quarantined} rowOf={quarantinedRun} shown={shown} onOpen={open} />
+            <RunRows pages={quarantined} filter={filter} rowOf={quarantinedRun} shown={shown} onOpen={open} />
           </>
         ) : (
-          <RunRows pages={runs} rowOf={listedRun} shown={shown} onOpen={open} />
+          <RunRows pages={runs} filter={filter} rowOf={listedRun} shown={shown} onOpen={open} />
         )}
       </aside>
       <div className={cn('min-w-0 lg:min-h-(--shell-page-height) lg:border-l lg:border-hairline lg:pl-5', runId === undefined && 'max-lg:hidden')}>

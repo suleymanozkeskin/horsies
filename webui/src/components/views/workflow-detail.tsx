@@ -1,14 +1,13 @@
 // The detail of one workflow run: its facts, where its code stands, what
 // holds it, its steps and nodes, and the turns that ran it.
 
-import { type ReactNode } from 'react';
+import { useState, type ReactNode } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
 
 import { Hint } from '@/components/ui/hint';
 import { NoteLine } from '@/components/ui/note-line';
 import { EndHooks } from '@/components/views/end-hooks';
-import { ErrorState } from '@/components/views/error-state';
 import { Drawing, SegmentBar, type Segment } from '@/components/views/marks';
 import { OpenWaits } from '@/components/views/open-waits';
 import { PublishedValues } from '@/components/views/published-values';
@@ -16,12 +15,15 @@ import { RunButton, type RunToOpen } from '@/components/views/run-trail';
 import { QuarantinePanel } from '@/components/views/quarantine-panel';
 import { RunCommands } from '@/components/views/run-commands';
 import { GraphPart } from '@/components/views/graph-part';
+import { RunHistory } from '@/components/views/run-history';
 import { RunTimeline } from '@/components/views/run-timeline';
-import { errorText, shortIdText, StateChip, type KeyItem } from '@/components/views/shared';
+import { ReadPart } from '@/components/views/read-states';
+import { shortIdText, StateChip, type KeyItem } from '@/components/views/shared';
 import { Segments } from '@/components/views/segments';
 import { Signals } from '@/components/views/signals';
 import { nodeNames, StepTable } from '@/components/views/step-table';
 import { Starter, TraceId, valueText } from '@/components/views/task-detail';
+import { ViewSwitch } from '@/components/views/view-switch';
 import { isLostTurn, WakeUpTurns } from '@/components/views/wake-up-turns';
 import { useNow } from '@/hooks/use-now';
 import { clockSecondTextFrom, dateLineText } from '@/lib/clock-text';
@@ -349,13 +351,25 @@ function TimelinePart({ detail, nowMs, onOpen }: { detail: WorkflowDetail; nowMs
     queryFn: () => getStepTiming(runId),
     refetchInterval: whileLive(detail.run.ended_at === null, LIVE_DETAIL_REFRESH_MS),
   });
-  if (query.error !== null) {
-    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
-  }
-  return query.data === undefined ? (
-    <p className="text-sm text-muted-foreground">Loading the times…</p>
-  ) : (
-    <RunTimeline nodes={null} detail={detail} timing={query.data} nowMs={drawingNow(nowMs, detail, query.data)} onOpen={onOpen} />
+  return (
+    <ReadPart query={query}>
+      {timing => <RunTimeline nodes={null} detail={detail} timing={timing} nowMs={drawingNow(nowMs, detail, timing)} onOpen={onOpen} />}
+    </ReadPart>
+  );
+}
+
+const DURABLE_VIEWS = ['timeline', 'history'] as const;
+
+/** The drawings of a durable function run. */
+function DurablePart({ detail, nowMs, onOpen }: { detail: WorkflowDetail; nowMs: number; onOpen: (run: RunToOpen) => void }): ReactNode {
+  const [view, setView] = useState<(typeof DURABLE_VIEWS)[number]>('timeline');
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex">
+        <ViewSwitch views={DURABLE_VIEWS} view={view} onView={setView} />
+      </div>
+      {view === 'timeline' ? <TimelinePart detail={detail} nowMs={nowMs} onOpen={onOpen} /> : <RunHistory detail={detail} nowMs={nowMs} />}
+    </div>
   );
 }
 
@@ -402,7 +416,7 @@ function RunHead({ detail, nowMs }: { detail: WorkflowDetail; nowMs: number }): 
           </Hint>
         )}
         <span className="ml-auto flex flex-wrap gap-2">
-          <RunCommands run={run} />
+          <RunCommands detail={detail} />
         </span>
       </header>
       <RunTimes run={run} turns={detail.wake_ups} turnsTruncated={detail.wake_ups_truncated} nowMs={nowMs} />
@@ -443,7 +457,7 @@ export function WorkflowDetailBody({
       {run.segment_fill_warning !== null && <SegmentFill warning={run.segment_fill_warning} />}
       {run.segment !== null && run.segment > 1 && <SegmentPart run={run} segments={segments} segment={run.segment} steps={steps.length} />}
       {graph === null ? (
-        <TimelinePart detail={detail} nowMs={nowMs} onOpen={onOpen} />
+        <DurablePart key={run.workflow_run_id} detail={detail} nowMs={nowMs} onOpen={onOpen} />
       ) : (
         hasSteps && <GraphPart key={run.workflow_run_id} detail={detail} graph={graph} nowMs={nowMs} onOpen={onOpen} />
       )}
@@ -485,11 +499,5 @@ export function WorkflowDetailPanel({
     refetchInterval: ({ state }) =>
       whileLive(state.data?.run.ended_at === null, LIVE_DETAIL_REFRESH_MS),
   });
-  if (query.error !== null) {
-    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
-  }
-  if (query.data === undefined) {
-    return <p className="p-4 text-sm text-muted-foreground">Loading…</p>;
-  }
-  return <WorkflowDetailBody detail={query.data} onOpen={onOpen} />;
+  return <ReadPart query={query}>{detail => <WorkflowDetailBody detail={detail} onOpen={onOpen} />}</ReadPart>;
 }

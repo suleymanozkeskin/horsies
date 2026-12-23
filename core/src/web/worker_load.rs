@@ -60,6 +60,7 @@ pub(crate) struct LoadPointView {
     pub seats_busy_mean: f64,
     pub attempts_claimed: i32,
     pub cpu_millicores: Option<i32>,
+    pub children_cpu_millicores: Option<i32>,
     pub memory_bytes: Option<i64>,
     pub children_memory_bytes: Option<i64>,
 }
@@ -74,6 +75,7 @@ impl From<&LoadPoint> for LoadPointView {
             seats_busy_mean: point.seats_busy_mean,
             attempts_claimed: point.attempts_claimed,
             cpu_millicores: point.cpu_millicores,
+            children_cpu_millicores: point.children_cpu_millicores,
             memory_bytes: point.memory_bytes,
             children_memory_bytes: point.children_memory_bytes,
         }

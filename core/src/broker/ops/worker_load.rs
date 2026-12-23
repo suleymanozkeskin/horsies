@@ -71,6 +71,7 @@ pub struct LoadPoint {
     pub attempts_claimed: i32,
     /// `None`: no snapshot of the bucket has the value.
     pub cpu_millicores: Option<i32>,
+    pub children_cpu_millicores: Option<i32>,
     pub memory_bytes: Option<i64>,
     pub children_memory_bytes: Option<i64>,
 }
@@ -107,6 +108,7 @@ pub(super) static READ_WORKER_LOAD: TypedStatement = TypedStatement::new(
              avg(s.attempts_running + s.wake_ups_running)::double precision AS seats_busy_mean, \
              max(s.attempts_claimed) AS attempts_claimed, \
              max(s.cpu_millicores) AS cpu_millicores, \
+             max(s.children_cpu_millicores) AS children_cpu_millicores, \
              max(s.memory_bytes) AS memory_bytes, \
              max(s.children_memory_bytes) AS children_memory_bytes \
          FROM horsies.horsies_worker_states s \
@@ -180,6 +182,7 @@ fn point_of(
         seats_busy_mean: column(row, statement, "seats_busy_mean")?,
         attempts_claimed: column(row, statement, "attempts_claimed")?,
         cpu_millicores: column(row, statement, "cpu_millicores")?,
+        children_cpu_millicores: column(row, statement, "children_cpu_millicores")?,
         memory_bytes: column(row, statement, "memory_bytes")?,
         children_memory_bytes: column(row, statement, "children_memory_bytes")?,
     }))

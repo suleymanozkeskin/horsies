@@ -11,6 +11,7 @@ import { binaryFileOf } from "./content.ts";
 import { readHorsiesManifest } from "./manifest.ts";
 import { readPlatformList } from "./platforms.ts";
 import type { ReleasePlatform } from "./platforms.ts";
+import { PACK_TIMEOUT_MILLISECONDS } from "./pack-timeout.ts";
 import { stageFailedText, stageLint, stagePlatforms } from "./stage.ts";
 
 /** The committed list and manifest. */
@@ -104,7 +105,7 @@ function withLintFolder(files: Readonly<Record<string, string>>, check: (stageDi
 }
 
 describe("stageLint", () => {
-  test("staged: the committed lint package, built, with its manifest without private, the license and the README", () => {
+  test("staged: the committed lint package, built, with its manifest without private, the license and the README", { timeout: PACK_TIMEOUT_MILLISECONDS }, () => {
     withFolders((stageDir) => {
       const staged = stageLint(stageDir);
 

@@ -23,7 +23,7 @@ describe('the charts of a worker', () => {
     expect(chart('memory').getAttribute('aria-label')).toBe(
       'memory, latest: child processes not measured, worker process 2 MiB'
     );
-    expect(chart('CPU').getAttribute('aria-label')).toBe('CPU, latest: worker process 25%');
+    expect(chart('CPU').getAttribute('aria-label')).toBe('CPU, latest: child processes 150%, worker process 25%');
   });
 
   it('draw a line for each run of snapshots, and none for a value that nobody measured', () => {
@@ -39,7 +39,7 @@ describe('the charts of a worker', () => {
     expect(labels).toEqual([
       ['busy, mean', 'busy, most', 'claimed', 'all seats'],
       ['child processes', 'worker process'],
-      ['worker process', 'child processes: not recorded'],
+      ['child processes', 'worker process'],
     ]);
   });
 

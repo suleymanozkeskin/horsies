@@ -8,7 +8,8 @@ import { NoteLine } from '@/components/ui/note-line';
 import { COOLING, HELD, IN_LINE } from '@/components/views/limit-load-chart';
 import { openable } from '@/components/views/run-detail-view';
 import { RunName, type RunToOpen } from '@/components/views/run-trail';
-import { Key, ListStates, markStyle, type KeyItem } from '@/components/views/shared';
+import { PagedList } from '@/components/views/read-states';
+import { Key, markStyle, type KeyItem } from '@/components/views/shared';
 import { useNow } from '@/hooks/use-now';
 import { usePages } from '@/hooks/use-pages';
 import { clockSecondTextFrom } from '@/lib/clock-text';
@@ -160,9 +161,9 @@ export function KeySheet({ limit, opened, onClose, onOpen }: { limit: string; op
   const part = (title: string, pages: typeof holders, rows: ReactNode): ReactNode => (
     <section className="flex flex-col gap-1.5" aria-label={title}>
       <h3 className="text-sm font-semibold">{title}</h3>
-      <ListStates isLoading={pages.isLoading} error={pages.error} count={pages.entries.length} emptyText="none" hasMore={pages.hasMore} isLoadingMore={pages.isLoadingMore} onLoadMore={pages.loadMore} onRetry={pages.refetch}>
+      <PagedList pages={pages} noun="none">
         {rows}
-      </ListStates>
+      </PagedList>
     </section>
   );
   return (

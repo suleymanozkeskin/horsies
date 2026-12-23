@@ -5,15 +5,16 @@ import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react';
 
 import { useQueries, useQuery, type UseQueryResult } from '@tanstack/react-query';
 
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import { ErrorState } from '@/components/views/error-state';
 import { STEP_MARKS } from '@/components/views/marks';
 import { NodePanel } from '@/components/views/node-panel';
 import type { RunToOpen } from '@/components/views/run-trail';
+import { RunHistory } from '@/components/views/run-history';
 import { RunTimeline, TIMELINE_MARKS, type ChildToggle } from '@/components/views/run-timeline';
-import { errorText, Key } from '@/components/views/shared';
+import { LoadingRows, ReadPart } from '@/components/views/read-states';
+import { Key } from '@/components/views/shared';
 import { StepMark } from '@/components/views/state-mark';
 import { nodeNames } from '@/components/views/step-table';
+import { ViewSwitch } from '@/components/views/view-switch';
 import { formatMilliseconds } from '@/lib/format-duration';
 import { longestChain } from '@/lib/longest-chain';
 import { LIVE_DETAIL_REFRESH_MS, whileLive } from '@/lib/refresh-timers';
@@ -25,32 +26,12 @@ import { STEP_STATES } from '@/types/server-codes';
 // The library of the graph is large, so only a run with a graph loads it.
 const RunGraph = lazy(() => import('@/components/views/run-graph').then(module => ({ default: module.RunGraph })));
 
-const VIEWS = ['graph', 'timeline'] as const;
+const VIEWS = ['graph', 'timeline', 'history'] as const;
 type View = (typeof VIEWS)[number];
 
 /** Engine tuning: up to this many child runs, the timeline shows the steps of
  * each one at once. Each costs two reads. With more, a click opens one. */
 const OPEN_CHILDREN = 3;
-
-function ViewSwitch({ view, onView }: { view: View; onView: (view: View) => void }): ReactNode {
-  return (
-    <ToggleGroup
-      type="single"
-      value={view}
-      onValueChange={next => VIEWS.filter(each => each === next).forEach(onView)}
-      variant="segment"
-      size="segment"
-      className="segment-track gap-0.5 rounded-full p-0.75"
-      aria-label="Drawing"
-    >
-      {VIEWS.map(each => (
-        <ToggleGroupItem key={each} value={each} className="px-3">
-          {each}
-        </ToggleGroupItem>
-      ))}
-    </ToggleGroup>
-  );
-}
 
 /** How many nodes each state has: also the key of the signs of the nodes. */
 function StepCounts({ steps }: { steps: Step[] }): ReactNode {
@@ -128,14 +109,14 @@ function Nodes({ detail, graph, timing, nowMs, onOpen }: { detail: WorkflowDetai
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-x-5 gap-y-2">
-        <ViewSwitch view={view} onView={setView} />
+        <ViewSwitch views={VIEWS} view={view} onView={setView} />
         <StepCounts steps={steps} />
       </div>
-      {chain.length > 0 && <ChainTotals spans={chain.flatMap(stepSeq => spansOf.get(stepSeq) ?? [])} />}
-      {view === 'timeline' ? (
-        <TimelineOfNodes detail={detail} timing={timing} chain={chain} nowMs={nowMs} onOpen={onOpen} />
-      ) : (
-        <Suspense fallback={<p className="text-sm text-muted-foreground">Loading the graph…</p>}>
+      {view !== 'history' && chain.length > 0 && <ChainTotals spans={chain.flatMap(stepSeq => spansOf.get(stepSeq) ?? [])} />}
+      {view === 'history' && <RunHistory detail={detail} nowMs={nowMs} />}
+      {view === 'timeline' && <TimelineOfNodes detail={detail} timing={timing} chain={chain} nowMs={nowMs} onOpen={onOpen} />}
+      {view === 'graph' && (
+        <Suspense fallback={<LoadingRows />}>
           <RunGraph graph={graph} steps={steps} spansOf={spansOf} chain={chain} nowMs={nowMs} selected={selected} onSelect={setChosen} />
           {node !== undefined && <NodePanel node={node} step={stepOf.get(node.step_seq) ?? null} names={nodeNames(graph)} onOpen={onOpen} />}
         </Suspense>
@@ -151,12 +132,9 @@ export function GraphPart({ detail, graph, nowMs, onOpen }: { detail: WorkflowDe
     queryFn: () => getStepTiming(runId),
     refetchInterval: whileLive(detail.run.ended_at === null, LIVE_DETAIL_REFRESH_MS),
   });
-  if (query.error !== null) {
-    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
-  }
-  return query.data === undefined ? (
-    <p className="text-sm text-muted-foreground">Loading the times…</p>
-  ) : (
-    <Nodes detail={detail} graph={graph} timing={query.data} nowMs={drawingNow(nowMs, detail, query.data)} onOpen={onOpen} />
+  return (
+    <ReadPart query={query}>
+      {timing => <Nodes detail={detail} graph={graph} timing={timing} nowMs={drawingNow(nowMs, detail, timing)} onOpen={onOpen} />}
+    </ReadPart>
   );
 }
