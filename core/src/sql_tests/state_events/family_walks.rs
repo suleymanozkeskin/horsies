@@ -40,9 +40,9 @@ const fn goes_to_its_end(child: RunState) -> bool {
         RunState::Open(child) => match child.standing {
             Standing::Ending(_) | Standing::QuarantinedWhileEnding(_) => true,
             Standing::Active
-            | Standing::Paused
+            | Standing::Paused(_)
             | Standing::Quarantined
-            | Standing::QuarantinedWhilePaused => match child.told {
+            | Standing::QuarantinedWhilePaused(_) => match child.told {
                 Told::Cancel => true,
                 Told::Nothing | Told::Pause | Told::Resume => false,
             },
@@ -65,9 +65,9 @@ fn a_parent_ends_after_its_child_and_an_ending_waits_only_for_a_cancelled_child(
                 let ends = match parent.standing {
                     Standing::Ending(_) => true,
                     Standing::Active
-                    | Standing::Paused
+                    | Standing::Paused(_)
                     | Standing::Quarantined
-                    | Standing::QuarantinedWhilePaused
+                    | Standing::QuarantinedWhilePaused(_)
                     | Standing::QuarantinedWhileEnding(_) => false,
                 };
                 let sleeps = parent.wake_up == ParentWakeUp::NotArmed;

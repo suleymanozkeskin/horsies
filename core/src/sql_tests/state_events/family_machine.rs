@@ -20,7 +20,7 @@ use super::family_table::{
     family_table, ChildStep, Family, FamilyEvent, OpenParent, Parent, ParentCode, ParentWakeUp,
     Row, ToPassOn, FAMILY_EVENTS, FAMILY_START,
 };
-use super::run_rows::{ending_of, run_state_of};
+use super::run_rows::{ending_of, paused_by, run_state_of};
 use super::run_starts::RunStart;
 use super::run_table::{Does, Entry, RunAnswer, RunEvent, RunState};
 use super::run_world::{
@@ -40,7 +40,7 @@ const SETTLE_STEPS: usize = 40;
 
 /// The parent, its entry, its step of the child, and what its inbox holds.
 const READ_PARENT: &str = "\
-SELECT r.state, r.intended_end, r.ending_task_policy, \
+SELECT r.state, r.pause_reason, r.intended_end, r.ending_task_policy, \
        q.state AS entry_state, q.due_at <= horsies.horsies_now() AS entry_is_due, \
        s.state AS child_step_state, \
        EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox i \
@@ -214,9 +214,9 @@ impl FamilyMachine {
             (
                 ParentWakeUp::NotArmed,
                 Standing::Active
-                | Standing::Paused
+                | Standing::Paused(_)
                 | Standing::Quarantined
-                | Standing::QuarantinedWhilePaused
+                | Standing::QuarantinedWhilePaused(_)
                 | Standing::QuarantinedWhileEnding(_),
                 _,
             ) => Ok(FamilyEvent::OnParent(cancel)),
@@ -224,9 +224,9 @@ impl FamilyMachine {
                 match child.standing {
                     Standing::QuarantinedWhileEnding(_) => Ok(FamilyEvent::OnChild(cancel)),
                     Standing::Active
-                    | Standing::Paused
+                    | Standing::Paused(_)
                     | Standing::Quarantined
-                    | Standing::QuarantinedWhilePaused
+                    | Standing::QuarantinedWhilePaused(_)
                     | Standing::Ending(_) => Err(format!(
                         "the ending waits for a child that waits: {child:?}"
                     )),
@@ -287,9 +287,11 @@ fn parent_of(row: &TableRow) -> Result<Parent, String> {
         | WorkflowRunState::Cancelled
         | WorkflowRunState::Expired => return end_of(state).map(Parent::Ended),
         WorkflowRunState::Active => Standing::Active,
-        WorkflowRunState::Paused => Standing::Paused,
+        WorkflowRunState::Paused => Standing::Paused(paused_by(row)?),
         WorkflowRunState::Quarantined => Standing::Quarantined,
-        WorkflowRunState::QuarantinedWhilePaused => Standing::QuarantinedWhilePaused,
+        WorkflowRunState::QuarantinedWhilePaused => {
+            Standing::QuarantinedWhilePaused(paused_by(row)?)
+        }
         WorkflowRunState::Ending => Standing::Ending(ending_of(row)?),
         WorkflowRunState::QuarantinedWhileEnding => {
             Standing::QuarantinedWhileEnding(ending_of(row)?)
@@ -319,9 +321,9 @@ fn to_pass_on_of(row: &TableRow, standing: Standing) -> ToPassOn {
     match (standing, has_a_change) {
         (
             Standing::Active
-            | Standing::Paused
+            | Standing::Paused(_)
             | Standing::Quarantined
-            | Standing::QuarantinedWhilePaused,
+            | Standing::QuarantinedWhilePaused(_),
             true,
         ) => ToPassOn::HowItStands,
         (_, _) => ToPassOn::Nothing,
