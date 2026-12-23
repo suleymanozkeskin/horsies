@@ -55,6 +55,10 @@ pub enum LeftInRoutes {
     MoreCanBeDue,
     /// The pass claimed every due entry that it could lock.
     NoneDue(NextDue),
+    /// The pass claimed nothing, and it left out at least one queue whose permits
+    /// are all taken: a due entry of that queue can wait for a permit. The time is
+    /// the first later due time in the queues that it read.
+    QueueWithoutPermit(NextDue),
     /// The pass read no entry: the worker is not live, no permit is free, the
     /// pass had no seat, or the worker stops.
     #[default]
