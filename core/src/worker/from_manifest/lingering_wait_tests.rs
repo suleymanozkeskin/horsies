@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use super::test_child::lingering_wait_bodies::{CHILD_WAIT_FLOW, SIGNAL_WAIT_FLOW, WAITED_SIGNAL};
 use super::test_child::{recorded_child_pids, FLOW_OUTPUT, LEAF_FLOW};
-use super::tests::{until, BOOT_WAIT};
+use super::tests::POLL;
 use super::wake_up_seat_tests::{app_definitions, Children, TestWorker, Workflow};
 use super::wake_up_tests::{ended_workflow_run, start_when_open, wake_up_records};
 use super::*;
@@ -81,23 +81,54 @@ async fn worker_of(isolated: u32) -> TestWorker {
 }
 
 /// Waits until the body of `run` stands at its open wait with the wake-up claimed.
+/// A failure names the state of the run, its quarantine, its entry, its open waits
+/// and the ends of its wake-ups.
 async fn until_it_waits(worker: &TestWorker, run: Uuid) {
-    until("the run waits in its wake-up", BOOT_WAIT, || async {
-        worker
-            .database
-            .client()
-            .query_one(
-                "SELECT EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_open_waits \
-                                WHERE workflow_run_id = $1) \
-                    AND EXISTS (SELECT 1 FROM horsies.horsies_wake_up_queue \
-                                WHERE workflow_run_id = $1 AND state = 2)",
-                &[&run],
-            )
-            .await
-            .expect("read the wait of the run")
-            .get(0)
+    let waiting = tokio::time::timeout(LONG_LINGER / 2, async {
+        while !waits_with_its_claim(worker, run).await {
+            tokio::time::sleep(POLL).await;
+        }
     })
     .await;
+    if waiting.is_ok() {
+        return;
+    }
+    let row = worker
+        .database
+        .client()
+        .query_one(
+            "SELECT concat_ws('; ', \
+                 'run ' || (SELECT state FROM horsies.horsies_workflow_runs WHERE id = $1), \
+                 'quarantine ' || (SELECT string_agg(to_jsonb(q)::text, ',') \
+                                   FROM horsies.horsies_workflow_run_quarantines q \
+                                   WHERE q.workflow_run_id = $1), \
+                 'entry ' || (SELECT to_jsonb(e)::text FROM horsies.horsies_wake_up_queue e \
+                              WHERE e.workflow_run_id = $1), \
+                 'open waits ' || (SELECT count(*) FROM horsies.horsies_workflow_run_open_waits \
+                                   WHERE workflow_run_id = $1))",
+            &[&run],
+        )
+        .await
+        .expect("read the state of the run");
+    let records = wake_up_records(&worker.database, run).await;
+    let state: String = row.get(0);
+    panic!("the run does not wait in its wake-up: {state}; wake-ups {records:?}");
+}
+
+async fn waits_with_its_claim(worker: &TestWorker, run: Uuid) -> bool {
+    worker
+        .database
+        .client()
+        .query_one(
+            "SELECT EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_open_waits \
+                            WHERE workflow_run_id = $1) \
+                AND EXISTS (SELECT 1 FROM horsies.horsies_wake_up_queue \
+                            WHERE workflow_run_id = $1 AND state = 2)",
+            &[&run],
+        )
+        .await
+        .expect("read the wait of the run")
+        .get(0)
 }
 
 async fn send_the_signal(worker: &TestWorker, run: Uuid) {
