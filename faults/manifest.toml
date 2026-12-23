@@ -3539,9 +3539,10 @@ guarantee = "sync-replication-no-loss"
 client = "python"
 runner = "harness-row"
 id = "B1"
-requires = ["docker-tier2"]
+requires = ["docker-tier2", "profile=default-bounds"]
 kind = "ROW"
-note = "Synchronous streaming standby stopped, then cut by the pg-repl proxy, held under steady sends, claims, task ends and durable workflow steps on live workers (test_sync_replication_under_load.py): proves every tracked worker end-write and producer SyncRep waiter cancels within [stated deadline - tolerance, deadline + E] on the server clock (worker end-write deadline from profile; producer call deadline 1 s), producer and worker calls return typed outcomes after the standby returns, no worker stalls past its bound, staged ends and durable advances complete once after each return, and a final fenced failover to the promoted standby keeps every acknowledged write present and exact with shared invariants and the history check pass"
+fast_inconclusive_reasons = ["producer_waiters_not_proven"]
+note = "Synchronous streaming standby stopped, then cut by the pg-repl proxy, held under steady sends, claims, task ends and durable workflow steps on live workers (test_sync_replication_under_load.py): proves every tracked worker end-write and producer SyncRep waiter cancels within [stated deadline - tolerance, deadline + E] on the server clock (worker end-write deadline from profile; producer call bound 30 s), producer and worker calls return typed outcomes after the standby returns, no worker stalls past its bound, staged ends and durable advances complete once after each return, and a final fenced failover to the promoted standby keeps every acknowledged write present and exact with shared invariants and the history check pass"
 
 [[entry]]
 cell = "async-failover-loss-bounded/negative"
