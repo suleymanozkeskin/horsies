@@ -40,7 +40,7 @@ use super::{
 use crate::broker::task_run_cancel::CancelScope;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{DeadlineCause, InvalidCallCode, QuarantineReason};
-use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
+use crate::core::defaults::START_STEPS_ITEM_MAXIMUM;
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::task::DeadlineScope;
@@ -118,7 +118,7 @@ async fn start_a_part_of_too_many(ctx: DurableContextHandle) -> String {
             end_hooks: Vec::new(),
             deadline: None,
         }],
-        items_after: WAIT_MEMBER_MAXIMUM,
+        items_after: START_STEPS_ITEM_MAXIMUM,
     };
     heard(ctx.start_steps(batch).await)
 }

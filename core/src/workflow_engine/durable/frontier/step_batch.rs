@@ -29,7 +29,7 @@ use super::step_batch_rows::{BatchPlace, PlacedStep, StepEntry};
 use super::step_task::RegisteredStepTask;
 use super::*;
 use crate::broker::run_limits::{arrive_new_runs, NewRun, NewRunArrival, NewRunKind};
-use crate::core::defaults::{BATCH_ITEM_MAXIMUM, WAIT_MEMBER_MAXIMUM};
+use crate::core::defaults::{BATCH_ITEM_MAXIMUM, START_STEPS_ITEM_MAXIMUM};
 use crate::workflow_engine::durable::step_deadline::ResolvedStepDeadline;
 use crate::workflow_engine::durable::step_hooks::read_declared_step_hook_plans_in;
 use crate::workflow_engine::hooks::model::EndHookList;
@@ -43,7 +43,7 @@ pub struct DurableTaskBatch {
     pub items: Vec<DurableTaskBatchItem>,
     /// The items of the same list that come in later calls: the segment must have room
     /// for them too, before the first item is written. Not recorded, and no part of the
-    /// identity of a step.
+    /// identity of a step. Together with `items`, at most [`START_STEPS_ITEM_MAXIMUM`].
     pub items_after: usize,
 }
 
@@ -101,7 +101,8 @@ fn groups_of(sizes: &[usize], most_bytes: usize) -> Vec<Range<usize>> {
 /// Errors: the batch has no item, or it or its whole list has too many. Pure.
 fn check_count(batch: &DurableTaskBatch) -> Result<(), DurableBodyError> {
     let given = batch.items.len().saturating_add(batch.items_after);
-    match (1..=BATCH_ITEM_MAXIMUM).contains(&batch.items.len()) && given <= WAIT_MEMBER_MAXIMUM {
+    match (1..=BATCH_ITEM_MAXIMUM).contains(&batch.items.len()) && given <= START_STEPS_ITEM_MAXIMUM
+    {
         true => Ok(()),
         false => Err(DurableBodyError::InvalidCall(
             InvalidDurableCall::StartStepsCountOutOfRange { given },
@@ -520,7 +521,7 @@ mod tests {
     }
 
     #[test]
-    fn a_batch_has_one_to_the_maximum_of_items_and_its_list_no_more_than_a_wait() {
+    fn a_batch_and_its_whole_list_have_one_to_their_maximum_of_items() {
         let batch = |items: usize, items_after: usize| DurableTaskBatch {
             task_name: "t".to_owned(),
             items: vec![
