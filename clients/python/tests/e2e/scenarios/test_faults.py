@@ -388,12 +388,18 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
                 f'{point.name}: repeat of {label} in attempt {repeat.attempt}, first apply in attempt {original.attempt}'
             )
 
-        # The wake-ups that WORKER_LOST ended.
+        # The wake-ups that WORKER_LOST ended, and the ones whose child process died on a worker that lives on.
         lost_wake_ups = 0
+        crashed_wake_ups = 0
         for run in await workflow_runs_of(rt.app, prog, root):
             wake_ups = inv.events_of(await inv.history(rt.app, run), horsies.WakeUpEndedEvent)
             for event in wake_ups:
                 if event.ended_how not in inv.WAKE_UP_LOSS_CODES:
+                    continue
+                if point.name == 'CHILD_PROCESS_DIES_IN_WAKE_UP':
+                    assert event.ended_how is horsies.WakeUpEndCode.CRASHED_ALONE_IN_FRESH_CHILD_PROCESS, f'{point.name}: {event}'
+                    assert event.worker in workers_after, f'{point.name}: the worker {event.worker} of the dead child lives on, after {workers_after}'
+                    crashed_wake_ups += 1
                     continue
                 assert event.ended_how is horsies.WakeUpEndCode.WORKER_LOST, f'{point.name}: {event}'
                 assert event.worker in workers_before and event.worker not in workers_after, (
@@ -402,6 +408,7 @@ async def test_flt_07_the_engine_dies_at_each_commit_point_and_the_batch_ends_th
                 assert event.began_at <= event.ended_at, f'{point.name}: {event}'
                 lost_wake_ups += 1
         assert lost_wake_ups == effect.lost_wake_ups, f'{point.name}: {lost_wake_ups} lost wake-ups, expected {effect.lost_wake_ups}'
+        assert crashed_wake_ups == int(point.name == 'CHILD_PROCESS_DIES_IN_WAKE_UP'), f'{point.name}: {crashed_wake_ups} crashed wake-ups'
 
         # The database step committed once for every order.
         assert db_rows(scenario.url) == {'o1': 1, 'o2': 1, 'o3': 1}, db_rows(scenario.url)

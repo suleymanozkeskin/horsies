@@ -678,14 +678,25 @@ async function runPoint(point: H.CrashPoint, effect: Effect): Promise<void> {
         }
       }
 
-      // The wake-ups that WORKER_LOST ended.
+      // The wake-ups that WORKER_LOST ended, and the ones whose child process died on a worker that lives on.
       let lostWakeUps = 0;
+      let crashedWakeUps = 0;
 
       for (const run of await workflowRunsOf(rt.app, prog, root)) {
         const wakeUps = invariants.eventsOf(await invariants.history(rt.app, run), "WAKE_UP_ENDED_EVENT");
 
         for (const event of wakeUps) {
           if (!invariants.WAKE_UP_LOSS_CODES.has(event.endedHow)) {
+            continue;
+          }
+
+          if (point === "CHILD_PROCESS_DIES_IN_WAKE_UP") {
+            assert.equal(event.endedHow, "CRASHED_ALONE_IN_FRESH_CHILD_PROCESS", `${point}: ${JSON.stringify(event)}`);
+            assert.ok(
+              workersAfter.some((worker) => invariants.isSameId(event.worker, worker)),
+              `${point}: the worker ${event.worker.toText()} of the dead child lives on, after ${JSON.stringify(workersAfter)}`,
+            );
+            crashedWakeUps += 1;
             continue;
           }
 
@@ -704,6 +715,7 @@ async function runPoint(point: H.CrashPoint, effect: Effect): Promise<void> {
       }
 
       assert.equal(lostWakeUps, effect.lostWakeUps, `${point}: ${String(lostWakeUps)} lost wake-ups, expected ${String(effect.lostWakeUps)}`);
+      assert.equal(crashedWakeUps, point === "CHILD_PROCESS_DIES_IN_WAKE_UP" ? 1 : 0, `${point}: ${String(crashedWakeUps)} crashed wake-ups`);
 
       // The database step committed once for every order.
       assert.deepEqual(await dbRows(url), { o1: 1, o2: 1, o3: 1 }, JSON.stringify(await dbRows(url)));

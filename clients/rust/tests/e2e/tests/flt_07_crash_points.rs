@@ -838,6 +838,8 @@ async fn run_point(point: CrashPoint) {
             }
 
             let mut lost_wake_ups = 0;
+            // The wake-ups whose child process died on a worker that lives on.
+            let mut crashed_wake_ups = 0;
             for run in workflow_runs_of(app, &root).await {
                 for row in run.history(app).await {
                     if let WorkflowRunEvent::WakeUpEnded {
@@ -851,12 +853,25 @@ async fn run_point(point: CrashPoint) {
                         if !invariants::is_wake_up_loss(ended_how) {
                             continue;
                         }
+                        let worker_text = worker.to_string();
+                        if point == CrashPoint::ChildProcessDiesInWakeUp {
+                            assert_eq!(
+                                ended_how,
+                                WakeUpEndCode::CrashedAloneInFreshChildProcess,
+                                "{point_text}: a wake-up ended {ended_how:?}"
+                            );
+                            assert!(
+                                workers_after.contains(&worker_text),
+                                "{point_text}: the worker {worker} of the dead child lives on, after {workers_after:?}"
+                            );
+                            crashed_wake_ups += 1;
+                            continue;
+                        }
                         assert_eq!(
                             ended_how,
                             WakeUpEndCode::WorkerLost,
                             "{point_text}: a wake-up ended {ended_how:?}"
                         );
-                        let worker_text = worker.to_string();
                         assert!(
                             workers_before.contains(&worker_text)
                                 && !workers_after.contains(&worker_text),
@@ -868,6 +883,8 @@ async fn run_point(point: CrashPoint) {
                 }
             }
             assert_eq!(lost_wake_ups, effect.lost_wake_ups, "{point_text}: {lost_wake_ups} lost wake-ups");
+            let dead_children = i32::from(point == CrashPoint::ChildProcessDiesInWakeUp);
+            assert_eq!(crashed_wake_ups, dead_children, "{point_text}: {crashed_wake_ups} crashed wake-ups");
 
             let rows = db_rows(&url).await;
             let expected_rows: BTreeMap<String, i64> = [
