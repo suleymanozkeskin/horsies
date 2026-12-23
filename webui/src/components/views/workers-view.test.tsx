@@ -5,7 +5,7 @@ import { seatsOfChild } from '@/components/views/child-processes';
 import { livenessLook } from '@/components/views/worker-liveness';
 import { calledUrls, stubServer, type Answers } from '@/test/render';
 import { renderPage } from '@/test/render-page';
-import { actingMeta, childExits, commandAnswer, fleetNow, noRecentTasks, recentTasks, workerFacts, workerLoad } from '@/test/server-views';
+import { actingMeta, childExits, commandAnswer, fleetNow, noRecentTasks, recentTasks, workerConfiguration, workerFacts, workerLoad } from '@/test/server-views';
 
 const live = workerFacts.workers.find(worker => worker.liveness.kind === 'live')!;
 
@@ -16,6 +16,7 @@ function show(path: string, changes: Answers = {}) {
     '/workers/incidents': childExits,
     '/workers': workerFacts,
     '/history': workerLoad,
+    '/configuration': workerConfiguration,
     '/tasks/recent-summary': recentTasks,
     '/pause': commandAnswer,
     '/resume': commandAnswer,
@@ -125,6 +126,13 @@ describe('the page of one worker', () => {
     const children = within(await screen.findByRole('list', { name: 'Child processes' }));
     expect(children.getAllByRole('listitem')).toHaveLength(live.snapshot!.children.length);
     expect(screen.getByText(/^, \d+s ago$/)).toBeTruthy();
+  });
+
+  it('reads once what the worker started with', async () => {
+    const server = show(`/workers/${live.worker_id}`);
+    const started = within(await screen.findByRole('region', { name: 'Started with' }));
+    expect(await started.findByText('40 (2 × 20)')).toBeTruthy();
+    expect(calledUrls(server).filter(url => url.includes('/configuration'))).toHaveLength(1);
   });
 
   it('says when no run is on it', async () => {

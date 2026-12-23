@@ -13,6 +13,7 @@ import { CommandButton, Effect } from '@/components/views/command-button';
 import { NoRows, ReadPart } from '@/components/views/read-states';
 import { RunName, type RunToOpen } from '@/components/views/run-trail';
 import { Chip, Key, StateChip } from '@/components/views/shared';
+import { StartedWith } from '@/components/views/started-with';
 import { WorkerLoadPanel } from '@/components/views/worker-load';
 import { livenessLook } from '@/components/views/worker-liveness';
 import { useMeta } from '@/hooks/use-meta';
@@ -146,9 +147,6 @@ function Snapshot({ worker }: { worker: Worker }): ReactNode {
         <Key items={SEATS_KEY} />
       </div>
       <ChildProcesses snapshot={snapshot} />
-      <p className="text-xs text-muted-foreground">
-        serves <span className="font-mono">{snapshot.queues.join(', ') || 'no queue'}</span>
-      </p>
       {snapshot.tasks_without_body_count > 0 && (
         <Hint text="The worker does not claim these tasks: its program has no code for them." className="text-xs text-warning-dark">
           {snapshot.tasks_without_body_count} tasks without code: {snapshot.tasks_without_body.join(', ')}
@@ -195,7 +193,10 @@ export function WorkerView(): ReactNode {
               <Snapshot worker={worker} />
               <RunsOnIt workerId={worker.worker_id} onOpen={open} />
             </div>
-            <WorkerLoadPanel workerId={worker.worker_id} startedAt={worker.started_at} />
+            <div className="flex min-w-0 flex-col gap-6">
+              <WorkerLoadPanel workerId={worker.worker_id} startedAt={worker.started_at} />
+              <StartedWith workerId={worker.worker_id} served={worker.snapshot?.queues ?? null} />
+            </div>
           </div>
         </>
       )}

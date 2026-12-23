@@ -147,6 +147,7 @@ mod settle_call_site_tests;
 #[cfg(test)]
 mod site_walk;
 mod snapshots;
+mod started_configuration;
 #[cfg(test)]
 mod step_pool_tests;
 mod step_rest;

@@ -1,10 +1,20 @@
 //! The examples of the views that are not about one run: the page's own
 //! facts, health, workers, queues, the feed, and the answers of a command.
 
+use std::time::Duration;
+
 use super::{at_second, run_id, Example};
 use crate::broker::class_coverage::StreamCoverageState;
+use crate::broker::ops::worker_configuration::{QueuePriority, WorkerStart};
 use crate::broker::ops::worker_load::{LoadPoint, LoadWindow, WorkerLoad};
+use crate::broker::registries::{
+    ChildrenConfiguration, ModeConfiguration, StartedConfiguration, TurnConfiguration,
+    TurnsConfiguration, WorkerConfiguration,
+};
 use crate::catalog::ChildProcessExitKind;
+use crate::core::config::worker_profile::{
+    MemoryBytes, MemoryLimitSetting, TaskCount, TaskLimitSetting,
+};
 use crate::core::task::ExecutionMode;
 use crate::feed::packed::FeedEventKind;
 use crate::web::app::{ActionsDisabledReason, MetaResponse};
@@ -22,6 +32,7 @@ use crate::web::ops_routes::{CheckView, HealthView};
 use crate::web::routes::PausedQueueView;
 use crate::web::schema::{SchemaState, SchemaStatus};
 use crate::web::time_text::RunIdView;
+use crate::web::worker_configuration::WorkerConfigurationView;
 use crate::web::worker_facts::{
     ChildDrain, ChildFacts, ChildState, SeatFacts, SnapshotFacts, TelemetryState, WorkerFacts,
     WorkerFactsRead, WorkerLiveness,
@@ -231,6 +242,51 @@ fn worker_load() -> WorkerLoadView {
     WorkerLoadView::of(7, window, &load)
 }
 
+/// A worker with isolated and shared async children, and with no thread child.
+fn worker_start() -> WorkerStart {
+    let bounded = "a number inside its bound";
+    let children = |children, seats_per_child, connections_per_child| ChildrenConfiguration {
+        children,
+        seats_per_child,
+        connections_per_child,
+        replaced_after: TaskLimitSetting::TaskLimit {
+            tasks: TaskCount::try_from(100).expect(bounded),
+        },
+        replaced_above: MemoryLimitSetting::NoMemoryLimit {},
+    };
+    let queue = |queue: &str, priority| QueuePriority {
+        queue: queue.to_owned(),
+        priority,
+    };
+    WorkerStart {
+        death_span: Duration::from_secs(185),
+        claim_lease: Duration::from_secs(60),
+        configuration: StartedConfiguration::OfProfile(Box::new(WorkerConfiguration {
+            beat_interval: Duration::from_secs(30),
+            self_stop_after: Duration::from_secs(120),
+            drain_timeout: Duration::from_secs(300),
+            claims_past_seats: 0,
+            connections: 10,
+            isolated: ModeConfiguration::Children(children(2, 1, 2)),
+            shared_async: ModeConfiguration::Children(ChildrenConfiguration {
+                replaced_after: TaskLimitSetting::NoTaskLimit {},
+                replaced_above: MemoryLimitSetting::MemoryLimit {
+                    bytes: MemoryBytes::try_from(536_870_912).expect(bounded),
+                },
+                ..children(2, 20, 20)
+            }),
+            shared_thread: ModeConfiguration::NoChildren,
+            turns: TurnsConfiguration::Turns(TurnConfiguration {
+                linger: Duration::from_secs(2),
+                time_slice: Duration::from_secs(10),
+                time_limit: Duration::from_secs(60),
+                crash_limit: 3,
+            }),
+        })),
+        queues: vec![queue("reports", 10), queue("default", 50)],
+    }
+}
+
 /// One event of each kind.
 fn feed_group() -> GroupView {
     GroupView {
@@ -411,6 +467,11 @@ pub(super) fn examples() -> Vec<Example> {
         ),
         Example::of("workerFacts", "WorkerFactsRead", &workers()),
         Example::of("workerLoad", "WorkerLoad", &worker_load()),
+        Example::of(
+            "workerConfiguration",
+            "WorkerConfiguration",
+            &WorkerConfigurationView::of(7, &worker_start()),
+        ),
         Example::of(
             "pausedQueues",
             "PausedQueue[]",

@@ -219,7 +219,7 @@ describe("the end of a task body", () => {
 
       const failed = {
         code: "UNHANDLED_EXCEPTION",
-        detail: "the body returned StopRequested, and no stop request reached its run",
+        detail: "the body of task 'old_returns_a_stop' returned StopRequested, and no stop request reached its run",
       };
 
       assert.deepEqual([registered, standIn], [failed, failed]);

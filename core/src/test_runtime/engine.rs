@@ -249,6 +249,7 @@ fn registration_of(inputs: &BootInputs<'_>) -> RegistrationRequest {
             death_span: OWNER_DEATH_SPAN,
             settle_span: OWNER_SETTLE_SPAN,
             claim_lease: CLAIM_LEASE,
+            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: definitions.retention_classes.clone(),
