@@ -8,7 +8,7 @@ use horsies::{
     WaitAnswer, WaitError, WorkerEntry, WorkerId,
 };
 use horsies_e2e::flt_helpers::{
-    DEATH_SPAN_OF_PROFILE, DEATH_WATCH_BOUND, check_fresh_read, send_task,
+    DEATH_WATCH_BOUND, RECOVERY_SPAN_OF_PROFILE, check_fresh_read, send_task,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until};
 use horsies_e2e::invariants::{self, body_key, effect_set};
@@ -80,6 +80,7 @@ async fn flt_09_the_attempt_of_a_killed_worker_ends_within_the_death_span_and_a_
     wait_body_starts(&url, BOUND_STAGE, LABEL, 1).await;
     let attempts = invariants::attempts(&app, &run).await;
     // guarantee: B23
+    // guarantee: L17
     assert_eq!(attempts.len(), 1, "attempts: {attempts:?}");
     // guarantee: L2
     assert!(
@@ -130,8 +131,8 @@ async fn flt_09_the_attempt_of_a_killed_worker_ends_within_the_death_span_and_a_
     let after_kill = ended_at - killed_at;
     println!("FLT-09: ended {after_last_beat} after the last beat, {after_kill} after the kill");
     assert!(
-        after_last_beat >= chrono::Duration::from_std(DEATH_SPAN_OF_PROFILE).expect("duration"),
-        "the attempt ended {after_last_beat} after the last beat, before the death span {DEATH_SPAN_OF_PROFILE:?}"
+        after_last_beat >= chrono::Duration::from_std(RECOVERY_SPAN_OF_PROFILE).expect("duration"),
+        "the attempt ended {after_last_beat} after the last beat, before the death and settle spans {RECOVERY_SPAN_OF_PROFILE:?}"
     );
     assert!(
         after_kill <= chrono::Duration::from_std(END_AFTER_KILL_BOUND).expect("duration"),

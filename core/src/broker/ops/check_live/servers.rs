@@ -270,7 +270,7 @@ mod tests {
     use crate::broker::ops::check_live::{DecodeSample, WakeUpTimeLimit};
     use crate::broker::registries::{
         ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
-        TEST_DEATH_SPAN,
+        TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
     };
     use crate::core::config::bounded::BoundedU32;
     use crate::core::config::worker_profile::{
@@ -319,6 +319,7 @@ mod tests {
                 process_name: "check".to_owned(),
                 capabilities: vec![1],
                 death_span: TEST_DEATH_SPAN,
+                settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,

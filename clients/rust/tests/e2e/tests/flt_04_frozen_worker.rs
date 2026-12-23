@@ -13,7 +13,9 @@ use horsies_e2e::claim_writes::{
     inline_attempt, wake_up_claim,
 };
 use horsies_e2e::exit_watch::ExitWatch;
-use horsies_e2e::flt_helpers::{DEATH_SPAN_OF_PROFILE, check_fresh_read, start_run};
+use horsies_e2e::flt_helpers::{
+    DEATH_SPAN_OF_PROFILE, RECOVERY_SPAN_OF_PROFILE, check_fresh_read, start_run,
+};
 use horsies_e2e::harness::{
     Scenario, Signal, WorkerExit, live_worker_id, producer, wait_until, when_range_open,
 };
@@ -243,8 +245,8 @@ async fn scenario(mode: Mode) {
     .await;
     // guarantee: L16
     assert!(
-        stopped_at.elapsed() >= DEATH_SPAN_OF_PROFILE,
-        "W1 was declared dead before its death span"
+        stopped_at.elapsed() >= RECOVERY_SPAN_OF_PROFILE,
+        "an attempt of W1 was retried before the settle span"
     );
     assert!(
         process_is_stopped(scenario.workers.pid(w1)),
@@ -659,8 +661,8 @@ async fn flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_writes_ar
         .cloned()
         .expect("the retried stamp body ran in W2's tree");
     assert!(
-        stopped_at.elapsed() >= DEATH_SPAN_OF_PROFILE,
-        "W1 was declared dead before its death span"
+        stopped_at.elapsed() >= RECOVERY_SPAN_OF_PROFILE,
+        "an attempt of W1 was retried before the settle span"
     );
     assert!(
         process_is_stopped(scenario.workers.pid(w1)),
@@ -969,8 +971,8 @@ async fn flt_04_frozen_worker_holding_database_step_transaction_recovers_after_s
     .await;
     assert_eq!(starts_count, 2);
     assert!(
-        stopped_at.elapsed() >= DEATH_SPAN_OF_PROFILE,
-        "W1 was declared dead before its death span"
+        stopped_at.elapsed() >= RECOVERY_SPAN_OF_PROFILE,
+        "an attempt of W1 was retried before the settle span"
     );
     assert!(
         process_is_stopped(scenario.workers.pid(w1)),

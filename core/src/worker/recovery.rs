@@ -62,9 +62,12 @@ pub mod step;
 
 pub use failure_log::{log_failure_lines, FailureLogLine, FailureStreaks};
 pub(crate) use owner_gone::read_begun_attempts_of_runs;
+#[cfg(test)]
+pub(crate) use owner_gone::reap_unreaped_workers;
 pub use owner_gone::{
-    declare_stalled_workers_dead, reap_unreaped_workers, DeadWorkerBegunAttempt,
-    DeadWorkerDeclared, DeadWorkerEntryReleaser, ReapWorkersOptions, ReapWorkersReport,
+    declare_stalled_workers_dead, reap_dead_workers, BegunWork, DeadWorkerBegunAttempt,
+    DeadWorkerClock, DeadWorkerDeclared, DeadWorkerEntryReleaser, ReapWorkersOptions,
+    ReapWorkersReport, SettleRule,
 };
 pub use pass_memory::{PurgeTurnMemory, ReaperPassMemory};
 use step::StepPoolClosed;
@@ -1109,6 +1112,7 @@ async fn run_worker_steps(
     options: &ReaperPassOptions,
     run: &mut PassRun<'_>,
 ) {
+    let started = Instant::now();
     if run.may_run() {
         let declared = declare_stalled_workers_dead(
             context.main_pool,
@@ -1121,11 +1125,15 @@ async fn run_worker_steps(
         run.report.declared_dead = run.settle(declared);
     }
     if run.may_run() {
-        let reap = reap_unreaped_workers(
+        let reap = reap_dead_workers(
             context.main_pool,
             context.log,
             options.reap,
             Some(context.release_hook),
+            SettleRule::AfterTheSettleSpan {
+                clock: &mut memory.dead_worker_clock,
+                now: now + started.elapsed(),
+            },
         );
         tokio::select! {
             biased;
@@ -1485,10 +1493,10 @@ mod dead_worker_releaser_tests {
         let dead_worker_id: i32 = sql::query_scalar(
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities, \
-                 schema_version, death_span, claim_lease \
+                 schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
                  nextval('horsies.horsies_worker_id'), horsies.horsies_now(), horsies.horsies_now(), 1, 7777, \
-                 'dead-host', 'dead-worker', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '60 seconds' \
+                 'dead-host', 'dead-worker', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              ) RETURNING worker_id",
         )
         .fetch_one(&fx.pool)
@@ -1625,9 +1633,8 @@ mod dead_worker_releaser_tests {
         .expect_no_failed_step();
         assert!(p1.declared_dead.expect_done().is_empty());
 
-        // Pass 2 declares dead_worker_id dead and reaps ALL 4 entries via default TaskEndDeadWorkerReleaser!
-        let capture = LogCapture::new();
-        let capturing = capture.set_default();
+        // Pass 2 declares dead_worker_id dead and gives its claimed entry back. The begun entries
+        // stay with it: a worker that still runs did not learn of its death yet.
         let p2 = run_reaper_pass(
             ReaperPassContext {
                 main_pool: &fx.core,
@@ -1644,11 +1651,46 @@ mod dead_worker_releaser_tests {
         )
         .await
         .expect_no_failed_step();
-        drop(capturing);
         assert_eq!(p2.declared_dead.expect_done().len(), 1);
         assert_eq!(p2.declared_dead.expect_done()[0].worker_id, dead_worker_id);
-        assert_eq!(p2.reaped.expect_done().total_reaped_workers(), 1);
+        assert_eq!(p2.reaped.expect_done().total_reaped_workers(), 0);
         assert_eq!(p2.reaped.expect_done().total_claimed_attempts_released(), 1);
+        assert_eq!(p2.reaped.expect_done().total_begun_attempts_handled(), 0);
+        let still_begun: i64 = sql::query_scalar(
+            "SELECT count(*) FROM horsies.horsies_attempt_queue \
+             WHERE worker_id = $1 AND attempt = 1 AND state IN (3, 5)",
+        )
+        .bind(dead_worker_id)
+        .fetch_one(&fx.pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            still_begun, 3,
+            "no retry begins before the settle span passed"
+        );
+
+        // Pass 3 runs after the settle span (35 s) and settles the 3 begun entries.
+        let capture = LogCapture::new();
+        let capturing = capture.set_default();
+        let p3 = run_reaper_pass(
+            ReaperPassContext {
+                main_pool: &fx.core,
+                session_pool: &fx.core,
+                log: StatementLog::Off,
+                self_worker_id: Some(fx.ids.worker_id),
+                release_hook: &releaser,
+                relay_inputs: ReaperRelayInputs { codec: None },
+                stop: &CancellationToken::new(),
+            },
+            &mut memory,
+            Instant::now() + Duration::from_secs(36),
+            &opts,
+        )
+        .await
+        .expect_no_failed_step();
+        drop(capturing);
+        assert_eq!(p3.reaped.expect_done().total_reaped_workers(), 1);
+        assert_eq!(p3.reaped.expect_done().total_begun_attempts_handled(), 3);
 
         // 1. State-2 claimed returned to state = 1, worker_id = NULL.
         let (s_claimed, w_claimed): (i16, Option<i32>) = sql::query_as(
@@ -1741,7 +1783,7 @@ mod dead_worker_releaser_tests {
             RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
             WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
             WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
-            TEST_DURABLE_SEGMENT_STEPS,
+            TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
         };
         use crate::broker::workflow_start::{
             prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -1765,6 +1807,7 @@ mod dead_worker_releaser_tests {
                 process_name: name.to_owned(),
                 capabilities: vec![1],
                 death_span: TEST_DEATH_SPAN,
+                settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
@@ -1920,8 +1963,8 @@ mod dead_worker_releaser_tests {
             .get(0);
         assert_eq!(free_before, 0);
 
-        // Observe the dead worker, then advance past its death span. The reap reads one entry at a
-        // time, and one pass releases both wake-ups and stamps reaped_at.
+        // Observe the dead worker, then advance past its death span, then past its settle span. The
+        // reap reads one entry at a time, and one pass releases both wake-ups and stamps reaped_at.
         crate::test_support::set_death_spans(db.url(), Duration::from_millis(50)).await;
         let mut memory = ReaperPassMemory::new();
         let t0 = Instant::now();
@@ -1966,11 +2009,30 @@ mod dead_worker_releaser_tests {
         .await
         .expect_no_failed_step();
         assert_eq!(p2.declared_dead.expect_done().len(), 1);
-        assert_eq!(
-            p2.reaped.expect_done().workers[0].claimed_wake_ups_released,
-            2
-        );
-        assert!(p2.reaped.expect_done().workers[0].reaped_at.is_some());
+        let waits = p2.reaped.expect_done().workers[0];
+        assert_eq!(waits.begun_work, BegunWork::WaitsForTheSettleSpan);
+        assert_eq!(waits.claimed_wake_ups_released, 0);
+        assert_eq!(p2.lease_expired_returned.expect_done(), &0, "both began");
+
+        let p3 = run_reaper_pass(
+            ReaperPassContext {
+                main_pool: &pool,
+                session_pool: &pool,
+                log: StatementLog::Off,
+                self_worker_id: Some(peer.worker_id),
+                release_hook: &releaser,
+                relay_inputs: ReaperRelayInputs { codec: None },
+                stop: &CancellationToken::new(),
+            },
+            &mut memory,
+            Instant::now() + TEST_SETTLE_SPAN + Duration::from_secs(1),
+            &opts,
+        )
+        .await
+        .expect_no_failed_step();
+        let settled = p3.reaped.expect_done().workers[0];
+        assert_eq!(settled.claimed_wake_ups_released, 2);
+        assert!(settled.reaped_at.is_some());
 
         // All permits returned, wake-up facts recorded with ended_how = 10, wake_up_state reset to 1.
         let free_after: i64 = db
@@ -2124,10 +2186,10 @@ mod dead_worker_releaser_tests {
         let worker_id: i32 = sql::query_scalar(
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, booted_at, alive_at, beat_count, pid, hostname, process_name, capabilities, \
-                 schema_version, death_span, claim_lease \
+                 schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
                  nextval('horsies.horsies_worker_id'), horsies.horsies_now(), horsies.horsies_now(), 1, 7788, \
-                 'stalled-host', 'stalled-worker', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '60 seconds' \
+                 'stalled-host', 'stalled-worker', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              ) RETURNING worker_id",
         )
         .fetch_one(&fx.pool)
@@ -2244,12 +2306,16 @@ mod dead_worker_releaser_tests {
             pass2.declared_dead.expect_done()[0].worker_id,
             stalled_worker_id
         );
-        assert_eq!(pass2.reaped.expect_done().workers.len(), 1);
+        let after_the_settle_span = Instant::now() + Duration::from_secs(186 + 36);
+        let pass3 = run_reaper_pass(ctx, &mut memory, after_the_settle_span, &options)
+            .await
+            .expect_no_failed_step();
+        assert_eq!(pass3.reaped.expect_done().workers.len(), 1);
         assert_eq!(
-            pass2.reaped.expect_done().workers[0].begun_attempts_handled,
+            pass3.reaped.expect_done().workers[0].begun_attempts_handled,
             1
         );
-        assert!(pass2.reaped.expect_done().workers[0].reaped_at.is_some());
+        assert!(pass3.reaped.expect_done().workers[0].reaped_at.is_some());
         assert!(pass2.deadline_pass.is_done());
         assert!(pass2.wake_up_deadline_pass.is_done());
         assert!(pass2.arrival_pass.is_done());

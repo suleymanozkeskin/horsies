@@ -36,6 +36,7 @@ use crate::broker::registries::{
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, TaskDeclaration,
     TaskOptionsSpec, TaskPlacement, WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
 use crate::catalog::engine_written_error_codes;
 use crate::core::defaults::DEFAULT_LOCK_ENTRIES_FOR_OTHER_APPS;
@@ -380,6 +381,7 @@ fn registration(pid: i32) -> RegistrationRequest {
             process_name: "walk-worker".to_owned(),
             capabilities: vec![1],
             death_span: TEST_DEATH_SPAN,
+            settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,

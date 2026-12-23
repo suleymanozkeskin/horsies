@@ -29,7 +29,7 @@ use super::wake_up_seat_tests::{app_definitions, manifest_of, Children, TestWork
 use super::AppDefinitions;
 use crate::broker::registries::{
     register_worker, ExecutionMode, QueueDeclaration, RegisteredIds, RegistrationRequest,
-    WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    WorkerIdentity, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
 };
 use crate::catalog::RunEndKind;
 use crate::test_support::TestDatabase;
@@ -52,6 +52,7 @@ async fn register_a_build(database: &TestDatabase, definitions: AppDefinitions) 
             process_name: "horsies-worker".to_owned(),
             capabilities: vec![1, 2, 3],
             death_span: TEST_DEATH_SPAN,
+            settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,

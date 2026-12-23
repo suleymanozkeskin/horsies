@@ -2032,8 +2032,9 @@ $horsies$;
 ------------------------------------------------------------------------------------------------------------------------
 
 -- Gives at most p_batch claimed wake-ups back to waiting whose worker neither began them nor gave a beat for its claim
--- lease. No code of such a run ran, and a begin that comes later finds another claim (LOST_CLAIM). A begun wake-up is
--- left as it is: its child process can still run, so it waits for the death of its worker.
+-- lease, or was declared dead: a dead worker renews no claim. No code of such a run ran, and a begin that comes later
+-- finds another claim (LOST_CLAIM). A begun wake-up is left as it is: its child process can still run, so it waits for
+-- the death of its worker and the settle span after it.
 -- It takes no lock of a run, as the claim takes none. The begin locks the entry before it writes the run, so the read of
 -- the run under the lock of the entry sees each begin that this pass can meet. An entry that another session holds is
 -- left to the next pass.
@@ -2057,7 +2058,7 @@ BEGIN
         JOIN horsies_workers w ON w.worker_id = q.worker_id
         WHERE q.worker_id IS NOT NULL
           AND q.state = 2
-          AND v_now - greatest(q.claimed_at, w.alive_at) >= w.claim_lease
+          AND (w.dead_at IS NOT NULL OR v_now - greatest(q.claimed_at, w.alive_at) >= w.claim_lease)
         ORDER BY q.claimed_at, q.workflow_run_id
     LOOP
         EXIT WHEN v_returned >= p_batch;

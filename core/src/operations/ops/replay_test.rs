@@ -122,6 +122,22 @@ pub enum ReplayCouldNotTestReason {
     RecordUnreadable,
 }
 
+impl ReplayCouldNotTestReason {
+    /// The reason in words, for a log record. Pure.
+    const fn text(self) -> &'static str {
+        match self {
+            Self::NoBodyInThisBuild => "this build has no code for the version of the run",
+            Self::ReadFailed => "a read of its record failed",
+            Self::RunEndedDuringTest => "the run ended while the test ran",
+            Self::BodyNewSegmentRefused => "its body asked for a new segment, which was refused",
+            Self::BodyWorkflowFailed => "its body returned a failure",
+            Self::BodyCallInvalid => "its body made a call that is not valid",
+            Self::BodyCallDeferred => "its body made a call that only a later wake-up can make",
+            Self::RecordUnreadable => "a stored value of the run cannot be read",
+        }
+    }
+}
+
 /// Where a replay that could not test a run stopped.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ReplayReachedStep {
@@ -252,10 +268,9 @@ impl CoreOperation for ReplayTest {
                     run: run.run,
                     code: CodeAccess::ReplayTest(Arc::clone(&self.code)),
                 };
-                tally.note(
-                    run,
-                    replay_one(&self.code, &self.definitions, inputs, run).await,
-                );
+                let finding = replay_one(&self.code, &self.definitions, inputs, run).await;
+                log_finding(run, &finding);
+                tally.note(run, finding);
             }
             let replayed = u32::try_from(live.len()).unwrap_or(u32::MAX);
             Ok(tally.report(total.saturating_sub(replayed)))
@@ -273,6 +288,24 @@ enum RunFinding {
         step: ReplayReachedStep,
         reason: ReplayCouldNotTestReason,
     },
+}
+
+/// Writes one record for a run that does not fit this build, or that the test
+/// could not test. The test changed nothing, and the record says so.
+fn log_finding(run: &LiveRun, finding: &RunFinding) {
+    let found = match finding {
+        RunFinding::Matched => return,
+        RunFinding::Differs { text } => format!("does not fit this build: {text}"),
+        RunFinding::CouldNotTest { reason, .. } => {
+            format!("could not be tested: {}", reason.text())
+        }
+    };
+    tracing::warn!(
+        workflow_run_id = %run.run.workflow_run_id,
+        workflow = %run.name,
+        version = run.version,
+        "the replay test changed nothing and found: the run {found}"
+    );
 }
 
 /// Replays `run` over the body that `code` registers for its version.

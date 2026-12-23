@@ -79,6 +79,7 @@ use crate::worker::children::{
 use crate::worker::claim_pass::RegisteredTaskBodies;
 use crate::worker::config::ServedQueues;
 use crate::worker::connection_fit::WorkerWorkloadKind;
+use crate::worker::death_notice::BeatAtDeathNotice;
 use crate::worker::executor::placement::WorkerThreads;
 use crate::worker::executor::protocol::{
     ChildConnection, ChildDatabaseInit, ChildLogLevel, ChildProgram, DatabaseUrl, NoticeForwarding,
@@ -341,6 +342,7 @@ pub(super) fn registration_of(
             process_name: WORKER_PROCESS_NAME.to_owned(),
             capabilities: capabilities_of(&plan.selected),
             death_span: plan.timing.death_span(),
+            settle_span: plan.timing.settle_span(),
             claim_lease: plan.claim_lease,
         },
         prefetch_buffer: plan.prefetch_buffer,
@@ -715,6 +717,8 @@ pub(crate) struct ServingParts {
     /// The loop that sequences the pending feed groups.
     pub(super) feed_sequencer: super::feed_sequencer::FeedSequencerLoop,
     pub(super) router: StopNoticeRouter,
+    /// Asks for a beat at the notice that this worker was declared dead.
+    pub(super) beat_at_death_notice: BeatAtDeathNotice,
     pub(super) notices: ServingNotices,
     /// The notice pipeline and the handler child of the app's event
     /// handlers.
@@ -962,7 +966,7 @@ async fn boot_serving(
     )
     .map_err(WorkerStartRefused::Scheduler)?;
     let setup = claim_setup_of(ids, context.plan, &context.start.definitions);
-    let (relays, notices) = start_relays_and_notices(context, &setup).await?;
+    let (relays, notices) = start_relays_and_notices(context, ids.worker_id, &setup).await?;
     log_boot_step(BootStep::Children);
     let notices_pipeline = NoticePipeline::start(&NoticeStart {
         handlers: &context.start.manifest.handlers,
@@ -996,7 +1000,10 @@ async fn boot_serving(
         worker_id: ids.worker_id,
         beats: beats.beat_bell.clone(),
     });
+    let beat_at_death_notice =
+        BeatAtDeathNotice::start(notices.death_notice, beats.runtime.beat_now());
     let running = RunningParts {
+        beat_at_death_notice,
         relays,
         children,
         spawner,
@@ -1017,12 +1024,14 @@ async fn boot_serving(
 
 /// Starts the relays of the separate app databases, then subscribes, on the
 /// listener of the process, to the claim wakes of the routes of `setup`,
-/// the stop notices and the relay notice.
+/// the stop notices, the relay notice and the death notice of the worker
+/// `worker_id`.
 ///
 /// Errors: [`WorkerStartRefused::AppOutboxRelays`],
 /// [`WorkerStartRefused::Notices`]; the relays that started are closed.
 async fn start_relays_and_notices(
     context: &BootContext<'_>,
+    worker_id: i32,
     setup: &ClaimSetup,
 ) -> Result<(AppOutboxRelays, WorkerNotices), WorkerStartRefused> {
     let plan = context.plan;
@@ -1056,6 +1065,7 @@ async fn start_relays_and_notices(
     let wake_up_routes = served_wake_up_route_ids(setup);
     match subscribe_worker_notices(
         context.listener,
+        worker_id,
         &served_route_demands(setup),
         &wake_up_routes,
     )
@@ -1097,6 +1107,7 @@ fn accept_app_database(check: &AppDatabaseInstallationCheck) -> Result<(), Worke
 
 /// The parts of a booting worker that run before its coordinator exists.
 struct RunningParts {
+    beat_at_death_notice: BeatAtDeathNotice,
     handler: HandlerParts,
     relays: AppOutboxRelays,
     children: WorkerChildren,
@@ -1189,6 +1200,7 @@ fn serving_parts_of(
             telemetry: context.telemetry.telemetry.clone(),
         },
         router: running.router,
+        beat_at_death_notice: running.beat_at_death_notice,
         notices: running.notices,
         handler: running.handler,
         drain_timeout: profile.drain_timeout.get(),

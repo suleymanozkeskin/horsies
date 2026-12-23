@@ -35,9 +35,14 @@ DEATH_SPAN_OF_PROFILE: Final = SELF_STOP_AFTER + BEAT_INTERVAL + CHILD_KILL_WAIT
 `programs.common` (4 s) leaves out the beat interval and the child kill wait: it is the time after which a silent worker
 stops itself, not the span of its declaration."""
 
-DEATH_WATCH_BOUND: Final = DEATH_SPAN_OF_PROFILE + 3 * BEAT_INTERVAL
-"""From the SIGKILL of a worker to the end of its attempts: the death span and a few beat intervals (the death watch of
-the surviving worker ticks at the beat interval)."""
+SETTLE_SPAN_OF_PROFILE: Final = BEAT_INTERVAL + CHILD_KILL_WAIT
+"""The span between the declaration of the death of a worker and the end of its attempts (core/src/worker/liveness.rs
+`settle_span`: beat_interval + child_kill_wait = 6 s): a worker that still runs has it to learn of its death and to end
+its child processes."""
+
+DEATH_WATCH_BOUND: Final = DEATH_SPAN_OF_PROFILE + SETTLE_SPAN_OF_PROFILE + 4 * BEAT_INTERVAL
+"""From the SIGKILL of a worker to the end of its attempts: the death span, the settle span and a few beat intervals (the
+recovery turn of the surviving worker runs at the beat interval)."""
 
 RECOVERED_WORK_BOUND: Final = DEATH_WATCH_BOUND + STEP_BOUND
 """From a worker kill to the end of a run whose lost work the recovery ended: the death watch bound, and the time that

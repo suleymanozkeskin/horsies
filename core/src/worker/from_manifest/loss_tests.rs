@@ -61,6 +61,7 @@ use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
     register_worker, ClusterSettingsDeclaration, ExecutionMode, RegistrationRequest,
     TaskOptionsSpec, WaitTarget, WorkerIdentity, WorkflowForm, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
+    TEST_SETTLE_SPAN,
 };
 use crate::broker::workflow_reads::{
     read_workflow_run, WorkflowReadOutcome, WorkflowRunDetail, WorkflowRunLocation,
@@ -1905,6 +1906,7 @@ pub(super) async fn register_lost_worker(database: &TestDatabase) -> i32 {
             process_name: "lost-worker".to_owned(),
             capabilities: vec![1],
             death_span: TEST_DEATH_SPAN,
+            settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
