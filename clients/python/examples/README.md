@@ -237,7 +237,7 @@ Three of them are paused by `pause-disabled`: `newsletter-blast`,
 `weekly-retention-audit`, and `nightly-export`. Resume one from the Schedules
 page of the web UI.
 
-`fraud-review-friday-13th` fires on the 13th of each month, on any weekday.
+`fraud-review-monthly-13th` fires on the 13th of each month, on any weekday.
 
 ## Layout
 

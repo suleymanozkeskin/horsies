@@ -263,9 +263,9 @@ def _monthly() -> list[Schedule]:
             SalesRollupInput(window='monthly'),
             SchedulePattern.monthly(day=28, hour=11, minute=0),
         ),
-        # Fires on the 13th of each month, on any weekday.
+        # A review on the 13th of each month, on any weekday.
         _schedule(
-            'fraud-review-friday-13th',
+            'fraud-review-monthly-13th',
             reconcile_payments,
             ReconcilePaymentsInput(window='fraud-review'),
             SchedulePattern.monthly(day=13, hour=9, minute=0),
