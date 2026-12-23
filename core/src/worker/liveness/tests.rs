@@ -1073,7 +1073,7 @@ async fn beat_count_of(client: &tokio_postgres::Client, worker_id: i32) -> i64 {
 /// Two reads of a reaper, a death span apart on its clock, declare the one
 /// worker of `db` dead; then the notices that the declaration owes are sent.
 async fn declare_dead_as_a_reaper(db: &TestDatabase, client: &tokio_postgres::Client) {
-    let pool = crate::test_support::core_pool_for_test_url(db.url());
+    let pool = crate::broker::pools::core_pool_for_test_url(db.url());
     let mut tracker = crate::worker::recovery::owner_gone::OwnerDeathTracker::new();
     let first = Instant::now();
     let mut declared = Vec::new();
