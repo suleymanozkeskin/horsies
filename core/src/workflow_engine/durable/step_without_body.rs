@@ -27,13 +27,12 @@
     clippy::unused_result_ok
 )]
 
-use crate::broker::core_rows::checkout_batch;
 use crate::worker::executor::protocol::WakeUpPhase;
 use crate::workflow_engine::durable::frontier::{DurableContext, StopCheck};
 use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, DurableReplayOp, ReplayDecision,
 };
-use crate::workflow_engine::durable::step_definitions::{listed_task_on, ListedTask, STEP_TASK};
+use crate::workflow_engine::durable::step_definitions::ListedTask;
 use crate::workflow_engine::durable::{DurableBodyError, DurableStepKind, DurableStepOutcome};
 use crate::workflow_engine::quarantine::QuarantineDetail;
 
@@ -166,18 +165,11 @@ impl DurableContext {
             return Ok(listed.clone());
         }
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &STEP_TASK, deadline).await?;
-        let listed = listed_task_on(
-            &mut conn,
-            self.log,
-            self.version_meta.workflow_version_id,
-            step_seq,
-            task_name,
-            deadline,
-        )
-        .await?;
-        drop(conn);
+        let version = self.version_meta.workflow_version_id;
+        let listed = self
+            .database
+            .read_listed_task(self.log, version, step_seq, task_name)
+            .await?;
         self.listed_tasks
             .insert(task_name.to_owned(), listed.clone());
         Ok(listed)
