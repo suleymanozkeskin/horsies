@@ -236,7 +236,7 @@ A full run limit with `whenFull: "REFUSE"`, or the nesting depth, can refuse a c
 A child ends like any workflow run: `COMPLETED`, a declared error, `NOT_COMPLETED` with a system failure, a cancel or a deadline. The parent reads the end as an answer. It decides what the end means.
 
 - A durable parent that returns a `NOT_COMPLETED` answer ends failed, with the child as the cause.
-- A graph parent skips the nodes that wait for a child that did not complete. A node that waits for `child.ended()` runs only while `completesWhen` can still hold. When a failure makes `completesWhen` impossible, no new node starts, horsies asks the running attempts to stop, and every node that has not started is skipped.
+- A graph parent skips the nodes that wait for a child that did not complete. A node that waits for `child.ended()` runs only while `completesWhen` can still hold. When a failure makes `completesWhen` impossible, no new node starts, every node that has not started is skipped, and the run ends when its running attempts finish.
 - A cancel of the parent cancels a running child: its steps and children get `CANCELLED_BY_PARENT`, unless the parent used `KEEP_RUNNING`.
 
 ## Limits
