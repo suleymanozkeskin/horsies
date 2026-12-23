@@ -141,7 +141,9 @@ jobs:
     # (clients/python/tests/extension/). Most cases connect to the database of
     # HORSIES_TEST_DATABASE_URL. The uvloop cases need uvloop from the dev
     # group. The server has the port 55433: the Python tests refuse a server on
-    # the default port, which can hold data that is not theirs.
+    # the default port, which can hold data that is not theirs. The URL has the
+    # address and not `localhost`: the lookup of a name runs on extra threads
+    # of the core runtime, and some cases count the threads.
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -185,7 +187,7 @@ jobs:
 
       - name: Run the extension module tests
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:55433/horsies
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@127.0.0.1:55433/horsies
         run: uv run --no-sync pytest clients/python/tests/extension/ -v --tb=short
 
   newest-pydantic:
@@ -942,7 +944,8 @@ jobs:
     if: needs.scope.outputs.run_python == 'true' && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     # The manifest names tests of the core with three sets of features, so this
-    # job compiles the core with its tests three times.
+    # job compiles the core with its tests three times. It took 36 minutes with
+    # an empty build cache; the bound only ends a job that hangs.
     timeout-minutes: 90
     permissions:
       contents: read

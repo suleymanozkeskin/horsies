@@ -28,7 +28,8 @@ RESOLVE_ONLY_SENTINEL_URL: Final = 'postgresql://resolve-only:unused@127.0.0.1:1
 PYTEST_COLLECT_TIMEOUT_S: Final = 120
 CARGO_LIST_TIMEOUT_S: Final = 1800
 """The bound of one `cargo test -- --list`, which compiles the crate first. The compile of the core with its tests took
-527 s on a machine with 16 cores and other work; a GitHub runner has 4 cores. The bound only ends a build that hangs."""
+440 s on a GitHub runner (4 cores, 16 GB with swap) and 527 s on a machine with 16 cores and other work. The bound is
+about four times the first value: it only ends a build that hangs."""
 
 # A TypeScript test is `test(`, `it(` or `seatTest(` at the start of a statement, with a title that is a string or a
 # template literal. A template literal may hold `${...}` (a test made once per mode): its title is the static text up to
