@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use uuid::Uuid;
 
 use super::child_exits::Dispatched;
+use super::freed_seats::LeftOfRun;
 use super::wake_ups::{
     after_settled, count_release, count_steps_of_end, forget_settled, log_left_to_the_reaper,
     record_of, settle_end, WakeUpDispatch,
@@ -38,6 +39,7 @@ use crate::worker::executor::slots::{
     wake_up_end, BeginOnReady, ConfirmationBegin, ConfirmationBeginFuture, NotRunCause,
     SubmittedWakeUp, WakeUpEnd,
 };
+use crate::worker::held_ends::EndSubject;
 use crate::worker::worker::{KeptWakeUpBegin, WorkerCoordinator, WorkerCoordinatorError};
 
 /// A fresh-process confirmation that this worker holds and has not begun.
@@ -118,13 +120,16 @@ pub(super) fn dispatch_confirmation(dispatch: &WakeUpDispatch, confirmation: Con
         Arc::clone(&cell),
     );
     let submitted = dispatch.seats.submit_confirmation(begin);
-    let _task = dispatch.tasks.spawn(settle_confirmation(
-        dispatch.clone(),
-        confirmation,
-        cell,
-        submitted,
-        dispatched_at,
-    ));
+    dispatch.tasks.spawn(
+        EndSubject::WakeUp(run),
+        settle_confirmation(
+            dispatch.clone(),
+            confirmation,
+            cell,
+            submitted,
+            dispatched_at,
+        ),
+    );
 }
 
 /// The begin of `confirmation` that its slot runs on the ready fresh child:
@@ -194,10 +199,12 @@ async fn settle_confirmation(
     let run = confirmation.workflow_run_id();
     let begun = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
     match (end, begun) {
-        (WakeUpEnd::NotBegun, _) => forget_settled(&dispatch, run),
+        (WakeUpEnd::NotBegun, _) => {
+            forget_settled(&dispatch, run, LeftOfRun::MaybeADueEntry);
+        }
         (WakeUpEnd::NotDispatched(cause), _begun_or_not) => {
             release_unreached(&dispatch, &confirmation, cause).await;
-            forget_settled(&dispatch, run);
+            forget_settled(&dispatch, run, LeftOfRun::MaybeADueEntry);
         }
         (end, Some(begun)) => {
             dispatch
@@ -213,7 +220,7 @@ async fn settle_confirmation(
                 &dispatch.dispatched,
             )
             .await;
-            after_settled(&dispatch, begun, settled.after);
+            after_settled(&dispatch, begun, &settled);
             count_steps_of_end(&dispatch, record, settled.steps).await;
         }
         (

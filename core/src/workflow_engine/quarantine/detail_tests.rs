@@ -45,11 +45,12 @@ pub(crate) fn sample_detail(reason: QuarantineReason) -> QuarantineDetail {
         | QuarantineReason::EndHookTargetNotInDefinitions
         | QuarantineReason::StepStartDeploymentProblem
         | QuarantineReason::ObservedRunNotInDefinitions
-        | QuarantineReason::SentRunNotInDefinitions => later_sample_detail(reason),
+        | QuarantineReason::SentRunNotInDefinitions
+        | QuarantineReason::DatabaseStatementRefused => later_sample_detail(reason),
     }
 }
 
-/// A detail of each of the reasons 11 to 16.
+/// A detail of each of the reasons 11 to 17.
 ///
 /// Panics (a defect of the test): a reason 1 to 10.
 fn later_sample_detail(reason: QuarantineReason) -> QuarantineDetail {
@@ -89,6 +90,11 @@ fn later_sample_detail(reason: QuarantineReason) -> QuarantineDetail {
             call: SentCall::Send,
             target: DetailTarget::task("t.gone"),
         },
+        QuarantineReason::DatabaseStatementRefused => QuarantineDetail::statement_refused(
+            "durable_insert_step",
+            SqlStateCode::parse("23514").expect("a SQLSTATE"),
+            "new row violates a check constraint",
+        ),
         earlier @ (QuarantineReason::WorkflowCodeRaised
         | QuarantineReason::JournalMismatch
         | QuarantineReason::StepInputChanged
@@ -283,6 +289,19 @@ fn reason_16_stores_its_step_call_and_target_and_its_event_holds_the_step_and_ca
         &[0, 0, 0, 11, 1],
         "step 11 (send) names the task \"t.gone\", which is not registered",
     );
+}
+
+#[test]
+fn reason_17_stores_its_statement_sqlstate_and_server_text_and_its_event_holds_the_sqlstate() {
+    assert_three_forms(
+        &sample_detail(QuarantineReason::DatabaseStatementRefused),
+        b"23514",
+        "the database refused the statement `durable_insert_step` of horsies with 23514: new row \
+         violates a check constraint",
+    );
+    let not_a_code =
+        br#"{"reason":"DATABASE_STATEMENT_REFUSED","statement":"s","sqlstate":"x","message":"m"}"#;
+    assert!(QuarantineDetail::decode(not_a_code).is_err());
 }
 
 #[test]

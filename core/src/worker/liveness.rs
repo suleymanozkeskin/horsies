@@ -23,16 +23,16 @@
 //!   beat answers on both paths.
 //! - The local monotonic clock (`Instant`) tracks the send time of the last
 //!   committed beat. If `self_stop_after` elapses without a committed beat, the
-//!   watchdog closes the claim gate, kills held children, and exits before any
-//!   peer's `death_span` (`self_stop_after + beat_interval + child_kill_wait +
-//!   liveness_margin`) can expire.
+//!   watchdog closes the claim gate, kills held children, and exits before its
+//!   own `death_span` (`self_stop_after + beat_interval + child_kill_wait +
+//!   liveness_margin`) can expire. The worker registers that span, and every
+//!   peer judges it by it.
 
 #[cfg(test)]
 mod fault_tests;
 #[cfg(test)]
 mod tests;
 
-use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
@@ -204,26 +204,20 @@ impl WorkerLivenessTiming {
 /// reaper recovers the row strictly after the stop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EndPathStop {
-    /// The end of `subject` was held for `held_for`, at least
-    /// `self_stop_after` (`T_self`), and no send of it applied.
+    /// The end of `subject` was held for `held_for`, no send of it applied,
+    /// and the database gave no answer about it for `self_stop_after`
+    /// (`T_self`).
     PastSelfStop {
         subject: EndSubject,
         held_for: Duration,
         self_stop_after: Duration,
     },
-    /// The end of `subject` would pass the count bound of the held end
-    /// store: `held` ends are held, and `bound` is the most.
-    StoreCountAtBound {
+    /// A send did not write the end of `subject`, of `needed` bytes, and the
+    /// end would pass the byte bound of the held end store: ends of
+    /// `kept_bytes` wait for a resend, and `bound` is the most.
+    StoreAtByteBound {
         subject: EndSubject,
-        held: usize,
-        bound: NonZeroUsize,
-    },
-    /// The end of `subject`, of `needed` bytes, would pass the byte bound
-    /// of the held end store: `held_bytes` are held, and `bound` is the
-    /// most.
-    StoreBytesAtBound {
-        subject: EndSubject,
-        held_bytes: ByteSize,
+        kept_bytes: ByteSize,
         needed: ByteSize,
         bound: ByteSize,
     },
@@ -238,31 +232,22 @@ impl std::fmt::Display for EndPathStop {
                 self_stop_after,
             } => write!(
                 formatter,
-                "the end of {subject} was held for {:.3}s, past self_stop_after {:.3}s, and no \
-                 send of it applied",
+                "the end of {subject} was held for {:.3}s and no send of it applied; the \
+                 database gave no answer about it for self_stop_after {:.3}s",
                 held_for.as_secs_f64(),
                 self_stop_after.as_secs_f64(),
             ),
-            Self::StoreCountAtBound {
+            Self::StoreAtByteBound {
                 subject,
-                held,
-                bound,
-            } => write!(
-                formatter,
-                "the end of {subject} does not fit the held end store: {held} ends are held, \
-                 the most is {bound}",
-            ),
-            Self::StoreBytesAtBound {
-                subject,
-                held_bytes,
+                kept_bytes,
                 needed,
                 bound,
             } => write!(
                 formatter,
-                "the end of {subject} ({} bytes) does not fit the held end store: {} bytes are \
-                 held, the most is {} bytes",
+                "a send did not write the end of {subject} ({} bytes), and the end does not fit \
+                 the held end store: ends of {} bytes wait for a resend, the most is {} bytes",
                 needed.size_bytes(),
-                held_bytes.size_bytes(),
+                kept_bytes.size_bytes(),
                 bound.size_bytes(),
             ),
         }

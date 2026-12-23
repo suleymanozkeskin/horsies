@@ -71,6 +71,8 @@ def _write_snapshot(
 async def _route_problems(runtime: horsies.TestRuntime) -> dict[str, str]:
     """The detail of each `WAITING_WORK_ON_UNSERVED_ROUTE` problem, by route (`queue default ISOLATED`)."""
     checked = await runtime.app.ops.check_live()
+    if isinstance(checked, horsies.LiveCheckPassed):
+        return {}
     assert isinstance(checked, horsies.LiveCheckFoundProblems), checked
     return {
         problem.subject.text: problem.detail
@@ -110,10 +112,10 @@ async def test_only_the_newest_snapshot_of_a_worker_counts_so_seats_that_were_se
     async with runtime:
         await _send_one_of_each(runtime)
         _write_snapshot(db_url, age='5 seconds', seats_isolated=2, seats_shared_async=0)
-        with_older_snapshot = await _route_problems(runtime)
+        with_isolated_seats = await _route_problems(runtime)
         _write_snapshot(db_url, age='1 second', seats_isolated=0, seats_shared_async=4)
         with_newer_snapshot = await _route_problems(runtime)
-    assert set(with_older_snapshot) == {'queue default SHARED_ASYNC'}
+    assert set(with_isolated_seats) == set()  # an isolated child runs shared work too, when the worker has no shared seats
     assert set(with_newer_snapshot) == {'queue default ISOLATED'}
 
 

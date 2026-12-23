@@ -26,12 +26,11 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
-use tokio::sync::Notify;
-use tokio_util::task::TaskTracker;
-
 use super::child_exits::{settle_exit_share, Dispatched, DispatchedAttempt};
 use super::claimed::{claimed_task_of, options_of, QueueNames};
+use super::freed_seats::{FreedSeats, LeftOfRun};
 use super::serve::{log_settlement, offer_lost_span};
+use super::supervision::SettleTasks;
 use crate::broker::claims::ReleaseDue;
 use crate::broker::terminalization::EndTaskRunItemOutcome;
 use crate::worker::children::{attempt_end, WorkerChildren};
@@ -44,7 +43,7 @@ use crate::worker::executor::slots::{
     AttemptConfirmationRun, AttemptEnd, ChildPlacement, ClaimedTask, OutcomeWriter,
     PlacementReceipt, Settlement, Submitted,
 };
-use crate::worker::held_ends::HeldEnds;
+use crate::worker::held_ends::{EndSubject, HeldEnds};
 use crate::worker::worker::{AttemptConfirmationBegin, ConfirmationBeginError, WorkerCoordinator};
 
 /// What the dispatch of a task confirmation reads of the serve loop.
@@ -54,9 +53,9 @@ pub(super) struct ConfirmationServing<'a> {
     pub(super) children: &'a WorkerChildren,
     pub(super) held_ends: &'a HeldEnds,
     pub(super) queue_names: &'a QueueNames,
-    pub(super) attempts: &'a TaskTracker,
+    pub(super) settle_tasks: &'a SettleTasks,
     pub(super) dispatched: &'a Arc<Dispatched>,
-    pub(super) freed: &'a Arc<Notify>,
+    pub(super) freed: &'a Arc<FreedSeats>,
     /// Where the facts of the span of an attempt that the worker ended go.
     pub(super) ended_spans: &'a WorkerEndedSpans,
 }
@@ -68,7 +67,7 @@ struct ConfirmationPaths {
     writer: OutcomeWriter,
     queue_names: QueueNames,
     dispatched: Arc<Dispatched>,
-    freed: Arc<Notify>,
+    freed: Arc<FreedSeats>,
     ended_spans: WorkerEndedSpans,
 }
 
@@ -119,13 +118,10 @@ pub(super) fn dispatch_attempt_confirmation(
     read.hold.renew_lease_from(Instant::now());
     let (watch, receipt) = watched_placement(serving.held_ends);
     let submitted = serving.children.submit_confirmation_watched(run, watch);
-    let _task = serving.attempts.spawn(settle_confirmation(
-        paths,
-        confirmation,
-        cell,
-        submitted,
-        receipt,
-    ));
+    serving.settle_tasks.spawn(
+        EndSubject::TaskRun(confirmation.read.claimed.task_run_id),
+        settle_confirmation(paths, confirmation, cell, submitted, receipt),
+    );
 }
 
 /// The begin of `confirmation` that its slot runs on the ready fresh child:
@@ -199,7 +195,7 @@ fn left_by_begin(
                 HeldEndWrite::Refused { .. }
                 | HeldEndWrite::ReachedSelfStop { .. }
                 | HeldEndWrite::BatcherClosed { .. }
-                | HeldEndWrite::StoreAtBound(_) => Settlement::LeftToRecovery,
+                | HeldEndWrite::StoreAtBound { .. } => Settlement::LeftToRecovery,
             })
         }
         Ok(AttemptConfirmationBegin::NotDue) => BeginLeft::ClaimHeld(ReleaseDue::AtOnce),
@@ -271,7 +267,7 @@ async fn settle_confirmation(
     drop(confirmation);
     super::serve::forget_attempt_then_notify(
         || paths.dispatched.attempts.forget(id, settlement),
-        || paths.freed.notify_one(),
+        || paths.freed.give_back(LeftOfRun::of_attempt(settlement)),
     );
 }
 

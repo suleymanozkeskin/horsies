@@ -132,7 +132,7 @@ async fn gate_on_the_last_key(fx: &TaskSendFixture) -> Holder {
 async fn recovery_turn(fx: &TaskSendFixture, stop: &CancellationToken) -> ReaperPassReport {
     let releaser =
         TaskEndDeadWorkerReleaser::new(open_pools_with_held_pump_for_test_url(fx.pool.url()));
-    let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+    let mut memory = ReaperPassMemory::new();
     let options = ReaperPassOptions::default();
     run_reaper_pass(
         ReaperPassContext {

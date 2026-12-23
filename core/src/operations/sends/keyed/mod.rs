@@ -25,5 +25,5 @@ pub use crate::broker::outbox::{
     AppliedCommandOutcome, BatchAppliedItem, WorkflowBatchAppliedItem,
 };
 pub use crate::broker::workflow_reads::KeyedWorkflowRunRead;
-pub use call_answer::{CallAnswer, CallAnswerSource, CallAnswerState};
+pub use call_answer::{CallAnswer, CallAnswerSource, CallAnswerState, SeparateOutbox};
 pub use run_for_key::{TaskRunForKey, WorkflowRunForKey};

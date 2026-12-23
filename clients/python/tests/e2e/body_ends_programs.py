@@ -415,6 +415,18 @@ async def isolated_past_its_timeout(attempt: horsies.AsyncAttempt, work: Work) -
 
 
 @horsies.task(
+    'be_isolated_in_its_grace',
+    execution=horsies.Execution.ISOLATED,
+    timeout=TIMEOUT,
+    cancel_grace=LONG_GRACE,
+    retry=RETRIES,
+    retention=WEEK,
+)
+async def isolated_in_its_grace(attempt: horsies.AsyncAttempt, work: Work) -> horsies.TaskResult[int]:
+    return await _attempt_of_an_isolated_task(attempt, work)
+
+
+@horsies.task(
     'be_isolated_with_time',
     execution=horsies.Execution.ISOLATED,
     timeout=NO_TIMEOUT_IN_SIGHT,
@@ -813,6 +825,7 @@ _ISOLATED: Final[dict[tuple[Stop, Does], TaskProgram]] = {
     (Stop.NOTHING, Does.ENDS_ITS_PROCESS): isolated_with_time,
     (Stop.NOTHING, Does.LEAVES_WORK): isolated_with_time,
     (Stop.OPERATOR_CANCEL, Does.STOPS_AT_THE_REQUEST): isolated_with_time,
+    (Stop.TIMEOUT, Does.STOPS_AT_THE_REQUEST): isolated_in_its_grace,
     (Stop.TIMEOUT, Does.NEVER_ENDS): isolated_past_its_timeout,
 }
 _INLINE_STEP: Final[dict[tuple[Stop, Does], DurableProgram]] = {
@@ -958,6 +971,7 @@ def definitions_of(crew: Crew) -> horsies.Definitions:
                     shared_thread_past_its_timeout,
                     shared_thread_with_time,
                     isolated_past_its_timeout,
+                    isolated_in_its_grace,
                     isolated_with_time,
                     database_step,
                     neighbour,

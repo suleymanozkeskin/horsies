@@ -898,6 +898,31 @@ fn refusal_kind_of(failure: Failure) -> RefusalKind {
     }
 }
 
+/// A send can come before the first worker of a new database has opened the id
+/// ranges. Its text says who opens them. A range that exists and is not open
+/// has a text of its own.
+#[test]
+fn a_send_with_no_open_id_range_says_who_opens_it() {
+    let text_of = |range_id: Option<i32>| {
+        SendTaskError::IdRangeNotOpen {
+            item_index: 0,
+            retention_class_id: 3,
+            range_id,
+        }
+        .to_string()
+    };
+
+    assert_eq!(
+        text_of(None),
+        "item 0: retention class 3 has no open id range for the new run; a worker opens the \
+         ranges when it starts, and keeps them ahead while it runs"
+    );
+    assert_eq!(
+        text_of(Some(17)),
+        "item 0: id range 17 of retention class 3 is not open"
+    );
+}
+
 /// A task that is registered and not queued is not a task that is not
 /// registered: two deploy codes.
 #[test]

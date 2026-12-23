@@ -103,12 +103,16 @@ timeout_seconds = 900
 
 # Core crate modules.
 [[rules]]
+paths = ["core/baseline/**", "core/src/sql_tests/state_events.rs", "core/src/sql_tests/state_events/**"]
+groups = ["core-state-events"]
+
+[[rules]]
 paths = ["clients/python/tests/e2e/statement_costs/**"]
 groups = ["python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/broker/claims/**"]
-groups = ["core-claims", "python-statement-costs"]
+groups = ["core-claims", "core-state-events", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/broker/outbox/**"]
@@ -218,7 +222,7 @@ groups = ["core-workflow-engine", "body-ends-python", "body-ends-typescript", "b
 
 [[rules]]
 paths = ["core/src/workflow_engine/**"]
-groups = ["core-workflow-engine", "python-statement-costs"]
+groups = ["core-workflow-engine", "core-state-events", "python-statement-costs"]
 
 [[rules]]
 paths = ["core/src/client/**"]
@@ -566,6 +570,14 @@ timeout_seconds = 300
 runner = "cargo"
 lane = "live"
 targets = ["broker::claims::tests"]
+
+# Every pair of a state and an event of a task run and of a workflow run. The
+# walks are independent: each one has a database of its own.
+[groups.core-state-events]
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib sql_tests::state_events:: -- --test-threads 14"
+timeout_seconds = 600
+runner = "cargo"
+targets = ["sql_tests::state_events::"]
 
 [groups.core-broker-outbox]
 command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib broker::outbox:: -- --test-threads 4"
@@ -1033,15 +1045,6 @@ runner = "shell"
 lane = "static"
 targets = []
 
-# Each generator of the Rust client renders its file again and compares it with the committed one. It needs rustfmt and
-# no build. To write a file, run its script with no argument.
-[groups.rust-client-generated]
-command = "cd clients/rust && python3 -I scripts/gen_code_sets.py --check && python3 -I scripts/gen_mirror.py --check && python3 -I scripts/gen_blocking.py --check"
-timeout_seconds = 120
-runner = "shell"
-lane = "static"
-targets = []
-
 # The page: its tests, its type check, and that the committed build of the core
 # is the build of its sources (`check-core-dist.sh` runs the last two). The
 # install writes the packages of the lock file; it downloads a package once.
@@ -1050,6 +1053,14 @@ command = "cd webui && bun install --frozen-lockfile && bun run test && scripts/
 timeout_seconds = 300
 runner = "shell"
 lane = "static"
+targets = []
+
+# Each generator of the Rust client renders its file again and compares it with the committed one. It needs rustfmt and
+# no build. To write a file, run its script with no argument.
+[groups.rust-client-generated]
+command = "cd clients/rust && python3 -I scripts/gen_code_sets.py --check && python3 -I scripts/gen_mirror.py --check && python3 -I scripts/gen_blocking.py --check"
+timeout_seconds = 120
+runner = "shell"
 targets = []
 
 [groups.spec-rules]

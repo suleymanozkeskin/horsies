@@ -24,8 +24,7 @@
 use uuid::Uuid;
 
 use crate::broker::enqueue_task::{
-    apply_send_in_caller, load_class_kinds, read_clock, resolve_period_ranges, RerunLineage,
-    SendMode,
+    apply_send_in_caller, load_class_kinds, resolve_period_ranges, RerunLineage, SendMode,
 };
 use crate::broker::outbox::{
     app_outbox_insert_statement, encode_task_rerun_command_payload,
@@ -108,8 +107,9 @@ async fn hold_command<T: CallerTransaction>(
     if !is_client_uuid7(command_id) {
         return Err(OutboxError::InvalidCommandId { command_id }.into());
     }
-    let (db_now, limit) = read_clock(run).await?;
-    check_sizes_and_skew(items, mode, db_now, stored_limit_of(limit)?)?;
+    let clock = run.read_clock().await?;
+    let limit = stored_limit_of(clock.stored_value_limit)?;
+    check_sizes_and_skew(items, mode, clock.now, limit)?;
     let class_kinds = load_class_kinds(run, items).await?;
     let requests = period_requests(items, &class_kinds)?;
     let (item_range_ids, ranges) = resolve_period_ranges(run, items, requests).await?;

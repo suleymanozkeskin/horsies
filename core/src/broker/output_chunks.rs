@@ -21,8 +21,10 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{
-    is_undefined_table, load_retention_classes_in, load_retention_classes_on, retention_leaf_name,
+    is_undefined_table, load_retention_classes_in, load_retention_classes_on, registered_class,
+    retention_leaf_name,
 };
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, query_unnamed_in, query_unnamed_on, roll_back, RowDecodeError, StatementLog,
 };
@@ -214,6 +216,12 @@ pub enum OutputChunkError {
     Codec(#[from] ValueCodecError),
     #[error(transparent)]
     Broker(#[from] BrokerError),
+}
+
+impl From<ContractBreach> for OutputChunkError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(breach.into())
+    }
 }
 
 /// Appends one live output chunk synchronously under the running attempt's fence.
@@ -494,10 +502,13 @@ async fn append_output_row_inner(
 
     let Some(existing) = existing_rows.first() else {
         roll_back(tx, deadline).await?;
-        return Err(BrokerError::HistoryReadContract(format!(
-            "output chunk ({}, attempt {}, seq {}) conflicted on insert but was absent on probe",
-            fence.task_run_id, fence.attempt, seq
-        ))
+        return Err(ContractBreach::impossible(
+            format!(
+                "output chunk {seq} of attempt {} of task run {}",
+                fence.attempt, fence.task_run_id
+            ),
+            "its insert met a row and its read met none",
+        )
         .into());
     };
     let existing_written_at: DateTime<Utc> =
@@ -558,15 +569,11 @@ pub async fn read_output_chunks(
 
     let class_meta =
         load_retention_classes_in(&mut tx, log, &[request.retention_class_id], deadline).await?;
-    let meta = class_meta
-        .get(&request.retention_class_id)
-        .copied()
-        .ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-                "retention_class_id {} not registered in horsies_retention_classes",
-                request.retention_class_id
-            ))
-        })?;
+    let meta = registered_class(
+        &class_meta,
+        request.retention_class_id,
+        format_args!("task run {}", request.task_run_id),
+    )?;
 
     let output_leaf = retention_leaf_name(
         "horsies_task_run_output",
@@ -780,14 +787,11 @@ async fn resolve_leaf_on(
     deadline: WorkDeadline,
 ) -> Result<String, BrokerError> {
     let class_meta = load_retention_classes_on(conn, log, &[retention_class_id], deadline).await?;
-    let meta = class_meta
-        .get(&retention_class_id)
-        .copied()
-        .ok_or_else(|| {
-            BrokerError::HistoryReadContract(format!(
-            "retention_class_id {retention_class_id} not registered in horsies_retention_classes"
-        ))
-        })?;
+    let meta = registered_class(
+        &class_meta,
+        retention_class_id,
+        format_args!("task run {task_run_id}"),
+    )?;
     retention_leaf_name(table, task_run_id, retention_class_id, meta)
 }
 

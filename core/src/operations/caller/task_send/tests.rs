@@ -136,6 +136,52 @@ async fn an_unkeyed_send_is_written_inline_and_commits_and_rolls_back_with_the_c
     }
 }
 
+/// A class that is kept for ever takes no inline send before its partitions
+/// exist. The refusal is the one of a horsies database fault in the caller's
+/// transaction. It comes before a write, so the transaction itself still works.
+#[tokio::test]
+async fn an_inline_send_before_the_partitions_of_its_class_exist_is_refused_as_not_open() {
+    let fixture = TaskSendFixture::new().await;
+    let class = fixture.forever_class;
+    sql::query(&format!("DROP TABLE horsies.horsies_task_runs_c{class}"))
+        .execute(&fixture.pool)
+        .await
+        .expect("drop a partition of the class");
+    let on = connected(&fixture).await;
+    let mut kept = item(&fixture, "plain_task", b"{\"a\":1}");
+    kept.retention_class_id = class;
+    let send = SendTask::prepare(&kept, &config()).expect("prepares");
+    let mut caller = TestCallerTransaction::begin(fixture.pool.url()).await;
+
+    let refused = dispatch_caller(
+        &on,
+        SendTaskInCaller::new(send, name()),
+        &mut caller,
+        &FaultSeam::Production,
+    )
+    .await;
+    assert_eq!(
+        refused_kind(refused),
+        RefusalKind::CallerTransactionFailed {
+            cause: CallerStatementCause::Transient(TransientCode::IdRangeNotOpen),
+        }
+    );
+
+    let other = SendTask::prepare(&item(&fixture, "plain_task", b"{\"a\":1}"), &config())
+        .expect("prepares");
+    let id = other.task_run_id().uuid();
+    let written = dispatch_caller(
+        &on,
+        SendTaskInCaller::new(other, name()),
+        &mut caller,
+        &FaultSeam::Production,
+    )
+    .await;
+    assert!(written.is_ok(), "the transaction goes on: {written:?}");
+    caller.commit().await;
+    assert_eq!(count_runs(&fixture, id).await, 1);
+}
+
 #[tokio::test]
 async fn an_inline_send_of_a_limited_task_waits_in_state_7_and_takes_no_limit_lock() {
     let fixture = TaskSendFixture::new().await;
@@ -163,8 +209,8 @@ async fn an_inline_send_of_a_limited_task_waits_in_state_7_and_takes_no_limit_lo
     assert_eq!(state, 7);
 }
 
-/// The notices of a run that is due at its limit, owed in `caller`'s open
-/// transaction.
+/// The notices of a run that a worker arrives at its limit, owed in `caller`'s
+/// open transaction.
 async fn owed_arrivals(caller: &TestCallerTransaction) -> i64 {
     caller
         .client()
@@ -179,7 +225,7 @@ async fn owed_arrivals(caller: &TestCallerTransaction) -> i64 {
 }
 
 #[tokio::test]
-async fn an_inline_send_owes_the_notice_of_its_arrival_when_its_run_is_limited_and_due_at_once() {
+async fn an_inline_send_owes_the_notice_of_its_arrival_when_its_run_is_limited() {
     let fixture = TaskSendFixture::new().await;
     let on = connected(&fixture).await;
     let limited = |due: TaskSendDue| {
@@ -191,7 +237,7 @@ async fn an_inline_send_owes_the_notice_of_its_arrival_when_its_run_is_limited_a
     let later = TaskSendDue::AfterDelay(std::time::Duration::from_secs(3_600));
     for (sent, arrivals) in [
         (limited(TaskSendDue::Immediate), 1),
-        (limited(later), 0),
+        (limited(later), 1),
         (item(&fixture, "plain_task", b"{}"), 0),
     ] {
         let send = SendTask::prepare(&sent, &config()).expect("prepares");

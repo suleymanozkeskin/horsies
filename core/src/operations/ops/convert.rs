@@ -104,7 +104,7 @@ fn history_failure(error: HistoryError, site: &CallSite) -> Failure {
     match error {
         HistoryError::Statement(failure) => database_failure(&failure, site),
         HistoryError::RowDecode(row) => row.failure(site),
-        HistoryError::Contract(_) | HistoryError::LeafLockNotHeld => defect(
+        HistoryError::ReadContract(_) | HistoryError::LeafLockNotHeld => defect(
             DefectCause::ContractBroken {
                 what: ContractDefect::HistoryReadContract,
             },

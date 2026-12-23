@@ -41,6 +41,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, execute_in, execute_unnamed_in, one_row, query_in, query_unnamed_in, roll_back,
     RowDecodeError, StatementLog,
@@ -929,9 +930,11 @@ async fn wake_runs_in(
     }
     match ids.iter().find(|run| !woken.contains(*run)) {
         None => Ok(()),
-        Some(run) => Err(BrokerError::HistoryReadContract(format!(
-            "the workflow version of run {run} has no wake-up route"
-        ))),
+        Some(run) => Err(ContractBreach::fact_missing(
+            format!("the workflow version of run {run}"),
+            "wake-up route",
+        )
+        .into()),
     }
 }
 

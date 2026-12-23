@@ -35,7 +35,7 @@ use crate::worker::executor::child_host::{
     child_mode, run_child_host, BodyScope, BodyScopeSource, ChildApp, ChildHostFacts,
     ChildLogSetup, ChildMode, ChildStartHook, EndedAttempt, EndedSpanMaker, EndedSpanScope,
     EventHandlerSet, EventLoopWatch, HandlerChildApp, HandlerError, HandlerSpanSource,
-    HostCoreWatch, CHILD_MODE_ARGUMENT,
+    HostCoreState, HostCoreStop, HostCoreWatch, CHILD_MODE_ARGUMENT,
 };
 use crate::worker::executor::supervisor::ChildCommand;
 use crate::worker::from_manifest::AppCodec;
@@ -50,10 +50,14 @@ use crate::workflow_engine::graph_runtime::{
 use std::collections::BTreeMap;
 
 pub(super) mod app_relay_bodies;
+pub(super) mod left_call_bodies;
 pub(super) mod loss_bodies;
+pub(crate) mod parity_app;
 pub(super) mod relay_bodies;
 pub(super) mod segment_bodies;
+pub(super) mod step_bodies;
 pub(super) mod timer_bodies;
+pub(super) mod walk_bodies;
 
 /// The exact name of the test that serves as the core test child.
 const CHILD_TEST: &str =
@@ -161,6 +165,37 @@ pub(super) fn next_boot_still_fails(pid_directory: &Path) -> bool {
     pid_directory.join(BOOT_FAILURE_FLAG).exists()
 }
 
+/// The name of the flag in the pid directory of a core test child that stops
+/// the host core of the child.
+const HOST_CORE_STOP_FLAG: &str = "host-core-stopped";
+
+/// Stops the host core of every core test child of `pid_directory`, now and
+/// later: the next run that a child takes meets the stopped core, and the child
+/// reports a failure of its worker code and ends itself.
+pub(super) fn stop_the_host_core_of_the_children(pid_directory: &Path) {
+    std::fs::write(pid_directory.join(HOST_CORE_STOP_FLAG), b"").expect("write the core stop flag");
+}
+
+/// The host core of this child: it runs until its pid directory holds the flag
+/// of [`stop_the_host_core_of_the_children`].
+fn host_core() -> HostCoreWatch {
+    let arguments: Vec<OsString> = std::env::args_os().collect();
+    let Some(at) = arguments
+        .iter()
+        .position(|argument| argument == PID_DIRECTORY_ARGUMENT)
+    else {
+        panic!("a core test child is started with its pid directory");
+    };
+    let flag = PathBuf::from(&arguments[at + 1]).join(HOST_CORE_STOP_FLAG);
+    HostCoreWatch::Host(Arc::new(move || match flag.exists() {
+        true => HostCoreState::Stopped(HostCoreStop {
+            subject: "the core of the test child".to_owned(),
+            cause: "its test stopped it".to_owned(),
+        }),
+        false => HostCoreState::Running,
+    }))
+}
+
 /// In child mode: serves the worker that started this process with the
 /// test app, then exits with the code of the child host. In a run of the
 /// test suite: does nothing.
@@ -175,6 +210,7 @@ fn the_core_test_child_serves_its_worker_in_child_mode() {
     };
     record_pid(&arguments);
     fail_boot_when_flagged(&arguments);
+    let _sites = crate::db::statement_sites::watch_in_child(&pid_directory_of(&arguments));
     let program = arguments[0].clone();
     let child_arguments = std::iter::once(program).chain(arguments[at..].iter().cloned());
     let exit = match child_mode(child_arguments) {
@@ -185,15 +221,20 @@ fn the_core_test_child_serves_its_worker_in_child_mode() {
     std::process::exit(exit.exit_code());
 }
 
-/// Records the pid of this child in the directory that its arguments name.
-fn record_pid(arguments: &[OsString]) {
+/// The directory that the arguments of a core test child name.
+fn pid_directory_of(arguments: &[OsString]) -> PathBuf {
     let Some(at) = arguments
         .iter()
         .position(|argument| argument == PID_DIRECTORY_ARGUMENT)
     else {
         panic!("a core test child is started with its pid directory");
     };
-    let directory = PathBuf::from(&arguments[at + 1]);
+    PathBuf::from(&arguments[at + 1])
+}
+
+/// Records the pid of this child in the directory that its arguments name.
+fn record_pid(arguments: &[OsString]) {
+    let directory = pid_directory_of(arguments);
     let file = directory.join(format!("{}.pid", std::process::id()));
     std::fs::write(file, b"").expect("the child records its pid");
 }
@@ -201,13 +242,7 @@ fn record_pid(arguments: &[OsString]) {
 /// Ends this child before its ready frame when its pid directory holds the
 /// boot failure flag, which it removes first ([`fail_the_next_boot`]).
 fn fail_boot_when_flagged(arguments: &[OsString]) {
-    let Some(at) = arguments
-        .iter()
-        .position(|argument| argument == PID_DIRECTORY_ARGUMENT)
-    else {
-        panic!("a core test child is started with its pid directory");
-    };
-    let flag = PathBuf::from(&arguments[at + 1]).join(BOOT_FAILURE_FLAG);
+    let flag = pid_directory_of(arguments).join(BOOT_FAILURE_FLAG);
     if std::fs::remove_file(flag).is_ok() {
         std::process::exit(BOOT_FAILURE_EXIT_CODE);
     }
@@ -232,6 +267,47 @@ fn test_app() -> ChildApp {
             )
             .expect("the task registers");
     }
+    let mut workflows = test_flows();
+    loss_bodies::register(&mut registry, &mut workflows);
+    app_relay_bodies::register(&mut registry, &mut workflows);
+    relay_bodies::register(&mut registry);
+    left_call_bodies::register(&mut registry);
+    timer_bodies::register(&mut registry, &mut workflows);
+    segment_bodies::register(&mut registry, &mut workflows);
+    let mut database_steps = BTreeMap::new();
+    step_bodies::register(&mut database_steps, &mut workflows);
+    parity_app::register(&mut registry, &mut database_steps, &mut workflows);
+    walk_bodies::register(&mut workflows);
+    let code = AppCode::new(AppCodeParts {
+        tasks: registry,
+        database_steps,
+        workflows,
+        value_types: BTreeMap::new(),
+        child_start: ChildStartHook::NoHook,
+        codec: AppCodec::PlainValues,
+    });
+    ChildApp {
+        code,
+        host: ChildHostFacts {
+            hostname: "core-test-child".to_owned(),
+            log_setup: ChildLogSetup::NoSetup,
+            body_scope: BodyScopeSource::Scope(BodyScope::NoScope),
+            handler_child: HandlerChildApp {
+                handlers: recording_handlers(),
+                start_hook: ChildStartHook::NoHook,
+                ended_spans: HandlerSpanSource::Scope(EndedSpanScope::MakeSpans(Arc::new(
+                    RecordingSpanMaker,
+                ))),
+            },
+            event_loop: EventLoopWatch::RuntimeOnly,
+            exit: ProcessExit::Standard,
+            host_core: host_core(),
+        },
+    }
+}
+
+/// The workflows of the core test child that need no task of their own module.
+fn test_flows() -> WorkflowCode {
     let mut workflows = WorkflowCode::new();
     let bodies = [
         (DURABLE_FLOW, durable_flow()),
@@ -254,37 +330,7 @@ fn test_app() -> ChildApp {
     workflows
         .register_graph(&test_key(GRAPH_FLOW), Arc::new(fan_in_graph))
         .expect("the graph registers");
-    loss_bodies::register(&mut registry, &mut workflows);
-    app_relay_bodies::register(&mut registry, &mut workflows);
-    relay_bodies::register(&mut registry);
-    timer_bodies::register(&mut registry, &mut workflows);
-    segment_bodies::register(&mut registry, &mut workflows);
-    let code = AppCode::new(AppCodeParts {
-        tasks: registry,
-        database_steps: BTreeMap::new(),
-        workflows,
-        value_types: BTreeMap::new(),
-        child_start: ChildStartHook::NoHook,
-        codec: AppCodec::PlainValues,
-    });
-    ChildApp {
-        code,
-        host: ChildHostFacts {
-            hostname: "core-test-child".to_owned(),
-            log_setup: ChildLogSetup::NoSetup,
-            body_scope: BodyScopeSource::Scope(BodyScope::NoScope),
-            handler_child: HandlerChildApp {
-                handlers: recording_handlers(),
-                start_hook: ChildStartHook::NoHook,
-                ended_spans: HandlerSpanSource::Scope(EndedSpanScope::MakeSpans(Arc::new(
-                    RecordingSpanMaker,
-                ))),
-            },
-            event_loop: EventLoopWatch::RuntimeOnly,
-            exit: ProcessExit::Standard,
-            host_core: HostCoreWatch::NoHostCore,
-        },
-    }
+    workflows
 }
 
 /// The key of version 1 of the workflow `name` in the code registry of the

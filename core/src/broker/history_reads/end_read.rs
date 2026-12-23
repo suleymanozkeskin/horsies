@@ -3,19 +3,26 @@
 //!
 //! 1. The live probe: the run is in the attempt queue, with its definition
 //!    name from the same statement.
-//! 2. The end probe of the leaf of each candidate class: the end row joined
-//!    with the task run row and the definition name. A leaf that does not
-//!    exist fails only its own statement.
+//! 2. The end probe of the leaf of each candidate class: the end row, and the
+//!    task run row with the definition name, each if the class holds it. A
+//!    leaf that does not exist fails only its own statement.
 //!
 //! The two statements need no common snapshot: a run leaves the attempt queue
 //! and gains its end row in one transaction, so a run that the first
 //! statement does not find live and that has ended shows its end to the
-//! second one. A run that is neither live nor ended is absent, and the
-//! absence is classified from the partition ranges as the readers of a run
-//! classify it.
+//! second one.
+//!
+//! A run that has its row and no end is open, also when the first statement
+//! did not find it: the task run of an inline or a database step runs inside a
+//! wake-up of its workflow run and never has an entry in the attempt queue.
+//! The state read ([`read_task_run_detail`]) gives its live attempt, in a
+//! transaction of its own.
+//!
+//! A run with no row is absent, and the absence is classified from the
+//! partition ranges as the readers of a run classify it.
 //!
 //! The classes to probe come from the pool's cache of retention classes. When
-//! the cached list of the family holds no end of the run, the family is read
+//! the cached list of the family holds no row of the run, the family is read
 //! again before the run is called absent: a class that was written after the
 //! cache was filled holds the run.
 
@@ -37,20 +44,21 @@ use super::step_values::{
 };
 use super::{
     classify_absent_task_run_on, decode_col, decode_live_attempt_row, decode_task_run_end_row,
-    retention_family_of_task_run_id, TaskReadError, HISTORY_READS_CHECKOUT_TAG,
-    LOAD_FAMILY_RETENTION_CLASSES, PROBE_ATTEMPT_QUEUE_BY_ID,
+    ended_run, read_task_run_detail, retention_family_of_task_run_id, TaskReadError,
+    HISTORY_READS_CHECKOUT_TAG, LOAD_FAMILY_RETENTION_CLASSES, PROBE_ATTEMPT_QUEUE_BY_ID,
 };
 use crate::broker::claims::{is_undefined_table, load_classes_on, retention_leaf_name};
 use crate::broker::claims::{retention_meta_of, RetentionClassMeta};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_on, query_unnamed_on, StatementLog,
+    checkout_batch, column, first_row, query_on, query_unnamed_on, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RetentionFamily;
 use crate::broker::retention_class_cache::CachedClass;
 use crate::broker::value_tree_root::{owner_root_of_facts_on, TaskRunTreeFacts};
 use crate::core::history::reads::{
-    TaskAbsenceReason, TaskEndRead, TaskReadOutcome, TaskRunEndRecord,
+    TaskAbsenceReason, TaskEndRead, TaskReadOutcome, TaskRunEndRecord, TaskRunLifecycleState,
 };
 use crate::core::value_codec::{CodecRoot, ValueCodec};
 use crate::db::{CorePool, ParameterType, PooledConnection, WorkDeadline};
@@ -85,7 +93,8 @@ pub(crate) enum CheckedEndRead {
     OfAnotherDefinition { found_name: String },
 }
 
-/// The end probe of one class: the end row, the run row and the name.
+/// The end probe of one class: one row with the end row, the run row and the
+/// name. The columns of a row that the class does not hold are null.
 pub(crate) fn build_task_run_end_probe_sql(ends_leaf: &str, runs_leaf: &str) -> String {
     format!(
         "SELECT \
@@ -96,21 +105,28 @@ pub(crate) fn build_task_run_end_probe_sql(ends_leaf: &str, runs_leaf: &str) -> 
              e.error_code_id, ec.code AS error_code, e.error_message, \
              e.result, e.error_data, \
              tn.name AS task_name, t.workflow_run_id, t.rerun_root_task_run_id, t.step_seq \
-         FROM horsies.{ends_leaf} e \
+         FROM (SELECT 1) AS one_row \
+         LEFT JOIN horsies.{ends_leaf} e ON e.task_run_id = $1 AND e.retention_class_id = $2 \
          LEFT JOIN horsies.horsies_error_codes ec ON ec.error_code_id = e.error_code_id \
-         LEFT JOIN horsies.{runs_leaf} t \
-           ON t.id = e.task_run_id AND t.retention_class_id = e.retention_class_id \
-         LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
-         WHERE e.task_run_id = $1 AND e.retention_class_id = $2"
+         LEFT JOIN horsies.{runs_leaf} t ON t.id = $1 AND t.retention_class_id = $2 \
+         LEFT JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id"
     )
+}
+
+/// A run that the end probe of a class found.
+enum ProbedRun {
+    /// Its end, or the name of its other definition.
+    Answered(CheckedEndRead),
+    /// It has the expected definition and no end.
+    Open { retention_class_id: i16 },
 }
 
 /// What one probe of the end of one class found.
 enum ClassProbe {
-    /// The class holds an end of the run, or the run is of another definition.
-    Answered(CheckedEndRead),
-    /// The class holds no end row of the run.
-    NoEnd,
+    /// The class holds the run.
+    Found(ProbedRun),
+    /// The class holds no row of the run.
+    NoRow,
     /// The leaf of the class does not exist.
     MissingLeaf,
 }
@@ -161,16 +177,21 @@ pub(crate) async fn read_task_run_end_checked(
         return Ok(TaskReadOutcome::Found(live));
     }
     let mut missing_leaf_classes = HashSet::new();
-    if let Some(ended) = probe_ends(
+    let probed = probe_ends(
         &mut conn,
         &request,
         family,
         known_retention_class_id,
         &mut missing_leaf_classes,
     )
-    .await?
-    {
-        return Ok(TaskReadOutcome::Found(ended));
+    .await?;
+    match probed {
+        Some(ProbedRun::Answered(read)) => return Ok(TaskReadOutcome::Found(read)),
+        Some(ProbedRun::Open { retention_class_id }) => {
+            drop(conn);
+            return read_open_run(pool, &request, retention_class_id).await;
+        }
+        None => {}
     }
     let reason = classify_absent_task_run_on(
         &mut conn,
@@ -186,6 +207,46 @@ pub(crate) async fn read_task_run_end_checked(
         task_run_id,
         reason,
     })
+}
+
+/// The read of a run that the end probe found open: its live attempt, or the
+/// end that came after the probe. The probe checked its definition. Checks out
+/// a connection of its own: the caller holds none.
+///
+/// Errors: as [`read_task_run_detail`].
+async fn read_open_run(
+    pool: &CorePool,
+    request: &EndReadRequest<'_>,
+    retention_class_id: i16,
+) -> Result<TaskReadOutcome<CheckedEndRead>, TaskReadError> {
+    let state_read = read_task_run_detail(
+        pool,
+        request.log,
+        request.task_run_id,
+        Some(retention_class_id),
+        request.codec,
+        request.codec_root_override,
+    );
+    // Boxed: each wait holds the future of its read, and few runs need this one.
+    match Box::pin(state_read).await? {
+        TaskReadOutcome::Found(detail) => {
+            let read = match detail.state {
+                TaskRunLifecycleState::Live(state) => TaskEndRead::Pending {
+                    retention_class_id,
+                    state,
+                },
+                TaskRunLifecycleState::Ended(end) => TaskEndRead::Ended(end),
+            };
+            Ok(TaskReadOutcome::Found(CheckedEndRead::Read(read)))
+        }
+        TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        } => Ok(TaskReadOutcome::Absent {
+            task_run_id,
+            reason,
+        }),
+    }
 }
 
 /// The first statement: the run in the attempt queue, if it is there.
@@ -219,21 +280,22 @@ async fn probe_live(
     }))
 }
 
-/// The second statement, for each candidate class: the end of the run.
+/// The second statement, for each candidate class, until one holds the run.
+/// None: no class holds a row of it.
 async fn probe_ends(
     conn: &mut PooledConnection,
     request: &EndReadRequest<'_>,
     family: RetentionFamily,
     known_retention_class_id: Option<i16>,
     missing_leaf_classes: &mut HashSet<i16>,
-) -> Result<Option<CheckedEndRead>, TaskReadError> {
+) -> Result<Option<ProbedRun>, TaskReadError> {
     let candidates = candidate_classes(conn, request, family, known_retention_class_id).await?;
     let mut tried: HashSet<i16> = HashSet::with_capacity(candidates.classes.len());
     for (class_id, meta) in candidates.classes {
         tried.insert(class_id);
         match probe_class(conn, request, class_id, meta).await? {
-            ClassProbe::Answered(read) => return Ok(Some(read)),
-            ClassProbe::NoEnd => {}
+            ClassProbe::Found(run) => return Ok(Some(run)),
+            ClassProbe::NoRow => {}
             ClassProbe::MissingLeaf => {
                 missing_leaf_classes.insert(class_id);
             }
@@ -247,8 +309,8 @@ async fn probe_ends(
             continue;
         }
         match probe_class(conn, request, class_id, class.meta).await? {
-            ClassProbe::Answered(read) => return Ok(Some(read)),
-            ClassProbe::NoEnd => {}
+            ClassProbe::Found(run) => return Ok(Some(run)),
+            ClassProbe::NoRow => {}
             ClassProbe::MissingLeaf => {
                 missing_leaf_classes.insert(class_id);
             }
@@ -362,27 +424,35 @@ async fn probe_class(
         Err(failure) => return Err(BrokerError::from(failure).into()),
     };
     let Some(row) = first_row(rows) else {
-        return Ok(ClassProbe::NoEnd);
-    };
-    let name: Option<String> = decode_col(&row, END_PROBE_STATEMENT, "task_name")?;
-    let Some(name) = name else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "task run {task_run_id} has an end row and no row in {runs_leaf}"
-        ))
+        return Err(BrokerError::RowDecode(RowDecodeError::NoRow {
+            statement: END_PROBE_STATEMENT,
+        })
         .into());
     };
+    let ended: Option<Uuid> = decode_col(&row, END_PROBE_STATEMENT, "task_run_id")?;
+    let name: Option<String> = decode_col(&row, END_PROBE_STATEMENT, "task_name")?;
+    let name = match (name, ended) {
+        (Some(name), _) => name,
+        (None, None) => return Ok(ClassProbe::NoRow),
+        (None, Some(_)) => {
+            return Err(ContractBreach::row_missing(ended_run(task_run_id), &runs_leaf).into());
+        }
+    };
     if !request.expected.accepts(&name) {
-        return Ok(ClassProbe::Answered(CheckedEndRead::OfAnotherDefinition {
-            found_name: name,
+        let other = CheckedEndRead::OfAnotherDefinition { found_name: name };
+        return Ok(ClassProbe::Found(ProbedRun::Answered(other)));
+    }
+    if ended.is_none() {
+        return Ok(ClassProbe::Found(ProbedRun::Open {
+            retention_class_id: class_id,
         }));
     }
     let facts = tree_facts_of_end_row(&row)?;
     let codec_root = codec_root_of_end_row(conn, request, class_id, meta, facts).await?;
     let mut end = decode_task_run_end_row(&row, request.codec, codec_root)?;
     complete_step_end(conn, request, class_id, meta, facts, codec_root, &mut end).await?;
-    Ok(ClassProbe::Answered(CheckedEndRead::Read(
-        TaskEndRead::Ended(Box::new(end)),
-    )))
+    let ended = CheckedEndRead::Read(TaskEndRead::Ended(Box::new(end)));
+    Ok(ClassProbe::Found(ProbedRun::Answered(ended)))
 }
 
 /// The tree facts of the run of the end probe row `row`.

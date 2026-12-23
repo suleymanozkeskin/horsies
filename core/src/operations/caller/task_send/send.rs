@@ -202,7 +202,7 @@ impl CallerOperation for SendTaskInCaller {
         Box::pin(async move {
             let prelude = prelude_site(CallName::Send);
             let site = caller_site(CallName::Send);
-            let mut run = CallerRun::new(caller);
+            let mut run = CallerRun::of_client(caller, on);
             match &self.source {
                 SendSource::Prepared(send) => {
                     let item = send.prepared();
@@ -344,7 +344,7 @@ impl CallerOperation for SendTaskBatchInCaller {
         Box::pin(async move {
             let prelude = prelude_site(CallName::SendBatch);
             let site = caller_site(CallName::SendBatch);
-            let mut run = CallerRun::new(caller);
+            let mut run = CallerRun::of_client(caller, on);
             match &self.source {
                 BatchSource::Prepared(batch) => {
                     let batch = batch.prepared();

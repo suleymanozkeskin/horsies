@@ -85,7 +85,6 @@ web = [
     "dep:async-trait",
     "dep:axum",
     "dep:form_urlencoded",
-    "dep:http",
     "dep:include_dir",
     "dep:mime_guess",
     "dep:percent-encoding",
@@ -104,8 +103,10 @@ hyper = { version = "1", optional = true, features = ["server", "http1"] }
 hyper-util = { version = "0.1", optional = true, features = ["tokio", "server", "service", "http1"] }
 # The HTTP types of the public `web` API (`web::{HeaderName, HeaderValue,
 # Method, StatusCode}`): axum re-exports the same types, and stays internal
-# to the router of the handler. `web::Bytes` comes from `bytes` below.
-http = { version = "1", optional = true }
+# to the router of the handler. `web::Bytes` comes from `bytes` below. The
+# check reads an OTLP trace endpoint with the URI type of this crate, as the
+# exporter does. opentelemetry-otlp depends on it already.
+http = "1"
 form_urlencoded = { version = "1", optional = true }
 include_dir = { version = "0.7", optional = true }
 mime_guess = { version = "2", optional = true }

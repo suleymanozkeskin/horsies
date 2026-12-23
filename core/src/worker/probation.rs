@@ -120,6 +120,19 @@ pub struct ChildOccupantFacts {
     pub own_timeout_passed: bool,
 }
 
+/// What held the event loop of a child that was killed because its loop did
+/// not turn.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockedLoopCulprit {
+    /// This task run, or the wake-up of this workflow run. It is not always an
+    /// occupant of the exit: a run whose body had returned, or whose claim was
+    /// lost, has an end of its own. Every occupant of the exit but the culprit
+    /// is its neighbour.
+    Named(Uuid),
+    /// The child named no run in flight: the kill is an unexplained death.
+    Unknown,
+}
+
 /// Cause of a child process exit or kill fed into [`classify_child_exit`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChildExitTrigger {
@@ -127,7 +140,7 @@ pub enum ChildExitTrigger {
     UnexpectedDeath { exit_facts: ExitFacts },
     /// Blocked event loop kill on a shared async child.
     BlockedEventLoop {
-        culprit: Option<Uuid>,
+        culprit: BlockedLoopCulprit,
         exit_facts: ExitFacts,
     },
     /// Draining child kill (only stuck occupants remained, or `max_drain_time` elapsed).
@@ -272,7 +285,7 @@ pub fn classify_child_exit(
     trigger: ChildExitTrigger,
     occupants: &[ChildOccupantFacts],
 ) -> ChildExitClassification {
-    let scope = ExitScope::of(trigger, occupants, &[]);
+    let scope = ExitScope::of(occupants, &[]);
     classify_attempts_in(scope, execution_mode, occupants_done, trigger, occupants)
 }
 
@@ -285,19 +298,12 @@ pub struct ExitScope {
     pub occupants: usize,
     /// The occupants of the exit that were not stuck, of both kinds.
     pub non_stuck: usize,
-    /// Whether the culprit that a blocked event loop names is an occupant
-    /// of the exit, of either kind.
-    pub culprit_in_exit: bool,
 }
 
 impl ExitScope {
-    /// The scope of an exit by `trigger` whose occupants are `attempts` and
-    /// `wake_ups`. Pure.
-    pub fn of(
-        trigger: ChildExitTrigger,
-        attempts: &[ChildOccupantFacts],
-        wake_ups: &[WakeUpOccupantFacts],
-    ) -> Self {
+    /// The scope of an exit whose occupants are `attempts` and `wake_ups`.
+    /// Pure.
+    pub fn of(attempts: &[ChildOccupantFacts], wake_ups: &[WakeUpOccupantFacts]) -> Self {
         let non_stuck = attempts
             .iter()
             .filter(|occupant| !occupant.is_stuck)
@@ -308,29 +314,9 @@ impl ExitScope {
                     .filter(|occupant| !occupant.is_stuck)
                     .count(),
             );
-        let culprit_in_exit = match trigger {
-            ChildExitTrigger::BlockedEventLoop {
-                culprit: Some(culprit),
-                ..
-            } => {
-                attempts
-                    .iter()
-                    .any(|occupant| occupant.task_run_id == culprit)
-                    || wake_ups
-                        .iter()
-                        .any(|occupant| occupant.workflow_run_id == culprit)
-            }
-            ChildExitTrigger::BlockedEventLoop { culprit: None, .. }
-            | ChildExitTrigger::UnexpectedDeath { .. }
-            | ChildExitTrigger::SeatLeaseExpired { .. }
-            | ChildExitTrigger::WorkerShutdown { .. }
-            | ChildExitTrigger::SeatDefect { .. }
-            | ChildExitTrigger::DrainingKill { .. } => false,
-        };
         Self {
             occupants: attempts.len().saturating_add(wake_ups.len()),
             non_stuck,
-            culprit_in_exit,
         }
     }
 
@@ -361,8 +347,8 @@ pub struct MixedExitClassification {
 /// task attempts and wake-ups, by the rules of [`classify_child_exit`] and
 /// the wake-up rules over the occupants of both kinds: an
 /// unexplained death of 2 or more non-stuck occupants makes every one of
-/// them a suspect with one incident; a blocked loop names its culprit among
-/// both kinds, and every other occupant is its neighbour. Pure.
+/// them a suspect with one incident; a blocked loop names its culprit of
+/// either kind, and every other occupant is its neighbour. Pure.
 pub fn classify_child_exit_with_wake_ups(
     execution_mode: ExecutionMode,
     occupants_done: u64,
@@ -370,7 +356,7 @@ pub fn classify_child_exit_with_wake_ups(
     attempts: &[ChildOccupantFacts],
     wake_ups: &[WakeUpOccupantFacts],
 ) -> MixedExitClassification {
-    let scope = ExitScope::of(trigger, attempts, wake_ups);
+    let scope = ExitScope::of(attempts, wake_ups);
     let of_attempts =
         classify_attempts_in(scope, execution_mode, occupants_done, trigger, attempts);
     let of_wake_ups =
@@ -454,9 +440,9 @@ fn classify_attempts_in(
             }
         }
         ChildExitTrigger::BlockedEventLoop {
-            culprit: Some(culprit_id),
+            culprit: BlockedLoopCulprit::Named(culprit_id),
             exit_facts,
-        } if scope.culprit_in_exit => {
+        } => {
             let verdicts = occupants
                 .iter()
                 .map(|occ| {
@@ -482,7 +468,7 @@ fn classify_attempts_in(
             }
         }
         ChildExitTrigger::BlockedEventLoop {
-            culprit: _,
+            culprit: BlockedLoopCulprit::Unknown,
             exit_facts,
         }
         | ChildExitTrigger::UnexpectedDeath { exit_facts } => {
@@ -943,9 +929,9 @@ fn classify_wake_ups_in(
             }
         }
         ChildExitTrigger::BlockedEventLoop {
-            culprit: Some(culprit_id),
+            culprit: BlockedLoopCulprit::Named(culprit_id),
             exit_facts,
-        } if scope.culprit_in_exit => {
+        } => {
             let verdicts = occupants
                 .iter()
                 .map(|occ| {
@@ -981,7 +967,7 @@ fn classify_wake_ups_in(
             }
         }
         ChildExitTrigger::BlockedEventLoop {
-            culprit: _,
+            culprit: BlockedLoopCulprit::Unknown,
             exit_facts,
         }
         | ChildExitTrigger::UnexpectedDeath { exit_facts } => classify_unexplained_wake_up_death(
@@ -1228,7 +1214,7 @@ mod tests {
         assert_eq!(alone.incident, None);
 
         let blocked = ChildExitTrigger::BlockedEventLoop {
-            culprit: Some(Uuid::from_u128(1)),
+            culprit: BlockedLoopCulprit::Named(Uuid::from_u128(1)),
             exit_facts: sigkill,
         };
         let mixed = classify_child_exit_with_wake_ups(
@@ -1247,6 +1233,54 @@ mod tests {
             SeatEndCode::KilledAsNeighbourOfBlockedLoop
         );
         assert_eq!(mixed.incident, None);
+    }
+
+    /// The run that held the blocked loop has an end of its own, so it is no
+    /// occupant of the exit. The child named it, so the culprit is known: the
+    /// attempts and the wake-ups beside it are its neighbours, with no blame,
+    /// no suspect count and no incident. Only an unknown culprit makes them
+    /// suspects.
+    #[test]
+    fn the_neighbours_of_a_named_culprit_with_an_end_of_its_own_are_no_suspects() {
+        let sigkill = ExitFacts::new(ChildProcessExitKind::OsSignal, Some(9)).unwrap();
+        let attempts = [sample_occ(2, 10, "task", 0)];
+        let wake_ups = [sample_wake_up(3)];
+        let exit_by = |culprit| {
+            classify_child_exit_with_wake_ups(
+                ExecutionMode::SharedAsync,
+                1,
+                ChildExitTrigger::BlockedEventLoop {
+                    culprit,
+                    exit_facts: sigkill,
+                },
+                &attempts,
+                &wake_ups,
+            )
+        };
+
+        let named = exit_by(BlockedLoopCulprit::Named(Uuid::from_u128(1)));
+        assert_eq!(
+            named.attempts[0].seat_end,
+            SeatEndCode::KilledAsNeighbourOfBlockedLoop,
+            "the attempt beside the named culprit"
+        );
+        assert_eq!(
+            named.wake_ups[0].seat_end,
+            SeatEndCode::KilledAsNeighbourOfBlockedLoop,
+            "the wake-up beside the named culprit"
+        );
+        assert!(!named.attempts[0].blamed && !named.wake_ups[0].blamed);
+        assert_eq!(named.incident, None);
+
+        let unknown = exit_by(BlockedLoopCulprit::Unknown);
+        assert_eq!(
+            (unknown.attempts[0].seat_end, unknown.wake_ups[0].seat_end),
+            (
+                SeatEndCode::LostWithSharedChildProcess,
+                SeatEndCode::LostWithSharedChildProcess
+            )
+        );
+        assert!(unknown.incident.is_some());
     }
 
     /// An occupant that ran beside a stuck occupant was not alone when their
@@ -1422,7 +1456,7 @@ mod tests {
             ExecutionMode::SharedAsync,
             2,
             ChildExitTrigger::BlockedEventLoop {
-                culprit: Some(culprit.task_run_id),
+                culprit: BlockedLoopCulprit::Named(culprit.task_run_id),
                 exit_facts: sigkill,
             },
             &[culprit, innocent, timed_out_neighbour],

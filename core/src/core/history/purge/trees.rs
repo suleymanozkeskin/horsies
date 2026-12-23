@@ -128,6 +128,23 @@ impl TreeMembers {
     }
 }
 
+/// The bounds of half of `batch`, or `None` when `batch` holds one workflow run
+/// and one task run at most. Pure.
+pub(super) fn half_of_batch(batch: &[DeleteUnit]) -> Option<BatchLimits> {
+    let trees = batch.len();
+    let workflow_runs: usize = batch.iter().map(|unit| unit.workflow_run_ids.len()).sum();
+    let task_runs: usize = batch.iter().map(|unit| unit.task_run_ids.len()).sum();
+    if trees <= 1 && workflow_runs <= 1 && task_runs <= 1 {
+        return None;
+    }
+    let half = |count: usize| NonZeroUsize::new(count / 2).unwrap_or(NonZeroUsize::MIN);
+    Some(BatchLimits {
+        trees: half(trees),
+        workflow_runs: half(workflow_runs),
+        task_runs: half(task_runs),
+    })
+}
+
 /// Packs eligible trees into batches, in order. A tree that fits goes into
 /// the current batch while the batch stays inside its bounds; a tree that
 /// does not fit one transaction goes alone, chunk by chunk, each chunk in
@@ -253,6 +270,28 @@ mod tests {
             assert!(unit.workflow_run_ids.len() <= 3);
             assert!(unit.task_run_ids.len() <= 4);
         }
+    }
+
+    /// Each half is smaller than its batch, so repeated halves of any batch end
+    /// at units of one workflow run and one task run.
+    #[test]
+    fn repeated_halves_of_a_batch_end_at_one_run() {
+        let trees = vec![tree(3, 9), tree(1, 0)];
+        let mut bounds = limits(64, 256, 2_048);
+        for _halving in 0..12 {
+            let batches = pack_batches(&trees, bounds);
+            let first = batches.first().expect("a batch");
+            match half_of_batch(first) {
+                Some(half) => bounds = half,
+                None => {
+                    assert_eq!(first.len(), 1);
+                    assert!(first[0].workflow_run_ids.len() <= 1);
+                    assert!(first[0].task_run_ids.len() <= 1);
+                    return;
+                }
+            }
+        }
+        panic!("the batch did not shrink to one run: {bounds:?}");
     }
 
     #[test]

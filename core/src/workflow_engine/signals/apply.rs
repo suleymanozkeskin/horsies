@@ -14,6 +14,7 @@
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     column, first_row, query_in, query_on, query_unnamed_in, RowDecodeError, StatementLog,
 };
@@ -125,6 +126,25 @@ struct LockedTarget {
     facts: TargetRunFacts,
 }
 
+/// The count of buffered signals that the row of a signal stores: only a buffered
+/// signal has one. Pure.
+///
+/// Errors: a count that the column does not hold.
+fn stored_buffered_count(
+    delivery: SignalDelivery,
+    buffered: u32,
+) -> Result<Option<i16>, BrokerError> {
+    match delivery {
+        SignalDelivery::Delivered => Ok(None),
+        SignalDelivery::Buffered => i16::try_from(buffered).map(Some).map_err(|_| {
+            BrokerError::RowDecode(RowDecodeError::Shape {
+                statement: "signals_insert_signal_with_feed",
+                reason: format!("buffered signal count {buffered} does not fit smallint"),
+            })
+        }),
+    }
+}
+
 /// Applies one prepared signal. The caller holds the target's lock X and owns
 /// the transaction: it commits a [`SignalApplyOutcome::Written`] and rolls back
 /// every other outcome (this function wrote nothing for them).
@@ -157,7 +177,8 @@ pub(crate) async fn apply_signal_locked_in_tx(
             signal_name_id: name.map(|declared| declared.signal_name_id),
         });
     }
-    if let Some(refusal) = refusal_by_state(target.facts.state, target.facts.ended_at)? {
+    let run = prepared.target.workflow_run_id;
+    if let Some(refusal) = refusal_by_state(run, target.facts.state, target.facts.ended_at)? {
         return Ok(SignalApplyOutcome::Refused(refusal));
     }
     let Some(name) = name else {
@@ -172,20 +193,11 @@ pub(crate) async fn apply_signal_locked_in_tx(
             Ok(decided) => decided,
             Err(refusal) => return Ok(SignalApplyOutcome::Refused(refusal)),
         };
-    let buffered_count = match delivery {
-        SignalDelivery::Buffered => Some(i16::try_from(buffered).map_err(|_| {
-            BrokerError::RowDecode(RowDecodeError::Shape {
-                statement: "signals_insert_signal_with_feed",
-                reason: format!("buffered signal count {buffered} does not fit smallint"),
-            })
-        })?),
-        SignalDelivery::Delivered => None,
-    };
     let row = NewSignalRow {
         prepared,
         signal_name_id: name.signal_name_id,
         delivery,
-        buffered_count,
+        buffered_count: stored_buffered_count(delivery, buffered)?,
         encoded: &encoded,
         end_window: target.facts.end_window,
     };
@@ -230,13 +242,15 @@ async fn read_locked_target(
     }
 }
 
-/// The refusal of a send that the run's state gives (no dedup row was found).
+/// The refusal of a send that the state of the run `workflow_run_id` gives (no
+/// dedup row was found). Pure.
 ///
 /// Errors: an ended run that stores no end time is a broken row.
 fn refusal_by_state(
+    workflow_run_id: Uuid,
     state: WorkflowRunState,
     ended_at: Option<DateTime<Utc>>,
-) -> Result<Option<SignalRefusal>, SignalSendError> {
+) -> Result<Option<SignalRefusal>, ContractBreach> {
     let refusal = match state {
         // A paused or quarantined run accepts signals: its waits resolve after
         // a resume or an unblock.
@@ -252,9 +266,10 @@ fn refusal_by_state(
         | WorkflowRunState::Cancelled
         | WorkflowRunState::Expired => {
             let (Some(end), Some(ended_at)) = (state.end_kind(), ended_at) else {
-                return Err(SignalSendError::Broker(BrokerError::HistoryReadContract(
-                    format!("a workflow run in the ended state {state:?} stores no end time"),
-                )));
+                return Err(ContractBreach::fact_missing(
+                    format!("workflow run {workflow_run_id} in the ended state {state:?}"),
+                    "end time",
+                ));
             };
             Some(SignalRefusal::RunEnded { end, ended_at })
         }

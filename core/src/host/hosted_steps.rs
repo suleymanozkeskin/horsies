@@ -464,7 +464,7 @@ pub(crate) async fn run_hosted_database_step(
         }
     };
     let target = DatabaseStepTarget {
-        pool: context.pool(),
+        pool: context.step_pool(),
         app_database: hosted.database_app.clone(),
         ids: hosted.app_facts.build_facts().ids,
     };

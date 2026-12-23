@@ -136,6 +136,7 @@ pub(crate) fn config_problems(
         defs,
         &mut found,
     );
+    config::telemetry_problems(config, &mut found);
     let built = ConfigUnderCheck {
         connect,
         app_databases,

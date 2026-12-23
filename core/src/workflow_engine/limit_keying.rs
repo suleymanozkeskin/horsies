@@ -22,7 +22,7 @@
 
 use uuid::Uuid;
 
-use crate::broker::error::BrokerError;
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::registries::RunLimitScope;
 use crate::core::history::enqueue::RunLimitKeying;
 use crate::core::history::identity::keys::{creating_run_limit_key_digest, whole_limit_key_digest};
@@ -62,8 +62,7 @@ impl<'a> TargetRunLimit<'a> {
     /// The run limit of the target `subject` from its registry columns, or
     /// `None` for a target that names no limit. Pure.
     ///
-    /// Errors: [`BrokerError::HistoryReadContract`] naming the subject and the
-    /// limit when a limit id comes without its scope or its name, with an
+    /// Errors: a limit id that comes without its scope or its name, with an
     /// unknown scope, or with scope 2 and no key field: the CHECK
     /// `horsies_task_names_run_limit_shape` (and its workflow version twin),
     /// the foreign key to `horsies_run_limits (run_limit_id, scope)`, the
@@ -72,32 +71,24 @@ impl<'a> TargetRunLimit<'a> {
     pub(crate) fn of_columns(
         subject: &str,
         columns: RegisteredLimitColumns<'a>,
-    ) -> Result<Option<Self>, BrokerError> {
+    ) -> Result<Option<Self>, ContractBreach> {
         let Some(run_limit_id) = columns.run_limit_id else {
             return Ok(None);
         };
-        let contract = |what: &str| {
-            BrokerError::HistoryReadContract(format!(
-                "run limit {run_limit_id} of {subject} {what}"
-            ))
-        };
-        let Some(scope_code) = columns.scope else {
-            return Err(contract("has no scope"));
-        };
+        let limit = || format!("run limit {run_limit_id} of {subject}");
+        let missing = |fact: &str| ContractBreach::fact_missing(limit(), fact);
+        let scope_code = columns.scope.ok_or_else(|| missing("scope"))?;
         let scope = RunLimitScope::from_i16(scope_code)
-            .map_err(|_| contract(&format!("has the unknown scope {scope_code}")))?;
-        let Some(limit_name) = columns.name else {
-            return Err(contract("has no name"));
-        };
+            .map_err(|_| ContractBreach::outside_its_set(limit(), "scope", scope_code))?;
+        let limit_name = columns.name.ok_or_else(|| missing("name"))?;
         let keying = match scope {
             RunLimitScope::WholeLimit => LimitKeying::WholeLimit,
             RunLimitScope::CreatingRun => LimitKeying::CreatingRun,
-            RunLimitScope::InputField => {
-                let Some(key_field) = columns.key_field else {
-                    return Err(contract("is keyed by an input field and has no key field"));
-                };
-                LimitKeying::InputField { key_field }
-            }
+            RunLimitScope::InputField => LimitKeying::InputField {
+                key_field: columns
+                    .key_field
+                    .ok_or_else(|| missing("key field, and it is keyed by an input field"))?,
+            },
         };
         Ok(Some(Self {
             run_limit_id,
@@ -139,7 +130,7 @@ impl RegisteredRunLimit {
     pub(crate) fn of_columns(
         subject: &str,
         columns: RegisteredLimitColumns<'_>,
-    ) -> Result<Option<Self>, BrokerError> {
+    ) -> Result<Option<Self>, ContractBreach> {
         let Some(target) = TargetRunLimit::of_columns(subject, columns)? else {
             return Ok(None);
         };

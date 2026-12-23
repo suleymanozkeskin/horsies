@@ -312,6 +312,7 @@ async fn a_wire_health_read_answers_the_workers_and_each_of_the_seven_checks() {
             "FEED_SEQUENCER_LAG",
             "PINNED_RANGES",
             "ENDING_RUNS",
+            "UNSERVED_ROUTES",
         ]
     );
     let workers = &report["workers"];

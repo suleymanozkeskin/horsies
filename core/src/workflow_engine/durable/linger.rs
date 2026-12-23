@@ -58,7 +58,8 @@ use chrono::{DateTime, Utc};
 use tokio_postgres::types::FromSql;
 
 use crate::broker::claims::is_undefined_table;
-use crate::broker::core_rows::{checkout_batch, query_unnamed_on, StatementLog};
+use crate::broker::contract_breach::ContractBreach;
+use crate::broker::core_rows::{checkout_batch, query_unnamed_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::core::lifecycle::AttemptQueueState;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
@@ -278,19 +279,22 @@ pub(super) async fn read_linger(
         Err(failure) => return Err(BrokerError::from(failure)),
     };
     let Some(row) = rows.first() else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "the linger reading of workflow run {} returned no row",
-            begun.workflow_run_id
-        )));
+        return Err(ContractBreach::impossible(
+            format!(
+                "the linger reading of workflow run {}",
+                begun.workflow_run_id
+            ),
+            "it answered no row",
+        )
+        .into());
     };
-    reading_of_row(row)
+    Ok(reading_of_row(row)?)
 }
 
-/// The linger reading of the one row of the linger statement.
+/// The linger reading of the one row of the linger statement. Pure.
 ///
-/// Errors: [`BrokerError::HistoryReadContract`] for a column that is not
-/// readable.
-fn reading_of_row(row: &Row) -> Result<LingerReading, BrokerError> {
+/// Errors: a column does not decode.
+fn reading_of_row(row: &Row) -> Result<LingerReading, RowDecodeError> {
     Ok(linger_of(
         column_of(row, "has_inbox_items")?,
         column_of(row, "open_awaited")?,
@@ -299,18 +303,17 @@ fn reading_of_row(row: &Row) -> Result<LingerReading, BrokerError> {
     ))
 }
 
-/// The column `column` of the row of the linger statement.
+/// The column `column` of the row of the linger statement. Pure.
 ///
-/// Errors: [`BrokerError::HistoryReadContract`] for a column that is not
-/// readable.
+/// Errors: the column does not decode.
 fn column_of<'row, T: FromSql<'row>>(
     row: &'row Row,
     column: &'static str,
-) -> Result<T, BrokerError> {
-    row.try_get(column).map_err(|cause| {
-        BrokerError::HistoryReadContract(format!(
-            "{READ_LINGER}: column {column} is not readable: {cause}"
-        ))
+) -> Result<T, RowDecodeError> {
+    row.try_get(column).map_err(|cause| RowDecodeError::Column {
+        statement: READ_LINGER,
+        column,
+        cause,
     })
 }
 

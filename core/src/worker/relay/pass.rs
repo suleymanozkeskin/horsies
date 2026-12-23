@@ -2,40 +2,42 @@
 //! the end of each command of every kind (1 to 8).
 //!
 //! Each command runs in its own engine transaction, on its own checkout, with
-//! the deadline of one unit of the worker parent:
-//! - an answer (applied, key replayed, refused at apply) commits the command
-//!   row in state 2 in that transaction;
-//! - a transient stop rolls back: no partition range covers an id yet, a key
-//!   moved in every try, or a retryable database failure (a lost connection,
-//!   a lock or statement timeout, a serialization failure, an exhausted
-//!   server resource). The command stays queued and the pass stops, so the
-//!   next pass takes it first again;
+//! the deadline of one unit of the worker parent, and waits at most
+//! [`RELAY_LOCK_WAIT`] for one lock. An answer (applied, key replayed, refused
+//! at apply) commits the command row in state 2 in that transaction. Every
+//! other end rolls back, the command stays queued, and the pass reports it:
+//! - a key that moved in every try;
 //! - a signal whose receiving run does not exist, while a queued command can
-//!   still make that run, rolls back too: the signal stays queued, the pass
-//!   records it in [`RelayPassReport::waiting_for_start`] and goes on;
-//! - any other failure rolls back too: the command stays queued, and the pass
-//!   records it with its command id, its step and its cause in
-//!   [`RelayPassReport::failed`] and goes on with the next command. Every later
-//!   pass tries it again and records it again, so a command never waits
-//!   unseen and never blocks the commands after it.
+//!   still make that run ([`RelayPassReport::waiting_for_start`]);
+//! - a command with a run whose id no id range holds. For an outbox row the
+//!   pass first makes the range, when its time began, and applies the row once
+//!   more ([`RelayPassReport::waiting_for_range`]);
+//! - a command that ran out of its own time: the deadline of its transaction
+//!   passed, or another session held a lock for too long
+//!   ([`RelayPassReport::ran_out_of_time`]);
+//! - any other failure of that command ([`RelayPassReport::failed`]).
 //!
-//! A pass walks its queue once, oldest first (by `queued_at`, then
-//! `command_id`): each read takes the commands after the last command the
-//! pass read, among the commands queued at or before the database time of
-//! its first read. So a pass reads each command at most once and ends: when
-//! `RELAY_BATCH` commands are answered (the bound counts answers only, so
-//! commands that stay queued never use it), at the end of the commands
-//! queued when it began, or at the first transient stop.
+//! After each of these the pass goes on behind the caller's transaction of the
+//! command, whose later calls wait for it (the `walk` module). A failure that
+//! the next command would meet too (a lost connection, an exhausted server
+//! resource) ends the pass
+//! ([`RelayPassReport::stopped_by_retryable_failure`]). The next pass goes on
+//! behind that command as well, so no command keeps the others from the relay,
+//! whatever its failure. Each walk tries and reports each queued command again,
+//! so a command never waits unseen.
+//!
+//! A pass tries at most [`RELAY_BATCH`] commands, and it reads the stop of its
+//! relay before each of them. So the stop waits for one command at most.
 //!
 //! The held commands of one caller's transaction are applied in the order of
 //! their calls, also with several relays. A pass passes over a transaction
 //! while another relay holds its oldest queued command: that relay goes on
 //! with the transaction after its commit. When it stops before the end of the
-//! transaction, the rest waits for the next pass of any relay.
+//! transaction, the rest waits for the next walk of any relay.
 //!
 //! A separate app database commits the command row on the horsies database
 //! first and deletes the outbox row after. A failed delete leaves the outbox
-//! row; the next pass finds the applied command and deletes the row without
+//! row; the next walk finds the applied command and deletes the row without
 //! applying it again.
 //!
 //! The transaction that applies an outbox row tries the relay lock of its app
@@ -54,65 +56,56 @@
 )]
 
 use std::fmt;
+use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::time::Duration;
 
-use chrono::{DateTime, Utc};
+use tokio_postgres::error::SqlState;
 use tokio_postgres::Row;
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use super::run_ranges::{apply_in_open_ranges, CommandToApply, RunsWithoutRange};
 use super::start_of_run::StartQueues;
+use super::walk::{PassCursor, PassPosition, QueueKey, RelayWalk, TriedCommand, WalkPassEnd};
 use super::{
-    apply_command_inside_locked_tx, delete_app_outbox_row, AppOutboxRow, InnerTxApplyResult,
-    OutboxApplyOutcome, RelayError, RelayLockMeeting, RelayPassReport, CLAIM_OUTBOX_COMMAND_SLOT,
-    COMPLETE_CALLER_COMMAND, LOCK_FIRST_QUEUED_CALLER_COMMAND, LOCK_NEXT_QUEUED_CALLER_COMMAND,
-    READ_EXISTING_COMMAND_STATE,
+    delete_app_outbox_row, AppOutboxRow, InnerTxApplyResult, OutboxApplyOutcome, RelayError,
+    RelayLockMeeting, RelayPassReport, CLAIM_OUTBOX_COMMAND_SLOT, COMPLETE_CALLER_COMMAND,
+    LOCK_FIRST_QUEUED_CALLER_COMMAND, LOCK_NEXT_QUEUED_CALLER_COMMAND, READ_EXISTING_COMMAND_STATE,
 };
 use crate::broker::core_rows::{
     checkout_batch, checkout_reserved, column, execute_in, first_row, one_row, query_in, query_on,
     RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::outbox::{AppOutbox, CallerCommandAnswerCode, OutboxError};
+use crate::broker::outbox::{
+    encode_refused_answer, AppOutbox, CallerCommandAnswerCode, OutboxError,
+};
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::{LOCK_NS_APP_OUTBOX_RELAY, RELAY_BATCH};
+use crate::core::history::errors::HistoryError;
+use crate::core::history::partitions::call_ranges::{make_ranges_of_runs, RangesOfRuns};
+use crate::core::length::postgres_millis_setting;
 use crate::core::value_codec::ValueCodec;
 use crate::db::{
-    BoundStatement, CorePool, DiscardReason, IsolationLevel, RollbackOutcome, Transaction,
-    TypedStatement, WorkDeadline,
+    BoundStatement, CorePool, DiscardReason, IsolationLevel, RollbackOutcome, StatementFailure,
+    Transaction, TypedStatement, WorkDeadline,
 };
 
-/// The order of a relay queue: a pass reads the commands by `queued_at`,
-/// then by `command_id`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct QueueKey {
-    pub(crate) queued_at: DateTime<Utc>,
-    pub(crate) command_id: Uuid,
-}
+/// The longest wait for one lock (`lock_timeout`) in the transaction that
+/// applies a relayed command: the lock of a workflow run whose database step is
+/// open, a limit key, a key row. Engine tuning: a longer wait holds up the
+/// commands of the other callers behind one locked run, and with a shorter one
+/// a command waits more often for the next wake of the relay. A command that
+/// meets the bound stays queued and a later walk applies it, so no value loses
+/// a call or applies it twice.
+pub(super) const RELAY_LOCK_WAIT: Duration = Duration::from_secs(2);
 
-/// How far a relay pass has read its queue.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct PassCursor {
-    /// The database time of the pass's first read: the pass reads no command
-    /// queued after it.
-    pub(crate) began_at: DateTime<Utc>,
-    /// The key of the last command the pass read.
-    pub(crate) last_read: QueueKey,
-}
-
-/// Where the next read of a relay pass starts.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum PassPosition {
-    /// The pass has read nothing: the next read takes the oldest commands.
-    Start,
-    /// The next read takes the commands after the cursor.
-    After(PassCursor),
-}
-
-/// The cursor of a pass at `position` after it read `row`, a row of
+/// The cursor of a walk at `position` after it read `row`, a row of
 /// `statement` with the columns `queued_at` and `command_id`, and `read_at`
-/// when the pass is at its start. Pure.
+/// when the walk is at its start. Pure.
 ///
 /// Errors: a column that does not decode.
 fn cursor_after(
@@ -155,16 +148,30 @@ pub struct WaitingSignal {
     pub workflow_run_id: Uuid,
 }
 
+/// A relayed command with a run whose id no id range holds. The command stays
+/// queued. The time of the run is ahead of the ranges (the clock of the caller
+/// was ahead), or another worker makes the range now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CallWithoutRange {
+    /// The caller command id.
+    pub command_id: Uuid,
+    /// The retention class of the run.
+    pub retention_class_id: i16,
+    /// The first run of the command whose id no range holds.
+    pub run_id: Uuid,
+}
+
 /// The step of a relayed command that failed, and what it left.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RelayFailedStep {
     /// The apply transaction on the horsies database did not commit: the
-    /// command stays queued (its held row in state 1, or its outbox row), and
-    /// the next pass applies it again.
+    /// command stays queued (its held row in state 1, or its outbox row) with
+    /// the later calls of its caller's transaction, and the next walk applies
+    /// them.
     Apply,
     /// The apply committed on the horsies database and the delete of the
     /// outbox row on the app database failed: the outbox row stays, and the
-    /// next pass finds the applied command and deletes the row without
+    /// next walk finds the applied command and deletes the row without
     /// applying it again.
     OutboxRowDelete,
 }
@@ -173,9 +180,12 @@ impl RelayFailedStep {
     /// What the failed step left, for a log line. Pure.
     pub const fn what_is_left(self) -> &'static str {
         match self {
-            Self::Apply => "the command stays queued and the next pass applies it again",
+            Self::Apply => {
+                "the command and the later calls of its transaction stay queued, and a later \
+                 pass applies them"
+            }
             Self::OutboxRowDelete => {
-                "the command is applied; its outbox row stays and the next pass deletes it \
+                "the command is applied; its outbox row stays, and a later pass deletes it \
                  without applying it again"
             }
         }
@@ -192,12 +202,40 @@ impl fmt::Display for RelayFailedStep {
 }
 
 impl RelayError {
-    /// Whether the failure can clear when the relay tries again: a retryable
-    /// failure of the database layer. The relay's other failures (an answer
-    /// that does not encode, a refusal type) do not clear by retrying. Pure.
+    /// Whether the command ran out of its own time: a statement waited in the
+    /// server until the deadline of its transaction or for a lock that another
+    /// session holds, the statements before it had used up the time, or the
+    /// server cancelled it (`57014`: a `statement_timeout` of the role, an
+    /// operator). The server works, so the next command does not meet this
+    /// failure. Pure.
+    pub fn ran_out_of_time(&self) -> bool {
+        match self {
+            Self::Broker(BrokerError::Statement(failure))
+            | Self::Outbox(OutboxError::Broker(BrokerError::Statement(failure)))
+            | Self::IdRange(HistoryError::Statement(failure)) => {
+                failure.waited_in_the_server()
+                    || failure.deadline_had_passed()
+                    || was_cancelled(failure)
+            }
+            Self::Broker(_)
+            | Self::Outbox(_)
+            | Self::IdRange(_)
+            | Self::ValueCodec(_)
+            | Self::RerunNotPrepared { .. } => false,
+        }
+    }
+
+    /// Whether the failure is one of the database layer that can clear when
+    /// the relay tries again. When the command did not run out of its own time
+    /// ([`Self::ran_out_of_time`]), the next command would meet the failure
+    /// too. The relay's other failures concern their command only (an answer
+    /// that does not encode, a refusal type, a codec that fails on a value).
+    /// Pure.
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Broker(error) | Self::Outbox(OutboxError::Broker(error)) => error.is_retryable(),
+            Self::IdRange(error) => error.is_retryable(),
+            Self::ValueCodec(_) | Self::RerunNotPrepared { .. } => false,
             Self::Outbox(
                 OutboxError::Send(_)
                 | OutboxError::Start(_)
@@ -221,13 +259,36 @@ impl RelayError {
     }
 }
 
+/// Whether the server cancelled the statement. Pure.
+fn was_cancelled(failure: &StatementFailure) -> bool {
+    match failure {
+        StatementFailure::StatementRefused { cause, .. } => {
+            *cause.server_error().code() == SqlState::QUERY_CANCELED
+        }
+        StatementFailure::NotSent { .. } | StatementFailure::OutcomeUnknown { .. } => false,
+    }
+}
+
 /// What the relay of one source uses besides its pools.
 #[derive(Clone, Copy)]
-struct RelayInputs<'a> {
-    log: StatementLog,
-    notice_pump: Option<&'a Arc<OpenPools>>,
+pub(crate) struct RelayInputs<'a> {
+    pub(crate) log: StatementLog,
+    /// Sends the notices that the applied commands owe. With none another drain
+    /// sends them.
+    pub(crate) notice_pump: Option<&'a Arc<OpenPools>>,
     /// The app's value codec, for the values of held signals.
-    codec: Option<&'a dyn ValueCodec>,
+    pub(crate) codec: Option<&'a dyn ValueCodec>,
+}
+
+/// What bounds one pass of a relay.
+#[derive(Clone, Copy)]
+pub(crate) struct PassLimits<'a> {
+    /// The stop of the relay. The pass reads it before each command and ends
+    /// when it is cancelled.
+    pub(crate) stop: &'a CancellationToken,
+    /// The most commands that the pass tries; more than [`RELAY_BATCH`] counts
+    /// as [`RELAY_BATCH`].
+    pub(crate) most_tries: usize,
 }
 
 /// What one command of a pass came to.
@@ -237,52 +298,107 @@ enum CommandEnd {
     /// An outbox row whose command row was already in state 2: the outbox
     /// row was deleted; nothing was applied again.
     AlreadyApplied,
-    /// The command stays queued with no failure.
+    /// The command stays queued with no failure: a key moved in every try.
     Deferred,
     /// The command is a signal that waits for the start of its run.
     WaitsForStart(WaitingSignal),
-    /// The command stays queued after a failure.
+    /// The command has a run whose id no id range holds.
+    WaitsForRange(CallWithoutRange),
+    /// A step of the command failed.
     Failed(RelayFailure),
     /// Another relay holds the relay lock of the outbox's app database: the
     /// outbox row `command_id` stays for it, and the pass ends.
     RelayLockHeld { command_id: Uuid },
 }
 
-/// Whether a pass goes on after a command.
+/// What a pass does after a command that it read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PassStep {
-    Continue,
-    Stop,
+    /// The pass goes on behind the command.
+    GoOnBehind(TriedCommand),
+    /// The pass ends, and the next pass goes on behind the command.
+    EndBehind(TriedCommand),
+    /// The pass ends at the command, which it did not try: the next pass
+    /// begins with it.
+    EndBefore,
+}
+
+/// Moves `walk` as `step` says after the command that the pass read at `read`.
+/// `Break`: the pass ends there.
+fn walk_on(walk: &mut RelayWalk, read: PassCursor, step: PassStep) -> ControlFlow<WalkPassEnd> {
+    match step {
+        PassStep::GoOnBehind(tried) => {
+            walk.go_behind(read, tried);
+            ControlFlow::Continue(())
+        }
+        PassStep::EndBehind(tried) => {
+            walk.go_behind(read, tried);
+            ControlFlow::Break(WalkPassEnd::Cut)
+        }
+        PassStep::EndBefore => ControlFlow::Break(WalkPassEnd::Cut),
+    }
 }
 
 impl RelayPassReport {
-    /// Counts `end` and says whether the pass goes on: the one rule of the
-    /// relay for every caller command kind.
+    /// Counts `end` and says what the pass does next: the one rule of the relay
+    /// for every caller command kind.
     fn record(&mut self, end: CommandEnd) -> PassStep {
-        match end {
-            CommandEnd::Answered(CallerCommandAnswerCode::Applied) => self.applied += 1,
-            CommandEnd::Answered(CallerCommandAnswerCode::KeyReplayed) => self.replayed += 1,
-            CommandEnd::Answered(CallerCommandAnswerCode::Refused) => self.refused += 1,
-            CommandEnd::AlreadyApplied => self.already_applied_cleaned += 1,
+        let tried = match end {
+            CommandEnd::Answered(CallerCommandAnswerCode::Applied) => {
+                self.applied += 1;
+                TriedCommand::Applied
+            }
+            CommandEnd::Answered(CallerCommandAnswerCode::KeyReplayed) => {
+                self.replayed += 1;
+                TriedCommand::Applied
+            }
+            CommandEnd::Answered(CallerCommandAnswerCode::Refused) => {
+                self.refused += 1;
+                TriedCommand::Applied
+            }
+            CommandEnd::AlreadyApplied => {
+                self.already_applied_cleaned += 1;
+                TriedCommand::Applied
+            }
             CommandEnd::Deferred => {
                 self.transient_deferred += 1;
-                return PassStep::Stop;
+                TriedCommand::StaysQueued
             }
-            CommandEnd::WaitsForStart(signal) => self.waiting_for_start.push(signal),
+            CommandEnd::WaitsForStart(signal) => {
+                self.waiting_for_start.push(signal);
+                TriedCommand::WaitsForItsRun
+            }
+            CommandEnd::WaitsForRange(call) => {
+                self.waiting_for_range.push(call);
+                TriedCommand::StaysQueued
+            }
             CommandEnd::RelayLockHeld { command_id } => {
                 self.relay_lock = RelayLockMeeting::HeldByAnotherRelay { command_id };
-                return PassStep::Stop;
+                return PassStep::EndBefore;
             }
-            CommandEnd::Failed(failure) => match failure.cause.is_retryable() {
-                true => {
-                    self.transient_deferred += 1;
-                    self.stopped_by_retryable_failure = Some(failure);
-                    return PassStep::Stop;
-                }
-                false => self.failed.push(failure),
-            },
+            CommandEnd::Failed(failure) => return self.record_failure(failure),
+        };
+        PassStep::GoOnBehind(tried)
+    }
+
+    /// Keeps `failure` under its cause and says what the pass does next. Only a
+    /// failure that the next command would meet too ends the pass.
+    fn record_failure(&mut self, failure: RelayFailure) -> PassStep {
+        let tried = match failure.step {
+            RelayFailedStep::Apply => TriedCommand::StaysQueued,
+            RelayFailedStep::OutboxRowDelete => TriedCommand::Applied,
+        };
+        if failure.cause.ran_out_of_time() {
+            self.ran_out_of_time.push(failure);
+            return PassStep::GoOnBehind(tried);
         }
-        PassStep::Continue
+        if failure.cause.is_retryable() {
+            self.transient_deferred += 1;
+            self.stopped_by_retryable_failure = Some(failure);
+            return PassStep::EndBehind(tried);
+        }
+        self.failed.push(failure);
+        PassStep::GoOnBehind(tried)
     }
 }
 
@@ -290,21 +406,52 @@ impl RelayPassReport {
 // Same database: the held commands
 // ---------------------------------------------------------------------------
 
-/// Relays the queued held commands of the horsies database
-/// (`horsies_caller_commands` with `applied_at IS NULL` and
+/// Runs one pass of `walk` over the queued held commands of the horsies
+/// database (`horsies_caller_commands` with `applied_at IS NULL` and
 /// `kind IN (1, 2, 3, 4, 5, 6, 7, 8)`), oldest first, one command per engine
-/// transaction, until `batch_limit` (at most [`RELAY_BATCH`]) commands are
-/// answered. A command that fails for good, and a signal that waits for its
-/// start, are reported and passed over; the pass reads each command at most
-/// once, only the commands queued when it began, and leaves a caller's
-/// transaction that another relay works on to that relay (the module's walk).
-/// `codec`: the app's value codec, for the values of held signals.
+/// transaction, within `limits`. A command that stays queued is reported, and
+/// the pass goes on behind its caller's transaction; a transaction that
+/// another relay works on is left to that relay (the module's rule). The next
+/// pass of `walk` goes on where this one ended.
 ///
 /// Errors: a failure before a command row is locked (the checkout, `BEGIN`,
 /// the lock statement or the columns of the locked row); the pass ends there.
 /// Each command that ended before it is committed or still queued; their
-/// counts and failures are not in the error, and the next pass meets each
+/// counts and failures are not in the error, and the next walk meets each
 /// queued command again.
+pub(crate) async fn relay_held_commands(
+    horsies_pool: &CorePool,
+    inputs: RelayInputs<'_>,
+    limits: PassLimits<'_>,
+    walk: &mut RelayWalk,
+) -> Result<RelayPassReport, RelayError> {
+    let mut report = RelayPassReport::default();
+    let mut end = WalkPassEnd::AtItsBound;
+    for _try in 0..limits.most_tries.min(RELAY_BATCH) {
+        if limits.stop.is_cancelled() {
+            end = WalkPassEnd::Cut;
+            break;
+        }
+        let position = walk.position();
+        let Some(read) = Box::pin(relay_next_held_command(horsies_pool, inputs, position)).await?
+        else {
+            end = WalkPassEnd::AtTheLastCommand;
+            break;
+        };
+        let step = report.record(read.end);
+        if let ControlFlow::Break(cut) = walk_on(walk, read.cursor, step) {
+            end = cut;
+            break;
+        }
+    }
+    report.next_pass = walk.end_pass(end);
+    Ok(report)
+}
+
+/// The first pass of a new walk over the held commands, which tries at most
+/// `batch_limit` commands and has no stop: the relay of the tests that read the
+/// report of one pass. Errors: as [`relay_held_commands`].
+#[cfg(test)]
 pub(crate) async fn relay_same_db_commands(
     horsies_pool: &CorePool,
     log: StatementLog,
@@ -317,25 +464,15 @@ pub(crate) async fn relay_same_db_commands(
         notice_pump,
         codec,
     };
-    let answer_bound = batch_limit.min(RELAY_BATCH);
-    let mut report = RelayPassReport::default();
-    let mut position = PassPosition::Start;
-    while report.total_processed() < answer_bound {
-        let Some(read) = Box::pin(relay_next_held_command(horsies_pool, inputs, position)).await?
-        else {
-            break;
-        };
-        position = PassPosition::After(read.cursor);
-        match report.record(read.end) {
-            PassStep::Continue => {}
-            PassStep::Stop => break,
-        }
-    }
-    Ok(report)
+    let limits = PassLimits {
+        stop: &CancellationToken::new(),
+        most_tries: batch_limit,
+    };
+    relay_held_commands(horsies_pool, inputs, limits, &mut RelayWalk::default()).await
 }
 
 /// One queued held command, locked in the relay's transaction, and the
-/// cursor of the pass after it.
+/// cursor of the walk at it.
 struct LockedCommand {
     cursor: PassCursor,
     kind: i16,
@@ -343,16 +480,16 @@ struct LockedCommand {
 }
 
 /// One held command that a pass read: how it ended, and the cursor of the
-/// pass after it.
+/// walk at it.
 struct HeldCommandRead {
     cursor: PassCursor,
     end: CommandEnd,
 }
 
-/// Locks the next queued held command of the pass at `position` and relays
-/// it. `None`: the pass read every command queued when it began.
+/// Locks the next queued held command of the walk at `position` and relays
+/// it. `None`: the walk read every command queued when it began.
 ///
-/// Errors: as [`relay_same_db_commands`]; nothing of the command was written.
+/// Errors: as [`relay_held_commands`]; nothing of the command was written.
 async fn relay_next_held_command(
     pool: &CorePool,
     inputs: RelayInputs<'_>,
@@ -376,18 +513,17 @@ async fn relay_next_held_command(
         return Ok(None);
     };
     let command_id = command.cursor.last_read.command_id;
-    let applied = Box::pin(apply_command_inside_locked_tx(
-        &mut tx,
+    let to_apply = CommandToApply {
         pool,
-        inputs.log,
-        inputs.codec,
-        StartQueues::HeldCommands,
+        log: inputs.log,
+        codec: inputs.codec,
+        start_queues: StartQueues::HeldCommands,
         command_id,
-        command.kind,
-        command.payload.as_deref(),
+        kind: command.kind,
+        payload: command.payload.as_deref(),
         deadline,
-    ))
-    .await;
+    };
+    let applied = Box::pin(apply_in_open_ranges(&mut tx, &to_apply)).await;
     let finished = finish_command(tx, inputs, command_id, applied, deadline).await;
     Ok(Some(HeldCommandRead {
         cursor: command.cursor,
@@ -396,17 +532,19 @@ async fn relay_next_held_command(
 }
 
 /// Runs the lock statement of `position` and reads the locked row's columns.
+/// The rest of the transaction waits at most [`RELAY_LOCK_WAIT`] for a lock.
 async fn lock_next_held_command(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     position: PassPosition,
     deadline: WorkDeadline,
 ) -> Result<Option<LockedCommand>, RelayError> {
+    let lock_wait = postgres_millis_setting(RELAY_LOCK_WAIT);
     let (statement, rows) = match position {
         PassPosition::Start => {
             let statement = &LOCK_FIRST_QUEUED_CALLER_COMMAND;
-            let rows = query_in(tx, log, &statement.bind().finish(), deadline).await;
-            (statement, rows)
+            let bound = statement.bind().value(&lock_wait).finish();
+            (statement, query_in(tx, log, &bound, deadline).await)
         }
         PassPosition::After(cursor) => {
             let statement = &LOCK_NEXT_QUEUED_CALLER_COMMAND;
@@ -416,6 +554,7 @@ async fn lock_next_held_command(
                 .value(&last.queued_at)
                 .value(&last.command_id)
                 .value(&cursor.began_at)
+                .value(&lock_wait)
                 .finish();
             (statement, query_in(tx, log, &bound, deadline).await)
         }
@@ -430,7 +569,9 @@ async fn lock_next_held_command(
     }))
 }
 
-/// The end of a held command from its finish. Pure.
+/// The end of a held command from its finish. The call of a held command
+/// checked the range of its runs, so its range is missing only while a worker
+/// makes the partitions of its class. Pure.
 fn held_command_end(command_id: Uuid, finished: Result<Finish, RelayError>) -> CommandEnd {
     match finished {
         Ok(Finish::Answered(code)) => CommandEnd::Answered(code),
@@ -439,6 +580,13 @@ fn held_command_end(command_id: Uuid, finished: Result<Finish, RelayError>) -> C
             command_id,
             workflow_run_id,
         }),
+        Ok(Finish::NoRange(RunsWithoutRange { first_missing, .. })) => {
+            CommandEnd::WaitsForRange(CallWithoutRange {
+                command_id,
+                retention_class_id: first_missing.retention_class_id,
+                run_id: first_missing.run_id,
+            })
+        }
         Err(cause) => CommandEnd::Failed(RelayFailure {
             command_id,
             step: RelayFailedStep::Apply,
@@ -455,12 +603,13 @@ fn held_command_end(command_id: Uuid, finished: Result<Finish, RelayError>) -> C
 enum Finish {
     /// The command row committed in state 2 with this answer.
     Answered(CallerCommandAnswerCode),
-    /// Nothing committed: the command stays queued (no partition range covers
-    /// an id yet, or a key moved in every try).
+    /// Nothing committed: the command stays queued (a key moved in every try).
     Deferred,
     /// Nothing committed: the command is a signal to a run that a queued
     /// command can still make.
     WaitsForStart { workflow_run_id: Uuid },
+    /// Nothing committed: no id range holds the id of a run of the command.
+    NoRange(RunsWithoutRange),
 }
 
 /// Commits the answer of the apply with the command row in state 2, or ends
@@ -501,6 +650,22 @@ async fn finish_command(
         }) => {
             answer.commit(tx, answer_code, &answer_detail).await?;
             Ok(Finish::Answered(answer_code))
+        }
+        // The range did not open again: its refusal is the answer.
+        Ok(InnerTxApplyResult::RangeClosed { runs: _, refusal }) => {
+            let (answer_code, answer_detail) = match encode_refused_answer(&refusal) {
+                Ok(encoded) => encoded,
+                Err(error) => {
+                    end_without_commit(tx, deadline).await;
+                    return Err(error.into());
+                }
+            };
+            answer.commit(tx, answer_code, &answer_detail).await?;
+            Ok(Finish::Answered(answer_code))
+        }
+        Ok(InnerTxApplyResult::NoRange(missing)) => {
+            end_without_commit(tx, deadline).await;
+            Ok(Finish::NoRange(missing))
         }
         Ok(InnerTxApplyResult::Transient) => {
             end_without_commit(tx, deadline).await;
@@ -574,17 +739,47 @@ async fn end_without_commit(tx: Transaction<'_>, deadline: WorkDeadline) {
 // Separate app database: the outbox rows
 // ---------------------------------------------------------------------------
 
-/// Relays the rows of `outbox` on a separate app database (through
-/// `app_pool`), oldest first, until `batch_limit` (at most [`RELAY_BATCH`])
-/// commands are answered: each command commits on the horsies database
-/// before its outbox row is deleted. A row that fails for good, and a signal
-/// that waits for its start, are reported and passed over; the pass reads the
-/// outbox in pages of [`RELAY_BATCH`] rows, each row at most once, only the
-/// rows queued when it began (the module's walk).
+/// Runs one pass of `walk` over the outbox `source` of a separate app database
+/// (its pool and its table), oldest first, within `limits`: each command
+/// commits on the horsies database before its outbox row is deleted. A row
+/// that stays queued is reported, and the pass goes on behind its caller's
+/// transaction (the module's rule). The pass reads one page of the outbox, and
+/// the next pass of `walk` goes on behind it.
 ///
-/// Errors: a page read failed. Every row not answered stays in the outbox;
-/// the counts and failures of the rows before the failed read are not in
-/// the error, and the next pass meets each queued row again.
+/// Errors: the page read failed. Every row not answered stays in the outbox,
+/// and the next pass reads the page again.
+pub(crate) async fn relay_outbox(
+    horsies_pool: &CorePool,
+    source: (&CorePool, &AppOutbox),
+    inputs: RelayInputs<'_>,
+    limits: PassLimits<'_>,
+    walk: &mut RelayWalk,
+) -> Result<RelayPassReport, RelayError> {
+    let (app_pool, outbox) = source;
+    let page_relay = OutboxPageRelay {
+        horsies_pool,
+        source,
+        inputs,
+        limits,
+        page_rows: limits.most_tries.min(RELAY_BATCH),
+    };
+    let (position, page_rows) = (walk.position(), page_relay.page_rows);
+    let page = fetch_app_outbox_page(app_pool, outbox, inputs.log, position, page_rows).await?;
+    let mut report = RelayPassReport::default();
+    let end = match &page {
+        OutboxPage::Empty => WalkPassEnd::AtTheLastCommand,
+        OutboxPage::Rows { rows, cursor } => {
+            Box::pin(page_relay.relay(rows, *cursor, walk, &mut report)).await
+        }
+    };
+    report.next_pass = walk.end_pass(end);
+    Ok(report)
+}
+
+/// The first pass of a new walk over the outbox, which tries at most
+/// `batch_limit` commands and has no stop: the relay of the tests that read the
+/// report of one pass. Errors: as [`relay_outbox`].
+#[cfg(test)]
 pub(crate) async fn relay_app_outbox(
     horsies_pool: &CorePool,
     app_pool: &CorePool,
@@ -599,74 +794,82 @@ pub(crate) async fn relay_app_outbox(
         notice_pump,
         codec,
     };
-    let page_relay = OutboxPageRelay {
-        horsies_pool,
-        app_pool,
-        outbox,
-        inputs,
-        answer_bound: batch_limit.min(RELAY_BATCH),
+    let limits = PassLimits {
+        stop: &CancellationToken::new(),
+        most_tries: batch_limit,
     };
-    let mut report = RelayPassReport::default();
-    let mut position = PassPosition::Start;
-    while report.total_processed() < page_relay.answer_bound {
-        let page = fetch_app_outbox_page(app_pool, outbox, log, position, RELAY_BATCH).await?;
-        let OutboxPage::Rows { rows, cursor } = page else {
-            break;
-        };
-        let more_after_page = rows.len() >= RELAY_BATCH;
-        match (
-            Box::pin(page_relay.relay(&rows, &mut report)).await,
-            more_after_page,
-        ) {
-            (PassStep::Continue, true) => position = PassPosition::After(cursor),
-            (PassStep::Continue, false) | (PassStep::Stop, _) => break,
-        }
-    }
-    Ok(report)
+    let source = (app_pool, outbox);
+    relay_outbox(
+        horsies_pool,
+        source,
+        inputs,
+        limits,
+        &mut RelayWalk::default(),
+    )
+    .await
 }
 
 /// What the relay of one outbox page uses.
 struct OutboxPageRelay<'a> {
     horsies_pool: &'a CorePool,
-    app_pool: &'a CorePool,
-    outbox: &'a AppOutbox,
+    source: (&'a CorePool, &'a AppOutbox),
     inputs: RelayInputs<'a>,
-    /// The answers that end the pass.
-    answer_bound: usize,
+    limits: PassLimits<'a>,
+    /// The most rows of one page: a page with fewer rows is the last one.
+    page_rows: usize,
 }
 
 impl OutboxPageRelay<'_> {
-    /// Relays `rows` in order into `report`. `Stop`: the pass ends (an answer
-    /// reached the bound, or a command stopped the pass).
-    async fn relay(&self, rows: &[AppOutboxRow], report: &mut RelayPassReport) -> PassStep {
+    /// Relays `rows`, a page whose last row is at `cursor`, in order into
+    /// `report`, and moves `walk` behind each row that it tried. Gives how the
+    /// pass ended.
+    async fn relay(
+        &self,
+        rows: &[AppOutboxRow],
+        cursor: PassCursor,
+        walk: &mut RelayWalk,
+        report: &mut RelayPassReport,
+    ) -> WalkPassEnd {
         for row in rows {
-            if report.total_processed() >= self.answer_bound {
-                return PassStep::Stop;
+            let last_read = QueueKey {
+                queued_at: row.queued_at,
+                command_id: row.command_id,
+            };
+            if walk.passes_over(last_read) {
+                continue;
             }
-            let source = (self.app_pool, self.outbox);
+            if self.limits.stop.is_cancelled() {
+                return WalkPassEnd::Cut;
+            }
             let end = Box::pin(relay_outbox_row(
                 self.horsies_pool,
-                source,
+                self.source,
                 self.inputs,
                 row,
             ))
             .await;
-            match report.record(end) {
-                PassStep::Continue => {}
-                PassStep::Stop => return PassStep::Stop,
+            let read = PassCursor {
+                began_at: cursor.began_at,
+                last_read,
+            };
+            if let ControlFlow::Break(cut) = walk_on(walk, read, report.record(end)) {
+                return cut;
             }
         }
-        PassStep::Continue
+        match rows.len() < self.page_rows {
+            true => WalkPassEnd::AtTheLastCommand,
+            false => WalkPassEnd::AtItsBound,
+        }
     }
 }
 
 /// One page of the outbox of a separate app database, oldest first.
 #[derive(Debug)]
 pub(crate) enum OutboxPage {
-    /// No row after the position: the pass read every row queued when it
+    /// No row after the position: the walk read every row queued when it
     /// began.
     Empty,
-    /// The rows after the position, and the cursor after the last of them.
+    /// The rows after the position, and the cursor at the last of them.
     Rows {
         rows: Vec<AppOutboxRow>,
         cursor: PassCursor,
@@ -807,6 +1010,16 @@ async fn relay_outbox_row(
                 workflow_run_id,
             })
         }
+        Ok(OutboxApplyOutcome::WaitsForRange {
+            retention_class_id,
+            run_id,
+        }) => {
+            return CommandEnd::WaitsForRange(CallWithoutRange {
+                command_id: row.command_id,
+                retention_class_id,
+                run_id,
+            })
+        }
         Ok(OutboxApplyOutcome::RelayLockHeldByAnotherRelay) => {
             return CommandEnd::RelayLockHeld {
                 command_id: row.command_id,
@@ -870,9 +1083,31 @@ enum ExistingCommand {
     Absent,
 }
 
+/// What one transaction for an outbox row gave.
+enum OutboxRowTry {
+    Ended(OutboxApplyOutcome),
+    /// Nothing committed: no id range holds the id of a run of the row.
+    NoRange(RunsWithoutRange),
+}
+
+/// The outcome of an outbox row that still has no range for `missing`. Pure.
+const fn waits_for_range(missing: &RunsWithoutRange) -> OutboxApplyOutcome {
+    OutboxApplyOutcome::WaitsForRange {
+        retention_class_id: missing.first_missing.retention_class_id,
+        run_id: missing.first_missing.run_id,
+    }
+}
+
 /// Applies one separate app-DB [`AppOutboxRow`] to the horsies database in a
 /// single engine transaction, committing `horsies_caller_commands`
 /// (`state = 2`) BEFORE the caller deletes the app-DB outbox row.
+///
+/// The transaction of an outbox caller reads no id range, so a row can name a
+/// time for which no range was made. When no range holds the id of a run of the
+/// row, the transaction ends without a commit; then the missing ranges whose
+/// time began are made, each part committed on its own, and a second
+/// transaction applies the row. A row that still has no range gives
+/// [`OutboxApplyOutcome::WaitsForRange`].
 ///
 /// If `horsies_caller_commands` already holds a committed `state = 2` record
 /// for `row.command_id` (crash replay after the horsies commit and before
@@ -889,12 +1124,12 @@ enum ExistingCommand {
 /// [`OutboxApplyOutcome::WaitsForStart`] is returned.
 ///
 /// Errors: every failure, retryable or not; the relay pass applies its one
-/// rule. Nothing committed, except after a commit failure whose outcome is
-/// unknown: then the next pass finds the command applied
+/// rule. Nothing of the command committed, except after a commit failure whose
+/// outcome is unknown: then the next pass finds the command applied
 /// ([`OutboxApplyOutcome::AlreadyApplied`]) or applies it.
 pub(crate) async fn apply_outbox_row_to_horsies(
     horsies_pool: &CorePool,
-    (app_pool, outbox): (&CorePool, &AppOutbox),
+    source: (&CorePool, &AppOutbox),
     log: StatementLog,
     notice_pump: Option<&Arc<OpenPools>>,
     codec: Option<&dyn ValueCodec>,
@@ -905,6 +1140,35 @@ pub(crate) async fn apply_outbox_row_to_horsies(
         notice_pump,
         codec,
     };
+    let first = Box::pin(try_outbox_row(horsies_pool, source, inputs, row)).await?;
+    let missing = match first {
+        OutboxRowTry::Ended(outcome) => return Ok(outcome),
+        OutboxRowTry::NoRange(missing) => missing,
+    };
+    // The first transaction ended and gave its connection back.
+    let made = Box::pin(make_ranges_of_runs(horsies_pool, log, &missing.runs))
+        .await
+        .map_err(RelayError::IdRange)?;
+    match made {
+        RangesOfRuns::NoneBegan => return Ok(waits_for_range(&missing)),
+        RangesOfRuns::Made => {}
+    }
+    match Box::pin(try_outbox_row(horsies_pool, source, inputs, row)).await? {
+        OutboxRowTry::Ended(outcome) => Ok(outcome),
+        OutboxRowTry::NoRange(still_missing) => Ok(waits_for_range(&still_missing)),
+    }
+}
+
+/// One transaction of [`apply_outbox_row_to_horsies`].
+///
+/// Errors: as [`apply_outbox_row_to_horsies`].
+async fn try_outbox_row(
+    horsies_pool: &CorePool,
+    (app_pool, outbox): (&CorePool, &AppOutbox),
+    inputs: RelayInputs<'_>,
+    row: &AppOutboxRow,
+) -> Result<OutboxRowTry, RelayError> {
+    let log = inputs.log;
     let deadline = horsies_pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(horsies_pool, &CLAIM_OUTBOX_COMMAND_SLOT, deadline).await?;
     let mut tx = conn
@@ -930,39 +1194,41 @@ pub(crate) async fn apply_outbox_row_to_horsies(
     };
     if let Some(outcome) = not_claimed {
         end_without_commit(tx, deadline).await;
-        return Ok(outcome);
+        return Ok(OutboxRowTry::Ended(outcome));
     }
-    let payload = Some(row.payload.as_slice());
-    let applied = apply_command_inside_locked_tx(
-        &mut tx,
-        horsies_pool,
+    let to_apply = CommandToApply {
+        pool: horsies_pool,
         log,
-        codec,
-        StartQueues::HeldCommandsAndOutbox { app_pool, outbox },
-        row.command_id,
-        row.kind,
-        payload,
+        codec: inputs.codec,
+        start_queues: StartQueues::HeldCommandsAndOutbox { app_pool, outbox },
+        command_id: row.command_id,
+        kind: row.kind,
+        payload: Some(row.payload.as_slice()),
         deadline,
-    )
-    .await;
-    Ok(
-        match finish_command(tx, inputs, row.command_id, applied, deadline).await? {
-            Finish::Answered(CallerCommandAnswerCode::Applied) => OutboxApplyOutcome::Applied,
-            Finish::Answered(CallerCommandAnswerCode::KeyReplayed) => {
-                OutboxApplyOutcome::KeyReplayed
-            }
-            Finish::Answered(CallerCommandAnswerCode::Refused) => OutboxApplyOutcome::Refused,
-            Finish::Deferred => OutboxApplyOutcome::TransientDeferred,
-            Finish::WaitsForStart { workflow_run_id } => {
-                OutboxApplyOutcome::WaitsForStart { workflow_run_id }
-            }
-        },
-    )
+    };
+    let applied = Box::pin(apply_in_open_ranges(&mut tx, &to_apply)).await;
+    let finished = finish_command(tx, inputs, row.command_id, applied, deadline).await?;
+    Ok(outbox_row_try(finished))
+}
+
+/// What the finish of an outbox row's transaction is for the row. Pure.
+fn outbox_row_try(finished: Finish) -> OutboxRowTry {
+    OutboxRowTry::Ended(match finished {
+        Finish::Answered(CallerCommandAnswerCode::Applied) => OutboxApplyOutcome::Applied,
+        Finish::Answered(CallerCommandAnswerCode::KeyReplayed) => OutboxApplyOutcome::KeyReplayed,
+        Finish::Answered(CallerCommandAnswerCode::Refused) => OutboxApplyOutcome::Refused,
+        Finish::Deferred => OutboxApplyOutcome::TransientDeferred,
+        Finish::WaitsForStart { workflow_run_id } => {
+            OutboxApplyOutcome::WaitsForStart { workflow_run_id }
+        }
+        Finish::NoRange(missing) => return OutboxRowTry::NoRange(missing),
+    })
 }
 
 /// Tries the relay lock of `database`, then inserts the placeholder command
 /// row of `row` (its primary key is the transaction's first row lock), or
-/// reads the committed row that holds its id.
+/// reads the committed row that holds its id. The rest of the transaction
+/// waits at most [`RELAY_LOCK_WAIT`] for a lock.
 async fn claim_command_slot(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -971,12 +1237,14 @@ async fn claim_command_slot(
     deadline: WorkDeadline,
 ) -> Result<SlotClaim, RelayError> {
     let database_name = database.as_str();
+    let lock_wait = postgres_millis_setting(RELAY_LOCK_WAIT);
     let claim = CLAIM_OUTBOX_COMMAND_SLOT
         .bind()
         .value(&row.command_id)
         .value(&row.kind)
         .value(&LOCK_NS_APP_OUTBOX_RELAY)
         .value(&database_name)
+        .value(&lock_wait)
         .finish();
     let rows = query_in(tx, log, &claim, deadline)
         .await
@@ -1026,42 +1294,166 @@ fn existing_command_of(state: i16) -> Result<ExistingCommand, BrokerError> {
 #[cfg(test)]
 mod pure_tests {
     use super::*;
+    use crate::db::{CheckoutFailure, NotSentCause, PoolRole, RefusalCause};
 
-    fn failure(cause: RelayError) -> CommandEnd {
+    /// The failure of the command 7 at `step`.
+    fn failure_at(step: RelayFailedStep, cause: RelayError) -> CommandEnd {
         CommandEnd::Failed(RelayFailure {
             command_id: Uuid::from_u128(7),
-            step: RelayFailedStep::Apply,
+            step,
             cause,
         })
+    }
+
+    fn failure(cause: RelayError) -> CommandEnd {
+        failure_at(RelayFailedStep::Apply, cause)
+    }
+
+    fn command_ids(failures: &[RelayFailure]) -> Vec<Uuid> {
+        failures.iter().map(|failed| failed.command_id).collect()
+    }
+
+    /// A refusal of the server with SQLSTATE `code`.
+    async fn server_refused(code: &str) -> RelayError {
+        let error = crate::test_support::raised_server_error(code, "test refusal").await;
+        RelayError::Broker(BrokerError::Statement(StatementFailure::StatementRefused {
+            statement: "relay_test_statement",
+            cause: RefusalCause::Server(Box::new(error)),
+        }))
+    }
+
+    /// A statement that was not sent: its checkout gave up after `waited`. Zero:
+    /// the deadline of its transaction had passed before it.
+    fn not_sent_after(waited: Duration) -> RelayError {
+        RelayError::Broker(BrokerError::Statement(StatementFailure::NotSent {
+            statement: "relay_test_statement",
+            cause: NotSentCause::Checkout(CheckoutFailure::TimedOut {
+                role: PoolRole::WorkerProfile,
+                waited,
+            }),
+        }))
     }
 
     #[test]
     fn a_failure_that_retrying_does_not_clear_is_reported_and_the_pass_goes_on() {
         let mut report = RelayPassReport::default();
         let cause = RelayError::Outbox(OutboxError::AppOutboxTableMissing);
-        assert_eq!(report.record(failure(cause)), PassStep::Continue);
-        let failed: Vec<Uuid> = report.failed.iter().map(|f| f.command_id).collect();
-        assert_eq!(failed, vec![Uuid::from_u128(7)]);
+        assert_eq!(
+            report.record(failure(cause)),
+            PassStep::GoOnBehind(TriedCommand::StaysQueued)
+        );
+        assert_eq!(command_ids(&report.failed), vec![Uuid::from_u128(7)]);
         assert_eq!(report.transient_deferred, 0);
         assert!(report.stopped_by_retryable_failure.is_none());
     }
 
     #[test]
-    fn a_retryable_failure_stops_the_pass_and_is_kept_as_its_stop() {
-        let mut report = RelayPassReport::default();
-        let cause = RelayError::Broker(BrokerError::ConnectionFailed("lost".to_owned()));
-        assert_eq!(report.record(failure(cause)), PassStep::Stop);
-        assert!(report.failed.is_empty());
-        assert_eq!(report.transient_deferred, 1);
-        assert!(report.stopped_by_retryable_failure.is_some());
+    fn a_failure_that_the_next_command_would_meet_ends_the_pass_behind_its_command() {
+        for cause in [
+            RelayError::Broker(BrokerError::ConnectionFailed("lost".to_owned())),
+            not_sent_after(Duration::from_secs(30)),
+        ] {
+            let text = cause.to_string();
+            let mut report = RelayPassReport::default();
+            assert_eq!(
+                report.record(failure(cause)),
+                PassStep::EndBehind(TriedCommand::StaysQueued),
+                "{text}"
+            );
+            assert!(report.failed.is_empty(), "{text}");
+            assert!(report.ran_out_of_time.is_empty(), "{text}");
+            assert_eq!(report.transient_deferred, 1, "{text}");
+            assert!(report.stopped_by_retryable_failure.is_some(), "{text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_command_that_ran_out_of_its_own_time_is_reported_and_the_pass_goes_on() {
+        for cause in [
+            server_refused("55P03").await,
+            server_refused("57014").await,
+            not_sent_after(Duration::ZERO),
+        ] {
+            let text = cause.to_string();
+            let mut report = RelayPassReport::default();
+            assert_eq!(
+                report.record(failure(cause)),
+                PassStep::GoOnBehind(TriedCommand::StaysQueued),
+                "{text}"
+            );
+            let reported = command_ids(&report.ran_out_of_time);
+            assert_eq!(reported, vec![Uuid::from_u128(7)], "{text}");
+            assert_eq!(report.transient_deferred, 0, "{text}");
+            assert!(report.stopped_by_retryable_failure.is_none(), "{text}");
+        }
+    }
+
+    /// A server that stops, and a server without memory.
+    #[tokio::test]
+    async fn a_refusal_that_the_next_command_would_meet_ends_the_pass_behind_its_command() {
+        for code in ["57P01", "53200"] {
+            let mut report = RelayPassReport::default();
+            let step = report.record(failure(server_refused(code).await));
+            let behind = PassStep::EndBehind(TriedCommand::StaysQueued);
+            assert_eq!(step, behind, "{code}");
+        }
     }
 
     #[test]
-    fn a_deferred_command_stops_the_pass_without_a_failure() {
+    fn a_failed_delete_of_an_outbox_row_leaves_an_applied_command() {
         let mut report = RelayPassReport::default();
-        assert_eq!(report.record(CommandEnd::Deferred), PassStep::Stop);
+        let missing = RelayError::Outbox(OutboxError::AppOutboxTableMissing);
+        let lost = RelayError::Broker(BrokerError::ConnectionFailed("lost".to_owned()));
+        let delete = RelayFailedStep::OutboxRowDelete;
+        assert_eq!(
+            report.record(failure_at(delete, missing)),
+            PassStep::GoOnBehind(TriedCommand::Applied)
+        );
+        assert_eq!(
+            report.record(failure_at(delete, lost)),
+            PassStep::EndBehind(TriedCommand::Applied)
+        );
+    }
+
+    #[test]
+    fn a_deferred_command_stays_queued_without_a_failure_and_the_pass_goes_on() {
+        let mut report = RelayPassReport::default();
+        assert_eq!(
+            report.record(CommandEnd::Deferred),
+            PassStep::GoOnBehind(TriedCommand::StaysQueued)
+        );
         assert_eq!(report.transient_deferred, 1);
         assert!(report.failed.is_empty() && report.stopped_by_retryable_failure.is_none());
+    }
+
+    #[test]
+    fn a_command_without_an_id_range_is_reported_and_the_pass_goes_on() {
+        let mut report = RelayPassReport::default();
+        let call = CallWithoutRange {
+            command_id: Uuid::from_u128(7),
+            retention_class_id: 3,
+            run_id: Uuid::from_u128(7),
+        };
+        assert_eq!(
+            report.record(CommandEnd::WaitsForRange(call)),
+            PassStep::GoOnBehind(TriedCommand::StaysQueued)
+        );
+        assert_eq!(report.waiting_for_range, vec![call]);
+        assert_eq!(report.transient_deferred, 0);
+    }
+
+    #[test]
+    fn a_signal_without_its_run_is_reported_and_the_pass_goes_on() {
+        let mut report = RelayPassReport::default();
+        let signal = WaitingSignal {
+            command_id: Uuid::from_u128(7),
+            workflow_run_id: Uuid::from_u128(8),
+        };
+        assert_eq!(
+            report.record(CommandEnd::WaitsForStart(signal)),
+            PassStep::GoOnBehind(TriedCommand::WaitsForItsRun)
+        );
+        assert_eq!(report.waiting_for_start, vec![signal]);
     }
 
     #[test]
@@ -1073,7 +1465,10 @@ mod pure_tests {
             CommandEnd::Answered(CallerCommandAnswerCode::Refused),
             CommandEnd::AlreadyApplied,
         ] {
-            assert_eq!(report.record(end), PassStep::Continue);
+            assert_eq!(
+                report.record(end),
+                PassStep::GoOnBehind(TriedCommand::Applied)
+            );
         }
         let counts = (
             report.applied,
@@ -1091,7 +1486,7 @@ mod pure_tests {
         let command_id = Uuid::from_u128(9);
         assert_eq!(
             report.record(CommandEnd::RelayLockHeld { command_id }),
-            PassStep::Stop
+            PassStep::EndBefore
         );
         assert_eq!(
             report.relay_lock,

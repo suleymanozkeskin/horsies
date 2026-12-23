@@ -20,13 +20,23 @@ use std::pin::Pin;
 
 use crate::client::Connected;
 use crate::operations::wire::{WireCall, WireReply};
-use crate::operations::{CallCopy, CallMode, CallName, LostReplyRepair};
+use crate::operations::{CallCopy, CallMode, CallName, LostCallRecord, LostReplyRepair};
 use crate::refusal::{Failure, Refusal, RefusalCode, SubjectTarget};
 
 /// The seal of the operation traits: only the core implements them.
 pub(crate) mod sealed {
     /// A type that the core made into an operation.
     pub trait Sealed {}
+}
+
+/// Whether the request of a call names an earlier call that may have written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EarlierCall {
+    /// The request names no earlier call.
+    NoneNamed,
+    /// The request repeats a call whose reply was lost: that call may have
+    /// committed. The record answers a repeat that learns nothing about it.
+    LostItsReply(LostCallRecord),
 }
 
 /// The future of an operation: its answer, or the failure that ended it.
@@ -76,6 +86,13 @@ pub trait CoreOperation: sealed::Sealed + Clone + Send + Sized + 'static {
 
     /// How a lost reply of this value is repaired.
     fn lost_reply(&self) -> LostReplyRepair;
+
+    /// The earlier call that this value names. While it is unsettled, a fault
+    /// of the database is no answer of the call: the caller would read that
+    /// nothing was written.
+    fn earlier_call(&self) -> EarlierCall {
+        EarlierCall::NoneNamed
+    }
 
     /// Runs the operation. It checks no guard, applies no test fault and
     /// builds no subject: `dispatch` does.

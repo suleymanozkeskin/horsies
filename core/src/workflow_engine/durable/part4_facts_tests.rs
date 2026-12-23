@@ -26,6 +26,7 @@ use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{QuarantineReason, WorkflowEventKind};
 use crate::core::value_codec::{CodecRole, NoValueCodec};
+use crate::test_support::broken_rows::breach_text;
 use crate::workflow_engine::step_events::DroppedInboxKind;
 
 async fn insert_inbox_step_end(fx: &DurableFixture, run: Uuid, step_seq: i32, kind: i16) {
@@ -130,11 +131,12 @@ async fn an_inbox_item_of_the_active_segment_for_an_unknown_step_fails_loud() {
     )
     .await;
     match result {
-        Err(BrokerError::HistoryReadContract(text)) => {
+        Err(BrokerError::ReadContract(breach)) => {
+            let text = breach.to_string();
             assert!(text.contains("999"), "{text}");
             assert!(text.contains(&run.to_string()), "{text}");
         }
-        other => panic!("expected a history read contract error, got {other:?}"),
+        other => panic!("expected a broken contract, got {other:?}"),
     }
 }
 
@@ -284,20 +286,14 @@ async fn cancelled_step_error(
 #[tokio::test]
 async fn a_cancelled_step_without_its_cause_fact_fails_loud() {
     let missing_task_id = cancelled_step_error(DurableStepKind::QueuedTask, None, None).await;
-    let BrokerError::HistoryReadContract(task_text) = missing_task_id else {
-        panic!("expected a history read contract error, got {missing_task_id:?}");
-    };
+    let task_text = breach_text(&missing_task_id);
     assert!(task_text.contains("no task_run_id"), "{task_text}");
     let task_id = crate::core::history::identity::uuid7::mint_task_id().expect("a task id");
     let missing_end = cancelled_step_error(DurableStepKind::InlineTask, Some(task_id), None).await;
-    let BrokerError::HistoryReadContract(end_text) = missing_end else {
-        panic!("expected a history read contract error, got {missing_end:?}");
-    };
+    let end_text = breach_text(&missing_end);
     assert!(end_text.contains("has no end row"), "{end_text}");
     let missing_child = cancelled_step_error(DurableStepKind::ChildWorkflow, None, None).await;
-    let BrokerError::HistoryReadContract(child_text) = missing_child else {
-        panic!("expected a history read contract error, got {missing_child:?}");
-    };
+    let child_text = breach_text(&missing_child);
     assert!(
         child_text.contains("no child_workflow_run_id"),
         "{child_text}"

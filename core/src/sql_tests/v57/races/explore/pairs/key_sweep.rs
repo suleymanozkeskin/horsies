@@ -151,6 +151,9 @@ impl Pair for KeySweep {
 /// the key with the row of the new run.
 #[tokio::test]
 async fn a_send_that_moves_an_expired_key_keeps_its_key_row_against_the_sweep() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let observer = connect(fx.pool.url()).await;
     let keyed = |tag: &str| {

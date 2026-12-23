@@ -22,7 +22,10 @@
 use uuid::Uuid;
 
 use super::{PublishedValueData, PublishedValueError};
-use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
+use crate::broker::claims::{
+    is_undefined_table, load_retention_classes_on, registered_class, retention_leaf_name,
+};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, first_row, query_unnamed_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -207,13 +210,8 @@ pub async fn read_workflow_published_snapshot(
     let mut conn = checkout_batch(pool, &READ_WORKFLOW_PUBLISHED_CHECKOUT, deadline).await?;
     let class = run.retention_class_id;
     let classes = load_retention_classes_on(&mut conn, log, &[class], deadline).await?;
-    let Some(&meta) = classes.get(&class) else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "retention_class_id {class} is not registered in horsies_retention_classes"
-        ))
-        .into());
-    };
     let id = run.workflow_run_id;
+    let meta = registered_class(&classes, class, format_args!("workflow run {id}"))?;
     let leaf = |table: &str| retention_leaf_name(table, id, class, meta);
     let leaves = RunLeaves {
         runs: leaf("horsies_workflow_runs")?,
@@ -262,8 +260,10 @@ fn snapshot_of_row(
     codec: Option<&dyn ValueCodec>,
 ) -> Result<WorkflowPublishedSnapshot, PublishedValueError> {
     let state_code: i16 = column(row, "state")?;
-    let state = WorkflowRunState::from_db_code(state_code)
-        .ok_or_else(|| contract(&format!("unknown workflow run state {state_code}")))?;
+    let state = WorkflowRunState::from_db_code(state_code).ok_or_else(|| {
+        let run = format!("workflow run {workflow_run_id}");
+        ContractBreach::outside_its_set(run, "state", state_code)
+    })?;
     Ok(WorkflowPublishedSnapshot {
         state,
         state_change_seq: column(row, "state_change_seq")?,
@@ -284,25 +284,20 @@ fn published_of_row(
     let Some(step_seq) = column::<Option<i32>>(row, "step_seq")? else {
         return Ok(RunPublishedValue::NotPublishedYet);
     };
-    let publish_count: i32 = column::<Option<i32>>(row, "publish_count")?.ok_or_else(|| {
-        contract(&format!(
-            "workflow run {workflow_run_id} published step {step_seq} with no publish count"
-        ))
-    })?;
+    let step = format!("the published step {step_seq} of workflow run {workflow_run_id}");
+    let publish_count: i32 = column::<Option<i32>>(row, "publish_count")?
+        .ok_or_else(|| ContractBreach::fact_missing(&step, "publish count"))?;
     if publish_count <= after_publish_count {
         return Ok(RunPublishedValue::NotNewerThanToken { publish_count });
     }
     let kind_code: Option<i16> = column(row, "step_kind")?;
     let stored: Option<Vec<u8>> = column(row, "stored_value")?;
     let (Some(kind_code), Some(stored)) = (kind_code, stored) else {
-        return Err(contract(&format!(
-            "workflow run {workflow_run_id} published step {step_seq} with no step or value row"
-        ))
-        .into());
+        return Err(ContractBreach::fact_missing(&step, "step row, or it has no value").into());
     };
     let root: Uuid = column(row, "root_workflow_run_id")?;
     let context = CodecContext::new(
-        stored_role(workflow_run_id, step_seq, kind_code)?,
+        stored_role(&step, kind_code)?,
         CodecRoot::workflow_run(root),
     );
     let value = match decode_stored_bytes(codec, &stored, &context) {
@@ -319,19 +314,14 @@ fn published_of_row(
     }))
 }
 
-/// The codec role under which a step of kind `kind_code` stored the value
-/// that it published: a recorded published value, a signal wait's payload,
-/// or the output of a task or a child step. Errors: any other kind, which
-/// publishes no value (a contract error).
-pub(super) fn stored_role(
-    workflow_run_id: Uuid,
-    step_seq: i32,
-    kind_code: i16,
-) -> Result<CodecRole, BrokerError> {
+/// The codec role under which the step `step` of kind `kind_code` stored the
+/// value that it published: a recorded published value, a signal wait's
+/// payload, or the output of a task or a child step. Pure.
+///
+/// Errors: a kind outside its CHECK, or one that publishes no value.
+pub(super) fn stored_role(step: &str, kind_code: i16) -> Result<CodecRole, ContractBreach> {
     let Some(kind) = DurableStepKind::from_db_code(kind_code) else {
-        return Err(contract(&format!(
-            "workflow run {workflow_run_id} step {step_seq} has the unknown kind {kind_code}"
-        )));
+        return Err(ContractBreach::outside_its_set(step, "kind", kind_code));
     };
     match kind {
         DurableStepKind::PublishedValue => Ok(CodecRole::PublishedValue),
@@ -352,16 +342,11 @@ pub(super) fn stored_role(
         | DurableStepKind::Signal
         | DurableStepKind::JoinNode
         | DurableStepKind::Send
-        | DurableStepKind::Start => Err(contract(&format!(
-            "workflow run {workflow_run_id} published step {step_seq} of kind {}, which \
-             publishes no value",
-            kind.label()
-        ))),
+        | DurableStepKind::Start => Err(ContractBreach::impossible(
+            step,
+            format!("its kind {} publishes no value", kind.label()),
+        )),
     }
-}
-
-fn contract(reason: &str) -> BrokerError {
-    BrokerError::HistoryReadContract(format!("{READ_WORKFLOW_PUBLISHED}: {reason}"))
 }
 
 fn column<'r, T: tokio_postgres::types::FromSql<'r>>(

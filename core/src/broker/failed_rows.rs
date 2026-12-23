@@ -60,16 +60,19 @@ impl FailedRows {
 )]
 mod tests {
     use super::*;
+    use crate::broker::contract_breach::ContractBreach;
 
     #[test]
     fn a_row_that_fails_for_good_is_passed_over_and_ends_the_pass_with_its_failure() {
         let mut failed = FailedRows::default();
-        for reason in ["first", "second"] {
-            let failure = BrokerError::HistoryReadContract(reason.to_owned());
+        for run in ["workflow run 1", "workflow run 2"] {
+            let failure = BrokerError::from(ContractBreach::fact_missing(run, "end time"));
             assert!(failed.record("test pass", Uuid::nil(), failure).is_ok());
         }
         match failed.finish(1_u8) {
-            Err(BrokerError::HistoryReadContract(reason)) => assert_eq!(reason, "first"),
+            Err(BrokerError::ReadContract(breach)) => {
+                assert_eq!(breach.subject(), "workflow run 1");
+            }
             other => panic!("expected the first failure, got {other:?}"),
         }
     }

@@ -95,7 +95,7 @@ macro_rules! wire_catalog_choice {
 wire_catalog_choice!(RunEndKind, RUN_END_TEXTS, 4);
 wire_catalog_choice!(TaskRunStateCode, TASK_RUN_STATE_TEXTS, 6);
 wire_catalog_choice!(WorkflowRunStateCode, WORKFLOW_RUN_STATE_TEXTS, 7);
-wire_catalog_choice!(QuarantineReason, QUARANTINE_REASON_TEXTS, 15);
+wire_catalog_choice!(QuarantineReason, QUARANTINE_REASON_TEXTS, 16);
 wire_catalog_choice!(PauseReason, PAUSE_REASON_TEXTS, 3);
 
 wire_choice!(RunForm {

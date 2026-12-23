@@ -241,6 +241,9 @@ async fn begun_attempt(fx: &TaskSendFixture, observer: &Client, tag: &str) -> At
 /// retry it once.
 #[tokio::test]
 async fn a_task_end_batch_and_the_reap_of_its_dead_worker_end_each_task_run_once() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let fx = TaskSendFixture::new().await;
     let observer = connect(fx.pool.url()).await;
     register_built_in_codes(&observer).await;

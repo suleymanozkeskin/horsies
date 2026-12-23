@@ -25,6 +25,8 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
+use crate::core::lifecycle::MAX_SUSPECT_COUNT;
 use crate::worker::claim_pass::{PreparedBegunAttempt, PreparedBegunWakeUp};
 use crate::worker::executor::slots::outcome::settlement_of;
 use crate::worker::executor::slots::{
@@ -38,16 +40,16 @@ use crate::worker::worker_state::ClassCounts;
 /// One dispatched attempt: its begun attempt and the task that its pool
 /// took.
 #[derive(Debug, Clone)]
-pub(super) struct DispatchedAttempt {
-    pub(super) attempt: PreparedBegunAttempt,
-    pub(super) task: ClaimedTask,
+pub(crate) struct DispatchedAttempt {
+    pub(crate) attempt: PreparedBegunAttempt,
+    pub(crate) task: ClaimedTask,
 }
 
 /// The attempts that the worker dispatched to its pools, by task run id,
 /// from the dispatch until each end is written. Bounded by the attempts in
 /// flight: at most the claim budget of the worker.
 #[derive(Debug, Default)]
-pub(super) struct DispatchedAttempts(Mutex<HashMap<Uuid, DispatchedAttempt>>);
+pub(crate) struct DispatchedAttempts(Mutex<HashMap<Uuid, DispatchedAttempt>>);
 
 impl DispatchedAttempts {
     fn lock(&self) -> MutexGuard<'_, HashMap<Uuid, DispatchedAttempt>> {
@@ -62,7 +64,7 @@ impl DispatchedAttempts {
     ///
     /// When the task run is dispatched already: a task run has one live
     /// attempt, and the claim gives it to this worker once.
-    pub(super) fn keep(&self, dispatched: DispatchedAttempt) {
+    pub(crate) fn keep(&self, dispatched: DispatchedAttempt) {
         let id = dispatched.attempt.task_run_id;
         if self.lock().insert(id, dispatched).is_some() {
             panic!("task run {id} was dispatched twice by this worker");
@@ -74,7 +76,7 @@ impl DispatchedAttempts {
     /// ([`HeldClaim::settled_as`]).
     ///
     /// [`HeldClaim::settled_as`]: crate::worker::held_claims::HeldClaim::settled_as
-    pub(super) fn forget(&self, task_run_id: Uuid, settlement: Settlement) {
+    pub(crate) fn forget(&self, task_run_id: Uuid, settlement: Settlement) {
         let forgotten = self.lock().remove(&task_run_id);
         if let Some(dispatched) = forgotten {
             dispatched.attempt.hold.settled_as(settlement);
@@ -124,7 +126,10 @@ impl DispatchedAttempts {
                         task_name: attempt.task_name.clone(),
                         attempt: attempt.attempt,
                         max_attempts: attempt.max_attempts,
-                        current_suspect_count: suspect_count_of(attempt),
+                        current_suspect_count: suspect_count_or_most(
+                            &format!("task run {}", attempt.task_run_id),
+                            attempt.suspect_count,
+                        ),
                         is_stuck: occupant.is_stuck,
                         is_stop_requested: occupant.is_stop_requested,
                         own_timeout_passed: occupant.own_timeout_passed,
@@ -296,7 +301,10 @@ impl DispatchedWakeUps {
                         workflow_run_id: wake_up.workflow_run_id,
                         workflow_version_id: wake_up.workflow_version_id,
                         workflow_name: wake_up.workflow_name.clone(),
-                        current_suspect_count: wake_up_suspect_count_of(wake_up),
+                        current_suspect_count: suspect_count_or_most(
+                            &format!("the wake-up of workflow run {}", wake_up.workflow_run_id),
+                            wake_up.wake_up_suspect_count,
+                        ),
                         current_placement: wake_up.wake_up_placement,
                         is_stuck: occupant.is_stuck,
                         own_time_limit_passed: occupant.own_time_limit_passed,
@@ -311,41 +319,34 @@ impl DispatchedWakeUps {
 /// The attempts and the wake-ups that the worker dispatched, until each
 /// end is written: the facts of the occupants of a child exit.
 #[derive(Debug, Default)]
-pub(super) struct Dispatched {
-    pub(super) attempts: DispatchedAttempts,
+pub(crate) struct Dispatched {
+    pub(crate) attempts: DispatchedAttempts,
     pub(super) wake_ups: DispatchedWakeUps,
 }
 
-/// The wake-up suspect count of a begun wake-up, as the probation reads it.
+/// The suspect count `stored` of `run` as the probation reads it. Pure.
 ///
-/// # Panics
-///
-/// When the count is outside 0 to 2: the workflow run row holds it there
-/// by its CHECK.
-fn wake_up_suspect_count_of(wake_up: &PreparedBegunWakeUp) -> u8 {
-    match u8::try_from(wake_up.wake_up_suspect_count) {
-        Ok(count) if count <= crate::core::lifecycle::MAX_SUSPECT_COUNT => count,
-        Ok(_) | Err(_) => panic!(
-            "workflow run {} has the wake-up suspect count {}, outside 0 to 2",
-            wake_up.workflow_run_id, wake_up.wake_up_suspect_count
-        ),
-    }
+/// Errors: a count outside 0 to 2, which the CHECK of its row does not allow.
+fn suspect_count_of(run: &str, stored: i16) -> Result<u8, ContractBreach> {
+    u8::try_from(stored)
+        .ok()
+        .filter(|count| *count <= MAX_SUSPECT_COUNT)
+        .ok_or_else(|| ContractBreach::outside_its_set(run, "suspect count", stored))
 }
 
-/// The suspect count of a claimed attempt, as the probation reads it.
-///
-/// # Panics
-///
-/// When the count is outside 0 to 2: the attempt queue holds it there by
-/// its CHECK.
-fn suspect_count_of(attempt: &PreparedBegunAttempt) -> u8 {
-    match u8::try_from(attempt.suspect_count) {
-        Ok(count) if count <= crate::core::lifecycle::MAX_SUSPECT_COUNT => count,
-        Ok(_) | Err(_) => panic!(
-            "task run {} has the suspect count {}, outside 0 to 2",
-            attempt.task_run_id, attempt.suspect_count
-        ),
-    }
+/// The suspect count `stored` of `run`, an occupant of a child that exited. A
+/// count that breaks its contract is logged and counts as the highest one: the
+/// run goes on alone in an isolated child, and the exit settles for the other
+/// occupants.
+fn suspect_count_or_most(run: &str, stored: i16) -> u8 {
+    suspect_count_of(run, stored).unwrap_or_else(|breach| {
+        tracing::error!(
+            cause = %breach,
+            "an occupant of an exited child has a broken suspect count ({breach}); it goes on \
+             alone in an isolated child",
+        );
+        MAX_SUSPECT_COUNT
+    })
 }
 
 /// The settlement of the occupant of `share`: the exit of its child is
@@ -356,7 +357,7 @@ fn suspect_count_of(attempt: &PreparedBegunAttempt) -> u8 {
 ///
 /// When the settlement has no end for the occupant: the settlement writes
 /// one end for each occupant of the exit.
-pub(super) async fn settle_exit_share(
+pub(crate) async fn settle_exit_share(
     coordinator: &WorkerCoordinator,
     dispatched: &Dispatched,
     share: &ChildExitShare,
@@ -442,5 +443,41 @@ async fn settle_exit(
         ends,
         decisions: settlement.decisions.into_iter().collect(),
         wake_up_ends: settlement.wake_up_outcomes.into_iter().collect(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_support::LogCapture;
+
+    #[test]
+    fn a_suspect_count_from_zero_to_two_is_read_as_stored() {
+        for stored in 0..=2_i16 {
+            let count = suspect_count_of("task run 7", stored).expect("a count of the CHECK");
+            assert_eq!(i16::from(count), stored);
+        }
+    }
+
+    /// The exit settles for the other occupants of the child, so this read never
+    /// panics.
+    #[test]
+    fn a_suspect_count_outside_its_check_is_logged_and_counts_as_the_highest_one() {
+        for stored in [-1_i16, 3, i16::MAX] {
+            let capture = LogCapture::new();
+            let count = {
+                let _guard = capture.set_default();
+                suspect_count_or_most("task run 7", stored)
+            };
+            assert_eq!(count, MAX_SUSPECT_COUNT, "{stored}");
+            let text = format!("task run 7 has the suspect count {stored}, outside its CHECK");
+            assert!(
+                capture
+                    .lines_starting(tracing::Level::ERROR, "an occupant of an exited child")
+                    .iter()
+                    .any(|line| line.message.contains(&text)),
+                "{text}"
+            );
+        }
     }
 }

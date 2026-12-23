@@ -1,11 +1,11 @@
 //! The step hooks of the steps that one transaction may end.
 //!
 //! A transaction that writes step ends reads, before its first in-flight
-//! write, the hook lists of the steps that it may end (the steps that are open
-//! with work), and the facts of their targets. It takes the limit key locks of
-//! the limited targets with its other limit key locks, in ascending second
-//! key. After it wrote the ends, it starts the hooks of each of those steps
-//! that ended. A step that did not end starts nothing.
+//! write, the hook lists of the steps that it may end with work, and the facts
+//! of their targets. It takes the limit key locks of the limited targets with
+//! its other limit key locks, in ascending second key. After it wrote the ends,
+//! it starts the hooks of each of those steps that ended. A step that did not
+//! end starts nothing.
 
 use std::collections::BTreeMap;
 
@@ -19,7 +19,7 @@ use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::hooks::model::{
     EndHookList, HookOwnerRun, HookStartReport, HookSubject,
 };
-use crate::workflow_engine::hooks::start::{start_end_hooks_in, HookStartInput};
+use crate::workflow_engine::hooks::start::{start_hooks_of_ends_in, EndedSubject, HookStartBatch};
 use crate::workflow_engine::hooks::targets::{read_hook_targets_in, HookTargets};
 
 static LOCK_LIMIT_KEYS_ASCENDING: TypedStatement = TypedStatement::new(
@@ -83,8 +83,17 @@ impl StepHookPlan {
         lock_limit_key_pairs_in(tx, log, &self.limit_keys(), deadline).await
     }
 
-    /// Starts the hooks of each step of `ended` that has a list in the plan.
-    /// The caller wrote the end of each step of `ended` in this transaction.
+    /// The number of hook runs that the end of step `step_seq` starts. Pure.
+    pub(crate) fn hook_count_of(&self, step_seq: i32) -> usize {
+        self.lists
+            .get(&step_seq)
+            .map_or(0, |list| list.targets().len())
+    }
+
+    /// Starts the hooks of each step of `ended` that has a list in the plan, with
+    /// set statements ([`start_hooks_of_ends_in`]): a caller names every step that
+    /// its transaction ended in one call. The caller wrote the end of each step of
+    /// `ended` in this transaction.
     pub(crate) async fn start_for_ended_in(
         &self,
         tx: &mut Transaction<'_>,
@@ -93,26 +102,34 @@ impl StepHookPlan {
         now: DateTime<Utc>,
         deadline: WorkDeadline,
     ) -> Result<Vec<(i32, HookStartReport)>, BrokerError> {
-        let mut reports = Vec::new();
-        for step_seq in ended {
-            let Some(list) = self.lists.get(step_seq) else {
-                continue;
-            };
-            let input = HookStartInput {
-                owner: &self.owner,
+        let hooked: Vec<(i32, &EndHookList)> = ended
+            .iter()
+            .filter_map(|step_seq| self.lists.get(step_seq).map(|list| (*step_seq, list)))
+            .collect();
+        if hooked.is_empty() {
+            return Ok(Vec::new());
+        }
+        let ends: Vec<EndedSubject<'_>> = hooked
+            .iter()
+            .map(|(step_seq, list)| EndedSubject {
                 subject: HookSubject::StepEnd {
                     step_seq: *step_seq,
                 },
                 list,
-                targets: &self.targets,
-                now,
-            };
-            reports.push((
-                *step_seq,
-                start_end_hooks_in(tx, log, input, deadline).await?,
-            ));
-        }
-        Ok(reports)
+            })
+            .collect();
+        let batch = HookStartBatch {
+            owner: &self.owner,
+            ends: &ends,
+            targets: &self.targets,
+            now,
+        };
+        let reports = Box::pin(start_hooks_of_ends_in(tx, log, batch, deadline)).await?;
+        Ok(hooked
+            .into_iter()
+            .map(|(step_seq, _list)| step_seq)
+            .zip(reports)
+            .collect())
     }
 }
 

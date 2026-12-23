@@ -1,8 +1,8 @@
 //! The end path of an isolated run in a Rust child on the test database:
 //! the latch tells the parent before the encode starts (`isolated_end_path`
 //! with the count 0), the progress of the end path follows as counts that
-//! grow, an operator cancel stops the end path, and a latch that lost to a
-//! stop sends no frame.
+//! grow, an operator cancel stops the end path, the stop of a timeout does
+//! not, and a latch that lost to a stop sends no frame.
 
 use std::future::Future;
 use std::pin::Pin;
@@ -11,7 +11,8 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 use super::cancel_tests::{
-    async_task, begun_attempt, blocking_task, context_with, returns_one, run_frame, ChildFrames,
+    async_task, begun_attempt, blocking_task, context_with, returns_one, run_frame,
+    until_the_frames_are_handled, ChildFrames,
 };
 use super::end_path::{EndPathEntry, EndPathStep};
 use super::run_work::{end_path_step, enter_end_path, run_cancel_signal, CancelCause};
@@ -299,6 +300,52 @@ async fn an_operator_cancel_in_the_end_path_ends_the_run_cancelled() {
         }
         other => panic!("expected run_cancelled, got {other:?}"),
     }
+}
+
+/// The body returned before its timeout, and the stop of the timeout comes in
+/// its end path: the deadline does not apply after the return, so the run ends
+/// with its result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_stop_of_a_timeout_in_the_end_path_keeps_the_result() {
+    let (task_id, begun_at) = begun_attempt();
+    let latch_read = std::sync::Arc::new(tokio::sync::Notify::new());
+    let (context, mut child) = context_with(async_task(LatchesThenReturnsAnError {
+        latch_read: std::sync::Arc::clone(&latch_read),
+    }));
+    let (parent, mut frames) = mpsc::channel(16);
+    let serve = serve_isolated(context, &mut frames);
+    let script = async {
+        parent
+            .send(run_of(task_id, begun_at))
+            .await
+            .expect("the serve loop reads");
+        let _latch = latch_frame(child.next().await, task_id);
+        parent
+            .send(ParentFrame::CancelRun {
+                target: CancelTarget::Isolated { task_id },
+                cause: CancelRunCause::Timeout,
+            })
+            .await
+            .expect("the serve loop reads");
+        let probe = CancelTarget::Isolated {
+            task_id: uuid::Uuid::new_v4(),
+        };
+        until_the_frames_are_handled(&parent, probe).await;
+        latch_read.notify_one();
+        let frame = child.next().await;
+        parent
+            .send(ParentFrame::Stop)
+            .await
+            .expect("the serve loop reads");
+        frame
+    };
+    let (end, frame) = tokio::join!(serve, script);
+
+    assert_eq!(end, TaskServeEnd::Stopped);
+    assert!(
+        matches!(&frame, ChildFrame::Result(result) if result.task_id == task_id),
+        "{frame:?}"
+    );
 }
 
 /// A stop that comes before the latch: the latch answers `AlreadyStopped`,

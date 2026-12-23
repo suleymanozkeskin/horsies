@@ -38,11 +38,12 @@ use crate::workflow_engine::start_fingerprint::compute_workflow_start_digest;
 /// When a workflow run's first wake-up becomes due.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkflowStartDue {
-    /// Claimable immediately at the database commit clock (`horsies_now()`).
+    /// Claimable from the time of the call on the database clock.
     Immediate,
     /// Claimable at an explicit UTC timestamp.
     At(DateTime<Utc>),
-    /// Claimable after a non-negative delay computed on the database clock.
+    /// Claimable after a non-negative delay from the time of the call on the
+    /// database clock.
     AfterDelay(Duration),
 }
 

@@ -43,8 +43,9 @@ reported and its entry is `WorkerEntry::WithoutSnapshot { id, state, started_at,
 `WorkerEntry::Reported`, and its beats continue while the pass runs. `FUTURE_ID_RANGES` is the readiness check for sends: a send, a start or a fire by hand
 during that first boot is refused with `ID_RANGE_NOT_OPEN` (a transient error with retry `Later`). The refusal clears
 when the coverage pass ends; repeat the call after the check passes. Before any worker
-has registered a retention class, `FUTURE_ID_RANGES` passes with zero classes ahead and a send is refused with
-`RETENTION_CLASS_NOT_REGISTERED`.
+has registered its definitions, `FUTURE_ID_RANGES` passes with zero classes ahead, a send is refused with
+`TASK_NOT_REGISTERED`, and a start with `WORKFLOW_VERSION_NOT_REGISTERED`. So a program that waits for its first worker
+waits for both: the entry of the worker is `WorkerEntry::Reported`, and the check passes.
 
 ## Database Time and Workers
 

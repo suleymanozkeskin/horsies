@@ -6,12 +6,12 @@
 //!
 //! A worker runs a round of them ([`WaitingRunPasses::run_round`]) in a
 //! service loop of its own: at the notice that the writer of a change, or of
-//! a limited run that a caller's transaction made, owes; at each reconnect of
-//! its listener; and every claim poll, which finds a delayed limited run that
-//! became due and a change whose notice was lost. A pass is one bounded
-//! batch. A round that leaves work asks for the next round at once, so a
-//! backlog takes the time of its passes, not one wake for each batch. The
-//! recovery turn runs one pass of each too.
+//! a limited run that arrives later, owes; when the first delayed limited run
+//! that the last round read is due; at each reconnect of its listener; and
+//! every claim poll, which finds a run or a change whose notice was lost. A
+//! pass is one bounded batch. A round that leaves work asks for the next round
+//! at once, so a backlog takes the time of its passes, not one wake for each
+//! batch. The recovery turn runs one pass of each too.
 
 #![deny(
     clippy::too_many_lines,
@@ -24,10 +24,13 @@
 
 use std::sync::Arc;
 
+use crate::broker::claims::NextDue;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
-use crate::broker::run_limits::{run_arrival_pass, run_workflow_arrival_pass, ArrivalPassReport};
+use crate::broker::run_limits::{
+    read_next_arrival, run_arrival_pass, run_workflow_arrival_pass, ArrivalPassReport,
+};
 use crate::broker::BrokerError;
 use crate::db::CorePool;
 use crate::telemetry::worker::WorkerTelemetry;
@@ -79,7 +82,20 @@ pub(crate) enum RoundEnd {
     MoreCanWait,
     /// Each pass found less than its bound, did no work, or failed: the next
     /// wake runs the next round.
-    NoMoreFound,
+    NoMoreFound(NextArrival),
+}
+
+/// What a round knows of the delayed limited runs that are due later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum NextArrival {
+    /// The first of them is due then, or there is none.
+    Read(NextDue),
+    /// The round did not look for limited runs: what an earlier round read
+    /// stays.
+    NotLookedFor,
+    /// The read failed: the next round of every pass reads it again. What an
+    /// earlier round read can be a time that passed.
+    ReadFailed,
 }
 
 /// The work of one pass.
@@ -113,19 +129,47 @@ impl WaitingRunPasses<'_> {
     /// Runs each pass of `waiting` once. A pass that changed a row pokes the
     /// notice pump, and its rows count as the rows of a recovery turn do. A
     /// failed pass is logged and counted, and the next pass runs.
+    ///
+    /// A round that looks for limited runs and leaves no due one reads when the
+    /// next of them is due ([`read_next_arrival`]).
     pub(crate) async fn run_round(&self, waiting: WaitingRuns) -> RoundEnd {
-        let mut end = RoundEnd::NoMoreFound;
+        let mut more_can_wait = false;
         for pass in waiting.passes() {
             match self.run_pass(*pass).await {
                 PassWork::NoneDone => {}
                 PassWork::Done => NoticePump::poke(self.notice_pump),
                 PassWork::MoreCanWait => {
                     NoticePump::poke(self.notice_pump);
-                    end = RoundEnd::MoreCanWait;
+                    more_can_wait = true;
                 }
             }
         }
-        end
+        match more_can_wait {
+            true => RoundEnd::MoreCanWait,
+            false => RoundEnd::NoMoreFound(self.next_arrival(waiting).await),
+        }
+    }
+
+    /// When the next limited run arrives, for a round that looked for `waiting`.
+    /// A failed read is logged.
+    async fn next_arrival(&self, waiting: WaitingRuns) -> NextArrival {
+        match waiting {
+            WaitingRuns::ForAChange => NextArrival::NotLookedFor,
+            WaitingRuns::ToArrive | WaitingRuns::All => {
+                match read_next_arrival(self.pool, self.log).await {
+                    Ok(next) => NextArrival::Read(next),
+                    Err(error) if error.pool_is_closed() => NextArrival::ReadFailed,
+                    Err(error) => {
+                        tracing::warn!(
+                            %error,
+                            "the due time of the next limited run was not read ({error}); the \
+                             next round reads it again"
+                        );
+                        NextArrival::ReadFailed
+                    }
+                }
+            }
+        }
     }
 
     async fn run_pass(&self, pass: WaitingRunPass) -> PassWork {
@@ -293,7 +337,10 @@ mod tests {
             [
                 (RoundEnd::MoreCanWait, 3),
                 (RoundEnd::MoreCanWait, 1),
-                (RoundEnd::NoMoreFound, 0),
+                (
+                    RoundEnd::NoMoreFound(NextArrival::Read(NextDue::NoneWaits)),
+                    0
+                ),
             ]
         );
     }

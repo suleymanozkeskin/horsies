@@ -16,6 +16,7 @@ use chrono::{DateTime, TimeZone, Utc};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, count_column, one_row, query_on, query_unnamed_on, required_column,
     RowDecodeError, StatementLog,
@@ -2157,8 +2158,7 @@ async fn probe_task_runs_by_leaf(
         )?;
         let leaf_ident = match meta {
             ClassMeta::Forever => {
-                class_partition_name("horsies_task_runs", item.retention_class_id)
-                    .map_err(|e| BrokerError::HistoryReadContract(e.to_string()))?
+                class_partition_name("horsies_task_runs", item.retention_class_id)?
             }
             ClassMeta::Period { leaf_days } => {
                 let id_time = uuid7_birth_at(item.task_run_id).ok_or(
@@ -2167,8 +2167,7 @@ async fn probe_task_runs_by_leaf(
                     },
                 )?;
                 let (lower_date, _) = aligned_range_for_date(id_time.date_naive(), leaf_days);
-                period_leaf_name("horsies_task_runs", item.retention_class_id, lower_date)
-                    .map_err(|e| BrokerError::HistoryReadContract(e.to_string()))?
+                period_leaf_name("horsies_task_runs", item.retention_class_id, lower_date)?
             }
         };
         by_leaf
@@ -2420,15 +2419,16 @@ async fn replays_of_first_call(
 
 /// The key row that answers the item with the run id `run_id`.
 ///
-/// Errors: [`BrokerError::HistoryReadContract`] when `replays` holds none.
+/// Errors: `replays` holds none.
 fn replay_of(
     replays: &HashMap<Uuid, ReplayedKeyRow>,
     run_id: Uuid,
-) -> Result<&ReplayedKeyRow, BrokerError> {
+) -> Result<&ReplayedKeyRow, ContractBreach> {
     replays.get(&run_id).ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "the item of run {run_id} of a committed batch has no run and no key row"
-        ))
+        ContractBreach::fact_missing(
+            format!("the item of run {run_id} of a committed batch"),
+            "run and no key row",
+        )
     })
 }
 
@@ -2468,7 +2468,7 @@ async fn replayed_key_rows(
 /// The id range that explains why a run of a committed batch is missing: the
 /// range is detaching, dropped, pinned or purged. `None` for no items.
 ///
-/// Errors: [`BrokerError::HistoryReadContract`] when no range explains a
+/// Errors: [`BrokerError::ReadContract`] when no range explains a
 /// missing run, and failed statements.
 async fn removed_range_of(
     conn: &mut PooledConnection,
@@ -2506,10 +2506,11 @@ async fn removed_range_of(
             _ => {}
         }
     }
-    Err(BrokerError::HistoryReadContract(format!(
-        "a committed batch holds no run {} and its id range keeps its rows",
-        first.run_id
-    )))
+    Err(ContractBreach::impossible(
+        format!("run {} of a committed batch", first.run_id),
+        "it has no row, and its id range keeps its rows",
+    )
+    .into())
 }
 
 async fn classify_absent_batch_ranges(
@@ -2977,8 +2978,7 @@ async fn probe_workflow_runs_by_leaf(
         )?;
         let leaf_ident = match meta {
             ClassMeta::Forever => {
-                class_partition_name("horsies_workflow_runs", item.retention_class_id)
-                    .map_err(|e| BrokerError::HistoryReadContract(e.to_string()))?
+                class_partition_name("horsies_workflow_runs", item.retention_class_id)?
             }
             ClassMeta::Period { leaf_days } => {
                 let id_time = uuid7_birth_at(item.workflow_run_id).ok_or(
@@ -2987,8 +2987,7 @@ async fn probe_workflow_runs_by_leaf(
                     },
                 )?;
                 let (lower_date, _) = aligned_range_for_date(id_time.date_naive(), leaf_days);
-                period_leaf_name("horsies_workflow_runs", item.retention_class_id, lower_date)
-                    .map_err(|e| BrokerError::HistoryReadContract(e.to_string()))?
+                period_leaf_name("horsies_workflow_runs", item.retention_class_id, lower_date)?
             }
         };
         by_leaf

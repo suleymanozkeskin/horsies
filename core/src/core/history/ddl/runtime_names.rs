@@ -3,8 +3,8 @@
 
 use chrono::NaiveDate;
 
-use crate::core::history::ddl::classes::class_partition_name;
-use crate::core::history::errors::HistoryError;
+use crate::broker::contract_breach::ContractBreach;
+use crate::core::history::ddl::classes::{built_identifier, class_partition_name};
 use crate::core::history::names::{FactTableSpec, FEED_EVENTS};
 use crate::core::history::periods::{boundary_uuid, leaf_name_date_suffix};
 use crate::db::{PartitionDdl, SqlIdentifier};
@@ -16,41 +16,39 @@ pub fn period_leaf_name(
     table_name: &str,
     class_id: i16,
     lower_date: NaiveDate,
-) -> Result<SqlIdentifier, HistoryError> {
+) -> Result<SqlIdentifier, ContractBreach> {
     let class_parent = class_partition_name(table_name, class_id)?;
     let name = format!(
         "{}_{}",
         class_parent.as_str(),
         leaf_name_date_suffix(lower_date)
     );
-    SqlIdentifier::parse(&name).map_err(|error| {
-        HistoryError::contract(format!(
-            "period leaf name {name:?} for table {table_name:?} is invalid: {error}"
-        ))
-    })
+    built_identifier("name of the period leaf", &name)
 }
 
 /// Derives the pre-validated range CHECK constraint name `<leaf>_range`.
-pub fn leaf_range_constraint_name(leaf: &SqlIdentifier) -> Result<SqlIdentifier, HistoryError> {
-    let name = format!("{}_range", leaf.as_str());
-    SqlIdentifier::parse(&name).map_err(|error| {
-        HistoryError::contract(format!(
-            "range constraint name {name:?} is invalid: {error}"
-        ))
-    })
+pub fn leaf_range_constraint_name(leaf: &SqlIdentifier) -> Result<SqlIdentifier, ContractBreach> {
+    built_identifier(
+        "name of the range constraint",
+        &format!("{}_range", leaf.as_str()),
+    )
 }
 
 /// Derives the feed leaf relation name `horsies_feed_events_p<lower_position>`.
-pub fn feed_leaf_name(lower_position: i64) -> Result<SqlIdentifier, HistoryError> {
+///
+/// Errors: the position is below 1, the first position of the feed.
+pub fn feed_leaf_name(lower_position: i64) -> Result<SqlIdentifier, ContractBreach> {
     if lower_position < 1 {
-        return Err(HistoryError::contract(format!(
-            "feed leaf lower_position must be >= 1, got {lower_position}"
-        )));
+        return Err(ContractBreach::outside_its_set(
+            "a feed leaf",
+            "lower position",
+            lower_position,
+        ));
     }
-    let name = format!("{FEED_EVENTS}_p{lower_position}");
-    SqlIdentifier::parse(&name).map_err(|error| {
-        HistoryError::contract(format!("feed leaf name {name:?} is invalid: {error}"))
-    })
+    built_identifier(
+        "name of the feed leaf",
+        &format!("{FEED_EVENTS}_p{lower_position}"),
+    )
 }
 
 /// The three DDL statements that create and non-blockingly attach one period
@@ -66,26 +64,25 @@ pub struct LeafAttachPlan {
 }
 
 /// Builds the non-blocking leaf creation plan for `(spec, class_id, [lower_date, upper_date))`.
+///
+/// Errors: the window holds no day, or a name is no valid identifier.
 pub fn build_leaf_attach_plan(
     spec: FactTableSpec,
     class_id: i16,
     lower_date: NaiveDate,
     upper_date: NaiveDate,
-) -> Result<LeafAttachPlan, HistoryError> {
+) -> Result<LeafAttachPlan, ContractBreach> {
     if lower_date >= upper_date {
-        return Err(HistoryError::contract(format!(
-            "leaf window lower_date ({lower_date}) must be strictly before upper_date ({upper_date})"
-        )));
+        return Err(ContractBreach::impossible(
+            format!(
+                "a leaf of {} for the retention class {class_id}",
+                spec.table_name
+            ),
+            format!("its window from {lower_date} to {upper_date} holds no day"),
+        ));
     }
-    let parent = SqlIdentifier::parse(spec.table_name).map_err(|error| {
-        HistoryError::contract(format!(
-            "invalid parent table {:?}: {error}",
-            spec.table_name
-        ))
-    })?;
-    let id_column = SqlIdentifier::parse(spec.id_column).map_err(|error| {
-        HistoryError::contract(format!("invalid id column {:?}: {error}", spec.id_column))
-    })?;
+    let parent = built_identifier("fact table", spec.table_name)?;
+    let id_column = built_identifier("id column", spec.id_column)?;
     let class_partition = class_partition_name(spec.table_name, class_id)?;
     let leaf = period_leaf_name(spec.table_name, class_id, lower_date)?;
     let constraint_name = leaf_range_constraint_name(&leaf)?;

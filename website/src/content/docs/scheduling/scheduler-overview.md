@@ -33,6 +33,7 @@ A schedule has one owner for its whole life. The name of a schedule is unique ac
 - A data call that changes or removes a code schedule gives `ScheduleOwnedByCode`.
 - A worker that starts with a code schedule whose name a data schedule has already gives `SCHEDULE_NAME_OWNED_BY_DATA` and does not start.
 - `pause` and `resume` work on both owners, because a pause is an operator fact and not a definition.
+- A code schedule that a deploy removes and a later deploy adds again keeps its pause. The fire times between the two deploys do not fire.
 
 ### List the Same Code Schedules in Every Worker
 

@@ -39,6 +39,7 @@ use chrono::{DateTime, Duration as ChronoDuration, Utc};
 use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, retention_leaf_name, RetentionClassMeta};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, execute_in, first_row, one_row, query_in, query_on, query_unnamed_in,
     required_column, roll_back, RowDecodeError, StatementLog,
@@ -81,11 +82,17 @@ use crate::worker::scheduler::calculator::{
 use crate::worker::scheduler::config_digest::config_digest;
 
 #[cfg(test)]
+mod broken_row_tests;
+#[cfg(test)]
 mod fire_batch_tests;
 mod fire_list;
 mod fire_targets;
 #[cfg(test)]
+mod first_fire_tests;
+#[cfg(test)]
 mod id_range_tests;
+#[cfg(test)]
+mod removed_code_schedule_tests;
 #[cfg(test)]
 mod target_change_tests;
 #[cfg(test)]
@@ -799,15 +806,18 @@ enum FireTargetKind {
 }
 
 impl FireTargetKind {
-    /// The kind of a stored `target_kind`. Panics on another code: the
-    /// definitions table's CHECK keeps it to 1 and 2.
-    fn of_stored(target_kind: i16, schedule: &str) -> Self {
+    /// The kind of the stored `target_kind` of the schedule `schedule`. Pure.
+    ///
+    /// Errors: a code outside the CHECK of the definitions table.
+    fn of_stored(target_kind: i16, schedule: &str) -> Result<Self, ContractBreach> {
         match target_kind {
-            SCHEDULE_TARGET_TASK => Self::Task,
-            SCHEDULE_TARGET_WORKFLOW => Self::Workflow,
-            other => panic!(
-                "schedule {schedule:?} has target_kind {other}, outside its definition CHECK"
-            ),
+            SCHEDULE_TARGET_TASK => Ok(Self::Task),
+            SCHEDULE_TARGET_WORKFLOW => Ok(Self::Workflow),
+            other => Err(ContractBreach::outside_its_set(
+                format!("schedule {schedule:?}"),
+                "target kind",
+                other,
+            )),
         }
     }
 
@@ -1113,6 +1123,12 @@ pub enum ScheduleError {
     Broker(#[from] BrokerError),
 }
 
+impl From<ContractBreach> for ScheduleError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(breach.into())
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Prepared SQL statements
 // ---------------------------------------------------------------------------
@@ -1126,10 +1142,14 @@ static ACQUIRE_REGISTRY_ORDER_LOCK: TypedStatement = TypedStatement::new(
     &[ParameterType::Int4],
 );
 
+/// The time of the database and the stored value limit, for a create, a change
+/// and a sync of schedules. Each reads them after its wait for a lock, so the
+/// time is the time of the read and not the start of the transaction: the first
+/// fire time of a schedule is after the wait.
 static READ_CLOCK_AND_VALUE_LIMIT: TypedStatement = TypedStatement::new(
     "schedules_read_clock_and_value_limit",
     "SELECT \
-         horsies.horsies_now() AS db_now, \
+         horsies.horsies_clock_timestamp() AS db_now, \
          (SELECT stored_value_limit FROM horsies.horsies_cluster_settings LIMIT 1) AS stored_value_limit",
     &[],
 );
@@ -1354,13 +1374,6 @@ static LIST_UNLISTED_CODE_SCHEDULES: TypedStatement = TypedStatement::new(
      WHERE d.owner = 1 \
        AND d.schedule_name_id <> ALL($1::int4[]) \
      ORDER BY d.schedule_name_id ASC",
-    &[ParameterType::Int4Array],
-);
-
-static DELETE_UNLISTED_CODE_STATES: TypedStatement = TypedStatement::new(
-    "schedules_delete_unlisted_code_states",
-    "DELETE FROM horsies.horsies_schedule_state \
-     WHERE schedule_name_id = ANY($1::int4[])",
     &[ParameterType::Int4Array],
 );
 
@@ -1896,6 +1909,17 @@ pub(crate) fn prepare_schedule_definition(
     })
 }
 
+/// The fixed id of the run that the schedule `schedule` makes at `fire_time`.
+/// Pure.
+///
+/// Errors: no id carries the time (before 1970, or after the year 10889).
+fn fire_id_of(schedule: &str, fire_time: DateTime<Utc>) -> Result<Uuid, ContractBreach> {
+    try_mint_schedule_fire_id(schedule, fire_time).map_err(|cause| {
+        let id = format!("the fire id of schedule {schedule:?} at {fire_time}");
+        ContractBreach::does_not_encode(id, cause)
+    })
+}
+
 fn check_cluster_value_limit(
     encoded_len: usize,
     cluster_limit: Option<i64>,
@@ -1908,11 +1932,7 @@ fn check_cluster_value_limit(
         .ok()
         .filter(|_| in_range)
         .ok_or_else(|| {
-            ScheduleError::Broker(BrokerError::HistoryReadContract(format!(
-                "the stored value limit of the cluster is {limit} bytes, outside \
-                 {STORED_VALUE_MIN_BYTES}..={STORED_VALUE_MAXIMUM} (CHECK \
-                 horsies_cluster_settings_stored_value_limit_range)"
-            )))
+            ContractBreach::outside_its_set("the cluster", "stored value limit", limit)
         })?;
     if encoded_len > max_bytes {
         return Err(ScheduleError::ValueOverRegisteredLimit {
@@ -2470,10 +2490,11 @@ fn decode_schedule_record(
 /// 2. Locks existing `horsies_schedule_state` rows in ascending `schedule_name_id` order.
 /// 3. Upserts every listed schedule (`owner = 1`), refusing with
 ///    [`ScheduleError::ScheduleNameOwnedByData`] if any listed name is owned by data.
-/// 4. Recalculates `next_fire_at` ONLY when `config_hash` changed (preserving
-///    `firing_state`, pause facts, and `fire_count`).
-/// 5. Deletes unlisted code-owned definitions and state rows while keeping
-///    `horsies_schedule_names` intact.
+/// 4. Recalculates `next_fire_at` ONLY when `config_hash` changed or the
+///    schedule had no definition (preserving `firing_state`, pause facts, and
+///    `fire_count`).
+/// 5. Deletes unlisted code-owned definitions while keeping
+///    `horsies_schedule_names` and `horsies_schedule_state` intact.
 pub(crate) async fn sync_code_schedules(
     pool: &CorePool,
     log: StatementLog,
@@ -2540,6 +2561,16 @@ async fn sync_code_schedules_in_tx(
     .await
     .map_err(BrokerError::from)?;
 
+    // Lock existing schedule state rows in ascending schedule_name_id order before writes.
+    let _ = query_in(
+        tx,
+        log,
+        &LOCK_ALL_SCHEDULE_STATES_ASC.bind().finish(),
+        deadline,
+    )
+    .await
+    .map_err(BrokerError::from)?;
+
     let clock_rows = query_in(
         tx,
         log,
@@ -2556,16 +2587,6 @@ async fn sync_code_schedules_in_tx(
         &READ_CLOCK_AND_VALUE_LIMIT,
         "stored_value_limit",
     )
-    .map_err(BrokerError::from)?;
-
-    // Lock existing schedule state rows in ascending schedule_name_id order before writes.
-    let _ = query_in(
-        tx,
-        log,
-        &LOCK_ALL_SCHEDULE_STATES_ASC.bind().finish(),
-        deadline,
-    )
-    .await
     .map_err(BrokerError::from)?;
 
     let mut upserted = Vec::with_capacity(prepared.len());
@@ -2622,9 +2643,10 @@ async fn sync_code_schedules_in_tx(
         )
         .await
         .map_err(BrokerError::from)?;
-        if let Some(owner_row) = first_row(owner_rows) {
+        let stored_definition = first_row(owner_rows);
+        if let Some(owner_row) = &stored_definition {
             let owner: i16 =
-                column(&owner_row, &LOOKUP_SCHEDULE_OWNER, "owner").map_err(BrokerError::from)?;
+                column(owner_row, &LOOKUP_SCHEDULE_OWNER, "owner").map_err(BrokerError::from)?;
             if owner == SCHEDULE_OWNER_DATA {
                 return Err(ScheduleError::ScheduleNameOwnedByData {
                     name: def.name.clone(),
@@ -2698,7 +2720,9 @@ async fn sync_code_schedules_in_tx(
             Some(row) => {
                 let stored_hash: Vec<u8> = column(&row, &READ_SCHEDULE_CONFIG_HASH, "config_hash")
                     .map_err(BrokerError::from)?;
-                if stored_hash.as_slice() != def.config_hash.as_slice() {
+                if stored_definition.is_none()
+                    || stored_hash.as_slice() != def.config_hash.as_slice()
+                {
                     let _ = execute_in(
                         tx,
                         log,
@@ -2721,7 +2745,8 @@ async fn sync_code_schedules_in_tx(
         listed_ids.push(schedule_name_id);
     }
 
-    // Remove unlisted code-owned schedules (keeping horsies_schedule_names rows).
+    // Remove the definitions of unlisted code-owned schedules (keeping their
+    // horsies_schedule_names and horsies_schedule_state rows).
     let unlisted_rows = query_in(
         tx,
         log,
@@ -2744,17 +2769,6 @@ async fn sync_code_schedules_in_tx(
         removed_names.push(name);
     }
     if !removed_ids.is_empty() {
-        let _ = execute_in(
-            tx,
-            log,
-            &DELETE_UNLISTED_CODE_STATES
-                .bind()
-                .value(&removed_ids)
-                .finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
         let _ = execute_in(
             tx,
             log,
@@ -2925,6 +2939,19 @@ pub(crate) async fn create_data_schedule(
                         existing_owner,
                     });
                 }
+                // A code schedule that the registry does not list keeps its state row. The
+                // data schedule that takes the name starts with a state of its own.
+                let _ = execute_in(
+                    &mut tx,
+                    log,
+                    &DELETE_SCHEDULE_STATE_BY_ID
+                        .bind()
+                        .value(&existing_id)
+                        .finish(),
+                    deadline,
+                )
+                .await
+                .map_err(BrokerError::from)?;
                 existing_id
             }
             None => {
@@ -3478,6 +3505,33 @@ pub(crate) async fn remove_data_schedule(
 // 3. Inline pause & resume (both code-owned and data-owned schedules)
 // ---------------------------------------------------------------------------
 
+/// Refuses a command on a schedule that has a state row and no definition: a
+/// code schedule that the registry does not list. The caller holds the lock of
+/// the state row.
+///
+/// Errors: [`ScheduleError::ScheduleWasRemoved`]; [`ScheduleError::Broker`].
+async fn refuse_schedule_with_no_definition_in_tx(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    schedule_name_id: i32,
+    name: &str,
+    deadline: WorkDeadline,
+) -> Result<(), ScheduleError> {
+    let owner = LOOKUP_SCHEDULE_OWNER
+        .bind()
+        .value(&schedule_name_id)
+        .finish();
+    let rows = query_in(tx, log, &owner, deadline)
+        .await
+        .map_err(BrokerError::from)?;
+    match first_row(rows) {
+        Some(_definition) => Ok(()),
+        None => Err(ScheduleError::ScheduleWasRemoved {
+            name: name.to_owned(),
+        }),
+    }
+}
+
 /// Pause a live schedule (operator command kind `14`), setting inline
 /// `horsies_schedule_state.firing_state = 2`. Allowed for both code-owned and
 /// data-owned schedules.
@@ -3549,6 +3603,14 @@ pub(crate) async fn pause_schedule(
                 name: request.name.clone(),
             });
         };
+        refuse_schedule_with_no_definition_in_tx(
+            &mut tx,
+            log,
+            schedule_name_id,
+            &request.name,
+            deadline,
+        )
+        .await?;
         let firing_state: i16 = column(&state_row, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "firing_state")
             .map_err(BrokerError::from)?;
         if firing_state == SCHEDULE_FIRING_STATE_PAUSED {
@@ -3706,6 +3768,14 @@ pub(crate) async fn resume_schedule(
                 name: request.name.clone(),
             });
         };
+        refuse_schedule_with_no_definition_in_tx(
+            &mut tx,
+            log,
+            schedule_name_id,
+            &request.name,
+            deadline,
+        )
+        .await?;
         let firing_state: i16 = column(&state_row, &LOCK_SCHEDULE_STATE_FOR_UPDATE, "firing_state")
             .map_err(BrokerError::from)?;
         if firing_state == SCHEDULE_FIRING_STATE_FIRING {
@@ -4648,12 +4718,7 @@ pub(crate) async fn fire_schedule_slot_in_tx_with_codec(
                 continue;
             }
         };
-        let fire_id = try_mint_schedule_fire_id(&def.name, fire_time).map_err(|err| {
-            BrokerError::HistoryReadContract(format!(
-                "cannot mint fire_id for schedule {:?} at {fire_time}: {err}",
-                def.name
-            ))
-        })?;
+        let fire_id = fire_id_of(&def.name, fire_time)?;
         let slot = fire_targets::SlotToFire {
             schedule_name_id,
             fire_id,
@@ -4961,13 +5026,7 @@ async fn fire_schedule_now_in_tx(
         });
     }
 
-    let fire_id = try_mint_schedule_fire_id(&def.name, request.fire_time.get()).map_err(|err| {
-        BrokerError::HistoryReadContract(format!(
-            "cannot mint fire_id for schedule {:?} at {}: {err}",
-            def.name,
-            request.fire_time.get()
-        ))
-    })?;
+    let fire_id = fire_id_of(&def.name, request.fire_time.get())?;
     let slot = fire_targets::SlotToFire {
         schedule_name_id,
         fire_id,

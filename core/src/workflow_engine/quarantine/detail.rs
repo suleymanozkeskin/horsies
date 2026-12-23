@@ -32,6 +32,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::catalog::{DeployCode, QuarantineReason};
 use crate::core::defaults::QUARANTINE_DETAIL_MAXIMUM;
+use crate::core::history::rerun::SqlStateCode;
 
 /// The most bytes of the stored form of one text of a detail (8 KiB).
 pub const QUARANTINE_DETAIL_TEXT_MAXIMUM: usize = 8 * 1024;
@@ -154,10 +155,13 @@ pub enum UnreadableRecord {
     RecordedCall,
     /// The stored answer of a wait step.
     WaitAnswer,
-    /// A value of the run (a step input or output, a published value, a
-    /// recorded value, a signal payload, a reply) that the codec did not encode
-    /// for storage.
+    /// A value of the run (its result or error data, a step input or output, a
+    /// published value, a recorded value, a signal payload, a reply) that the
+    /// codec did not encode for storage.
     ValueToStore,
+    /// A row that the engine keeps for the run, or the answer of one of its
+    /// statements, that breaks the contract of its reader.
+    EngineRow,
 }
 
 impl UnreadableRecord {
@@ -171,6 +175,7 @@ impl UnreadableRecord {
             Self::RecordedCall => "RECORDED_CALL",
             Self::WaitAnswer => "WAIT_ANSWER",
             Self::ValueToStore => "VALUE_TO_STORE",
+            Self::EngineRow => "ENGINE_ROW",
         }
     }
 
@@ -184,6 +189,7 @@ impl UnreadableRecord {
             "RECORDED_CALL" => Some(Self::RecordedCall),
             "WAIT_ANSWER" => Some(Self::WaitAnswer),
             "VALUE_TO_STORE" => Some(Self::ValueToStore),
+            "ENGINE_ROW" => Some(Self::EngineRow),
             _ => None,
         }
     }
@@ -345,6 +351,15 @@ pub enum QuarantineDetail {
         call: SentCall,
         target: DetailTarget,
     },
+    /// 17: the server refused a statement of the engine for this run, for a
+    /// cause that stays, in as many wake-ups in a row as the crash limit.
+    DatabaseStatementRefused {
+        /// The name of the statement in the log of the statements.
+        statement: DetailText,
+        sqlstate: SqlStateCode,
+        /// The primary message of the server.
+        message: DetailText,
+    },
 }
 
 /// A stored detail that does not decode: a defect of its writer or a row that
@@ -381,6 +396,7 @@ impl QuarantineDetail {
                 QuarantineReason::ObservedRunNotInDefinitions
             }
             Self::SentRunNotInDefinitions { .. } => QuarantineReason::SentRunNotInDefinitions,
+            Self::DatabaseStatementRefused { .. } => QuarantineReason::DatabaseStatementRefused,
         }
     }
 
@@ -414,6 +430,16 @@ impl QuarantineDetail {
         Self::RecordUnreadable {
             record,
             cause: DetailText::cut(cause),
+        }
+    }
+
+    /// The detail of a statement that the server refused with `sqlstate`
+    /// (reason 17). Pure.
+    pub fn statement_refused(statement: &str, sqlstate: SqlStateCode, message: &str) -> Self {
+        Self::DatabaseStatementRefused {
+            statement: DetailText::cut(statement),
+            sqlstate,
+            message: DetailText::cut(message),
         }
     }
 
@@ -512,6 +538,7 @@ impl QuarantineDetail {
             Self::SentRunNotInDefinitions { step_seq, call, .. } => {
                 data.step(*step_seq).code(sent_call_code(*call))
             }
+            Self::DatabaseStatementRefused { sqlstate, .. } => data.sql_state(*sqlstate),
         };
         data.bytes
     }
@@ -546,6 +573,12 @@ impl EventData {
 
     fn large(&mut self, value: i64) -> &mut Self {
         self.bytes.extend_from_slice(&value.to_be_bytes());
+        self
+    }
+
+    /// The five characters of the code, one byte each.
+    fn sql_state(&mut self, sqlstate: SqlStateCode) -> &mut Self {
+        self.bytes.extend_from_slice(sqlstate.as_str().as_bytes());
         self
     }
 
@@ -584,6 +617,7 @@ pub const fn record_code(record: UnreadableRecord) -> u8 {
         UnreadableRecord::RecordedCall => 5,
         UnreadableRecord::WaitAnswer => 6,
         UnreadableRecord::ValueToStore => 7,
+        UnreadableRecord::EngineRow => 8,
     }
 }
 
@@ -691,7 +725,25 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
             sent_call_words(*call),
             target_words(target)
         ),
+        D::DatabaseStatementRefused {
+            statement,
+            sqlstate,
+            message,
+        } => render_refused_statement(statement, sqlstate, message),
     }
+}
+
+/// The text of a statement that the server refused. Pure.
+fn render_refused_statement(
+    statement: &DetailText,
+    sqlstate: &SqlStateCode,
+    message: &DetailText,
+) -> String {
+    format!(
+        "the database refused the statement `{}` of horsies with {sqlstate}: {}",
+        statement.as_str(),
+        message.as_str()
+    )
 }
 
 /// The text of a refused build: the count and each kept problem. Pure.
@@ -746,6 +798,7 @@ const fn record_words(record: UnreadableRecord) -> &'static str {
         UnreadableRecord::RecordedCall => "the record of a recorded call",
         UnreadableRecord::WaitAnswer => "the answer of a wait",
         UnreadableRecord::ValueToStore => "a value to store",
+        UnreadableRecord::EngineRow => "a row that horsies keeps for the run",
     }
 }
 

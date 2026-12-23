@@ -25,10 +25,10 @@
 //! - [`CancelCause::ClaimLost`] in every child kind, when the parent sends
 //!   `cancel_run` for the run with the cause `claim_lost`: recovery or
 //!   another claim took the task, and the writes of the run are refused.
-//! - [`CancelCause::Deadline`] in a shared async child at the run's deadline,
-//!   and in a shared thread child at the run's deadline. In an isolated
-//!   child the parent holds the deadline and kills the child, so the
-//!   deadline never fires the signal there.
+//! - [`CancelCause::Deadline`] in every child kind at the run's deadline. The
+//!   parent holds the deadline of an isolated run: it sends `cancel_run` with
+//!   the cause `timeout`, and kills the child of a run that did not end within
+//!   the cancel grace of the task.
 //!
 //! In a shared async child the body and its work then have the run's cancel
 //! grace to end before the child drops them (Python: the cancel of the task,
@@ -82,10 +82,8 @@ use tokio_util::sync::CancellationToken;
 use super::end_path::{BlockingLatch, EndPathEntry, EndPathRefused, EndPathStep};
 use super::frame_writer::FrameWriter;
 use crate::core::task::fencing::{
-    AttemptPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused, TestRunPlace,
+    AttemptPlace, FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
 };
-use crate::core::task::AttemptLineage;
-use crate::events::{AttemptNumber, MaxRetries};
 use crate::worker::executor::protocol::{
     BlockedWhere, EndWork, IsolatedEndPathFrame, LeftoverName, LoopHoldsTasks, StuckWork,
     END_WORK_BOUND, MAX_LEFTOVER_TASK_NAMES,
@@ -197,116 +195,6 @@ fn blocking_run_attempt() -> Result<TaskAttempt, TaskAttemptRefused> {
     }
 }
 
-/// The cancel state that a test run starts with. A test run is in a run, so
-/// it has no `NotInARun` state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TestRunCancel {
-    /// The run runs, and no cancel was requested.
-    NotRequested,
-    /// A cancel was requested, with `cause`.
-    Requested { cause: CancelCause },
-}
-
-/// The facts that a test run installs: the attempt facts and the cancel
-/// state that a body reads in place of a worker's run.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TestRunFacts {
-    task_id: uuid::Uuid,
-    operation_chain_root: uuid::Uuid,
-    lineage: AttemptLineage,
-    attempt: AttemptNumber,
-    max_retries: MaxRetries,
-    cancel: TestRunCancel,
-    place: TestRunPlace,
-}
-
-impl TestRunFacts {
-    /// The facts of attempt `attempt` of task `task_id`, whose retry budget
-    /// is `max_retries`, with no cancel requested. The run is a plain send
-    /// and the first of its operation chain: its operation key is `task_id`.
-    pub fn new(task_id: uuid::Uuid, attempt: AttemptNumber, max_retries: MaxRetries) -> Self {
-        Self {
-            task_id,
-            operation_chain_root: task_id,
-            lineage: AttemptLineage::of_plain_send(),
-            attempt,
-            max_retries,
-            cancel: TestRunCancel::NotRequested,
-            place: TestRunPlace::NoDatabase,
-        }
-    }
-
-    /// These facts for a run of the test runtime, whose task run row is in
-    /// the retention class `retention_class_id`.
-    pub(crate) fn of_runtime_run(self, retention_class_id: i16) -> Self {
-        Self {
-            place: TestRunPlace::OfRuntimeRun { retention_class_id },
-            ..self
-        }
-    }
-
-    /// These facts for a run whose operation chain starts at the task run
-    /// `operation_chain_root` and whose lineage (rerun epoch, origin and
-    /// root origin) is `lineage`, as its claimed row states them.
-    pub(crate) fn in_lineage(
-        self,
-        operation_chain_root: uuid::Uuid,
-        lineage: AttemptLineage,
-    ) -> Self {
-        Self {
-            operation_chain_root,
-            lineage,
-            ..self
-        }
-    }
-
-    /// These facts with the cancel state `cancel`.
-    pub fn with_cancel(self, cancel: TestRunCancel) -> Self {
-        Self { cancel, ..self }
-    }
-
-    fn scope(self) -> RunScope {
-        let cancel = self.cancel;
-        let scope = RunScope::new(
-            TaskAttempt::new(
-                self.task_id,
-                self.operation_chain_root,
-                self.attempt,
-                self.max_retries,
-            )
-            .with_lineage(self.lineage)
-            .placed(AttemptPlace::TestRun(self.place)),
-        );
-        fire_requested_cancel(cancel, &scope.cancel_signal());
-        scope
-    }
-}
-
-fn fire_requested_cancel(cancel: TestRunCancel, signal: &RunCancelSignal) {
-    match cancel {
-        TestRunCancel::NotRequested => {}
-        TestRunCancel::Requested { cause } => {
-            let _fired: Fire = signal.fire(cause);
-        }
-    }
-}
-
-/// Run `future` as the async body of a run with the facts `facts`: while it
-/// runs, [`run_task_attempt`], [`run_fencing_token`], [`run_cancel_signal`],
-/// [`run_cancel_state`] and [`spawn_in_run`] read them, as in a worker
-/// child. When `future` ends, the run closes and the work that `future`
-/// started with [`spawn_in_run`] is aborted; the facts are gone after that.
-///
-/// For a unit test of a task body. It sends nothing to a database and
-/// starts no child.
-pub async fn with_test_run_scope<F: Future>(facts: TestRunFacts, future: F) -> F::Output {
-    let scope = facts.scope();
-    let output = RUN_SCOPE.scope(scope.clone(), future).await;
-    scope.close();
-    scope.abort_alive();
-    output
-}
-
 /// One attempt of an inline step, on the seat of its wake-up
 /// ([`WakeUpBodyScope::attempt`](super::WakeUpBodyScope::attempt)). Its body and
 /// the work that the body starts belong to the attempt, as they belong to the
@@ -398,20 +286,6 @@ pub(crate) fn with_blocking_inline_step_scope<R>(
     in_blocking_run(attempt, cancel, BlockingLatch::Signal, body)
 }
 
-/// Run `body` as the blocking body of a run with the facts `facts`, on the
-/// calling thread: the reads of [`with_test_run_scope`] work on this thread
-/// while `body` runs, and the earlier state of the thread comes back when it
-/// ends, also when it panics.
-pub fn with_test_blocking_run_scope<R>(facts: TestRunFacts, body: impl FnOnce() -> R) -> R {
-    let scope = facts.scope();
-    in_blocking_run(
-        scope.task_attempt(),
-        scope.cancel_signal(),
-        BlockingLatch::Signal,
-        body,
-    )
-}
-
 /// Why [`spawn_in_run`] started no work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RunSpawnRefused {
@@ -489,8 +363,9 @@ pub fn run_cancel_signal() -> Result<RunCancelSignal, RunSignalRefused> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CancelCause {
     /// The deadline of the run (`timeout_micros`): a `SHARED_ASYNC` run, whose
-    /// end is then `TASK_TIMEOUT`, or a `SHARED_THREAD` run, whose thread
-    /// runs on.
+    /// end is then `TASK_TIMEOUT`, a `SHARED_THREAD` run, whose thread runs
+    /// on, or an `ISOLATED` run, whose end is then `TASK_TIMEOUT` and whose
+    /// child is killed when it did not end within the cancel grace.
     Deadline,
     /// An operator cancelled the task with the policy `INCLUDE_RUNNING`.
     /// The task is `CANCELLED` already; what the body returns is dropped.
@@ -730,10 +605,10 @@ enum LatchReport {
 }
 
 /// The cancel signal of one run. It fires at most once, with the first
-/// cause: at an operator cancel in every child kind, and at the run's
-/// deadline in a shared async or a shared thread child (see the module
-/// docs). A shared async run cancelled at its deadline ends as a timeout
-/// whatever its body returns; a run cancelled by an operator ends cancelled.
+/// cause: at an operator cancel and at the run's deadline in every child kind
+/// (see the module docs). A shared async or an isolated run cancelled at its
+/// deadline ends as a timeout whatever its body returns; a run cancelled by an
+/// operator ends cancelled.
 /// In a shared async child the body and its work are dropped when they are
 /// alive after the run's cancel grace; host-held work gets a stop request
 /// in place of the drop ([`HostWork::stop_requested`]).
@@ -1028,7 +903,9 @@ impl RunCancelSignal {
     /// Add `work` to the end-path work of the run, saturating at
     /// [`END_WORK_BOUND`], then read the run's stop. The work bound makes a
     /// count that does not grow impossible to exceed; a count at the bound
-    /// stays there.
+    /// stays there. The advice of a draining worker
+    /// ([`CancelCause::WorkerDraining`]) stops no end path: what the body
+    /// returned is kept.
     pub(super) fn end_path_step(&self, work: u64) -> EndPathStep {
         let _before =
             self.shared
@@ -1037,8 +914,12 @@ impl RunCancelSignal {
                     Some(count.saturating_add(work).min(END_WORK_BOUND))
                 });
         match self.state() {
+            SignalState::NotFired
+            | SignalState::EndPath
+            | SignalState::Fired {
+                cause: CancelCause::WorkerDraining,
+            } => EndPathStep::Continue,
             SignalState::Fired { cause } => EndPathStep::Stopped { cause },
-            SignalState::NotFired | SignalState::EndPath => EndPathStep::Continue,
         }
     }
 
@@ -3274,11 +3155,129 @@ mod inline_attempt_tests {
     }
 }
 
+/// A run with no worker and no database, for the unit tests of what a body
+/// reads.
+#[cfg(test)]
+pub(super) mod test_run {
+    use super::*;
+    use crate::core::task::fencing::{AttemptPlace, TestRunPlace};
+    use crate::core::task::AttemptLineage;
+    use crate::events::{AttemptNumber, MaxRetries};
+
+    /// The cancel state that a test run starts with. A test run is in a run, so
+    /// it has no `NotInARun` state.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+    pub(super) enum TestRunCancel {
+        /// The run runs, and no cancel was requested.
+        NotRequested,
+        /// A cancel was requested, with `cause`.
+        Requested { cause: CancelCause },
+    }
+
+    /// The facts that a test run installs: the attempt facts and the cancel
+    /// state that a body reads in place of a worker's run.
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    pub(in crate::worker::executor::child_host) struct TestRunFacts {
+        task_id: uuid::Uuid,
+        operation_chain_root: uuid::Uuid,
+        lineage: AttemptLineage,
+        attempt: AttemptNumber,
+        max_retries: MaxRetries,
+        cancel: TestRunCancel,
+    }
+
+    impl TestRunFacts {
+        /// The facts of attempt `attempt` of task `task_id`, whose retry budget
+        /// is `max_retries`, with no cancel requested. The run is a plain send
+        /// and the first of its operation chain: its operation key is `task_id`.
+        pub(in crate::worker::executor::child_host) fn new(
+            task_id: uuid::Uuid,
+            attempt: AttemptNumber,
+            max_retries: MaxRetries,
+        ) -> Self {
+            Self {
+                task_id,
+                operation_chain_root: task_id,
+                lineage: AttemptLineage::of_plain_send(),
+                attempt,
+                max_retries,
+                cancel: TestRunCancel::NotRequested,
+            }
+        }
+
+        /// These facts for a run whose operation chain starts at the task run
+        /// `operation_chain_root` and whose lineage (rerun epoch, origin and
+        /// root origin) is `lineage`.
+        pub(super) fn in_lineage(
+            self,
+            operation_chain_root: uuid::Uuid,
+            lineage: AttemptLineage,
+        ) -> Self {
+            Self {
+                operation_chain_root,
+                lineage,
+                ..self
+            }
+        }
+
+        /// These facts with the cancel state `cancel`.
+        pub(super) fn with_cancel(self, cancel: TestRunCancel) -> Self {
+            Self { cancel, ..self }
+        }
+
+        fn scope(self) -> RunScope {
+            let cancel = self.cancel;
+            let scope = RunScope::new(
+                TaskAttempt::new(
+                    self.task_id,
+                    self.operation_chain_root,
+                    self.attempt,
+                    self.max_retries,
+                )
+                .with_lineage(self.lineage)
+                .placed(AttemptPlace::TestRun(TestRunPlace::NoDatabase)),
+            );
+            fire_requested_cancel(cancel, &scope.cancel_signal());
+            scope
+        }
+    }
+
+    fn fire_requested_cancel(cancel: TestRunCancel, signal: &RunCancelSignal) {
+        match cancel {
+            TestRunCancel::NotRequested => {}
+            TestRunCancel::Requested { cause } => {
+                let _fired: Fire = signal.fire(cause);
+            }
+        }
+    }
+
+    /// Run `future` as the async body of a run with the facts `facts`: while it
+    /// runs, [`run_task_attempt`], [`run_fencing_token`], [`run_cancel_signal`],
+    /// [`run_cancel_state`] and [`spawn_in_run`] read them, as in a worker
+    /// child. When `future` ends, the run closes and the work that `future`
+    /// started with [`spawn_in_run`] is aborted; the facts are gone after that.
+    ///
+    /// For a unit test of a task body. It sends nothing to a database and
+    /// starts no child.
+    pub(in crate::worker::executor::child_host) async fn with_test_run_scope<F: Future>(
+        facts: TestRunFacts,
+        future: F,
+    ) -> F::Output {
+        let scope = facts.scope();
+        let output = RUN_SCOPE.scope(scope.clone(), future).await;
+        scope.close();
+        scope.abort_alive();
+        output
+    }
+}
+
 #[cfg(test)]
 mod stop_request_tests {
     use chrono::{Duration as TimeSpan, TimeZone};
 
+    use super::test_run::{with_test_run_scope, TestRunCancel, TestRunFacts};
     use super::*;
+    use crate::events::{AttemptNumber, MaxRetries};
 
     fn test_facts() -> TestRunFacts {
         TestRunFacts::new(
@@ -3322,6 +3321,44 @@ mod stop_request_tests {
             assert_eq!(signal.requested_at(), Some(at()));
         })
         .await;
+    }
+
+    /// How often a reader and a latch meet in the test below.
+    const LATCHES_BESIDE_A_READER: u32 = 2_000;
+
+    /// A helper thread of a body reads the stop request of its draining worker
+    /// while the body returns and its end path takes the place of the drain. Each
+    /// read gives the whole request, or none.
+    #[test]
+    fn a_stop_request_that_is_read_while_the_end_path_latches_is_answered() {
+        for latch in 0..LATCHES_BESIDE_A_READER {
+            let signal = RunCancelSignal::new();
+            assert_eq!(signal.fire_at(CancelCause::WorkerDraining, at()), Fire::Won);
+            let drain = RunStopRequest::Requested {
+                cause: CancelCause::WorkerDraining,
+                requested_at: at(),
+            };
+            let reads = std::sync::atomic::AtomicBool::new(false);
+            std::thread::scope(|scope| {
+                let reader =
+                    scope.spawn(|| loop {
+                        match signal.stop_request() {
+                            RunStopRequest::NotRequested => return,
+                            request @ (RunStopRequest::Requested { .. }
+                            | RunStopRequest::NotInARun) => assert_eq!(request, drain),
+                        }
+                        reads.store(true, Ordering::Release);
+                    });
+                while !reads.load(Ordering::Acquire) && !reader.is_finished() {
+                    std::hint::spin_loop();
+                }
+                assert_eq!(signal.enter_end_path(), EndPathEntry::Latched);
+                assert!(
+                    reader.join().is_ok(),
+                    "latch {latch}: the read has an answer"
+                );
+            });
+        }
     }
 
     /// A reader takes the state word one time, so no reader gets the cause of
@@ -3407,8 +3444,10 @@ mod stop_request_tests {
 
 #[cfg(test)]
 mod lineage_tests {
+    use super::test_run::{with_test_run_scope, TestRunFacts};
     use super::*;
-    use crate::core::task::{AttemptOrigin, RerunEpoch, RootOrigin};
+    use crate::core::task::{AttemptLineage, AttemptOrigin, RerunEpoch, RootOrigin};
+    use crate::events::{AttemptNumber, MaxRetries};
     use crate::refusal::{RunId, TaskRunId};
 
     fn attempt_number() -> AttemptNumber {

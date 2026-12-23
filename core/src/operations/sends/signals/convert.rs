@@ -129,7 +129,8 @@ fn absence_failure(reason: WorkflowAbsenceReason, detail: &str) -> Failure {
     Failure::refused(kind, detail)
 }
 
-pub(super) fn send_failure(error: SignalSendError, site: &CallSite) -> Failure {
+/// The failure of a signal that the send path did not answer, at `site`.
+pub(crate) fn send_failure(error: SignalSendError, site: &CallSite) -> Failure {
     let detail = error.to_string();
     match error {
         SignalSendError::Refused(refusal) => refusal_failure(&refusal, &detail),

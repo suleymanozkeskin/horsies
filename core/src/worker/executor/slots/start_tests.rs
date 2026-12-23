@@ -174,9 +174,14 @@ async fn a_failed_start_hook_ends_the_start_with_the_failure() {
     .await
     .unwrap();
 
-    assert_eq!(
-        started,
-        Err(ChildrenStartFailed::Pool(PoolFailure::ChildHookFailed))
+    assert!(
+        matches!(
+            started,
+            Err(ChildrenStartFailed::Pool(
+                PoolFailure::ChildHookFailed { .. }
+            ))
+        ),
+        "{started:?}"
     );
     let _ = pool.stop(Duration::from_secs(5)).await;
     let _ = spawner.stop(SPAWNER_STOP_WAIT);

@@ -58,10 +58,8 @@ pub(crate) enum ProgressRun {
 fn retention_class_not_given(call: &str) -> ! {
     crate::link::defect(
         call.to_owned(),
-        "the test runtime runs this registered body with the fence of its attempt, which holds no retention class; \
-         the class is in `AttemptView::retention_class_id`, which `run_registered_task` \
-         (core/src/test_runtime/stepping.rs) does not pass to a registered body. Use a stand-in (`with_body`) for a body \
-         that writes progress"
+        "the body runs with no database, so its attempt has no task run that a progress write can name; run a body that \
+         writes progress on a `TestRuntime`"
             .to_owned(),
     )
 }
@@ -1449,6 +1447,11 @@ fn decode_change_end<R: RunRef>(
     answer: horsies_core::host::ChangeAnswer,
     codec: &dyn CoreValueCodec,
 ) -> Result<RunEndAnswer<R>, R::ChangeOfEndReason> {
+    if let horsies_core::host::ChangeAnswer::EndedValueTooLarge { end } = answer {
+        return Ok(RunEndAnswer::RunEndedValueTooLarge(RunEndedValueTooLarge {
+            end: crate::mirror::run_end_kind_of_core(end),
+        }));
+    }
     R::change_end_decode(kind, answer, codec).map(RunEndAnswer::Ended)
 }
 

@@ -32,6 +32,11 @@
 //! - No attempt begins in a wake-up that is over: its time limit passed, or its
 //!   worker stops. The begin writes nothing, and the next wake-up begins the
 //!   attempt, as for a database step.
+//! - A begin whose outcome is unknown (its connection was lost at the commit)
+//!   is sent again while the wake-up has time ([`begin_attempt`]). The wake-up
+//!   holds its claim, so the record says whether an earlier try committed: the
+//!   attempt then runs, once. When the time of the wake-up ends first, the next
+//!   wake-up finds a lost attempt, and nothing says that its body did not run.
 //! - An end write that a database failure stopped is written again while the
 //!   wake-up has time ([`write_attempt_end`]). An end that is still not
 //!   written fails the wake-up as a database failure, never as a clean end:
@@ -59,6 +64,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, execute_in, execute_unnamed_in, query_in, query_unnamed_in, roll_back,
     RowDecodeError, StatementLog,
@@ -81,7 +87,8 @@ use crate::core::value_codec::{
     encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec, ValueCodecError,
 };
 use crate::db::{
-    CorePool, IsolationLevel, ParameterType, Transaction, TypedStatement, WorkDeadline,
+    CorePool, IsolationLevel, ParameterType, StatementFailure, Transaction, TypedStatement,
+    WorkDeadline,
 };
 use crate::refusal::{RunId, WorkflowRunId};
 use crate::worker::end_write_span::{END_RESEND_FIRST_WAIT, END_RESEND_LONGEST_WAIT};
@@ -375,9 +382,8 @@ fn checked_step_attempt_facts(
     max_attempts: i16,
 ) -> Result<(crate::events::AttemptNumber, crate::events::MaxRetries), DurableBodyError> {
     step_attempt_facts(attempt, max_attempts).map_err(|refused| {
-        DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
-            "inline step {task_run_id} has attempt facts outside their bounds: {refused}"
-        )))
+        ContractBreach::impossible(format!("the inline step task run {task_run_id}"), refused)
+            .into()
     })
 }
 
@@ -481,23 +487,18 @@ where
         //    + horsies_task_runs + horsies_feed_pending before running body).
         let begin_res = {
             let _db_phase = phase.enter(WakeUpPhase::HorsiesDbCall);
-            time.for_a_new_attempt(req)?;
-            begin_inline_attempt_tx(
-                pool,
-                log,
-                &run_leaf,
-                &steps_leaf,
-                &sup_leaf,
+            let to_begin = AttemptToBegin {
                 req,
+                run_leaf: &run_leaf,
+                steps_leaf: &steps_leaf,
+                sup_leaf: &sup_leaf,
                 task_run_id,
                 task_name_id,
                 options_id,
                 max_attempts,
-                &encoded_input,
-                &time,
-                deadline,
-            )
-            .await?
+                encoded_input: &encoded_input,
+            };
+            begin_attempt(pool, log, &to_begin, &time, deadline).await?
         };
 
         let (attempt, began_at) = match begin_res {
@@ -997,20 +998,19 @@ struct WakeUpTimeLeft<'a> {
     stop: &'a CancellationToken,
 }
 
-/// Whether the end of an attempt is written again.
+/// Whether the begin or the end of an attempt is written again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum NextEndWrite {
+enum NextWrite {
     Now,
     /// The wake-up reached its time limit, or was stopped.
     NoTimeLeft,
 }
 
 impl WakeUpTimeLeft<'_> {
-    /// The time up to the time limit; zero when it passed. It reads the clock of
-    /// the timers that stop the body.
+    /// The time up to the time limit; zero when it passed.
     fn left(&self) -> Duration {
-        self.limit
-            .saturating_duration_since(tokio::time::Instant::now().into_std())
+        let now = tokio::time::Instant::now().into_std();
+        self.limit.saturating_duration_since(now)
     }
 
     /// Whether the wake-up passed its time limit, or was stopped.
@@ -1031,17 +1031,17 @@ impl WakeUpTimeLeft<'_> {
     }
 
     /// Waits for `wait`, or for the time left when that is shorter, before the
-    /// next write of an end. The last write starts at the time limit at the
-    /// latest.
-    async fn wait_for_next_write(&self, wait: Duration) -> NextEndWrite {
+    /// next write of a begin or an end. The last write starts at the time limit
+    /// at the latest.
+    async fn wait_for_next_write(&self, wait: Duration) -> NextWrite {
         let left = self.left();
         if left.is_zero() {
-            return NextEndWrite::NoTimeLeft;
+            return NextWrite::NoTimeLeft;
         }
         tokio::select! {
             biased;
-            () = self.stop.cancelled() => NextEndWrite::NoTimeLeft,
-            () = tokio::time::sleep(wait.min(left)) => NextEndWrite::Now,
+            () = self.stop.cancelled() => NextWrite::NoTimeLeft,
+            () = tokio::time::sleep(wait.min(left)) => NextWrite::Now,
         }
     }
 }
@@ -1078,16 +1078,105 @@ async fn write_attempt_end(
             settled => return settled,
         };
         match time.wait_for_next_write(wait).await {
-            NextEndWrite::Now => tracing::warn!(
+            NextWrite::Now => tracing::warn!(
                 workflow_run_id = %begun.req.workflow_run_id,
                 wake_up_generation = begun.req.claim_generation,
                 step_seq = begun.req.step_seq,
                 attempt = begun.attempt,
                 "the end of an inline step attempt was not written, and is written again: {failed}"
             ),
-            NextEndWrite::NoTimeLeft => return Err(DurableBodyError::Broker(failed)),
+            NextWrite::NoTimeLeft => return Err(DurableBodyError::Broker(failed)),
         }
         wait = wait.saturating_mul(2).min(END_RESEND_LONGEST_WAIT);
+    }
+}
+
+/// The attempt that a wake-up begins, and the leaves of its run that the begin
+/// reads and writes.
+#[derive(Clone, Copy)]
+struct AttemptToBegin<'a> {
+    req: &'a InlineStepRequest,
+    run_leaf: &'a str,
+    steps_leaf: &'a str,
+    sup_leaf: &'a str,
+    task_run_id: Uuid,
+    task_name_id: i32,
+    options_id: i32,
+    max_attempts: i16,
+    encoded_input: &'a [u8],
+}
+
+/// What a wake-up knows of its earlier tries to begin one attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EarlierTries {
+    /// None of them committed.
+    NoneCommitted,
+    /// One of them can have committed: the attempt can be in the record, and
+    /// its body did not run.
+    OutcomeUnknown,
+}
+
+impl EarlierTries {
+    /// What is known after one more try, which failed with `failed`. Pure.
+    fn and(self, failed: &BrokerError) -> Self {
+        match (self, failed) {
+            (Self::OutcomeUnknown, _)
+            | (_, BrokerError::Statement(StatementFailure::OutcomeUnknown { .. })) => {
+                Self::OutcomeUnknown
+            }
+            (Self::NoneCommitted, _) => Self::NoneCommitted,
+        }
+    }
+}
+
+/// Begins the attempt `to_begin`, each try in a transaction of its own.
+/// `deadline` is the one of the first try.
+///
+/// A try whose outcome is unknown is followed by another one while the wake-up
+/// has time, after the waits of every end write ([`END_RESEND_FIRST_WAIT`],
+/// doubled up to [`END_RESEND_LONGEST_WAIT`]). The wake-up holds its claim over
+/// all tries, and no body runs before this function answers. So a begin that a
+/// try finds in the record is one whose body did not run, and the attempt runs
+/// with it. A try that committed nothing for sure, with no unknown outcome
+/// before it, is not repeated: nothing is in flight, and the next wake-up begins
+/// the attempt.
+///
+/// Errors: [`DurableBodyError::WakeUpTimeLimit`] when the wake-up is over before
+/// the attempt begins: nothing is written, and the next wake-up begins the
+/// attempt. Else the failure of the last try. After an unknown outcome the attempt
+/// can be in flight in the record, so the wake-up must not end cleanly.
+async fn begin_attempt(
+    pool: &CorePool,
+    log: StatementLog,
+    to_begin: &AttemptToBegin<'_>,
+    time: &WakeUpTimeLeft<'_>,
+    mut deadline: WorkDeadline,
+) -> Result<InlineBeginStatus, DurableBodyError> {
+    time.for_a_new_attempt(to_begin.req)?;
+    let mut earlier = EarlierTries::NoneCommitted;
+    let mut wait = END_RESEND_FIRST_WAIT;
+    loop {
+        let begun = begin_inline_attempt_tx(pool, log, to_begin, earlier, time, deadline).await;
+        let failed = match begun {
+            Err(DurableBodyError::Broker(error)) if error.is_retryable() => error,
+            settled => return settled,
+        };
+        earlier = earlier.and(&failed);
+        if earlier == EarlierTries::NoneCommitted {
+            return Err(DurableBodyError::Broker(failed));
+        }
+        match time.wait_for_next_write(wait).await {
+            NextWrite::Now => tracing::warn!(
+                workflow_run_id = %to_begin.req.workflow_run_id,
+                wake_up_generation = to_begin.req.claim_generation,
+                step_seq = to_begin.req.step_seq,
+                "the begin of an inline step attempt has an unknown outcome, and is sent again: \
+                 {failed}"
+            ),
+            NextWrite::NoTimeLeft => return Err(DurableBodyError::Broker(failed)),
+        }
+        wait = wait.saturating_mul(2).min(END_RESEND_LONGEST_WAIT);
+        deadline = pool.worker_parent_work_deadline();
     }
 }
 
@@ -1105,29 +1194,32 @@ enum InlineBeginStatus {
     RunAbsent,
 }
 
-/// Writes the begin of the next attempt of the step `req` in one transaction.
-/// It is not committed when the time `time` of the wake-up is over by then.
+/// One try of [`begin_attempt`], after the tries `earlier` of the same wake-up.
 ///
-/// Errors: [`DurableBodyError::WakeUpTimeLimit`] when the wake-up is over: the
-/// transaction is rolled back, and the next wake-up begins the attempt.
-/// [`DurableBodyError::RunNotActive`] for a run that is paused or in its ending,
-/// and a failed statement.
-#[allow(clippy::too_many_arguments)]
+/// A begin that one of them committed is answered, and nothing more is written.
+/// It comes before the state of the run: the attempt is in flight in the record,
+/// so it runs, as one does whose begin answered before the run was paused or
+/// entered its ending. A new begin is not committed when the time `time` of the
+/// wake-up is over by then.
 async fn begin_inline_attempt_tx(
     pool: &CorePool,
     log: StatementLog,
-    run_leaf: &str,
-    steps_leaf: &str,
-    sup_leaf: &str,
-    req: &InlineStepRequest,
-    task_run_id: Uuid,
-    task_name_id: i32,
-    options_id: i32,
-    max_attempts: i16,
-    encoded_input: &[u8],
+    to_begin: &AttemptToBegin<'_>,
+    earlier: EarlierTries,
     time: &WakeUpTimeLeft<'_>,
     deadline: WorkDeadline,
 ) -> Result<InlineBeginStatus, DurableBodyError> {
+    let AttemptToBegin {
+        req,
+        run_leaf,
+        steps_leaf,
+        sup_leaf,
+        task_run_id,
+        task_name_id,
+        options_id,
+        max_attempts,
+        encoded_input,
+    } = *to_begin;
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
     let mut tx = conn
         .begin(IsolationLevel::ReadCommitted, deadline)
@@ -1181,6 +1273,15 @@ async fn begin_inline_attempt_tx(
         if wu_state != 2 || wu_worker != Some(req.worker_id) || wu_gen != Some(req.claim_generation)
         {
             return Ok(InlineBeginStatus::LostClaim);
+        }
+        let committed = match earlier {
+            EarlierTries::NoneCommitted => None,
+            EarlierTries::OutcomeUnknown => {
+                read_committed_begin_in(&mut tx, log, to_begin, deadline).await?
+            }
+        };
+        if let Some(begun) = committed {
+            return Ok(begun);
         }
         match held_run_state(req.workflow_run_id, req.claim_generation, state)? {
             HeldRunState::Active => {}
@@ -1392,6 +1493,62 @@ async fn begin_inline_attempt_tx(
             Err(err)
         }
     }
+}
+
+/// The begin of the attempt `to_begin` that this wake-up committed; `None` when it
+/// committed none. The caller holds the row and lock X of the run, and checked the
+/// claim. Reads only.
+async fn read_committed_begin_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    to_begin: &AttemptToBegin<'_>,
+    deadline: WorkDeadline,
+) -> Result<Option<InlineBeginStatus>, BrokerError> {
+    const STATEMENT: &str = "durable_inline_read_committed_begin";
+    let AttemptToBegin {
+        req,
+        steps_leaf,
+        sup_leaf,
+        task_run_id,
+        ..
+    } = *to_begin;
+    let sql = format!(
+        "SELECT s.inline_attempt_began_at AS began_at, \
+                (SELECT count(*) + 1 FROM horsies.{sup_leaf} a \
+                 WHERE a.task_run_id = $5 AND a.retention_class_id = $3)::smallint AS attempt \
+         FROM horsies.{steps_leaf} s \
+         WHERE s.workflow_run_id = $1 AND s.step_seq = $2 AND s.retention_class_id = $3 \
+           AND s.state = 3 AND s.inline_attempt_claim_generation = $4"
+    );
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        STATEMENT,
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int4,
+            ParameterType::Int2,
+            ParameterType::Int8,
+            ParameterType::Uuid,
+        ],
+        &[
+            &req.workflow_run_id,
+            &req.step_seq,
+            &req.retention_class_id,
+            &req.claim_generation,
+            &task_run_id,
+        ],
+        deadline,
+    )
+    .await?;
+    let Some(row) = rows.first() else {
+        return Ok(None);
+    };
+    Ok(Some(InlineBeginStatus::Begun {
+        attempt: get_col(row, STATEMENT, "attempt")?,
+        began_at: get_col(row, STATEMENT, "began_at")?,
+    }))
 }
 
 /// Writes the end of the attempt `begun` with its result, the succeeded step,
@@ -1724,8 +1881,8 @@ impl InlineFailure {
 /// The ended rank of the step of `begun`, whose end an earlier write
 /// committed. Reads in `tx` under the lock of the run.
 ///
-/// Errors: a failed read; [`BrokerError::HistoryReadContract`] for a step with
-/// no rank: the end of an attempt writes the rank with the end of the task run.
+/// Errors: a failed read; [`BrokerError::ReadContract`] for a step with no rank:
+/// the end of an attempt writes the rank with the end of the task run.
 async fn recorded_rank_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -1761,10 +1918,11 @@ async fn recorded_rank_in(
         None => None,
     };
     rank.ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "step {} of workflow run {} has no ended rank, and its task run {} has an end",
+        let step = format!(
+            "step {} of workflow run {}, whose task run {} has an end,",
             begun.req.step_seq, begun.req.workflow_run_id, begun.task_run_id
-        ))
+        );
+        ContractBreach::fact_missing(step, "ended rank").into()
     })
 }
 
@@ -2202,7 +2360,7 @@ async fn recover_lost_inline_step(
     else {
         return Ok(StepRecovery::EndNotRecorded);
     };
-    let Some(end) = lost_attempt_end(&record, run.workflow_run_id, lost.generation) else {
+    let Some(end) = lost_attempt_end(&record, run.workflow_run_id, lost.generation)? else {
         return Ok(StepRecovery::EndNotRecorded);
     };
     let Some(task) = read_lost_task_run(tx, log, run, lost.task_run_id, deadline).await? else {
@@ -2255,34 +2413,46 @@ struct LostAttemptEnd {
 /// with the exit facts of the record. `None` when the record names no end.
 /// Pure.
 ///
-/// # Panics
-///
-/// When the record ends with a seat end that follows a child exit and holds
-/// no exit facts, which its CHECK requires (a defect of the store).
+/// Errors: a record of a wake-up that leaves no attempt in flight; a seat end
+/// that follows a child exit, with no exit facts.
 fn lost_attempt_end(
     record: &LostWakeUpRecord,
     workflow_run_id: Uuid,
     generation: i64,
-) -> Option<LostAttemptEnd> {
+) -> Result<Option<LostAttemptEnd>, ContractBreach> {
+    let subject = || wake_up_record_text(workflow_run_id, generation);
     let (seat_end, code) = match lost_inline_end(record.ended_how) {
-        LostInlineEnd::EndNotRecorded => return None,
+        LostInlineEnd::EndNotRecorded => return Ok(None),
         LostInlineEnd::Recorded { seat_end, code } => (seat_end, code),
+        LostInlineEnd::LeavesNoAttempt => {
+            return Err(ContractBreach::impossible(
+                subject(),
+                format!(
+                    "it ended with {:?} and left an inline attempt in flight",
+                    record.ended_how
+                ),
+            ))
+        }
     };
-    let exit_facts = match seat_end.requires_exit_facts() {
-        true => Some(record.exit_facts.unwrap_or_else(|| {
-            panic!(
-                "the wake-up record of workflow run {workflow_run_id} generation {generation} \
-                 ends with {:?} and holds no exit facts, which its CHECK requires",
-                record.ended_how
-            )
-        })),
-        false => None,
+    let exit_facts = match (seat_end.requires_exit_facts(), record.exit_facts) {
+        (true, Some(facts)) => Some(facts),
+        (true, None) => {
+            let fact = format!("exit facts for its end {:?}", record.ended_how);
+            return Err(ContractBreach::fact_missing(subject(), fact));
+        }
+        (false, _) => None,
     };
-    Some(LostAttemptEnd {
+    Ok(Some(LostAttemptEnd {
         seat_end,
         code,
         exit_facts,
-    })
+    }))
+}
+
+/// The record of the wake-up `generation` of `workflow_run_id` as the subject
+/// of a breach. Pure.
+fn wake_up_record_text(workflow_run_id: Uuid, generation: i64) -> String {
+    format!("the record of wake-up {generation} of workflow run {workflow_run_id}")
 }
 
 /// The facts of a lost attempt's task run that its end needs.
@@ -2413,11 +2583,7 @@ async fn end_lost_attempt(
 /// The wake-up record of generation `generation` of the run (`None`: no
 /// record, or no leaf of it).
 ///
-/// Errors: the read failed, or a column does not decode.
-///
-/// # Panics
-///
-/// As [`lost_wake_up_record`], for a record outside its CHECKs.
+/// Errors: the read failed; as [`lost_wake_up_record`].
 async fn read_lost_wake_up_record(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -2450,7 +2616,10 @@ async fn read_lost_wake_up_record(
         Err(err) if is_undefined_table(&err) => Vec::new(),
         Err(err) => return Err(BrokerError::from(err)),
     };
-    rows.first().map(lost_wake_up_record).transpose()
+    let subject = wake_up_record_text(run.workflow_run_id, generation);
+    rows.first()
+        .map(|row| lost_wake_up_record(row, &subject))
+        .transpose()
 }
 
 /// The task run `task_run_id` of a lost attempt: its task name, its
@@ -2754,33 +2923,32 @@ struct LostWakeUpRecord {
     exit_facts: Option<ExitFacts>,
 }
 
-/// The record of the row `row` of `durable_inline_recover_read_wake_up`.
+/// The record `subject` of the row `row` of
+/// `durable_inline_recover_read_wake_up`. Pure.
 ///
-/// Errors: a column that does not decode ([`BrokerError`]).
-///
-/// # Panics
-///
-/// When the row holds a seat end or an exit outside the CHECKs of the
-/// wake-up records: a defect of the store.
-fn lost_wake_up_record(row: &crate::db::Row) -> Result<LostWakeUpRecord, BrokerError> {
+/// Errors: a column that does not decode; a seat end or an exit outside the
+/// CHECKs of the wake-up records ([`BrokerError::ReadContract`]).
+fn lost_wake_up_record(
+    row: &crate::db::Row,
+    subject: &str,
+) -> Result<LostWakeUpRecord, BrokerError> {
     const STATEMENT: &str = "durable_inline_recover_read_wake_up";
     let worker_id: i32 = get_col(row, STATEMENT, "worker_id")?;
     let ended_how: i16 = get_col(row, STATEMENT, "ended_how")?;
     let exit_kind: Option<i16> = get_col(row, STATEMENT, "exit_kind")?;
     let exit_value: Option<i32> = get_col(row, STATEMENT, "exit_value")?;
-    let Some(seat_end) = SeatEndCode::from_db_code(ended_how) else {
-        panic!(
-            "a wake-up record of worker {worker_id} holds ended_how {ended_how}, outside its CHECK"
-        );
+    let seat_end = SeatEndCode::from_db_code(ended_how)
+        .ok_or_else(|| ContractBreach::outside_its_set(subject, "seat end", ended_how))?;
+    let exit_facts = match exit_kind {
+        None => None,
+        Some(code) => {
+            let kind = ChildProcessExitKind::from_db_code(code)
+                .ok_or_else(|| ContractBreach::outside_its_set(subject, "exit kind", code))?;
+            let facts = ExitFacts::new(kind, exit_value)
+                .map_err(|refused| ContractBreach::does_not_decode(subject, refused))?;
+            Some(facts)
+        }
     };
-    let exit_facts = exit_kind.map(|code| {
-        let kind = ChildProcessExitKind::from_db_code(code).unwrap_or_else(|| {
-            panic!("a wake-up record of worker {worker_id} holds exit_kind {code}, outside its CHECK")
-        });
-        ExitFacts::new(kind, exit_value).unwrap_or_else(|refused| {
-            panic!("a wake-up record of worker {worker_id} holds exit facts that its CHECK refuses: {refused}")
-        })
-    });
     Ok(LostWakeUpRecord {
         worker_id,
         ended_how: seat_end,
@@ -2799,18 +2967,17 @@ enum LostInlineEnd {
     /// The record names no end (a defect): the workflow run is quarantined
     /// with `WAKE_UP_END_NOT_RECORDED`.
     EndNotRecorded,
+    /// The record breaks its contract. It is of a clean end (codes 1 to 6): a
+    /// wake-up writes such an end only after each inline attempt that it began
+    /// wrote its row. Or it holds an attempt code that no wake-up record holds
+    /// (19, 20, 22, 23, 27).
+    LeavesNoAttempt,
 }
 
 /// The end of an inline attempt lost in a wake-up whose record ends with
 /// `record` (design 2.3 item 5): a loss or a kill keeps the code of the
 /// record and its error code; a time limit of the wake-up is code 22, and a
 /// failed database call of the wake-up is code 27. Pure.
-///
-/// # Panics
-///
-/// For a clean end of a wake-up (codes 1 to 6: a wake-up writes its end
-/// only after each inline attempt that it began wrote its row) and for an
-/// attempt code that no wake-up record holds (19, 20, 22, 23, 27): a defect.
 fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
     let same = |code: BuiltInCode| LostInlineEnd::Recorded {
         seat_end: record,
@@ -2845,22 +3012,17 @@ fn lost_inline_end(record: SeatEndCode) -> LostInlineEnd {
             code: BuiltInCode::InlineStepStoppedByDatabaseFailure,
         },
         SeatEndCode::EndNotRecorded => LostInlineEnd::EndNotRecorded,
-        clean @ (SeatEndCode::Suspended
+        SeatEndCode::Suspended
         | SeatEndCode::ReArmed
         | SeatEndCode::Yielded
         | SeatEndCode::WorkflowRunEnded
         | SeatEndCode::QuarantinedWorkflowRun
-        | SeatEndCode::NewSegment) => panic!(
-            "a wake-up that ended cleanly ({clean:?}) left an inline attempt in flight: a \
-             wake-up writes its end only after each inline attempt that it began wrote its row"
-        ),
-        attempt_only @ (SeatEndCode::BodyEnded
+        | SeatEndCode::NewSegment
+        | SeatEndCode::BodyEnded
         | SeatEndCode::StoppedAtStopRequest
         | SeatEndCode::InlineStepStoppedByWakeUpTimeLimit
         | SeatEndCode::InlineStepStoppedByDatabaseFailure
-        | SeatEndCode::StoredInputUnreadable) => panic!(
-            "a wake-up record holds the attempt code {attempt_only:?}, which its CHECK refuses"
-        ),
+        | SeatEndCode::StoredInputUnreadable => LostInlineEnd::LeavesNoAttempt,
     }
 }
 
@@ -3012,12 +3174,34 @@ mod lost_attempt_tests {
         );
     }
 
-    /// A wake-up that ended cleanly cannot leave an inline attempt in
-    /// flight: such a record is a defect, and it fails loud.
+    /// A wake-up that ended cleanly leaves no inline attempt in flight, and a
+    /// killed one has the exit facts of its child: a record that says otherwise
+    /// is refused, and the refusal names the run and the wake-up.
     #[test]
-    #[should_panic(expected = "ended cleanly")]
-    fn a_lost_inline_attempt_of_a_cleanly_ended_wake_up_is_a_defect() {
-        let _end = lost_inline_end(SeatEndCode::Suspended);
+    fn a_record_that_cannot_leave_a_lost_attempt_is_refused_with_its_run_and_wake_up() {
+        let run = Uuid::from_u128(9);
+        for (ended_how, what) in [
+            (
+                SeatEndCode::Suspended,
+                "breaks its contract: it ended with Suspended and left an inline attempt in \
+                 flight",
+            ),
+            (
+                SeatEndCode::LostInReusedChildProcess,
+                "has no exit facts for its end LostInReusedChildProcess",
+            ),
+        ] {
+            let record = LostWakeUpRecord {
+                worker_id: 3,
+                ended_how,
+                exit_facts: None,
+            };
+            let refused = lost_attempt_end(&record, run, 17).expect_err("a broken record");
+            assert_eq!(
+                refused.to_string(),
+                format!("the record of wake-up 17 of workflow run {run} {what}")
+            );
+        }
     }
 
     /// The count of a lost attempt `attempt` of `max_attempts`.
@@ -3322,7 +3506,7 @@ mod attempt_facts_tests {
             assert!(
                 matches!(
                     err,
-                    super::DurableBodyError::Broker(super::BrokerError::HistoryReadContract(_))
+                    super::DurableBodyError::Broker(super::BrokerError::ReadContract(_))
                 ),
                 "{err:?}"
             );

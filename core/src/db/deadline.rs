@@ -69,6 +69,11 @@ pub(crate) enum DeadlineClass {
     /// the client deadline only ends a statement whose server does not
     /// answer.
     DatabaseStepBody,
+    /// The wait of a database step for its connection. The host of the wake-up
+    /// ends the wait at the time limit of the wake-up, and this deadline comes
+    /// [`WORST_END_AFTER_DEADLINE`] later: it only ends the wait of a wake-up
+    /// that nobody stops.
+    DatabaseStepWait,
     /// A partition DDL unit ([`PartitionDdlBound`]).
     PartitionDdl,
 }
@@ -96,16 +101,17 @@ impl StepShare {
 /// The bound of a partition DDL unit.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PartitionDdlBound {
-    /// A command under a session `statement_timeout` that the caller set:
-    /// that timeout, then [`WORST_END_AFTER_DEADLINE`], so the server ends
-    /// the command first and the client deadline only catches a frozen
-    /// server.
+    /// One statement, or one transaction of statements, whose server time has
+    /// this bound: that time, then [`WORST_END_AFTER_DEADLINE`]. A caller that
+    /// sets the bound as the `statement_timeout` of the session (a statement of
+    /// the leaf upkeep, a detach) or of the transaction (a delete of the purge)
+    /// lets the server end the statement first, and the client deadline only
+    /// catches a frozen server.
     ServerStatementTimeout(Duration),
-    /// The creation of one leaf in a function that waits for `lock_steps`
-    /// locks in sequence, each for at most `lock_wait`, and answers `BUSY` at
-    /// the first one that is not granted (`horsies_create_partition_leaf`):
-    /// `lock_steps` times `lock_wait`, then `work`, the bound of the unit's
-    /// own work. The server answers `BUSY` before the client deadline.
+    /// The creation of one partition (a class partition, a leaf, a feed leaf)
+    /// in one transaction: `lock_steps` waits for a lock of `lock_wait` each,
+    /// then `work`, the bound of the unit's own work. The statement that runs
+    /// at the deadline is cancelled, and the transaction rolls back.
     LeafCreation {
         lock_wait: Duration,
         lock_steps: NonZeroU32,
@@ -257,6 +263,16 @@ impl WorkDeadline {
         )
     }
 
+    /// The wait of a database step for its connection that starts now, in a
+    /// wake-up with `wake_up_left` of its time
+    /// ([`DeadlineClass::DatabaseStepWait`]). Reads the monotonic clock.
+    pub(crate) fn database_step_wait(wake_up_left: Duration) -> WorkDeadline {
+        WorkDeadline::after(
+            DeadlineClass::DatabaseStepWait,
+            wake_up_left.saturating_add(WORST_END_AFTER_DEADLINE),
+        )
+    }
+
     /// A partition DDL unit that starts now ([`PartitionDdlBound`]).
     pub(crate) fn partition_ddl(bound: PartitionDdlBound) -> WorkDeadline {
         WorkDeadline::after(DeadlineClass::PartitionDdl, bound.unit())
@@ -362,6 +378,11 @@ mod tests {
                 WorkDeadline::database_step_body(Duration::from_secs(300)),
                 DeadlineClass::DatabaseStepBody,
                 Duration::from_secs(300) + WORST_END_AFTER_DEADLINE,
+            ),
+            (
+                WorkDeadline::database_step_wait(Duration::from_secs(45)),
+                DeadlineClass::DatabaseStepWait,
+                Duration::from_secs(45) + WORST_END_AFTER_DEADLINE,
             ),
             (
                 WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(

@@ -18,22 +18,22 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, Utc};
 
-use super::engine::form_of;
-use super::insert::{insert_statement, owe_arrival_statement, owe_notices_statement, started_of};
+use super::engine::{broken_run_deadline, form_of};
+use super::insert::{insert_statement, owe_notices_statement, started_of, StartNotices};
 use super::resolve::{
-    closed_range_refusal, period_entries, range_assignments, registered_limit_of, resolve_items,
-    resolve_timings, stored_limit_of, ClassKinds, PreparedInsertRow, RegisteredVersionMeta,
-    ResolvedWorkflowItem, VersionRow,
+    closed_range_refusal, period_entries, range_assignments, refuse_unopened_classes,
+    registered_limit_of, resolve_items, resolve_timings, stored_limit_of, ClassKinds,
+    PreparedInsertRow, RegisteredVersionMeta, ResolvedWorkflowItem, VersionRow,
 };
 use super::{
     AppliedStartBatch, StartLineage, StartMode, StartWorkflowBatchAnswer, StartWorkflowError,
-    ADMIT_ID_RANGES, LOAD_RETENTION_CLASSES, LOAD_WORKFLOW_VERSION, READ_CLOCK_AND_SETTINGS,
-    RESOLVE_PERIOD_RANGES,
+    ADMIT_ID_RANGES, LOAD_RETENTION_CLASSES, LOAD_WORKFLOW_VERSION, RESOLVE_PERIOD_RANGES,
 };
+use crate::broker::error::BrokerError;
 use crate::broker::registries::WorkflowRunDeadline;
 use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit, RunsToArrive};
 use crate::core::history::rerun::{
@@ -61,14 +61,11 @@ const fn column(name: &'static str, value_type: CallerType) -> CallerColumn {
     CallerColumn { name, value_type }
 }
 
-const CLOCK_COLUMNS: &[CallerColumn] = &[
-    column("db_now", CallerType::Timestamptz),
-    column("stored_value_limit", CallerType::Int8),
-];
 const CLASS_COLUMNS: &[CallerColumn] = &[
     column("retention_class_id", CallerType::Int2),
     column("family", CallerType::Int2),
     column("kind", CallerType::Int2),
+    column("missing_partitions", CallerType::Int4),
 ];
 const RANGE_COLUMNS: &[CallerColumn] = &[
     column("item_index", CallerType::Int4),
@@ -127,11 +124,13 @@ pub(crate) async fn apply_start_inline_in_caller<T: CallerTransaction>(
         item.workflow_run_id
     );
     let items = std::slice::from_ref(item);
-    let (db_now, registered_limit) = read_clock(run).await?;
-    let limit = stored_limit_of(registered_limit)?;
+    let clock = run.read_clock().await?;
+    let db_now = clock.now;
+    let limit = stored_limit_of(clock.stored_value_limit)?;
     let timings = resolve_timings(items, db_now, limit, StartMode::Fresh)?;
-    let classes = read_classes(run, item).await?;
+    let (classes, unopened) = read_classes(run, item).await?;
     let entries = period_entries(items, &classes)?;
+    refuse_unopened_classes(items, &unopened)?;
     let ranges = match entries.indexes.is_empty() {
         true => range_assignments(items, &[])?,
         false => read_ranges(run, items, &entries).await?,
@@ -139,14 +138,15 @@ pub(crate) async fn apply_start_inline_in_caller<T: CallerTransaction>(
     let versions = read_version(run, item).await?;
     let resolved = resolve_items(items, versions, timings)?;
     admit_ranges(run, items, &ranges).await?;
-    let rows = inline_rows(&resolved, db_now);
+    let rows = inline_rows(&resolved, db_now.transaction_start);
     let routes: Vec<i32> = rows
         .iter()
         .filter(|row| row.state == 1)
         .map(|row| resolved[row.item_index].route_id)
         .collect();
-    let arrival = RunsToArrive::by(db_now, rows.iter().filter_map(|row| row.arrives_at));
-    let owed = write_rows(run, items, &resolved, &rows, lineage, (&routes, arrival)).await?;
+    let to_arrive = RunsToArrive::among(rows.iter().filter(|row| row.state == 7));
+    let notices = StartNotices::of(&routes, to_arrive);
+    let owed = write_rows(run, items, &resolved, &rows, lineage, notices).await?;
     let mut started = started_of(&resolved, &rows, items);
     Ok(CallerCommit::new(
         AppliedStartBatch {
@@ -157,48 +157,42 @@ pub(crate) async fn apply_start_inline_in_caller<T: CallerTransaction>(
             },
             notice_routes: routes,
             state7_drained: 0,
+            to_arrive,
         },
         owed,
     ))
 }
 
-async fn read_clock<T: CallerTransaction>(
-    run: &mut CallerRun<'_, T>,
-) -> Result<(DateTime<Utc>, Option<i64>), InlineStartError> {
-    let statement = CallerStatement::with_shape(
-        &READ_CLOCK_AND_SETTINGS,
-        Vec::new(),
-        CLOCK_COLUMNS,
-        RowShape::One,
-    )
-    .map_err(CallerTxError::from)?;
-    let row = run.one(&statement).await?;
-    Ok((
-        read(&row, &statement, "db_now")?,
-        read_opt(&row, &statement, "stored_value_limit")?,
-    ))
-}
-
+/// The class of `item`, and the forever classes whose partitions do not exist
+/// yet (that class, or none).
 async fn read_classes<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     item: &PreparedWorkflowStart,
-) -> Result<ClassKinds, InlineStartError> {
+) -> Result<(ClassKinds, BTreeSet<i16>), InlineStartError> {
+    let tables = crate::core::history::partitions::forever::fact_table_names(
+        crate::broker::registries::RetentionFamily::Workflow,
+    );
     let statement = CallerStatement::with_shape(
         &LOAD_RETENTION_CLASSES,
-        vec![param(vec![item.retention_class_id])],
+        vec![param(vec![item.retention_class_id]), param(tables)],
         CLASS_COLUMNS,
         one_row_bound(),
     )
     .map_err(CallerTxError::from)?;
     let rows = run.rows(&statement).await?;
     let mut kinds: ClassKinds = HashMap::new();
+    let mut unopened = BTreeSet::new();
     for row in rows.rows() {
         let id: i16 = read(row, &statement, "retention_class_id")?;
         let family: i16 = read(row, &statement, "family")?;
         let kind: i16 = read(row, &statement, "kind")?;
         kinds.insert(id, (family, kind));
+        let missing_partitions: i32 = read(row, &statement, "missing_partitions")?;
+        if missing_partitions > 0 {
+            unopened.insert(id);
+        }
     }
-    Ok(kinds)
+    Ok((kinds, unopened))
 }
 
 async fn read_ranges<T: CallerTransaction>(
@@ -262,9 +256,10 @@ fn version_row(
     let micros: Option<i64> = read_opt(row, statement, "run_deadline_micros")?;
     let run_limit_name: Option<String> = read_opt(row, statement, "run_limit_name")?;
     let run_limit_key_field: Option<String> = read_opt(row, statement, "run_limit_key_field")?;
-    let run_deadline = WorkflowRunDeadline::from_stored(kind, micros).unwrap_or_else(|cause| {
-        panic!("workflow version {workflow_version_id}: {cause}, outside its CHECK")
-    });
+    let run_deadline = WorkflowRunDeadline::from_stored(kind, micros).map_err(|cause| {
+        let broken = broken_run_deadline(workflow_version_id, cause);
+        StartWorkflowError::Broker(BrokerError::from(broken))
+    })?;
     Ok(VersionRow {
         workflow_name: read(row, statement, "workflow_name")?,
         meta: RegisteredVersionMeta {
@@ -320,7 +315,6 @@ pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
     };
     let one_row = RowShape::AtMost(RowBound::new(1).expect("the one row bound"));
     vec![
-        build(&READ_CLOCK_AND_SETTINGS, CLOCK_COLUMNS, RowShape::One),
         build(&LOAD_RETENTION_CLASSES, CLASS_COLUMNS, one_row),
         build(&RESOLVE_PERIOD_RANGES, RANGE_COLUMNS, one_row),
         build(&LOAD_WORKFLOW_VERSION, VERSION_COLUMNS, one_row),
@@ -341,26 +335,23 @@ fn inline_rows(resolved: &[ResolvedWorkflowItem], db_now: DateTime<Utc>) -> Vec<
 }
 
 /// Writes the run, its feed event and its wake-up entry in one statement, then
-/// owes the notice of the run: the doorbell of its route, or the arrival of a
-/// limited run that is due at once. Gives what the caller's transaction owes
-/// at its commit: nothing for a limited run that is due later, else the notice
-/// under the id of the transaction.
+/// owes `notices`: the doorbell of the route of the run, or the notice of its
+/// arrival at its run limit. Gives what the caller's transaction owes at its
+/// commit.
 async fn write_rows<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     items: &[PreparedWorkflowStart],
     resolved: &[ResolvedWorkflowItem],
     rows: &[PreparedInsertRow],
     lineage: StartLineage,
-    (routes, arrival): (&[i32], RunsToArrive),
+    notices: StartNotices,
 ) -> Result<OwedAtCommit, InlineStartError> {
     let insert = insert_statement(items, resolved, rows, lineage).map_err(CallerTxError::from)?;
     let _feed_rows = run.execute(&insert).await?;
-    let owe = match (routes.is_empty(), arrival) {
-        (false, _) => owe_notices_statement(routes),
-        (true, RunsToArrive::DueAtOnce) => owe_arrival_statement(),
-        (true, RunsToArrive::NoneDue) => return Ok(OwedAtCommit::Nothing),
+    if notices.is_empty() {
+        return Ok(OwedAtCommit::Nothing);
     }
-    .map_err(CallerTxError::from)?;
+    let owe = owe_notices_statement(notices).map_err(CallerTxError::from)?;
     let row = run.one(&owe).await?;
     let transaction: i64 = read(&row, &owe, "caller_transaction")?;
     Ok(OwedAtCommit::Notices(CallerTransactionId::from_i64(

@@ -32,6 +32,7 @@ use std::collections::HashSet;
 
 use uuid::Uuid;
 
+use super::inline_attempt::InlineLook;
 use super::{
     absence_of_ranges, build_task_run_by_id_sql, build_task_run_end_by_id_sql,
     build_task_run_input_by_id_sql, complete_step_end_in, decode_col, decode_live_attempt_row,
@@ -41,6 +42,7 @@ use super::{
     LeafQueryOutcome, TaskReadError, PROBE_ATTEMPT_QUEUE_BY_ID, PROBE_COVERING_RANGES,
 };
 use crate::broker::claims::{retention_leaf_name, RetentionClassMeta};
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{first_row, query_in, query_unnamed_in, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RetentionFamily;
@@ -52,13 +54,15 @@ use crate::core::history::reads::{
 use crate::core::task::TaskRunOrigin;
 use crate::core::value_codec::{CodecRoot, ValueCodec};
 use crate::db::{ParameterType, Row, ToSql, Transaction, WorkDeadline};
+use crate::workflow_engine::hooks::model::HookRun;
+use crate::workflow_engine::hooks::resolve::StoredHookInput;
 use crate::workflow_engine::stored_input::{StoredInputForm, StoredTaskInputOwner};
 
 /// The statement label of the read of a stored input.
 const INPUT_READ: &str = "history_reads_task_run_input_by_id";
 
 /// The statement label of the look for the end of a run.
-const END_READ: &str = "history_reads_task_run_end_by_id";
+pub(crate) const END_READ: &str = "history_reads_task_run_end_by_id";
 
 /// Which task run a read wants, and how the read decodes its values.
 #[derive(Clone, Copy)]
@@ -335,7 +339,8 @@ enum StateLook {
 /// queue: its end, or the live attempt of an inline step task run.
 ///
 /// Errors: as [`read_task_run_detail_in`]. A run with no end that is no inline
-/// step task run is a defect of the stored data (`HistoryReadContract`).
+/// step task run is a defect of the stored data
+/// ([`BrokerError::ReadContract`]).
 async fn state_out_of_queue_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -400,13 +405,13 @@ pub(super) enum OutOfQueue {
 ///
 /// The attempt of an inline step ends in the transaction that clears the live
 /// facts of its step. In a `READ COMMITTED` transaction it can end after the
-/// look for the end and before the look at the step. The step then shows no
-/// attempt that runs, so the look for the end comes a second time. An end never
-/// goes away: one more look is enough.
+/// look for the end and before the look at the step. The look at the step says
+/// so ([`InlineLook::Ended`]), and the look for the end comes a second time. An
+/// end never goes away: one more look is enough.
 ///
 /// Errors: a failed statement; a run with no end that is no inline step task
 /// run, or whose step holds no attempt, is a defect of the stored data
-/// (`HistoryReadContract`).
+/// ([`BrokerError::ReadContract`]).
 pub(super) async fn look_out_of_queue_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -415,7 +420,7 @@ pub(super) async fn look_out_of_queue_in(
     facts: TaskRunTreeFacts,
     leaf: EndsLeaf,
     deadline: WorkDeadline,
-) -> Result<OutOfQueue, TaskReadError> {
+) -> Result<OutOfQueue, BrokerError> {
     let task_run_id = run.task_run_id;
     match end_row_in(tx, log, task_run_id, class, leaf, deadline).await? {
         EndRowLook::Found(row) => return Ok(OutOfQueue::Ended(row)),
@@ -424,7 +429,7 @@ pub(super) async fn look_out_of_queue_in(
     }
     let owner = step_owner_of(task_run_id, facts)?;
     let (class_id, meta) = class;
-    let seen = inline_attempt::read_inline_attempt_in(
+    let look = inline_attempt::read_inline_attempt_in(
         tx,
         log,
         task_run_id,
@@ -434,16 +439,20 @@ pub(super) async fn look_out_of_queue_in(
         deadline,
     )
     .await?;
-    if !seen.shows_a_running_attempt() {
-        match end_row_in(tx, log, task_run_id, class, leaf, deadline).await? {
-            EndRowLook::Found(row) => return Ok(OutOfQueue::Ended(row)),
-            EndRowLook::MissingLeaf => return Ok(OutOfQueue::MissingLeaf),
-            EndRowLook::NoRow => {}
+    match look {
+        InlineLook::Attempt(attempt) => {
+            let live = attempt.live_facts(run.due_at, run.deadline);
+            Ok(OutOfQueue::Live(live))
         }
+        InlineLook::Ended => match end_row_in(tx, log, task_run_id, class, leaf, deadline).await? {
+            EndRowLook::Found(row) => Ok(OutOfQueue::Ended(row)),
+            EndRowLook::MissingLeaf => Ok(OutOfQueue::MissingLeaf),
+            EndRowLook::NoRow => {
+                let run = format!("task run {task_run_id}");
+                Err(ContractBreach::fact_missing(run, "end, which the look before saw").into())
+            }
+        },
     }
-    let attempt = seen.attempt_of_run_with_no_end(task_run_id)?;
-    let live = attempt.live_facts(run.due_at, run.deadline);
-    Ok(OutOfQueue::Live(live))
 }
 
 /// What the look for the end row of a task run in one class found.
@@ -463,16 +472,14 @@ async fn end_row_in(
     (class_id, meta): Class,
     leaf: EndsLeaf,
     deadline: WorkDeadline,
-) -> Result<EndRowLook, TaskReadError> {
+) -> Result<EndRowLook, BrokerError> {
     let ends = retention_leaf_name("horsies_task_run_ends", task_run_id, class_id, meta)?;
     let sql = build_task_run_end_by_id_sql(&ends);
     let rows = match leaf {
         EndsLeaf::Exists => {
             let types = [ParameterType::Uuid, ParameterType::Int2];
             let values: [&(dyn ToSql + Sync); 2] = [&task_run_id, &class_id];
-            query_unnamed_in(tx, log, END_READ, &sql, &types, &values, deadline)
-                .await
-                .map_err(BrokerError::from)?
+            query_unnamed_in(tx, log, END_READ, &sql, &types, &values, deadline).await?
         }
         EndsLeaf::MayBeMissing => {
             let found =
@@ -530,7 +537,8 @@ pub(super) async fn look_for_input_in(
 /// The stored input in `row`, a row of the input read of `class`, decoded under
 /// the context of its stored form.
 ///
-/// Panics (a defect: the row breaks its CHECK) on an unknown origin.
+/// Errors: as [`read_task_run_detail_in`]. An unknown origin breaks the CHECK of
+/// the row.
 async fn input_of_row_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -550,7 +558,8 @@ async fn input_of_row_in(
     let schedule_name: Option<String> = decode_col(row, INPUT_READ, "schedule_name")?;
     let stored: Vec<u8> = decode_col(row, INPUT_READ, "input")?;
     let Some(origin) = TaskRunOrigin::from_db_code(origin_code) else {
-        panic!("task run {task_run_id} has origin {origin_code}, outside its CHECK")
+        let run = format!("task run {task_run_id}");
+        return Err(ContractBreach::outside_its_set(run, "origin", origin_code).into());
     };
     let owner = StoredTaskInputOwner {
         task_run_id,
@@ -558,14 +567,19 @@ async fn input_of_row_in(
         tree_root,
         schedule_name: schedule_name.as_deref(),
     };
-    let (input, codec_root) = match owner.input_form() {
+    let form = owner.input_form().map_err(BrokerError::from)?;
+    let (input, codec_root) = match form {
         StoredInputForm::Value(context) => {
             let root = read.codec_root_override.unwrap_or(context.root);
             let input = decode_value_with_codec(read.codec, &stored, context.role, root)?;
             (input, root)
         }
         StoredInputForm::SubjectReference => {
-            let input = hook_input_in(tx, log, &stored, read.codec, deadline).await?;
+            let stored = StoredHookInput {
+                hook_run: HookRun::Task(task_run_id),
+                reference: &stored,
+            };
+            let input = hook_input_in(tx, log, stored, read.codec, deadline).await?;
             (input, read.codec_root_override.unwrap_or(tree_root))
         }
     };

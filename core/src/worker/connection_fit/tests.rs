@@ -267,13 +267,17 @@ fn separate_session_url_adds_session_pool_term() {
         need.session_pool,
         SessionPoolTerm::Separate { max_size: parent }
     );
-    assert_eq!(need.total(), 2 * u64::from(parent) + 3);
+    assert_eq!(
+        need.worker_beat, 2,
+        "each beat also checks the session database"
+    );
+    assert_eq!(need.total(), 2 * u64::from(parent) + 4);
     assert_eq!(
         need.formula(),
         format!(
             "parent pool max_size {parent} + session pool max_size {parent} + listener 1 \
-             + worker beat 1 + 1 isolated children x isolated.pool max_size 1 = {}",
-            2 * u64::from(parent) + 3
+             + worker beat 2 + 1 isolated children x isolated.pool max_size 1 = {}",
+            2 * u64::from(parent) + 4
         )
     );
 }

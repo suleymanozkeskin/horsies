@@ -1,20 +1,22 @@
 //! History/database contract errors.
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::RowDecodeError;
 use crate::broker::is_retryable_statement_failure;
 use crate::db::StatementFailure;
 
-/// The SQLSTATE raised when a statement requires a partition leaf that is
-/// missing, detached, or being detached.
+/// The SQLSTATE that means "a partition leaf that the statement needs is
+/// missing, detached, or being detached".
 ///
-/// Nothing of the statement committed. The code is in class 55 (object not in
-/// prerequisite state), so the statement is retryable once a coverage pass
-/// creates and attaches the missing leaf.
+/// No SQL function of the baseline raises it. A send and a start check their id
+/// range before they write, and a statement that names a missing leaf gets the
+/// `42P01` of the server. The readers of SQLSTATEs know the code as retryable:
+/// it is in class 55 (object not in prerequisite state), nothing of such a
+/// statement committed, and the periodic coverage pass creates the leaf.
 pub const HISTORY_LEAF_MISSING_SQLSTATE: &str = "55H01";
 
 /// Whether a failed statement was refused because a history leaf that it
-/// needs is missing ([`HISTORY_LEAF_MISSING_SQLSTATE`]). The worker requests
-/// an early coverage pass for [`HistoryLeafRefusal::LeafMissing`] only.
+/// needs is missing ([`HISTORY_LEAF_MISSING_SQLSTATE`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HistoryLeafRefusal {
     /// The server refused the statement with `55H01`: nothing of it
@@ -56,7 +58,7 @@ impl HistoryLeafRefusal {
             | BrokerError::InstallLock(_)
             | BrokerError::ListenerClosed
             | BrokerError::TerminalizationContract(_)
-            | BrokerError::HistoryReadContract(_)
+            | BrokerError::ReadContract(_)
             | BrokerError::ClaimContract(_)
             | BrokerError::EndingCauseMissing { .. }
             | BrokerError::PoolSettings(_)
@@ -87,18 +89,18 @@ pub enum HistoryError {
     #[error("{0}")]
     RowDecode(#[from] RowDecodeError),
 
-    #[error("history contract violation: {0}")]
-    Contract(String),
+    /// A stored row, or an answer of the database, breaks the contract of its
+    /// reader, or a call asks for a partition that cannot be: the breach names
+    /// the subject and what is wrong with it. Not retryable: the same call
+    /// meets it again.
+    #[error("{0}")]
+    ReadContract(#[from] ContractBreach),
 
     #[error("history leaf advisory lock is not held")]
     LeafLockNotHeld,
 }
 
 impl HistoryError {
-    pub fn contract(detail: impl Into<String>) -> Self {
-        Self::Contract(detail.into())
-    }
-
     /// Whether the call failed because its pool is closed. Pure.
     pub fn pool_is_closed(&self) -> bool {
         matches!(self, Self::Statement(failure) if failure.pool_is_closed())
@@ -110,7 +112,7 @@ impl HistoryError {
     pub fn is_retryable(&self) -> bool {
         match self {
             Self::Statement(failure) => is_retryable_statement_failure(failure),
-            Self::RowDecode(_) | Self::Contract(_) | Self::LeafLockNotHeld => false,
+            Self::RowDecode(_) | Self::ReadContract(_) | Self::LeafLockNotHeld => false,
         }
     }
 }
@@ -220,7 +222,8 @@ mod leaf_refusal_tests {
         assert!(
             !HistoryError::RowDecode(RowDecodeError::NoRow { statement: "read" }).is_retryable()
         );
-        assert!(!HistoryError::contract("a leaf is missing").is_retryable());
+        let breach = ContractBreach::partition_missing("task run 7", "horsies_task_runs_c1");
+        assert!(!HistoryError::from(breach).is_retryable());
         assert!(!HistoryError::LeafLockNotHeld.is_retryable());
     }
 }

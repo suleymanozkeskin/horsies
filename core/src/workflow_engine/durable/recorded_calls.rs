@@ -27,6 +27,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, first_row, query_in, query_unnamed_in, roll_back, StatementLog,
 };
@@ -344,11 +345,8 @@ fn recorded_envelope(step_seq: i32, envelope: Option<&[u8]>) -> Result<Vec<u8>, 
 }
 
 fn encode_record<T: Serialize>(value: &T) -> Result<Vec<u8>, DurableBodyError> {
-    serde_json::to_vec(value).map_err(|err| {
-        DurableBodyError::Broker(BrokerError::HistoryReadContract(format!(
-            "recorded call did not encode: {err}"
-        )))
-    })
+    serde_json::to_vec(value)
+        .map_err(|cause| ContractBreach::does_not_encode("the record of a call", cause).into())
 }
 
 /// The stored detail of a recorded refusal: the plain value codec header and
@@ -929,6 +927,7 @@ fn signal_send_failure(
 ) -> DurableBodyError {
     match error {
         SignalSendError::Broker(broker) => DurableBodyError::Broker(broker),
+        SignalSendError::OutcomeUnknown { source, .. } => BrokerError::from(source).into(),
         deployment @ (SignalSendError::NotEncodable(_)
         | SignalSendError::ClusterSettingsNotRegistered) => deployment_quarantine(
             step_seq,
@@ -939,11 +938,13 @@ fn signal_send_failure(
                 SignalWorkflowError::Send(deployment),
             ),
         ),
-        other @ (SignalSendError::Refused(_)
-        | SignalSendError::Absent(_)
-        | SignalSendError::OutcomeUnknown { .. }) => DurableBodyError::Broker(
-            BrokerError::HistoryReadContract(format!("recorded signal: {other}")),
-        ),
+        other @ (SignalSendError::Refused(_) | SignalSendError::Absent(_)) => {
+            ContractBreach::impossible(
+                format!("the recorded signal of step {step_seq}"),
+                format!("its refusal was not recorded: {other}"),
+            )
+            .into()
+        }
     }
 }
 
@@ -1175,9 +1176,9 @@ impl DurableContext {
         )
         .await
         .map_err(BrokerError::from)?;
-        let row = first_row(rows).ok_or_else(|| {
-            BrokerError::HistoryReadContract("reply insert returned no row".to_owned())
-        })?;
+        let reply = format!("the reply of step {step_seq}");
+        let row = first_row(rows)
+            .ok_or_else(|| ContractBreach::impossible(&reply, "its insert answered no row"))?;
         let inserted: Option<i32> = row.try_get("inserted_step").map_err(|cause| {
             BrokerError::from(crate::broker::core_rows::RowDecodeError::Column {
                 statement: "durable_reply_insert_reply",
@@ -1196,10 +1197,8 @@ impl DurableContext {
             (Some(_), _) => ReplyRow::Written,
             (None, Some(replied_at)) => ReplyRow::OfAnEarlierReply { replied_at },
             (None, None) => {
-                return Err(BrokerError::HistoryReadContract(
-                    "a reply met a conflict and no row".to_owned(),
-                )
-                .into())
+                let what = "its insert met an earlier reply and its read met none";
+                return Err(ContractBreach::impossible(reply, what).into());
             }
         })
     }
@@ -1509,6 +1508,9 @@ fn recorded_end_request(
         Err(EndRequestError::Refused(refusal)) => Ok(RecordedEndRequest::Refused(refusal)),
         Err(EndRequestError::Absent(reason)) => Ok(RecordedEndRequest::Absent(reason)),
         Err(EndRequestError::Broker(broker)) => Err(DurableBodyError::Broker(broker)),
+        Err(EndRequestError::OutcomeUnknown { source, .. }) => {
+            Err(BrokerError::from(source).into())
+        }
         Err(EndRequestError::Signal(error)) => Err(signal_send_failure(
             step_seq,
             StepCallKind::RequestEnd,
@@ -1518,13 +1520,17 @@ fn recorded_end_request(
             other @ (EndRequestError::Invalid(_)
             | EndRequestError::CommandIdReused { .. }
             | EndRequestError::ReservedSignalNotRegistered { .. }
-            | EndRequestError::SignalRefused(_)
-            | EndRequestError::OutcomeUnknown { .. }),
-        ) => Err(DurableBodyError::Broker(BrokerError::HistoryReadContract(
-            format!("recorded end request: {other}"),
-        ))),
+            | EndRequestError::SignalRefused(_)),
+        ) => Err(ContractBreach::impossible(
+            format!("the recorded end request of step {step_seq}"),
+            format!("its refusal was not recorded: {other}"),
+        )
+        .into()),
     }
 }
+
+#[cfg(test)]
+mod broken_row_tests;
 
 #[cfg(test)]
 mod stored_refusal_tests {
