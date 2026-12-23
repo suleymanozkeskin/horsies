@@ -149,7 +149,7 @@ function LimitDetail({ limit, answer, onOpen }: { limit: RunLimit; answer: Limit
         )}
       </header>
       <Numbers limit={limit} keys={keys.data} load={load} />
-      {lines !== null && <LimitLoadChart lines={lines} />}
+      {lines !== null && window !== null && <LimitLoadChart lines={lines} windowRuns={window.runs} />}
       {window !== null && load === undefined && (
         <p className="text-xs text-muted-foreground">
           <Hint text="The load over time counts task runs only. A workflow run keeps no time of its place.">

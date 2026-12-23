@@ -50,10 +50,10 @@ describe('the limits page', () => {
     expect(within(detail).getByRole('group', { name: 'Numbers of the limit' }).textContent).toContain('1m 0.0scool-down');
   });
 
-  it('draws the load over time and says that it counts task runs only', async () => {
+  it('draws the load over time and says which runs it counts', async () => {
     renderLimits();
     const chart = await screen.findByRole('region', { name: 'Load over time' });
-    expect(within(chart).getByText('task runs only')).toBeTruthy();
+    expect(within(chart).getByText('of the newest 5,000 task runs')).toBeTruthy();
     const time = within(chart).getByRole('group');
     fireEvent.keyDown(time, { key: 'ArrowRight' });
     expect(time.textContent).toContain('in line9');

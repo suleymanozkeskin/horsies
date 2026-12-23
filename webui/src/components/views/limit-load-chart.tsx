@@ -3,6 +3,7 @@
 
 import { useState, type KeyboardEvent, type PointerEvent, type ReactNode } from 'react';
 
+import { Hint } from '@/components/ui/hint';
 import { Key, markStyle, type KeyItem } from '@/components/views/shared';
 import { clockSecondTextFrom } from '@/lib/clock-text';
 import { formatAxisTick } from '@/lib/format-duration';
@@ -103,7 +104,8 @@ function Pointer({ lines, place }: { lines: LoadLines; place: number }): ReactNo
   );
 }
 
-export function LimitLoadChart({ lines }: { lines: LoadLines }): ReactNode {
+/** `windowRuns`: how many task runs the load was read from. */
+export function LimitLoadChart({ lines, windowRuns }: { lines: LoadLines; windowRuns: number }): ReactNode {
   const [place, setPlace] = useState<number | null>(null);
   const last = lines.held.length - 1;
   const follow = (event: PointerEvent<HTMLDivElement>): void => {
@@ -122,7 +124,12 @@ export function LimitLoadChart({ lines }: { lines: LoadLines }): ReactNode {
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h3 className="text-sm font-semibold">Places</h3>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
-          <span className="text-muted-foreground">task runs only</span>
+          <Hint
+            text="The lines count the runs of this limit among the newest task runs. A run that was sent before them is not counted, also when it still waits, and no workflow run is counted."
+            className="font-semibold"
+          >
+            of the newest {windowRuns.toLocaleString('en-US')} task runs
+          </Hint>
           <Key items={[HELD, COOLING, CEILING, IN_LINE]} />
         </div>
       </div>
