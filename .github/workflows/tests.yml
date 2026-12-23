@@ -140,7 +140,8 @@ jobs:
     # The tests of horsies._core itself, each case in a fresh interpreter
     # (clients/python/tests/extension/). Most cases connect to the database of
     # HORSIES_TEST_DATABASE_URL. The uvloop cases need uvloop from the dev
-    # group.
+    # group. The server has the port 55433: the Python tests refuse a server on
+    # the default port, which can hold data that is not theirs.
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -152,7 +153,7 @@ jobs:
           POSTGRES_PASSWORD: testpassword
           POSTGRES_DB: horsies
         ports:
-          - 5432:5432
+          - 55433:5432
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -184,7 +185,7 @@ jobs:
 
       - name: Run the extension module tests
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:55433/horsies
         run: uv run --no-sync pytest clients/python/tests/extension/ -v --tb=short
 
   newest-pydantic:
@@ -193,7 +194,7 @@ jobs:
     # The codec reads pydantic model classes and instances, and the dependency
     # has no upper bound. A user can install a newer pydantic than the lock
     # file holds. The tests are the codec unit tests and the integration tests
-    # that send pydantic inputs.
+    # that send pydantic inputs. The port of the server: see `extension`.
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -205,7 +206,7 @@ jobs:
           POSTGRES_PASSWORD: testpassword
           POSTGRES_DB: horsies
         ports:
-          - 5432:5432
+          - 55433:5432
         options: >-
           --health-cmd pg_isready
           --health-interval 10s
@@ -235,7 +236,7 @@ jobs:
 
       - name: Run the pydantic tests
         env:
-          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:55433/horsies
         run: uv run --no-sync pytest clients/python/tests/unit/test_codec.py clients/python/tests/integration/test_ss_stored_inputs.py clients/python/tests/integration/test_ss_metrics_and_codes.py clients/python/tests/integration/test_task_body_surface.py clients/python/tests/integration/test_task_fundamentals.py clients/python/tests/integration/test_pu_value_limits.py -v --tb=short
 
   showcase:
@@ -518,6 +519,11 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      # Line tables only: a panic still names its file and line, and the compile
+      # of the core with its tests needs less memory (.github/scripts/add-swap.sh).
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     services:
       postgres:
         image: postgres:16
@@ -615,6 +621,13 @@ jobs:
       - name: Create the core test database
         run: docker exec ${{ job.services.postgres.id }} createdb -U postgres horsies-core
 
+      - name: Add swap for the compile of the core tests
+        run: .github/scripts/add-swap.sh
+
+      # Alone, so that no other large compile runs beside it.
+      - name: Compile the core with its unit tests
+        run: cargo test -p horsies-core --features web,metrics-endpoint --lib --no-run
+
       - name: Test the core
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
@@ -706,14 +719,17 @@ jobs:
 
   # The TypeScript client (clients/typescript/) on Node 26 and Bun 1.4. The
   # steps are in clients/typescript/ci/unit.sh; the ts-unit job of
-  # tests-full.yml runs the same script.
+  # tests-full.yml runs the same script. The unit tests load the dev addon of
+  # typescript-addon.
   typescript:
-    needs: scope
+    needs: [scope, typescript-addon]
     if: needs.scope.outputs.run_typescript == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+    env:
+      HORSIES_NATIVE_ADDON_PATH: ${{ github.workspace }}/clients/typescript/bridge/horsies.linux-x64-gnu.node
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -728,6 +744,12 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
         with:
           bun-version: ${{ env.TYPESCRIPT_BUN_VERSION }}
+
+      - name: Download the dev addon
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: typescript-dev-addon
+          path: clients/typescript/bridge
 
       - name: Run the checks of the TypeScript client
         run: clients/typescript/ci/unit.sh
@@ -919,9 +941,15 @@ jobs:
     needs: [scope, python-wheel]
     if: needs.scope.outputs.run_python == 'true' && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # The manifest names tests of the core with three sets of features, so this
+    # job compiles the core with its tests three times.
+    timeout-minutes: 90
     permissions:
       contents: read
+    env:
+      # See the job `rust`.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -954,6 +982,9 @@ jobs:
 
       - name: Run fault runner and harness unit tests
         run: uv run --no-sync python -m pytest -c clients/python/pyproject.toml --rootdir . faults/tests_unit/ faults/tier1/tests_unit/ -v --tb=short
+
+      - name: Add swap for the compile of the core tests
+        run: .github/scripts/add-swap.sh
 
       - name: Resolve every proof manifest entry
         run: uv run --no-sync python faults/run --resolve-only
