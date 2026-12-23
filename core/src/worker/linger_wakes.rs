@@ -42,7 +42,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::broker::process_listener::{
-    ChannelSubscriptionRefused, ProcessListener, default_payload_capacity,
+    default_payload_capacity, ChannelSubscriptionRefused, ProcessListener,
 };
 use crate::db::{PayloadEvent, PayloadSubscription};
 use crate::worker::cancel_router::{LiveWakeUps, WakeUpSignalRouting};
