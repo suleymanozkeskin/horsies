@@ -27,9 +27,10 @@ use crate::broker::terminalization::{
     end_task_run_batch_in_tx, EndBatchOptions, EndTaskRunItem, EndTaskRunKind,
 };
 use crate::broker::BrokerError;
-use crate::catalog::{AttemptEndedBy, SeatEndCode, WorkflowRunState};
+use crate::catalog::{AttemptEndedBy, EndingTaskPolicy, SeatEndCode, WorkflowRunState};
 use crate::core::lifecycle::AttemptFence;
 use crate::db::IsolationLevel;
+use crate::workflow_engine::child_cascade::ChildCommand;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphEdge, GraphEndRule, GraphNodeSpec, GraphTaskNodeSpec,
 };
@@ -219,19 +220,18 @@ async fn a_step_end_item_that_commits_while_the_wake_up_waits_for_the_run_lock_i
     h.teardown().await;
 }
 
-/// A wake-up that records a failed step stops the other running step of its
-/// run. The attempt of that step begins here while the wake-up waits for the
-/// row of its run, so after the start of its transaction: its stop request
-/// is not before its begin.
+/// A wake-up that applies the cancel of its parent stops the running steps of its
+/// run. The attempt of a step begins here while the wake-up waits for the row of
+/// its run, so after the start of its transaction: its stop request is not before
+/// its begin.
 #[tokio::test]
 async fn a_stop_of_a_step_that_began_while_the_wake_up_waited_is_requested_after_the_begin() {
     let h = step_ends_fixture().await;
     let run = h.start_graph(TWO_STEPS, 1, b"{}").await;
     let _built = h.pump_one_wake_up(None).await.expect("the build wake-up");
-    let failing = h.claim_and_begin_one_task().await.expect("a step runs");
     let claimed = claim_without_begin(&h).await;
-    h.finish_running_attempt(&failing, TaskHandlerOutcome::fail("BOOM", "no"), None)
-        .await;
+    let cancel = ChildCommand::Cancel(EndingTaskPolicy::IncludeRunning);
+    h.deliver_from_a_parent(run, cancel).await;
     let begun = h.begin_next_wake_up_of(TWO_STEPS).await;
     let observer = h.db.connect().await;
     let row = Holder::connect(h.db.url()).await;

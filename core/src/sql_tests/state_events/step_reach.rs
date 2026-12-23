@@ -12,7 +12,7 @@
 
 use std::collections::BTreeSet;
 
-use super::standing::{End, Ending, EndsAs, RunningSteps, Standing};
+use super::standing::{End, Ending, EndsAs, PausedBy, RunningSteps, Standing};
 use super::step_table::{
     step_table, HowStepEnded, Owner, OwnerWakeUp, StepAt, StepPlace, StepState, StepStop, StepTry,
     StepWalk,
@@ -30,9 +30,9 @@ const fn cancelled(running_steps: RunningSteps) -> Ending {
 /// The walk ends an owner with a cancel, so it has no ending to another end.
 const STANDINGS: [Standing; 8] = [
     Standing::Active,
-    Standing::Paused,
+    Standing::Paused(PausedBy::Itself),
     Standing::Quarantined,
-    Standing::QuarantinedWhilePaused,
+    Standing::QuarantinedWhilePaused(PausedBy::Itself),
     Standing::Ending(cancelled(RunningSteps::Finish)),
     Standing::Ending(cancelled(RunningSteps::Stop)),
     Standing::QuarantinedWhileEnding(cancelled(RunningSteps::Finish)),
@@ -116,7 +116,7 @@ fn why_never_woken(standing: Standing, wake_up: OwnerWakeUp) -> Option<&'static 
     match (standing, wake_up) {
         (
             Standing::Quarantined
-            | Standing::QuarantinedWhilePaused
+            | Standing::QuarantinedWhilePaused(_)
             | Standing::QuarantinedWhileEnding(_),
             OwnerWakeUp::Due,
         ) => Some("a quarantined run has no wake-up"),
@@ -135,9 +135,9 @@ fn why_never_ended(
         }
         (
             Standing::Active
-            | Standing::Paused
+            | Standing::Paused(_)
             | Standing::Quarantined
-            | Standing::QuarantinedWhilePaused,
+            | Standing::QuarantinedWhilePaused(_),
             _,
             HowStepEnded::StoppedByTheEnding,
         ) => Some("the owner is not ending"),
@@ -176,9 +176,9 @@ fn why_never_runs(
         ) => Some("after the drain no wake-up can crash before the end of the step"),
         (
             Standing::Active
-            | Standing::Paused
+            | Standing::Paused(_)
             | Standing::Quarantined
-            | Standing::QuarantinedWhilePaused
+            | Standing::QuarantinedWhilePaused(_)
             | Standing::Ending(Ending {
                 to: _,
                 running_steps: RunningSteps::Finish,
@@ -207,7 +207,7 @@ fn why_never_waits(
         (Standing::Active, StepPlace::Parked | StepPlace::ParkedDueLater) => {
             Some("the wake-up of an active owner gives a parked attempt back")
         }
-        (Standing::Paused, StepPlace::DueLater) => {
+        (Standing::Paused(_), StepPlace::DueLater) => {
             Some("the wake-up of the pause parked the retry")
         }
         (

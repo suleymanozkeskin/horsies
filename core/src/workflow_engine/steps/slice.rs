@@ -65,8 +65,8 @@ use super::{
     load_inbox_in, load_open_waits_in, load_ready_steps_in, load_registry_lookup_in,
     load_run_row_in, owe_run_change_in, steps_ended_since, steps_that_can_end_with_work,
     validate_registry_targets, GraphWakeUpOptions, PostSliceAction, RegistryLookup, RunRowProbe,
-    StepRow, WorkflowRunLeafRow, WorkflowVersionMeta, EMIT_PUBLISH_CHANGE_NOTICES,
-    LOCK_WORKFLOW_RUN_EXCL,
+    StepRow, WorkflowRunLeafRow, WorkflowVersionMeta, DELETE_INBOX_ITEMS,
+    EMIT_PUBLISH_CHANGE_NOTICES, LOCK_WORKFLOW_RUN_EXCL,
 };
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{execute_in, query_in, StatementLog};
@@ -368,6 +368,10 @@ async fn read_step_hooks_in(
 pub(super) struct BuiltGraph<'a> {
     pub(super) blueprint: &'a GraphBlueprint,
     pub(super) shape: &'a EncodedGraphShape,
+    /// The inbox items (`seq`) of the signals that came before the build. Each only
+    /// woke the run: its signal is in the buffer, where a wait node finds it when it
+    /// starts. The build deletes them, so that none makes one more wake-up due.
+    pub(super) signal_items: &'a [i64],
 }
 
 /// Builds the graph of a run in `tx` and runs its first slice: the shape, a step
@@ -422,6 +426,14 @@ pub(super) async fn build_in(
     let hooks = Box::pin(read_hooks).await?;
     let mut state = SliceState::new(steps, BTreeMap::new(), hooks);
     Box::pin(lock_limit_keys_in(tx, &ctx, &mut state, &[])).await?;
+    if !graph.signal_items.is_empty() {
+        let delete = DELETE_INBOX_ITEMS
+            .bind()
+            .value(&input.begun.workflow_run_id)
+            .value(&graph.signal_items)
+            .finish();
+        let _deleted: u64 = execute_in(tx, input.log, &delete, input.deadline).await?;
+    }
     let decision = Box::pin(advance_in(tx, &ctx, &mut state)).await?;
     let none_yet = StepRowsInLeaf::NoneYet { shape_id };
     let write = write_slice_in(tx, &ctx, &mut state, none_yet, &not_ended, decision);
