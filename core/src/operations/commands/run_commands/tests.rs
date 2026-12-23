@@ -10,7 +10,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::operations::reads::ExpectedDefinition;
+use crate::operations::reads::{ExpectedDefinition, ExpectedForm};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -64,6 +64,7 @@ fn facts(run: Uuid) -> WorkflowCommandFacts {
     WorkflowCommandFacts {
         run: WorkflowRunId::new(run),
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         command_id: new_command(),
         reason: reason(),
     }

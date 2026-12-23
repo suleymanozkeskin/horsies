@@ -50,7 +50,7 @@ use crate::operations::commands::{
     VersionNumber, WorkflowCommandFacts,
 };
 use crate::operations::ops::DrainWorker;
-use crate::operations::reads::ExpectedDefinition;
+use crate::operations::reads::{ExpectedDefinition, ExpectedForm};
 use crate::operations::CallName;
 use crate::refusal::{RegisteredName, TaskRunId, WorkflowRunId};
 use crate::workflow_engine::quarantine::QuarantineId;
@@ -463,6 +463,7 @@ fn facts(members: &mut RecordMembers) -> Result<WorkflowCommandFacts, LostComman
     Ok(WorkflowCommandFacts {
         run: members.read(member::RUN, |value| uuid_of(&value).map(WorkflowRunId::new))?,
         expected: ExpectedDefinition::Any,
+        form: ExpectedForm::Any,
         command_id: command_id(members)?,
         reason: reason(members)?,
     })

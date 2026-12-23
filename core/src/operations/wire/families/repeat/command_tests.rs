@@ -83,7 +83,7 @@ async fn a_lost_cancel_of_a_task_run_is_repaired_with_the_stored_answer() {
 async fn a_lost_cancel_of_a_workflow_run_is_repaired_with_the_stored_answer() {
     let (harness, client, hooks) = on_workflows().await;
     let run = harness.start_graph("wf.main", 1, b"{}").await;
-    let args = json!({"run": run.to_string(), "running_steps": "LET_RUNNING_STEPS_FINISH", "reason": REASON});
+    let args = json!({"form": "ANY", "run": run.to_string(), "running_steps": "LET_RUNNING_STEPS_FINISH", "reason": REASON});
     let text = lose(
         &client,
         &hooks,
@@ -99,7 +99,7 @@ async fn a_lost_cancel_of_a_workflow_run_is_repaired_with_the_stored_answer() {
 async fn a_lost_pause_of_a_workflow_run_is_repaired_with_the_stored_answer() {
     let (harness, client, hooks) = on_workflows().await;
     let run = harness.start_graph("wf.main", 1, b"{}").await;
-    let args = json!({"run": run.to_string(), "reason": REASON});
+    let args = json!({"form": "ANY", "run": run.to_string(), "reason": REASON});
     let text = lose(
         &client,
         &hooks,
@@ -115,7 +115,7 @@ async fn a_lost_pause_of_a_workflow_run_is_repaired_with_the_stored_answer() {
 async fn a_lost_resume_of_a_workflow_run_is_repaired_with_the_stored_answer() {
     let (harness, client, hooks) = on_workflows().await;
     let run = harness.start_graph("wf.main", 1, b"{}").await;
-    let args = json!({"run": run.to_string(), "reason": REASON});
+    let args = json!({"form": "ANY", "run": run.to_string(), "reason": REASON});
     answered(call(&client, "pause_workflow_run", args.clone(), &[]).await);
     let text = lose(
         &client,
@@ -133,7 +133,7 @@ async fn a_lost_unblock_of_a_workflow_run_is_repaired_with_the_stored_answer() {
     let (harness, client, hooks) = on_workflows().await;
     let run = harness.start_graph("wf.main", 1, b"{}").await;
     let current = quarantine(&harness, run).await;
-    let args = json!({
+    let args = json!({ "form": "ANY",
         "run": run.to_string(),
         "quarantine": current.event_seq().to_string(),
         "reason": REASON,
@@ -153,8 +153,7 @@ async fn a_lost_unblock_of_a_workflow_run_is_repaired_with_the_stored_answer() {
 async fn a_lost_fail_of_a_workflow_run_is_repaired_with_the_stored_answer() {
     let (harness, client, hooks) = on_workflows().await;
     let run = harness.start_graph("wf.main", 1, b"{}").await;
-    let args =
-        json!({"run": run.to_string(), "running_steps": "STOP_RUNNING_STEPS", "reason": REASON});
+    let args = json!({"form": "ANY", "run": run.to_string(), "running_steps": "STOP_RUNNING_STEPS", "reason": REASON});
     let text = lose(
         &client,
         &hooks,
@@ -170,7 +169,8 @@ async fn a_lost_fail_of_a_workflow_run_is_repaired_with_the_stored_answer() {
 async fn a_lost_end_request_is_repaired_with_the_stored_answer() {
     let (harness, client, hooks) = on_workflows().await;
     let run = harness.start_graph("dur.wire", 1, b"{}").await;
-    let args = json!({"run": run.to_string(), "window": 60_000_000_i64, "reason": REASON});
+    let args =
+        json!({"form": "ANY", "run": run.to_string(), "window": 60_000_000_i64, "reason": REASON});
     let text = lose(
         &client,
         &hooks,
@@ -186,7 +186,7 @@ async fn a_lost_end_request_is_repaired_with_the_stored_answer() {
 async fn a_lost_version_move_is_repaired_with_the_stored_answer() {
     let (harness, client, hooks) = on_workflows().await;
     let run = harness.start_graph("dur.wire", 1, b"{}").await;
-    let args = json!({"run": run.to_string(), "version": 2, "reason": REASON});
+    let args = json!({"form": "ANY", "run": run.to_string(), "version": 2, "reason": REASON});
     let text = lose(
         &client,
         &hooks,

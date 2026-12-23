@@ -405,7 +405,7 @@ fn page() -> Value {
 }
 
 fn run_reason(run: Uuid) -> Value {
-    json!({"run": run.to_string(), "reason": REASON})
+    json!({"form": "ANY", "run": run.to_string(), "reason": REASON})
 }
 
 fn wait_args(run: Uuid) -> Value {
@@ -573,7 +573,7 @@ async fn args_of_commands(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
     match op {
         "cancel_task_run" => with(json!({"run": fx.pending_task().await.to_string(),
             "scope": "STOP_IF_RUNNING", "reason": REASON})),
-        "cancel_workflow_run" | "fail_workflow_run" => with(json!({
+        "cancel_workflow_run" | "fail_workflow_run" => with(json!({ "form": "ANY",
             "run": fx.sleeper().await.to_string(),
             "running_steps": "STOP_RUNNING_STEPS", "reason": REASON})),
         "pause_workflow_run" => with(run_reason(fx.sleeper().await)),
@@ -584,12 +584,18 @@ async fn args_of_commands(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
         }
         "unblock_workflow_run" => {
             let (run, seq) = fx.quarantined().await;
-            with(json!({"run": run.to_string(), "quarantine": seq.to_string(), "reason": REASON}))
+            with(
+                json!({"form": "ANY", "run": run.to_string(), "quarantine": seq.to_string(), "reason": REASON}),
+            )
         }
-        "request_workflow_end" => with(json!({"run": fx.sleeper().await.to_string(),
-            "window": 60_000_000_i64, "reason": REASON})),
-        "move_workflow_to_version" => with(json!({"run": fx.sleeper().await.to_string(),
-            "version": 2, "reason": REASON})),
+        "request_workflow_end" => {
+            with(json!({"form": "ANY", "run": fx.sleeper().await.to_string(),
+            "window": 60_000_000_i64, "reason": REASON}))
+        }
+        "move_workflow_to_version" => {
+            with(json!({"form": "ANY", "run": fx.sleeper().await.to_string(),
+            "version": 2, "reason": REASON}))
+        }
         "create_schedule" => Some((schedule_args("s.create"), SCHEDULE_INPUT.to_vec())),
         "change_schedule" => {
             let _first = fx.schedule("s.change").await;
