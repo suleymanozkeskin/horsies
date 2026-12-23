@@ -4,8 +4,8 @@
 //! that cool down of each key now.
 //! One statement for every limit. Reads only.
 //!
-//! An ended workflow run is not in this read. A live one is: as a holder since
-//! it holds its place, or in the line of its key.
+//! The limited workflow runs of the newest workflow runs are in the read too:
+//! each holds its place from the time that the place, or the ended run, keeps.
 
 #![deny(
     clippy::too_many_lines,
@@ -31,14 +31,17 @@ use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 /// of the limit, and the read stays short.
 const LIVE_ROWS_MAXIMUM: u32 = 10_000;
 
-/// Four parts from one snapshot, for the limits by name:
+/// Five parts from one snapshot, for the limits by name:
 ///
 /// 1. the limited runs of the newest `$1` task runs, with one probe of the
 ///    queue, of the places and of the ends for each; the newest `$2` are drawn;
-/// 2. the live holders of a place that part 1 does not hold;
+/// 2. the live holders of a place that parts 1 and 5 do not hold;
 /// 3. the wait line of each key;
 /// 4. each place that cools down now, with the time of its last take: it is free
-///    one reuse time after that take.
+///    one reuse time after that take;
+/// 5. the limited runs of the newest `$1` workflow runs: the open ones, and those
+///    whose place was in use inside the drawn time. An ended run keeps the time of
+///    its place itself; it has none when it ended in the line.
 ///
 /// The facts of the window are on every row, so a window with no limited run
 /// gives one row with no part.
@@ -60,6 +63,21 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
                 min(sent_at) FILTER (WHERE is_drawn) AS oldest_sent_at, \
                 min(sent_at) AS read_since \
            FROM recent \
+     ), \
+     newest_workflows AS MATERIALIZED ( \
+         SELECT t.id, t.run_limit_id, t.limit_key_digest, t.due_at, t.ended_at, \
+                t.limit_place_taken_at \
+           FROM horsies.horsies_workflow_runs t \
+          ORDER BY t.id DESC, t.retention_class_id DESC LIMIT $1 \
+     ), \
+     workflows AS MATERIALIZED ( \
+         SELECT n.* \
+           FROM newest_workflows n \
+           JOIN horsies.horsies_run_limits m ON m.run_limit_id = n.run_limit_id \
+          CROSS JOIN read_window w \
+          WHERE n.ended_at IS NULL \
+             OR greatest(n.ended_at, n.limit_place_taken_at + m.place_reuse_after) \
+                >= w.oldest_sent_at \
      ), \
      parts AS ( \
          SELECT 1::int2 AS part, r.run_limit_id, r.limit_key_digest AS key_digest, r.id, \
@@ -84,6 +102,7 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
             FROM horsies.horsies_run_limit_places h CROSS JOIN read_window w \
            WHERE h.holder_id IS NOT NULL \
              AND NOT EXISTS (SELECT 1 FROM recent r WHERE r.id = h.holder_id) \
+             AND NOT EXISTS (SELECT 1 FROM workflows r WHERE r.id = h.holder_id) \
            LIMIT $3) \
          UNION ALL \
          (SELECT 3::int2, k.run_limit_id, k.key_digest, NULL::uuid, false, NULL::timestamptz, \
@@ -99,6 +118,15 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
            WHERE m.place_reuse_after IS NOT NULL \
              AND coalesce(c.taken_from, c.reuse_from) > horsies.horsies_now() \
            LIMIT $3) \
+         UNION ALL \
+         SELECT 5::int2, r.run_limit_id, r.limit_key_digest, r.id, false, r.due_at, \
+                q.state, p.taken_from, r.limit_place_taken_at, r.ended_at, NULL::int8 \
+           FROM workflows r \
+           LEFT JOIN LATERAL (SELECT x.state FROM horsies.horsies_wake_up_queue x \
+                               WHERE r.ended_at IS NULL AND x.workflow_run_id = r.id LIMIT 1) q \
+                  ON true \
+           LEFT JOIN LATERAL (SELECT x.taken_from FROM horsies.horsies_run_limit_places x \
+                               WHERE r.ended_at IS NULL AND x.holder_id = r.id LIMIT 1) p ON true \
      ) \
      SELECT w.runs, w.oldest_sent_at, horsies.horsies_now() AS as_of, \
             l.name AS limit_name, l.max_open, \
@@ -140,10 +168,12 @@ pub(crate) struct LimitedSpan {
     pub key_digest: Uuid,
     /// Whether it is one of the runs whose time the chart draws.
     pub is_drawn: bool,
-    /// Since when it can wait. A task run that was sent before the read has the
-    /// start of the read here, and a workflow run the time of its place.
+    /// Since when it can wait. A live holder that was sent before the read has the
+    /// start of the read here when it is a task run, and the time of its place
+    /// when it is a workflow run.
     pub due_at: DateTime<Utc>,
-    /// The latest claim. `None`: no worker has claimed it.
+    /// From when it had its place: the latest claim of a task run, or the time
+    /// that an ended workflow run keeps. `None`: it had none.
     pub claimed_at: Option<DateTime<Utc>>,
     pub standing: SpanStanding,
 }
@@ -230,7 +260,7 @@ pub(crate) async fn read_limit_load(
         let limit = limit_of(&mut read.limits, name, row)?;
         let part: i16 = column(row, stmt, "part")?;
         match part {
-            1 | 2 => limit.spans.push(span_of(row)?),
+            1 | 2 | 5 => limit.spans.push(span_of(row)?),
             3 => limit.lines.push(line_of(row)?),
             4 => limit.cooling.push(CoolingPlace {
                 key_digest: column(row, stmt, "key_digest")?,
@@ -276,7 +306,8 @@ fn reuse_of(micros: Option<i64>) -> Result<Duration, BrokerError> {
         .map_err(|_| shape("the reuse time of a place is negative"))
 }
 
-/// The state code of an entry that waits in the line of its key.
+/// The state code of an entry that waits in the line of its key. The queue of the
+/// wake-ups has the same codes as the queue of the attempts.
 const IN_LINE: i16 = AttemptQueueState::WaitsForLimitPlace.to_db_code();
 
 fn span_of(row: &Row) -> Result<LimitedSpan, RowDecodeError> {

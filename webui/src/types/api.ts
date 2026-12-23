@@ -701,6 +701,7 @@ export interface LimitLoadPoint {
 
 export interface LimitLoad {
   name: string;
+  /** Its task runs whose time is drawn. */
   runs: number;
   /** From the due time of a run to its latest claim. */
   wait: { kind: 'NO_CLAIM' } | { kind: 'MEASURED'; p50_ms: number; p99_ms: number };
@@ -708,8 +709,7 @@ export interface LimitLoad {
 }
 
 /** The load of every limit over the time of the newest task runs, with the runs
- *  that waited before it. An ended workflow run is not in it: it keeps no time
- *  of its place. */
+ *  that waited before it. Task runs and workflow runs are both in it. */
 export type LimitLoadAnswer =
   | { kind: 'EMPTY' }
   | { kind: 'NEWEST'; runs: number; oldest_sent_at: Instant; as_of: Instant; limits: LimitLoad[] };

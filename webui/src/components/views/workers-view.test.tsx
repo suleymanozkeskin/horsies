@@ -60,6 +60,12 @@ describe('the workers page', () => {
     }
   });
 
+  it('says how old the seats of each profile are', async () => {
+    show('/workers');
+    const [profile] = await screen.findAllByRole('heading', { name: /seats busy/ });
+    expect(profile?.textContent).toMatch(/ of \d+ seats busy, (up to )?\d+s ago$/);
+  });
+
   it('alerts for a queue that no worker serves', async () => {
     show('/workers');
     const queues = within(await screen.findByRole('list', { name: 'Queues' }));
