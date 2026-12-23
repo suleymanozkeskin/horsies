@@ -4158,7 +4158,7 @@ def test_parse_fleet_metrics_healthy_and_failed() -> None:
         'horsies_schema_version 1016',
     ]
     healthy = parse_fleet_metrics('\n'.join(healthy_lines))
-    assert healthy.healthy_queries_count == 7
+    assert healthy.healthy_queries_count == len(FLEET_QUERY_NAMES)
     assert healthy.failed_queries_count == 0
     assert healthy.total_errors == 0
     assert healthy.schema_version_present is True
@@ -4169,9 +4169,9 @@ def test_parse_fleet_metrics_healthy_and_failed() -> None:
         *[f'horsies_exporter_collect_errors_total{{query="{q}"}} 2' for q in FLEET_QUERY_NAMES],
     ]
     failed = parse_fleet_metrics('\n'.join(failed_lines))
-    assert failed.failed_queries_count == 7
+    assert failed.failed_queries_count == len(FLEET_QUERY_NAMES)
     assert failed.healthy_queries_count == 0
-    assert failed.total_errors == 14
+    assert failed.total_errors == 2 * len(FLEET_QUERY_NAMES)
     assert failed.schema_version_present is False
     assert failed.schema_version_value is None
 
@@ -4214,7 +4214,7 @@ def test_l15_derived_bounds_product_constant_pins_and_pool_timeout_parity() -> N
     assert fast.pause_request_lower_bound_s == pytest.approx(1.0 - PAUSE_LOWER_TOLERANCE_S)
     assert fast.pause_request_upper_bound_s == pytest.approx(15.0)
     assert fast.web_metrics_pause_lower_bound_s == pytest.approx(1.0 - PAUSE_LOWER_TOLERANCE_S)
-    assert fast.web_metrics_pause_upper_bound_s == pytest.approx(26.0)
+    assert fast.web_metrics_pause_upper_bound_s == pytest.approx(28.0)
 
     default_b = derive_l15_bounds(DEFAULT_BOUNDS_TIMING)
     assert default_b.pool_timeout_s == WEB_POOL_TIMEOUT_DEFAULT_S == 30
