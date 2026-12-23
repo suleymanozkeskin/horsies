@@ -53,7 +53,8 @@ describe('the limits page', () => {
   it('draws the load over time and says which runs it counts', async () => {
     renderLimits();
     const chart = await screen.findByRole('region', { name: 'Load over time' });
-    expect(within(chart).getByText('time of the newest 5,000 task runs')).toBeTruthy();
+    expect(within(chart).getByText(/^last \d/).getAttribute('aria-description')).toContain('the newest 5,000 task runs');
+    expect(screen.getByText(/^40 task runs, 3 workflow runs since /)).toBeTruthy();
     const time = within(chart).getByRole('group');
     fireEvent.keyDown(time, { key: 'ArrowRight' });
     expect(time.textContent).toContain('in line9');
