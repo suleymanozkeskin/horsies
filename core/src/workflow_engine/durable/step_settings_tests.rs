@@ -39,10 +39,9 @@ enum BodyEnds {
     SetsAValueAndRaises,
 }
 
-/// Runs one database step whose body reads its settings. Gives what the body
-/// read, and what the write of the step's outcome read.
-async fn settings_of_a_step(ends: BodyEnds) -> (Vec<String>, String) {
-    let fx = DurableFixture::new().await;
+/// Lets the write of each step outcome record the settings that it runs with, and
+/// gives the database a choice of its own for `plan_cache_mode`.
+async fn probe_the_settings(fx: &DurableFixture) {
     fx.db
         .client()
         .batch_execute(&format!(
@@ -57,6 +56,13 @@ async fn settings_of_a_step(ends: BodyEnds) -> (Vec<String>, String) {
         ))
         .await
         .expect("the probe of the settings");
+}
+
+/// Runs one database step whose body reads its settings. Gives what the body
+/// read, and what the write of the step's outcome read.
+async fn settings_of_a_step(ends: BodyEnds) -> (Vec<String>, String) {
+    let fx = DurableFixture::new().await;
+    probe_the_settings(&fx).await;
     let _run = fx.start_parent(b"{}").await;
     // Its connection opens after the choice of the database.
     let steps = handle_for_test_url(fx.db.url())
