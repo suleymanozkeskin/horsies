@@ -242,6 +242,7 @@ pub(super) fn snapshot_of(
         children_memory_bytes: resources.children_memory_bytes,
         pid: facts.pid,
         cpu_millicores: resources.cpu_millicores,
+        children_cpu_millicores: resources.children_cpu_millicores,
         attempts_running: to_i32(held.attempts.total()),
         attempts_claimed: i32::try_from(held.claimed_ahead).unwrap_or(i32::MAX),
         wake_ups_running: i32::try_from(held.wake_ups).unwrap_or(i32::MAX),
@@ -489,6 +490,7 @@ mod tests {
                 memory_bytes: Some(1_000),
                 children_memory_bytes: None,
                 cpu_millicores: Some(250),
+                children_cpu_millicores: Some(1_500),
             },
             ServiceStates {
                 telemetry: TelemetryState::Serving,

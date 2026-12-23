@@ -3,18 +3,18 @@
 
 import type { ReactNode } from 'react';
 
-import { useQuery } from '@tanstack/react-query';
+import { CircleX } from 'lucide-react';
 
 import { Hint } from '@/components/ui/hint';
-import { CommandButton } from '@/components/views/command-button';
-import { ErrorState } from '@/components/views/error-state';
-import { Chip, errorText, Key, markStyle, type KeyItem } from '@/components/views/shared';
+import { CommandButton, Effect } from '@/components/views/command-button';
+import { NoRows, ReadPart } from '@/components/views/read-states';
+import { Chip, Key, markStyle, type KeyItem } from '@/components/views/shared';
+import { useFleet } from '@/hooks/use-fleet';
 import { formatMilliseconds, formatTime } from '@/lib/format-duration';
 import { queueLoads, queueSize, type Count, type CoverageGap, type QueueLoad } from '@/lib/queue-load';
-import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
 import { statusLabel } from '@/lib/status-utils';
 import { cn } from '@/lib/utils';
-import { commandQueue, getFleet } from '@/services/api';
+import { commandQueue } from '@/services/api';
 
 const HELD: KeyItem = { label: 'held', color: 'var(--info)', hint: 'Tasks that a worker claimed or runs.' };
 const WAITING: KeyItem = { label: 'waits for a seat', color: 'var(--phase-enqueued-fill)', hint: 'Due tasks and turns that a worker can claim now.' };
@@ -55,18 +55,15 @@ function QueueRow({ queue, most, canAct }: { queue: QueueLoad; most: number; can
   const { name, held, waiting, parked, oldestMs, gaps, pausedAt } = queue;
   const isPaused = pausedAt !== null;
   return (
-    <li className={cn(COLUMNS, 'min-h-9 border-t border-hairline py-1 text-xs')}>
+    <li className={cn(COLUMNS, 'min-h-9 border-t border-hairline py-1 text-xs', gaps.length > 0 && 'bg-error-bg')}>
       <span className="truncate font-mono text-sm font-semibold" title={name}>
         {name}
       </span>
       <span className="flex min-w-0 flex-col gap-1">
         {queueSize(queue) > 0 && <QueueBar queue={queue} most={most} />}
-        {(gaps.length > 0 || isPaused) && (
-          <span className="flex flex-wrap gap-1.5">
-            {isPaused && <Chip label="paused" color="var(--warning)" hint={`Paused since ${formatTime(pausedAt)}. No worker claims from it.`} />}
-            {gaps.map(({ execution, why }) => (
-              <Chip key={execution} label={`${GAP_WORDS[why].label}: ${statusLabel(execution)}`} color="var(--error)" hint={`${GAP_WORDS[why].hint}: ${statusLabel(execution)}.`} />
-            ))}
+        {isPaused && (
+          <span className="flex">
+            <Chip label="paused" color="var(--warning)" hint={`Paused since ${formatTime(pausedAt)}. No worker claims from it.`} />
           </span>
         )}
       </span>
@@ -82,47 +79,70 @@ function QueueRow({ queue, most, canAct }: { queue: QueueLoad; most: number; can
           hint={isPaused ? 'Workers claim from this queue again.' : 'No worker claims from this queue until you resume it. Running work finishes.'}
           enabled={canAct}
           isMain={isPaused}
-          send={reason => commandQueue(name, isPaused ? 'resume' : 'pause', reason)}
+          subject={`queue ${name}`}
+          title={`${isPaused ? 'Resume' : 'Pause'} the queue ${name}`}
+          effects={
+            isPaused ? (
+              <Effect is="goes_on">workers claim from it again</Effect>
+            ) : (
+              <>
+                <Effect is="finishes">running work finishes</Effect>
+                <Effect is="waits">no worker claims from it until you resume it</Effect>
+              </>
+            )
+          }
+          confirm={isPaused ? 'resume the queue' : 'pause the queue'}
+          done={isPaused ? 'resumed' : 'paused'}
+          send={request => commandQueue(name, isPaused ? 'resume' : 'pause', request)}
           refreshKeys={['fleet']}
         />
       </span>
+      {gaps.length > 0 && (
+        <span className="col-span-4 col-start-2 flex flex-wrap gap-x-4 gap-y-1">
+          {gaps.map(({ execution, why }) => (
+            <Hint key={execution} text={`${GAP_WORDS[why].hint}: ${statusLabel(execution)}.`} className="inline-flex items-center gap-1.5">
+              <CircleX className="size-3.5 shrink-0 text-error" aria-hidden />
+              {GAP_WORDS[why].label}: {statusLabel(execution)}
+            </Hint>
+          ))}
+        </span>
+      )}
     </li>
   );
 }
 
-export function QueuesPanel({ canAct }: { canAct: boolean }): ReactNode {
-  const query = useQuery({ queryKey: ['fleet'], queryFn: getFleet, refetchInterval: SNAPSHOT_REFRESH_MS });
-  if (query.error !== null) {
-    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
+function QueueRows({ queues, canAct }: { queues: QueueLoad[]; canAct: boolean }): ReactNode {
+  if (queues.length === 0) {
+    return <NoRows noun="no queue" filter={null} />;
   }
-  const queues = query.data === undefined ? [] : queueLoads(query.data);
   const most = Math.max(1, ...queues.map(queueSize));
+  return (
+    <>
+      <div className={cn(COLUMNS, 'h-5 text-xs text-muted-foreground')} aria-hidden>
+        <span />
+        <span />
+        <span className="text-right">held/seat/not yet</span>
+        <span className="text-right">oldest</span>
+        <span />
+      </div>
+      <ul aria-label="Queues">
+        {queues.map(queue => (
+          <QueueRow key={queue.name} queue={queue} most={most} canAct={canAct} />
+        ))}
+      </ul>
+    </>
+  );
+}
+
+export function QueuesPanel({ canAct }: { canAct: boolean }): ReactNode {
+  const query = useFleet();
   return (
     <section className="flex flex-col gap-2" aria-label="Queues">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-lg font-semibold">Queues</h1>
         <Key items={[HELD, WAITING, PARKED]} />
       </div>
-      {query.data === undefined ? (
-        <p className="text-sm text-muted-foreground">Loading…</p>
-      ) : queues.length === 0 ? (
-        <p className="text-sm text-muted-foreground">no queue</p>
-      ) : (
-        <>
-          <div className={cn(COLUMNS, 'h-5 text-xs text-muted-foreground')} aria-hidden>
-            <span />
-            <span />
-            <span className="text-right">held/seat/not yet</span>
-            <span className="text-right">oldest</span>
-            <span />
-          </div>
-          <ul aria-label="Queues">
-            {queues.map(queue => (
-              <QueueRow key={queue.name} queue={queue} most={most} canAct={canAct} />
-            ))}
-          </ul>
-        </>
-      )}
+      <ReadPart query={query}>{fleet => <QueueRows queues={queueLoads(fleet)} canAct={canAct} />}</ReadPart>
     </section>
   );
 }

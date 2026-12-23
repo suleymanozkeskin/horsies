@@ -80,6 +80,7 @@ fn base_snapshot(worker_id: i32) -> WorkerStateSnapshot {
         children_memory_bytes: Some(256 * 1024 * 1024),
         pid: 4242,
         cpu_millicores: Some(1_250),
+        children_cpu_millicores: Some(2_500),
         attempts_running: 5,
         attempts_claimed: 2,
         wake_ups_running: 3,
@@ -422,6 +423,7 @@ async fn write_and_read_latest_worker_states_round_trips_all_27_columns_and_caps
         children_memory_bytes: None,
         pid: 9009,
         cpu_millicores: None,
+        children_cpu_millicores: None,
         attempts_running: 0,
         attempts_claimed: 0,
         wake_ups_running: 0,
@@ -457,6 +459,7 @@ async fn write_and_read_latest_worker_states_round_trips_all_27_columns_and_caps
     assert_eq!(row1.children_memory_bytes, w1_new.children_memory_bytes);
     assert_eq!(row1.pid, w1_new.pid);
     assert_eq!(row1.cpu_millicores, w1_new.cpu_millicores);
+    assert_eq!(row1.children_cpu_millicores, w1_new.children_cpu_millicores);
     assert_eq!(row1.attempts_running, 5);
     assert_eq!(row1.attempts_claimed, 2);
     assert_eq!(row1.wake_ups_running, 3);
@@ -512,6 +515,7 @@ async fn write_and_read_latest_worker_states_round_trips_all_27_columns_and_caps
     assert_eq!(row2.memory_bytes, None);
     assert_eq!(row2.children_memory_bytes, None);
     assert_eq!(row2.cpu_millicores, None);
+    assert_eq!(row2.children_cpu_millicores, None);
     assert_eq!(row2.telemetry_state, TelemetryState::Off);
     assert_eq!(row2.handler_child_state, HandlerChildSnapshotState::Down);
     assert!(row2.queue_ids.is_empty());
@@ -537,6 +541,7 @@ fn collect_resource_metrics_reads_current_process_via_sysinfo() {
         metrics.cpu_millicores
     );
     assert_eq!(metrics.children_memory_bytes, None);
+    assert_eq!(metrics.children_cpu_millicores, None);
 
     // Passing current_pid as a simulated child exercises children_memory_bytes sum.
     let with_child = collect_resource_metrics(&mut sys, current_pid, &[current_pid]);
@@ -546,5 +551,24 @@ fn collect_resource_metrics_reads_current_process_via_sysinfo() {
             .is_some_and(|bytes| bytes > 0),
         "expected positive children RSS sum, got {:?}",
         with_child.children_memory_bytes
+    );
+    assert!(
+        with_child
+            .children_cpu_millicores
+            .is_some_and(|cpu| cpu >= 0),
+        "expected the CPU use of the child, got {:?}",
+        with_child.children_cpu_millicores
+    );
+}
+
+/// 100 percent is one full core. A reading that is no such number is no value.
+#[test]
+fn a_cpu_percentage_becomes_millicores() {
+    assert_eq!(millicores_of(0.0), Some(0));
+    assert_eq!(millicores_of(250.04), Some(2_500));
+    assert_eq!(millicores_of(f64::MAX), Some(i32::MAX));
+    assert_eq!(
+        [f64::NAN, f64::INFINITY, -1.0].map(millicores_of),
+        [None; 3]
     );
 }

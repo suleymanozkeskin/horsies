@@ -152,8 +152,8 @@ describe('the operator actions of a run', () => {
     const server = stubServer({ '/meta': actingMeta, '/timing': stepTiming, [`/commands/${command.toLowerCase()}`]: commandAnswer });
     renderWithQueries(<WorkflowDetailBody detail={detail} onOpen={() => undefined} />);
     fireEvent.click(await screen.findByRole('button', { name: command }));
-    fireEvent.change(screen.getByLabelText(`Reason for ${command}`), { target: { value: 'fixed' } });
-    fireEvent.click(screen.getByRole('button', { name: `Confirm ${command}` }));
+    fireEvent.change(screen.getByLabelText('reason'), { target: { value: 'fixed' } });
+    fireEvent.click(screen.getByRole('button', { name: `${command.toLowerCase()} the run` }));
     const commandCall = () => server.mock.calls.find(([url]) => String(url).includes(`/workflows/${id}/commands/`));
     await waitFor(() => expect(commandCall()).toBeDefined());
     const [url, request] = commandCall() as [string, RequestInit];
@@ -164,7 +164,7 @@ describe('the operator actions of a run', () => {
   it('unblocks the quarantine that the page shows', async () => {
     expect(await send('Unblock', quarantinedDurableRun)).toEqual([
       '/commands/unblock',
-      { reason: 'fixed', quarantine_id: quarantinedDurableRun.run.quarantine_id },
+      { reason: 'fixed', command_id: expect.any(String), quarantine_id: quarantinedDurableRun.run.quarantine_id },
     ]);
   });
 
@@ -172,7 +172,7 @@ describe('the operator actions of a run', () => {
   it('fails a run, and lets its running steps finish', async () => {
     expect(await send('Fail', quarantinedDurableRun)).toEqual([
       '/commands/fail',
-      { reason: 'fixed', running_steps: 'WAITING_OR_CLAIMED_ONLY' },
+      { reason: 'fixed', command_id: expect.any(String), running_steps: 'WAITING_OR_CLAIMED_ONLY' },
     ]);
   });
 
@@ -181,17 +181,18 @@ describe('the operator actions of a run', () => {
     const server = stubServer({ '/meta': actingMeta, '/timing': stepTiming, '/commands/move_to_version': commandAnswer });
     renderWithQueries(<WorkflowDetailBody detail={run} onOpen={() => undefined} />);
     fireEvent.click(await screen.findByRole('button', { name: 'Move to version' }));
-    fireEvent.change(screen.getByLabelText('Reason for Move to version'), { target: { value: 'fixed' } });
-    const confirm = screen.getByRole('button', { name: 'Confirm Move to version' });
+    fireEvent.change(screen.getByLabelText('reason'), { target: { value: 'fixed' } });
+    const confirm = screen.getByRole('button', { name: 'move the run' });
     for (const text of ['', '0', '-1', '1.5', 'v4']) {
-      fireEvent.change(screen.getByLabelText('Version'), { target: { value: text } });
+      fireEvent.change(screen.getByLabelText('version'), { target: { value: text } });
       expect(confirm.hasAttribute('disabled')).toBe(true);
     }
-    fireEvent.change(screen.getByLabelText('Version'), { target: { value: '4' } });
+    fireEvent.change(screen.getByLabelText('version'), { target: { value: '4' } });
     fireEvent.click(confirm);
     const sent = () => server.mock.calls.find(([url]) => String(url).endsWith('/commands/move_to_version'));
     await waitFor(() => expect(sent()).toBeDefined());
-    expect(JSON.parse(String((sent()?.[1] as RequestInit).body))).toEqual({ reason: 'fixed', version: 4 });
+    expect(JSON.parse(String((sent()?.[1] as RequestInit).body))).toEqual({ reason: 'fixed', command_id: expect.any(String), version: 4 });
+    expect((await screen.findByRole('status')).textContent).toContain('moved to version 4');
   });
 
   // guarantee: E02p
@@ -343,7 +344,7 @@ describe('the timeline of a durable function', () => {
   it('shows the error of a read that failed', async () => {
     stubServer({ '/meta': actingMeta });
     renderWithQueries(<WorkflowDetailBody detail={quarantinedDurableRun} onOpen={() => undefined} />);
-    expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'retry' })).toBeTruthy();
     expect(screen.queryByRole('list', { name: 'Timeline' })).toBeNull();
   });
 });

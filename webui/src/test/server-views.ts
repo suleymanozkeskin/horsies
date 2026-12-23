@@ -1969,6 +1969,7 @@ export const workerFacts = {
         "memory_bytes": 1000000,
         "children_memory_bytes": null,
         "cpu_millicores": 250,
+        "children_cpu_millicores": 1500,
         "attempts_running": 3,
         "attempts_claimed": 1,
         "wake_ups_running": 1,
@@ -2086,6 +2087,7 @@ export const workerLoad = {
       "seats_busy_mean": 1.0,
       "attempts_claimed": 1,
       "cpu_millicores": 250,
+      "children_cpu_millicores": 1500,
       "memory_bytes": null,
       "children_memory_bytes": null
     },
@@ -2097,6 +2099,7 @@ export const workerLoad = {
       "seats_busy_mean": 2.5,
       "attempts_claimed": 1,
       "cpu_millicores": 250,
+      "children_cpu_millicores": 1500,
       "memory_bytes": 1000000,
       "children_memory_bytes": null
     },
@@ -2108,6 +2111,7 @@ export const workerLoad = {
       "seats_busy_mean": 3.5,
       "attempts_claimed": 1,
       "cpu_millicores": 250,
+      "children_cpu_millicores": 1500,
       "memory_bytes": 3000000,
       "children_memory_bytes": null
     },
@@ -2119,6 +2123,7 @@ export const workerLoad = {
       "seats_busy_mean": 0.0,
       "attempts_claimed": 1,
       "cpu_millicores": 250,
+      "children_cpu_millicores": 1500,
       "memory_bytes": 2000000,
       "children_memory_bytes": null
     }

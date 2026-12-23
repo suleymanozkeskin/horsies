@@ -23,6 +23,7 @@ export type QueryTopic =
   | 'worker-history'
   | 'workers'
   | 'workflow'
+  | 'workflow-history'
   | 'workflow-timing'
   | 'workflows';
 
@@ -48,6 +49,7 @@ export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
   switch (topic) {
     case 'task':
     case 'workflow':
+    case 'workflow-history':
     case 'workflow-timing':
     case 'run-related':
       return names(event, detail);
