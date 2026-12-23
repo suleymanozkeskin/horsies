@@ -739,18 +739,12 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
         D::WakeUpCrashLimitReached {
             crash_count,
             crash_limit,
-        } => format!(
-            "the wake-up crash count reached {crash_count}; the crash limit is {crash_limit}"
-        ),
+        } => render_crash_limit(*crash_count, *crash_limit),
         D::StepNotInDefinitions {
             step_seq,
             target,
             miss,
-        } => format!(
-            "step {step_seq} runs {}, which {}",
-            target_words(target),
-            miss_words(*miss)
-        ),
+        } => render_missed_step(*step_seq, target, *miss),
         D::SegmentFull {
             step_seq,
             segment,
@@ -778,14 +772,8 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
             step_seq,
             call,
             deploy_code,
-        } => format!(
-            "step {step_seq} ({}): {}",
-            call_words(*call),
-            deploy_code.as_str()
-        ),
-        D::ObservedRunNotInDefinitions { step_seq, target } => {
-            render_observed_run(*step_seq, target)
-        }
+        } => render_start_problem(*step_seq, *call, *deploy_code),
+        D::ObservedRunNotInDefinitions { step_seq, target } => render_observed(*step_seq, target),
         D::SentRunNotInDefinitions {
             step_seq,
             call,
@@ -807,6 +795,29 @@ pub fn render_quarantine_detail(detail: &QuarantineDetail) -> String {
     }
 }
 
+/// The text of a run whose wake-ups crashed up to the limit. Pure.
+fn render_crash_limit(crash_count: i16, crash_limit: i16) -> String {
+    format!("the wake-up crash count reached {crash_count}; the crash limit is {crash_limit}")
+}
+
+/// The text of a step whose target the version cannot run. Pure.
+fn render_missed_step(step_seq: i32, target: &DetailTarget, miss: StepDefinitionMiss) -> String {
+    format!(
+        "step {step_seq} runs {}, which {}",
+        target_words(target),
+        miss_words(miss)
+    )
+}
+
+/// The text of a step whose start met a problem of the deployment. Pure.
+fn render_start_problem(step_seq: i32, call: StepCallKind, deploy_code: DeployCode) -> String {
+    format!(
+        "step {step_seq} ({}): {}",
+        call_words(call),
+        deploy_code.as_str()
+    )
+}
+
 /// The text of an end hook on a target that is not registered. Pure.
 fn render_end_hook(step_seq: i32, target: &DetailTarget) -> String {
     format!(
@@ -817,7 +828,7 @@ fn render_end_hook(step_seq: i32, target: &DetailTarget) -> String {
 
 /// The text of a step that reads a run of a definition that the version does not
 /// list. Pure.
-fn render_observed_run(step_seq: i32, target: &DetailTarget) -> String {
+fn render_observed(step_seq: i32, target: &DetailTarget) -> String {
     format!(
         "step {step_seq} names a run of {}, which the version's observed_definitions do not list",
         target_words(target)
