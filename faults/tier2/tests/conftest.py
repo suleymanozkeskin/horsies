@@ -42,6 +42,7 @@ from faults.tier1.harness.public_api import db_uuid_of, wait_worker_state_publis
 from faults.tier1.harness.report import (
     PROOF_REQUIRED_VERDICTS,
     BaselineReporter,
+    FailedRowTest,
     RowRecord,
     Verdict,
 )
@@ -670,6 +671,8 @@ class Tier2FaultEnv:
 
 
 _ACTIVE_ENV: Tier2FaultEnv | None = None
+_SESSION_REPORTER: BaselineReporter | None = None
+"""The reporter of this session. It outlives `_ACTIVE_ENV`: the clean-up of the session can fail after that."""
 
 
 def _extract_report_reason(rep: pytest.TestReport) -> str:
@@ -750,17 +753,21 @@ def record_pytest_outcome(
 def pytest_runtest_makereport(item: pytest.Item, call: pytest.CallInfo[Any]) -> Any:
     outcome = yield
     rep = outcome.get_result()
+    row_ids = [str(marker.args[0]) for marker in item.iter_markers('fault_row') if marker.args]
+    if rep.failed and _SESSION_REPORTER is not None:
+        for row_id in row_ids:
+            _SESSION_REPORTER.record_failed_test(
+                FailedRowTest(row=row_id, phase=rep.when, reason=_extract_report_reason(rep)[:HOOK_REASON_MAX_CHARS]),
+            )
     if rep.when not in ('setup', 'call') or not (rep.failed or rep.skipped):
         return
     env = _ACTIVE_ENV
     if env is None:
         return
-    for marker in item.iter_markers('fault_row'):
-        if not marker.args:
-            continue
+    for row_id in row_ids:
         record_pytest_outcome(
             env,
-            row_id=str(marker.args[0]),
+            row_id=row_id,
             item_name=item.name,
             when=rep.when,
             failed=bool(rep.failed),
@@ -810,6 +817,8 @@ async def tier2_env() -> AsyncGenerator[Tier2FaultEnv, None]:
         liveness_bounds_note=timing.liveness_bounds_note(),
         report_title=TIER2_REPORT_TITLE,
     )
+    global _ACTIVE_ENV, _SESSION_REPORTER
+    _SESSION_REPORTER = reporter
 
     toxiproxy.wait_ready(timeout_s=TOXIPROXY_READY_TIMEOUT_S)
     wait_postgres(primary_direct_db_url, timeout_s=POSTGRES_READY_TIMEOUT_S)
@@ -825,7 +834,6 @@ async def tier2_env() -> AsyncGenerator[Tier2FaultEnv, None]:
     if not isinstance(check_report, horsies.Ok):
         raise RuntimeError(f'App failed static check: {check_report}')
 
-    global _ACTIVE_ENV
     env = Tier2FaultEnv(
         docker=docker,
         toxiproxy=toxiproxy,

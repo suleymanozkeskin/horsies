@@ -9,7 +9,7 @@ The Tier 1 Compose stack (`faults/tier1/compose.yaml`) runs one PostgreSQL insta
 (`init: true`) on a private Docker Compose network with **zero host port bindings** and **no
 privileged network operations** (blackholes use Toxiproxy `timeout=0`, not `iptables`).
 
-The Tier 2 multi-node Compose stack (`faults/tier2/compose.yaml`) runs a synchronous PostgreSQL 16
+The Tier 2 multi-node Compose stack (`faults/tier2/compose.yaml`) runs a synchronous PostgreSQL
 primary (`pg-primary`, `fsync=on`, `synchronous_commit=on`, `synchronous_standby_names='FIRST 1 (pg_standby)'`)
 and streaming standby (`pg-standby`, `synchronous_standby_names=''`) behind Toxiproxy (`worker-pg`,
 `producer-pg`, `worker-session-pg`, `pg-repl`, `reaper-pg`, `reaper-session-pg`) plus an optional

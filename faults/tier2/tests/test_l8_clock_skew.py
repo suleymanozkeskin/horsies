@@ -721,7 +721,7 @@ async def test_l8_clock_skew(tier2_env: Tier2FaultEnv) -> None:
         fault='libfaketime +/-10 min clock skew on workers, schedulers and producers',
         invariant='Leases, retries, schedules and key windows use the DB clock; absolute deadline drift matches producer skew',
         clients='Python',
-        precondition='Linux Docker host; PostgreSQL 16 DB clock; libfaketime skewed worker/scheduler processes and skewed producer processes',
+        precondition='Linux Docker host; PostgreSQL DB clock; libfaketime skewed worker/scheduler processes and skewed producer processes',
         verdict=dec.verdict,
         calibrated=(timing.name == 'default-bounds'),
         summary=f'{dec.verdict.value} ({dec.reason}): {dec.fault_proof or setup_error or ""}',
