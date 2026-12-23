@@ -1,82 +1,56 @@
 # clients/python/examples/acme/workflows/catalog_import.py
 """A long import, built to be cancelled.
 
-Forty independent chunk nodes on the `analytics` queue, which is capped at two
-concurrent tasks, each chunk taking about eight seconds. Nothing depends on
-anything else — the shape is a fan-out, not a chain — so at any moment two
-chunks are RUNNING and the rest are PENDING.
-
-Cancel it from the dashboard mid-run and both halves of cancellation are
-visible at once: every PENDING chunk goes SKIPPED immediately, while the two
-RUNNING chunks are left to drain rather than killed. The workflow reaches
-CANCELLED when they finish.
+The chunk nodes do not depend on each other. They share the capped `analytics`
+queue, so most of them wait while a few run. Cancel the run while it goes to
+stop the waiting chunks. The run completes when each chunk completed, and its
+output is the last chunk.
 """
 
 from __future__ import annotations
 
-from typing import Any, Final
+from dataclasses import dataclass
+from typing import Final
 
-from horsies import (
-    Horsies,
-    NoWorkflowOutput,
-    OnError,
-    SubWorkflowNode,
-    TaskNode,
-    WorkflowDefinition,
-    WorkflowSpec,
-)
+import horsies
+from horsies import AllOf, Execution, GraphBuilder, GraphEnd
 
 from .. import tuning
-from ..app import app
-from ..tasks.analytics import catalog_import_chunk
+from ..domain import CatalogChunk
+from ..tasks.analytics import CatalogChunkInput, catalog_import_chunk
+from . import GRAPH_DEADLINE
 
 
-class CatalogImport(WorkflowDefinition[NoWorkflowOutput]):
-    """Fan out a catalog import over many slow chunks.
-
-    Declared `WorkflowDefinition[NoWorkflowOutput]` with no `config.output`: there is no
-    single result worth naming. `handle.get()` returns `NoWorkflowOutput()`, and
-    `handle.results()` returns the outcome of every chunk keyed by node id.
-    """
-
-    name = 'catalog_import'
-    definition_key = 'acme.catalog_import.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        import_id: str,
-        chunks: int,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec[Any]:
-        """Build a fresh spec with `chunks` independent nodes.
-
-        Returns `WorkflowSpec[Any]`: `build_with` of a definition declares no
-        narrower spec type.
-        """
-        nodes: list[TaskNode[Any] | SubWorkflowNode[Any]] = [
-            TaskNode(
-                function=catalog_import_chunk,
-                kwargs={'import_id': import_id, 'chunk_index': index},
-                node_id=f'chunk_{index:02d}',
-            )
-            for index in range(chunks)
-        ]
-        return app.workflow(
-            name=cls.name,
-            nodes=nodes,
-            on_error=OnError.FAIL,
-        )
+@dataclass(frozen=True)
+class CatalogImportParams:
+    import_id: str
+    chunks: int
+    """Number of chunk nodes. A value below 1 gives one chunk."""
 
 
-_CHECK_IMPORT: Final[str] = 'IMPORT-CHECK'
-
-
-@app.check_workflow_builder(
-    cases=[{'import_id': _CHECK_IMPORT, 'chunks': tuning.CATALOG_IMPORT_CHUNKS}],
+_CHECK_PARAMS: Final[CatalogImportParams] = CatalogImportParams(
+    import_id='IMPORT-CHECK', chunks=tuning.CATALOG_IMPORT_CHUNKS,
 )
-def build_catalog_import(*, import_id: str, chunks: int) -> WorkflowSpec[Any]:
-    """Build the catalog-import fan-out."""
-    return CatalogImport.build_with(app, import_id=import_id, chunks=chunks)
+
+
+@horsies.graph(
+    'catalog_import',
+    version=1,
+    execution=Execution.SHARED,
+    deadline=GRAPH_DEADLINE,
+    check_inputs=(_CHECK_PARAMS,),
+)
+def catalog_import(
+    g: GraphBuilder,
+    params: CatalogImportParams,
+) -> GraphEnd[CatalogChunk]:
+    """Import a catalog in chunks."""
+    nodes = [
+        g.task(
+            f'chunk_{index:02d}',
+            catalog_import_chunk,
+            CatalogChunkInput(import_id=params.import_id, chunk_index=index),
+        )
+        for index in range(max(1, params.chunks))
+    ]
+    return g.end(output=nodes[-1], completes_when=AllOf(*nodes))

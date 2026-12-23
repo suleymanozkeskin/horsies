@@ -1,67 +1,70 @@
 # clients/python/examples/acme/workflows/shipping.py
-"""The `shipping` child workflow: book a courier, print the label, seed tracking.
+"""The `shipping` child graph: book a courier, print the label, seed tracking.
 
-Started as a `SubWorkflowNode` inside `order_fulfillment`, which forwards the
-courier and express flag into `build_with`. The child is a workflow in its own
-right — its own run, its own graph, its own node results — and its output
-becomes the parent node's result.
+`order_fulfillment` runs it as one node. The child is a workflow run of its
+own, with its own nodes, and its output is the output of that node.
 """
 
 from __future__ import annotations
 
-from typing import Any
+from dataclasses import dataclass
+from typing import Final
 
-from horsies import (
-    Horsies,
-    OnError,
-    TaskNode,
-    WorkflowDefinition,
-    WorkflowSpec,
-)
+import horsies
+from horsies import AllOf, Execution, GraphBuilder, GraphEnd
 
 from ..domain import TrackingSeed
-from ..tasks.shipping import book_courier, print_label, tracking_seed
+from ..tasks.shipping import (
+    BookCourierInput,
+    PrintLabelInput,
+    TrackingSeedInput,
+    book_courier,
+    print_label,
+    tracking_seed,
+)
+from . import GRAPH_DEADLINE
 
 
-class ShippingWorkflow(WorkflowDefinition[TrackingSeed]):
-    """Three sequential nodes, each consuming the previous node's TaskOutcome."""
+@dataclass(frozen=True)
+class ShippingParams:
+    order_id: str
+    courier: str
+    express: bool
 
-    name = 'shipping'
-    definition_key = 'acme.shipping.v1'
 
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        order_id: str,
-        courier: str,
-        express: bool,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec[TrackingSeed]:
-        """Build a fresh spec for one order's shipment."""
-        book = TaskNode(
-            function=book_courier,
-            kwargs={'order_id': order_id, 'courier': courier, 'express': express},
-            node_id='book_courier',
-        )
-        label = TaskNode(
-            function=print_label,
-            kwargs={'order_id': order_id},
-            waits_for=[book],
-            args_from={'booking': book},
-            node_id='print_label',
-        )
-        seed = TaskNode(
-            function=tracking_seed,
-            kwargs={'order_id': order_id},
-            waits_for=[label],
-            args_from={'label': label},
-            node_id='tracking_seed',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[book, label, seed],
-            on_error=OnError.FAIL,
-            output=seed,
-        )
+_CHECK_PARAMS: Final[ShippingParams] = ShippingParams(
+    order_id='CHECK-ORDER', courier='fleetline', express=False,
+)
+
+
+@horsies.graph(
+    'shipping',
+    version=1,
+    execution=Execution.SHARED,
+    deadline=GRAPH_DEADLINE,
+    check_inputs=(_CHECK_PARAMS,),
+)
+def shipping(g: GraphBuilder, params: ShippingParams) -> GraphEnd[TrackingSeed]:
+    """Ship one order. The output is the tracking code."""
+    book = g.task(
+        'book_courier',
+        book_courier,
+        BookCourierInput(
+            order_id=params.order_id,
+            courier=params.courier,
+            express=params.express,
+        ),
+    )
+    label = g.task(
+        'print_label',
+        print_label,
+        PrintLabelInput(order_id=params.order_id, booking=book.outcome()),
+        waits_for=AllOf(book),
+    )
+    tracking = g.task(
+        'tracking_seed',
+        tracking_seed,
+        TrackingSeedInput(order_id=params.order_id, label=label.outcome()),
+        waits_for=AllOf(label),
+    )
+    return g.end(output=tracking, completes_when=AllOf(tracking))

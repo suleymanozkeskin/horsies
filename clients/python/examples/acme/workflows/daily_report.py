@@ -1,63 +1,68 @@
 # clients/python/examples/acme/workflows/daily_report.py
-"""The same DAG idea in the other style: `app.workflow()` with `.node()()`.
+"""Roll up the day, sweep the abandoned carts, then mail the win-back segment.
 
-Every other workflow here is class-based. This one is functional, because the
-two styles are worth seeing side by side:
+    sales_rollup -> abandoned_cart_sweep -> winback_blast
 
-  * `.node(...)` takes the *workflow* options and returns a factory; calling
-    the factory takes the *task* kwargs, type-checked against the task
-    signature. Two calls, two different kinds of argument.
-  * `from_node(upstream)` used as a kwarg value does two things at once — it
-    registers the upstream node in `args_from` under that kwarg, and adds it to
-    `waits_for` if it is not already there. It is the ergonomic form of what
-    the class-based workflows spell out as `args_from={'rollup': rollup}`.
-
-Functional construction is the better fit when node kwargs depend on runtime
-values, which is the case here: the report's window and the sweep's age
-threshold are parameters of the report being built.
-
-`abandoned_cart_sweep` is the same task the HourlySchedule runs. Its `rollup`
-parameter defaults to `None`, so it works standalone; inside this workflow
-`from_node` injects the rollup's `TaskOutcome` and the sweep reports against it.
+The report window and the sweep age are the input of the run. The output is
+the sweep.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Final
 
-from horsies import OnError, WorkflowSpec, from_node
+import horsies
+from horsies import AllOf, Execution, GraphBuilder, GraphEnd
 
 from .. import tuning
-from ..app import app
 from ..domain import AbandonedCartSweep
-from ..tasks.analytics import abandoned_cart_sweep, sales_rollup
-from ..tasks.notify import winback_blast
-
-DEFINITION_KEY: Final[str] = 'acme.daily_report.v1'
-
-
-@app.check_workflow_builder(
-    cases=[{'window': 'CHECK', 'older_than_minutes': tuning.ABANDONED_CART_AGE_MINUTES}],
+from ..tasks.analytics import (
+    CartSweepInput,
+    SalesRollupInput,
+    abandoned_cart_sweep,
+    sales_rollup,
 )
-def build_daily_report(
-    *,
-    window: str,
-    older_than_minutes: int,
-) -> WorkflowSpec[AbandonedCartSweep]:
-    """Roll up the day, sweep abandoned carts against it, then mail the segment."""
-    rollup = sales_rollup.node()(window=window)
-    sweep = abandoned_cart_sweep.node(waits_for=[rollup])(
-        older_than_minutes=older_than_minutes,
-    )
-    blast = winback_blast.node()(
-        segment=f'winback-{window}',
-        sweep=from_node(sweep),
-    )
+from ..tasks.notify import WinbackBlastInput, winback_blast
+from . import GRAPH_DEADLINE
 
-    return app.workflow(
-        name='daily_report',
-        nodes=[rollup, sweep, blast],
-        on_error=OnError.FAIL,
-        output=sweep,
-        definition_key=DEFINITION_KEY,
+
+@dataclass(frozen=True)
+class DailyReportParams:
+    window: str
+    older_than_minutes: int
+
+
+_CHECK_PARAMS: Final[DailyReportParams] = DailyReportParams(
+    window='CHECK', older_than_minutes=tuning.ABANDONED_CART_AGE_MINUTES,
+)
+
+
+@horsies.graph(
+    'daily_report',
+    version=1,
+    execution=Execution.SHARED,
+    deadline=GRAPH_DEADLINE,
+    check_inputs=(_CHECK_PARAMS,),
+)
+def daily_report(
+    g: GraphBuilder,
+    params: DailyReportParams,
+) -> GraphEnd[AbandonedCartSweep]:
+    """Build the report of one window."""
+    rollup = g.task(
+        'sales_rollup', sales_rollup, SalesRollupInput(window=params.window),
     )
+    sweep = g.task(
+        'abandoned_cart_sweep',
+        abandoned_cart_sweep,
+        CartSweepInput(older_than_minutes=params.older_than_minutes),
+        waits_for=AllOf(rollup),
+    )
+    blast = g.task(
+        'winback_blast',
+        winback_blast,
+        WinbackBlastInput(segment=f'winback-{params.window}', sweep=sweep.outcome()),
+        waits_for=AllOf(sweep),
+    )
+    return g.end(output=sweep, completes_when=AllOf(sweep, blast))
