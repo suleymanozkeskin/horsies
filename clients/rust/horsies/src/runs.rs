@@ -1455,6 +1455,8 @@ pub enum QuarantineReason {
     /// The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail
     /// names the statement, the SQLSTATE and the text of the server.
     DatabaseStatementRefused,
+    NewSegmentDropsBufferedSignal,
+    NewSegmentChangesRunLimit,
 }
 
 /// The current quarantine of a run.
@@ -2119,7 +2121,7 @@ pub enum Fire {
     Refused(FireRefused),
 }
 
-/// Why a fire time made no run: one of seven causes.
+/// Why a fire time made no run: one of eight causes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum FireRefusalCode {
     IdRangeClosed,
@@ -2129,6 +2131,7 @@ pub enum FireRefusalCode {
     FireTimeTakenByAnotherRun,
     LimitKeyInvalid,
     StoredInputUnreadable,
+    TargetIsNotAQueuedTask,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -2496,7 +2499,10 @@ pub struct SuspectGroup {
 /// How a workflow wake-up ended (22 codes).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum WakeUpEndCode {
+    /// The run waits, and only an event starts its next wake-up. Its deadline can still end it.
     Suspended,
+    /// The run waits, and its next wake-up is due at a time: the end of a sleep, of a wait or of a
+    /// retry delay.
     ReArmed,
     Yielded,
     WorkflowRunEnded,
@@ -2517,8 +2523,8 @@ pub enum WakeUpEndCode {
     KilledAsNeighbourOfStuckOccupant,
     SeatOccupantLeaseExpired,
     SeatDefect,
-    /// A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody
-    /// is blamed.
+    /// A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay
+    /// that grows with each failure in a row, and nobody is blamed.
     DatabaseCallFailed,
 }
 

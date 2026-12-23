@@ -454,6 +454,7 @@ def _fire_refusal_code(
     ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
     BuiltInCode.STORED_INPUT_UNREADABLE,
     'LIMIT_KEY_INVALID',
+    'TARGET_IS_NOT_A_QUEUED_TASK',
 ]:
     match text:
         case 'ID_RANGE_CLOSED':
@@ -470,6 +471,8 @@ def _fire_refusal_code(
             return 'LIMIT_KEY_INVALID'
         case 'STORED_INPUT_UNREADABLE':
             return BuiltInCode.STORED_INPUT_UNREADABLE
+        case 'TARGET_IS_NOT_A_QUEUED_TASK':
+            return 'TARGET_IS_NOT_A_QUEUED_TASK'
         case _:
             raise HorsiesDefect('wire.feed_event', f'core gave the unknown fire refusal {text!r}')
 

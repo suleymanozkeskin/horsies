@@ -15,14 +15,13 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use super::attempt_begin::{AttemptBeginOnReady, AttemptConfirmationRun};
-#[cfg(test)]
-use super::board::SlotPhase;
-use super::board::{PoolBoard, PoolHealth};
+use super::board::{PoolBoard, PoolHealth, SlotPhase};
 #[cfg(test)]
 use super::budgets::SlotService;
 use super::defects::run_slot_task;
 use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionMode, NotRunCause};
 use super::isolated::run_slot;
+use super::on_demand::{OnDemandChild, OnDemandSeat};
 use super::route::{IsolatedCancelStop, IsolatedDeadline};
 use super::wake_up_end::{BeginOnReady, SubmittedWakeUp, WakeUpAnswer, WakeUpEnd, WakeUpWork};
 use crate::events::QueueName;
@@ -662,6 +661,15 @@ impl DrainKills {
     }
 }
 
+/// When the slots of an isolated pool have a child.
+#[derive(Clone)]
+pub(super) enum ChildStart {
+    /// Each slot boots a child at once and replaces it when it leaves.
+    AtOnce,
+    /// The one slot boots a child while work waits for it.
+    OnDemand(Arc<OnDemandSeat>),
+}
+
 /// The state that the pool and its slot tasks share.
 pub(super) struct PoolShared {
     pub(super) config: IsolatedPoolConfig,
@@ -676,6 +684,7 @@ pub(super) struct PoolShared {
     queue: Mutex<SlotQueue>,
     pub(super) queued: Notify,
     pub(super) drain_kills: DrainKills,
+    pub(super) child_start: ChildStart,
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -709,11 +718,32 @@ impl PoolShared {
         }
     }
 
+    /// The occupants that wait in the queue for a slot.
+    pub(super) fn waiting(&self) -> usize {
+        lock(&self.queue).runs.len()
+    }
+
     /// The tasks that wait for an idle slot, with none for them.
     fn waiting_past_idle(&self) -> u32 {
         let queue = lock(&self.queue);
         let past = queue.waiting_for_idle().saturating_sub(queue.idle);
         u32::try_from(past).unwrap_or(u32::MAX)
+    }
+
+    /// Gives the work that waits for a child back, because no child of the pool
+    /// could start for so long: a worker with a child takes it. Writes one line
+    /// when work waited.
+    pub(super) fn release_waiting(&self) {
+        let waiting = self.waiting();
+        if waiting > 0 {
+            tracing::warn!(
+                waiting,
+                "no child of the isolated pool could start for {}s: the {waiting} begun runs that wait \
+                 for one go back to the queue",
+                self.board.wait_without_child().get().as_secs(),
+            );
+            self.answer_waiting(NotRunCause::PoolFailed);
+        }
     }
 
     fn answer_waiting(&self, cause: NotRunCause) {
@@ -973,6 +1003,13 @@ struct QueuedRunParts {
     log: AttemptLog,
 }
 
+/// Where the children of a pool come from, and when a slot has one.
+struct PoolChildren {
+    source: Arc<dyn ChildSource>,
+    spawner: SpawnerHandle,
+    start: ChildStart,
+}
+
 /// The isolated children of a worker. Clones share the slots of the pool;
 /// the worker stops it once every loop that dispatches through it ended.
 #[derive(Clone)]
@@ -992,7 +1029,12 @@ impl IsolatedPool {
         live: LiveDispatches,
     ) -> Self {
         let source: Arc<dyn ChildSource> = Arc::new(spawner.clone());
-        Self::start_with(config, board, spawner, source, live, LiveWakeUps::default())
+        let children = PoolChildren {
+            spawner,
+            source,
+            start: ChildStart::AtOnce,
+        };
+        Self::start_with(config, board, children, live, LiveWakeUps::default())
     }
 
     /// As [`IsolatedPool::start`], whose children run the wake-ups that the
@@ -1005,8 +1047,31 @@ impl IsolatedPool {
         live: LiveDispatches,
         wake_ups: LiveWakeUps,
     ) -> Self {
-        let source: Arc<dyn ChildSource> = Arc::new(spawner.clone());
-        Self::start_with(config, board, spawner, source, live, wake_ups)
+        let children = PoolChildren {
+            source: Arc::new(spawner.clone()),
+            spawner,
+            start: ChildStart::AtOnce,
+        };
+        Self::start_with(config, board, children, live, wake_ups)
+    }
+
+    /// As [`IsolatedPool::start_with_wake_ups`], for the one slot of a board
+    /// with an on-demand slot ([`PoolBoard::with_on_demand_slot`]): its child
+    /// starts and ends as `seat` says.
+    pub fn start_on_demand(
+        config: IsolatedPoolConfig,
+        board: Arc<PoolBoard>,
+        spawner: SpawnerHandle,
+        registries: (LiveDispatches, LiveWakeUps),
+        seat: Arc<OnDemandSeat>,
+    ) -> Self {
+        let children = PoolChildren {
+            source: Arc::new(spawner.clone()),
+            spawner,
+            start: ChildStart::OnDemand(seat),
+        };
+        let (live, wake_ups) = registries;
+        Self::start_with(config, board, children, live, wake_ups)
     }
 
     /// Start the pool with its children from `source`, a source over
@@ -1019,17 +1084,26 @@ impl IsolatedPool {
         source: Arc<dyn ChildSource>,
         live: LiveDispatches,
     ) -> Self {
-        Self::start_with(config, board, spawner, source, live, LiveWakeUps::default())
+        let children = PoolChildren {
+            spawner,
+            source,
+            start: ChildStart::AtOnce,
+        };
+        Self::start_with(config, board, children, live, LiveWakeUps::default())
     }
 
     fn start_with(
         config: IsolatedPoolConfig,
         board: Arc<PoolBoard>,
-        spawner: SpawnerHandle,
-        source: Arc<dyn ChildSource>,
+        children: PoolChildren,
         live: LiveDispatches,
         wake_ups: LiveWakeUps,
     ) -> Self {
+        let PoolChildren {
+            source,
+            spawner,
+            start,
+        } = children;
         let indices: Range<usize> = board.slots_of(ExecutionMode::Isolated);
         let shared = Arc::new(PoolShared {
             config,
@@ -1046,6 +1120,7 @@ impl IsolatedPool {
             }),
             queued: Notify::new(),
             drain_kills: DrainKills::default(),
+            child_start: start,
         });
         let mut slots = JoinSet::new();
         for index in indices {
@@ -1231,6 +1306,25 @@ impl IsolatedPool {
     /// tasks that the worker claimed ahead of its free slots.
     pub fn waiting_past_free_slots(&self) -> u32 {
         self.shared.waiting_past_idle()
+    }
+
+    /// The state of the child of the one slot of an on-demand pool.
+    pub fn on_demand_child(&self) -> OnDemandChild {
+        let index = self.shared.board.slots_of(ExecutionMode::Isolated).start;
+        let phase = self.shared.board.phase(index);
+        let queue = lock(&self.shared.queue);
+        match (queue.runs.is_empty() && queue.busy.is_empty(), queue.idle) {
+            (false, _) => OnDemandChild::Occupied,
+            (true, 1..) => OnDemandChild::Idle,
+            (true, 0) => match phase {
+                SlotPhase::Down(_) => OnDemandChild::Down,
+                SlotPhase::NoChildNeeded
+                | SlotPhase::Booting
+                | SlotPhase::Serving { .. }
+                | SlotPhase::Closing { .. }
+                | SlotPhase::Retiring => OnDemandChild::NotReady,
+            },
+        }
     }
 
     /// The service state of each isolated slot, for the claim budget.

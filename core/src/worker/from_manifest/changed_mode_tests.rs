@@ -114,7 +114,8 @@ async fn claimed_modes(
 /// A worker claims each route of its queue that its seats serve, also a route
 /// that only the older build named. A mode with no seats goes to the isolated
 /// ones. A worker with no isolated seat does not claim such a route: the live
-/// check reports it as not served.
+/// check reports it as not served. It claims the isolated route of its queue
+/// for the child that it starts on demand.
 #[tokio::test]
 async fn a_worker_claims_the_routes_of_an_older_build_that_its_seats_serve() {
     let isolated_seats = Children {
@@ -139,7 +140,7 @@ async fn a_worker_claims_the_routes_of_an_older_build_that_its_seats_serve() {
     );
     assert_eq!(
         claimed_modes(&async_seats, shared_thread, shared_async).await,
-        BTreeSet::from([shared_async])
+        BTreeSet::from([isolated, shared_async])
     );
 }
 

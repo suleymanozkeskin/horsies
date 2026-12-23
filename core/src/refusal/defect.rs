@@ -208,8 +208,6 @@ pub enum ContractDefect {
     AttemptCallOutsideAttempt,
     /// An attempt call names a task run other than the run of its attempt.
     AttemptCallOfAnotherRun,
-    /// An output chunk was numbered with a gap: the chunk before it is missing.
-    OutputSequenceGap,
     /// An output append answered a row that its call did not ask for, or met
     /// an argument that its types make impossible.
     OutputAppendContract,

@@ -88,9 +88,13 @@ impl Stepper<'_> {
             attempt: attempt.clone(),
             task: task.clone(),
         });
-        let end = match crash_pending(CrashPoint::ChildProcessDiesInBody) {
+        let child_dies = crash_pending(CrashPoint::ChildProcessDiesInBody);
+        let of_body = self.end_of_body(&attempt, claimed).await?;
+        // The body ran to its end first: a child that dies takes back no effect of
+        // its body, and the next attempt makes each one again.
+        let end = match child_dies {
             true => end_of_dead_child(&task),
-            false => self.end_of_body(&attempt, claimed).await?,
+            false => of_body,
         };
         crash_site(CrashPoint::BeforeEndCommit);
         let settlement = match end {

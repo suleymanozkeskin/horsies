@@ -37,3 +37,4 @@ mod stored_values;
 mod subworkflow_lifecycle;
 mod subworkflow_matrix;
 mod values_on_demand;
+mod waiting_wake_up_ends;

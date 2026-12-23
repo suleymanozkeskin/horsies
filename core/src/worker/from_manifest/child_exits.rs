@@ -148,7 +148,7 @@ impl DispatchedAttempts {
 /// in flight: at most the seats of the worker and the wake-ups that wait
 /// for them.
 #[derive(Debug, Default)]
-pub(super) struct DispatchedWakeUps(Mutex<HeldWakeUps>);
+pub(crate) struct DispatchedWakeUps(Mutex<HeldWakeUps>);
 
 /// The wake-ups that the worker holds, by workflow run.
 #[derive(Debug, Default)]
@@ -183,7 +183,7 @@ impl DispatchedWakeUps {
     /// ([`ClaimWakeUpsRequest::runs_held_by_worker`]).
     ///
     /// [`ClaimWakeUpsRequest::runs_held_by_worker`]: crate::broker::claims::ClaimWakeUpsRequest::runs_held_by_worker
-    pub(super) fn keep(&self, wake_up: PreparedBegunWakeUp) {
+    pub(crate) fn keep(&self, wake_up: PreparedBegunWakeUp) {
         let run = wake_up.workflow_run_id;
         let mut held = self.lock();
         if held.holds(run) {
@@ -321,7 +321,7 @@ impl DispatchedWakeUps {
 #[derive(Debug, Default)]
 pub(crate) struct Dispatched {
     pub(crate) attempts: DispatchedAttempts,
-    pub(super) wake_ups: DispatchedWakeUps,
+    pub(crate) wake_ups: DispatchedWakeUps,
 }
 
 /// The suspect count `stored` of `run` as the probation reads it. Pure.
@@ -386,7 +386,7 @@ pub(crate) async fn settle_exit_share(
 ///
 /// When the settlement has no end for the wake-up: the settlement writes
 /// one end for each wake-up of the exit.
-pub(super) async fn settle_wake_up_exit_share(
+pub(crate) async fn settle_wake_up_exit_share(
     coordinator: &WorkerCoordinator,
     dispatched: &Dispatched,
     share: &WakeUpExitShare,

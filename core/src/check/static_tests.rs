@@ -31,9 +31,9 @@ use crate::broker::registries::{
 use crate::catalog::BuiltInCode;
 use crate::client::SchedulerSettings;
 use crate::client::{
-    ChildLaunchSettings, IsolatedProcessesSettings, PreloadSettings, RecycleSettings,
-    SharedProcessSettings, SharedProcessesSettings, TelemetrySettings, WorkerChoice,
-    WorkerSettings, WorkflowPolicySettings,
+    ChildLaunchSettings, DatabaseStepConnectionsSetting, IsolatedProcessesSettings,
+    PreloadSettings, RecycleSettings, SharedProcessSettings, SharedProcessesSettings,
+    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use crate::client::{
     ClientConfigData, LogFormat, MetricsPort, OtlpEndpoint, OtlpEndpointText, SendsAndStarts,
@@ -1323,10 +1323,10 @@ fn a_schedule_pattern_text_that_parses_has_no_problem() {
     }
 }
 
-/// The registration stores the JSON form of a pattern. The 14 bytes of this cron
-/// expression have a stored form of 282 bytes, above the bound of the column.
+/// The bound of 255 bytes counts the text of a cron expression, whatever the
+/// number of its lists and ranges is.
 #[test]
-fn a_cron_whose_stored_form_the_registration_refuses_is_a_problem_of_its_schedule() {
+fn a_short_cron_with_lists_and_ranges_passes_the_check() {
     let mut f = Fixture::clean();
     f.defs.code_schedules = vec![schedule("s", Vec::new())];
     f.declared_edits.push(Box::new(|declared| {
@@ -1337,7 +1337,7 @@ fn a_cron_whose_stored_form_the_registration_refuses_is_a_problem_of_its_schedul
     f.scheduler = SchedulerSettings::RunScheduler {
         check_interval: std::time::Duration::from_secs(5),
     };
-    assert_eq!(f.problems(), vec![CheckProblemCode::ValueOutOfBound]);
+    assert_eq!(f.problems(), Vec::new());
 }
 
 #[test]
@@ -1537,6 +1537,44 @@ rule_case!(
         f.worker.isolated = IsolatedProcessesSettings::NoProcesses;
     }
 );
+
+/// The clean fixture whose durable function runs on shared async seats with a
+/// database step, on a worker whose shared async group has `connections`.
+fn with_a_database_step(connections: DatabaseStepConnectionsSetting) -> Fixture {
+    let mut fixture = Fixture::clean();
+    fixture.defs.tasks.push(database_step_task("t.step"));
+    let durable = fixture
+        .defs
+        .workflow_versions
+        .iter_mut()
+        .find(|version| version.workflow_name == "wf.d")
+        .expect("the clean durable function");
+    durable.execution_mode = ExecutionMode::SharedAsync;
+    durable
+        .step_definitions
+        .push(WaitTarget::Task("t.step".to_owned()));
+    let SharedProcessesSettings::Processes(group) = &mut fixture.worker.shared_async else {
+        panic!("the clean worker has shared async child processes");
+    };
+    group.database_step_connections = connections;
+    fixture
+}
+
+/// `database_step_connections=0` disables database steps, so a durable function
+/// that runs one is refused on that group. With no setting, or with one
+/// connection, the group runs it.
+#[test]
+fn a_database_step_on_a_group_with_no_step_connections_is_refused() {
+    let refused = CheckProblemCode::WorkerHasNoDatabaseStepConnections;
+    let disabled = with_a_database_step(DatabaseStepConnectionsSetting::PerProcess(0));
+    assert!(disabled.problems().contains(&refused));
+    for enabled in [
+        DatabaseStepConnectionsSetting::FromDefinitions,
+        DatabaseStepConnectionsSetting::PerProcess(1),
+    ] {
+        assert!(!with_a_database_step(enabled).problems().contains(&refused));
+    }
+}
 
 #[test]
 fn a_shared_task_with_no_shared_children_is_served_by_the_isolated_children() {
@@ -3385,22 +3423,13 @@ fn refused_queues_or_database_settings_do_not_hide_a_worker_problem() {
     );
 }
 
-/// The start of a worker takes 1 to 64 ASCII letters, digits, `_`, `.` or `-`
-/// with a first character that is not `.` or `-`. The check takes the same
-/// names and refuses each other one.
+/// A worker name is a free text that the state of the worker can store: 1 to 255
+/// bytes with no U+0000. The check refuses each other one, as the start does.
 #[test]
 fn a_worker_name_that_the_worker_start_refuses_is_a_problem_of_the_worker() {
-    let longest = "w".repeat(64);
-    let too_long = "w".repeat(65);
-    for name in [
-        "",
-        "my worker",
-        "wörker",
-        "-orders",
-        ".orders",
-        "a\0b",
-        too_long.as_str(),
-    ] {
+    let longest = "w".repeat(255);
+    let too_long = "w".repeat(256);
+    for name in ["", "a\0b", too_long.as_str()] {
         let mut fixture = Fixture::clean();
         fixture.worker.name = name.to_owned();
         assert_eq!(
@@ -3409,7 +3438,7 @@ fn a_worker_name_that_the_worker_start_refuses_is_a_problem_of_the_worker() {
             "{name:?}"
         );
     }
-    for name in ["orders", "_orders.eu-1", "9", longest.as_str()] {
+    for name in ["orders", "my worker", "wörker", "-orders", longest.as_str()] {
         let mut fixture = Fixture::clean();
         fixture.worker.name = name.to_owned();
         let codes = codes_of(fixture);
@@ -3424,7 +3453,7 @@ fn a_refused_worker_name_is_at_the_site_of_the_worker_beside_its_other_problems(
     let site = DefinitionSite::Captured(source_location("app.py", 7, 3));
     let mut fixture = Fixture::clean();
     fixture.config_sites.worker = site.clone();
-    fixture.worker.name = "my worker".to_owned();
+    fixture.worker.name = String::new();
     fixture.worker.prefetch_buffer = 2_147_483_648;
     let Err(invalid) = fixture.checked() else {
         panic!("the check refuses the name and the prefetch buffer");
@@ -3436,7 +3465,7 @@ fn a_refused_worker_name_is_at_the_site_of_the_worker_beside_its_other_problems(
     assert_eq!(name.code, CheckProblemCode::NameInvalid);
     assert_eq!(name.location, site.location());
     assert!(
-        name.detail.as_str().ends_with("the name is \"my worker\""),
+        name.detail.as_str().ends_with("the name is \"\""),
         "{}",
         name.detail.as_str()
     );
@@ -3787,6 +3816,20 @@ fn a_database_length_with_a_part_below_a_microsecond_is_duration_not_whole_micro
     assert_eq!(
         super::rules::database_problem_code_for_test(&refusal),
         CheckProblemCode::DurationNotWholeMicroseconds
+    );
+}
+
+/// A wait of zero for a connection would refuse every call of the app, so the
+/// check refuses the setting.
+#[test]
+fn a_wait_of_zero_for_a_connection_is_duration_not_above_zero() {
+    let refusal = crate::client::ConnectInputsRefused::Duration {
+        field: crate::client::config::DatabaseDurationField::AcquireTimeout,
+        cause: crate::client::DurationSettingRefused::NotAboveZero,
+    };
+    assert_eq!(
+        super::rules::database_problem_code_for_test(&refusal),
+        CheckProblemCode::DurationNotAboveZero
     );
 }
 

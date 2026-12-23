@@ -7,6 +7,7 @@
 //! `tasks_without_body` <= 64) paired with true uncapped totals
 //! (`child_process_count`, `tasks_without_body_count`).
 
+use crate::core::config::worker_profile::{is_valid_profile_name, PROFILE_NAME_MAX_BYTES};
 use crate::core::task::ExecutionMode;
 use chrono::{DateTime, Utc};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
@@ -29,9 +30,6 @@ pub const MAX_CHILD_OCCUPANTS: i16 = 1_000;
 
 /// Maximum UTF-8 byte length of `horsies_worker_states.hostname`.
 pub const MAX_HOSTNAME_BYTES: usize = 255;
-
-/// Maximum length of `horsies_worker_states.profile_name`.
-pub const MAX_PROFILE_NAME_BYTES: usize = 64;
 
 /// The execution mode of a stored `child_modes` code.
 ///
@@ -250,21 +248,6 @@ pub enum WorkerStateError {
     RowDecode(#[from] RowDecodeError),
 }
 
-/// Checks the DDL regex `^[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}$` for `profile_name`.
-pub fn is_valid_profile_name(name: &str) -> bool {
-    let bytes = name.as_bytes();
-    if bytes.is_empty() || bytes.len() > MAX_PROFILE_NAME_BYTES {
-        return false;
-    }
-    let first_ok = bytes[0].is_ascii_alphanumeric() || bytes[0] == b'_';
-    if !first_ok {
-        return false;
-    }
-    bytes[1..]
-        .iter()
-        .all(|&b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-}
-
 impl WorkerStateSnapshot {
     /// Validates every field against `horsies_worker_states` CHECK constraints
     /// and returns a normalized clone whose `children` and `tasks_without_body`
@@ -319,7 +302,8 @@ impl WorkerStateSnapshot {
         if let Some(profile) = &self.profile_name {
             if !is_valid_profile_name(profile) {
                 return Err(WorkerStateError::Validation(format!(
-                    "profile_name {profile:?} does not match ^[A-Za-z0-9_][A-Za-z0-9_.-]{{0,63}}$"
+                    "profile_name {profile:?} is not 1 to {PROFILE_NAME_MAX_BYTES} bytes with no \
+                     U+0000"
                 )));
             }
         }

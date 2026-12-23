@@ -408,6 +408,29 @@ async fn a_run_that_stays_does_not_hide_the_run_behind_it() {
     );
 }
 
+/// Passes that follow each other while one stopped at its bound delete every ended
+/// run of the range, and then stop.
+#[tokio::test]
+async fn passes_follow_each_other_until_no_range_stopped_at_its_bound() {
+    let fx = TaskSendFixture::new().await;
+    let days = pinned_days(&fx, 1, 3).await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    let mut places = PurgePlaces::default();
+    let mut passes = 0;
+    loop {
+        let report = one_pass(&fx.core, &one_by_one(), &mut places)
+            .await
+            .expect("a purge pass");
+        passes += 1;
+        if !report.stopped_at_a_bound() {
+            break;
+        }
+        assert!(passes < 10, "each pass comes nearer to the end: {report:?}");
+    }
+    assert!(passes >= 3, "the bound is one run for each pass");
+    assert_eq!(plain_rows_of(&client, &days[0].ended).await, 0);
+}
+
 /// A tree that stays (the child that its root released is still open) does not
 /// hide the tree behind it.
 #[tokio::test]

@@ -104,7 +104,6 @@ impl RefusalOf for OutputChunkError {
             OutputChunkError::Codec(error) => output_codec_failure(&error, site.call),
             OutputChunkError::Broker(error) => error.failure(site),
             OutputChunkError::EmptyChunk
-            | OutputChunkError::InvalidSequence { .. }
             | OutputChunkError::InvalidAttempt { .. }
             | OutputChunkError::InvalidAfterSeq { .. }
             | OutputChunkError::InvalidReadBounds { .. } => {
@@ -157,24 +156,13 @@ impl RefusalOf for PublishedValueError {
 }
 
 /// The answer of a chunk append: the chunk is kept, or the refusal why not.
-///
-/// A chunk number that holds the end marker is the same refusal as an
-/// append after the end marker: the output of the attempt is over.
 pub(super) fn output_answer(outcome: AppendOutputOutcome, call: CallName) -> Result<(), Failure> {
     match outcome {
         AppendOutputOutcome::Appended {
             kind: OutputChunkKind::Chunk,
             ..
-        }
-        | AppendOutputOutcome::AlreadyWritten {
-            kind: OutputChunkKind::Chunk,
-            ..
         } => Ok(()),
-        AppendOutputOutcome::AlreadyWritten {
-            kind: OutputChunkKind::EndMarker,
-            ..
-        }
-        | AppendOutputOutcome::OutputEnded => Err(refused(
+        AppendOutputOutcome::OutputEnded => Err(refused(
             RefusalKind::OutputAfterLimit,
             "the output of the attempt ended; nothing more is kept",
         )),
@@ -185,9 +173,6 @@ pub(super) fn output_answer(outcome: AppendOutputOutcome, call: CallName) -> Res
         AppendOutputOutcome::AttemptNotRunning => Err(lost_claim(
             "no attempt of this claim runs: a newer attempt holds the task run, or it ended",
         )),
-        AppendOutputOutcome::SequenceGap => {
-            Err(contract_defect(call, ContractDefect::OutputSequenceGap))
-        }
         AppendOutputOutcome::MissingLeaf { leaf_name } => Err(leaf_missing(&leaf_name)),
     }
 }

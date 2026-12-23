@@ -469,7 +469,8 @@ impl Client {
         unimplemented!("API design crate")
     }
     /// Closes the client: it waits for its open calls, then closes its connections. There is no close on drop (a drop
-    /// cannot wait for I/O).
+    /// cannot wait for I/O). A worker of the client that still drains has connections of its own: the calls of its running
+    /// attempts go on.
     pub fn close(self) {
         unimplemented!("API design crate")
     }

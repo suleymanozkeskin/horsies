@@ -10,7 +10,7 @@ from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
-from typing import cast
+from typing import Final, cast
 
 import pytest
 
@@ -253,3 +253,93 @@ def test_the_published_value_token_of_a_run_reads_back_as_its_run_and_its_publis
 def test_a_text_that_is_no_change_token_is_refused(text: str) -> None:
     with pytest.raises(ValueError):
         _core.read_change_token(text)
+
+
+# --- the codec role and the codec root of a value of another run
+
+PRICE: Final = horsies.PublishedValue('price', int)
+CHAIN_ROOT: Final = uuid.UUID('019f0000-0000-7000-8000-00000000ac12')
+TREE_ROOT: Final = uuid.UUID('019f0000-0000-7000-8000-00000000ac13')
+STORED: Final = b'\x01sealed'
+
+
+class _CodecThatKeepsContexts:
+    """Reads each value as `7` and keeps the context that it got."""
+
+    def __init__(self) -> None:
+        self.contexts: list[horsies.CodecContext] = []
+
+    def encode(self, data: bytes, context: horsies.CodecContext) -> bytes:
+        _ = context
+        return data
+
+    def decode(self, data: bytes, context: horsies.CodecContext) -> bytes | None:
+        _ = data
+        self.contexts.append(context)
+        return b'7'
+
+
+def _engine_with(codec: horsies.ValueCodec) -> DurableContextEngine:
+    by_caller = {'kind': 'SENT_BY_CALLER'}
+    # SAFETY: the constructor reads only the two origins of the core context.
+    core = cast('_core.CoreDurableContext', SimpleNamespace(origin=by_caller, root_origin=by_caller))
+    return DurableContextEngine(core, 'answers_receiver', value_codec=codec)
+
+
+def _observed(fact: wc.CtxWaitFirstAnsChangedAnswerObservedFact) -> wc.CtxWaitFirstAnsChanged:
+    return wc.CtxWaitFirstAnsChanged(member=0, answer=wc.CtxWaitFirstAnsChangedAnswerObserved(fact=fact))
+
+
+@pytest.mark.parametrize(
+    ('fact', 'member', 'expected'),
+    [
+        (
+            wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished(
+                step_seq=1, publish_count=1, value_name_id=1, stored_value=STORED, codec_role='SIGNAL_PAYLOAD',
+                codec_root=TREE_ROOT,
+            ),
+            horsies.ChangeOf.published(receiver.ref(horsies.WorkflowRunId(RUN)), PRICE),
+            horsies.CodecContext(role=horsies.CodecRole.SIGNAL_PAYLOAD, root=horsies.WorkflowRunId(TREE_ROOT)),
+        ),
+        (
+            wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished(
+                publish_count=1, value_name_id=1, stored_value=STORED,
+                codec_root=wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootWorkflowRun(id=TREE_ROOT),
+            ),
+            horsies.ChangeOf.published(step.ref(horsies.TaskRunId(RUN)), PRICE),
+            horsies.CodecContext(role=horsies.CodecRole.PUBLISHED_VALUE, root=horsies.WorkflowRunId(TREE_ROOT)),
+        ),
+        (
+            wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEnded(
+                outcome='COMPLETED', ended_at=ENDS_AT, stored_result=STORED,
+                codec_root=wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun(id=CHAIN_ROOT),
+            ),
+            horsies.ChangeOf.end(step.ref(horsies.TaskRunId(RUN))),
+            horsies.CodecContext(role=horsies.CodecRole.OUTPUT, root=horsies.TaskRunId(CHAIN_ROOT)),
+        ),
+    ],
+    ids=['a_published_signal_payload', 'a_published_value_of_a_step', 'the_end_of_a_rerun'],
+)
+def test_a_wait_gives_the_codec_the_role_and_the_root_that_the_core_names(
+    fact: wc.CtxWaitFirstAnsChangedAnswerObservedFact, member: horsies.WaitMember[object], expected: horsies.CodecContext
+) -> None:
+    codec = _CodecThatKeepsContexts()
+    _ = _engine_with(codec).decode_wait_first_answer(_observed(fact), [member])
+    assert codec.contexts == [expected]
+
+
+def test_a_recorded_read_gives_the_codec_the_role_and_the_root_that_the_core_names() -> None:
+    codec = _CodecThatKeepsContexts()
+    engine = _engine_with(codec)
+    of_flow = wc.CtxReadOtherRunAnsWorkflowPublished(
+        step_seq=1, stored_value=STORED, codec_role='OUTPUT', codec_root=TREE_ROOT
+    )
+    of_task = wc.CtxReadOtherRunAnsTaskPublished(
+        publish_count=1, stored_value=STORED, codec_root=wc.CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun(id=CHAIN_ROOT)
+    )
+    assert engine.decode_read_published_answer(of_flow, PRICE, receiver.ref(horsies.WorkflowRunId(RUN))) == horsies.Published(7)
+    assert engine.decode_read_published_answer(of_task, PRICE, step.ref(horsies.TaskRunId(RUN))) == horsies.Published(7)
+    assert codec.contexts == [
+        horsies.CodecContext(role=horsies.CodecRole.OUTPUT, root=horsies.WorkflowRunId(TREE_ROOT)),
+        horsies.CodecContext(role=horsies.CodecRole.PUBLISHED_VALUE, root=horsies.TaskRunId(CHAIN_ROOT)),
+    ]

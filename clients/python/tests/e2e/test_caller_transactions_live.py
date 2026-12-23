@@ -274,6 +274,15 @@ async def test_install_outbox_on_a_fresh_app_database_is_idempotent_and_refuses_
             assert isinstance(unknown.reason, horsies.InvalidCall) and unknown.reason.code is horsies.InvalidCallCode.APP_DATABASE_NOT_IN_CONFIG, unknown
 
             with psycopg.connect(app_db_url, autocommit=True) as conn:
+                conn.execute('UPDATE public.horsies_app_outbox_owner SET installation_id = gen_random_uuid()')
+            foreign = await app.ops.install_outbox(APP_DATABASE_NAME)
+            assert isinstance(foreign, horsies.OutboxNotInstalled), foreign
+            assert (
+                isinstance(foreign.reason, horsies.DeployError)
+                and foreign.reason.code is horsies.DeployCode.APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION
+            ), foreign
+
+            with psycopg.connect(app_db_url, autocommit=True) as conn:
                 conn.execute('DROP TABLE public.horsies_app_outbox')
                 conn.execute('CREATE TABLE public.horsies_app_outbox (command_id uuid PRIMARY KEY, kind smallint NOT NULL)')
             old = await app.ops.install_outbox(APP_DATABASE_NAME)

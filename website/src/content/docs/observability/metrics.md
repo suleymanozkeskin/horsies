@@ -32,6 +32,7 @@ Set the metrics port in the `Telemetry` of the app that the worker serves. `app.
 - The worker of every client binds the host name `localhost`. No setting and no flag names another host. The endpoint is not reachable from another host.
 - `localhost` can resolve to more than one address. The worker takes the first address that binds. Where `localhost` lists `::1` first, the worker binds `::1`, and it binds `127.0.0.1` when the bind of `::1` fails.
 - The log record `serving the worker metrics on http://[::1]:9464/metrics, /livez and /readyz` names the address. It has the level INFO and the logger `horsies.worker`. Python shows it when the level of the logger is INFO or lower. A TypeScript worker process does not show it. See [Logs](/horsies/observability/logs/#the-lines-of-the-worker).
+- The endpoint binds before the worker connects to the database and before its child processes start, and it stays until the drain ended. So the probes answer during a long start.
 - Each worker process has its own endpoint. Two workers on one host need two ports.
 - A scraper on the same host uses `localhost:9464` as its target. See [Deployment](/horsies/observability/deployment/).
 
@@ -41,7 +42,7 @@ The worker serves the endpoint on an OS thread of its own, so a scrape never run
 
 | Route | Answer |
 |-------|--------|
-| `GET /metrics` | The metrics of the worker, in the Prometheus text format 0.0.4 |
+| `GET /metrics` | The metrics of the worker, in the Prometheus text format 0.0.4. 503 with `no metrics yet: the worker starts` until the worker is registered in the database |
 | `GET /livez` | 200 when the worker process is live, 503 when its claim loop is stuck |
 | `GET /readyz` | 200 when the worker can claim, 503 otherwise |
 

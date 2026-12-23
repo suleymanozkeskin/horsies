@@ -41,6 +41,9 @@
 //!   task to stop. The parent holds that deadline, so only this frame tells the
 //!   child of it. A shared child holds the deadlines of its runs itself: a
 //!   frame with this cause for a run of a shared child is malformed.
+//! - The frame `wake_up_code_missing` of a child: it has no code of the workflow
+//!   version that a wake-up names, and ran nothing of it. The worker gives the
+//!   wake-up back.
 //!
 //! A peer of version 21 is refused at boot.
 //!
@@ -295,7 +298,8 @@ pub use child_frames::{
     IsolatedEndPathFrame, LeftWorkEnd, LeftWorkEndedFrame, LeftWorkStuckFrame, LeftoverCancelFrame,
     LeftoverStuckFrame, LoopBlockedFrame, LoopCulprit, NoLeftWork, ReadyFrame, ReportedBootCause,
     ResultFrame, RunCancelledFrame, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
-    ShortageErrno, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpPhase, WakeUpStuckFrame,
+    ShortageErrno, WakeUpCodeMissingFrame, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpPhase,
+    WakeUpStuckFrame,
 };
 pub use event_batch::{EventBatch, EventCountOutOfBounds, WireEvent, WireEventRefusal};
 pub use exit_codes::{

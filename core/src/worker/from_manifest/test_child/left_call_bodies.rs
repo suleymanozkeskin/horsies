@@ -107,7 +107,6 @@ async fn left_call(left: &AttemptHandle, input: &[u8]) -> &'static str {
             "op": "write_output",
             "args": {
                 "run": {"id": run, "retention_class": class},
-                "seq": 1,
                 "chunk": {"offset": 0, "length": LEFT_CHUNK.len()},
             },
         }))

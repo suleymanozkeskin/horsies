@@ -516,6 +516,9 @@ class RefusalCode(Enum):
     APP_DATABASE_OUTBOX_SCHEMA_OLD = 'APP_DATABASE_OUTBOX_SCHEMA_OLD'
     """The outbox table of the app database is not the table of this build (pre-1.0: no migration)."""
 
+    APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION = 'APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION'
+    """The outbox table of the app database belongs to another horsies installation: a second service takes another schema."""
+
     DATABASE_AUTHORIZATION_SPECIFICATION_INVALID = 'DATABASE_AUTHORIZATION_SPECIFICATION_INVALID'
     """The code of a `DeployError` refusal: the call is valid and the deployment is not ready."""
 
@@ -1276,6 +1279,9 @@ class CheckProblemCode(Enum):
     VERSION_DEFINITION_CONFLICT = 'VERSION_DEFINITION_CONFLICT'
     """The check problem `VERSION_DEFINITION_CONFLICT`."""
 
+    WORKFLOW_FORM_CONFLICT = 'WORKFLOW_FORM_CONFLICT'
+    """The check problem `WORKFLOW_FORM_CONFLICT`."""
+
     VERSION_WITH_OPEN_RUNS_REMOVED = 'VERSION_WITH_OPEN_RUNS_REMOVED'
     """The check problem `VERSION_WITH_OPEN_RUNS_REMOVED`."""
 
@@ -1299,6 +1305,9 @@ class CheckProblemCode(Enum):
 
     APP_DATABASE_OUTBOX_SCHEMA_OLD = 'APP_DATABASE_OUTBOX_SCHEMA_OLD'
     """The check problem `APP_DATABASE_OUTBOX_SCHEMA_OLD`."""
+
+    APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION = 'APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION'
+    """The check problem `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`."""
 
     CONNECTIONS_ABOVE_SERVER_LIMIT = 'CONNECTIONS_ABOVE_SERVER_LIMIT'
     """The check problem `CONNECTIONS_ABOVE_SERVER_LIMIT`."""
@@ -1374,6 +1383,9 @@ class CheckProblemCode(Enum):
 
     WORKER_HAS_NO_SEAT_FOR_TASK_MODE = 'WORKER_HAS_NO_SEAT_FOR_TASK_MODE'
     """The worker of the config has no seat for the execution mode of a task of the definitions, and no isolated seat that serves it."""
+
+    WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS = 'WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS'
+    """The worker of the config disables database steps for a shared group (`database_step_connections` is 0), and a workflow version of the mode of the group runs one."""
 
     TIME_ZONE_UNKNOWN = 'TIME_ZONE_UNKNOWN'
     """The time zone of a schedule is not an IANA time zone name in its exact form (1 to 64 bytes, as the tz database spells it)."""
@@ -1654,6 +1666,10 @@ class QuarantineReason(Enum):
 
     DATABASE_STATEMENT_REFUSED = 'DATABASE_STATEMENT_REFUSED'
 
+    NEW_SEGMENT_DROPS_BUFFERED_SIGNAL = 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL'
+
+    NEW_SEGMENT_CHANGES_RUN_LIMIT = 'NEW_SEGMENT_CHANGES_RUN_LIMIT'
+
 
 class RetryCondition(Enum):
     """When the same call can succeed after a refusal."""
@@ -1835,10 +1851,10 @@ class WakeUpEndCode(Enum):
     """How a workflow wake-up ended (22 codes)."""
 
     SUSPENDED = 'SUSPENDED'
-    """The body waited; the run suspends until its next wake-up."""
+    """The run waits, and only an event starts its next wake-up. Its deadline can still end it."""
 
     RE_ARMED = 'RE_ARMED'
-    """The wake-up ended and the run is due again at once."""
+    """The run waits, and its next wake-up is due at a time: the end of a sleep, of a wait or of a retry delay."""
 
     YIELDED = 'YIELDED'
     """The wake-up reached its slice and gave its seat to other work."""
@@ -1898,7 +1914,7 @@ class WakeUpEndCode(Enum):
     """The seat failed with a defect."""
 
     DATABASE_CALL_FAILED = 'DATABASE_CALL_FAILED'
-    """A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody is blamed."""
+    """A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that grows with each failure in a row, and nobody is blamed."""
 
 
 class StateChangeCause(Enum):
@@ -2004,6 +2020,7 @@ class CrashPoint(Enum):
     AFTER_BEGIN_COMMIT = 'AFTER_BEGIN_COMMIT'
 
     CHILD_PROCESS_DIES_IN_BODY = 'CHILD_PROCESS_DIES_IN_BODY'
+    """The body of an attempt runs to its end, then its child process dies: the attempt is lost, and its effects stay."""
 
     BEFORE_END_COMMIT = 'BEFORE_END_COMMIT'
 
@@ -2012,6 +2029,9 @@ class CrashPoint(Enum):
     AFTER_WAKE_UP_CLAIM_COMMIT = 'AFTER_WAKE_UP_CLAIM_COMMIT'
 
     AFTER_WAKE_UP_BEGIN_COMMIT = 'AFTER_WAKE_UP_BEGIN_COMMIT'
+
+    CHILD_PROCESS_DIES_IN_WAKE_UP = 'CHILD_PROCESS_DIES_IN_WAKE_UP'
+    """The child process of a wake-up dies before the wake-up commits its end: it counts as a crash of the run, up to the crash limit, and the worker lives on."""
 
     BEFORE_WAKE_UP_SLICE_COMMIT = 'BEFORE_WAKE_UP_SLICE_COMMIT'
 

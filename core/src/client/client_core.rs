@@ -418,15 +418,16 @@ impl ClientCore {
         Connected::detached(codec, capacity)
     }
 
-    /// The facts of this client that the attempts of its worker read for
+    /// The facts of this client that the attempts of its test runtime read for
     /// `attempt.app`.
     pub(crate) fn attempt_app_facts(&self) -> AttemptAppFacts {
-        AttemptAppFacts::of_client(self.build_facts(), Arc::clone(&self.shared.stage))
+        AttemptAppFacts::of_test_client(self.build_facts(), Arc::clone(&self.shared.stage))
     }
 
-    /// The `attempt.app` of the attempts of the worker of this client.
+    /// The `attempt.app` of the attempts of the worker of this client. A close
+    /// of this client while the worker drains does not end it.
     pub(crate) fn attempt_app(&self) -> AttemptApp {
-        AttemptApp::OfClient(self.attempt_app_facts())
+        AttemptApp::OfClient(AttemptAppFacts::of_worker(self.build_facts()))
     }
 
     /// The connected client for the call `call`.

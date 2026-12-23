@@ -1125,7 +1125,7 @@ async fn insert_workflow_runs_in(
     let requests: Vec<Uuid> = hooks
         .iter()
         .zip(&inputs)
-        .map(|((_, t), input)| workflow_request_digest(&t.workflow_name, t.version, input, &[]))
+        .map(|((_, t), input)| workflow_request_digest(&t.workflow_name, input, &[]))
         .collect();
     let digests: Vec<Option<Uuid>> = hooks
         .iter()

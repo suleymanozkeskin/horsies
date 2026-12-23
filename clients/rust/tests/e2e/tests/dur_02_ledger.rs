@@ -648,11 +648,11 @@ async fn scenario(mode: Mode) {
                 ended_how,
                 ended_at,
                 ..
-            } if *ended_how == WakeUpEndCode::Suspended
+            } if *ended_how == WakeUpEndCode::ReArmed
                 && fx_first_end <= *ended_at
                 && *ended_at <= fx_second_claim
         )),
-        "quote_fx first wake-up did not end SUSPENDED between its two attempts: {fx_wake_ups:?}"
+        "quote_fx first wake-up did not end RE_ARMED between its two attempts: {fx_wake_ups:?}"
     );
     let limits = &attempts["check_limits"];
     assert_eq!(limits.len(), 2, "{limits:?}");

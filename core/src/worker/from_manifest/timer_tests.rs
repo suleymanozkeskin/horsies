@@ -156,7 +156,7 @@ async fn a_sleep_that_came_due_while_no_worker_ran_fires_once_when_a_worker_star
         .collect();
     assert_eq!(
         records,
-        [SeatEndCode::Suspended, SeatEndCode::WorkflowRunEnded],
+        [SeatEndCode::ReArmed, SeatEndCode::WorkflowRunEnded],
         "one wake-up before the absence and one after it"
     );
     pool.close();

@@ -25,8 +25,7 @@ use crate::broker::client_family::ClientFamily;
 use crate::catalog::{DeployCode, InvalidCallCode};
 use crate::client::AttemptHandle;
 use crate::operations::attempts::{
-    AttemptRun, OutputChunk, OutputSeq, RetentionClassId, WriteOutput,
-    OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
+    AttemptRun, OutputChunk, RetentionClassId, WriteOutput, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
 };
 use crate::operations::wire::refusal_read::read_refusal;
 use crate::operations::wire::{WireCall, WireReply};
@@ -376,7 +375,6 @@ fn write_output() -> WriteOutput {
             run: TaskRunId::new(Uuid::from_u128(1)),
             retention_class: RetentionClassId::new(1).unwrap(),
         },
-        seq: OutputSeq::new(1).unwrap(),
         chunk: OutputChunk::new(vec![1]).unwrap(),
     }
 }
@@ -682,7 +680,6 @@ async fn a_value_that_does_not_fit_a_frame_is_refused_in_the_child_with_its_argu
         "op": "write_output",
         "args": {
             "run": {"id": Uuid::from_u128(1).to_string(), "retention_class": 1},
-            "seq": 1,
             "chunk": {"offset": 0, "length": chunk.len()},
         },
     });

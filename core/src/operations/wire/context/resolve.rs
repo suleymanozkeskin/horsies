@@ -472,18 +472,18 @@ pub(crate) async fn resolve_wire_call(
         WireContextCall::RequestEnd(c) => Ok(ContextCall::RequestEnd {
             target: resolve_run_location(context, c.target, StepCallKind::RequestEnd).await?,
             window: c.window.0,
-            reason: c.reason.0,
+            reason: c.reason.into_string(),
         }),
         WireContextCall::CommandWorkflowRun(c) => Ok(ContextCall::CommandWorkflowRun {
             target: resolve_run_location(context, c.target, StepCallKind::CommandWorkflowRun)
                 .await?,
             action: c.action.into(),
-            reason: c.reason.0,
+            reason: c.reason.into_string(),
         }),
         WireContextCall::CancelTaskRun(c) => Ok(ContextCall::CancelTaskRun {
             target: resolve_task_location(context, c.target, StepCallKind::CancelTaskRun).await?,
             scope: c.scope.into(),
-            reason: c.reason.0,
+            reason: c.reason.into_string(),
         }),
         WireContextCall::ReadOtherRun(c) => resolve_read_other_run(context, c).await,
         WireContextCall::WaitFirst(c) => resolve_wait_first(context, c).await,

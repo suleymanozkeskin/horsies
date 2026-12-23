@@ -647,6 +647,7 @@ fn fire_refused(source: &ScheduleFireRefused) -> Result<FeedEventNotice, NoticeR
             }
             FireRefusalCode::LimitKeyInvalid => FireRefusalNotice::LimitKeyInvalid,
             FireRefusalCode::StoredInputUnreadable => FireRefusalNotice::StoredInputUnreadable,
+            FireRefusalCode::TargetIsNotAQueuedTask => FireRefusalNotice::TargetIsNotAQueuedTask,
         },
         refused_at: source.refused_at,
         skipped_before: number("skipped_before", source.skipped_before)?,

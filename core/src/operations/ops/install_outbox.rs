@@ -4,10 +4,13 @@
 //! - The call names the app database by its configured name. It uses the
 //!   entry's URL and schema.
 //! - The install is idempotent: a missing table is created with its queue
-//!   index in one transaction (`OutboxInstalled`); a current table and index
+//!   index and its owner table in one transaction (`OutboxInstalled`); a current table and index
 //!   are left alone (`OutboxAlreadyCurrent`). An existing table that is not
 //!   this build's table is refused (`APP_DATABASE_OUTBOX_SCHEMA_OLD`) without
 //!   a write, with a detail that tells the user what to do.
+//! - The outbox belongs to the installation that installed it. The install of
+//!   another installation is refused
+//!   (`APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`).
 //! - A lost connection is `TransientError(DATABASE_CONNECTION_LOST)`: the same
 //!   install again finds what the first one wrote, or writes it.
 //! - A name that the app does not declare is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`.
@@ -133,6 +136,10 @@ fn install_failure(error: OutboxError, site: &crate::operations::CallSite) -> Fa
             RefusalKind::Deploy(DeployCode::AppDatabaseOutboxSchemaOld),
             &detail,
         ),
+        OutboxError::OutboxOfAnotherInstallation { .. } => Failure::refused(
+            RefusalKind::Deploy(DeployCode::AppDatabaseOutboxOfAnotherInstallation),
+            &error.to_string(),
+        ),
         error @ (OutboxError::Send(_)
         | OutboxError::Start(_)
         | OutboxError::HeldSignal(_)
@@ -206,6 +213,7 @@ const REFUSALS: &[RefusalCode] = &[
     RefusalCode::AppDatabaseReadRefused,
     RefusalCode::AppDatabaseIsHorsiesDatabase,
     RefusalCode::AppDatabaseOutboxSchemaOld,
+    RefusalCode::AppDatabaseOutboxOfAnotherInstallation,
     RefusalCode::TextSizeOutOfRange,
     RefusalCode::AppDatabaseNotInConfig,
 ];

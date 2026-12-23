@@ -25,7 +25,7 @@ use crate::core::config::app_databases::{
     AppDatabaseManifest, AppDatabaseName, AppDatabasesManifest, RelayWakeManifest,
     APP_DATABASE_NAME_MAX_BYTES, MAX_APP_DATABASES,
 };
-use crate::core::config::worker_profile::{is_valid_profile_name, PROFILE_NAME_MAX_LENGTH};
+use crate::core::config::worker_profile::{is_valid_profile_name, PROFILE_NAME_MAX_BYTES};
 use crate::core::PostgresConfigError;
 use crate::db::{parse_connection_url, ConnectionEnvironment};
 use crate::telemetry::otlp::check_endpoint;
@@ -47,6 +47,7 @@ pub(crate) fn database_problem_code(refusal: &ConnectInputsRefused) -> CheckProb
         ConnectInputsRefused::Duration { cause, .. } => match cause {
             DurationSettingRefused::NotWholeUnits => CheckProblemCode::DurationNotWholeMicroseconds,
             DurationSettingRefused::AboveMaximum { .. } => CheckProblemCode::ValueOutOfBound,
+            DurationSettingRefused::NotAboveZero => CheckProblemCode::DurationNotAboveZero,
         },
         ConnectInputsRefused::Sizing { .. } => CheckProblemCode::ValueOutOfBound,
         ConnectInputsRefused::Config(cause) => match cause {
@@ -187,8 +188,8 @@ pub(crate) fn app_database_problems(
     }
 }
 
-/// `NAME_INVALID` for a worker name that is not a profile name: the worker
-/// start selects its profile by this name, and its snapshots store it.
+/// `NAME_INVALID` for a worker name that is no profile name
+/// ([`is_valid_profile_name`]): the snapshots of the worker store it.
 fn worker_name_problem(name: &str, worker_site: &DefinitionSite, found: &mut Found) {
     if is_valid_profile_name(name) {
         return;
@@ -197,8 +198,8 @@ fn worker_name_problem(name: &str, worker_site: &DefinitionSite, found: &mut Fou
         CheckProblemCode::NameInvalid,
         "worker",
         &format!(
-            "a worker name is 1 to {PROFILE_NAME_MAX_LENGTH} ASCII letters, digits, `_`, `.` or \
-             `-`, and the first is not `.` or `-`; the name is {name:?}"
+            "a worker name is 1 to {PROFILE_NAME_MAX_BYTES} bytes with no character U+0000; the \
+             name is {name:?}"
         ),
         worker_site.location(),
     );
@@ -323,16 +324,19 @@ pub(crate) fn worker_problems(
         &mut reported_by_the_definitions_rules,
     );
     let definitions = queues.as_deref().zip(cluster.as_ref());
-    let sections = WorkerSections::of(settings, &config.scheduler, definitions);
+    let steps = super::modes::database_step_modes(defs, config.database.pool_size);
+    let sections = WorkerSections::of(settings, &config.scheduler, definitions, steps);
     let refusals = sections.refusals();
     add_setting_problems(&refusals, &config.sites, found);
     section_problems(&settings.name, &sections, defs, &config.sites.worker, found);
+    super::modes::database_step_problems(settings, defs, &config.sites.worker, found);
     let (Some(connect), Some(app_databases), Some((queues, cluster)), true) =
         (connect, app_databases, definitions, refusals.is_empty())
     else {
         return None;
     };
     let parts = WorkerManifestParts {
+        database_steps: steps,
         worker: settings,
         queues,
         database: &config.database,

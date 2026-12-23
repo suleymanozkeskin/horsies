@@ -383,7 +383,7 @@ async fn obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mismatch_d
     // guarantee: E04p
     assert!(
         wake_ups.iter().any(|turn| {
-            turn["ended_how"].as_str() == Some("SUSPENDED")
+            matches!(turn["ended_how"].as_str(), Some("SUSPENDED" | "RE_ARMED"))
                 && turn["worker_id"].as_i64() == Some(i64::from(first_id))
         }),
         "{wake_ups:?}"

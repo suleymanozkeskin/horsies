@@ -582,6 +582,7 @@ mod pure_tests {
             deadline_cause: None,
             failure: None,
             stored_result: Some(vec![b'1'; bytes]),
+            codec_root: crate::core::value_codec::CodecRoot::task_run(uuid::Uuid::nil()),
         })
     }
 

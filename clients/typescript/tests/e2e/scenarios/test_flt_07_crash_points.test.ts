@@ -73,6 +73,8 @@ const EFFECT_OF_POINT: Readonly<Record<H.CrashPoint, Effect>> = {
   AFTER_WAKE_UP_CLAIM_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0, extraDatabaseSteps: 0 },
   // A wake-up that began dies: it ends WORKER_LOST.
   AFTER_WAKE_UP_BEGIN_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 1, extraDatabaseSteps: 0 },
+  // The child process of a wake-up dies: the wake-up ends as a crash of its run, and the worker lives on.
+  CHILD_PROCESS_DIES_IN_WAKE_UP: { workerReplaced: false, lostAttempts: 0, lostWakeUps: 0, extraDatabaseSteps: 0 },
   BEFORE_WAKE_UP_SLICE_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 1, extraDatabaseSteps: 0 },
   // The slice and its wake-up end are written: nothing is lost.
   AFTER_WAKE_UP_SLICE_COMMIT: { workerReplaced: true, lostAttempts: 0, lostWakeUps: 0, extraDatabaseSteps: 0 },

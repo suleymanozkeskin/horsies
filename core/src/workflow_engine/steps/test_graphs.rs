@@ -85,6 +85,7 @@ fn active_run() -> Box<WorkflowRunLeafRow> {
         failed_steps: 0,
         next_ended_rank: 1,
         state: RUN_ACTIVE,
+        pause_reason: None,
         depth: 0,
         build_stage: Some(1),
         origin: 1,

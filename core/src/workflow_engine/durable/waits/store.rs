@@ -1174,6 +1174,7 @@ pub(super) mod tests {
                 deadline_cause: None,
                 failure: None,
                 stored_result: Some(vec![0; STORED_WRAPPER_MAXIMUM / 2]),
+                codec_root: crate::core::value_codec::CodecRoot::task_run(uuid::Uuid::nil()),
             });
             (member, answer)
         };

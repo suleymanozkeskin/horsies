@@ -9,6 +9,9 @@
 //!   wake-up suspends, and the run is due after [`CALL_AGAIN_DELAY`]. A new
 //!   inbox item makes it due at once, and the run keeps its deadline and the
 //!   end of its end window (`horsies_release_wake_up`).
+//! - The value codec of the worker failed: its key service can answer later,
+//!   or a worker of the new deployment has the codec. The run is due after the
+//!   same delay, no crash is counted, and a warning names the setting.
 
 #![deny(
     clippy::too_many_lines,
@@ -35,7 +38,7 @@ use crate::workflow_engine::wake_up::{
 };
 
 /// How long a run waits before it makes a call again that a missing partition
-/// deferred: the delay of every release whose cause can still hold at the next
+/// or a failed codec deferred: the delay of every release whose cause can still hold at the next
 /// claim.
 const CALL_AGAIN_DELAY: Duration = UNHOSTED_OR_CODEC_RELEASE_DELAY;
 
@@ -58,6 +61,18 @@ pub(super) async fn end_wake_up_of_deferred_call(
         }
         DeferredCallCause::IdRangeNotOpen { .. }
         | DeferredCallCause::TaskRunEndLeafMissing { .. } => {
+            suspend_to_call_again(pool, log, begun, steps_recorded).await
+        }
+        DeferredCallCause::ValueCodecRefused => {
+            tracing::warn!(
+                workflow_run_id = %begun.workflow_run_id,
+                wake_up_generation = begun.claim_generation,
+                delay_seconds = CALL_AGAIN_DELAY.as_secs(),
+                "the value codec of this worker failed on a value of a durable run; the worker \
+                 releases the run, which is due again after {} s; check the value_codec setting \
+                 of the app of this worker",
+                CALL_AGAIN_DELAY.as_secs()
+            );
             suspend_to_call_again(pool, log, begun, steps_recorded).await
         }
     }

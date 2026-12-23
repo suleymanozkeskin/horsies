@@ -427,8 +427,8 @@ pub(crate) enum ConnectEnd {
 /// settings `inputs`: the five steps of the module, in order. Writes only
 /// through the install of an installing process (the baseline, its
 /// bookkeeping and the family row, under the install lock), and the probe's
-/// one NOTIFY. Bounded: each statement by the caller work bound of its pool
-/// (`pool_timeout_seconds`), the install lock wait of an install by
+/// one NOTIFY. Bounded: each statement by the caller work bound of its pool,
+/// the install lock wait of an install by
 /// [`crate::broker::migrations::INSTALL_LOCK_WAIT`], the shared install lock
 /// wait of a process that does not install by one caller work bound, the
 /// probe by [`SESSION_CAPABILITY_TIMEOUT`].

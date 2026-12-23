@@ -355,6 +355,13 @@ def test_one_problem_is_one_invalid_config_with_one_problem() -> None:
     assert len(_problems(created)) == 1
 
 
+def test_a_wait_of_zero_for_a_connection_is_refused_with_duration_not_above_zero() -> None:
+    created = _create(database=horsies.Database(url=URL, acquire_timeout=timedelta(0)))
+    assert [(code, subject) for code, subject, _detail in _problems(created)] == [
+        (horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO, 'database')
+    ]
+
+
 # --- the settings that create must refuse and does not -----------------------------------------------------------
 
 

@@ -298,10 +298,17 @@ pub enum LiveFinding {
         database: AppDatabaseName,
         detail: String,
     },
+    /// The outbox table of the separate app database belongs to another horsies
+    /// installation.
+    AppOutboxOfAnotherInstallation {
+        database: AppDatabaseName,
+        detail: String,
+    },
     /// A stored outcome does not fit the type of this build.
     StoredOutcomeTypeChanged {
         owner: StoredValueOwner,
         run_id: uuid::Uuid,
+        reader: StoredValueReader,
         detail: CheckText,
     },
     /// The stored input of a code schedule does not fit the type of this
@@ -314,6 +321,16 @@ pub enum LiveFinding {
         version: i16,
         workflow_run_id: uuid::Uuid,
     },
+}
+
+/// Whether a run still needs a stored outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StoredValueReader {
+    /// An open run reads the outcome again: the run of the step, or the parent
+    /// of the workflow run.
+    OpenRun,
+    /// Every run that reads the outcome has ended. Only a caller can read it.
+    NoOpenRun,
 }
 
 /// Why a task is referenced by a version.
@@ -332,6 +349,8 @@ pub enum LiveCheckAnswer {
     Passed {
         /// The installation the check read.
         installation: RecordedInstallation,
+        /// The samples of stored values that the check could not fill.
+        short_samples: Vec<ShortSample>,
     },
     /// One or more findings, by check.
     Problems {
@@ -339,7 +358,26 @@ pub enum LiveCheckAnswer {
         findings: Vec<LiveFinding>,
         /// The installation the check read.
         installation: RecordedInstallation,
+        /// The samples of stored values that the check could not fill.
+        short_samples: Vec<ShortSample>,
     },
+}
+
+/// A sample of stored values that the live check could not fill: it stopped the
+/// scan of the table at its time bound, before the oldest row. The check judged
+/// the newest values only. It is no finding: the values that were read are
+/// judged as in a full sample.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortSample {
+    /// Whose values the sample holds: a task, a workflow version, a step, or
+    /// the value codec.
+    pub values_of: String,
+    /// The values that the check judged.
+    pub judged: usize,
+    /// The values that a full sample holds.
+    pub wanted: usize,
+    /// The rows of the table that the check read, from the newest one on.
+    pub rows_read: u64,
 }
 
 /// Why the check could not run to its end. Findings found before the
@@ -380,9 +418,13 @@ pub async fn check_live(
 ) -> Result<LiveCheckAnswer, CheckLiveError> {
     let bounds = samples::ScanBounds::of_check(pool);
     let mut findings = registry::registry_findings(pool, log, inputs.declared).await?;
-    findings.extend(host_values::codec_findings(pool, log, inputs, bounds).await?);
+    let of_the_codec = host_values::codec_findings(pool, log, inputs, bounds).await?;
+    findings.extend(of_the_codec.findings);
+    let mut short_samples = of_the_codec.short_samples;
     findings.extend(registry_conflicts::conflict_findings(pool, log, inputs.declared).await?);
-    findings.extend(host_values::host_findings(pool, log, inputs, bounds).await?);
+    let of_the_host = host_values::host_findings(pool, log, inputs, bounds).await?;
+    findings.extend(of_the_host.findings);
+    short_samples.extend(of_the_host.short_samples);
     findings.extend(servers::database_findings(pool, log, inputs).await?);
     findings.extend(settings::setting_findings(pool, log, inputs.wake_up_time_limit).await?);
     findings.extend(
@@ -399,10 +441,14 @@ pub async fn check_live(
     findings.extend(routes::unserved_route_findings(pool, log).await?);
     let installation = read_installation_on(pool).await?;
     Ok(match findings.is_empty() {
-        true => LiveCheckAnswer::Passed { installation },
+        true => LiveCheckAnswer::Passed {
+            installation,
+            short_samples,
+        },
         false => LiveCheckAnswer::Problems {
             findings,
             installation,
+            short_samples,
         },
     })
 }

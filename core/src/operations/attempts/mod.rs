@@ -32,9 +32,9 @@ pub mod write_output;
 mod tests;
 
 pub use facts::{
-    AttemptRun, OutputChunk, OutputChunkRefused, OutputSeq, OutputSeqRefused, PublishedBytes,
-    PublishedBytesRefused, PublishedValueName, PublishedValueNameRefused, RetentionClassId,
-    RetentionClassIdRefused, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM, PUBLISHED_VALUE_PLAIN_BYTES_MAXIMUM,
+    AttemptRun, OutputChunk, OutputChunkRefused, PublishedBytes, PublishedBytesRefused,
+    PublishedValueName, PublishedValueNameRefused, RetentionClassId, RetentionClassIdRefused,
+    OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM, PUBLISHED_VALUE_PLAIN_BYTES_MAXIMUM,
 };
 pub use publish::PublishFromAttempt;
 pub use read_published::{PublishedRead, ReadPublishedFromAttempt};

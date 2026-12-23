@@ -13,10 +13,12 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::good_reads::GoodReads;
 use crate::client::Connected;
 use crate::operations::reads::answers::{PlainValue, ReplyAnswer};
 use crate::operations::reads::context::{
-    codec_of, listener_of, read_contract_broken, read_failure, until_closed, ReadContext,
+    apply_as_outside_wait, codec_of, listener_of, read_contract_broken, read_failure, until_closed,
+    ReadContext,
 };
 use crate::operations::reads::refusals::{join_codes, refusal_set, DEPLOY_CODES, TRANSIENT_CODES};
 use crate::operations::wire::families::reads::MaxWait;
@@ -46,7 +48,11 @@ const WAIT_REPLY_REFUSALS: &[RefusalCode] = refusal_set![
     ]
 ];
 
-async fn wait_reply(on: &Connected, op: WaitReply) -> Result<ReplyAnswer, Failure> {
+async fn wait_reply(
+    on: &Connected,
+    op: WaitReply,
+    good_reads: GoodReads,
+) -> Result<ReplyAnswer, Failure> {
     let call = CallName::WaitReply;
     let ctx = ReadContext::open(on, call)?;
     let waited = wait_for_reply_listening(
@@ -54,8 +60,8 @@ async fn wait_reply(on: &Connected, op: WaitReply) -> Result<ReplyAnswer, Failur
         listener_of(on),
         ctx.log(),
         codec_of(on),
-        op.sent,
-        op.max_wait.get(),
+        (op.sent, op.max_wait.get()),
+        &good_reads,
     )
     .await
     .map_err(|error| read_failure(call, error))?;
@@ -94,7 +100,5 @@ impl CoreOperation for WaitReply {
         LostReplyRepair::ReadOnly
     }
 
-    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, ReplyAnswer> {
-        Box::pin(until_closed(on, Self::CALL, wait_reply(on, self)))
-    }
+    apply_as_outside_wait!(wait_reply);
 }

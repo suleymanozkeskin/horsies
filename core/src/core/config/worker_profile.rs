@@ -99,8 +99,9 @@ pub const DEFAULT_DRAIN_TIMEOUT: Duration = Duration::from_secs(300);
 /// The longest time that a stopping worker waits for running tasks.
 pub const MAX_DRAIN_TIMEOUT: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// The most characters in a profile name.
-pub const PROFILE_NAME_MAX_LENGTH: usize = 64;
+/// The most bytes of a profile name: the CHECK
+/// `horsies_worker_states_names` holds the same bound.
+pub const PROFILE_NAME_MAX_BYTES: usize = 255;
 
 /// A task count of a limit, 1 to [`MAX_TASK_LIMIT`].
 pub type TaskCount = BoundedU32<1, MAX_TASK_LIMIT>;
@@ -1101,34 +1102,23 @@ fn profile_error(message: String, notes: &[String], help: String) -> HorsiesErro
         .with_help(help)
 }
 
-/// A name that a `--profile` argument carries as it is: 1 to
-/// [`PROFILE_NAME_MAX_LENGTH`] characters, letters, digits, `_`, `.` and
-/// `-`, and the first is not `.` or `-`, so the name cannot read as a
-/// command-line option. The CHECK `horsies_worker_states_profile_name_shape`
-/// (`core/migrations/1004_worker_profile_name.sql`) holds the same rule.
-pub(crate) fn is_valid_profile_name(name: &str) -> bool {
-    let mut characters = name.chars();
-    let first_is_valid = characters
-        .next()
-        .is_some_and(|first| first.is_ascii_alphanumeric() || first == '_');
-    first_is_valid
-        && name.len() <= PROFILE_NAME_MAX_LENGTH
-        && characters.all(|rest| rest.is_ascii_alphanumeric() || matches!(rest, '_' | '.' | '-'))
+/// Whether `name` names a worker profile: a free text of 1 to
+/// [`PROFILE_NAME_MAX_BYTES`] bytes with no character U+0000, which no
+/// PostgreSQL text holds. The CHECK `horsies_worker_states_names` holds the
+/// same rule. Pure.
+pub fn is_valid_profile_name(name: &str) -> bool {
+    (1..=PROFILE_NAME_MAX_BYTES).contains(&name.len()) && !name.contains('\0')
 }
 
-/// Refuse a name that a `--profile` argument cannot carry as it is.
+/// Refuses a name that is no profile name ([`is_valid_profile_name`]).
 fn profile_name_error(name: &str) -> Option<HorsiesError> {
     match is_valid_profile_name(name) {
         true => None,
         false => Some(profile_error(
             format!("{}: the profile name is not valid", profile_path(name)),
-            &[
-                format!(
-                    "a name has 1 to {PROFILE_NAME_MAX_LENGTH} characters: letters, digits, \
-                     '_', '.' and '-'"
-                ),
-                "the first character is not '.' or '-'".to_owned(),
-            ],
+            &[format!(
+                "a name has 1 to {PROFILE_NAME_MAX_BYTES} bytes and no character U+0000"
+            )],
             "rename the profile, for example to \"default\" or \"batch-high-memory\"".to_owned(),
         )),
     }
@@ -2172,19 +2162,10 @@ mod tests {
         );
     }
 
-    /// Python `test_worker_profile.py::TestAppConfigProfileChecks::test_an_invalid_name_is_refused`
-    /// and `::test_a_valid_name_is_accepted`.
     #[test]
-    fn a_name_that_a_profile_argument_cannot_carry_is_refused() {
-        let too_long = "x".repeat(PROFILE_NAME_MAX_LENGTH + 1);
-        for name in [
-            "",
-            "has space",
-            "-flag",
-            ".hidden",
-            "a/b",
-            too_long.as_str(),
-        ] {
+    fn a_name_that_the_worker_state_cannot_store_is_refused_and_every_other_text_is_a_name() {
+        let too_long = "x".repeat(PROFILE_NAME_MAX_BYTES + 1);
+        for name in ["", "a\0b", too_long.as_str()] {
             let refusal = only_refusal(profile_set_shape_errors(&named(&[(
                 name,
                 isolated_profile(1),
@@ -2194,12 +2175,14 @@ mod tests {
                 format!("worker_profiles['{name}']: the profile name is not valid"),
             );
         }
-        let longest = "x".repeat(PROFILE_NAME_MAX_LENGTH);
+        let longest = "x".repeat(PROFILE_NAME_MAX_BYTES);
         for name in [
             "default",
             "batch-high-memory",
-            "v1.2",
-            "_internal",
+            "mail sender",
+            "Größe",
+            "-flag",
+            "a/b",
             longest.as_str(),
         ] {
             assert!(
@@ -2687,7 +2670,7 @@ mod tests {
         let mut two_outside = isolated_input(0);
         two_outside.drain_timeout = Duration::ZERO;
         let profiles = named_inputs(&[
-            ("bad name!", isolated_input(0)),
+            ("", isolated_input(0)),
             ("empty", input::WorkerProfile::default()),
             ("two", two_outside),
         ]);
@@ -2697,8 +2680,8 @@ mod tests {
         assert_eq!(
             messages(&errors),
             [
-                "worker_profiles['bad name!']: the profile name is not valid",
-                "worker_profiles['bad name!'].isolated.count: 0 is outside the bounds 1 to 1024",
+                "worker_profiles['']: the profile name is not valid",
+                "worker_profiles[''].isolated.count: 0 is outside the bounds 1 to 1024",
                 "worker_profiles['empty']: the profile starts no children",
                 "worker_profiles['two'].isolated.count: 0 is outside the bounds 1 to 1024",
                 "worker_profiles['two'].drain_timeout: a drain timeout of 0 is refused; a \

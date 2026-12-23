@@ -594,7 +594,8 @@ class Horsies(NoWaitApp):
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None: ...
     def close(self) -> None:
-        """Closes the connections of the app. A call made after it is a defect."""
+        """Closes the connections of the app. A call made after it is a defect. A worker of the app that still drains has
+        connections of its own: the calls of its running attempts go on."""
         # close is a model call in all three languages; `async with` stays.
     @property
     def schedules(self) -> Schedules: ...
@@ -611,7 +612,8 @@ class Horsies(NoWaitApp):
         self, source: TaskRunRef[In, T, E], *, reason: str
     ) -> TaskRerunOutcome[TaskRunRef[In, T, E]]:
         """A new run from a failed, cancelled or deadline-passed run (`Origin`: `RerunOf`; `reason` 1 to 1,024
-        bytes). A rerun keeps the run limit of its definition."""
+        bytes). A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit
+        that the task has now. A rerun of a workflow run keeps the version and the run limit of its source."""
     @overload
     def rerun[In, T, E](
         self, source: DurableRunRef[In, T, E], *, reason: str

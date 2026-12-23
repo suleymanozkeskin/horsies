@@ -89,7 +89,7 @@ async fn parked_in_wait(app: &Client, run: &TicketRunRef, consumed: u32) -> bool
         matches!(
             &row.event,
             WorkflowRunEvent::WakeUpEnded { ended_how, .. }
-                if *ended_how == WakeUpEndCode::Suspended
+                if *ended_how == WakeUpEndCode::ReArmed
         )
     })
 }

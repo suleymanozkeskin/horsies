@@ -42,7 +42,7 @@ pub(crate) struct InstallLockHeld {
 
 impl InstallLockHeld {
     /// The proof of a lock taken on a connection of a pool whose
-    /// `pool_timeout_seconds` is `caller_work_bound`.
+    /// caller bound is `caller_work_bound`.
     pub(super) fn acquired(caller_work_bound: Duration) -> InstallLockHeld {
         InstallLockHeld { caller_work_bound }
     }
@@ -53,7 +53,7 @@ impl InstallLockHeld {
         WorkDeadline::caller_work(self.caller_work_bound)
     }
 
-    /// The `pool_timeout_seconds` of the pool whose connection holds the
+    /// The caller bound of the pool whose connection holds the
     /// lock: the bound of one unit of caller work of the installer.
     pub(super) fn caller_work_bound(&self) -> Duration {
         self.caller_work_bound

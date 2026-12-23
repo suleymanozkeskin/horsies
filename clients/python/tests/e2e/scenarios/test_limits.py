@@ -68,14 +68,14 @@ async def places_held(app: horsies.AsyncHorsies) -> tuple[horsies.RunSummary, ..
 
 
 async def wait_suspended_waiting(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> None:
-    """The run waits for its Resume signal: a WAIT_FOR_FIRST step is open and its last wake-up ended SUSPENDED."""
+    """The run waits for its Resume signal: a WAIT_FOR_FIRST step is open and its last wake-up ended RE_ARMED: the wait has a time."""
 
     async def read() -> bool | None:
         waiting = any(
             isinstance(s, horsies.StepOpen) and s.kind is horsies.StepKind.WAIT_FOR_FIRST for s in await inv.steps(app, run)
         )
         wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
-        return True if waiting and wake_ups and wake_ups[-1].ended_how is horsies.WakeUpEndCode.SUSPENDED else None
+        return True if waiting and wake_ups and wake_ups[-1].ended_how is horsies.WakeUpEndCode.RE_ARMED else None
 
     await wait_until(read, bound=STEP_BOUND, what='the orchestrating run suspended at its Resume wait')
 

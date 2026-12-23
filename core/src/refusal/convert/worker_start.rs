@@ -386,6 +386,10 @@ fn start_failure(refusal: WorkerStartRefused, site: &CallSite) -> Failure {
             DeployCode::AppDatabaseIsHorsiesDatabase,
             &refusal.to_string(),
         ),
+        WorkerStartRefused::AppOutboxOfAnotherInstallation { .. } => deploy(
+            DeployCode::AppDatabaseOutboxOfAnotherInstallation,
+            &refusal.to_string(),
+        ),
         WorkerStartRefused::Notices(refused) => refused.failure(site),
         WorkerStartRefused::Placement(refused) => refused.failure(site),
         WorkerStartRefused::ChildrenStart(failed) => failed.failure(site),

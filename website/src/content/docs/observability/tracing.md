@@ -72,6 +72,7 @@ One span carries at most 128 events. When a run has more signal events than this
 - The endpoint is `otlp_trace_endpoint` in `Telemetry`. Give the full URL, for example `http://localhost:4318/v1/traces`.
 - A span record is built from stored rows and exported after the transaction that writes the end fact commits.
 - Export is best effort. A failed export never changes a run outcome.
+- The end of an attempt never waits for the export of its span. A child process that stops waits at most 2 seconds for its last spans.
 - The export queue holds 1,024 span records. A full queue drops the record. The first drop in a process logs one warning, and later drops are not logged.
 - The stored run facts are `run_trace_id` and `run_span_id` on the workflow run row, `span_id` on each step or wait row, the opening `wake_up_span_id` on each step or wait row, the active `wake_up_span_id` on the run row, and `span_id` on each wake-up fact row. The W3C `traceparent` text is built when a span is exported.
 

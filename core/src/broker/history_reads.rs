@@ -570,7 +570,7 @@ fn tree_facts_of_row(row: &Row) -> Result<TaskRunTreeFacts, BrokerError> {
 ///
 /// Errors: a missing leaf or a missing workflow run row of an owned task run
 /// is a defect of the stored data ([`BrokerError::ReadContract`]).
-async fn tree_root_in(
+pub(crate) async fn tree_root_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     task_run_id: Uuid,
@@ -2791,7 +2791,6 @@ mod tests {
             &AppendOutputChunkRequest {
                 fence: fence1,
                 retention_class_id: fx.period_14d_class,
-                seq: 1,
                 data: b"chunk-1".to_vec(),
                 codec_root: CodecRoot::task_run(fence1.task_run_id),
             },

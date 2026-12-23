@@ -31,7 +31,7 @@ use crate::broker::terminalization::{
 use crate::catalog::{SeatEndCode, WorkflowRunState};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::lifecycle::AttemptFence;
-use crate::core::value_codec::CODEC_HEADER_PLAIN;
+use crate::core::value_codec::{CodecRoot, CODEC_HEADER_PLAIN};
 use crate::db::{IsolationLevel, Transaction, WorkDeadline};
 use crate::workflow_engine::change_waiters::{
     read_change_fact_in_tx, register_change_waiters_in_tx, run_change_waiter_pass,
@@ -435,7 +435,8 @@ async fn failed_task_end(h: &GraphTestHarness, outcome: TaskHandlerOutcome) -> M
 }
 
 /// The task run of a graph node stores its result on the outcome row of its
-/// step, and its own end row holds none. The end fact answers the result.
+/// step, and its own end row holds none. The end fact answers the result, and the root
+/// of its codec: the graph run.
 #[tokio::test]
 async fn a_completed_step_task_run_answers_its_end_with_its_result() {
     let mut h = signals_fixture().await;
@@ -450,7 +451,7 @@ async fn a_completed_step_task_run_answers_its_end_with_its_result() {
             end: GraphEndRule::all_of(Some(1), vec![GraphEdge::succeeded(1)]),
         })
     });
-    let _graph = h.start_graph("wf.main", 1, b"{}").await;
+    let graph = h.start_graph("wf.main", 1, b"{}").await;
     let _built = h.pump_one_wake_up(None).await.expect("the graph starts");
     let running = h.claim_and_begin_one_task().await.expect("the step is due");
     let answer = TaskHandlerOutcome::Completed(b"42".to_vec());
@@ -467,12 +468,14 @@ async fn a_completed_step_task_run_answers_its_end_with_its_result() {
     let MemberFactRead::Changed(StoredObservedFact::TaskEnded {
         outcome,
         stored_result,
+        codec_root,
         ..
     }) = read
     else {
         panic!("the end fact, got {read:?}");
     };
     assert_eq!(outcome, TaskEndOutcome::Completed);
+    assert_eq!(codec_root, CodecRoot::workflow_run(graph));
     let mut stored = vec![CODEC_HEADER_PLAIN];
     stored.extend_from_slice(b"42");
     assert_eq!(stored_result, Some(stored));

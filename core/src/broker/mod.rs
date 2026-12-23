@@ -18,6 +18,7 @@ pub mod expiry_and_orphans;
 pub(crate) mod failed_rows;
 #[cfg(test)]
 mod first_send_race_tests;
+pub mod good_reads;
 pub mod history_reads;
 pub mod installation;
 pub mod lifecycle_operations;

@@ -131,6 +131,8 @@ async function repairWorkflowRuns(app: Horsies, workflowName: string): Promise<s
       case "DURABLE_SUSPEND_SWALLOWED":
       case "STEP_START_DEPLOYMENT_PROBLEM":
       case "DATABASE_STATEMENT_REFUSED":
+      case "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL":
+      case "NEW_SEGMENT_CHANGES_RUN_LIMIT":
         printLine(`leaving run ${rawId} alone (reason=${quarantine.reason})`);
         action = `left alone (reason=${quarantine.reason})`;
         break;

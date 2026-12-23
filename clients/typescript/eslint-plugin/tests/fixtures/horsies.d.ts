@@ -208,6 +208,7 @@ export type DeployCode =
   | "DATABASE_DATA_CORRUPTED"
   | "APP_DATABASE_IS_HORSIES_DATABASE"
   | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
   | "DATABASE_SERVER_VERSION_UNSUPPORTED";
 
 /** The causes of `InvalidCall`: a value refused at the call boundary. Each call gives only the codes of its own set. */
@@ -1083,7 +1084,9 @@ export type QuarantineReason =
   | "STEP_START_DEPLOYMENT_PROBLEM"
   /** The database refused a statement of horsies for this run, in `WorkflowPolicy.wakeUpCrashLimit` wake-ups in a row.
    * The detail names the statement, the SQLSTATE and the text of the server. */
-  | "DATABASE_STATEMENT_REFUSED";
+  | "DATABASE_STATEMENT_REFUSED"
+  | "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL"
+  | "NEW_SEGMENT_CHANGES_RUN_LIMIT";
 
 /** Why the engine stopped the run, and what is needed to fix it. */
 export interface Quarantine {
@@ -4859,6 +4862,7 @@ export type CheckProblemCode =
   | "BUILDER_WITH_PENDING_CHILD_CHANGED"
   | "APP_DATABASE_OUTBOX_MISSING"
   | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
   | "CONNECTIONS_ABOVE_SERVER_LIMIT"
   | "WORKERS_DISAGREE_ON_TASK_MODE"
   | "WORKERS_DISAGREE_ON_TASK_QUEUE_OR_OPTIONS"
@@ -4885,6 +4889,7 @@ export type CheckProblemCode =
   | "GRAPH_CHECK_INPUT_DOES_NOT_ENCODE"
   | "CANCEL_GRACE_ON_BLOCKING_SHARED_TASK"
   | "WORKER_HAS_NO_SEAT_FOR_TASK_MODE"
+  | "WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS"
   | "TIME_ZONE_UNKNOWN"
   | "CRON_EXPRESSION_MALFORMED"
   | "DURATION_NOT_WHOLE_SECONDS"
@@ -5320,7 +5325,9 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
   readonly feed: Feed;
   readonly ops: Ops;
   /** Makes a new run from the input of a run that failed, was cancelled or passed its deadline (origin `RERUN_OF`). A
-   * rerun keeps the run limit of its source. A lost reply is repaired by `app.repeat`. */
+   * rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now.
+   * A rerun of a workflow run keeps the version and the run limit of its source. A lost reply is repaired by
+   * `app.repeat`. */
   rerun<I, O, E>(source: TaskRunRef<I, O, E>, options: CommandOptions): Promise<RerunTaskOutcome<TaskRunRef<I, O, E>>>;
   rerun<I, O, E>(
     source: DurableRunRef<I, O, E>,
@@ -5485,8 +5492,9 @@ export interface Horsies extends WriteCalls, RunCommands<"APP"> {
    * oldest served schema version is above this build stops at once (`DATABASE_SCHEMA_NEWER_THAN_CLIENT`, with
    * `SchemaVersions` as `subject.target`). */
   serve(): Promise<Ok<WorkerStopped> | Err<ServeFaults>>;
-  /** Closes the connections of the app. A call of the app after it is a defect. `await using app = ...` closes it at
-   * the end of the block. */
+  /** Closes the connections of the app. A call of the app after it is a defect. A worker of the app that still drains
+   * has connections of its own: the calls of its running attempts go on. `await using app = ...` closes it at the end of
+   * the block. */
   close(): Promise<void>;
   [Symbol.asyncDispose](): Promise<void>;
 }
@@ -5528,11 +5536,15 @@ export type CrashPoint =
   | "AFTER_SEND_COMMIT"
   | "AFTER_CLAIM_COMMIT"
   | "AFTER_BEGIN_COMMIT"
+  /** The body of an attempt runs to its end, then its child process dies: the attempt is lost, and its effects stay. */
   | "CHILD_PROCESS_DIES_IN_BODY"
   | "BEFORE_END_COMMIT"
   | "AFTER_END_COMMIT"
   | "AFTER_WAKE_UP_CLAIM_COMMIT"
   | "AFTER_WAKE_UP_BEGIN_COMMIT"
+  /** The child process of a wake-up dies before the wake-up commits its end: it counts as a crash of the run, up to the
+   * crash limit, and the worker lives on. */
+  | "CHILD_PROCESS_DIES_IN_WAKE_UP"
   | "BEFORE_WAKE_UP_SLICE_COMMIT"
   | "AFTER_WAKE_UP_SLICE_COMMIT"
   /** Right after a graph commits its newly ready nodes, before it dispatches them. */
@@ -7050,7 +7062,8 @@ export type OutboxInstallDeploy =
   | "DATABASE_AUTHENTICATION_REFUSED" | "DATABASE_CONNECTION_SETTINGS_UNREADABLE" | "DATABASE_SCHEMA_NEWER_THAN_CLIENT"
   | "DATABASE_SCHEMA_OLDER_THAN_CLIENT" | "DATABASE_SCHEMA_NOT_OWN_CHAIN"
   | "DATABASE_SCHEMA_VERSION_DIFFERS_FROM_CLIENT" | "DATABASE_OF_OTHER_CLIENT_FAMILY" | "APP_DATABASE_READ_REFUSED"
-  | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD";
+  | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
+  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION";
 export type OutboxInstallInvalid = "TEXT_SIZE_OUT_OF_RANGE" | "APP_DATABASE_NOT_IN_CONFIG" | "TEXT_NOT_UTF8";
 export type OutboxInstallFaults =
   | TransientError<OutboxInstallTransient> | DeployError<OutboxInstallDeploy> | InvalidCall<OutboxInstallInvalid>;

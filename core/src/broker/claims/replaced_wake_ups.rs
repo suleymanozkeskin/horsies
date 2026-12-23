@@ -47,7 +47,7 @@ use crate::db::{CorePool, ParameterType, PooledConnection, WorkDeadline};
 const PROBE_STATEMENT: &str = "claims_read_replaced_wake_ups_leaf";
 
 /// The name of the read of the ending runs in logs and decode errors.
-const ENDING_RUNS_STATEMENT: &str = "claims_read_ending_runs_leaf";
+const WAKE_UPS_WITHOUT_CODE_STATEMENT: &str = "claims_read_ending_runs_leaf";
 
 /// The wake-ups that a claimed wake-up replaces, as the records of the
 /// run's last begun wake-ups store them, walked back over the worker losses
@@ -56,7 +56,7 @@ const ENDING_RUNS_STATEMENT: &str = "claims_read_ending_runs_leaf";
 pub enum ReplacedWakeUp {
     /// The claimed wake-up runs none of the run's code: the run is ending, or
     /// a cancel or a fail waits in its inbox. No older wake-up matters.
-    RunIsEnding,
+    RunsNoCode,
     /// The run has begun no wake-up before.
     FirstWakeUp,
     /// The newest record of the run that is not a worker loss holds
@@ -81,9 +81,7 @@ impl ReplacedWakeUp {
     /// its bound with worker losses only. Pure.
     pub fn needs_fresh_process_confirmation(self) -> bool {
         match self {
-            Self::RunIsEnding | Self::FirstWakeUp | Self::OnlyWorkerLosses | Self::NoRecord => {
-                false
-            }
+            Self::RunsNoCode | Self::FirstWakeUp | Self::OnlyWorkerLosses | Self::NoRecord => false,
             Self::Ended { seat_end } => seat_end == SeatEndCode::LostInReusedChildProcess,
             Self::ProbeBoundReached => true,
         }
@@ -340,14 +338,14 @@ async fn probe_leaf(
             }
         }
     }
-    note_ending_runs(conn, log, leaf, runs, deadline, read).await
+    note_wake_ups_without_code(conn, log, leaf, runs, deadline, read).await
 }
 
-/// Notes as [`ReplacedWakeUp::RunIsEnding`] each run of `runs` in `leaf` that
-/// `read` gives a fresh process and that is about to end: it runs none of its
+/// Notes as [`ReplacedWakeUp::RunsNoCode`] each run of `runs` in `leaf` that
+/// `read` gives a fresh process and whose wake-up runs none of its
 /// code, whatever its records say. Sends no statement when `read` gives none of
 /// them a fresh process, as for nearly every claim.
-async fn note_ending_runs(
+async fn note_wake_ups_without_code(
     conn: &mut PooledConnection,
     log: StatementLog,
     leaf: &ProbeLeaf,
@@ -367,13 +365,13 @@ async fn note_ending_runs(
         "SELECT r.id FROM horsies.{runs_leaf} r \
          WHERE r.id = ANY($1::uuid[]) \
            AND r.retention_class_id = $2 \
-           AND horsies.horsies_workflow_run_is_ending(r.id, r.state)",
+           AND horsies.horsies_next_wake_up_runs_no_code(r.id, r.state)",
         runs_leaf = leaf.runs,
     );
     let result = query_unnamed_on(
         conn,
         log,
-        ENDING_RUNS_STATEMENT,
+        WAKE_UPS_WITHOUT_CODE_STATEMENT,
         &sql,
         &[ParameterType::UuidArray, ParameterType::Int2],
         &[&given_a_fresh_process, &leaf.retention_class_id],
@@ -386,8 +384,8 @@ async fn note_ending_runs(
         Err(failure) => return Err(BrokerError::from(failure)),
     };
     for row in &rows {
-        let run: Uuid = decoded(row, ENDING_RUNS_STATEMENT, "id")?;
-        let _no_longer_needed = read.found.insert(run, ReplacedWakeUp::RunIsEnding);
+        let run: Uuid = decoded(row, WAKE_UPS_WITHOUT_CODE_STATEMENT, "id")?;
+        let _no_longer_needed = read.found.insert(run, ReplacedWakeUp::RunsNoCode);
         let _no_longer_asked = read.broken.remove(&run);
     }
     Ok(())
@@ -642,7 +640,7 @@ pub(crate) mod tests {
         h.command_applies(broken, cancel).await;
 
         assert!(!waits_for_a_fresh_child(&h, broken).await);
-        let ending = HashMap::from([(broken, ReplacedWakeUp::RunIsEnding)]);
+        let ending = HashMap::from([(broken, ReplacedWakeUp::RunsNoCode)]);
         let read = probe_of_runs(&h, &[broken]).await;
         assert_eq!((read.found, read.broken), (ending, HashMap::new()));
         h.teardown().await;

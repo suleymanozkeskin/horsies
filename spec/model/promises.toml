@@ -1589,7 +1589,7 @@ promise = "A notice handler fault never changes a task outcome."
 id = "O04p"
 area = "Outbox and database steps"
 status = "planned"
-promise = "ops.install_outbox(database) installs the one table horsies_app_outbox and its index in the declared schema of a separate app database; it is idempotent."
+promise = "ops.install_outbox(database) installs the table horsies_app_outbox, its index and its owner table in the declared schema of a separate app database; it is idempotent. The outbox then belongs to the horsies installation of the call: the install, the worker start and the relay of another installation are refused with APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION, and check --live reports it."
 
 [[promises]]
 id = "O4"
@@ -2106,7 +2106,7 @@ promise = "Atomic signal send: dedup before RunEnded, delivered, buffered, refus
 id = "R15"
 area = "Retry and crash"
 status = "released"
-promise = "A timeout or crash outcome is written only after the child exits."
+promise = "A timeout or crash outcome is written only after the body ended or its child process is gone."
 
 [[promises]]
 id = "R15p"
@@ -2118,7 +2118,7 @@ promise = "Signals are consumed FIFO per name and exact match key; no key matche
 id = "R16"
 area = "Retry and crash"
 status = "released"
-promise = "A body past its timeout that stops ends TASK_TIMEOUT; one that does not stop ends TASK_STUCK."
+promise = "A body past its timeout that stops ends TASK_TIMEOUT; one that does not stop ends TASK_STUCK on a shared seat; an isolated one ends TASK_TIMEOUT, and its child process is ended."
 
 [[promises]]
 id = "R16b"
@@ -2629,7 +2629,7 @@ promise = "A refused fire of one schedule does not stop the next schedule. A rep
 id = "SC9"
 area = "Scheduler"
 status = "released"
-promise = "catch_up fires the newest missed fire times oldest first."
+promise = "catch_up fires the newest missed fire times oldest first. A missed fire time of a day that takes no new run any more is a refused fire with the cause ID_RANGE_CLOSED, and the schedule goes on."
 
 [[promises]]
 id = "SC10"
@@ -2689,7 +2689,7 @@ promise = "stored_value_limit refuses oversized values."
 id = "T04p"
 area = "Task additions and schedules"
 status = "planned"
-promise = "A result over the limit ends RESULT_TOO_LARGE, never retried."
+promise = "A result over the limit ends RESULT_TOO_LARGE, never retried. So does an error whose data is over the limit, and the message names that error."
 
 [[promises]]
 id = "T05p"

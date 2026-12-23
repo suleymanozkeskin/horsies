@@ -33,8 +33,8 @@ use tokio_util::sync::CancellationToken;
 use super::supervision::on_own_task;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::{
-    compare_installations, AppDatabaseInstallationCheck, AppDatabaseInstallationOutcome,
-    InstallationComparison,
+    compare_installations, read_outbox_owner, take_outbox, AppDatabaseInstallationCheck,
+    AppDatabaseInstallationOutcome, AppOutbox, InstallationComparison, OutboxError,
 };
 use crate::broker::pools::{app_outbox_relay_pool, OpenPools};
 use crate::caught_future::Panicked;
@@ -131,8 +131,9 @@ pub(super) struct RelayStart<'a> {
 }
 
 /// Checks the installation id of each separate app database of `start`
-/// against the horsies database `horsies_pool`, with no URL comparison. The
-/// pool of each database is closed after its read. An unreachable database
+/// against the horsies database `horsies_pool`, with no URL comparison, and
+/// makes an outbox with no owner belong to this installation
+/// ([`take_outbox`]). The pool of each database is closed after its read. An unreachable database
 /// is an outcome; it does not fail the check.
 pub(super) async fn check_app_database_installations(
     start: &RelayStart<'_>,
@@ -162,22 +163,11 @@ pub(super) async fn check_app_database_installations(
             &environment,
         ) {
             Ok(pool) => {
-                let compared = compare_installations(horsies_pool, &pool).await;
+                let outbox = AppOutbox::of_declaration(database.clone(), declared);
+                let outcome =
+                    check_app_database_installation(horsies_pool, &pool, &outbox, start.log).await;
                 pool.close();
-                match compared {
-                    Ok(InstallationComparison::Distinct) => {
-                        AppDatabaseInstallationOutcome::Distinct
-                    }
-                    Ok(InstallationComparison::NotRecorded) => {
-                        AppDatabaseInstallationOutcome::NotRecorded
-                    }
-                    Ok(InstallationComparison::Same { installation_id }) => {
-                        AppDatabaseInstallationOutcome::Same { installation_id }
-                    }
-                    Err(cause) => AppDatabaseInstallationOutcome::Unreachable {
-                        cause: cause.to_string(),
-                    },
-                }
+                outcome
             }
             Err(cause) => AppDatabaseInstallationOutcome::Unreachable {
                 cause: cause.to_string(),
@@ -189,6 +179,38 @@ pub(super) async fn check_app_database_installations(
         });
     }
     checks
+}
+
+/// The check of one separate app database `app_pool` with its `outbox`: the
+/// installation ids of the two databases, then the owner of the outbox.
+async fn check_app_database_installation(
+    horsies_pool: &CorePool,
+    app_pool: &CorePool,
+    outbox: &AppOutbox,
+    log: StatementLog,
+) -> AppDatabaseInstallationOutcome {
+    let unreachable = |cause: String| AppDatabaseInstallationOutcome::Unreachable { cause };
+    let distinct = match compare_installations(horsies_pool, app_pool).await {
+        Ok(InstallationComparison::Same { installation_id }) => {
+            return AppDatabaseInstallationOutcome::Same { installation_id }
+        }
+        Ok(InstallationComparison::Distinct) => AppDatabaseInstallationOutcome::Distinct,
+        Ok(InstallationComparison::NotRecorded) => AppDatabaseInstallationOutcome::NotRecorded,
+        Err(cause) => return unreachable(cause.to_string()),
+    };
+    let owned = match read_outbox_owner(app_pool, outbox, log).await {
+        Ok(owner) => take_outbox(horsies_pool, app_pool, outbox, owner, log).await,
+        Err(cause) => Err(cause),
+    };
+    match owned {
+        Ok(()) => distinct,
+        Err(other_owner @ OutboxError::OutboxOfAnotherInstallation { .. }) => {
+            AppDatabaseInstallationOutcome::OutboxOfAnotherInstallation {
+                detail: other_owner.to_string(),
+            }
+        }
+        Err(cause) => unreachable(cause.to_string()),
+    }
 }
 
 /// Starts the relay of each separate app database of `start`: its pool,

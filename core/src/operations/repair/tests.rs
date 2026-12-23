@@ -621,6 +621,175 @@ async fn a_read_retries_a_transient_fault_inside_the_bound_and_a_bound_of_zero_i
     assert_eq!(once.copies().len(), 1);
 }
 
+// ---- An outside wait ----
+
+/// What one try of a scripted wait does, one for each try.
+#[derive(Debug, Clone, Copy)]
+enum WaitStep {
+    /// The wait reads well for this long, then a read meets a fault.
+    FaultAfterGoodReadsFor(Duration),
+    /// The first read meets a fault after this long.
+    FaultAfter(Duration),
+    /// The wait reads well up to its bound.
+    TimesOut,
+}
+
+/// A wait of `max_wait` that does what its steps say. The answer is the length
+/// that its last try waited, in milliseconds.
+#[derive(Clone)]
+struct ScriptedWait {
+    max_wait: Duration,
+    steps: Arc<Mutex<VecDeque<WaitStep>>>,
+}
+
+impl ScriptedWait {
+    fn new(max_wait: Duration, steps: Vec<WaitStep>) -> Self {
+        Self {
+            max_wait,
+            steps: Arc::new(Mutex::new(steps.into())),
+        }
+    }
+
+    async fn run_try(self, wait_try: WaitTry) -> Result<u128, Failure> {
+        let step = self
+            .steps
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+            .expect("a script has a step for each try");
+        match step {
+            WaitStep::FaultAfterGoodReadsFor(length) => {
+                sleep(length).await;
+                wait_try.good_reads.note();
+                Err(transient())
+            }
+            WaitStep::FaultAfter(length) => {
+                sleep(length).await;
+                Err(transient())
+            }
+            WaitStep::TimesOut => {
+                wait_try.good_reads.note();
+                sleep(wait_try.left).await;
+                Ok(wait_try.left.as_millis())
+            }
+        }
+    }
+}
+
+impl sealed::Sealed for ScriptedWait {}
+
+impl CoreOperation for ScriptedWait {
+    const CALL: CallName = CallName::Wait;
+    const REFUSALS: &'static [RefusalCode] = &[RefusalCode::DatabaseConnectionLost];
+    type Answer = u128;
+
+    fn target(&self) -> SubjectTarget {
+        SubjectTarget::Run(run_id())
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        LostReplyRepair::ReadOnly
+    }
+
+    fn outside_wait(&self) -> OutsideWait {
+        OutsideWait::AtMost(self.max_wait)
+    }
+
+    fn apply_try_of_wait<'a>(
+        self,
+        _on: &'a Connected,
+        _mode: CallMode,
+        wait_try: WaitTry,
+    ) -> OperationFuture<'a, u128> {
+        Box::pin(self.run_try(wait_try))
+    }
+
+    fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, u128> {
+        let wait_try = WaitTry::alone(self.max_wait);
+        self.apply_try_of_wait(on, mode, wait_try)
+    }
+}
+
+/// Asserts that a call took `length`: a timer of the runtime can end some
+/// milliseconds late.
+fn assert_ends_at(took: Duration, length: Duration) {
+    assert!(
+        took >= length && took < length + Duration::from_millis(20),
+        "{took:?} is not {length:?}"
+    );
+}
+
+/// The answer of the wait `op`, and how long its call took.
+async fn waited(op: ScriptedWait, within: &Bounded) -> (Result<u128, Refusal>, Duration) {
+    let started = Instant::now();
+    let answer = dispatch_within_bound(
+        &scripted_connection(),
+        op,
+        CallMode::FIRST_FROM_APP,
+        &FaultSeam::Production,
+        &within.call(),
+    )
+    .await;
+    (answer, started.elapsed())
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_that_met_a_fault_near_its_bound_still_ends_at_its_bound() {
+    let max_wait = Duration::from_secs(5);
+    let op = ScriptedWait::new(
+        max_wait,
+        vec![
+            WaitStep::FaultAfterGoodReadsFor(Duration::from_millis(4_800)),
+            WaitStep::TimesOut,
+        ],
+    );
+
+    let (answer, took) = waited(op, &bound(5_000)).await;
+
+    assert!(answer.is_ok_and(|left| left <= 200), "a rest of the bound");
+    assert_ends_at(took, max_wait);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_long_wait_tries_each_fault_after_a_good_read_again() {
+    let minute = Duration::from_secs(60);
+    let op = ScriptedWait::new(
+        10 * minute,
+        vec![
+            WaitStep::FaultAfterGoodReadsFor(3 * minute),
+            WaitStep::FaultAfter(Duration::from_secs(2)),
+            WaitStep::FaultAfterGoodReadsFor(3 * minute),
+            WaitStep::TimesOut,
+        ],
+    );
+
+    let (answer, took) = waited(op, &bound(5_000)).await;
+
+    assert!(answer.is_ok(), "{answer:?}");
+    assert_ends_at(took, 10 * minute);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_wait_gives_up_after_its_bound_from_the_first_fault_after_the_last_good_read() {
+    let minute = Duration::from_secs(60);
+    let mut steps = vec![WaitStep::FaultAfterGoodReadsFor(3 * minute)];
+    steps.extend([WaitStep::FaultAfter(Duration::from_secs(2)); 4]);
+    let op = ScriptedWait::new(10 * minute, steps);
+
+    let (answer, took) = waited(op, &bound(5_000)).await;
+
+    assert_eq!(
+        answer.expect_err("the database stays away").kind,
+        RefusalKind::Transient(TransientCode::DatabaseConnectionLost)
+    );
+    let after_the_last_good_read = took - 3 * minute;
+    assert!(
+        after_the_last_good_read >= Duration::from_secs(5)
+            && after_the_last_good_read < Duration::from_secs(8),
+        "{after_the_last_good_read:?}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn a_refusal_that_a_retry_cannot_change_is_answered_after_one_try() {
     let conflict = Failure::refused(RefusalKind::KeyConflict { existing: run_id() }, "key");

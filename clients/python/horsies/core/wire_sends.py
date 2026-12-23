@@ -326,29 +326,6 @@ def _run_limit_to_send(task: SentTask) -> RunLimit | KeyedRunLimit | None:
             assert_never(task)
 
 
-def _retention_to_send(task: SentTask) -> Retention | None:
-    """The retention that a send gives a run of `task` when the call names none. Only sent when the user set one on
-    the definition; otherwise the core takes the registered definition's retention class (or refuses a database step
-    task with `TASK_NOT_QUEUED` before any retention lookup)."""
-    from horsies._definitions import explicit_retention
-
-    match task:
-        case Task():
-            return explicit_retention(task._retention)
-        case DatabaseStepTask():
-            return None
-        case _:
-            assert_never(task)
-
-
-def _workflow_retention_to_send(workflow: WorkflowDefinition) -> Retention | None:
-    """The retention that a workflow start gives when the call names none: only when the user set one on the
-    definition; otherwise the core takes the registered version's retention class."""
-    from horsies._definitions import explicit_retention
-
-    return explicit_retention(workflow._retention)
-
-
 def _core_fact_missing(call: str, what: str) -> HorsiesDefect:
     """A defect for a fact that the v10 answer needs and the core does not give yet."""
     return HorsiesDefect(call, f'core fact missing: {what}')
@@ -530,7 +507,6 @@ def build_send_task_call(
     )
     if isinstance(rl, InvalidCall):
         return rl
-    ret = retention if retention is not None else _retention_to_send(task)
     req = wo.SendTaskReq(
         task=wo.SendTaskReqTask(name=task.name),
         trace=trace_of(wo.SendTaskReqTrace),
@@ -538,7 +514,7 @@ def build_send_task_call(
             input=plain_input,
             priority=priority,
             queue=queue.name if queue is not None else None,
-            retention=_encode_opt_ret(ret, wo.SendTaskReqItemRetentionDays, wo.SendTaskReqItemRetentionForever),
+            retention=_encode_opt_ret(retention, wo.SendTaskReqItemRetentionDays, wo.SendTaskReqItemRetentionForever),
             due=_encode_due(delay, wo.SendTaskReqItemDueNow, wo.SendTaskReqItemDueAt, wo.SendTaskReqItemDueAfter),
             deadline=_encode_task_deadline(deadline, wo.SendTaskReqItemDeadlineAt, wo.SendTaskReqItemDeadlineAfterDue),
             key=_encode_once(key, wo.SendTaskReqItemKey, wo.SendTaskReqItemKeyKeepWindow, wo.SendTaskReqItemKeyKeepForever),
@@ -589,13 +565,12 @@ def build_send_batch_call(task: SentTask, items: Sequence[SendItem[Any] | KeyedS
         )
         if isinstance(rl, InvalidCall):
             return _refused_item(index, rl)
-        ret = it._retention if it._retention is not None else _retention_to_send(task)
         wire_items.append(
             wo.SendTaskBatchReqItemsItem(
                 input=plain_input,
                 priority=it._priority,
                 queue=it._queue.name if it._queue is not None else None,
-                retention=_encode_opt_ret(ret, wo.SendTaskBatchReqItemsItemRetentionDays, wo.SendTaskBatchReqItemsItemRetentionForever),
+                retention=_encode_opt_ret(it._retention, wo.SendTaskBatchReqItemsItemRetentionDays, wo.SendTaskBatchReqItemsItemRetentionForever),
                 due=_encode_due(it._delay, wo.SendTaskBatchReqItemsItemDueNow, wo.SendTaskBatchReqItemsItemDueAt, wo.SendTaskBatchReqItemsItemDueAfter),
                 deadline=_encode_task_deadline(it._deadline, wo.SendTaskBatchReqItemsItemDeadlineAt, wo.SendTaskBatchReqItemsItemDeadlineAfterDue),
                 key=_encode_once(it._key, wo.SendTaskBatchReqItemsItemKey, wo.SendTaskBatchReqItemsItemKeyKeepWindow, wo.SendTaskBatchReqItemsItemKeyKeepForever),
@@ -653,14 +628,13 @@ def build_start_workflow_call(
     )
     if isinstance(rl, InvalidCall):
         return rl
-    ret = retention if retention is not None else _workflow_retention_to_send(workflow)
     req = wo.StartWorkflowReq(
         workflow=wo.StartWorkflowReqWorkflow(name=workflow.name, version=workflow.version, form=_form_of(workflow, wo.StartWorkflowReqWorkflowFormGraph, wo.StartWorkflowReqWorkflowFormDurableFunction)),
         trace=trace_of(wo.StartWorkflowReqTrace),
         item=wo.StartWorkflowReqItem(
             input=plain_input,
             priority=priority,
-            retention=_encode_opt_ret(ret, wo.StartWorkflowReqItemRetentionDays, wo.StartWorkflowReqItemRetentionForever),
+            retention=_encode_opt_ret(retention, wo.StartWorkflowReqItemRetentionDays, wo.StartWorkflowReqItemRetentionForever),
             due=_encode_due(delay, wo.StartWorkflowReqItemDueNow, wo.StartWorkflowReqItemDueAt, wo.StartWorkflowReqItemDueAfter),
             deadline=_encode_wf_deadline(deadline, wo.StartWorkflowReqItemDeadlineOfVersion, wo.StartWorkflowReqItemDeadlineAt, wo.StartWorkflowReqItemDeadlineAfterDue),
             key=_encode_once(key, wo.StartWorkflowReqItemKey, wo.StartWorkflowReqItemKeyKeepWindow, wo.StartWorkflowReqItemKeyKeepForever),
@@ -711,12 +685,11 @@ def build_start_batch_call(workflow: WorkflowDefinition, items: Sequence[StartIt
         )
         if isinstance(rl, InvalidCall):
             return _refused_item(index, rl)
-        ret = it._retention if it._retention is not None else _workflow_retention_to_send(workflow)
         wire_items.append(
             wo.StartWorkflowBatchReqItemsItem(
                 input=plain_input,
                 priority=it._priority,
-                retention=_encode_opt_ret(ret, wo.StartWorkflowBatchReqItemsItemRetentionDays, wo.StartWorkflowBatchReqItemsItemRetentionForever),
+                retention=_encode_opt_ret(it._retention, wo.StartWorkflowBatchReqItemsItemRetentionDays, wo.StartWorkflowBatchReqItemsItemRetentionForever),
                 due=_encode_due(it._delay, wo.StartWorkflowBatchReqItemsItemDueNow, wo.StartWorkflowBatchReqItemsItemDueAt, wo.StartWorkflowBatchReqItemsItemDueAfter),
                 deadline=_encode_wf_deadline(it._deadline, wo.StartWorkflowBatchReqItemsItemDeadlineOfVersion, wo.StartWorkflowBatchReqItemsItemDeadlineAt, wo.StartWorkflowBatchReqItemsItemDeadlineAfterDue),
                 key=_encode_once(it._key, wo.StartWorkflowBatchReqItemsItemKey, wo.StartWorkflowBatchReqItemsItemKeyKeepWindow, wo.StartWorkflowBatchReqItemsItemKeyKeepForever),
@@ -892,7 +865,7 @@ def build_signal_or_start_call(
         item=wo.SignalOrStartWorkflowReqItem(
             input=plain_input,
             priority=None,
-            retention=_encode_opt_ret(_workflow_retention_to_send(workflow), wo.SignalOrStartWorkflowReqItemRetentionDays, wo.SignalOrStartWorkflowReqItemRetentionForever),
+            retention=None,
             due=wo.SignalOrStartWorkflowReqItemDueNow(),
             deadline=wo.SignalOrStartWorkflowReqItemDeadlineOfVersion(),
             key=_encode_once(key, wo.SignalOrStartWorkflowReqItemKey, wo.SignalOrStartWorkflowReqItemKeyKeepWindow, wo.SignalOrStartWorkflowReqItemKeyKeepForever),
@@ -1186,7 +1159,6 @@ def build_send_in_caller_call(
     )
     if isinstance(rl, InvalidCall):
         return rl
-    ret = retention if retention is not None else _retention_to_send(task)
     req = wo.SendTaskInCallerReq(
         database=_encode_db(database, wo.SendTaskInCallerReqDatabaseHorsies, wo.SendTaskInCallerReqDatabaseApp),
         call=wo.SendTaskInCallerReqCall(
@@ -1196,7 +1168,7 @@ def build_send_in_caller_call(
                 input=plain_input,
                 priority=priority,
                 queue=queue.name if queue is not None else None,
-                retention=_encode_opt_ret(ret, wo.SendTaskInCallerReqCallItemRetentionDays, wo.SendTaskInCallerReqCallItemRetentionForever),
+                retention=_encode_opt_ret(retention, wo.SendTaskInCallerReqCallItemRetentionDays, wo.SendTaskInCallerReqCallItemRetentionForever),
                 due=_encode_due(delay, wo.SendTaskInCallerReqCallItemDueNow, wo.SendTaskInCallerReqCallItemDueAt, wo.SendTaskInCallerReqCallItemDueAfter),
                 deadline=_encode_task_deadline(deadline, wo.SendTaskInCallerReqCallItemDeadlineAt, wo.SendTaskInCallerReqCallItemDeadlineAfterDue),
                 key=_encode_once(key, wo.SendTaskInCallerReqCallItemKey, wo.SendTaskInCallerReqCallItemKeyKeepWindow, wo.SendTaskInCallerReqCallItemKeyKeepForever),
@@ -1232,13 +1204,12 @@ def build_send_batch_in_caller_call(
         )
         if isinstance(rl, InvalidCall):
             return _refused_item(index, rl)
-        ret = it._retention if it._retention is not None else _retention_to_send(task)
         wire_items.append(
             wo.SendTaskBatchInCallerReqCallItemsItem(
                 input=plain_input,
                 priority=it._priority,
                 queue=it._queue.name if it._queue is not None else None,
-                retention=_encode_opt_ret(ret, wo.SendTaskBatchInCallerReqCallItemsItemRetentionDays, wo.SendTaskBatchInCallerReqCallItemsItemRetentionForever),
+                retention=_encode_opt_ret(it._retention, wo.SendTaskBatchInCallerReqCallItemsItemRetentionDays, wo.SendTaskBatchInCallerReqCallItemsItemRetentionForever),
                 due=_encode_due(it._delay, wo.SendTaskBatchInCallerReqCallItemsItemDueNow, wo.SendTaskBatchInCallerReqCallItemsItemDueAt, wo.SendTaskBatchInCallerReqCallItemsItemDueAfter),
                 deadline=_encode_task_deadline(it._deadline, wo.SendTaskBatchInCallerReqCallItemsItemDeadlineAt, wo.SendTaskBatchInCallerReqCallItemsItemDeadlineAfterDue),
                 key=_encode_once(it._key, wo.SendTaskBatchInCallerReqCallItemsItemKey, wo.SendTaskBatchInCallerReqCallItemsItemKeyKeepWindow, wo.SendTaskBatchInCallerReqCallItemsItemKeyKeepForever),
@@ -1288,7 +1259,6 @@ def build_start_in_caller_call(
     )
     if isinstance(rl, InvalidCall):
         return rl
-    ret = retention if retention is not None else _workflow_retention_to_send(workflow)
     req = wo.StartWorkflowInCallerReq(
         database=_encode_db(database, wo.StartWorkflowInCallerReqDatabaseHorsies, wo.StartWorkflowInCallerReqDatabaseApp),
         call=wo.StartWorkflowInCallerReqCall(
@@ -1297,7 +1267,7 @@ def build_start_in_caller_call(
             item=wo.StartWorkflowInCallerReqCallItem(
                 input=plain_input,
                 priority=priority,
-                retention=_encode_opt_ret(ret, wo.StartWorkflowInCallerReqCallItemRetentionDays, wo.StartWorkflowInCallerReqCallItemRetentionForever),
+                retention=_encode_opt_ret(retention, wo.StartWorkflowInCallerReqCallItemRetentionDays, wo.StartWorkflowInCallerReqCallItemRetentionForever),
                 due=_encode_due(delay, wo.StartWorkflowInCallerReqCallItemDueNow, wo.StartWorkflowInCallerReqCallItemDueAt, wo.StartWorkflowInCallerReqCallItemDueAfter),
                 deadline=_encode_wf_deadline(deadline, wo.StartWorkflowInCallerReqCallItemDeadlineOfVersion, wo.StartWorkflowInCallerReqCallItemDeadlineAt, wo.StartWorkflowInCallerReqCallItemDeadlineAfterDue),
                 key=_encode_once(key, wo.StartWorkflowInCallerReqCallItemKey, wo.StartWorkflowInCallerReqCallItemKeyKeepWindow, wo.StartWorkflowInCallerReqCallItemKeyKeepForever),
@@ -1333,12 +1303,11 @@ def build_start_batch_in_caller_call(
         )
         if isinstance(rl, InvalidCall):
             return _refused_item(index, rl)
-        ret = it._retention if it._retention is not None else _workflow_retention_to_send(workflow)
         wire_items.append(
             wo.StartWorkflowBatchInCallerReqCallItemsItem(
                 input=plain_input,
                 priority=it._priority,
-                retention=_encode_opt_ret(ret, wo.StartWorkflowBatchInCallerReqCallItemsItemRetentionDays, wo.StartWorkflowBatchInCallerReqCallItemsItemRetentionForever),
+                retention=_encode_opt_ret(it._retention, wo.StartWorkflowBatchInCallerReqCallItemsItemRetentionDays, wo.StartWorkflowBatchInCallerReqCallItemsItemRetentionForever),
                 due=_encode_due(it._delay, wo.StartWorkflowBatchInCallerReqCallItemsItemDueNow, wo.StartWorkflowBatchInCallerReqCallItemsItemDueAt, wo.StartWorkflowBatchInCallerReqCallItemsItemDueAfter),
                 deadline=_encode_wf_deadline(it._deadline, wo.StartWorkflowBatchInCallerReqCallItemsItemDeadlineOfVersion, wo.StartWorkflowBatchInCallerReqCallItemsItemDeadlineAt, wo.StartWorkflowBatchInCallerReqCallItemsItemDeadlineAfterDue),
                 key=_encode_once(it._key, wo.StartWorkflowBatchInCallerReqCallItemsItemKey, wo.StartWorkflowBatchInCallerReqCallItemsItemKeyKeepWindow, wo.StartWorkflowBatchInCallerReqCallItemsItemKeyKeepForever),
@@ -1437,7 +1406,7 @@ def build_signal_or_start_in_caller_call(
             item=wo.SignalOrStartWorkflowInCallerReqCallItem(
                 input=plain_input,
                 priority=None,
-                retention=_encode_opt_ret(_workflow_retention_to_send(workflow), wo.SignalOrStartWorkflowInCallerReqCallItemRetentionDays, wo.SignalOrStartWorkflowInCallerReqCallItemRetentionForever),
+                retention=None,
                 due=wo.SignalOrStartWorkflowInCallerReqCallItemDueNow(),
                 deadline=wo.SignalOrStartWorkflowInCallerReqCallItemDeadlineOfVersion(),
                 key=_encode_once(key, wo.SignalOrStartWorkflowInCallerReqCallItemKey, wo.SignalOrStartWorkflowInCallerReqCallItemKeyKeepWindow, wo.SignalOrStartWorkflowInCallerReqCallItemKeyKeepForever),
@@ -1683,10 +1652,9 @@ def decode_repeat_reply(
 # --- Attempt-scoped wire operations
 
 
-def build_write_output_call(task_run_uuid: uuid.UUID, retention_class: int, seq: int, chunk: bytes) -> tuple[bytes, bytes]:
+def build_write_output_call(task_run_uuid: uuid.UUID, retention_class: int, chunk: bytes) -> tuple[bytes, bytes]:
     req = wo.WriteOutputReq(
         run=wo.WriteOutputReqRun(id=task_run_uuid, retention_class=retention_class),
-        seq=seq,
         chunk=chunk,
     )
     return wo.encode_write_output(req)
@@ -1694,7 +1662,7 @@ def build_write_output_call(task_run_uuid: uuid.UUID, retention_class: int, seq:
 
 def decode_write_output_reply(answered: bool, meta: bytes, values: bytes) -> WireRefusal | None:
     """`output.write` gives no outcome: the core answers nothing, and a refusal is recorded by the core. The refusal
-    comes back so that the caller does not count the chunk."""
+    of an invalid chunk comes back: it is a defect of the body."""
     if not answered:
         return decode_refusal(meta)
     wo.decode_write_output_answer(meta, values)

@@ -253,7 +253,7 @@ meaning = "The caller transaction committed; horsies has not applied the held ca
 [outcome.CallNotCommitted]
 verb = "call_answer"
 fact = "answer"
-meaning = "The caller transaction rolled back; the held call never applies."
+meaning = "The caller transaction rolled back, or was lost by a failover before it reached the new primary; the held call never applies."
 
 [outcome.Applied]
 verb = "command"
@@ -573,14 +573,14 @@ meaning = "The replay test did not run."
 [outcome.LiveCheckPassed]
 verb = "check_live"
 fact = "happened"
-fields = { installation = "text" }
-meaning = "The live check found no problem. `installation` is the installation id line of the database."
+fields = { installation = "text", short_samples = "list of ShortSample" }
+meaning = "The live check found no problem. `installation` is the installation id line of the database. `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding."
 
 [outcome.LiveCheckFoundProblems]
 verb = "check_live"
 fact = "other"
-fields = { problems = "non-empty list of ConfigProblem", installation = "text" }
-meaning = "The live check found problems or findings. `installation` is the installation id line of the database. The name matches ReplayFoundProblems."
+fields = { problems = "non-empty list of ConfigProblem", installation = "text", short_samples = "list of ShortSample" }
+meaning = "The live check found problems or findings. `installation` is the installation id line of the database. `short_samples` lists the samples of stored values that the check could not fill in its time; they are no finding. The name matches ReplayFoundProblems."
 
 [outcome.NotChecked]
 verb = "check_live"

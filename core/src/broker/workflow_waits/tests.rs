@@ -67,7 +67,7 @@ fn options(h: &GraphTestHarness, max_wait: Duration, slice: Duration) -> Workflo
         max_wait: Some(max_wait),
         known_retention_class_id: Some(h.workflow_class_id),
         repoll_slice: slice,
-        expected_workflow_name: None,
+        ..WorkflowWaitOptions::default()
     }
 }
 

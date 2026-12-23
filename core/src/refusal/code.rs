@@ -214,6 +214,8 @@ pub enum RefusalCode {
     AppDatabaseIsHorsiesDatabase,
     /// The outbox table of the app database is not the table of this build (pre-1.0: no migration).
     AppDatabaseOutboxSchemaOld,
+    /// The outbox table of the app database belongs to another horsies installation: a second service takes another schema.
+    AppDatabaseOutboxOfAnotherInstallation,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
     DatabaseAuthorizationSpecificationInvalid,
     /// The code of a `DeployError` refusal: the call is valid and the deployment is not ready.
@@ -577,6 +579,9 @@ macro_rules! deploy_code_arms {
             DeployCode::DatabaseDataCorrupted => Self::DatabaseDataCorrupted,
             DeployCode::AppDatabaseIsHorsiesDatabase => Self::AppDatabaseIsHorsiesDatabase,
             DeployCode::AppDatabaseOutboxSchemaOld => Self::AppDatabaseOutboxSchemaOld,
+            DeployCode::AppDatabaseOutboxOfAnotherInstallation => {
+                Self::AppDatabaseOutboxOfAnotherInstallation
+            }
             DeployCode::DatabaseAuthorizationSpecificationInvalid => {
                 Self::DatabaseAuthorizationSpecificationInvalid
             }
