@@ -25,6 +25,7 @@ use crate::broker::history_reads::read_task_run_input;
 use crate::broker::workflow_reads::{read_workflow_run_input, WorkflowReadOutcome};
 use crate::core::history::reads::detail::{DecodedValue, TaskReadOutcome};
 use crate::core::value_codec::CodecRole;
+use crate::workflow_engine::durable::context_database::PoolUse;
 use crate::workflow_engine::durable::input_change::{InputChange, NamedPlaces};
 use crate::workflow_engine::durable::replay::ReplayMismatch;
 use crate::workflow_engine::durable::{DurableStepKind, DurableStepOutcome};
@@ -136,7 +137,16 @@ impl DurableContext {
     async fn task_run_input(&self, run: Uuid) -> RecordedInput {
         let class = self.wake_up.location().retention_class_id;
         let codec = Some(self.codec.as_ref());
-        match read_task_run_input(&self.pool, self.log, run, Some(class), codec, None).await {
+        match read_task_run_input(
+            self.database.pool_for(PoolUse::RecordRead),
+            self.log,
+            run,
+            Some(class),
+            codec,
+            None,
+        )
+        .await
+        {
             Ok(TaskReadOutcome::Found(read)) => RecordedInput::of_decoded(read.input),
             Ok(TaskReadOutcome::Absent { reason, .. }) => {
                 RecordedInput::not_read(format!("the task run is absent: {reason:?}"))
@@ -147,7 +157,15 @@ impl DurableContext {
 
     async fn child_run_input(&self, run: Uuid) -> RecordedInput {
         let codec = Some(self.codec.as_ref());
-        match read_workflow_run_input(&self.pool, self.log, run, None, codec).await {
+        match read_workflow_run_input(
+            self.database.pool_for(PoolUse::RecordRead),
+            self.log,
+            run,
+            None,
+            codec,
+        )
+        .await
+        {
             Ok(WorkflowReadOutcome::Found(read)) => RecordedInput::of_decoded(read.input),
             Ok(WorkflowReadOutcome::Absent(reason)) => {
                 RecordedInput::not_read(format!("the child run is absent: {reason:?}"))

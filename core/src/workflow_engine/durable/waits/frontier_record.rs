@@ -11,10 +11,11 @@
     clippy::unused_result_ok
 )]
 
+use crate::workflow_engine::durable::context_database::UnnamedRead;
 use crate::workflow_engine::durable::invalid_call::{InvalidDurableCall, StepHandleArgument};
 use chrono::{DateTime, Utc};
 
-use crate::broker::core_rows::{checkout_batch, first_row, query_unnamed_on, RowDecodeError};
+use crate::broker::core_rows::{first_row, RowDecodeError};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::RESERVED_END_REQUEST_SIGNAL;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -240,8 +241,11 @@ impl DurableContext {
         step_seq: i32,
     ) -> Result<RecordedStepRow, DurableBodyError> {
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &WAIT_CHECKOUT, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&WAIT_CHECKOUT, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
@@ -970,33 +974,32 @@ impl DurableContext {
     /// Reads the signal that a wait took from the buffer in this wake-up. The
     /// load of the record brings every signal that was taken before.
     async fn received_signal(&self, signal_seq: i64) -> Result<StoredSignal, DurableBodyError> {
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &WAIT_CHECKOUT, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut connection = self.database.for_a_read(&WAIT_CHECKOUT, deadline).await?;
         let sql = format!(
             "SELECT s.payload, s.match_key_text, s.match_key_digest, s.arrived_at, s.dedup_digest, n.name \
              FROM horsies.{} s JOIN horsies.horsies_signal_names n ON n.signal_name_id = s.signal_name_id \
              WHERE s.workflow_run_id = $1 AND s.signal_seq = $2 AND s.retention_class_id = $3",
             self.leaves.signals_leaf
         );
-        let rows = query_unnamed_on(
-            &mut conn,
-            self.log,
-            RECEIVED_SIGNAL,
-            &sql,
-            &[
+        let read = UnnamedRead {
+            label: RECEIVED_SIGNAL,
+            sql: &sql,
+            types: &[
                 ParameterType::Uuid,
                 ParameterType::Int8,
                 ParameterType::Int2,
             ],
-            &[
+            values: &[
                 &self.wake_up.workflow_run_id(),
                 &signal_seq,
                 &self.wake_up.retention_class_id(),
             ],
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
+        };
+        let rows = connection
+            .query_unnamed(self.log, read, deadline)
+            .await
+            .map_err(BrokerError::from)?;
         let row = first_row(rows)
             .ok_or_else(|| record_unreadable(0, "names a signal that has no row"))?;
         Ok(StoredSignal {

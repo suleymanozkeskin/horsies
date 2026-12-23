@@ -48,6 +48,7 @@ use crate::host::{DurableBody, DurableContextHandle};
 use crate::worker::executor::child_host::{WakeUpBodyScope, WakeUpTime};
 use crate::worker::executor::wake_up_host::{WakeUpPhaseTracker, WakeUpWorkBell};
 use crate::workflow_engine::durable::body_panic::{legacy_result, settle_ended_body, CaughtBody};
+use crate::workflow_engine::durable::context_database::ContextDatabase;
 use crate::workflow_engine::durable::replay::ReplayCursor;
 use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult};
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
@@ -281,7 +282,7 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
     };
     let work = WakeUpBodyScope::new(inputs.run.workflow_run_id, no_time, cancel.clone());
     DurableContext {
-        pool: Arc::clone(inputs.pool),
+        database: ContextDatabase::new(Arc::clone(inputs.pool)),
         step_pool: super::StepPool::SameAsWakeUp,
         log: inputs.log,
         // No worker rings it: a dry replay has no command.
