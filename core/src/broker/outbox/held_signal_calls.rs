@@ -27,7 +27,7 @@
     clippy::unused_result_ok
 )]
 
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 #[cfg(test)]
@@ -50,7 +50,8 @@ use crate::broker::repeat::{
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{DeployCode, InvalidCallCode, TransientCode};
 use crate::core::config::app_databases::AppDatabaseName;
-use crate::core::defaults::{MATCH_KEY_STORED_MAXIMUM, MAX_CLIENT_CLOCK_SKEW_SECS};
+use crate::core::defaults::MATCH_KEY_STORED_MAXIMUM;
+use crate::core::history::identity::call_clock::{CallClock, IdTimeTooFar};
 use crate::core::history::identity::uuid7::{is_client_uuid7, uuid7_birth_at};
 use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::history::rerun::caller::OwnTransaction;
@@ -295,20 +296,20 @@ fn payload_refusal(cause: ValueCodecError, bound: PayloadBound) -> HeldSignalCal
 /// sweep mark test of `call_answer` reads that bound.
 pub(crate) fn check_call_id_skew(
     command_id: Uuid,
-    db_now: DateTime<Utc>,
+    db_now: CallClock,
 ) -> Result<(), HeldSignalCallError> {
     let Some(id_time) = uuid7_birth_at(command_id) else {
         return Err(HeldSignalCallError::CallIdNotUuid7 { command_id });
     };
-    let skew = ChronoDuration::seconds(MAX_CLIENT_CLOCK_SKEW_SECS);
-    if (id_time - db_now).abs() > skew {
-        return Err(HeldSignalCallError::ClientClockSkewTooLarge {
-            command_id,
-            id_time,
-            db_now,
-        });
-    }
-    Ok(())
+    db_now
+        .check_id_time(id_time)
+        .map_err(
+            |IdTimeTooFar { from }| HeldSignalCallError::ClientClockSkewTooLarge {
+                command_id,
+                id_time,
+                db_now: from,
+            },
+        )
 }
 
 // ---------------------------------------------------------------------------

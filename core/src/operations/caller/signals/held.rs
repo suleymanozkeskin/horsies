@@ -18,7 +18,6 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::outbox::{
@@ -30,6 +29,7 @@ use crate::broker::outbox::{
 use crate::broker::registries::RetentionFamily;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::defaults::BATCH_ITEM_MAXIMUM;
+use crate::core::history::identity::call_clock::CallClock;
 use crate::core::history::rerun::caller::CallerTransactionId;
 use crate::core::history::rerun::{
     CallerColumn, CallerStatement, CallerStatementRefused, CallerTransaction, CallerType, RowBound,
@@ -40,24 +40,6 @@ use crate::db::{ParameterType, TypedStatement};
 use crate::operations::caller::runner::{CallerRun, CallerTxError};
 use crate::operations::caller::values::{param, read, read_opt};
 use crate::workflow_engine::signals::{PreparedSignal, SignalTargetKnowledge};
-
-static READ_CLOCK_AND_LIMIT: TypedStatement = TypedStatement::new(
-    "signal_held_read_clock",
-    "SELECT horsies.horsies_now() AS db_now, cs.stored_value_limit \
-     FROM (SELECT 1) AS _probe LEFT JOIN horsies.horsies_cluster_settings cs ON true",
-    &[],
-);
-
-const CLOCK_COLUMNS: &[CallerColumn] = &[
-    CallerColumn {
-        name: "db_now",
-        value_type: CallerType::Timestamptz,
-    },
-    CallerColumn {
-        name: "stored_value_limit",
-        value_type: CallerType::Int8,
-    },
-];
 
 static RESOLVE_WORKFLOW_RANGE: TypedStatement = TypedStatement::new(
     "signal_held_resolve_range",
@@ -185,26 +167,19 @@ impl From<SignalCallerError> for OutboxError {
     }
 }
 
-/// Reads the database clock and the registered stored value limit.
+/// Reads the database clock and the registered stored value limit, as the
+/// first statement of the call ([`CallerRun::read_clock`]).
 pub(crate) async fn read_clock_and_limit<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
-) -> Result<(DateTime<Utc>, usize), SignalCallerError> {
-    let statement = CallerStatement::with_shape(
-        &READ_CLOCK_AND_LIMIT,
-        Vec::new(),
-        CLOCK_COLUMNS,
-        RowShape::One,
-    )?;
-    let row = run.one(&statement).await?;
-    let db_now: DateTime<Utc> = read(&row, &statement, "db_now")?;
-    let limit: Option<i64> = read_opt(&row, &statement, "stored_value_limit")?;
-    let Some(limit) = limit else {
+) -> Result<(CallClock, usize), SignalCallerError> {
+    let clock = run.read_clock().await?;
+    let Some(limit) = clock.stored_value_limit else {
         return Err(HeldSignalCallError::ClusterSettingsNotRegistered.into());
     };
     let limit_bytes = usize::try_from(limit)
         .unwrap_or(STORED_VALUE_MAXIMUM)
         .min(STORED_VALUE_MAXIMUM);
-    Ok((db_now, limit_bytes))
+    Ok((clock.now, limit_bytes))
 }
 
 /// The period range that covers the call id in the receiving run's class,
@@ -523,7 +498,6 @@ pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
             .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
     };
     vec![
-        build(&READ_CLOCK_AND_LIMIT, CLOCK_COLUMNS, RowShape::One),
         build(&RESOLVE_WORKFLOW_RANGE, RANGE_COLUMNS, RowShape::One),
         build(
             &RESOLVE_WORKFLOW_CLASS_RANGES,

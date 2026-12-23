@@ -231,13 +231,23 @@ Each call takes these arguments, and each item of a batch takes them too:
 | `retention` | A `Retention` for this run. With no `retention`, the call carries none and the core uses the retention class of the registered task definition (`RETENTION_CLASS_NOT_REGISTERED` if the class is not registered). |
 | `queue` | A `Queue` that replaces the queue of the task for this run. The queue must be registered by a definition. |
 
+The input must fit the declared input type of the task. A value that does not fit gives `NotSent(InvalidCall)` with the code `INPUT_REFUSED`, before any write. The input of a start follows the same rule. The payload of a signal that does not fit gives `PAYLOAD_REFUSED`. The calls of a caller transaction refuse the same values.
+
+A batch commits every item or none. These reasons of a refused batch name the item (`item`, from 0) that stopped it:
+
+- `BatchItemRefused(cause=...)`: an argument of the item is refused, for example its deadline.
+- `BatchItemKeyConflict(existing=...)`: the key of the item names the run `existing` of another request.
+- `BatchItemRunLimitFull(limit=...)`: the run limit of the item is full and refuses.
+
 A client whose clock is more than 5 minutes off the database clock is refused with `CLIENT_CLOCK_SKEW_TOO_LARGE`.
 
 The app's `give_up_after` setting (5 seconds by default) is the bound: a call repeats a lost or failed database call, always with the same run id, before it gives `NotSent` or `MaybeSent`.
 
 ## Keys
 
-`Once(key, keep=)` names one request. A key has 1 to 255 bytes. While the run is open, and for `keep` after it ends, the same request gives the existing run: `Sent(run, already_sent=True)`. A different input under the key gives `KeyConflict(run)`, and the run of the first request is untouched. A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition, and the repaired same call answers `Sent(run, already_sent=False)`. `keep=timedelta(0)` frees the key when the run ends. `Once.forever(key)` never frees it.
+`Once(key, keep=)` names one request of one task or workflow. The same key text of two definitions names two requests. A key has 1 to 255 bytes.
+
+A request is the input and the options of the call: the delay, the deadline, the priority, the retention and the queue. While the run is open, and for `keep` after it ends, the same request gives the existing run: `Sent(run, already_sent=True)`. Another input or another option under the key gives `KeyConflict(run)`, and the run of the first request is untouched. Give the delay and the deadline as a `timedelta`: a `datetime` that the code computes from its clock is another request at each call. A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id, so it answers `Sent(run, already_sent=False)`. `keep=timedelta(0)` frees the key when the run ends. `Once.forever(key)` never frees it.
 
 A key is the safe way to send from code that may run twice: a retried HTTP request, a redelivered message, a restarted job.
 
@@ -252,6 +262,7 @@ A database call can lose its reply: the write may have committed. The call then 
 - With a key, `MaybeSent.reason.retry` is `SAME_CALL_AGAIN`. Make the same call again. The key makes it safe.
 - Without a key, `retry` is `ONLY_AS_REPEAT`. Call `app.repeat(maybe)`. It uses the same run id as the first call, so it never writes a second run.
 - `maybe.to_text()` stores the outcome, and `task.parse_lost_send(text)` reads it back. The text holds the input: treat it as private data.
+- While the database does not answer, `app.repeat` gives `MaybeSent` again: the first call may still have written the run. Call `app.repeat` again later.
 - `app.repeat` can give `MaybeSent` with `OUTCOME_UNKNOWABLE` when retention removed the record of the first call. Then reconcile by run ids.
 
 Never answer `MaybeSent` by sending again with no key. That can write the run twice.

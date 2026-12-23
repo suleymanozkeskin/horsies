@@ -21,7 +21,7 @@ use crate::broker::registries::{
     RegistrationError, RegistrationRequest, RetentionClassDeclaration, RetentionFamily,
     RetentionKind, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkerIdentity,
     WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
-    WorkflowVersionDeclaration,
+    WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN,
 };
 use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -234,6 +234,8 @@ fn minimal_request(
             hostname: "bounds-host".to_owned(),
             process_name: "bounds-worker".to_owned(),
             capabilities: vec![1],
+            death_span: TEST_DEATH_SPAN,
+            claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
         retention_classes: vec![RetentionClassDeclaration {

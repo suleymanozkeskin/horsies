@@ -10,8 +10,9 @@ use std::time::Duration;
 use super::channel::KillMark;
 use super::*;
 use crate::worker::executor::protocol::{
-    encode_child_frame, BootDetail, BootErrorName, BootFailedFrame, ChildExitCode, ChildFrame,
-    ProcessId, ReadyFrame, ReceivedProtocol, ReportedBootCause, RssReading, ShortageErrno,
+    encode_child_frame, BootDetail, BootErrorName, BootFailedFrame, BoundedText, ChildExitCode,
+    ChildFrame, ProcessId, ReadyFrame, ReceivedProtocol, ReportedBootCause, RssReading,
+    ShortageErrno,
 };
 
 fn pid() -> ProcessId {
@@ -38,7 +39,7 @@ fn killed() -> ChildExit {
 fn cause_of(end: BootEnd) -> BootFailureCause {
     match end {
         BootEnd::Failed(failure) => failure.cause,
-        BootEnd::ChildHookFailed => panic!("expected a boot failure, got a hook failure"),
+        BootEnd::ChildHookFailed { .. } => panic!("expected a boot failure, got a hook failure"),
     }
 }
 
@@ -182,15 +183,35 @@ fn a_boot_failure_frame_names_its_cause() {
             assert_eq!(failure.detail.as_str(), "OSError: too many open files");
             assert_eq!(failure.cause.kind(), CauseKind::CanClear);
         }
-        BootEnd::ChildHookFailed => panic!("expected a boot failure"),
+        BootEnd::ChildHookFailed { .. } => panic!("expected a boot failure"),
     }
+}
+
+/// A child that reports a failed start hook ends its boot by no restart rule,
+/// and the detail is the text of the report alone.
+#[test]
+fn a_reported_start_hook_failure_is_no_boot_failure_and_names_its_cause() {
+    let text = "it panicked: no cache";
+    let end = boot_end_of(BootReply::BootFailed(BootFailedFrame {
+        cause: ReportedBootCause::StartHookFailed,
+        error_name: BootErrorName::new("StartHookFailed".to_owned()).unwrap(),
+        detail: BootDetail::new(text.to_owned()).unwrap(),
+    }));
+    assert_eq!(
+        end,
+        BootEnd::ChildHookFailed {
+            detail: BoundedText::cut(text),
+        }
+    );
 }
 
 #[test]
 fn a_child_without_a_frame_is_read_by_its_exit() {
     assert_eq!(
         boot_end_of(BootReply::Lost(lost(LossCause::ChildDied, exited(173)))),
-        BootEnd::ChildHookFailed
+        BootEnd::ChildHookFailed {
+            detail: BoundedText::cut("child died: exit code 173"),
+        }
     );
     assert_eq!(
         cause_of(boot_end_of(BootReply::Lost(lost(
@@ -232,7 +253,7 @@ fn a_child_without_a_frame_is_read_by_its_exit() {
 fn a_child_lost_before_ready_names_its_loss_once() {
     let failure = match boot_end_of(BootReply::Lost(lost(LossCause::ChildDied, exited(1)))) {
         BootEnd::Failed(failure) => failure,
-        BootEnd::ChildHookFailed => panic!("expected a boot failure, got a hook failure"),
+        BootEnd::ChildHookFailed { .. } => panic!("expected a boot failure, got a hook failure"),
     };
 
     assert_eq!(
@@ -253,7 +274,7 @@ fn a_child_lost_before_ready_names_its_loss_once() {
 fn a_forked_child_that_did_not_reach_the_worker_names_the_reparent_failure() {
     let failure = match boot_end_of(BootReply::Lost(lost(LossCause::ChildDied, exited(76)))) {
         BootEnd::Failed(failure) => failure,
-        BootEnd::ChildHookFailed => panic!("expected a boot failure, got a hook failure"),
+        BootEnd::ChildHookFailed { .. } => panic!("expected a boot failure, got a hook failure"),
     };
 
     assert_eq!(failure.cause, BootFailureCause::SpawnFailed);
@@ -528,6 +549,30 @@ fn an_outside_kill_is_spared_only_while_another_child_serves() {
         no_other.after_failure(killed_before_ready, no_other_child, 0),
         BootDecision::Retry { counted: 1, .. }
     ));
+}
+
+/// The worker itself kills a booting child that broke the protocol, closed
+/// its channel or did not take its init frame. The exit is the same `SIGKILL`
+/// as after a kill from outside, but the cause is the child's: it counts,
+/// also while another child serves.
+#[test]
+fn the_kill_of_a_booting_child_by_its_worker_is_no_outside_kill() {
+    for loss in [
+        LossCause::ProtocolViolation,
+        LossCause::ChannelLost,
+        LossCause::KilledByParent,
+    ] {
+        let mut counts = BootCounts::default();
+        let cause = BootFailureCause::LostBeforeReady {
+            loss,
+            exit: killed(),
+        };
+        let decision = counts.after_failure(cause, POOL_SERVING, 0);
+        assert!(
+            matches!(decision, BootDecision::Retry { counted: 1, .. }),
+            "{loss}: {decision:?}"
+        );
+    }
 }
 
 #[test]
@@ -1241,6 +1286,63 @@ async fn an_eof_with_a_live_child_kills_it_after_the_grace() {
             partial: PartialFrame::NoneAtHand,
             pid: child.pid(),
         })
+    );
+    let _ = child.dispose().await;
+    stop(spawner);
+}
+
+/// The slot of the child drops its wait for a frame and starts it again, each
+/// time long before the grace of a closed channel passes. The grace counts from
+/// the first wait that saw the channel closed, so the child is killed and lost
+/// all the same.
+#[tokio::test]
+async fn a_wait_that_starts_again_does_not_start_the_grace_of_a_closed_channel_again() {
+    let spawner = Spawner::start().unwrap();
+    let mut child = channel(&spawner, r#"eval "exec $0>&-"; exec sleep 60"#).await;
+
+    let lost = tokio::time::timeout(TEST_WAIT, async {
+        loop {
+            let wait = child.await_frame(None);
+            let waited = tokio::time::timeout(CHANNEL_LOST_GRACE / 10, wait).await;
+            if let Ok(FrameWait::Lost(lost)) = waited {
+                return lost;
+            }
+        }
+    })
+    .await
+    .expect("the grace of the closed channel ends");
+
+    assert_eq!(lost.exit, killed());
+    let _ = child.dispose().await;
+    stop(spawner);
+}
+
+/// The child wrote a frame and closed its socket before the worker sends it a
+/// notice. The notice is no failure, and the next wait gives the frame.
+#[tokio::test]
+async fn a_notice_to_a_child_that_closed_its_socket_is_no_failure() {
+    use crate::worker::executor::protocol::{CancelRunCause, CancelTarget, ParentFrame};
+    let spawner = Spawner::start().unwrap();
+    let bytes = encode_child_frame(&ready_frame()).unwrap().to_bytes();
+    let script = format!(
+        r#"dd bs=1 count={} <&"$0" 2>/dev/null >&"$0"; exit 0"#,
+        bytes.len()
+    );
+    let mut child = channel(&spawner, &script).await;
+    child.send_raw(&bytes).await.unwrap();
+    assert_eq!(child.wait_exit(TEST_WAIT).await, exited(0));
+
+    let notice = ParentFrame::CancelRun {
+        target: CancelTarget::Isolated {
+            task_id: uuid::Uuid::from_u128(1),
+        },
+        cause: CancelRunCause::WorkerDraining,
+    };
+    assert_eq!(child.send_notice(&notice).await, Ok(()));
+
+    assert_eq!(
+        child.await_frame(Some(TEST_WAIT)).await,
+        FrameWait::Frame(ready_frame())
     );
     let _ = child.dispose().await;
     stop(spawner);

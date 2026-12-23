@@ -14,6 +14,8 @@
     clippy::unused_result_ok
 )]
 
+use serde_json::Value;
+
 use crate::operations::wire::families::{
     attempts, caller, commands, feed_ops, reads, repeat, sends,
 };
@@ -53,6 +55,19 @@ impl ClientOperation {
             Self::Commands(name) => commands::run(name, request).await,
             Self::FeedOps(name) => feed_ops::run(name, request).await,
             Self::Repeat(name) => repeat::run(name, request).await,
+        }
+    }
+
+    /// The refusal of a call of the operation with the request `args` whose
+    /// values `values` are together too large
+    /// ([`refuse_large_values`](crate::operations::wire::run::refuse_large_values)).
+    pub(crate) fn refuse_large_values(self, args: &Value, values: &[u8]) -> Refusal {
+        match self {
+            Self::Sends(name) => sends::refuse_large_values(name, args, values),
+            Self::Reads(name) => reads::refuse_large_values(name, args, values),
+            Self::Commands(name) => commands::refuse_large_values(name, args, values),
+            Self::FeedOps(name) => feed_ops::refuse_large_values(name, args, values),
+            Self::Repeat(name) => repeat::refuse_large_values(name, args, values),
         }
     }
 }

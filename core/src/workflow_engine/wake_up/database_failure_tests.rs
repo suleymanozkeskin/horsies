@@ -1,8 +1,9 @@
 //! Live PostgreSQL tests of the end of a wake-up whose database call failed
 //! for a cause that can clear: the record names the failure, nobody is
-//! blamed, and the run is due again. A time limit that fires inside a
-//! database call keeps its own code. Each test runs the turn of the wake-up
-//! host ([`WakeUpHost::run_turn`]), which writes the end to PostgreSQL.
+//! blamed, and the run is due again, later after each failure in a row. A time
+//! limit that fires inside a database call keeps its own code. Each test runs
+//! the turn of the wake-up host ([`WakeUpHost::run_turn`]), which writes the
+//! end to PostgreSQL.
 
 #![deny(
     clippy::too_many_lines,
@@ -59,12 +60,8 @@ async fn begun_run() -> (GraphTestHarness, BegunWakeUp) {
 
 /// The decision of an engine whose database call failed for a cause that can
 /// clear.
-fn database_call_failed(retry_due_at: Option<DateTime<Utc>>) -> WakeUpBodyDecision {
-    WakeUpBodyDecision::TransientDbFailure {
-        steps_recorded: 0,
-        retry_due_at,
-    }
-}
+const DATABASE_CALL_FAILED: WakeUpBodyDecision =
+    WakeUpBodyDecision::TransientDbFailure { steps_recorded: 0 };
 
 /// Runs the turn of `begun` on an isolated seat with the time limit `limit`
 /// and the engine `body`, and writes its end. Gives the seat end that the
@@ -185,7 +182,7 @@ async fn a_failed_database_call_ends_its_wake_up_with_its_own_code_and_the_run_i
     let run = begun.workflow_run_id;
 
     let reported = reported_end(&h, &begun, FAR_LIMIT, |_turn| async {
-        database_call_failed(None)
+        DATABASE_CALL_FAILED
     })
     .await;
 
@@ -203,18 +200,124 @@ async fn a_failed_database_call_ends_its_wake_up_with_its_own_code_and_the_run_i
     h.teardown().await;
 }
 
-#[tokio::test]
-async fn a_run_whose_database_call_failed_is_due_at_the_retry_time_that_the_engine_names() {
-    let (h, begun) = begun_run().await;
-    let run = begun.workflow_run_id;
-    let retry_due_at = begun.began_at + TimeDelta::minutes(5);
+/// Begins the next wake-up of the only run of [`FLOW`] once it is due, ends it
+/// with `decision`, and gives the time from its end to the due time of the run.
+async fn delay_after(h: &GraphTestHarness, decision: &WakeUpBodyDecision) -> TimeDelta {
+    let begun = h.begin_next_wake_up_of(FLOW).await;
+    let decision = decision.clone();
+    let _end = reported_end(h, &begun, FAR_LIMIT, move |_turn| {
+        let decision = decision.clone();
+        async move { decision }
+    })
+    .await;
+    let row =
+        h.db.client()
+            .query_one(
+                "SELECT w.ended_at, e.due_at \
+                 FROM horsies.horsies_workflow_run_wake_ups w \
+                 JOIN horsies.horsies_wake_up_queue e USING (workflow_run_id) \
+                 WHERE w.workflow_run_id = $1 AND w.wake_up_generation = $2 AND e.state = 1",
+                &[&begun.workflow_run_id, &begun.claim_generation],
+            )
+            .await
+            .expect("the record of the wake-up, and the entry of the run that waits");
+    let (ended_at, due_at): (DateTime<Utc>, DateTime<Utc>) = (row.get(0), row.get(1));
+    make_due_now(h, begun.workflow_run_id).await;
+    due_at - ended_at
+}
 
-    let reported = reported_end(&h, &begun, FAR_LIMIT, move |_turn| async move {
-        database_call_failed(Some(retry_due_at))
+/// Makes the waiting entry of `run` due now, as the time that passes does.
+async fn make_due_now(h: &GraphTestHarness, run: Uuid) {
+    let moved =
+        h.db.client()
+            .execute(
+                "UPDATE horsies.horsies_wake_up_queue SET due_at = horsies.horsies_now() \
+                 WHERE workflow_run_id = $1 AND state = 1",
+                &[&run],
+            )
+            .await
+            .expect("make the entry due");
+    assert_eq!(moved, 1);
+}
+
+/// The harness of a started run of [`FLOW`] that began no wake-up yet.
+async fn started_run() -> (GraphTestHarness, Uuid) {
+    let cfg = HarnessConfig::default().with_workflow(durable_spec(FLOW));
+    let h = GraphTestHarness::new(cfg).await;
+    let run = h.start_graph(FLOW, 1, b"{}").await;
+    (h, run)
+}
+
+/// The run waits longer after each failure in a row, 30 s at the most, and it
+/// goes on for ever: more failures than any crash limit blame nobody.
+#[tokio::test]
+async fn a_run_waits_longer_after_each_database_failure_in_a_row_and_is_never_quarantined() {
+    let (h, run) = started_run().await;
+
+    let mut delays = Vec::new();
+    for _failure in 0..9 {
+        delays.push(delay_after(&h, &DATABASE_CALL_FAILED).await.num_seconds());
+    }
+
+    assert_eq!(delays, vec![0, 1, 2, 4, 8, 16, 30, 30, 30]);
+    let row =
+        h.db.client()
+            .query_one(
+                "SELECT state, wake_up_crash_count, wake_up_placement \
+                 FROM horsies.horsies_workflow_runs WHERE id = $1",
+                &[&run],
+            )
+            .await
+            .expect("the run");
+    let (state, crashes, placement): (i16, i16, i16) = (row.get(0), row.get(1), row.get(2));
+    assert_eq!((state, crashes, placement), (1, 0, 1));
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_wake_up_that_ends_without_a_database_failure_starts_the_delays_again() {
+    let (h, _run) = started_run().await;
+    for expected in [0, 1, 2] {
+        let delay = delay_after(&h, &DATABASE_CALL_FAILED).await;
+        assert_eq!(delay, TimeDelta::seconds(expected));
+    }
+
+    let yielded = WakeUpBodyDecision::Yield { steps_recorded: 0 };
+    assert_eq!(delay_after(&h, &yielded).await, TimeDelta::zero());
+
+    for expected in [0, 1] {
+        let delay = delay_after(&h, &DATABASE_CALL_FAILED).await;
+        assert_eq!(delay, TimeDelta::seconds(expected));
+    }
+    h.teardown().await;
+}
+
+/// The end of the run at its deadline is work of a wake-up: the delay after a
+/// failure does not put it off.
+#[tokio::test]
+async fn a_delay_after_a_database_failure_does_not_pass_the_deadline_of_the_run() {
+    let (h, run) = started_run().await;
+    for _failure in 0..5 {
+        let _delay = delay_after(&h, &DATABASE_CALL_FAILED).await;
+    }
+    let row =
+        h.db.client()
+            .query_one(
+                "UPDATE horsies.horsies_workflow_runs \
+                 SET deadline = horsies.horsies_clock_timestamp() + interval '8 seconds' \
+                 WHERE id = $1 RETURNING deadline",
+                &[&run],
+            )
+            .await
+            .expect("set the deadline of the run");
+    let deadline: DateTime<Utc> = row.get(0);
+    let begun = h.begin_next_wake_up_of(FLOW).await;
+
+    let _end = reported_end(&h, &begun, FAR_LIMIT, |_turn| async {
+        DATABASE_CALL_FAILED
     })
     .await;
 
-    assert_eq!(reported, SeatEndCode::DatabaseCallFailed.to_db_code());
     let due_at: DateTime<Utc> =
         h.db.client()
             .query_one(
@@ -225,7 +328,10 @@ async fn a_run_whose_database_call_failed_is_due_at_the_retry_time_that_the_engi
             .await
             .expect("the entry of the run waits")
             .get(0);
-    assert_eq!(due_at, retry_due_at);
+    assert_eq!(
+        due_at, deadline,
+        "the delay is 16 s, and the deadline comes first"
+    );
     h.teardown().await;
 }
 
@@ -239,7 +345,7 @@ async fn a_time_limit_inside_a_database_call_keeps_the_code_of_the_time_limit() 
     let reported = reported_end(&h, &begun, NEAR_LIMIT, |turn| async move {
         let _call = turn.phase.enter(WakeUpPhase::HorsiesDbCall);
         turn.cancel.cancelled().await;
-        database_call_failed(None)
+        DATABASE_CALL_FAILED
     })
     .await;
 

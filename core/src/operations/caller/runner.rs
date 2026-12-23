@@ -15,13 +15,17 @@
     clippy::unused_result_ok
 )]
 
+use crate::broker::installation::{InstallationQueryFailure, RecordedInstallation};
+use crate::client::connected::CallerInstallation;
+use crate::client::Connected;
 use crate::core::history::rerun::{
     BoundedRows, CallerResult, CallerRow, CallerRowRefused, CallerStatement,
     CallerStatementRefused, CallerTransaction, RowBoundRefused, SqlStateOf,
 };
 
-/// Why a statement on the caller's transaction gave no result.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+/// Why a statement on the caller's transaction gave no result, or why a call
+/// goes no further on that transaction.
+#[derive(Debug, thiserror::Error)]
 pub enum CallerTxError {
     /// The driver failed the statement. `sqlstate` is what the driver says
     /// about the server's answer; `message` is the driver's own text.
@@ -48,17 +52,77 @@ pub enum CallerTxError {
         statement: &'static str,
         column: &'static str,
     },
+    /// The transaction is on another horsies database than the client that
+    /// makes the call. The call ran the one read that found it.
+    #[error(
+        "the caller's connection is on another horsies database than the client: \
+         its installation id is {found}"
+    )]
+    OtherInstallation { found: RecordedInstallation },
+    /// The transaction is on an installation that the client does not know,
+    /// and the read that tells whether an operator gave the client's own
+    /// database this id failed. The call wrote nothing.
+    #[error("the installation id of the client's own database was not read again: {0}")]
+    InstallationNotRead(#[from] InstallationQueryFailure),
+}
+
+/// Who makes a call on a transaction.
+#[derive(Clone, Copy)]
+pub(super) enum MadeBy<'t> {
+    /// The core on its own transaction, or a call that writes only the outbox
+    /// of a separate app database: there is no installation to check.
+    Core,
+    /// This client, on a connection that its caller chose.
+    Client(&'t Connected),
+}
+
+impl MadeBy<'_> {
+    /// Checks that a call may go on in the database that records the
+    /// installation `found`.
+    ///
+    /// Errors: [`CallerTxError::OtherInstallation`];
+    /// [`CallerTxError::InstallationNotRead`].
+    pub(super) async fn admits(self, found: RecordedInstallation) -> Result<(), CallerTxError> {
+        match self {
+            Self::Core => Ok(()),
+            Self::Client(client) => match client.caller_installation(found).await? {
+                CallerInstallation::Own => Ok(()),
+                CallerInstallation::Other => Err(CallerTxError::OtherInstallation { found }),
+            },
+        }
+    }
 }
 
 /// The caller's transaction, as one call uses it.
 pub struct CallerRun<'t, T: CallerTransaction> {
     transaction: &'t mut T,
+    made_by: MadeBy<'t>,
 }
 
 impl<'t, T: CallerTransaction> CallerRun<'t, T> {
-    /// A run on `transaction`.
+    /// A run on `transaction`, a transaction of the core's own pool or of a
+    /// separate app database. A call of a client on a connection of its caller
+    /// uses [`CallerRun::of_client`].
     pub fn new(transaction: &'t mut T) -> Self {
-        Self { transaction }
+        Self {
+            transaction,
+            made_by: MadeBy::Core,
+        }
+    }
+
+    /// A run of a call of `client` on `transaction`, on a connection that the
+    /// caller chose: the first statement of the call checks that it is on the
+    /// horsies database of `client` ([`CallerRun::read_clock`]).
+    pub(crate) fn of_client(transaction: &'t mut T, client: &'t Connected) -> Self {
+        Self {
+            transaction,
+            made_by: MadeBy::Client(client),
+        }
+    }
+
+    /// Who makes the call.
+    pub(super) fn made_by(&self) -> MadeBy<'t> {
+        self.made_by
     }
 
     /// Runs `statement` and gives its result in its declared shape.

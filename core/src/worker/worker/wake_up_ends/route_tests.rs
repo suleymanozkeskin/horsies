@@ -44,7 +44,7 @@ use crate::worker::claim_pass::{
 use crate::worker::executor::slots::WakeUpSettlement;
 use crate::worker::finalize_batch::CloseReport;
 use crate::worker::held_ends::{
-    test_held_ends, test_held_ends_watched, HeldEnds, HeldEndsBounds, HeldEndsCapacity,
+    test_held_ends, test_held_ends_watched, HeldEnds, HELD_ENDS_BYTE_BOUND,
 };
 use crate::worker::probation::{ChildExitTrigger, WakeUpOccupantFacts};
 use crate::worker::recovery::ReaperPassOptions;
@@ -92,8 +92,7 @@ fn coordinator(h: &GraphTestHarness) -> WorkerCoordinator {
 /// [`coordinator`] whose metrics are those of `watched`.
 fn watched_coordinator(h: &GraphTestHarness, watched: &WatchedTelemetry) -> WorkerCoordinator {
     let seat = NonZeroUsize::MIN;
-    let bounds = HeldEndsBounds::of_worker(HeldEndsCapacity::of_count(seat), seat);
-    let held_ends = test_held_ends_watched(seat, bounds, watched.telemetry.clone());
+    let held_ends = test_held_ends_watched(seat, HELD_ENDS_BYTE_BOUND, watched.telemetry.clone());
     coordinator_holding_in(h, held_ends)
 }
 

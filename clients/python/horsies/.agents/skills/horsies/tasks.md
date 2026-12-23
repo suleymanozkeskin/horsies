@@ -63,9 +63,10 @@ Rules of a definition:
   `horsies check` prints every default that a definition uses.
 - A name is unique in the app. Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire types: `None`, `bool`, `int`, `float`, `str`, `bytes`, `UUID`, aware `datetime`, `date`, `time`, `Decimal`, `timedelta`,
-  enums, lists, tuples, sets, `dict[str, ...]`, frozen dataclasses and pydantic models.
-  A value that cannot cross the wire is refused at the call (`TYPE_CANNOT_CROSS_WIRE` at `create`).
-- Change a stored type with care: add a field with a default. Stored data is read strictly.
+  enums, `Literal`, lists, tuples, sets, `dict[str, ...]`, dataclasses, `TypedDict` types, pydantic models, unions of these, run ids and run refs.
+  A type that cannot cross the wire is refused at `create` (`TYPE_CANNOT_CROSS_WIRE`). A value that does not fit the input type is refused at the call, before any write: `NotSent(InvalidCall)` with `INPUT_REFUSED`.
+- Change a stored type with care. Add a field with a default, and deploy the workers before the producers: a build refuses a stored value that has a field its type does not have, and the run then ends `STORED_INPUT_UNREADABLE`.
+  To remove, rename or retype a field, declare a new task name or a new workflow version, and keep the old one until its runs have ended.
 
 List every task in `Definitions` (see `configs.md`). A definition that refers to a task that is not listed is refused at `create`. A send of a task that no worker registered gives `NotSent(DeployError)` with `TASK_NOT_REGISTERED`.
 
@@ -103,14 +104,19 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
 ```
 
 - Shared async: do not block the event loop. A body that blocks it ends with `TASK_BLOCKED_EVENT_LOOP`, and its neighbours may be lost (`NEIGHBOUR_BLOCKED_LOOP`).
+  A cancel, the timeout and a drain first give a stop request (`attempt.stop_request()`), and the body runs on. When it has not ended `cancel_grace` after a cancel or the timeout, `asyncio.CancelledError` is raised at its current `await`.
+- An async attempt ends when its body and the asyncio tasks that it started have ended. After the return of the body, horsies waits up to `cancel_grace` for them, then cancels them and replaces the child process.
+  Await them. Open a connection pool in `ChildProcessStart`, not in a body on its first use: the pool keeps tasks of its own. For work that goes on after the attempt, use `attempt.app.send(...)`.
+- No call waits for a stop request. A body that sleeps (a `Retry-After`) sleeps in short parts and reads `attempt.stop_request()` between them. At a drain no grace runs: the worker waits for the body up to `shutdown_wait_limit`.
 - Shared thread: a `def` body cannot be cancelled in place. It takes no `cancel_grace` (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
-- Isolated: the process is the boundary. After a stop request it is killed after `cancel_grace` (`KILL_AFTER_GRACE`, the default),
-  or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()`.
+- An attempt over its `timeout` ends with `TASK_TIMEOUT`, or with `TASK_STUCK` when the body does not stop and horsies kills its child process.
+- Isolated: the process is the boundary. `cancel_grace` after a cancel it is killed (`KILL_AFTER_GRACE`, the default),
+  or it is left to the body (`LEAVE_TO_BODY`): the body checks `attempt.stop_request()`. Its timeout is a stop request too: a body that goes on is killed after `cancel_grace` (5 s with `LEAVE_TO_BODY`).
 - Every `async def` body awaits the asyncio tasks and the `asyncio.to_thread` calls that it starts. The attempt ends only after they have ended.
   An isolated run that leaves such work costs its child process.
 - A shared child that dies without a known culprit: each attempt that ran in it ends with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`.
   The task runs again, alone in an isolated child, only if its retry policy lists that code (it is a member of `PROCESS_LOSS_CODES`). Otherwise the run ends failed.
-  The retry waits until a worker has an isolated group.
+  After a crash, a retry and the next wake-up of a workflow run in an isolated child: they wait until a worker has an isolated group. Give at least one worker `isolated=IsolatedProcesses(count=1)`.
 
 ## Retry
 
@@ -133,6 +139,8 @@ STEADY = Retry.fixed(max_attempts=3, delay=timedelta(seconds=5), on=(CardDecline
 - `max_attempts` counts every attempt (2 to 32,767). The delay before attempt `n` is `min(base * 2^(n-2), max_delay)`, moved by up to `jitter_pct` percent.
 - `on` lists declared errors of this task and built-in codes. `PROCESS_LOSS_CODES` are the codes of a lost process that the attempt did not cause.
 - `UNHANDLED_FAILED_OUTCOME` and `FAILED_OUTCOME_RETURNED` retry only when listed. `UNHANDLED_MAYBE_OUTCOME` never retries: `create` refuses a policy that names it.
+  `create` also refuses `STORED_INPUT_UNREADABLE`, `STEP_INPUT_REFUSED`, `RUN_LIMIT_FULL`, `CHILD_DEPTH_LIMIT_REACHED` and `SIGNAL_WAIT_TIMED_OUT`.
+- Do not name a code of 0.8 such as `WORKER_CRASHED`, `TASK_EXCEPTION` or `TASK_BLOCKED_LOOP`: `create` accepts it, and it never starts a retry. Name `ATTEMPT_CRASHED_ITS_CHILD_PROCESS` with `*PROCESS_LOSS_CODES`, `UNHANDLED_EXCEPTION` or `TASK_BLOCKED_EVENT_LOOP`.
 - `attempt.operation_key` is the same in every attempt of a run. Pass it to an outside system as its idempotency key.
 - `attempt.fencing_token` grows with every attempt. Pass it only to a store that refuses a lower token.
 
@@ -164,7 +172,8 @@ async def sync_account(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult[
 - `Queue(name, priority=1..100)`: 1 is the highest. `Cap.at_most(n)` bounds the work claimed or running at once on the queue. `Cap.UNLIMITED` is the default.
 - `Retention.days(n)` (1 to 18,250) or `Retention.forever()` sets how long an ended run is kept. `Definitions(default_retention=...)` sets the default.
 - A `RunLimit` bounds the open runs under one name. `when_full=WhenFull.WAIT` queues the run in arrival order (bounded by its deadline).
-  `WhenFull.REFUSE` gives `NotSent(RunLimitFull)` and writes nothing. `per_key` limits per key of the input. `per_creating_run` limits per creating run.
+  `WhenFull.REFUSE` gives `NotSent(RunLimitFull)` and writes nothing. `per_key` limits per key of the input. `per_creating_run` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
+  `place_reuse_delay=` keeps a place taken for at least that time after it was taken. It is not a pause between two runs: for a pause, the body waits at its end.
 - Change the live bound with `app.limits.set_max_open(...)`. See `monitoring.md`.
 
 ## The attempt
@@ -176,7 +185,8 @@ The first argument of a body is the attempt. It is `AsyncAttempt` for `async def
 | `attempt.operation_key` | Same in every attempt of the run. The equality key for outside systems. |
 | `attempt.fencing_token` | Strictly grows per attempt. |
 | `attempt.number`, `attempt.run`, `attempt.worker` | The 1-based attempt number, the run id, the worker id (`WorkerId`, or `RanOnTestRuntime` on the test runtime). |
-| `attempt.origin`, `attempt.root_origin` | What made this run (`SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
+| `attempt.origin` | What made this run (`SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
+| `attempt.root_origin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree: every attempt in it reads `RerunOf` with the direct source of the rerun. |
 | `attempt.app` | The calls that a body may make. They never wait for another run. In a worker child, call only `attempt.app`: a call on the module-level app raises `HorsiesDefect`. The test runtime does not show this. |
 | `attempt.output` | Live output chunks (`await attempt.output.write(b'...')`, 1 to 65,536 bytes each). |
 | `attempt.publish(value_decl, value)` | Publish a named value that readers see (see below). |
@@ -259,15 +269,17 @@ async def send_charge_once(app: AsyncHorsies, order_id: str) -> str:
 
 - While the run is open, and for `keep` after it ends, the same request gives the existing run with `already_sent=True`.
   Another request with the same key gives `KeyConflict`. `Once.forever(key)` keeps the key with no end.
-- A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition, and
-  the repaired same call answers `Sent(run, already_sent=False)`.
+- A key belongs to one definition name. A request is the input and the options (delay, deadline, priority, retention, queue): another option under the key is another request. Give a delay or a deadline as a `timedelta`, not as a `datetime` that the code computes again.
+- A repeat that the library makes inside one call, after a lost reply, is the same call with the same run id: it answers
+  `Sent(run, already_sent=False)`.
 - A lost reply of a keyed send is repaired by the same call again.
 - `app.run_for_key(task, 'key-text')` reads the run that a key names.
 
 ### Batches
 
 `app.send_batch(task, [SendItem(...), ...])` writes 1 to 1,000 runs in one transaction. `send_batch_keyed` takes `KeyedSendItem`.
-The outcome is `BatchSent(answers)` with one `Sent` per item, in input order, or one `NotSent` for the whole batch.
+The outcome is `BatchSent(answers)` with one `Sent` per item, in input order, or one `NotSent` for the whole batch: a batch commits every item or none.
+These reasons name the item (`item`, from 0) that stopped the batch: `BatchItemRefused(cause=)`, `BatchItemKeyConflict(existing=)` (the run that the key names) and `BatchItemRunLimitFull(limit=)`.
 
 ## Wait and read
 
@@ -300,6 +312,8 @@ async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receip
 - `StillOpen(state)` means `max_wait` passed. It is not a failure.
 - Do not wait inside a task body. `attempt.app` has no waits.
 - Reads: `app.state(run)`, `app.input(run)`, `app.attempts(run)`. See `monitoring.md`.
+- A stored id: `TaskRunId.parse(text)` gives `Ok(id)` or `Err(InvalidCall)`, and `charge_card.ref(id)` makes the typed ref for `app.wait` and the reads.
+  `TaskRunRef.of_id(id)` is for a tool that has no definition: it leaves the values encoded.
 
 ## Lost replies
 
@@ -329,6 +343,7 @@ async def send_and_repair(app: AsyncHorsies, input: ChargeInput) -> str:
             return f'not sent: {other}'
 ```
 
+- While the database does not answer, `app.repeat` gives `MaybeSent` again: the first call may still have written the run. Call `app.repeat` again later.
 - `maybe.to_text()` stores the maybe. `charge_card.parse_lost_send(text)` reads it back, typed for `app.repeat`.
 - A body may return a failed outcome of a keyed call or a `Not...` outcome: the attempt then fails with `FAILED_OUTCOME_RETURNED`, and the retry policy decides.
   The `Maybe...` of an unkeyed call is not allowed there (a type error).

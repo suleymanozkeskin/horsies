@@ -216,7 +216,9 @@ python producer.py
 
 ## What the Graph Does When a Node Fails
 
-A failed or skipped dependency skips the nodes that wait for it. Only a node that waits for `node.ended()` tolerates a failed dependency. A node that reads `node.outcome()` must wait for `node.ended()`. Independent branches still run.
+A failed or skipped dependency skips the nodes that wait for it. Only a node that waits for `node.ended()` tolerates a failed dependency. A node that reads `node.outcome()` must wait for `node.ended()`.
+
+The other nodes run while `completes_when` can still hold. When a failure makes it impossible, the run ends: horsies asks the running attempts to stop and skips the nodes that did not start. In this example every node must complete, so one failed node ends the run. See [The End of the Run](/horsies/concepts/workflows/graphs/#the-end-of-the-run).
 
 `node.outcome()` gives a later node the outcome of a node: `Completed(value)`, a declared error, a system failure, a returned failed outcome (`NotCompleted(FailedOutcomeReturned)`), a cancel, a deadline, `NodeSkipped`, or `NodeNotEnded` when the node has not ended. `outcomes_of(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 

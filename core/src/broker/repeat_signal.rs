@@ -6,8 +6,9 @@
 //! answers the first copy when the first call committed, and applies the exact
 //! request now when it did not. A signal has no id window that closes (its row
 //! lives in the receiving run's leaf), so no repeat of a signal answers that
-//! the first call did not commit or that it is unknowable: a run that retention
-//! dropped is the refusal `RunDroppedByRetention` of the send.
+//! the first call did not commit. Retention drops the row with the run: the
+//! probe then ends with `RunDroppedByRetention`, which says nothing about the
+//! first call.
 
 #![deny(
     clippy::too_many_lines,
@@ -79,9 +80,13 @@ pub struct SignalOrStartRepaired {
 /// the exact request applies now, or the key's run refuses it. The repeat
 /// skips the clock skew check of the new run id, which exists already.
 ///
-/// Limit: a first call that signaled the run of the key is not found after
-/// that run ended and the key moved to a later run, because no stored fact
-/// names the run that it signaled. The repeat then acts on the later run.
+/// The copies of one `prepared` value and of its clones share the run that they
+/// signaled, so the repeat inside one call finds it also when that run ended and
+/// the key moved to a later run.
+///
+/// Limit: the first call of another value (a call that was read from its text)
+/// is not found then, because no stored fact names the run that it signaled.
+/// The repeat then acts on the later run.
 ///
 /// Errors: [`SignalOrStartError`] as the call.
 pub async fn repeat_signal_or_start(

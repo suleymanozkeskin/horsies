@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import doc_texts  # noqa: E402
 import app_bodies  # noqa: E402
 import gen_class_from_stub as gen  # noqa: E402
 
@@ -78,6 +79,8 @@ def main(argv: list[str]) -> int:
         print(f'gen_app_calls: no blocking body for {missing}', file=sys.stderr)
         return 2
     (package / '_blocking_calls.py').write_text(to_blocking_prelude() + '\n\n' + blocking + '\n' + app_bodies.BLOCKING_EPILOGUE)
+    for name in ('_app_calls.py', '_blocking_calls.py'):
+        doc_texts.apply_texts(package / name, stubs)
     return 0
 
 

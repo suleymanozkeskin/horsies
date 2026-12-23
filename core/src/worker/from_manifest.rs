@@ -34,8 +34,9 @@
 //! poll), the recovery turn (the reaper, the expiry, deadline, arrival,
 //! grow and idle key passes, the partition maintenance, the relay of the
 //! held commands of the horsies database, the change-waiter pass), the
-//! registry refresh (the takeover of the registry rows of dead
-//! registrants), the relay of the held commands at each relay notice, the
+//! registry refresh (the newest live worker writes its declaration again when
+//! the last writer of the registry is gone), the relay of the held commands
+//! at each relay notice, the
 //! relays of the separate app databases and, when the manifest asks for
 //! it, the scheduler. After a reconnect of the listener the claim loop
 //! releases the wake-ups that the worker claimed and holds nowhere. The graceful stop releases the begun wake-ups that no seat
@@ -58,11 +59,13 @@
 
 mod attempt_confirmations;
 mod boot;
+#[cfg(test)]
+mod changed_mode_tests;
 mod handler_child_boot;
 #[cfg(test)]
 mod handler_child_served_tests;
 pub use handler_child_boot::HandlerChildEnd;
-mod child_exits;
+pub(crate) mod child_exits;
 #[cfg(test)]
 mod children_failure_tests;
 #[cfg(test)]
@@ -79,18 +82,27 @@ mod death_span_tests;
 #[cfg(test)]
 mod drain_tests;
 #[cfg(test)]
+mod engine_failure_tests;
+#[cfg(test)]
 mod exit_tests;
 mod feed_sequencer;
 #[cfg(test)]
 mod feed_sequencer_tests;
 #[cfg(test)]
 mod forget_hold;
+mod freed_seats;
 #[cfg(test)]
 mod fresh_child_tests;
 #[cfg(test)]
 mod host_tests;
 #[cfg(test)]
+mod isolated_timeout_tests;
+#[cfg(test)]
 mod killed_span_tests;
+#[cfg(test)]
+mod left_call_tests;
+#[cfg(test)]
+mod locked_run_tests;
 #[cfg(test)]
 pub(crate) mod loop_tasks;
 #[cfg(test)]
@@ -104,6 +116,8 @@ mod notices;
 mod ops_drain_tests;
 #[cfg(test)]
 mod own_stop_served_tests;
+#[cfg(test)]
+pub(crate) mod parity_worker;
 mod registry_refresh;
 #[cfg(test)]
 mod registry_refresh_tests;
@@ -125,9 +139,17 @@ mod serve_tests;
 mod services;
 #[cfg(test)]
 mod settle_call_site_tests;
+#[cfg(test)]
+mod site_walk;
 mod snapshots;
+#[cfg(test)]
+mod step_pool_tests;
+mod step_rest;
+#[cfg(test)]
+mod step_stop_tests;
 #[cfg(all(test, feature = "metrics-endpoint"))]
 mod steps_metric_tests;
+mod stop_grace;
 mod supervision;
 #[cfg(test)]
 mod supervision_tests;
@@ -148,10 +170,13 @@ mod worker_telemetry;
 mod workflows;
 
 pub use notices::HeldCommandRelayEnd;
+pub(crate) use serve::log_settlement;
 pub use services::{AppOutboxRelaysEnd, StartRelaysRefused};
 #[cfg(test)]
 pub(crate) use supervision::LoopFault;
 pub use supervision::{ServiceLoop, ServiceLoopCause, ServiceLoopDeath};
+#[cfg(test)]
+pub(crate) use test_child::parity_app;
 pub use wake_ups::UnhostedWakeUps;
 
 use std::sync::Arc;
@@ -192,8 +217,8 @@ use crate::worker::worker::CoordinatorStopped;
 use crate::worker_manifest::WorkerManifest;
 use crate::workflow_engine::wake_up::WakeUpPolicyError;
 
-/// The log target of the boot step records.
-pub const WORKER_BOOT: &str = "horsies::worker::boot";
+/// The log target of the boot step records: the worker logger of the clients.
+pub const WORKER_BOOT: &str = "horsies.worker";
 
 /// The app's definitions that a worker registers, besides its served
 /// queues and its process: the registration input. The client bridges
@@ -442,6 +467,8 @@ pub(crate) struct WorkerBootReport {
 /// The step during which a stop ended the boot.
 #[derive(Debug)]
 pub enum StoppedDuringBoot {
+    /// The stop came during a connect: its connections are closed.
+    DatabaseConnect,
     /// The stop came during a wait between two connects: no connection was
     /// open. `last` is the cause of the last connect.
     DatabaseStart { last: ProcessConnectError },
@@ -485,10 +512,12 @@ pub enum WorkerRunEnd {
     StoppedDuringBoot(StoppedDuringBoot),
     /// The worker served, then stopped.
     Stopped(WorkerStopped),
-    /// A service loop of the worker died while it served ([`ServiceLoop`]):
-    /// the worker stopped gracefully, as for any stop, and `death` names the
-    /// first loop that died and why. The process supervisor restarts the
-    /// process; the error form is [`ServiceLoopDeath::into_error`].
+    /// A service of the worker died ([`ServiceLoop`]): a loop ended or
+    /// panicked while the worker served, or a task that settles an end
+    /// panicked. The worker stopped gracefully, as for any stop, and `death`
+    /// names the first service that died and why. The process supervisor
+    /// restarts the process; the error form is
+    /// [`ServiceLoopDeath::into_error`].
     ServiceLoopDied {
         death: ServiceLoopDeath,
         stopped: WorkerStopped,
@@ -527,8 +556,9 @@ pub enum WorkerRunEnd {
 /// - `Ok(`[`WorkerRunEnd::StoppedDuringBoot`]`)`: the stop came before the
 ///   worker served.
 /// - `Ok(`[`WorkerRunEnd::ServiceLoopDied`]`)`: a service loop ended or
-///   panicked while the worker served; the worker stopped gracefully, and
-///   the end names the first loop that died.
+///   panicked while the worker served, or a task that settles an end
+///   panicked; the worker stopped gracefully, and the end names the first
+///   service that died.
 /// - `Ok(`[`WorkerRunEnd::ChildrenFailed`]`)`: the children could not serve
 ///   on: no replacement child can start, or a late kind of child is over its
 ///   memory limit. The worker stopped gracefully; the end names the cause.

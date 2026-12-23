@@ -260,7 +260,7 @@ impl BrokerError {
             | Self::InvalidStatus(_)
             | Self::InvalidExecutionClass(_)
             | Self::TerminalizationContract(_)
-            | Self::HistoryReadContract(_)
+            | Self::ReadContract(_)
             | Self::ClaimContract(_)
             | Self::EndingCauseMissing { .. }
             | Self::RowDecode(_) => FailureCause::ContractViolation,
@@ -300,7 +300,7 @@ impl HistoryError {
     pub fn failure_cause(&self) -> FailureCause {
         match self {
             Self::Statement(failure) => failure.failure_cause(),
-            Self::RowDecode(_) | Self::Contract(_) => FailureCause::ContractViolation,
+            Self::RowDecode(_) | Self::ReadContract(_) => FailureCause::ContractViolation,
             Self::LeafLockNotHeld => FailureCause::PreconditionFailed,
         }
     }
@@ -316,6 +316,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::broker::contract_breach::ContractBreach;
     use crate::db::{AbortedBy, CancelRequestOutcome};
 
     #[test]
@@ -344,9 +345,16 @@ mod tests {
 
     #[test]
     fn a_broken_row_contract_is_a_contract_violation() {
-        let error = BrokerError::ClaimContract("ordinality 3 has no answer".to_owned());
-        assert_eq!(error.failure_cause(), FailureCause::ContractViolation);
-        assert!(!error.is_retryable());
+        let breach =
+            || ContractBreach::impossible("the release of workflow run 8", "it answered no row");
+        for error in [
+            BrokerError::ReadContract(breach()),
+            BrokerError::ClaimContract(breach()),
+            BrokerError::TerminalizationContract(breach()),
+        ] {
+            assert_eq!(error.failure_cause(), FailureCause::ContractViolation);
+            assert!(!error.is_retryable());
+        }
     }
 
     #[test]

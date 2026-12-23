@@ -6,13 +6,13 @@
 //! attempt through the production engine, and only the body between the begin
 //! and the end is the test's own.
 //!
-//! A stand-in of a queued task gets the [`AttemptHandle`] of its attempt, so
-//! it can write output and publish values as the real body does. A stand-in
-//! of a database step is the host trait [`DatabaseStepBody`]: the runtime
-//! wraps each database step of the app ([`OverridableDatabaseStep`]) and asks
-//! the table of stand-ins first. A workflow that runs a queued task as an
-//! inline step runs its stand-in too: the runtime wraps each task body of the
-//! app in the same way ([`overridable_task`]).
+//! The runtime wraps each registered body of the app, and the wrapper asks the
+//! table of stand-ins first: [`overridable_task`] for a task,
+//! [`OverridableDatabaseStep`] for a database step. So a stand-in of a task
+//! runs where its registered body runs, on the seat of an attempt or as an
+//! inline step of a workflow. It has the timeout, the stop request and the
+//! grace of that body, and it gets the [`AttemptHandle`] of its attempt, so it
+//! can write output and publish values.
 
 #![deny(
     clippy::too_many_lines,
@@ -28,6 +28,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use tokio::runtime::Handle;
 use uuid::Uuid;
 
 use crate::catalog::BuiltInCode;
@@ -35,13 +36,15 @@ use crate::client::AttemptHandle;
 use crate::core::codec::JsonText;
 use crate::core::task::lineage::{AttemptOrigin, RerunEpoch, RootOrigin};
 use crate::core::task::{
-    AsyncTaskFn, AttemptPlace, BlockingTaskFn, BuiltInTaskCode, FencingToken, RawTaskResult,
-    RegisteredTask, ResultBlocks, TaskAttempt, TaskError, TestRunPlace,
+    AsyncTaskFn, AttemptPlace, BlockingTaskFn, BuiltInTaskCode, FencingToken, OperationalCode,
+    RawTaskResult, RegisteredTask, ResultBlocks, TaskAttempt, TaskError, TestRunPlace,
 };
 use crate::events::AttemptNumber;
-use crate::host::{current_attempt, DatabaseStepBody, DatabaseStepFuture};
+use crate::host::{current_attempt, with_blocking_attempt, DatabaseStepBody, DatabaseStepFuture};
 use crate::refusal::RunId;
-use crate::worker::executor::child_host::run_task_attempt;
+use crate::worker::executor::child_host::{
+    run_cancel_signal, run_task_attempt, with_blocking_inline_step_scope,
+};
 use crate::workflow_engine::durable::database_step::{DatabaseStepBodyError, DatabaseStepTx};
 
 /// What a stand-in body sees of its attempt.
@@ -83,6 +86,13 @@ impl AttemptView {
             .ok()
             .and_then(|number| AttemptNumber::try_from(number).ok())
             .expect("the claimed attempt number is inside its bound")
+    }
+
+    /// The fencing token of the attempt: the token that the registered body
+    /// of the same attempt reads. It grows across the retries and the reruns
+    /// of one chain.
+    pub fn fencing_token(&self) -> FencingToken {
+        FencingToken::new(self.operation_key, self.rerun_epoch, self.attempt_number())
     }
 
     /// The attempt of a run whose body starts now with `input`: the facts of
@@ -131,13 +141,6 @@ impl AttemptView {
             operation_key: attempt.fencing_token().operation_chain_root(),
         }
     }
-
-    /// The fencing token of the attempt: the token that the registered body
-    /// of the same attempt reads. It grows across the retries and the reruns
-    /// of one chain.
-    pub fn fencing_token(&self) -> FencingToken {
-        FencingToken::new(self.operation_key, self.rerun_epoch, self.attempt_number())
-    }
 }
 
 /// The declared failure of a stand-in body.
@@ -165,8 +168,7 @@ pub type StandInFuture = Pin<Box<dyn Future<Output = StandInResult> + Send>>;
 /// An async stand-in body.
 pub type AsyncStandIn = Arc<dyn Fn(AttemptHandle, AttemptView) -> StandInFuture + Send + Sync>;
 
-/// A blocking stand-in body: the runtime runs it on a thread of the
-/// blocking pool.
+/// A blocking stand-in body: it runs on a thread that it may block.
 pub type BlockingStandIn = Arc<dyn Fn(AttemptHandle, AttemptView) -> StandInResult + Send + Sync>;
 
 /// A stand-in body of a database step: the host trait of the registered body.
@@ -179,74 +181,18 @@ pub(crate) enum TaskStandIn {
     Blocking(BlockingStandIn),
 }
 
-/// The stand-in bodies of a runtime, by task name. A later registration
-/// of a name replaces the earlier one.
-#[derive(Clone, Default)]
-pub struct StandIns {
-    tasks: Arc<Mutex<HashMap<String, TaskStandIn>>>,
-    database_steps: Arc<Mutex<HashMap<String, DatabaseStepStandIn>>>,
-}
-
-fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
-    // A poisoned lock means a panic while it was held; the map is still a
-    // valid value.
-    mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl StandIns {
-    /// No stand-in.
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    /// Runs `body` in place of the body of the async task `task_name`.
-    pub fn set_async(&self, task_name: &str, body: AsyncStandIn) {
-        let _replaced = locked(&self.tasks).insert(task_name.to_owned(), TaskStandIn::Async(body));
-    }
-
-    /// Runs `body` in place of the body of the blocking task `task_name`.
-    pub fn set_blocking(&self, task_name: &str, body: BlockingStandIn) {
-        let _replaced =
-            locked(&self.tasks).insert(task_name.to_owned(), TaskStandIn::Blocking(body));
-    }
-
-    /// Runs `body` in place of the body of the database step `task_name`.
-    pub fn set_database_step(&self, task_name: &str, body: DatabaseStepStandIn) {
-        let _replaced = locked(&self.database_steps).insert(task_name.to_owned(), body);
-    }
-
-    /// The stand-in of the queued task `task_name`, when a test set one.
-    pub(crate) fn task(&self, task_name: &str) -> Option<TaskStandIn> {
-        locked(&self.tasks).get(task_name).cloned()
-    }
-
-    fn database_step(&self, task_name: &str) -> Option<DatabaseStepStandIn> {
-        locked(&self.database_steps).get(task_name).cloned()
-    }
-}
-
-/// Runs a stand-in body: an async body on this task, a blocking body on a
-/// thread of the blocking pool.
-pub(crate) async fn run_stand_in(
-    stand_in: TaskStandIn,
-    handle: AttemptHandle,
-    view: AttemptView,
-) -> StandInResult {
-    match stand_in {
-        TaskStandIn::Async(body) => body(handle, view).await,
-        TaskStandIn::Blocking(body) => {
-            match tokio::task::spawn_blocking(move || body(handle, view)).await {
-                Ok(result) => result,
-                Err(joined) => std::panic::resume_unwind(joined.into_panic()),
-            }
-        }
-    }
-}
-
-/// The body of the queued task `task_name` where a workflow runs the task as
-/// an inline step: the stand-in of the test when it set one, else
-/// `registered`. A queued attempt takes its stand-in before its registered
-/// body, so it meets none here.
+/// The body of the task `task_name` in a test runtime: the stand-in of the
+/// test when it set one, else `registered`. It has the form of `registered`,
+/// so it runs on the same seat.
+///
+/// A test may put a stand-in of one form in the place of a body of the other
+/// form. An async body waits for a blocking stand-in on another thread, and a
+/// blocking body runs an async stand-in on its own thread, with the tokio
+/// runtime of the caller of this function.
+///
+/// # Panics
+///
+/// Outside a tokio runtime.
 pub(crate) fn overridable_task(
     task_name: &str,
     registered: &RegisteredTask,
@@ -266,6 +212,7 @@ pub(crate) fn overridable_task(
                 task_name: task_name.to_owned(),
                 registered: task,
                 stand_ins: stand_ins.clone(),
+                runtime: Handle::current(),
             }),
             metadata,
         },
@@ -300,7 +247,10 @@ impl AsyncTaskFn for OverridableAsyncTask {
         let input = args.to_vec();
         Box::pin(async move {
             let (handle, view) = attempt_in_scope(&self.task_name, input);
-            raw_result_of(run_stand_in(stand_in, handle, view).await)
+            match stand_in {
+                TaskStandIn::Async(body) => raw_result_of(body(handle, view).await),
+                TaskStandIn::Blocking(body) => on_another_thread(body, handle, view).await,
+            }
         })
     }
 }
@@ -310,6 +260,8 @@ struct OverridableBlockingTask {
     task_name: String,
     registered: Arc<dyn BlockingTaskFn>,
     stand_ins: StandIns,
+    /// The runtime of the test: the thread of a seat belongs to none.
+    runtime: Handle,
 }
 
 impl BlockingTaskFn for OverridableBlockingTask {
@@ -320,11 +272,36 @@ impl BlockingTaskFn for OverridableBlockingTask {
         let (handle, view) = attempt_in_scope(&self.task_name, args.to_vec());
         raw_result_of(match stand_in {
             TaskStandIn::Blocking(body) => body(handle, view),
-            // This is a thread of the blocking pool: it may wait for the runtime.
-            TaskStandIn::Async(body) => {
-                tokio::runtime::Handle::current().block_on(body(handle, view))
-            }
+            TaskStandIn::Async(body) => self.runtime.block_on(body(handle, view)),
         })
+    }
+}
+
+/// Runs the blocking stand-in `body` of an async body: on a thread of the
+/// blocking pool, in the scope of the calling body, which waits for it.
+///
+/// # Panics
+///
+/// With the panic of `body`.
+async fn on_another_thread(
+    body: BlockingStandIn,
+    handle: AttemptHandle,
+    view: AttemptView,
+) -> RawTaskResult {
+    let attempt = run_task_attempt().expect("a body runs in the scope of its run");
+    let signal = run_cancel_signal().expect("a body runs in the scope of its run");
+    let thread = tokio::task::spawn_blocking(move || {
+        with_blocking_inline_step_scope(attempt, signal, || {
+            with_blocking_attempt(handle.clone(), || body(handle, view))
+        })
+    });
+    match thread.await.map_err(tokio::task::JoinError::try_into_panic) {
+        Ok(result) => raw_result_of(result),
+        Err(Ok(panic)) => std::panic::resume_unwind(panic),
+        Err(Err(not_run)) => RawTaskResult::Err(TaskError::built_in(
+            OperationalCode::UnhandledException,
+            format!("the thread of a blocking stand-in ended with no result: {not_run}"),
+        )),
     }
 }
 
@@ -374,6 +351,52 @@ fn task_error_of(failure: StandInFailure) -> TaskError {
         },
         Ok(Err(refused)) => mismatch(format!("the error data is not strict JSON: {refused}")),
         Err(refused) => mismatch(format!("the error data is not UTF-8: {refused}")),
+    }
+}
+
+/// The stand-in bodies of a runtime, by task name. A later registration
+/// of a name replaces the earlier one.
+#[derive(Clone, Default)]
+pub struct StandIns {
+    tasks: Arc<Mutex<HashMap<String, TaskStandIn>>>,
+    database_steps: Arc<Mutex<HashMap<String, DatabaseStepStandIn>>>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    // A poisoned lock means a panic while it was held; the map is still a
+    // valid value.
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl StandIns {
+    /// No stand-in.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Runs `body` in place of the body of the async task `task_name`.
+    pub fn set_async(&self, task_name: &str, body: AsyncStandIn) {
+        let _replaced = locked(&self.tasks).insert(task_name.to_owned(), TaskStandIn::Async(body));
+    }
+
+    /// Runs `body` in place of the body of the blocking task `task_name`.
+    pub fn set_blocking(&self, task_name: &str, body: BlockingStandIn) {
+        let _replaced =
+            locked(&self.tasks).insert(task_name.to_owned(), TaskStandIn::Blocking(body));
+    }
+
+    /// Runs `body` in place of the body of the database step `task_name`.
+    pub fn set_database_step(&self, task_name: &str, body: DatabaseStepStandIn) {
+        let _replaced = locked(&self.database_steps).insert(task_name.to_owned(), body);
+    }
+
+    /// The stand-in of the queued task `task_name`, when a test set one.
+    pub(crate) fn task(&self, task_name: &str) -> Option<TaskStandIn> {
+        locked(&self.tasks).get(task_name).cloned()
+    }
+
+    fn database_step(&self, task_name: &str) -> Option<DatabaseStepStandIn> {
+        locked(&self.database_steps).get(task_name).cloned()
     }
 }
 

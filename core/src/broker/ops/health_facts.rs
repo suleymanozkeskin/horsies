@@ -30,7 +30,7 @@ use crate::broker::ops::database_time::read_database_time;
 use crate::core::history::errors::HistoryError;
 use crate::core::history::periods::uuid_utc_datetime;
 use crate::core::history::purge::{
-    read_leaf_horizon, read_pinned_ranges, LeafHorizon, PinnedRange,
+    read_leaf_horizon, read_pinned_ranges, LeafHorizon, PinnedRange, ReadyPartitions,
 };
 use crate::db::{CorePool, StatementFailure};
 use crate::feed::health::{
@@ -203,13 +203,23 @@ fn pinned_facts(pinned: &[PinnedRange], oldest_open_run: OldestOpenRun) -> Pinne
     }
 }
 
+/// The horizon of each class. A period class needs `ranges_required` ranges
+/// ahead. A forever class needs its permanent partitions: one range that never
+/// ends.
 fn horizon_facts(horizon: &[LeafHorizon], ranges_required: u32) -> Vec<ClassHorizonFacts> {
     horizon
         .iter()
-        .map(|class| ClassHorizonFacts {
-            retention_class_id: class.retention_class_id,
-            ranges_ahead: class.ranges_ahead,
-            ranges_required,
+        .map(|class| {
+            let (ranges_ahead, ranges_required) = match class.ready {
+                ReadyPartitions::RangesAhead(ahead) => (ahead, ranges_required),
+                ReadyPartitions::Permanent => (1, 1),
+                ReadyPartitions::PermanentMissing(_) => (0, 1),
+            };
+            ClassHorizonFacts {
+                retention_class_id: class.retention_class_id,
+                ranges_ahead,
+                ranges_required,
+            }
         })
         .collect()
 }

@@ -6,7 +6,8 @@ A row is one `const` or `static` item of non-test code whose initializer holds a
 `yes` when `crossclient/bounds.toml` lists the constant as a use of a bound. This is a listing: it does not fail. The
 Rust check that fails on an unregistered bound is a later package.
 
-Columns: file, line, name, type, initializer, registered.
+Columns: file, name, type, initializer, registered. The rows are sorted, and a row holds no line number: an edit that only
+moves a constant leaves the listing as it is.
 """
 
 from __future__ import annotations
@@ -35,23 +36,23 @@ def registered_uses() -> set[tuple[str, str]]:
 
 def main() -> int:
     registered = registered_uses()
-    rows: list[tuple[str, int, str, str, str, str]] = []
+    rows: list[tuple[str, str, str, str, str]] = []
     for root in ROOTS:
         for path in sorted((REPOSITORY_ROOT / root).rglob('*.rs')):
             if is_test_file(path):
                 continue
             relative = path.relative_to(REPOSITORY_ROOT).as_posix()
-            for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), start=1):
+            for line in path.read_text(encoding='utf-8').splitlines():
                 if TEST_MARKER.match(line):
                     break
                 match = CONSTANT.match(line)
                 if match is None or not HAS_NUMBER.search(match.group(3)):
                     continue
                 name, kind, initializer = match.group(1), match.group(2), match.group(3)
-                rows.append((relative, number, name, kind, initializer, 'yes' if (relative, name) in registered else 'no'))
-    sys.stdout.write('file\tline\tname\ttype\tinitializer\tregistered\n')
-    for row in rows:
-        sys.stdout.write('\t'.join(str(cell) for cell in row) + '\n')
+                rows.append((relative, name, kind, initializer, 'yes' if (relative, name) in registered else 'no'))
+    sys.stdout.write('file\tname\ttype\tinitializer\tregistered\n')
+    for row in sorted(rows):
+        sys.stdout.write('\t'.join(row) + '\n')
     return 0
 
 

@@ -47,6 +47,9 @@ use crate::refusal::{
 pub enum RelayOutcome {
     /// The parent ran the call: its answer or the refusal of the operation.
     Reply(WireReply),
+    /// The metadata and the values of this call do not fit one frame. Nothing
+    /// was sent, and the parent does not know of the call.
+    DoesNotFitAFrame(WireCall),
     /// The parent could not run the call and logged why.
     ParentDefect,
     /// The link ended before the reply came: the process is ending.
@@ -291,7 +294,7 @@ impl AttemptHandle {
             AttemptTransport::Direct { .. } => self.run_here(op).await,
             AttemptTransport::Relay(link) => {
                 let RelayedCall { call, read } = op.relayed_call();
-                read(relayed_reply(link, call).await)
+                read(relayed_reply(link, call, ClientFamily::Rust).await)
             }
         }
     }
@@ -313,7 +316,8 @@ impl AttemptHandle {
         match &self.transport {
             AttemptTransport::Direct { .. } => run_app_here::<O>(self, request).await,
             AttemptTransport::Relay(link) => {
-                let reply = relayed_reply(link, wire_call_of::<O>(&request)).await;
+                let call = wire_call_of::<O>(&request);
+                let reply = relayed_reply(link, call, ClientFamily::Rust).await;
                 read_reply::<O::Answer>(reply)
             }
         }
@@ -366,20 +370,25 @@ impl AttemptHandle {
     /// payload.
     ///
     /// On a relayed attempt the parent reads and runs the call, so `family`
-    /// is the family of the parent: the call carries it in neither frame.
+    /// is the family of the parent: the call carries it in neither frame. A
+    /// call that does not fit a frame is refused here, for `family` too.
     pub async fn run_wire(&self, call: WireCall, family: ClientFamily) -> WireReply {
         match &self.transport {
             AttemptTransport::Direct { .. } => run_attempt_wire(call, self, family).await,
-            AttemptTransport::Relay(link) => relayed_reply(link, call).await,
+            AttemptTransport::Relay(link) => relayed_reply(link, call, family).await,
         }
     }
 }
 
-/// The reply of the worker parent to `call`. A call that the parent could not
-/// run, and a link that ended, are defects.
-async fn relayed_reply(link: &RelayLink, call: WireCall) -> WireReply {
+/// The reply to `call`: the one of the worker parent, or the refusal for the
+/// client family `family` of a call that does not fit a frame. A call that the
+/// parent could not run, and a link that ended, are defects.
+async fn relayed_reply(link: &RelayLink, call: WireCall, family: ClientFamily) -> WireReply {
     match link.calls.call(call).await {
         RelayOutcome::Reply(reply) => reply,
+        RelayOutcome::DoesNotFitAFrame(call) => {
+            crate::operations::wire::families::attempts::refuse_large_call(&call, family)
+        }
         RelayOutcome::ParentDefect => raise_relay_defect(ContractDefect::RelayedCallFailedInParent),
         RelayOutcome::LinkEnded => raise_relay_defect(ContractDefect::RelayLinkEnded),
     }

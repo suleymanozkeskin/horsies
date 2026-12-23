@@ -100,6 +100,7 @@ closed_choice!(
         HealthCheckName::FeedSequencerLag => "FEED_SEQUENCER_LAG",
         HealthCheckName::PinnedRanges => "PINNED_RANGES",
         HealthCheckName::EndingRuns => "ENDING_RUNS",
+        HealthCheckName::UnservedRoutes => "UNSERVED_ROUTES",
     }
 );
 

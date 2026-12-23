@@ -56,7 +56,7 @@ The core worker of each worker process records them. Its metrics endpoint (the m
 | [`horsies.end_path.retries`](#horsiesend_pathretries) | `horsies_end_path_retries_total` | counter | `cause` |
 | [`horsies.end_path.held_bytes`](#horsiesend_pathheld_bytes) | `horsies_end_path_held_bytes` | gauge | none |
 | [`horsies.end_path.held_ends`](#horsiesend_pathheld_ends) | `horsies_end_path_held_ends` | gauge | none |
-| [`horsies.end_path.held_ends.refused`](#horsiesend_pathheld_endsrefused) | `horsies_end_path_held_ends_refused_total` | counter | `bound` |
+| [`horsies.end_path.held_ends.refused`](#horsiesend_pathheld_endsrefused) | `horsies_end_path_held_ends_refused_total` | counter | none |
 | [`horsies.end_path.span_ended`](#horsiesend_pathspan_ended) | `horsies_end_path_span_ended_total` | counter | none |
 | [`horsies.recovery.rows`](#horsiesrecoveryrows) | `horsies_recovery_rows_total` | counter | `action` |
 | [`horsies.recovery.pass.failures`](#horsiesrecoverypassfailures) | `horsies_recovery_pass_failures_total` | counter | `step` |
@@ -240,7 +240,7 @@ End writes of attempts and of wake-ups that were sent again, by cause: a send th
 
 ### horsies.end_path.held_bytes
 
-Bytes of attempt ends and wake-up ends that the worker holds while their writes run, at most the byte bound of its held end store.
+Bytes of attempt ends and wake-up ends that the worker holds while their writes run. The ends among them that wait for a resend take at most the byte bound of its held end store.
 
 | Item | Value |
 | ---- | ----- |
@@ -253,7 +253,7 @@ No labels: one series.
 
 ### horsies.end_path.held_ends
 
-Attempt ends and wake-up ends that the worker holds while their writes run, at most the count bound of its held end store.
+Attempt ends and wake-up ends that the worker holds while their writes run. The worker claims no more while they are as many as its seats.
 
 | Item | Value |
 | ---- | ----- |
@@ -266,18 +266,16 @@ No labels: one series.
 
 ### horsies.end_path.held_ends.refused
 
-Ends that the held end store refused because a bound was reached, by bound. The worker stops by the liveness rule and recovery writes the rows.
+Ends whose send failed and that the held end store did not keep for a resend because the byte bound of the store was reached. The worker stops by the liveness rule and recovery writes the rows.
 
 | Item | Value |
 | ---- | ----- |
 | Prometheus name | `horsies_end_path_held_ends_refused_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 2 |
+| Series | At most 1 |
 
-| Label and attribute | Values |
-| ------------------- | ------ |
-| `bound` / `horsies.end_path.bound` | `count`, `bytes` |
+No labels: one series.
 
 ### horsies.end_path.span_ended
 
@@ -654,11 +652,11 @@ Workflow runs that were quarantined, by reason, counted by the worker whose sequ
 | Prometheus name | `horsies_workflow_quarantines_total` |
 | Kind | counter |
 | Unit | `1` (a count) |
-| Series | At most 15 |
+| Series | At most 16 |
 
 | Label and attribute | Values |
 | ------------------- | ------ |
-| `reason` / `horsies.reason` | `WORKFLOW_CODE_RAISED`, `JOURNAL_MISMATCH`, `STEP_INPUT_CHANGED`, `WAKE_UP_CRASH_LIMIT_REACHED`, `STEP_NOT_IN_DEFINITIONS`, `SENT_RUN_NOT_IN_DEFINITIONS`, `OBSERVED_RUN_NOT_IN_DEFINITIONS`, `SEGMENT_FULL`, `RECORD_UNREADABLE`, `GRAPH_BUILD_REFUSED`, `WAKE_UP_END_NOT_RECORDED`, `END_HOOK_TARGET_NOT_IN_DEFINITIONS`, `NEW_SEGMENT_VERSION_NOT_REGISTERED`, `DURABLE_SUSPEND_SWALLOWED`, `STEP_START_DEPLOYMENT_PROBLEM` |
+| `reason` / `horsies.reason` | `WORKFLOW_CODE_RAISED`, `JOURNAL_MISMATCH`, `STEP_INPUT_CHANGED`, `WAKE_UP_CRASH_LIMIT_REACHED`, `STEP_NOT_IN_DEFINITIONS`, `SENT_RUN_NOT_IN_DEFINITIONS`, `OBSERVED_RUN_NOT_IN_DEFINITIONS`, `SEGMENT_FULL`, `RECORD_UNREADABLE`, `GRAPH_BUILD_REFUSED`, `WAKE_UP_END_NOT_RECORDED`, `END_HOOK_TARGET_NOT_IN_DEFINITIONS`, `NEW_SEGMENT_VERSION_NOT_REGISTERED`, `DURABLE_SUSPEND_SWALLOWED`, `STEP_START_DEPLOYMENT_PROBLEM`, `DATABASE_STATEMENT_REFUSED` |
 
 ### horsies.workflow.hooks.started
 
@@ -946,7 +944,7 @@ Age of the oldest due WAITING task, by queue and execution class.
 
 ### horsies.workflow.wake_ups.waiting
 
-Workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000.
+Due workflow wake-ups that wait to be claimed, by queue and execution class; the count stops at 100000. A run that sleeps has no due wake-up.
 
 | Item | Value |
 | ---- | ----- |
@@ -1034,7 +1032,7 @@ Seats of the live workers that hold a task or a workflow wake-up, by execution c
 
 ### horsies.fleet.unserved_classes
 
-1 for each queue and execution class with WAITING tasks or due workflow wake-ups and no live worker that serves it.
+1 for each queue and execution class with a due WAITING task or a due workflow wake-up that no live worker can claim, 0 when one can. A worker with every seat down or with a drain request claims nothing.
 
 | Item | Value |
 | ---- | ----- |
@@ -1124,7 +1122,7 @@ Database queries of the fleet collector that failed or passed their time limit, 
 
 ### horsies.fleet.query.failed
 
-1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from queue_tasks, wake_up_backlog and workers, and is 1 when one of them failed.
+1 when the last run of a query of the fleet collector failed or passed its time limit, 0 when it answered, by query. class_coverage is derived from oldest_waiting, wake_up_backlog and workers, and is 1 when one of them failed.
 
 | Item | Value |
 | ---- | ----- |

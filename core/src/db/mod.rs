@@ -54,6 +54,8 @@ mod server_writes;
 mod session_lock;
 mod statement;
 #[cfg(test)]
+pub(crate) mod statement_sites;
+#[cfg(test)]
 pub(crate) mod step_gate;
 mod tls;
 mod transaction;
@@ -96,9 +98,9 @@ pub use listener::{
     MAX_CHANNEL_NAME_BYTES, MAX_SUBSCRIPTIONS,
 };
 pub(crate) use payload::OversizedEvictions;
-pub(crate) use pool::LoopWork;
 #[cfg(test)]
 pub(crate) use pool::SCHEMA_CHANGE_STATEMENT_TIMEOUT_SQL;
+pub(crate) use pool::{CancelTarget, LateCancel, LoopWork};
 pub use pool::{
     CheckoutClass, ConnectionAge, CorePool, IdlePing, KeptOpen, PoolPlan, PoolRole, PoolSizing,
     PoolSizingError, PoolStatus, PooledConnection, Reserve, TapFeedOutcome,
@@ -110,7 +112,7 @@ pub use session_lock::{
     LockSession, LockStatement, SessionEnd, SessionLockFailure, SESSION_LOCK_RECONNECT_FIRST,
     SESSION_LOCK_RECONNECT_LIMIT, SESSION_LOCK_STATEMENT_BOUND,
 };
-pub(crate) use statement::starts_with_words;
+pub(crate) use statement::{starts_with_words, CountedFirstRows, FirstRows};
 pub use statement::{
     BoundStatement, CommandCount, CountedRows, ParameterBinder, ParameterType, SqlScript,
     StatementProtocol, TypedStatement, CANCEL_GRACE, CANCEL_REQUEST_BOUND,

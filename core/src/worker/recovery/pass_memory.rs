@@ -1,9 +1,12 @@
-//! What the recovery turns of one worker remember between passes.
+//! What the recovery turns and the purge turns of one worker remember between
+//! passes.
 //!
 //! The coordinator of a worker owns one [`ReaperPassMemory`] for its life. It
-//! holds the two things that a pass cannot read from the database: the
-//! observations of the death tracker, the instant of the last purge pass, and
-//! the failures in a row of each step.
+//! holds what a pass cannot read from the database: the observations of the
+//! death tracker, the instant of the last purge pass and where the purge of
+//! each range goes on, where the relay step goes on, and the failures in a row
+//! of each step. The purge loop of a worker owns one [`PurgeTurnMemory`] for its
+//! life.
 
 #![deny(
     clippy::too_many_lines,
@@ -16,8 +19,11 @@
 
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::core::history::purge::PurgePlaces;
 use crate::worker::recovery::failure_log::FailureStreaks;
 use crate::worker::recovery::owner_gone::OwnerDeathTracker;
+use crate::worker::relay::RelayWalk;
+use crate::workflow_engine::graph_shape_sweep::GraphShapeSweepPosition;
 
 /// A deadline tracked on both the monotonic clock and the wall clock.
 ///
@@ -83,20 +89,34 @@ impl PurgeCadence {
 pub struct ReaperPassMemory {
     /// The observed heartbeat counts of the peer workers.
     pub death_tracker: OwnerDeathTracker,
+    /// The graph shape after which the next sweep of the shapes goes on.
+    pub graph_shape_sweep: GraphShapeSweepPosition,
     /// When the purge step ran last.
     pub purge_cadence: PurgeCadence,
+    /// Where the purge of each range goes on.
+    pub purge_places: PurgePlaces,
+    /// Where the relay step goes on in the held commands.
+    pub(crate) relay_walk: RelayWalk,
     /// The failures in a row of each step, for the log cadence.
     pub failure_streaks: FailureStreaks,
 }
 
+impl Default for ReaperPassMemory {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl ReaperPassMemory {
-    /// A memory that observed nothing: the tracker declares a worker stalled
-    /// once its beat count stays unchanged for `death_span`, and the purge
+    /// A memory that observed nothing: no worker is stalled yet, and the purge
     /// step is due at the first pass.
-    pub fn new(death_span: Duration) -> Self {
+    pub fn new() -> Self {
         Self {
-            death_tracker: OwnerDeathTracker::new(death_span),
+            death_tracker: OwnerDeathTracker::new(),
+            graph_shape_sweep: GraphShapeSweepPosition::default(),
             purge_cadence: PurgeCadence::NeverRan,
+            purge_places: PurgePlaces::default(),
+            relay_walk: RelayWalk::default(),
             failure_streaks: FailureStreaks::default(),
         }
     }
@@ -116,6 +136,15 @@ impl ReaperPassMemory {
     }
 }
 
+/// The memory of the purge turns of one worker.
+#[derive(Debug, Clone, Default)]
+pub struct PurgeTurnMemory {
+    /// Where the purge of each range goes on.
+    pub places: PurgePlaces,
+    /// The failures in a row of the purge, for the log cadence.
+    pub failure_streaks: FailureStreaks,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -125,7 +154,7 @@ mod tests {
         let every = Duration::from_secs(60);
         let t0 = Instant::now();
         let w0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+        let mut memory = ReaperPassMemory::new();
         assert!(memory.purge_cadence.is_due_at(t0, w0, every));
         memory.record_purge_pass_at(t0, w0);
         assert!(!memory.purge_cadence.is_due_at(
@@ -143,7 +172,7 @@ mod tests {
         let every = Duration::from_secs(60);
         let t0 = Instant::now();
         let w0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+        let mut memory = ReaperPassMemory::new();
         memory.record_purge_pass_at(t0, w0);
         // Monotonic clock advanced by 5s, but host slept 120s on wall clock.
         assert!(memory.purge_cadence.is_due_at(
@@ -158,7 +187,7 @@ mod tests {
         let every = Duration::from_secs(60);
         let t0 = Instant::now();
         let w0 = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let mut memory = ReaperPassMemory::new(Duration::from_secs(30));
+        let mut memory = ReaperPassMemory::new();
         memory.record_purge_pass_at(t0, w0);
         // Wall clock jumped backwards by 1 hour: monotonic deadline still holds.
         let earlier_wall = w0 - Duration::from_secs(3_600);

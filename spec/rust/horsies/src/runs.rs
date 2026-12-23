@@ -98,11 +98,12 @@ pub struct EncodedValue {
 impl serde::Serialize for EncodedValue {}
 impl<'de> serde::Deserialize<'de> for EncodedValue {}
 
-/// The declared error's data existed and was erased by retention.
+/// The declared error's data existed and was erased: its codec key was destroyed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ErrorDataErased;
 
-/// The data of a declared error left encoded: no data, encoded data, or data erased by retention.
+/// The data of a declared error left encoded: no data, encoded data, or data erased because its codec key was
+/// destroyed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EncodedErrorData {
     NoData,
@@ -189,6 +190,7 @@ pub enum RefFact<T> {
 }
 
 impl<T> RefFact<T> {
+    /// The known value, or `None` when the ref does not carry it.
     pub fn known(self) -> Option<T> {
         unimplemented!("API design crate")
     }
@@ -712,6 +714,9 @@ pub enum QuarantineReason {
     SentRunNotInDefinitions,
     ObservedRunNotInDefinitions,
     SegmentFull,
+    /// A stored record of the run cannot be read, or does not decode into its declared type: the input of the run, a
+    /// step outcome, a signal payload, a reply; or a row that horsies keeps for the run breaks its contract. The detail
+    /// names the record.
     RecordUnreadable,
     GraphBuildRefused,
     /// The worker process ended before it recorded the wake-up's end.
@@ -721,6 +726,9 @@ pub enum QuarantineReason {
     /// Durable code caught or suppressed the engine's suspension point.
     DurableSuspendSwallowed,
     StepStartDeploymentProblem,
+    /// The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail
+    /// names the statement, the SQLSTATE and the text of the server.
+    DatabaseStatementRefused,
 }
 
 code_text!(QuarantineReason);
@@ -788,6 +796,27 @@ pub enum EndedBy {
     Recovery,
 }
 
+/// What horsies wrote as the end of an attempt: a built-in code, or the deadline cause of a task run whose deadline
+/// passed. A passed deadline is no failure code, so it has its own variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AttemptEndCode {
+    BuiltIn(BuiltInCode),
+    DeadlinePassed(DeadlineCause),
+}
+
+impl AttemptEndCode {
+    /// The stable code text (`"TASK_STUCK"`, `"DEADLINE_PASSED_BEFORE_ATTEMPT"`).
+    pub fn text(self) -> &'static str {
+        unimplemented!("API design crate")
+    }
+}
+
+impl fmt::Display for AttemptEndCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.text())
+    }
+}
+
 /// How an attempt ended. The exit facts that the end gave are in `AttemptEnded`, once, for every end.
 #[derive(Debug, Clone)]
 pub enum AttemptEnd {
@@ -799,7 +828,7 @@ pub enum AttemptEnd {
         ended_at: Timestamp,
     },
     EndedByHorsies {
-        code: BuiltInCode,
+        code: AttemptEndCode,
         ended_by: EndedBy,
         ended_at: Timestamp,
     },
@@ -1405,7 +1434,7 @@ pub enum ChildProcessState {
 }
 
 /// The drain clock of a child process: none, or running. It runs exactly when the state of the child process is
-/// `ChildProcessState::Draining`.
+/// [`ChildProcessState::Draining`].
 #[derive(Debug, Clone)]
 pub enum DrainClock {
     /// The child process has no drain clock: it serves, it closes while its occupants finish, or it was killed.
@@ -1495,6 +1524,8 @@ pub enum HealthCheckName {
     PinnedRanges,
     /// Ending workflow runs drain within their end windows.
     EndingRuns,
+    /// A live worker serves each queue and execution mode with due work.
+    UnservedRoutes,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

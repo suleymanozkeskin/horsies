@@ -147,6 +147,17 @@ struct LockedWrites {
 }
 
 impl LockedWrites {
+    /// The start of a body that runs before the run lock is no time of a write:
+    /// the names in `body_starts` leave the check.
+    fn without_the_body_starts(mut self, body_starts: &[&str]) -> Self {
+        self.before_the_lock.retain(|line| {
+            !body_starts
+                .iter()
+                .any(|name| line.trim_start().starts_with(name))
+        });
+        self
+    }
+
     /// Every time of `path` was read under the run lock, and `path` wrote a
     /// fact of each name in `expected`: the test reached the write.
     fn assert_under_the_lock(&self, path: &str, expected: &[&str]) {
@@ -359,6 +370,26 @@ where
     let turn = Box::pin(h.durable_turn_of(HELD, body));
     let (report, writes) = step_through_the_run_lock(h, run, turn).await;
     writes.assert_under_the_lock(path, expected);
+    report.outcome
+}
+
+/// As [`turn_under_the_lock`], for a turn whose database step runs its body
+/// before it takes the lock: the start times of the body are the true ones.
+async fn turn_with_a_body_before_the_lock<F>(
+    h: &GraphTestHarness,
+    run: Uuid,
+    path: &str,
+    expected: &[&str],
+    body: F,
+) -> DurableTurnOutcome
+where
+    F: for<'a> FnOnce(&'a mut DurableContext) -> DurableBodyFuture<'a>,
+{
+    let turn = Box::pin(h.durable_turn_of(HELD, body));
+    let (report, writes) = step_through_the_run_lock(h, run, turn).await;
+    writes
+        .without_the_body_starts(&["step started_at ", "step task "])
+        .assert_under_the_lock(path, expected);
     report.outcome
 }
 

@@ -35,11 +35,10 @@ mod caller_tx;
 
 #[cfg(test)]
 pub(crate) use caller_tx::caller_statements_for_column_check as caller_tx_statements_for_column_check;
-pub(crate) use caller_tx::{
-    apply_send_in_caller, load_class_kinds, read_clock, resolve_period_ranges,
-};
+pub(crate) use caller_tx::{apply_send_in_caller, load_class_kinds, resolve_period_ranges};
 
 use crate::broker::claims::load_classes_in;
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
     checkout_batch, column, count_column, execute_in, one_row, query_in, query_on, roll_back,
     RowDecodeError, StatementLog,
@@ -48,42 +47,60 @@ use crate::broker::error::BrokerError;
 use crate::broker::owed_notices::NoticePump;
 use crate::broker::pools::OpenPools;
 use crate::broker::run_limits::{
-    arrive_due_entries_of_key, move_promoted_entries_in, ArrivedWaiting,
+    arrive_due_entries_of_keys, arrive_new_runs, move_promoted_entries_in, ArrivedWaiting, NewRun,
+    NewRunArrival, NewRunKind,
 };
 use crate::catalog::{DeployCode, InvalidCallCode, RunEndKind, TransientCode};
 use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS, STORED_VALUE_MAXIMUM,
+    BATCH_ITEM_MAXIMUM, LOCK_NS_LIMIT_KEY, MAX_CLIENT_CLOCK_SKEW_SECS,
+    RUN_TO_ARRIVE_NOTICE_PAYLOAD, STORED_VALUE_MAXIMUM, WAITING_RUNS_NOTICE_CHANNEL,
 };
 use crate::core::history::enqueue::resolve::{
-    bind_registrations, bind_routes, period_requests, range_not_open, resolve_item_timings,
-    stored_limit_of, PeriodRequests, RegisteredTaskMeta, ResolvedItem,
+    bind_registrations, bind_routes, forever_classes, period_requests, range_not_open,
+    refuse_unopened_classes, resolve_item_timings, stored_limit_of, PeriodRequests,
+    RegisteredTaskMeta, ResolvedItem,
 };
 use crate::core::history::enqueue::{
     PreparedTaskSend, PreparedTaskSendBatch, SendValidationError, TaskSendDeadline, TaskSendDue,
 };
+use crate::core::history::identity::call_clock::CallClock;
 use crate::core::history::identity::uuid7::uuid7_birth_at;
+use crate::core::history::partitions::forever::{
+    sql_missing_class_partitions, unopened_forever_classes_in,
+};
+use crate::core::history::rerun::caller::RunsToArrive;
 use crate::db::{
     CorePool, FailedTransactionOutcome, IsolationLevel, ParameterType, PooledConnection,
     RefusalCause, StatementFailure, Transaction, TypedStatement, WorkDeadline,
 };
+use crate::worker::doorbells::route_doorbell_channel;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 
 pub(crate) static READ_CLOCK_AND_SETTINGS: TypedStatement = TypedStatement::new(
     "enqueue_read_clock_and_settings",
     "SELECT \
          horsies.horsies_now() AS db_now, \
+         horsies.horsies_clock_timestamp() AS called_at, \
          cs.stored_value_limit \
      FROM (SELECT 1) AS _probe \
      LEFT JOIN horsies.horsies_cluster_settings cs ON true",
     &[],
 );
 
+/// Reads the classes `$1` with the count of the partitions that a forever class
+/// of them misses in the fact tables `$2` (0 for a period class, which is open
+/// by its ranges).
 pub(crate) static LOAD_RETENTION_CLASSES: TypedStatement = TypedStatement::new(
     "enqueue_load_retention_classes",
-    "SELECT retention_class_id, family, kind \
-     FROM horsies.horsies_retention_classes \
-     WHERE retention_class_id = ANY($1::smallint[])",
-    &[ParameterType::Int2Array],
+    concat!(
+        "SELECT c.retention_class_id, c.family, c.kind, \
+                CASE WHEN c.kind = 2 THEN ",
+        sql_missing_class_partitions!("$2", "c.retention_class_id"),
+        " ELSE 0 END AS missing_partitions \
+         FROM horsies.horsies_retention_classes c \
+         WHERE c.retention_class_id = ANY($1::smallint[])",
+    ),
+    &[ParameterType::Int2Array, ParameterType::TextArray],
 );
 
 pub(crate) static RESOLVE_PERIOD_RANGES: TypedStatement = TypedStatement::new(
@@ -274,18 +291,6 @@ static MOVE_EXPIRED_KEYS: TypedStatement = TypedStatement::new(
     ],
 );
 
-static ARRIVE_RUN_LIMIT_LOCKED: TypedStatement = TypedStatement::new(
-    "enqueue_arrive_run_limit_locked",
-    "SELECT status, due_at, wait_seq \
-     FROM horsies.horsies_run_limit_arrive_locked($1, $2, $3, 1::smallint, $4)",
-    &[
-        ParameterType::Int4,
-        ParameterType::Uuid,
-        ParameterType::Uuid,
-        ParameterType::Int2,
-    ],
-);
-
 static READ_RUN_LIMIT_MAX_OPEN: TypedStatement = TypedStatement::new(
     "enqueue_read_run_limit_max_open",
     "SELECT max_open FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
@@ -450,16 +455,48 @@ static INSERT_ATTEMPT_QUEUE_BATCH: TypedStatement = TypedStatement::new(
     ],
 );
 
-static OWE_ROUTE_NOTICES: TypedStatement = TypedStatement::new(
-    "enqueue_owe_route_notices",
-    "SELECT horsies.horsies_owe_notice('horsies_route_' || r.route_id, 'send') \
+/// Owes the notice with the channel `$1[i]` and the payload `$2[i]` for each
+/// `i`, in this order.
+static OWE_SEND_NOTICES: TypedStatement = TypedStatement::new(
+    "enqueue_owe_send_notices",
+    "SELECT horsies.horsies_owe_notice(n.channel, n.payload) \
      FROM ( \
-         SELECT DISTINCT route_id \
-         FROM unnest($1::integer[]) AS u(route_id) \
-         ORDER BY route_id \
-     ) r",
-    &[ParameterType::Int4Array],
+         SELECT u.channel, u.payload \
+         FROM unnest($1::text[], $2::text[]) WITH ORDINALITY AS u(channel, payload, place) \
+         ORDER BY u.place \
+     ) n",
+    &[ParameterType::TextArray, ParameterType::TextArray],
 );
+
+/// The payload of the doorbell that a send owes on each route.
+const SEND_DOORBELL_PAYLOAD: &str = "send";
+
+/// The notices that a send owes in its transaction.
+struct SendNotices {
+    channels: Vec<String>,
+    /// The payload of each channel, in the order of `channels`.
+    payloads: Vec<String>,
+}
+
+impl SendNotices {
+    /// The doorbell of each route in `routes` (a claimable entry was written to
+    /// it), in the order of `routes`, then the notice of the arrivals. Pure.
+    fn of(routes: &[i32], to_arrive: RunsToArrive) -> Self {
+        let mut channels: Vec<String> = routes
+            .iter()
+            .map(|route_id| route_doorbell_channel(*route_id).as_str().to_owned())
+            .collect();
+        let mut payloads = vec![SEND_DOORBELL_PAYLOAD.to_owned(); channels.len()];
+        match to_arrive {
+            RunsToArrive::NoneWaits => {}
+            RunsToArrive::SomeWait => {
+                channels.push(WAITING_RUNS_NOTICE_CHANNEL.to_owned());
+                payloads.push(RUN_TO_ARRIVE_NOTICE_PAYLOAD.to_owned());
+            }
+        }
+        Self { channels, payloads }
+    }
+}
 
 static COMMIT_WAITS_FOR_REPLICATION: TypedStatement = TypedStatement::new(
     "enqueue_commit_waits_for_replication",
@@ -531,6 +568,17 @@ pub(crate) struct AppliedSendBatch {
     pub(crate) all_replayed: bool,
     pub(crate) notice_routes: Vec<i32>,
     pub(crate) state7_drained: usize,
+    pub(crate) to_arrive: RunsToArrive,
+}
+
+impl AppliedSendBatch {
+    /// Whether the transaction owes notices, which a drain sends after its
+    /// commit. Pure.
+    pub(crate) fn owes_notices(&self) -> bool {
+        !self.notice_routes.is_empty()
+            || self.state7_drained > 0
+            || self.to_arrive == RunsToArrive::SomeWait
+    }
 }
 
 /// Run-limit admission outcome for a newly inserted task run.
@@ -685,8 +733,11 @@ pub enum SendTaskError {
         retention_class_id: i16,
     },
     #[error(
-        "item {item_index} partition range {range_id:?} of retention class {retention_class_id} \
-         is not open"
+        "item {item_index}: {}",
+        crate::core::history::partitions::catalog::no_open_range_text(
+            *.retention_class_id,
+            *.range_id
+        )
     )]
     IdRangeNotOpen {
         item_index: usize,
@@ -761,6 +812,12 @@ pub enum SendTaskError {
     },
     #[error(transparent)]
     Broker(#[from] BrokerError),
+}
+
+impl From<ContractBreach> for SendTaskError {
+    fn from(breach: ContractBreach) -> Self {
+        Self::Broker(breach.into())
+    }
 }
 
 /// What a send does with the notices that its commit owes: the doorbells of
@@ -1238,7 +1295,7 @@ async fn send_items_in_tx_with_lineage(
 
     commit_send_tx(tx, deadline).await?;
 
-    if !applied.notice_routes.is_empty() || applied.state7_drained > 0 {
+    if applied.owes_notices() {
         drain.after_commit();
     }
 
@@ -1330,10 +1387,10 @@ async fn own_replayed_send_outcome_in_tx(
         .await
         .map_err(BrokerError::from)?;
     let Some(row) = rows.first() else {
-        return Err(BrokerError::HistoryReadContract(format!(
-            "the key of task run {} names the run, and its row is missing",
-            item.task_run_id
-        ))
+        return Err(ContractBreach::row_missing(
+            format!("task run {}, which its key names,", item.task_run_id),
+            "horsies_task_runs",
+        )
         .into());
     };
     let stmt = &REPLAYED_OWN_SEND_OUTCOME;
@@ -1365,28 +1422,24 @@ pub(crate) struct TaskAnswerFacts {
 
 /// The first `Sent` answer of a task run from the stored answer facts.
 ///
-/// Errors: [`SendTaskError::Broker`] with [`BrokerError::HistoryReadContract`]
-/// when the answer facts are absent or outside their closed shape. A missing
-/// fact is never rebuilt from mutable queue state.
+/// Errors: [`SendTaskError::Broker`] with [`BrokerError::ReadContract`] when the
+/// answer facts are absent or outside their closed shape. A missing fact is
+/// never rebuilt from mutable queue state.
 pub(crate) fn send_outcome_of_answer_facts(
     task_run_id: Uuid,
     facts: TaskAnswerFacts,
 ) -> Result<SendItemOutcome, SendTaskError> {
-    let answer_due_at = facts.answer_due_at.ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "task run {task_run_id} has no stored first-answer due time"
-        ))
-    })?;
-    let route_id = facts.route_id.ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "task run {task_run_id} has no stored route id for its first answer"
-        ))
-    })?;
-    let kind = facts.answer_limit_kind.ok_or_else(|| {
-        BrokerError::HistoryReadContract(format!(
-            "task run {task_run_id} has no stored first-answer limit kind"
-        ))
-    })?;
+    let missing =
+        |fact: &str| ContractBreach::fact_missing(format!("task run {task_run_id}"), fact);
+    let answer_due_at = facts
+        .answer_due_at
+        .ok_or_else(|| missing("due time in its first answer"))?;
+    let route_id = facts
+        .route_id
+        .ok_or_else(|| missing("route in its first answer"))?;
+    let kind = facts
+        .answer_limit_kind
+        .ok_or_else(|| missing("limit kind in its first answer"))?;
     let limit = match (kind, facts.run_limit_id) {
         (1, None) => SendLimitDisposition::Unlimited,
         (2, Some(run_limit_id)) => SendLimitDisposition::HoldsPlace {
@@ -1394,32 +1447,31 @@ pub(crate) fn send_outcome_of_answer_facts(
             may_run_from: answer_due_at,
         },
         (3, Some(run_limit_id)) => {
-            let wait_seq = facts.answer_limit_wait_seq.ok_or_else(|| {
-                BrokerError::HistoryReadContract(format!(
-                    "task run {task_run_id} first answered WaitingForPlace with no wait sequence"
-                ))
-            })?;
+            let wait_seq = facts
+                .answer_limit_wait_seq
+                .ok_or_else(|| missing("wait sequence in its first answer WaitingForPlace"))?;
             SendLimitDisposition::WaitingForPlace {
                 run_limit_id,
                 wait_seq,
             }
         }
         (4, Some(run_limit_id)) => {
-            let arrives_at = facts.answer_limit_arrives_at.ok_or_else(|| {
-                BrokerError::HistoryReadContract(format!(
-                    "task run {task_run_id} first answered ArrivesWhenDue with no arrival time"
-                ))
-            })?;
+            let arrives_at = facts
+                .answer_limit_arrives_at
+                .ok_or_else(|| missing("arrival time in its first answer ArrivesWhenDue"))?;
             SendLimitDisposition::ArrivesWhenDue {
                 run_limit_id,
                 arrives_at,
             }
         }
         _ => {
-            return Err(BrokerError::HistoryReadContract(format!(
-                "task run {task_run_id} has first-answer limit kind {kind} with run limit {:?}",
-                facts.run_limit_id
-            ))
+            return Err(ContractBreach::impossible(
+                format!("task run {task_run_id}"),
+                format!(
+                    "its first answer has the limit kind {kind} with the run limit {:?}",
+                    facts.run_limit_id
+                ),
+            )
             .into())
         }
     };
@@ -1473,8 +1525,12 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         .await
         .map_err(BrokerError::from)?;
     let clock_row = one_row(clock_rows, &READ_CLOCK_AND_SETTINGS).map_err(BrokerError::from)?;
-    let db_now: DateTime<Utc> =
-        column(&clock_row, &READ_CLOCK_AND_SETTINGS, "db_now").map_err(BrokerError::from)?;
+    let db_now = CallClock {
+        transaction_start: column(&clock_row, &READ_CLOCK_AND_SETTINGS, "db_now")
+            .map_err(BrokerError::from)?,
+        called_at: column(&clock_row, &READ_CLOCK_AND_SETTINGS, "called_at")
+            .map_err(BrokerError::from)?,
+    };
     let stored_value_limit_opt: Option<i64> =
         column(&clock_row, &READ_CLOCK_AND_SETTINGS, "stored_value_limit")
             .map_err(BrokerError::from)?;
@@ -1500,6 +1556,10 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         classes: period_classes,
         ids: period_ids,
     } = period_requests(items, &class_kinds)?;
+    let forever = forever_classes(&class_kinds);
+    let family = crate::broker::registries::RetentionFamily::Task;
+    let unopened = unopened_forever_classes_in(tx, log, family, &forever, deadline).await?;
+    refuse_unopened_classes(items, &unopened)?;
 
     if !period_indexes.is_empty() {
         let range_rows = query_in(
@@ -1870,23 +1930,33 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
             all_replayed: true,
             notice_routes: Vec::new(),
             state7_drained: 0,
+            to_arrive: RunsToArrive::NoneWaits,
         });
     }
 
-    // 8. Drain due state-7 entries for each touched non-delayed limit key, then
-    //    arrive every non-replayed item in batch order.
-    let mut state7_drained: usize = 0;
-    let mut touched_direct_keys: BTreeSet<(i32, Uuid)> = BTreeSet::new();
-    for r in &resolved {
-        if !replayed_outcomes.contains_key(&r.index) && !r.is_delayed {
-            if let (Some(lid), Some(lk)) = (r.run_limit_id, r.limit_key_digest) {
-                touched_direct_keys.insert((lid, lk));
-            }
-        }
-    }
-    for (lid, lk) in touched_direct_keys {
-        state7_drained += arrive_due_entries_of_key(tx, log, lid, lk, deadline).await?;
-    }
+    // 8. Arrive the due state-7 entries of each touched non-delayed limit key,
+    //    then every non-replayed item in batch order.
+    let arriving: Vec<NewRun> = resolved
+        .iter()
+        .filter(|r| !replayed_outcomes.contains_key(&r.index) && !r.is_delayed)
+        .filter_map(|r| {
+            let (run_limit_id, limit_key_digest) = r.run_limit_id.zip(r.limit_key_digest)?;
+            let item = &items[r.index];
+            Some(NewRun {
+                run_id: item.task_run_id,
+                retention_class_id: item.retention_class_id,
+                run_limit_id,
+                limit_key_digest,
+            })
+        })
+        .collect();
+    let touched_direct_keys: BTreeSet<(i32, Uuid)> = arriving
+        .iter()
+        .map(|run| (run.run_limit_id, run.limit_key_digest))
+        .collect();
+    let state7_drained =
+        arrive_due_entries_of_keys(tx, log, &touched_direct_keys, deadline).await?;
+    let arrivals = arrive_new_runs(tx, log, NewRunKind::TaskRuns, &arriving, deadline).await?;
 
     let mut to_insert: Vec<PreparedInsertRow> =
         Vec::with_capacity(items.len().saturating_sub(replayed_outcomes.len()));
@@ -1915,7 +1985,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                     item_index: r.index,
                     entry_due_at: r.due_at,
                     arrives_at: Some(r.due_at),
-                    parked_at: Some(db_now),
+                    parked_at: Some(db_now.transaction_start),
                     limit_wait_seq: None,
                     state: 7,
                     disposition: SendLimitDisposition::ArrivesWhenDue {
@@ -1925,33 +1995,8 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                 });
             }
             (Some(run_limit_id), Some(limit_key_digest)) => {
-                let arrive_rows = query_in(
-                    tx,
-                    log,
-                    &ARRIVE_RUN_LIMIT_LOCKED
-                        .bind()
-                        .value(&run_limit_id)
-                        .value(&limit_key_digest)
-                        .value(&item.task_run_id)
-                        .value(&item.retention_class_id)
-                        .finish(),
-                    deadline,
-                )
-                .await
-                .map_err(BrokerError::from)?;
-                let arrive_row =
-                    one_row(arrive_rows, &ARRIVE_RUN_LIMIT_LOCKED).map_err(BrokerError::from)?;
-                let status: String = column(&arrive_row, &ARRIVE_RUN_LIMIT_LOCKED, "status")
-                    .map_err(BrokerError::from)?;
-                let arrived_due: Option<DateTime<Utc>> =
-                    column(&arrive_row, &ARRIVE_RUN_LIMIT_LOCKED, "due_at")
-                        .map_err(BrokerError::from)?;
-                let wait_seq: Option<i64> =
-                    column(&arrive_row, &ARRIVE_RUN_LIMIT_LOCKED, "wait_seq")
-                        .map_err(BrokerError::from)?;
-
-                match status.as_str() {
-                    "REFUSED" => {
+                match arrivals.of(item.task_run_id).map_err(BrokerError::from)? {
+                    NewRunArrival::Refused => {
                         // `bind_registrations` gives a limited item the id, the
                         // name and the key of its registered limit together.
                         let Some(limit_name) = r.run_limit_name.clone() else {
@@ -1972,8 +2017,8 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                             max_open,
                         });
                     }
-                    "HELD" => {
-                        let may_run_from = arrived_due.map_or(r.due_at, |t| t.max(r.due_at));
+                    NewRunArrival::Held { from } => {
+                        let may_run_from = from.max(r.due_at);
                         routes_with_state1.insert(r.route_id);
                         to_insert.push(PreparedInsertRow {
                             item_index: r.index,
@@ -1988,33 +2033,19 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
                             },
                         });
                     }
-                    "WAITING" => {
-                        let Some(seq) = wait_seq else {
-                            return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-                                statement: ARRIVE_RUN_LIMIT_LOCKED.name(),
-                                reason: "WAITING status returned NULL wait_seq".to_owned(),
-                            })
-                            .into());
-                        };
+                    NewRunArrival::Waiting { wait_seq } => {
                         to_insert.push(PreparedInsertRow {
                             item_index: r.index,
                             entry_due_at: r.due_at,
                             arrives_at: None,
-                            parked_at: Some(db_now),
-                            limit_wait_seq: Some(seq),
+                            parked_at: Some(db_now.transaction_start),
+                            limit_wait_seq: Some(wait_seq),
                             state: 6,
                             disposition: SendLimitDisposition::WaitingForPlace {
                                 run_limit_id,
-                                wait_seq: seq,
+                                wait_seq,
                             },
                         });
-                    }
-                    other => {
-                        return Err(BrokerError::RowDecode(RowDecodeError::Shape {
-                            statement: ARRIVE_RUN_LIMIT_LOCKED.name(),
-                            reason: format!("unexpected run-limit arrival status {other:?}"),
-                        })
-                        .into());
                     }
                 }
             }
@@ -2333,15 +2364,17 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
     }
 
     let notice_routes: Vec<i32> = routes_with_state1.into_iter().collect();
-    if !notice_routes.is_empty() {
-        let _ = query_in(
-            tx,
-            log,
-            &OWE_ROUTE_NOTICES.bind().value(&notice_routes).finish(),
-            deadline,
-        )
-        .await
-        .map_err(BrokerError::from)?;
+    let to_arrive = RunsToArrive::among(to_insert.iter().filter(|row| row.state == 7));
+    let notices = SendNotices::of(&notice_routes, to_arrive);
+    if !notices.channels.is_empty() {
+        let owe = OWE_SEND_NOTICES
+            .bind()
+            .value(&notices.channels)
+            .value(&notices.payloads)
+            .finish();
+        let _owed = query_in(tx, log, &owe, deadline)
+            .await
+            .map_err(BrokerError::from)?;
     }
 
     let mut ordered = Vec::with_capacity(items.len());
@@ -2363,6 +2396,7 @@ pub(crate) async fn apply_send_items_with_lineage_on_tx(
         all_replayed: false,
         notice_routes,
         state7_drained,
+        to_arrive,
     })
 }
 

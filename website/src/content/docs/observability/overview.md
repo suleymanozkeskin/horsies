@@ -37,7 +37,7 @@ The table below uses the Python field names.
 | Field | Values | Effect |
 |-------|--------|--------|
 | `metrics_port` | `None` (default), or 1 to 65535 | The worker serves its metrics endpoint on `localhost` and this port. `None`: no endpoint. |
-| `otlp_trace_endpoint` | `None` (default), or a text of 1 to 2,048 bytes | The worker starts a handler child that exports spans over OTLP/HTTP to this URL. See [Tracing Setup](/horsies/observability/tracing-setup/). |
+| `otlp_trace_endpoint` | `None` (default), or an absolute `http` or `https` URL of 1 to 2,048 bytes | The worker starts a handler child that exports spans over OTLP/HTTP to this URL. See [Tracing Setup](/horsies/observability/tracing-setup/). |
 | `logs` | `LogFormat.TEXT` (default) or `LogFormat.JSON` | `TEXT` writes one line of text for each core record. `JSON` writes one JSON object for each core record. See [Logs](/horsies/observability/logs/). |
 
 `Telemetry` has no other field. The setting belongs to the app of the worker. A process that only sends needs none of it.

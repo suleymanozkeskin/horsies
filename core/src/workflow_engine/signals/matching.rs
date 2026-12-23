@@ -49,6 +49,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{query_unnamed_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -114,22 +115,25 @@ pub(crate) enum WaitInboxItem {
 }
 
 impl WaitInboxItem {
-    /// Parses one inbox row. A kind outside 1 to 6, or a kind without its
-    /// columns, is a defect of the row (the inbox CHECK refuses both).
+    /// Parses one inbox row. Pure.
+    ///
+    /// Errors: a kind outside 1 to 6, or a kind without its columns: the inbox
+    /// CHECK refuses both.
     pub(crate) fn from_row(
         kind: i16,
         step_seq: Option<i32>,
         signal_seq: Option<i64>,
         other_run_id: Option<Uuid>,
-    ) -> Result<Self, BrokerError> {
+    ) -> Result<Self, ContractBreach> {
         match (kind, step_seq, signal_seq, other_run_id) {
             (1 | 3, Some(step_seq), _, _) => Ok(Self::StepEnded { step_seq }),
             (2, _, Some(signal_seq), _) => Ok(Self::SignalArrived { signal_seq }),
             (5 | 6, _, _, Some(other_run_id)) => Ok(Self::RunChanged { other_run_id }),
             (4, _, _, _) => Ok(Self::Command),
-            (other, _, _, _) => Err(BrokerError::HistoryReadContract(format!(
-                "inbox item kind {other} has no wait form (or lacks the columns of its kind)"
-            ))),
+            (other, _, _, _) => Err(ContractBreach::impossible(
+                format!("an inbox item of the kind {other}"),
+                "no wait reads this kind, or the item lacks the columns of its kind",
+            )),
         }
     }
 }
@@ -523,12 +527,12 @@ fn decode_signal(row: &Row, statement: &'static str) -> Result<UnconsumedSignal,
 
 fn decode_item(row: &Row) -> Result<WaitInboxItem, BrokerError> {
     let statement = MATCHING_INPUTS_STATEMENT;
-    WaitInboxItem::from_row(
+    Ok(WaitInboxItem::from_row(
         value(row, statement, "kind")?,
         value(row, statement, "name_id")?,
         value(row, statement, "item_signal_seq")?,
         value(row, statement, "other_run_id")?,
-    )
+    )?)
 }
 
 fn value<'row, T: tokio_postgres::types::FromSql<'row>>(

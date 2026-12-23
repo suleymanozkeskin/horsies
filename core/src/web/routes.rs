@@ -51,6 +51,7 @@ use super::app::{open_pools_of, WebState};
 use super::codec::RunDetailCodec;
 use super::common::{parse_run_id, ApiCode, ApiError, QueryValues};
 use super::run_parts::{published_value_views, SHOWN_VALUE_STORED_BYTES};
+use super::schedule_fires::next_fires_asked;
 use super::view::{
     graph_nodes, quarantine_page, quarantined_child_wait, segment_fill_warning, step_views,
     task_page, workflow_page, PageView, QuarantineEntryView, RunLimitView, ScheduleView,
@@ -60,11 +61,15 @@ use super::worker_facts::list_run_limit_names;
 
 const LOG: StatementLog = StatementLog::Off;
 
-/// How much of a workflow run one detail holds.
-const DETAIL_BOUNDS: WorkflowViewBounds = WorkflowViewBounds {
-    newest_rows: NEWEST_ROWS_MAXIMUM,
-    published_value_bytes: SHOWN_VALUE_STORED_BYTES,
-};
+/// How much of a workflow run one detail holds, when the ended segments of the
+/// run have steps up to the position `ended_steps` (0: they have none).
+const fn detail_bounds(ended_steps: i32) -> WorkflowViewBounds {
+    WorkflowViewBounds {
+        steps_after: ended_steps,
+        newest_rows: NEWEST_ROWS_MAXIMUM,
+        published_value_bytes: SHOWN_VALUE_STORED_BYTES,
+    }
+}
 
 /// The query parameters of each list route, in declaration order.
 const TASK_LIST_PARAMETERS: &[&str] = &["size", "after", "task_name", "origin", "live_only"];
@@ -81,7 +86,7 @@ const WORKFLOW_LIST_PARAMETERS: &[&str] = &[
 const QUARANTINE_LIST_PARAMETERS: &[&str] =
     &["size", "after", "reason", "workflow_name", "version"];
 const LIMIT_LIST_PARAMETERS: &[&str] = &["size", "after"];
-const SCHEDULE_LIST_PARAMETERS: &[&str] = &["size", "after", "owner", "firing_state"];
+const SCHEDULE_LIST_PARAMETERS: &[&str] = &["size", "after", "owner", "firing_state", "next_fires"];
 const NO_PARAMETERS: &[&str] = &[];
 
 pub(crate) fn read_router() -> Router<WebState> {
@@ -159,7 +164,7 @@ pub(crate) fn workflow_read_error(error: &WorkflowReadError) -> ApiError {
 
 /// What a read of the workflow run `run_id` found, or the answer for a read
 /// that failed and for a run that is absent.
-fn found_run<T>(
+pub(super) fn found_run<T>(
     run_id: Uuid,
     read: Result<WorkflowReadOutcome<T>, WorkflowReadError>,
 ) -> Result<T, ApiError> {
@@ -177,7 +182,9 @@ pub(crate) fn parse_enum<T: serde::de::DeserializeOwned>(
         .map_err(|_| ApiError::invalid(format!("{name} {raw:?} is not a known value")))
 }
 
-fn cursor_text<E: std::fmt::Display>(cursor: Result<String, E>) -> Result<String, ApiError> {
+pub(super) fn cursor_text<E: std::fmt::Display>(
+    cursor: Result<String, E>,
+) -> Result<String, ApiError> {
     cursor.map_err(|error| ApiError::stored_row("page cursor", &error))
 }
 
@@ -259,7 +266,7 @@ async fn task_detail(
         }
     };
     Ok(Json(TaskDetailView {
-        run: TaskRunView::from(&detail),
+        run: TaskRunView::of(&detail)?,
         attempts,
         published_values,
     }))
@@ -358,9 +365,12 @@ async fn workflow_detail(
         retention_class_id: detail.run.retention_class_id,
     };
     let root = CodecRoot::workflow_run(detail.run.root_workflow_run_id);
+    // A graph has no segments: the detail holds all its nodes.
+    let ended_steps = detail.run.segment_first_seq.unwrap_or(0);
+    let bounds = detail_bounds(ended_steps);
     let parts = found_run(
         run_id,
-        read_workflow_view(pool, LOG, location, root, DETAIL_BOUNDS).await,
+        read_workflow_view(pool, LOG, location, root, bounds).await,
     )?;
     let shape = match read_graph_shape(pool, LOG, run_id, Some(location.retention_class_id))
         .await
@@ -371,7 +381,7 @@ async fn workflow_detail(
         GraphShapeReadOutcome::Absent(reason) => return Err(workflow_absence(run_id, reason)),
     };
     let child = quarantined_child(pool, &parts.steps).await?;
-    let mut run = WorkflowRunView::from(&detail);
+    let mut run = WorkflowRunView::of(&detail)?;
     run.wait_summary = child
         .map(quarantined_child_wait)
         .transpose()
@@ -379,7 +389,8 @@ async fn workflow_detail(
     run.segment_fill_warning = segment_fill_warning(&detail, &parts.steps, &state.segment_limits);
     Ok(Json(WorkflowDetailView {
         run,
-        steps: step_views(&parts.steps, shape.as_ref()),
+        steps: step_views(&parts.steps, shape.as_ref(), &parts.wake_ups.rows),
+        steps_truncated: ended_steps > 0,
         graph: shape.as_ref().map(graph_nodes),
         open_waits: parts.open_waits.iter().map(Into::into).collect(),
         signals: parts.signals.rows.iter().map(Into::into).collect(),
@@ -540,6 +551,7 @@ async fn list_data_schedules(
 ) -> Result<Json<PageView<ScheduleView>>, ApiError> {
     let query = QueryValues::parse(raw.as_deref());
     query.refuse_unknown(SCHEDULE_LIST_PARAMETERS)?;
+    let next_fires = next_fires_asked(&query)?;
     let size = query.page_size()?;
     let mut request = ScheduleListPageRequest::first(size).map_err(|e| page_error(&e))?;
     if let Some(text) = query.last("after") {
@@ -574,7 +586,11 @@ async fn list_data_schedules(
         .map(|c| cursor_text(c.to_text()))
         .transpose()?;
     Ok(Json(PageView {
-        entries: page.entries.iter().map(ScheduleView::from).collect(),
+        entries: page
+            .entries
+            .iter()
+            .map(|record| ScheduleView::of(record, next_fires))
+            .collect::<Result<_, _>>()?,
         next_cursor: cursor,
         has_more: page.has_more,
     }))

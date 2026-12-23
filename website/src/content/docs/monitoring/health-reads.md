@@ -14,8 +14,9 @@ A read returns an outcome. It does not raise for an expected failure. A read wri
 |------|-------|
 | `app.state(run)` | The state of one run. |
 | `app.ops.list_runs(filter, page_size=..., after=None)` | A page of runs. |
-| `app.ops.health()` | The workers and the seven health checks of the cluster. |
+| `app.ops.health()` | The workers and the eight health checks of the cluster. |
 | `app.ops.database_time()` | The clock of the database. |
+| `app.ops.registered_workflow(name, version=None)` | The versions of a workflow that workers registered, each with its queue, its execution mode and the time of its registration. |
 | `app.queues.state(name)`, `app.limits.state(name)` | See [Queues, Limits and the Feed](/horsies/monitoring/broker-methods/). |
 | `app.schedules.state(name)`, `app.schedules.fires(name, ...)` | See [Schedule Config](/horsies/scheduling/schedule-config/). |
 
@@ -207,6 +208,7 @@ check TASK_BODY_MISSING: PASSING
 check FEED_SEQUENCER_LAG: PASSING
 check PINNED_RANGES: PASSING
 check ENDING_RUNS: PASSING
+check UNSERVED_ROUTES: PASSING
 failing checks: 0
 feed events: TaskRunEndedEvent, TaskRunSentEvent
 ```
@@ -215,7 +217,7 @@ The order of the checks is not fixed.
 
 ## `app.ops.list_runs`
 
-`page_size` is 1 to 1,000. A page has `items`, `next_page` (a `PageCursor` or `None` on the last page), `position` (the feed position of the snapshot) and `scan_limit_reached`. Pass `next_page` as `after=` for the next page. A cursor of one list is refused by another list with `CURSOR_OF_ANOTHER_LIST`.
+`page_size` is 1 to 1,000. A page has `items`, `next_page` (a `PageCursor` or `None` on the last page), `position` (the feed position of the snapshot) and `scan_limit_reached`. Pass `next_page` as `after=` for the next page. Go on until `next_page` is `None`: a bounded scan can give a short or an empty page with `next_page` set (`scan_limit_reached`). A cursor of one list is refused by another list with `CURSOR_OF_ANOTHER_LIST`.
 
 A `RunFilter` names the list. Each constructor is a static method.
 
@@ -223,7 +225,7 @@ A `RunFilter` names the list. Each constructor is a static method.
 |--------|-------|
 | `RunFilter.task_runs(task=None, state=None, before=None)` | With no `state`: the open task runs, then the task runs that ended not completed. With `state`: the open task runs in that state (`WAITING`, `WAITS_FOR_WORKFLOW_RUN`, `CLAIMED`, `RUNNING`, `CANCELLING`). |
 | `RunFilter.not_completed_task_runs(task=None, before=None)` | Task runs that ended not completed (`FAILED`, `CANCELLED`, `DEADLINE_PASSED`), steps excluded. |
-| `RunFilter.live_task_runs(task=None)` | Claimed and running task runs, from a bounded scan of the open entries. |
+| `RunFilter.live_task_runs(task=None)` | Task runs that a worker holds: `CLAIMED`, `RUNNING` and `CANCELLING`. From a bounded scan of the open entries. |
 | `RunFilter.workflow_runs(workflow=None, state=None, end=None, before=None)` | Workflow runs of a graph or a durable function, by state or by end kind. |
 | `RunFilter.not_completed_workflow_runs(workflow=None, before=None)` | Workflow runs that ended not completed, root runs and end hook runs. |
 | `RunFilter.quarantined(workflow=None, reasons=frozenset(), before=None)` | Workflow runs in quarantine, by reason. |
@@ -231,7 +233,9 @@ A `RunFilter` names the list. Each constructor is a static method.
 | `RunFilter.steps_of(run)` | The task runs of the steps of a workflow run, in step order. |
 | `RunFilter.reruns_of(run)` | The reruns of a run, newest first. |
 
-`task` and `workflow` take the definition or its name. `before` is a time that bounds the list.
+`task` and `workflow` take the definition or its name. A workflow definition lists the runs of its version. A name lists the runs of every version. `before` is a time that bounds the list.
+
+`RunFilter.task_runs` lists no completed run. Read the completed task runs from the event feed. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/).
 
 ## `app.ops.health()`
 
@@ -240,14 +244,15 @@ The report has `workers` and `checks`. See [Worker & Database Health](/horsies/m
 | Check | Fails when |
 |-------|------------|
 | `SCHEMA` | The schema of the database is not the schema of this build. |
-| `FUTURE_ID_RANGES` | A retention class has fewer id ranges ahead than it needs. A run sent into a closed range is refused. This is the readiness check for sends. |
+| `FUTURE_ID_RANGES` | A retention class has fewer id ranges ahead than it needs, or the partitions of a class that is kept forever do not exist yet. A send whose range is not open yet is refused with the transient code `ID_RANGE_NOT_OPEN`. This is the readiness check for sends. |
 | `FEED_READER_LAG` | A registered feed reader is behind and its saved position is at least 80 percent of its `max_lag` old. At the end of `max_lag` its read answers `FeedGap`. |
 | `FEED_SEQUENCER_LAG` | Event groups are pending and the oldest has waited 100 sequencer ticks (10 seconds). |
 | `PINNED_RANGES` | 64 id ranges are pinned. Each pinned range adds work to every statement. |
 | `TASK_BODY_MISSING` | A live worker released tasks because it holds no body for them. |
 | `ENDING_RUNS` | A workflow run has been ending for 10 minutes, or its end window ended more than 60 seconds ago and the run has not moved to ending. |
+| `UNSERVED_ROUTES` | Due work waits on a queue and an execution mode that no live worker serves, or whose live workers have no seat in service. |
 
-`FUTURE_ID_RANGES` is the readiness check for sends. A worker writes its first state snapshot only after its first partition coverage pass; until then the worker reads as not yet reported (`WorkerWithoutSnapshot`). A send or start during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`); the refusal clears when the worker's coverage pass ends, so repeat the call after `FUTURE_ID_RANGES` passes. A fire of a schedule by hand during that window is refused with `ID_RANGE_NOT_OPEN`; repeat the call after the pass ends. The scheduler defers its own fire until then. Before any worker has registered a retention class, `FUTURE_ID_RANGES` passes with `0 classes have their ranges ahead` and a send is refused with `RETENTION_CLASS_NOT_REGISTERED`.
+`FUTURE_ID_RANGES` is the readiness check for sends. A worker writes its first state snapshot only after its first partition coverage pass; until then the worker reads as not yet reported (`WorkerWithoutSnapshot`). A send or start during that first boot is refused with `ID_RANGE_NOT_OPEN` (a `TransientError` with retry `LATER`); the refusal clears when the worker's coverage pass ends, so repeat the call after `FUTURE_ID_RANGES` passes. A fire of a schedule by hand during that window is refused with `ID_RANGE_NOT_OPEN`; repeat the call after the pass ends. The scheduler defers its own fire until then. Before any worker has registered its definitions, `FUTURE_ID_RANGES` passes with `0 classes have their ranges ahead`, a send is refused with `TASK_NOT_REGISTERED`, and a start with `WORKFLOW_VERSION_NOT_REGISTERED`. So a program that waits for its first worker waits for both: the entry of the worker is a `WorkerFacts`, and the check passes.
 
 ## `app.state(run)`
 

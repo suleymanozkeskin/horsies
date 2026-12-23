@@ -6,6 +6,10 @@
 //! - The seat is taken before the wake-up starts and freed before its end
 //!   frame is queued, so a `stop` or a new occupant that the parent sends
 //!   after it read the end finds the seat free.
+//! - A wake-up whose body did not stop keeps its seat until the process ends,
+//!   and so it counts for the run lease: its work can still run. The parent
+//!   sends such a child no `stop` and no new occupant for that seat; it kills
+//!   it.
 //! - The control frames of a wake-up (`cancel_wake_up` and the linger
 //!   frames) go to the host of the wake-up that they name, by its run and
 //!   generation; a frame of a wake-up that ended is ignored.
@@ -16,7 +20,8 @@
 //!   task of the runtime.
 //! - A wake-up whose engine panicked outside its body sends no end: its
 //!   seat notes the panic on the core stop watch of the child, whose serve
-//!   loop then ends the child (the core of the child stopped).
+//!   loop then ends the child (the core of the child stopped). A panic of the
+//!   seat before or after the engine ends the child in the same way.
 
 #![deny(
     clippy::too_many_lines,
@@ -34,14 +39,15 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use tokio::sync::mpsc;
 use uuid::Uuid;
 
+use super::panic::CatchPanic;
 use super::run::HostContext;
 use super::seats::{take_seat, CoreStopWatch};
 use super::wake_up_seat::{
     give_signal, run_wake_up_turn, tell_commits, ChildWakeUpCore, TurnEnd, WakeUpDatabase,
     WakeUpKey, WakeUpSeat, WAKE_UP_CONTROL_SIGNALS,
 };
-use crate::worker::executor::protocol::{DispatchNumber, WakeUpFrame};
-use crate::worker::executor::wake_up_host::WakeUpControlSignal;
+use crate::worker::executor::protocol::{ChildFrame, DispatchNumber, WakeUpFrame};
+use crate::worker::executor::wake_up_host::{WakeUpControlSignal, WakeUpEnginePanic};
 
 /// Whether a shared child took a wake-up on a seat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -124,7 +130,7 @@ impl SeatWakeUpHosts {
             dispatch,
             key,
         };
-        drop(tokio::spawn(seat.run(frame, control)));
+        drop(tokio::spawn(seat.run_or_panic(frame, control)));
         SeatStart::Started
     }
 
@@ -166,9 +172,26 @@ struct WakeUpOnSeat {
 }
 
 impl WakeUpOnSeat {
+    /// [`Self::run`]. A panic of it, outside the engine of the wake-up, ends the
+    /// child as a panic of the engine does: the wake-up would have no end, and
+    /// its seat would never be free again.
+    async fn run_or_panic(self, frame: WakeUpFrame, control: mpsc::Receiver<WakeUpControlSignal>) {
+        let core_stop = self.hosts.core_stop.clone();
+        let (workflow_run_id, claim_generation) = (frame.workflow_run_id, frame.claim_generation);
+        match CatchPanic::new(self.run(frame, control)).await {
+            Ok(()) => {}
+            Err(panic) => core_stop.note_engine_panic(WakeUpEnginePanic {
+                workflow_run_id,
+                claim_generation,
+                cause: panic.text,
+            }),
+        }
+    }
+
     /// Runs the wake-up `frame` with its control signals `control`, frees
-    /// its seat, then queues its end frame. A panic of its engine frees no
-    /// seat and sends no frame: the child ends.
+    /// its seat, then queues its end frame. A body that did not stop is
+    /// reported and frees no seat. A panic of its engine frees no seat and
+    /// sends no frame: the child ends.
     async fn run(self, frame: WakeUpFrame, mut control: mpsc::Receiver<WakeUpControlSignal>) {
         let turn = run_wake_up_turn(
             &self.core,
@@ -184,13 +207,18 @@ impl WakeUpOnSeat {
             never = tell_commits(&self.core, &self.context.writer) => match never {},
         };
         self.hosts.leave(self.key);
-        match end {
+        let frame = match end {
             TurnEnd::Report(frame) => {
                 let _held_before = self.in_flight.fetch_sub(1, Ordering::AcqRel);
-                self.core.send_notices(&self.context.writer).await;
-                self.context.writer.send(frame).await;
+                frame
             }
-            TurnEnd::EnginePanicked(panic) => self.hosts.core_stop.note_engine_panic(panic),
-        }
+            TurnEnd::Stuck(stuck) => ChildFrame::WakeUpStuck(stuck),
+            TurnEnd::EnginePanicked(panic) => {
+                self.hosts.core_stop.note_engine_panic(panic);
+                return;
+            }
+        };
+        self.core.send_notices(&self.context.writer).await;
+        self.context.writer.send(frame).await;
     }
 }

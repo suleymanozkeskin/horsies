@@ -24,6 +24,7 @@ use crate::test_support::partitions::covered_workflow_range;
 use crate::test_support::{test_deadline, LogCapture};
 use crate::workflow_engine::durable::frontier::LeafNames;
 use crate::workflow_engine::durable::waits::store::tests::leaves_of;
+use crate::workflow_engine::durable::waits::EarlyLook;
 use crate::workflow_engine::port_tests::run_end_support::durable_spec;
 use crate::workflow_engine::port_tests::support::{GraphTestHarness, HarnessConfig};
 use crate::workflow_engine::signals::matching::{
@@ -214,6 +215,8 @@ impl Receiver {
             wake_up_generation: 1,
             db_now: Utc::now(),
             items: &[],
+            settled_items: 0,
+            look: &EarlyLook::default(),
         };
         let before = rows_fetched(&mut tx, &self.leaves.signals_leaf).await;
         let mut signals = signals_of_wait(&mut tx, log, &phase1, wait, deadline)

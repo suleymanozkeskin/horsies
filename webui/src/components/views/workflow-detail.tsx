@@ -22,6 +22,7 @@ import { WakeUpTurns } from '@/components/views/wake-up-turns';
 import { useMeta } from '@/hooks/use-meta';
 import { useNow } from '@/hooks/use-now';
 import { formatRelative, formatTime } from '@/lib/format-duration';
+import { LIVE_DETAIL_REFRESH_MS, whileLive } from '@/lib/refresh-timers';
 import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
 import { commandWorkflow, getWorkflow } from '@/services/api';
@@ -317,7 +318,7 @@ function Part({ title, children }: { title: string; children: ReactNode }): Reac
   );
 }
 
-const REFRESH_KEYS = ['workflow', 'workflows', 'quarantines'];
+const REFRESH_KEYS = ['workflow', 'workflows', 'quarantines'] as const;
 
 function Commands({ run }: { run: WorkflowRun }): ReactNode {
   const { meta } = useMeta();
@@ -390,6 +391,17 @@ function StepDrawing({
   );
 }
 
+/** Says which steps the lists hold, for a run whose ended segments have more. */
+function EarlierSegments({ segment }: { segment: number }): ReactNode {
+  const earlier = segment - 1;
+  const left = earlier === 1 ? 'earlier segment' : `${earlier.toLocaleString()} earlier segments`;
+  return (
+    <p className="text-xs text-muted-foreground">
+      The steps of segment {segment.toLocaleString()}. The steps of the {left} are not shown.
+    </p>
+  );
+}
+
 export function WorkflowDetailBody({
   detail,
   onOpen,
@@ -397,7 +409,7 @@ export function WorkflowDetailBody({
   detail: WorkflowDetail;
   onOpen: (run: RunToOpen) => void;
 }): ReactNode {
-  const { run, steps, graph, open_waits, signals, published_values, end_hooks } = detail;
+  const { run, steps, steps_truncated, graph, open_waits, signals, published_values, end_hooks } = detail;
   const ended = run.ended_at !== null;
   return (
     <section className="content-surface flex flex-col gap-4 rounded-xl p-4" aria-label="Workflow run detail">
@@ -413,10 +425,15 @@ export function WorkflowDetailBody({
       {published_values.length > 0 && <PublishedValues values={published_values} />}
       <Facts run={run} onOpen={onOpen} />
       {run.segment_fill_warning !== null && <SegmentFill warning={run.segment_fill_warning} />}
-      {steps.length > 0 && (
+      {(steps.length > 0 || steps_truncated) && (
         <Part title={graph === null ? 'Steps' : 'Nodes'}>
-          <StepDrawing steps={steps} graph={graph} onOpen={onOpen} />
-          <StepTable steps={steps} graph={graph} onOpen={onOpen} />
+          {steps_truncated && run.segment !== null && <EarlierSegments segment={run.segment} />}
+          {steps.length > 0 && (
+            <>
+              <StepDrawing steps={steps} graph={graph} onOpen={onOpen} />
+              <StepTable steps={steps} graph={graph} onOpen={onOpen} />
+            </>
+          )}
         </Part>
       )}
       {signals.length > 0 && (
@@ -443,7 +460,12 @@ export function WorkflowDetailPanel({
   runId: string;
   onOpen: (run: RunToOpen) => void;
 }): ReactNode {
-  const query = useQuery({ queryKey: ['workflow', runId], queryFn: () => getWorkflow(runId) });
+  const query = useQuery({
+    queryKey: ['workflow', runId],
+    queryFn: () => getWorkflow(runId),
+    refetchInterval: ({ state }) =>
+      whileLive(state.data?.run.ended_at === null, LIVE_DETAIL_REFRESH_MS),
+  });
   if (query.error !== null) {
     return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
   }

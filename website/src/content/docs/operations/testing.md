@@ -14,7 +14,7 @@ tags: [testing, test runtime, clock, crash, recovery]
 
 | Member | Does |
 |--------|------|
-| `TestRuntime.create(definitions, url=, wake_up_crash_limit=3, give_up_after=)` | Makes a fresh schema in the test database at `url` and registers the definitions. `wake_up_crash_limit` is 1 to 1,000. `give_up_after` is the bound of the calls of the app: above 0, 5 s by default. |
+| `TestRuntime.create(definitions, url=, wake_up_crash_limit=3, give_up_after=)` | Makes a fresh schema in the test database at `url` and registers the definitions. `wake_up_crash_limit` is 1 to 1,000. `give_up_after` is the bound of the calls of the app: 0 or more, 5 s by default. Zero is one try. |
 | `runtime.app` | The `AsyncHorsies` app. Send, start, signal, wait and read through it. |
 | `runtime.run_until_idle(max_steps=)` | Runs every item that is due (an attempt, a wake-up, a timer, a schedule fire) until none is due, and gives the number of steps. `max_steps` is 1 to 1,000,000. `Err(StepLimitReached)` when the limit passes first. |
 | `runtime.step()` | Runs one due item. `Ok(False)` means that nothing was due. |
@@ -183,7 +183,7 @@ The same functions run under `pytest` with an async plugin. Each test creates it
 
 ## What the Test Runtime Does Not Do
 
-- It starts no child process and uses no seat. The body of a task runs in the test process. `CrashPoint.CHILD_PROCESS_DIES_IN_BODY` makes the run end as if its child process had died. A test that needs a real crash of a child process runs a worker (see [Running a Worker](/horsies/quick-start/running-a-worker/)).
+- It starts no child process. The body of a task runs in the test process with the timeout, the stop request and the cancel grace that a worker gives it, and these times pass in real time, not on the test clock. A worker kills the child process of a body that does not stop. The runtime gives the attempt the same end, and a thread that the body holds runs on in the test process. `CrashPoint.CHILD_PROCESS_DIES_IN_BODY` makes the run end as if its child process had died. A test that needs a real crash of a child process runs a worker (see [Running a Worker](/horsies/quick-start/running-a-worker/)).
 - It needs PostgreSQL. There is no in-memory mode.
 
 ## Next Steps

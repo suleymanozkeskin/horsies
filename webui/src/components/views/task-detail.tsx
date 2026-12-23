@@ -13,6 +13,7 @@ import { errorText, ShortId, StateChip } from '@/components/views/shared';
 import { useMeta } from '@/hooks/use-meta';
 import { exitText } from '@/lib/exit-text';
 import { formatTime } from '@/lib/format-duration';
+import { LIVE_DETAIL_REFRESH_MS, whileLive } from '@/lib/refresh-timers';
 import { cancelTask, getTask } from '@/services/api';
 import type { Attempt, EndedRun, LiveAttempt, TaskDetail, ValueView } from '@/types/api';
 
@@ -91,7 +92,12 @@ const hasError = (attempts: Attempt[], ended: EndedRun): boolean =>
   );
 
 export function TaskDetailPanel({ taskRunId }: { taskRunId: string }): ReactNode {
-  const query = useQuery({ queryKey: ['task', taskRunId], queryFn: () => getTask(taskRunId) });
+  const query = useQuery({
+    queryKey: ['task', taskRunId],
+    queryFn: () => getTask(taskRunId),
+    refetchInterval: ({ state }) =>
+      whileLive(state.data?.run.lifecycle.kind === 'live', LIVE_DETAIL_REFRESH_MS),
+  });
   if (query.error !== null) {
     return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
   }

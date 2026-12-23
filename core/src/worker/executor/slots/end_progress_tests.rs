@@ -19,10 +19,10 @@ use super::shared_stop::*;
 use crate::events::{AttemptStart, LostClaimEnd};
 use crate::worker::cancel_router::StopCause;
 use crate::worker::executor::protocol::{
-    BlockedWhere, BodyEnd, CancelGraceMicros, CancelledBody, ChildAfterFrame, DispatchNumber,
-    EndProgressFrame, EndWork, LeftoverCancelFrame, LeftoverName, LeftoverStuckFrame, ProcessId,
-    ResultEnvelopeText, RssReading, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame,
-    StuckWork, TaskTimeoutMicros,
+    BodyEnd, CancelGraceMicros, CancelledBody, ChildAfterFrame, DispatchNumber, EndProgressFrame,
+    EndWork, LeftoverCancelFrame, LeftoverName, LeftoverStuckFrame, ProcessId, ResultEnvelopeText,
+    RssReading, RunEnd, RunRef, RunStuckFrame, SeatEnd, SharedResultFrame, StuckWork,
+    TaskTimeoutMicros,
 };
 use crate::worker::executor::supervisor::{
     ChildExit, ChildLost, LossCause, PartialFrame, ReapedExit, Reception, ReceptionState,
@@ -692,14 +692,6 @@ fn timed_out_isolated(work: RunWork) -> AttemptEnd {
     }
 }
 
-fn blocked_kill(holder: RunRef) -> ChildKill {
-    ChildKill::BlockedLoop {
-        holder: LoopHolder::Run(holder),
-        blocked_micros: 5200000,
-        location: BlockedWhere::cut("app/tasks.py:12"),
-    }
-}
-
 /// A closing child is never killed for "no run has time left" while a run is
 /// in its end path.
 #[test]
@@ -723,35 +715,49 @@ fn no_run_has_time_left_is_false_while_a_run_is_in_its_end_path() {
     assert!(!thread_runs.all_out_of_time(SharedChildKind::Thread));
 }
 
-#[test]
-fn a_named_backstop_kill_stays_and_a_blocked_loop_report_replaces_it() {
-    let mut runs = runs_of(
-        2,
-        vec![
-            seat(1, async_work(), base(), end_path(10)),
-            seat(2, async_work(), base(), RunStopReport::NotReported),
-        ],
-    );
-    assert_eq!(runs.kill(), &ChildKill::NoNamedKill);
-    runs.note_backstop_kill(run_ref(1));
-    assert_eq!(runs.kill(), &ChildKill::OwnBackstop { run: run_ref(1) });
-    runs.note_backstop_kill(run_ref(2));
-    assert_eq!(runs.kill(), &ChildKill::OwnBackstop { run: run_ref(1) });
+// ---------------------------------------------------------------------------
+// A stand-still of the worker process
+// ---------------------------------------------------------------------------
 
-    let blocked = crate::worker::executor::protocol::LoopBlockedFrame {
-        culprit: crate::worker::executor::protocol::LoopCulprit::Run(run_ref(1)),
-        blocked_micros: 5200000,
-        location: BlockedWhere::cut("app/tasks.py:12"),
+/// A backstop that came due while the process stood still has its whole
+/// window from the end of the stand-still: the child fires its deadline only
+/// then. One that is due later than that stays as it is.
+#[test]
+fn a_backstop_has_its_whole_window_after_a_stand_still() {
+    let now = base();
+    let past_due = now - secs(60);
+    let far_later = now + secs(3_000);
+    let held_first = |at| Backstop::First {
+        at,
+        hold: ReceptionHold::HeldForGap { until: at },
+    };
+    for (work, window) in kinds()
+        .into_iter()
+        .chain([(RunWork::Refusal, SHARED_REFUSAL_BACKSTOP)])
+    {
+        assert_eq!(
+            held_first(past_due).after_stand_still(work, now),
+            first(now + window),
+            "{work:?}"
+        );
+        assert_eq!(
+            first(far_later).after_stand_still(work, now),
+            first(far_later),
+            "{work:?}"
+        );
+    }
+    let stuck = |at| Backstop::Stuck {
+        at,
+        hold: ReceptionHold::NotHeld,
     };
     assert_eq!(
-        runs.note_loop_blocked(&blocked).unwrap(),
-        LoopBlockStep::KillNow {
-            holder: LoopHolder::Run(run_ref(1))
-        }
+        stuck(past_due).after_stand_still(async_work(), now),
+        stuck(now + SHARED_STUCK_BACKSTOP)
     );
-    assert_eq!(runs.kill(), &blocked_kill(run_ref(1)));
-    runs.note_backstop_kill(run_ref(2));
-    assert_eq!(runs.kill(), &blocked_kill(run_ref(1)));
+    assert_eq!(
+        Backstop::Done.after_stand_still(async_work(), now),
+        Backstop::Done
+    );
 }
 
 // ---------------------------------------------------------------------------

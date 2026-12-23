@@ -65,6 +65,9 @@ PROCESS_LOSS_CODES: Final[tuple[BuiltInCode, ...]] = (
     BuiltInCode.NEIGHBOUR_BLOCKED_LOOP,
     BuiltInCode.NEIGHBOUR_STUCK,
 )
+"""Process-loss codes not caused by the attempt itself (the six `ATTEMPT_LOST_*` codes, `NEIGHBOUR_BLOCKED_LOOP`, and
+`NEIGHBOUR_STUCK`); pass with `on=(..., *PROCESS_LOSS_CODES)` in a retry policy.
+"""
 
 
 class RunForm(Enum):
@@ -621,8 +624,11 @@ class RunningSteps(Enum):
 
 class SignalDelivery(Enum):
     DELIVERED = 'DELIVERED'
+    """A waiting step of the run took the signal."""
     BUFFERED = 'BUFFERED'
+    """The signal is stored in the run's buffer until a wait takes it."""
     DUPLICATE = 'DUPLICATE'
+    """An earlier signal with the same dedup key and payload already exists; this call wrote nothing."""
 
 
 class SignalSent:
@@ -717,7 +723,9 @@ class SignalAwaitingReply[R](SignalSent):
 
 class ReplyNotComingCause(Enum):
     SIGNAL_NOT_CONSUMED = 'SIGNAL_NOT_CONSUMED'
+    """The run ended before a wait took the signal."""
     CONSUMED_WITH_NO_REPLY = 'CONSUMED_WITH_NO_REPLY'
+    """A wait took the signal and the run ended without replying."""
 
 
 
@@ -765,7 +773,8 @@ class RanOnTestRuntime:
 
 @final
 class FeedPosition:
-    """Position of one event in the event feed."""
+    """Position of one event in the event feed: a (group, index) pair that the user never builds or reads, only saves and passes back. Positions order the events of the feed, one position per event. `to_text()` serializes it.
+    """
 
     __slots__ = ('_kind', '_group', '_index')
     _kind: str
@@ -809,7 +818,7 @@ class FeedPosition:
 
 @final
 class ChangeToken:
-    """Opaque version token returned by change waits; pass as `after` on the next wait."""
+    """Opaque version token of a change wait (`Seen.token`); pass it as `after` to the next wait."""
 
     __slots__ = ('_text',)
     _text: str
@@ -906,7 +915,7 @@ class Page[T]:
 @final
 @dataclass(frozen=True)
 class EncodedValue:
-    """A stored value left encoded (from `of_id`, `OutcomeUnknown.parse`, or `DeferredCall.parse`)."""
+    """A stored value left encoded (from `of_id`, `parse_lost_call`, or `DeferredCall.parse`)."""
 
     text: str
     size_bytes: int
@@ -915,13 +924,14 @@ class EncodedValue:
 @final
 @dataclass(frozen=True)
 class ErrorDataErased:
-    """The declared error's data existed and was erased by retention."""
+    """The declared error's data existed and was erased: its codec key was destroyed."""
 
 
 @final
 @dataclass(frozen=True)
 class EncodedError:
-    """A declared error left encoded: its `code` and encoded `data` (`None` when the error carries no data; `ErrorDataErased` when its data was erased by retention)."""
+    """A declared error left encoded: its `code` and encoded `data` (`None` when the error carries no data; `ErrorDataErased` when its codec key was destroyed).
+    """
 
     code: str
     data: EncodedValue | ErrorDataErased | None
@@ -1084,7 +1094,8 @@ def _state_word_of_end(end: RunEndKind) -> StepStateCode:
 @final
 @dataclass(frozen=True)
 class StepOpen:
-    """A step that has not ended (`number` is 1-based; `node` is set for graph steps; `run` is the step/child run id)."""
+    """A step that has not ended (`number` is 1-based; `node` is set for graph steps; `run` says if the step made its run).
+    """
 
     number: int
     node: str | None
@@ -1233,7 +1244,10 @@ class EndHooksStarted:
 
 @final
 class RunPage:
-    """One page of a run list (up to `page_size` items, 1 to 1,000). `position` is the page's snapshot feed position."""
+    """One page of a run list (up to `page_size` items, 1 to 1,000). `position` is the page's snapshot feed position.
+    Bounded scans such as `live_task_runs` scan at most `LIVE_SCAN_MAXIMUM` (10,000) open entries per page: when
+    `scan_limit_reached` is true, `items` may be short or empty while `next_page` is set; keep paging until `next_page` is `None`.
+    """
 
     __slots__ = ('_items', '_next_page', '_position', '_scan_limit_reached')
     _items: tuple[RunSummary, ...]
@@ -1355,7 +1369,8 @@ class OutputChunk:
 @final
 @dataclass(frozen=True)
 class OutputPosition:
-    """A read cursor in live output: chunk `number` (0 = before the first chunk) of attempt `attempt` (1-based)."""
+    """A read cursor in live output: chunk `number` (0 = before the first chunk) of attempt `attempt` (1-based). Chunk numbers restart at 1 in every attempt.
+    """
 
     attempt: int
     number: int
@@ -1366,7 +1381,8 @@ class OutputPosition:
 
 
 class StopCause(Enum):
-    """Why a stop request was sent to a running task attempt or inline step (8 causes)."""
+    """Why a stop request was sent to a running task attempt or inline step (8 causes). `CLAIM_LOST`: the attempt no longer holds its claim.
+    """
 
     TASK_RUN_CANCEL = 'TASK_RUN_CANCEL'
     TASK_RUN_CANCEL_BY_RUN = 'TASK_RUN_CANCEL_BY_RUN'
@@ -1402,7 +1418,9 @@ class ScheduleState:
 @final
 @dataclass(frozen=True)
 class FiredRun:
-    """A fire time made or matched a run."""
+    """One entry of the fire history: a fire time that made a run. `skipped_before` counts missed fire times beyond
+    catch-up.
+    """
 
     fire_time: datetime
     run: TaskRunId | WorkflowRunId
@@ -1412,7 +1430,8 @@ class FiredRun:
 @final
 @dataclass(frozen=True)
 class FireRefused:
-    """A scheduled fire time produced no run, with its refusal `code`."""
+    """A scheduled fire time produced no run, with its refusal `code`. The same type is the feed event payload and the schedule fire history entry.
+    """
 
     fire_time: datetime
     code: Literal[
@@ -1446,7 +1465,8 @@ class QueueState:
 @final
 @dataclass(frozen=True)
 class RunLimitState:
-    """Live bound of a run limit (`max_open` may differ from `initial_max_open` after `set_max_open`)."""
+    """Live bound of a run limit (`max_open` may differ from `initial_max_open` after `set_max_open`). `initial_max_open` is the seed that the database stored when the limit was first registered; every reader sees the same value.
+    """
 
     max_open: int
     initial_max_open: int
@@ -1500,13 +1520,15 @@ class ChildProcessFacts:
     state: Literal['SERVING', 'CLOSING', 'DRAINING', 'KILLED_EXIT_NOT_SEEN']
     occupants: int
     stuck: int
+    """The number of occupants that are stuck."""
     drain: DrainClock
 
 
 @final
 @dataclass(frozen=True)
 class WorkerFacts:
-    """Typed worker snapshot (`tasks_without_body` and `child_processes` are each capped at 64 entries)."""
+    """Typed worker snapshot (`tasks_without_body` and `child_processes` are each capped at 64 entries; `*_count` holds totals).
+    """
 
     id: WorkerId
     profile: str | None
@@ -1523,6 +1545,7 @@ class WorkerFacts:
     attempts_claimed: int
     wake_ups_running: int
     seats_busy: int
+    """Seats in use: `attempts_running` + `wake_ups_running`."""
     seats_total: int
     seats_isolated: int
     seats_shared_async: int
@@ -1551,12 +1574,21 @@ class HealthCheckName(Enum):
     """Built-in cluster health checks reported by `ops.health()`."""
 
     SCHEMA = 'SCHEMA'
+    """Schema version and required objects match the client."""
     FUTURE_ID_RANGES = 'FUTURE_ID_RANGES'
+    """Time-bounded id windows are pre-allocated ahead of current time."""
     FEED_READER_LAG = 'FEED_READER_LAG'
+    """Registered feed readers are within their configured `max_lag`."""
     FEED_SEQUENCER_LAG = 'FEED_SEQUENCER_LAG'
+    """Pending unsequenced feed rows and their oldest age."""
     PINNED_RANGES = 'PINNED_RANGES'
+    """Id windows pinned by open long-running runs and their oldest open run."""
     TASK_BODY_MISSING = 'TASK_BODY_MISSING'
+    """Live workers are serving every registered task body."""
     ENDING_RUNS = 'ENDING_RUNS'
+    """Workflow runs in `ENDING` are making progress toward terminal state."""
+    UNSERVED_ROUTES = 'UNSERVED_ROUTES'
+    """A live worker serves each queue and execution mode with due work."""
 
 
 class HealthCheckStatus(Enum):
@@ -1575,7 +1607,8 @@ class HealthCheck:
 @final
 @dataclass(frozen=True)
 class HealthReport:
-    """Cluster health snapshot (bounded worker list and built-in checks)."""
+    """Cluster health snapshot (bounded worker list and built-in checks). A worker with no snapshot yet is a `WorkerWithoutSnapshot`.
+    """
 
     workers: tuple[WorkerFacts | WorkerWithoutSnapshot, ...]
     checks: tuple[HealthCheck, ...]
@@ -1601,13 +1634,21 @@ class WorkerExitCode(Enum):
     """Process exit status of `horsies worker` (numeric exit codes 0 through 6, and 64)."""
 
     STOPPED = 'STOPPED'
+    """Exit code 0: clean stop after signal or drain request."""
     CONFIG_INVALID = 'CONFIG_INVALID'
+    """Exit code 1: configuration or definition check failed."""
     WORKER_CONFIG_MISSING = 'WORKER_CONFIG_MISSING'
+    """Exit code 2: no `Worker` profile configured."""
     DEPLOYMENT_PROBLEM = 'DEPLOYMENT_PROBLEM'
+    """Exit code 3: incompatible schema, registration, or permissions."""
     DATABASE_UNREACHABLE = 'DATABASE_UNREACHABLE'
+    """Exit code 4: database unreachable at startup."""
     SELF_STOPPED_BY_LIVENESS = 'SELF_STOPPED_BY_LIVENESS'
+    """Exit code 5: worker stopped itself before its lease expired."""
     MODULE_IMPORT_FAILED = 'MODULE_IMPORT_FAILED'
+    """Exit code 6: importing the module of the app raised."""
     USAGE_INVALID = 'USAGE_INVALID'
+    """Exit code 64: the command line was called wrong (EX_USAGE of sysexits.h)."""
 
 
 WORKER_EXIT_CODE_NUMBERS: Final[dict[WorkerExitCode, int]] = {
@@ -1636,7 +1677,8 @@ class TaskRunSentEvent:
 @final
 @dataclass(frozen=True)
 class DeclaredErrorCode:
-    """The code of a declared error, as an event carries it."""
+    """The code of a declared error, as an event carries it (feed and history events never carry the error's `data`; read the run's `outcome` for the full `EncodedError`).
+    """
 
     code: str
 
@@ -1644,7 +1686,7 @@ class DeclaredErrorCode:
 @final
 @dataclass(frozen=True)
 class StoppedAtStopRequest:
-    """A task run that an operator cancel stopped while it was running."""
+    """A task run that an operator cancel stopped while it was running (its attempt ended at the stop request)."""
 
 
 @final
@@ -1679,7 +1721,9 @@ class WorkflowRunStartedEvent:
 @final
 @dataclass(frozen=True)
 class WorkflowRunEndedEvent:
-    """A workflow run ended (`cause` is `None` when `end == RunEndKind.COMPLETED`)."""
+    """A workflow run ended (`cause` is `None` when `end == RunEndKind.COMPLETED`). `BuiltInCode` appears when horsies fails
+    a workflow run with a built-in code, for example `RESULT_TOO_LARGE`; it is the code that `SystemFailure.code` reports for that run.
+    """
 
     run: WorkflowRunId
     end: RunEndKind
@@ -1750,9 +1794,14 @@ class StateChangeCause(Enum):
     ENDING_BY_DEADLINE_WAITING_FOR_LIMIT_PLACE = 'ENDING_BY_DEADLINE_WAITING_FOR_LIMIT_PLACE'
     ENDING_BY_DEADLINE_WHILE_QUEUE_PAUSED = 'ENDING_BY_DEADLINE_WHILE_QUEUE_PAUSED'
     REFUSED_BY_RUN_LIMIT = 'REFUSED_BY_RUN_LIMIT'
+    """A delayed or caller-transaction workflow run arrived at a full `REFUSE` run limit and ended."""
     ENDED = 'ENDED'
     QUARANTINE_LIFTED_BY_OPERATOR_CANCEL = 'QUARANTINE_LIFTED_BY_OPERATOR_CANCEL'
+    """An operator's cancel lifted the quarantine of a run that was quarantined while ending. The run keeps its intended end.
+    """
     QUARANTINE_LIFTED_BY_RUN_CANCEL = 'QUARANTINE_LIFTED_BY_RUN_CANCEL'
+    """A run's cancel lifted the quarantine of a run that was quarantined while ending. The run keeps its intended end.
+    """
 
 
 @final
@@ -1766,7 +1815,8 @@ class WorkflowRunStateChangedEvent:
 @final
 @dataclass(frozen=True)
 class WorkflowRunQuarantinedEvent:
-    """A workflow run was quarantined."""
+    """A workflow run was quarantined. The event has no `detail` (it can hold user exception text); read the run's `Quarantine` for it.
+    """
 
     run: WorkflowRunId
     quarantine_id: QuarantineId
@@ -1777,7 +1827,8 @@ class WorkflowRunQuarantinedEvent:
 @final
 @dataclass(frozen=True)
 class CommandAppliedEvent:
-    """A command that changed no state was applied to workflow run `run`."""
+    """A command that changed no state was applied to workflow run `run` (a `cancel` that only widened the policy of an ending run, or a `move_to_version`). A command that changes state is a `WorkflowRunStateChangedEvent` or a `TaskRunEndedEvent`. `issued_by` is `None` when issued by an operator. `reason` is `None` when the command gave none.
+    """
 
     run: WorkflowRunId
     command: WorkflowCommand
@@ -1804,7 +1855,8 @@ class EndRequestedEvent:
 @final
 @dataclass(frozen=True)
 class EndHookNotStartedEvent:
-    """An end hook started no run."""
+    """An end hook started no run (`code`: depth limit > 32, a full `REFUSE` run limit, or a target task that a later deploy made a database step task). `step` is 1-based for a step hook (`None` for a run hook); `hook` is 1-based.
+    """
 
     run: WorkflowRunId
     step: int | None
@@ -1815,7 +1867,7 @@ class EndHookNotStartedEvent:
 @final
 @dataclass(frozen=True)
 class StepRecordedEvent:
-    """A step was recorded in `state`."""
+    """A step was recorded in `state` (a step has several records: for example `STARTED` then `SUCCEEDED`)."""
 
     run: WorkflowRunId
     step: int
@@ -1826,7 +1878,7 @@ class StepRecordedEvent:
 @final
 @dataclass(frozen=True)
 class ChildStepReleasedEvent:
-    """A parent workflow run ended and released child `child` from 1-based `step`."""
+    """A parent workflow run ended and released child `child` from 1-based `step` (`ChildAtParentEnd.KEEP_RUNNING`)."""
 
     run: WorkflowRunId
     step: int
@@ -1863,7 +1915,10 @@ class DroppedByRetention:
 @final
 @dataclass(frozen=True)
 class ChildProcessIncidentEvent:
-    """A shared child process died without a known culprit."""
+    """A shared child process died without a known culprit. Each suspect attempt ended
+    `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`; it runs again, alone in an isolated child process, only if its retry
+    policy lists that code. `suspects` is `DroppedByRetention` after the incident record window.
+    """
 
     incident_id: int
     worker: WorkerId

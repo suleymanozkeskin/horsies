@@ -24,6 +24,7 @@ use super::board::SlotPhase;
 use super::budgets::PoolTaken;
 #[cfg(test)]
 use super::budgets::SharedSlotService;
+use super::defects::run_slot_task;
 use super::dispatch::{AttemptEnd, AttemptLog, ClaimedTask, ExecutionMode, NotRunCause};
 use super::pool::{
     not_run_cause, stop_slots, Answer, DrainKills, MemoryLimit, PlacementWatch, PoolStopReport,
@@ -90,6 +91,38 @@ fn shared_kind_of(init: &InitFrame) -> (SharedChildKind, ExecutionMode, NonZeroU
         .and_then(NonZeroUsize::new)
         .expect("the seats of a shared child are 1 to 1000 by their type");
     (kind, class, seats)
+}
+
+/// The run frame of the begun `task` with `input` and `work`, with the run
+/// number `dispatch`, for a seat of a shared child of the worker `worker_id`.
+/// Pure.
+pub(super) fn shared_run_frame_of(
+    dispatch: DispatchNumber,
+    task: &ClaimedTask,
+    input: TaskInputText,
+    work: SharedWork,
+    worker_id: i32,
+) -> SharedRunFrame {
+    SharedRunFrame {
+        dispatch,
+        task_id: task.task_id,
+        task_name: task.task_name.clone(),
+        queue_name: QueueName::cut(&task.queue_name),
+        attempt: task.retry.attempt(),
+        max_retries: task.retry.max_retries_allowed(),
+        worker_id,
+        claim_generation: task.claim_generation,
+        begun_at: task.begun_at,
+        retention_class_id: task.retention_class_id,
+        tree_root: task.tree_root.uuid(),
+        operation_chain_root: task.operation_chain_root,
+        lineage: task.lineage.clone(),
+        origin: task.origin,
+        workflow: task.workflow,
+        work,
+        trace: task.trace.clone(),
+        input,
+    }
 }
 
 /// One task that waits for a seat. Its run number is set at the submit.
@@ -675,7 +708,9 @@ impl SharedPool {
         let count = shared.wakes.len();
         let mut slots = JoinSet::new();
         for local in 0..count {
-            slots.spawn(run_shared_slot(Arc::clone(&shared), local));
+            let slot = run_shared_slot(Arc::clone(&shared), local);
+            let index = shared.first + local;
+            slots.spawn(run_slot_task(Arc::clone(&shared.board), index, slot));
         }
         slots.spawn(answer_at_failure(Arc::clone(&shared)));
         Self {
@@ -723,26 +758,13 @@ impl SharedPool {
             placer
                 .queue
                 .push_back(QueuedSeatOccupant::Attempt(QueuedSeatRun {
-                    frame: SharedRunFrame {
+                    frame: shared_run_frame_of(
                         dispatch,
-                        task_id: task.task_id,
-                        task_name: task.task_name.clone(),
-                        queue_name: QueueName::cut(&task.queue_name),
-                        attempt: task.retry.attempt(),
-                        max_retries: task.retry.max_retries_allowed(),
-                        worker_id: self.shared.config.worker_id,
-                        claim_generation: task.claim_generation,
-                        begun_at: task.begun_at,
-                        retention_class_id: task.retention_class_id,
-                        tree_root: task.tree_root.uuid(),
-                        operation_chain_root: task.operation_chain_root,
-                        lineage: task.lineage.clone(),
-                        origin: task.origin,
-                        workflow: task.workflow,
-                        work,
-                        trace: task.trace.clone(),
+                        task,
                         input,
-                    },
+                        work,
+                        self.shared.config.worker_id,
+                    ),
                     answer: Answer::watched(sender, watch, self.shared.class),
                     log: task.log(),
                 }));
@@ -817,8 +839,9 @@ impl SharedPool {
     /// Stop: waiting tasks get `NotDispatched(PoolStopping)`; each open
     /// child closes, drains and gets the stop frame; at `drain_timeout` the
     /// children that still run tasks are killed, and each run gets its
-    /// verdict; the slots get 30 s more, then are aborted. The report names
-    /// the tasks of the children that the deadline killed.
+    /// verdict; the slots get one kill wait more (`CHILD_KILL_WAIT`, 5 s), then
+    /// are aborted. The report names the tasks of the children that the
+    /// deadline killed.
     pub async fn stop(self, drain_timeout: Duration) -> PoolStopReport {
         self.shared.board.begin_stop();
         self.shared.answer_waiting(NotRunCause::PoolStopping);

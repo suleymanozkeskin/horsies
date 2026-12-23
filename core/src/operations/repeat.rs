@@ -12,7 +12,9 @@
 //! refusals of the repeat union: `RepeatRefusedFirstCallNotCommitted` (no
 //! record exists and the id window closed), `OutcomeUnknowable` (the record is
 //! older than the sweep mark), `OutcomeUnknown` (the repeat's own reply was
-//! lost: the same text repairs it again), and the refusals of the first call.
+//! lost, or a fault of the database stopped it before it could look for the
+//! first call: the same text repairs it again), and the refusals of the first
+//! call.
 
 #![deny(
     clippy::too_many_lines,
@@ -28,6 +30,7 @@ pub mod call;
 pub use call::{FirstCall, LostCallUnreadable, RepeatAnswer, RepeatedAnswer, RepeatedCall};
 
 use crate::client::Connected;
+use crate::operations::operation::EarlierCall;
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostCallRecord, LostReplyRepair, NoWaitOperation,
     OperationFuture,
@@ -84,6 +87,10 @@ impl CoreOperation for Repeat {
     /// The text of the repeated call repairs a lost reply of the repeat too.
     fn lost_reply(&self) -> LostReplyRepair {
         LostReplyRepair::Repeat(self.call.lost_call())
+    }
+
+    fn earlier_call(&self) -> EarlierCall {
+        EarlierCall::LostItsReply(self.call.lost_call())
     }
 
     /// Runs the first call again as a repeat. The copy of `mode` is ignored:

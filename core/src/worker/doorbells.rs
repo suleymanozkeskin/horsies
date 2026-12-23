@@ -7,6 +7,10 @@
 //!   makes an entry of the route claimable owes a notice on it: a send, a
 //!   retry, a workflow start, an armed wake-up, a queue resume. The payload
 //!   names the entry or the cause; the claim loop reads none of it.
+//! - The same channel carries the notice for a wake-up that a worker holds
+//!   claimed ([`HELD_WAKE_UP_PAYLOAD`]). No claim can take that entry, so the
+//!   notice rings no claim loop; the linger wake router reads it
+//!   ([`crate::worker::linger_wakes`]).
 //! - Each subscription knows what its ring asks beside a claim turn
 //!   ([`RingDemand`]): the doorbell of a task route tells that an attempt
 //!   of the budget that claims the route waits. The claim loop keeps the
@@ -58,6 +62,10 @@ mod tests;
 /// follows it.
 pub const ROUTE_DOORBELL_PREFIX: &str = "horsies_route_";
 
+/// The start of the payload of the notice for a wake-up that a worker holds
+/// claimed (`horsies_arm_wake_up`); the workflow run id follows it.
+pub(crate) const HELD_WAKE_UP_PAYLOAD: &str = "held:";
+
 /// The doorbell channel of claim route `route_id`: at most 25 bytes, within
 /// the channel limit. Pure.
 pub(crate) fn route_doorbell_channel(route_id: i32) -> ChannelName {
@@ -71,13 +79,13 @@ pub(crate) enum RingDemand {
     /// The doorbell of a task route that the budget claims: an attempt of
     /// that budget waits to be claimed (a send, a retry, a queue resume).
     AttemptOf(ExecutionMode),
-    /// The doorbell of a wake-up route (a due wake-up, or the linger notice
-    /// of a claimed one), or the queue pause notice: no attempt waits.
+    /// The doorbell of a wake-up route, or the queue pause notice: no attempt
+    /// waits.
     NoAttempt,
 }
 
-/// The budgets whose task route doorbells rang since the last claim step:
-/// at most the three budgets.
+/// The budgets whose task route doorbells rang since the last claim step, or
+/// whose attempts became due since then: at most the three budgets.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct RungBudgets(BTreeSet<ExecutionMode>);
 
@@ -85,14 +93,19 @@ impl RungBudgets {
     /// Notes the ring of a subscription of `demand`.
     fn note(&mut self, demand: RingDemand) {
         match demand {
-            RingDemand::AttemptOf(budget) => {
-                let _new: bool = self.0.insert(budget);
-            }
+            RingDemand::AttemptOf(budget) => self.note_attempt_of(budget),
             RingDemand::NoAttempt => {}
         }
     }
 
-    /// Whether a doorbell of a task route of `budget` rang. Pure.
+    /// Notes that an attempt of `budget` waits to be claimed: the doorbell of
+    /// one of its task routes rang, or a later due time of its attempts came.
+    pub(crate) fn note_attempt_of(&mut self, budget: ExecutionMode) {
+        let _new: bool = self.0.insert(budget);
+    }
+
+    /// Whether a doorbell of a task route of `budget` rang, or an attempt of it
+    /// became due. Pure.
     pub(crate) fn rang(&self, budget: ExecutionMode) -> bool {
         self.0.contains(&budget)
     }
@@ -162,7 +175,10 @@ impl ClaimWakes {
         let mut subscriptions = Vec::with_capacity(routes.len().saturating_add(1));
         for (channel, demand) in channels {
             match listener
-                .subscribe_wake(channel.clone(), PayloadFilter::AnyPayload)
+                .subscribe_wake(
+                    channel.clone(),
+                    PayloadFilter::NotWithPrefix(HELD_WAKE_UP_PAYLOAD),
+                )
                 .await
             {
                 Ok(subscription) => subscriptions.push(ClaimWakeSubscription {

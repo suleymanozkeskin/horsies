@@ -88,7 +88,7 @@ A worker is a `WorkerFacts` or a `WorkerWithoutSnapshot`. A worker that has regi
 | `seats_isolated`, `seats_shared_async`, `seats_shared_thread` | The seats by mode. |
 | `telemetry_state` | `OFF`, `BINDING`, `SERVING` or `DOWN`: the state of the metrics port. |
 | `queues` | The queues that the worker serves. |
-| `tasks_without_body`, `tasks_without_body_count` | Tasks that the worker released because it holds no body for them. The list holds at most 64 names. The count is exact. |
+| `tasks_without_body`, `tasks_without_body_count` | Tasks that the worker released because it holds no body for them, or no seat that runs their body (see [Choosing an Execution Mode](/horsies/workers/execution-modes/#how-a-worker-places-a-mode-that-it-has-no-group-for)). The list holds at most 64 names. The count is exact. |
 | `child_processes`, `child_process_count` | The child processes: `pid`, `mode`, `state` (`SERVING`, `CLOSING`, `DRAINING`, `KILLED_EXIT_NOT_SEEN`), `occupants`, `stuck` and `drain`. `drain` is `NoDrainClock`, or `DrainClockRunning(started_at, deadline)`. The clock runs only in `DRAINING`, and the worker kills the child process at `deadline` at the latest. The list holds at most 64 entries. The count is exact. |
 
 A `DECLARED_DEAD` worker lost its liveness. A reaper declared it dead after the worker had no heartbeat for `self_stop_after` plus `liveness_margin`, and recovery took over its work. See [Heartbeats & Recovery](/horsies/workers/heartbeats-recovery/).
@@ -117,6 +117,6 @@ The worker stops claiming. It finishes its running work within its drain limits 
 | Read | Use |
 |------|-----|
 | `app.ops.health()` checks | The state of the schema, the id ranges, the feed and the ending runs. |
-| `horsies check app:app --live` | The server settings that horsies depends on: `SYNCHRONOUS_REPLICATION_OFF`, `IDLE_TRANSACTION_TIMEOUT_OFF`, `AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND`, `CONNECTIONS_ABOVE_SERVER_LIMIT`, `TASK_RUNS_WITHOUT_LIVE_WORKER`, `WAITING_WORK_ON_UNSERVED_ROUTE`, and more. A problem blocks and a finding advises. See [CLI Reference](/horsies/cli/#horsies-check). |
+| `horsies check app:app --live` | The server settings that horsies depends on: `SYNCHRONOUS_REPLICATION_OFF`, `IDLE_TRANSACTION_TIMEOUT_OFF`, `AUTOVACUUM_NAPTIME_ABOVE_ONE_SECOND`, `CONNECTIONS_ABOVE_SERVER_LIMIT`, `TASK_RUNS_WITHOUT_LIVE_WORKER`, `WAITING_WORK_ON_UNSERVED_ROUTE`, and more. A problem needs a change, and a finding is advice. See [CLI Reference](/horsies/cli/#horsies-check). |
 | `app.ops.check_live()` | The same live check as a call. It returns `LiveCheckPassed`, `LiveCheckFoundProblems(problems)` or `NotChecked(reason)`. |
 | `app.ops.database_time()` | The clock of the database. |

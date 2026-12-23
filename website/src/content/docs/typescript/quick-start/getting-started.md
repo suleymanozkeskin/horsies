@@ -82,7 +82,7 @@ export { definitions };
 export const app = created.value;
 ```
 
-- `Horsies.create` returns `{ kind: "OK", value }` or `{ kind: "ERR", error }`. `error.problems` lists each problem with its code, its subject and its detail. The call opens no connection.
+- `Horsies.create` returns `{ kind: "OK", value }` or `{ kind: "ERR", error }`. `error.problems` lists each problem with its code, its subject, its detail and its place in the code. The call opens no connection.
 - `worker` describes the child processes of the worker. This worker starts one shared child process with 8 async seats. See [Running a Worker](/horsies/typescript/quick-start/running-a-worker/).
 - An app without `worker` can send and read but cannot serve.
 - The command line loads the module and reads two exports: `definitions` and `app`.
@@ -96,6 +96,10 @@ horsies check app.ts
 
 ```text
 check passed: 1 definitions, 0 builders
+[DEFAULT] queue (task greet): default (priority 50)
+[DEFAULT] retry (task greet): none (at most one attempt)
+[DEFAULT] retention (task greet): 7 days
+[DEFAULT] cancel_grace (task greet): 5 s
 ```
 
 `horsies check` validates the definitions without a database connection. After the passed line, it prints one `[DEFAULT]` line for each option that a definition does not set. The exit code is 0 when the check lists nothing, 1 for findings only, 2 for a problem, and 64 for a wrong command line. `horsies check app.ts --live` also reads the database. See [CLI Reference](/horsies/typescript/cli/).
@@ -107,6 +111,8 @@ horsies worker app.ts
 ```
 
 The worker installs the schema if the database has none, registers the definitions, starts its child processes and claims tasks. It runs until it gets `SIGINT` or `SIGTERM`. Then it drains and the process exits with the code 0.
+
+A new database refuses each send until a worker with the task has started: with `DATABASE_SCHEMA_OBJECT_MISSING` or `TASK_NOT_REGISTERED` before the start, and with `ID_RANGE_NOT_OPEN` during it. A refused send wrote nothing. So a program that starts its worker and sends at once can repeat the send until it answers `SENT`. A program that waits first reads `app.ops.health()`: the worker is ready for sends when its entry is of kind `WORKER_FACTS` and the check `FUTURE_ID_RANGES` passes. See [Health Reads](/horsies/typescript/monitoring/health-reads/).
 
 ## 5. Send the Task and Wait
 
@@ -178,7 +184,7 @@ Each call returns an outcome. It does not throw for an expected failure. The `ki
 | `app.send` | `NOT_SENT` | Nothing was sent, and nothing will be. |
 | `app.send` | `MAYBE_SENT` | The send may have committed. `reason.retry` says the repair: the same call again when the send has a key, `app.repeat` when it has none. |
 | `app.wait` | `COMPLETED` | The task returned `ok(value)`. |
-| `app.wait` | `NOT_COMPLETED` | The run ended with no value and no declared error: a system failure, a cancel or a deadline. |
+| `app.wait` | `NOT_COMPLETED` | The run ended with no value and no declared error: a system failure, a returned failed outcome (`FAILED_OUTCOME_RETURNED`), a cancel or a deadline. |
 | `app.wait` | `STILL_OPEN` | `maxWait` passed and the run is still open. |
 | `app.wait` | `NOT_READ` | The wait could not read. |
 

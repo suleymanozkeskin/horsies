@@ -8,6 +8,7 @@ mod class_coverage_read_tests;
 pub mod class_coverage_reads;
 pub mod client_family;
 pub mod connect;
+pub mod contract_breach;
 pub mod core_rows;
 #[cfg(test)]
 mod end_kind_tests;

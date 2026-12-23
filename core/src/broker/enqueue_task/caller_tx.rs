@@ -24,21 +24,20 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use super::{
-    AppliedSendBatch, RerunLineage, SendItemOutcome, SendLimitDisposition, SendMode,
+    AppliedSendBatch, RerunLineage, SendItemOutcome, SendLimitDisposition, SendMode, SendNotices,
     SendTaskBatchAnswer, SendTaskError, ADMIT_ID_RANGES, LOAD_ATTEMPT_ROUTES, LOAD_QUEUES_BY_NAME,
-    LOAD_RETENTION_CLASSES, LOAD_TASK_REGISTRATIONS, READ_CLOCK_AND_SETTINGS,
-    RESOLVE_PERIOD_RANGES,
+    LOAD_RETENTION_CLASSES, LOAD_TASK_REGISTRATIONS, RESOLVE_PERIOD_RANGES,
 };
 use crate::broker::outbox::HeldCallOrigin;
 use crate::broker::outbox::OutboxError;
-use crate::core::defaults::{
-    BATCH_ITEM_MAXIMUM, RUN_TO_ARRIVE_NOTICE_PAYLOAD, WAITING_RUNS_NOTICE_CHANNEL,
-};
+use crate::broker::registries::RetentionFamily;
+use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 use crate::core::history::enqueue::resolve::{
-    bind_registrations, bind_routes, period_requests, range_not_open, resolve_item_timings,
-    stored_limit_of, PeriodRequests, RegisteredTaskMeta, ResolvedItem,
+    bind_registrations, bind_routes, period_requests, range_not_open, refuse_unopened_classes,
+    resolve_item_timings, stored_limit_of, PeriodRequests, RegisteredTaskMeta, ResolvedItem,
 };
 use crate::core::history::enqueue::{PreparedTaskSend, SendValidationError};
+use crate::core::history::partitions::forever::fact_table_names;
 use crate::core::history::rerun::caller::{CallerTransactionId, OwedAtCommit, RunsToArrive};
 use crate::core::history::rerun::{
     CallerColumn, CallerCommit, CallerStatement, CallerTransaction, CallerType, RowShape,
@@ -48,7 +47,6 @@ use crate::db::{ParameterType, TypedStatement};
 use crate::operations::caller::call_error::CallerCallError;
 use crate::operations::caller::runner::CallerRun;
 use crate::operations::caller::values::{at_most_batch, column, param, param_opt, read, read_opt};
-use crate::worker::doorbells::route_doorbell_channel;
 use crate::workflow_engine::limit_keying::{RegisteredLimitColumns, RegisteredRunLimit};
 
 /// The origin of a task run that a rerun creates.
@@ -58,14 +56,11 @@ const ORIGIN_SEND: i16 = 1;
 /// The origin of a task run that a durable run's recorded send makes.
 const ORIGIN_SENT_BY_RUN: i16 = 7;
 
-static CLOCK_COLUMNS: &[CallerColumn] = &[
-    column("db_now", CallerType::Timestamptz),
-    column("stored_value_limit", CallerType::Int8),
-];
 static CLASS_COLUMNS: &[CallerColumn] = &[
     column("retention_class_id", CallerType::Int2),
     column("family", CallerType::Int2),
     column("kind", CallerType::Int2),
+    column("missing_partitions", CallerType::Int4),
 ];
 static RANGE_COLUMNS: &[CallerColumn] = &[
     column("item_index", CallerType::Int4),
@@ -236,28 +231,16 @@ static CALLER_OWE_NOTICES: TypedStatement = TypedStatement::new(
     &[ParameterType::TextArray, ParameterType::TextArray],
 );
 
-/// The payload of the doorbell that a send owes on each route.
-const SEND_DOORBELL_PAYLOAD: &str = "send";
-
 fn flag(set: bool) -> i16 {
     i16::from(set)
 }
 
-/// Reads the database clock and the stored value limit of the cluster.
-pub(crate) async fn read_clock<T: CallerTransaction>(
-    run: &mut CallerRun<'_, T>,
-) -> Result<(DateTime<Utc>, Option<i64>), CallerCallError> {
-    let statement = CallerStatement::with_shape(
-        &READ_CLOCK_AND_SETTINGS,
-        Vec::new(),
-        CLOCK_COLUMNS,
-        RowShape::One,
-    )?;
-    let row = run.one(&statement).await?;
-    Ok((
-        read(&row, &statement, "db_now")?,
-        read_opt(&row, &statement, "stored_value_limit")?,
-    ))
+/// The retention classes that the items name, as one read gave them.
+struct ReadClasses {
+    /// The kind of each class: `(family, kind)`.
+    kinds: HashMap<i16, (i16, i16)>,
+    /// The forever classes whose partitions do not exist yet.
+    unopened: BTreeSet<i16>,
 }
 
 /// The kind of each retention class that `items` name: `(family, kind)`.
@@ -265,20 +248,31 @@ pub(crate) async fn load_class_kinds<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
     items: &[PreparedTaskSend],
 ) -> Result<HashMap<i16, (i16, i16)>, CallerCallError> {
+    let classes = load_classes(run, items).await?;
+    Ok(classes.kinds)
+}
+
+/// Reads the retention classes that `items` name.
+async fn load_classes<T: CallerTransaction>(
+    run: &mut CallerRun<'_, T>,
+    items: &[PreparedTaskSend],
+) -> Result<ReadClasses, CallerCallError> {
     let classes: Vec<i16> = items
         .iter()
         .map(|item| item.retention_class_id)
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect();
+    let tables = fact_table_names(RetentionFamily::Task);
     let statement = CallerStatement::with_shape(
         &LOAD_RETENTION_CLASSES,
-        vec![param(classes)],
+        vec![param(classes), param(tables)],
         CLASS_COLUMNS,
         at_most_batch()?,
     )?;
     let rows = run.rows(&statement).await?;
     let mut kinds = HashMap::with_capacity(rows.rows().len());
+    let mut unopened = BTreeSet::new();
     for row in rows.rows() {
         let class: i16 = read(row, &statement, "retention_class_id")?;
         kinds.insert(
@@ -288,8 +282,12 @@ pub(crate) async fn load_class_kinds<T: CallerTransaction>(
                 read(row, &statement, "kind")?,
             ),
         );
+        let missing_partitions: i32 = read(row, &statement, "missing_partitions")?;
+        if missing_partitions > 0 {
+            unopened.insert(class);
+        }
     }
-    Ok(kinds)
+    Ok(ReadClasses { kinds, unopened })
 }
 
 /// The open period range of each period item, and the distinct ranges.
@@ -608,28 +606,14 @@ async fn insert_rows<T: CallerTransaction>(
     Ok(())
 }
 
-/// Owes, in the caller's transaction, the doorbell of each route in `routes`
-/// (a claimable entry was written to it), and the notice that wakes the
-/// arrival of a run that is due at once. Gives what that transaction owes at
-/// its commit: nothing for no notice, else its notices under its id (the
-/// transaction wrote the entries, so it has one).
+/// Owes `notices` in the caller's transaction. Gives what that transaction
+/// owes at its commit: nothing for no notice, else its notices under its id
+/// (the transaction wrote the entries, so it has one).
 async fn owe_notices<T: CallerTransaction>(
     run: &mut CallerRun<'_, T>,
-    routes: &[i32],
-    arrivals: RunsToArrive,
+    notices: SendNotices,
 ) -> Result<OwedAtCommit, CallerCallError> {
-    let mut channels: Vec<String> = routes
-        .iter()
-        .map(|route_id| route_doorbell_channel(*route_id).as_str().to_owned())
-        .collect();
-    let mut payloads = vec![SEND_DOORBELL_PAYLOAD.to_owned(); channels.len()];
-    match arrivals {
-        RunsToArrive::NoneDue => {}
-        RunsToArrive::DueAtOnce => {
-            channels.push(WAITING_RUNS_NOTICE_CHANNEL.to_owned());
-            payloads.push(RUN_TO_ARRIVE_NOTICE_PAYLOAD.to_owned());
-        }
-    }
+    let SendNotices { channels, payloads } = notices;
     if channels.is_empty() {
         return Ok(OwedAtCommit::Nothing);
     }
@@ -656,7 +640,6 @@ pub(crate) fn caller_statements_for_column_check() -> Vec<CallerStatement> {
             .unwrap_or_else(|refused| panic!("statement `{}` builds: {refused}", statement.name()))
     };
     vec![
-        build(&READ_CLOCK_AND_SETTINGS, CLOCK_COLUMNS, RowShape::One),
         build(&LOAD_RETENTION_CLASSES, CLASS_COLUMNS, at_most),
         build(&RESOLVE_PERIOD_RANGES, RANGE_COLUMNS, at_most),
         build(&ADMIT_ID_RANGES, ADMIT_COLUMNS, RowShape::One),
@@ -746,10 +729,14 @@ pub(crate) async fn apply_send_in_caller<T: CallerTransaction>(
         }
         .into());
     }
-    let (db_now, limit) = read_clock(run).await?;
-    let timings = resolve_item_timings(items, mode, db_now, stored_limit_of(limit)?)?;
-    let class_kinds = load_class_kinds(run, items).await?;
-    admit_period_ranges(run, items, period_requests(items, &class_kinds)?).await?;
+    let clock = run.read_clock().await?;
+    let db_now = clock.now;
+    let limit = stored_limit_of(clock.stored_value_limit)?;
+    let timings = resolve_item_timings(items, mode, db_now, limit)?;
+    let classes = load_classes(run, items).await?;
+    let requests = period_requests(items, &classes.kinds)?;
+    refuse_unopened_classes(items, &classes.unopened)?;
+    admit_period_ranges(run, items, requests).await?;
     let task_map = load_task_map(run, items).await?;
     let queue_map = load_queue_map(run, items).await?;
     let (prelim, pairs) = bind_registrations(items, &task_map, &queue_map)?;
@@ -767,19 +754,20 @@ pub(crate) async fn apply_send_in_caller<T: CallerTransaction>(
         origin_code,
         lineage,
         durable_sender,
-        db_now,
+        db_now.transaction_start,
     )
     .await?;
     let (outcomes, notice_routes) = outcomes_of(items, &resolved);
     let limited = resolved.iter().filter(|meta| meta.run_limit_id.is_some());
-    let arrivals = RunsToArrive::by(db_now, limited.map(|meta| meta.due_at));
-    let owed = owe_notices(run, &notice_routes, arrivals).await?;
+    let to_arrive = RunsToArrive::among(limited);
+    let owed = owe_notices(run, SendNotices::of(&notice_routes, to_arrive)).await?;
     Ok(CallerCommit::new(
         AppliedSendBatch {
             answer: SendTaskBatchAnswer { items: outcomes },
             all_replayed: false,
             notice_routes,
             state7_drained: 0,
+            to_arrive,
         },
         owed,
     ))

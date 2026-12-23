@@ -14,6 +14,7 @@ pub mod health_facts;
 pub mod limits;
 pub mod list_runs;
 pub mod registered;
+pub(crate) mod step_times;
 pub mod worker_facts;
 pub(crate) mod worker_load;
 pub(crate) mod workflow_view;
@@ -24,7 +25,7 @@ pub(crate) mod workflow_view;
 pub use database_time::read_database_time as database_time;
 
 #[cfg(test)]
-mod child_exits_tests;
+pub(crate) mod child_exits_tests;
 #[cfg(test)]
 mod drain_tests;
 #[cfg(test)]

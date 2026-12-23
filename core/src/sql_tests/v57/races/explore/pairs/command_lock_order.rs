@@ -568,6 +568,9 @@ async fn walk_recorded_call(
 /// each other in a cycle, and the cancel applies once.
 #[tokio::test]
 async fn a_recorded_cancel_and_an_operator_cancel_of_one_run_serialize_in_every_order() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let name = "recorded cancel x operator cancel";
     walks_clean(RecordedCall::Cancel, OperatorCall::Cancel, name).await;
 }
@@ -577,6 +580,9 @@ async fn a_recorded_cancel_and_an_operator_cancel_of_one_run_serialize_in_every_
 /// each other in a cycle.
 #[tokio::test]
 async fn a_recorded_end_request_and_an_operator_cancel_of_one_run_serialize_in_every_order() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let name = "recorded end request x operator cancel";
     walks_clean(RecordedCall::EndRequest, OperatorCall::Cancel, name).await;
 }
@@ -586,6 +592,9 @@ async fn a_recorded_end_request_and_an_operator_cancel_of_one_run_serialize_in_e
 /// each other in a cycle.
 #[tokio::test]
 async fn a_recorded_signal_and_an_operator_cancel_of_one_run_serialize_in_every_order() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let name = "recorded signal x operator cancel";
     walks_clean(RecordedCall::Signal, OperatorCall::Cancel, name).await;
 }
@@ -601,6 +610,9 @@ async fn walks_clean(call: RecordedCall, operator: OperatorCall, name: &'static 
 /// every order with at most two preemptions.
 #[tokio::test]
 async fn a_recorded_cancel_and_an_operator_pause_of_one_run_serialize_in_every_order() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let name = "recorded cancel x operator pause";
     walks_clean(RecordedCall::Cancel, OperatorCall::Pause, name).await;
 }
@@ -609,6 +621,9 @@ async fn a_recorded_cancel_and_an_operator_pause_of_one_run_serialize_in_every_o
 /// in every order with at most two preemptions.
 #[tokio::test]
 async fn a_recorded_cancel_and_an_operator_end_request_of_one_run_serialize_in_every_order() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let name = "recorded cancel x operator end request";
     walks_clean(RecordedCall::Cancel, OperatorCall::EndRequest, name).await;
 }
@@ -617,6 +632,9 @@ async fn a_recorded_cancel_and_an_operator_end_request_of_one_run_serialize_in_e
 /// in every order with at most two preemptions.
 #[tokio::test]
 async fn a_recorded_end_request_and_an_operator_pause_of_one_run_serialize_in_every_order() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let name = "recorded end request x operator pause";
     walks_clean(RecordedCall::EndRequest, OperatorCall::Pause, name).await;
 }
@@ -625,6 +643,9 @@ async fn a_recorded_end_request_and_an_operator_pause_of_one_run_serialize_in_ev
 /// serialize in every order with at most two preemptions.
 #[tokio::test]
 async fn a_recorded_end_request_and_an_operator_end_request_of_one_run_serialize_in_every_order() {
+    if !super::OWN_PROCESS.runs_here() {
+        return;
+    }
     let name = "recorded end request x operator end request";
     walks_clean(RecordedCall::EndRequest, OperatorCall::EndRequest, name).await;
 }

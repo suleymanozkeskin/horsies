@@ -1,18 +1,29 @@
 //! Execution classes across the fleet.
 //!
-//! A pending stream is the waiting (`state = 1`) rows of one queue and one
-//! execution mode in `horsies_attempt_queue`. A live worker serves a stream
-//! when the queue is in its `horsies_worker_states.queue_ids` and one of its
-//! seat budgets serves that execution mode. A worker is live while
-//! `horsies_workers.dead_at IS NULL AND stopped_at IS NULL` and its latest state snapshot is at most
-//! [`crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS`] old.
+//! A pending stream is the due waiting (`state = 1`) rows of one queue and one
+//! execution mode in `horsies_attempt_queue` and `horsies_wake_up_queue`: the
+//! attempts, and the wake-ups of workflow runs. A row that is not due (a delayed
+//! send, a retry that waits, a run that sleeps) needs no worker yet.
+//!
+//! A live worker serves a stream when the queue is in its
+//! `horsies_worker_states.queue_ids` and one of its seat budgets serves that
+//! execution mode ([`ClaimPlan`]). A worker is live while
+//! `horsies_workers.dead_at IS NULL AND stopped_at IS NULL` and its latest state
+//! snapshot is at most
+//! [`crate::core::defaults::WORKER_STATE_LIVE_WINDOW_SECONDS`] old. A live worker
+//! with a drain request claims nothing more, so it serves no stream.
+//!
+//! The live check and the gauge `horsies.fleet.unserved_classes` both answer
+//! with [`stream_coverage`].
 
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::core::task::ExecutionMode;
+use crate::worker::executor::slots::route::ClaimPlan;
 
 /// One execution-class seat budget reported by a live worker snapshot.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,11 +57,13 @@ impl ExecutionClassBudgets {
     /// `seats_down` of all modes that are out of service, and the modes
     /// `serving_modes` with a child process that serves.
     ///
-    /// Each mode with declared seats gets a budget. When every declared seat
-    /// is down, every budget has `capacity = 0` (`NoCapacity`). The snapshot
-    /// does not say of which mode the seats are that are down: they are taken
-    /// from the modes with no serving child process first, and a mode with
-    /// one keeps a seat at the least. Pure.
+    /// Each mode with declared seats gets a budget, which serves the modes
+    /// that the claim plan of the worker gives it: an isolated child also runs
+    /// the work of a shared mode that the worker has no seats for. When every
+    /// declared seat is down, every budget has `capacity = 0` (`NoCapacity`).
+    /// The snapshot does not say of which mode the seats are that are down:
+    /// they are taken from the modes with no serving child process first, and a
+    /// mode with one keeps a seat at the least. Pure.
     pub fn from_seat_counts(
         seats_isolated: u64,
         seats_shared_async: u64,
@@ -58,6 +71,11 @@ impl ExecutionClassBudgets {
         seats_down: u64,
         serving_modes: &[ExecutionMode],
     ) -> Self {
+        let plan = ClaimPlan::for_children(
+            usize::from(seats_isolated > 0),
+            usize::from(seats_shared_async > 0),
+            usize::from(seats_shared_thread > 0),
+        );
         let mut budgets: Vec<ExecutionClassBudget> = [
             (ExecutionMode::Isolated, seats_isolated),
             (ExecutionMode::SharedAsync, seats_shared_async),
@@ -68,7 +86,7 @@ impl ExecutionClassBudgets {
         .map(|(mode, declared)| ExecutionClassBudget {
             budget: mode,
             capacity: declared,
-            serves: vec![mode],
+            serves: plan.served_by(mode),
         })
         .collect();
         let total = budgets
@@ -128,20 +146,8 @@ pub struct ExecutionClassCoverage {
     pub streams: Vec<StreamCoverage>,
 }
 
-/// Stored data that the class reads cannot decide on, or a read bound reached.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{reason}")]
-pub struct ClassReadRefused {
-    pub reason: String,
-}
-
-pub(crate) fn refused(reason: impl Into<String>) -> ClassReadRefused {
-    ClassReadRefused {
-        reason: reason.into(),
-    }
-}
-
-/// A live worker with its served queue names and typed seat budgets.
+/// A live worker with no drain request: its served queue names and typed seat
+/// budgets.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LiveWorker {
     pub(crate) worker_id: String,
@@ -150,12 +156,14 @@ pub(crate) struct LiveWorker {
     pub(crate) budgets: ExecutionClassBudgets,
 }
 
-/// Computes whether live `workers` serve `(queue_name, execution)`.
+/// Computes whether live `workers` serve `(queue_name, execution)`. Pure.
+///
+/// Errors: the sum of their seats does not fit 64 bits.
 pub(crate) fn stream_coverage(
     queue_name: &str,
     execution: ExecutionMode,
     workers: &[LiveWorker],
-) -> Result<StreamCoverageState, ClassReadRefused> {
+) -> Result<StreamCoverageState, ContractBreach> {
     let serving: Vec<&ExecutionClassBudget> = workers
         .iter()
         .filter(|worker| worker.queues.contains(queue_name))
@@ -168,10 +176,13 @@ pub(crate) fn stream_coverage(
         .iter()
         .try_fold(0_u64, |sum, budget| sum.checked_add(budget.capacity))
         .ok_or_else(|| {
-            refused(format!(
-                "the capacity that serves queue '{queue_name}', class {} does not fit in 64 bits",
-                execution.as_str()
-            ))
+            ContractBreach::impossible(
+                format!(
+                    "the capacity that serves queue '{queue_name}', class {}",
+                    execution.as_str()
+                ),
+                "it does not fit 64 bits",
+            )
         })?;
     match capacity {
         0 => Ok(StreamCoverageState::NoCapacity {
@@ -184,12 +195,14 @@ pub(crate) fn stream_coverage(
     }
 }
 
-/// Coverage of each pending `(queue, execution)` stream by `workers`.
+/// Coverage of each pending `(queue, execution)` stream by `workers`. Pure.
+///
+/// Errors: as [`stream_coverage`].
 pub(crate) fn class_coverage(
     checked_at: DateTime<Utc>,
     workers: &[LiveWorker],
     mut streams: Vec<(String, ExecutionMode)>,
-) -> Result<ExecutionClassCoverage, ClassReadRefused> {
+) -> Result<ExecutionClassCoverage, ContractBreach> {
     streams.sort();
     streams.dedup();
     let streams = streams
@@ -202,7 +215,7 @@ pub(crate) fn class_coverage(
                 coverage,
             })
         })
-        .collect::<Result<Vec<_>, ClassReadRefused>>()?;
+        .collect::<Result<Vec<_>, ContractBreach>>()?;
     Ok(ExecutionClassCoverage {
         checked_at,
         live_workers: workers.len(),
@@ -273,7 +286,10 @@ mod tests {
                 .capacity,
             4
         );
-        assert!(healthy.serving(ExecutionMode::SharedThread).is_none());
+        let of_blocking_tasks = healthy.serving(ExecutionMode::SharedThread).unwrap();
+        assert_eq!(of_blocking_tasks.budget, ExecutionMode::Isolated);
+        let shared_only = ExecutionClassBudgets::from_seat_counts(0, 4, 0, 0, &[]);
+        assert!(shared_only.serving(ExecutionMode::SharedThread).is_none());
 
         let all_down = ExecutionClassBudgets::from_seat_counts(2, 4, 0, 6, &[]);
         assert_eq!(
@@ -306,8 +322,36 @@ mod tests {
             StreamCoverageState::NoCapacity { workers: 1 }
         );
         assert_eq!(
-            stream_coverage("q1", ExecutionMode::SharedThread, &[w1, w2]).unwrap(),
+            stream_coverage("q2", ExecutionMode::Isolated, &[w1, w2]).unwrap(),
             StreamCoverageState::Unserved
+        );
+    }
+
+    /// A worker with isolated children runs the work of each shared mode that it
+    /// has no seats for, alone in its children. A worker with shared children
+    /// only runs no isolated work.
+    #[test]
+    fn isolated_seats_serve_the_shared_modes_that_the_worker_has_no_seats_for() {
+        let two_seats = StreamCoverageState::Served {
+            workers: 1,
+            capacity: 2,
+        };
+        let coverage_of = |worker: &LiveWorker| {
+            ExecutionMode::ALL.map(|mode| {
+                stream_coverage("q1", mode, std::slice::from_ref(worker)).expect("a small count")
+            })
+        };
+        let isolated_only = worker("1", &["q1"], [2, 0, 0], 0);
+        let shared_only = worker("2", &["q1"], [0, 2, 0], 0);
+
+        assert_eq!(coverage_of(&isolated_only), [two_seats; 3]);
+        assert_eq!(
+            coverage_of(&shared_only),
+            [
+                StreamCoverageState::Unserved,
+                two_seats,
+                StreamCoverageState::Unserved
+            ]
         );
     }
 
@@ -342,8 +386,10 @@ mod tests {
         let refusal = stream_coverage("q1", ExecutionMode::Isolated, &workers)
             .expect_err("the sum does not fit in 64 bits");
 
-        assert!(refusal.reason.contains("queue 'q1'"), "{}", refusal.reason);
-        assert!(refusal.reason.contains("ISOLATED"), "{}", refusal.reason);
+        assert_eq!(
+            refusal.subject(),
+            "the capacity that serves queue 'q1', class ISOLATED"
+        );
     }
 
     #[test]

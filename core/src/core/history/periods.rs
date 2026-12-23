@@ -7,10 +7,12 @@
 //! zero-tail 48-bit UTC midnight millisecond UUIDs
 //! (`<12-hex-ms>-0000-0000-000000000000`).
 
-use chrono::{DateTime, Duration, NaiveDate, Utc};
+use chrono::{DateTime, Datelike, Duration, NaiveDate, Utc};
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::core::defaults::{LEAVES_PER_PERIOD, RETENTION_PERIOD_MAXIMUM_DAYS};
+use crate::core::history::identity::uuid7::MAX_UNIX_MILLISECONDS;
 
 pub const MIN_RETENTION_DAYS: u16 = 1;
 /// Fifty years, the upper bound of a finite retention class. The baseline
@@ -27,6 +29,21 @@ pub const EPOCH_DATE: NaiveDate = match NaiveDate::from_ymd_opt(1970, 1, 1) {
     Some(date) => date,
     None => panic!("1970-01-01 is a valid calendar date"),
 };
+
+/// The SQL text of an interval of `$days` whole days, as hours. `$days` is the
+/// SQL text of an integer count of days.
+///
+/// A retention period is a count of days of 24 hours. PostgreSQL adds an
+/// interval of days on the calendar of the `TimeZone` of the session, where
+/// the day of a clock change has 23 or 25 hours; an interval of hours has one
+/// length in every time zone. Every sum of a period in a statement uses this
+/// text.
+macro_rules! sql_days {
+    ($days:literal) => {
+        concat!("make_interval(hours => 24 * (", $days, ")::integer)")
+    };
+}
+pub(crate) use sql_days;
 
 // `period_days` is a smallint: every period fits.
 const _: () = assert!(MAX_RETENTION_DAYS <= i16::MAX as u16);
@@ -197,6 +214,23 @@ pub fn boundary_uuid_from_millis(millis: u64) -> Uuid {
     Uuid::from_bytes(bytes)
 }
 
+/// The boundary UUID of the time `at`: exactly the ids below it have a time
+/// before `at` (`horsies_uuid_time(id) < at`), so a list in the order of the ids
+/// takes a time bound as an id. The time of an id is in whole milliseconds, so a
+/// part of a millisecond counts up. A time before 1970 gives the lowest id, and a
+/// time that no id can hold the highest one. Pure.
+pub(crate) fn boundary_uuid_from_time(at: DateTime<Utc>) -> Uuid {
+    let millis = match at.timestamp_subsec_nanos() % 1_000_000 {
+        0 => at.timestamp_millis(),
+        _ => at.timestamp_millis().saturating_add(1),
+    };
+    match u64::try_from(millis) {
+        Err(_before_1970) => Uuid::nil(),
+        Ok(_) if millis > MAX_UNIX_MILLISECONDS => Uuid::max(),
+        Ok(millis) => boundary_uuid_from_millis(millis),
+    }
+}
+
 /// Extracts the 48-bit UTC millisecond timestamp carried in the leading 6 bytes
 /// of a boundary UUID, UUIDv7, or engine UUIDv8.
 pub fn uuid_timestamp_millis(id: Uuid) -> i64 {
@@ -220,9 +254,22 @@ pub fn uuid_utc_date(id: Uuid) -> Option<NaiveDate> {
     uuid_utc_datetime(id).map(|instant| instant.date_naive())
 }
 
-/// Formats `date` as the compact 8-character leaf name suffix `YYYYMMDD`.
+/// The first day of the id range `range`, from its lower bound `lower_id`. Pure.
+///
+/// Errors: the bound carries no time of the calendar.
+pub fn first_day_of_range(range: &str, lower_id: Uuid) -> Result<NaiveDate, ContractBreach> {
+    uuid_utc_date(lower_id).ok_or_else(|| {
+        ContractBreach::does_not_decode(range, format!("its lower bound {lower_id} has no date"))
+    })
+}
+
+/// Formats `date` as the leaf name suffix `YYYYMMDD`, as `to_char(date,
+/// 'YYYYMMDD')` of the server writes it: a year after 9999 has five digits and
+/// no sign. An id can carry such a time (its 48 bits reach the year 10889), and
+/// no coverage pass creates a leaf for it: the name is a leaf that does not
+/// exist, so a read of the id finds no run.
 pub fn leaf_name_date_suffix(date: NaiveDate) -> String {
-    date.format("%Y%m%d").to_string()
+    format!("{:04}{:02}{:02}", date.year(), date.month(), date.day())
 }
 
 #[cfg(test)]
@@ -363,5 +410,48 @@ mod tests {
         let next_day = boundary_uuid(NaiveDate::from_ymd_opt(2026, 12, 8).unwrap());
         assert!(boundary < next_day);
         assert_eq!(leaf_name_date_suffix(date), "20261207");
+    }
+
+    /// The last time that the 48 bits of an id can carry has a leaf name that
+    /// is an SQL identifier, with the five digits of its year.
+    #[test]
+    fn a_leaf_name_suffix_after_the_year_9999_has_digits_only() {
+        let last = uuid_utc_date(Uuid::from_u128(u128::MAX)).expect("a time of the calendar");
+        assert_eq!(leaf_name_date_suffix(last), "108890802");
+        assert_eq!(
+            leaf_name_date_suffix(NaiveDate::from_ymd_opt(9999, 12, 31).unwrap()),
+            "99991231"
+        );
+    }
+
+    #[test]
+    fn a_period_in_a_statement_is_a_count_of_hours() {
+        assert_eq!(
+            crate::core::history::periods::sql_days!("c.period_days"),
+            "make_interval(hours => 24 * (c.period_days)::integer)"
+        );
+    }
+
+    /// The boundary of a time parts the ids at that time: an id of the same
+    /// millisecond is below it only when the time has a part of a millisecond.
+    #[test]
+    fn the_boundary_uuid_of_a_time_parts_the_ids_before_it_from_the_others() {
+        use crate::core::history::identity::uuid7::mint_task_id_at;
+        const MILLIS: i64 = 1_796_688_123_456;
+        let boundary_at = |micros: i64| {
+            boundary_uuid_from_time(DateTime::from_timestamp_micros(micros).expect("a time"))
+        };
+        let id_at = |millis: i64| mint_task_id_at(millis).expect("an id");
+
+        assert!(id_at(MILLIS - 1) < boundary_at(MILLIS * 1_000));
+        assert!(id_at(MILLIS) >= boundary_at(MILLIS * 1_000));
+        assert!(id_at(MILLIS) < boundary_at(MILLIS * 1_000 + 1));
+        assert!(id_at(MILLIS + 1) >= boundary_at(MILLIS * 1_000 + 1));
+        assert_eq!(boundary_at(-1), Uuid::nil());
+        assert_eq!(boundary_at(-5_000_000), Uuid::nil());
+        assert_eq!(
+            boundary_uuid_from_time(DateTime::<Utc>::MAX_UTC),
+            Uuid::max()
+        );
     }
 }

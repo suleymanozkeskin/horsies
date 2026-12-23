@@ -156,9 +156,9 @@ fn constant_outside_bound() -> ! {
     .raise()
 }
 
-/// The failure of a command whose record the sweep may have deleted: the
-/// run to reconcile by, or no run when the command names none (a queue, limit,
-/// schedule or worker command; the subject names its target).
+/// The failure of a call whose record retention may have deleted: the run to
+/// reconcile by, or no run when the call names none (a queue, limit, schedule
+/// or worker command; the subject names its target).
 pub(crate) fn record_lost_to_retention(run: Option<RunId>, detail: &str) -> Failure {
     let run_ids = match run {
         Some(id) => match NonEmptyRunIds::new(vec![id]) {

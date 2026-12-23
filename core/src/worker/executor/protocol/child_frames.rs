@@ -41,6 +41,12 @@ pub enum ReportedBootCause {
     TaskLoopCreateFailed,
     /// The OS refused a thread that the child starts at boot. Can clear.
     ThreadStartRefused,
+    /// A start hook of the child returned an error, panicked or ran past its
+    /// bound; the detail is the cause. The worker boots no further child for
+    /// it. After this frame the child writes its last log
+    /// lines and ends itself with
+    /// [`CHILD_HOOK_FAILED_EXIT_CODE`](super::CHILD_HOOK_FAILED_EXIT_CODE).
+    StartHookFailed,
 }
 
 /// How an already-begun run ended in its child (Protocol v11).
@@ -286,11 +292,11 @@ pub enum CancelledLoop {
     /// No work that the body started is left.
     NoLeftWork(NoLeftWork),
     /// Work that the body started is still on the loop. The child does not
-    /// wait for it; the parent replaces the child.
+    /// wait for it; the parent kills the child before the run ends.
     WorkLeft(LoopHoldsTasks),
 }
 
-/// An isolated run that an operator cancelled has ended. The child sends it
+/// An isolated run that a `cancel_run` stopped has ended. The child sends it
 /// in place of `result`, once a `cancel_run` for the run came and the body
 /// ended or was not started. The start write had returned, so the attempt
 /// started at `started_at`.
@@ -565,7 +571,7 @@ pub enum ChildFrame {
     /// run: it gave the cancel to the task, or it will not start the body.
     /// Sent once per run, before its `shared_result` with `cancelled`.
     CancelFired(RunRef),
-    /// An isolated run that an operator cancelled has ended.
+    /// An isolated run that a `cancel_run` stopped has ended.
     RunCancelled(RunCancelledFrame),
     RunStuck(RunStuckFrame),
     LeftoverCancel(LeftoverCancelFrame),
@@ -756,6 +762,7 @@ enum ChildWire<'a> {
         call_id: u64,
         dispatch: Option<u64>,
         task_id: Uuid,
+        claim_generation: Option<i64>,
         call_meta_bytes: u64,
     },
 }
@@ -782,6 +789,7 @@ enum BootCauseWire {
     ResourceShortage { errno: &'static str },
     TaskLoopCreateFailed,
     ThreadStartRefused,
+    StartHookFailed,
 }
 
 /// The end of a run, a returned body or a seat. The result envelope travels
@@ -848,6 +856,7 @@ fn boot_cause_wire(cause: ReportedBootCause) -> BootCauseWire {
         },
         ReportedBootCause::TaskLoopCreateFailed => BootCauseWire::TaskLoopCreateFailed,
         ReportedBootCause::ThreadStartRefused => BootCauseWire::ThreadStartRefused,
+        ReportedBootCause::StartHookFailed => BootCauseWire::StartHookFailed,
     }
 }
 
@@ -1182,6 +1191,7 @@ pub fn encode_child_frame(frame: &ChildFrame) -> Result<EncodedFrame<'_>, FrameE
                 call_id: call.call_id.get(),
                 dispatch: call.occupant.dispatch().map(DispatchNumber::get),
                 task_id: call.occupant.task_id(),
+                claim_generation: call.occupant.claim_generation(),
                 call_meta_bytes: call.meta_len() as u64,
             },
             call.body(),
@@ -1280,6 +1290,10 @@ fn decode_boot_cause(cause: &Fields<'_>) -> Result<ReportedBootCause, MalformedF
         "thread_start_refused" => {
             cause.only(&["kind"])?;
             Ok(ReportedBootCause::ThreadStartRefused)
+        }
+        "start_hook_failed" => {
+            cause.only(&["kind"])?;
+            Ok(ReportedBootCause::StartHookFailed)
         }
         "spawn_failed" => Err(cause.broken_rule("kind", "a child cannot report a spawn failure")),
         other => Err(cause.unknown_kind(other)),

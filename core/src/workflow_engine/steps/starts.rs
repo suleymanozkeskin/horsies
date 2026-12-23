@@ -1,0 +1,387 @@
+//! The start of the ready nodes of an active graph run.
+//!
+//! A slice starts its nodes in passes. A pass reads the stored values that its nodes
+//! need in set statements, prepares the nodes one by one, and writes the new task runs
+//! and child runs with set statements. A node that ends at its start can make other
+//! nodes ready: the next pass starts them.
+//!
+//! A slice starts at most `max_starts` nodes, and a start also needs room
+//! ([`PhaseRoom`]). The nodes that a slice leaves are ready in the database, and
+//! the next slice starts them.
+//!
+//! A node that cannot start until somebody repairs the cause stays ready, and the
+//! slice starts nothing after it. The nodes that started before it, and the ends
+//! of the pass, stay: the slice writes them, and quarantines the run in the same
+//! transaction. After the unblock the next wake-up starts the node.
+
+#![deny(
+    clippy::too_many_lines,
+    clippy::too_many_arguments,
+    clippy::wildcard_enum_match_arm,
+    clippy::allow_attributes,
+    clippy::allow_attributes_without_reason,
+    clippy::unused_result_ok
+)]
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::due_waits::{start_signal_wait_in, start_sleep_in};
+use super::limit_prelock::limit_key_of_node;
+use super::root_dispatch::{prepare_child_root_in, prepare_task_root_in, write_root_starts_in};
+use super::run_steps::{CHILD_STEP, STEP_SUCCEEDED, TASK_STEP};
+use super::slice::{SliceContext, SliceState, RUN_ACTIVE};
+use super::{DispatchStepResult, StaticInput, StepRow};
+use crate::broker::contract_breach::ContractBreach;
+use crate::broker::core_rows::{query_unnamed_in, RowDecodeError};
+use crate::broker::error::BrokerError;
+use crate::db::{ParameterType, Transaction, WorkDeadline};
+use crate::workflow_engine::graph_runtime::{DecodedGraphShape, GraphNodeKind};
+use crate::workflow_engine::quarantine::QuarantineDetail;
+use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
+
+/// The statement that reads the static inputs of the nodes of a pass.
+const READ_STATIC_INPUTS: &str = "graph_steps_read_static_inputs";
+
+/// What the start of a ready node did.
+#[derive(Debug)]
+pub(super) enum NodeStart {
+    /// The task run or the child run of the node starts with the pass.
+    Started,
+    /// The sleep or the signal wait of the node is open.
+    Waits,
+    /// The step ended at its start.
+    EndedAtOnce,
+    /// The step stays ready: its start needs the lock of a limit key that this
+    /// slice did not take. The next slice takes the lock first.
+    StaysReady,
+    /// The step stays ready, and the run is quarantined with this detail.
+    Refused(QuarantineDetail),
+}
+
+/// Whether the slice starts more nodes.
+#[derive(Debug)]
+enum MoreStarts {
+    Possible,
+    /// The slice has no room for one more start.
+    NoRoom,
+    /// A node was refused.
+    Refused(QuarantineDetail),
+}
+
+/// The starts of one slice.
+#[derive(Debug)]
+pub(super) struct StartPhase {
+    room: PhaseRoom,
+    started: usize,
+    /// The nodes that wait for the next slice to lock their limit key.
+    for_next_slice: BTreeSet<i32>,
+    more: MoreStarts,
+}
+
+impl StartPhase {
+    /// The starts of the slice that ends at `deadline`.
+    pub(super) const fn of(deadline: WorkDeadline) -> Self {
+        Self {
+            room: PhaseRoom::of(deadline),
+            started: 0,
+            for_next_slice: BTreeSet::new(),
+            more: MoreStarts::Possible,
+        }
+    }
+
+    /// The detail of the node that was refused, when one was.
+    pub(super) fn into_refusal(self) -> Option<QuarantineDetail> {
+        match self.more {
+            MoreStarts::Refused(detail) => Some(detail),
+            MoreStarts::Possible | MoreStarts::NoRoom => None,
+        }
+    }
+
+    /// The nodes of `ready` that the next pass starts, in the order of the steps.
+    /// Pure.
+    fn nodes_of_next_pass(&self, ready: &BTreeSet<i32>, max_starts: usize) -> Vec<i32> {
+        match self.more {
+            MoreStarts::Possible => ready
+                .iter()
+                .copied()
+                .filter(|step_seq| !self.for_next_slice.contains(step_seq))
+                .take(max_starts.saturating_sub(self.started))
+                .collect(),
+            MoreStarts::NoRoom | MoreStarts::Refused(_) => Vec::new(),
+        }
+    }
+
+    /// Whether the slice starts one more node. A slice that refused a node, or
+    /// that has no room, starts none until it ends. Reads the monotonic clock.
+    fn starts_one_more(&mut self) -> bool {
+        match self.more {
+            MoreStarts::Possible => {
+                let has_room = self.room.admits(SlicePiece::with_statements(0));
+                if !has_room {
+                    self.more = MoreStarts::NoRoom;
+                }
+                has_room
+            }
+            MoreStarts::NoRoom | MoreStarts::Refused(_) => false,
+        }
+    }
+
+    /// Counts what the start of the node `step_seq` did.
+    fn note(&mut self, step_seq: i32, start: NodeStart) {
+        match start {
+            // The set statements of the pass write the runs of the started nodes:
+            // `max_starts` bounds them.
+            NodeStart::Started => {
+                self.started += 1;
+                self.room.count(SlicePiece::in_set_statements(0));
+            }
+            NodeStart::Waits => {
+                self.started += 1;
+                self.room.count(SlicePiece::with_statements(0));
+            }
+            NodeStart::EndedAtOnce => self.room.count(SlicePiece::with_statements(0)),
+            NodeStart::StaysReady => {
+                self.room.count(SlicePiece::with_statements(0));
+                let _was_new = self.for_next_slice.insert(step_seq);
+            }
+            NodeStart::Refused(detail) => self.more = MoreStarts::Refused(detail),
+        }
+    }
+}
+
+/// Runs one pass of starts for an active run; starts nothing for a run in
+/// another state. The ends that the pass made are not propagated yet.
+///
+/// Errors: a statement failed, or a stored fact of a node broke its contract.
+pub(super) async fn start_ready_nodes_in(
+    tx: &mut Transaction<'_>,
+    ctx: &SliceContext<'_>,
+    state: &mut SliceState,
+    phase: &mut StartPhase,
+) -> Result<(), BrokerError> {
+    if state.steps.run.state != RUN_ACTIVE {
+        return Ok(());
+    }
+    let nodes = phase.nodes_of_next_pass(&state.steps.ready, ctx.max_starts);
+    if nodes.is_empty() {
+        return Ok(());
+    }
+    let sources = ended_sources_of(ctx.start.shape, &state.steps.rows, &nodes);
+    Box::pin(state.outcomes.read_in(tx, &ctx.start, &sources)).await?;
+    Box::pin(read_static_inputs_in(tx, ctx, state, &nodes)).await?;
+    for step_seq in nodes {
+        if !phase.starts_one_more() {
+            break;
+        }
+        let start = Box::pin(start_node_in(tx, ctx, state, step_seq)).await?;
+        phase.note(step_seq, start);
+    }
+    let run = &state.steps.run;
+    let (tree, child_depth) = (run.root_workflow_run_id, run.depth.saturating_add(1));
+    let write = write_root_starts_in(tx, &ctx.start, tree, child_depth, &mut state.starts);
+    Box::pin(write).await
+}
+
+/// The ended steps of `steps` whose outcomes the inputs of `nodes` bind. Pure.
+fn ended_sources_of(
+    shape: &DecodedGraphShape,
+    steps: &BTreeMap<i32, StepRow>,
+    nodes: &[i32],
+) -> BTreeSet<i32> {
+    nodes
+        .iter()
+        .filter_map(|step_seq| shape.node(*step_seq))
+        .flat_map(|node| node.kind.input_bindings())
+        .flat_map(|binding| binding.source_step_seqs())
+        .filter(|source| {
+            let step = steps.get(source);
+            step.is_some_and(|step| step.state >= STEP_SUCCEEDED)
+        })
+        .collect()
+}
+
+/// Reads the static inputs of the task and child nodes of `nodes` into their step
+/// rows, in one statement. A build holds them already and reads nothing.
+///
+/// Errors: the statement failed, or a row does not decode.
+async fn read_static_inputs_in(
+    tx: &mut Transaction<'_>,
+    ctx: &SliceContext<'_>,
+    state: &mut SliceState,
+    nodes: &[i32],
+) -> Result<(), BrokerError> {
+    let not_read = |step: &StepRow| {
+        matches!(step.kind, TASK_STEP | CHILD_STEP) && step.static_input == StaticInput::NotRead
+    };
+    let missing: Vec<i32> = nodes
+        .iter()
+        .copied()
+        .filter(|step_seq| state.steps.row(*step_seq).is_some_and(not_read))
+        .collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    let sql = format!(
+        "SELECT step_seq, static_input \
+         FROM horsies.{} \
+         WHERE workflow_run_id = $1 AND retention_class_id = $2 \
+           AND step_seq = ANY($3::int4[])",
+        ctx.leaves.steps
+    );
+    let types = [
+        ParameterType::Uuid,
+        ParameterType::Int2,
+        ParameterType::Int4Array,
+    ];
+    let run = ctx.run();
+    let rows = query_unnamed_in(
+        tx,
+        ctx.start.log,
+        READ_STATIC_INPUTS,
+        &sql,
+        &types,
+        &[&run.workflow_run_id, &run.retention_class_id, &missing],
+        ctx.start.deadline,
+    )
+    .await?;
+    for row in &rows {
+        let column_error = |column: &'static str| {
+            move |cause| RowDecodeError::Column {
+                statement: READ_STATIC_INPUTS,
+                column,
+                cause,
+            }
+        };
+        let step_seq: i32 = row.try_get("step_seq").map_err(column_error("step_seq"))?;
+        let input: Option<Vec<u8>> = row
+            .try_get("static_input")
+            .map_err(column_error("static_input"))?;
+        if let Some(step) = state.steps.rows.get_mut(&step_seq) {
+            step.static_input = StaticInput::Held(input);
+        }
+    }
+    Ok(())
+}
+
+/// Starts the ready node `step_seq`. A node that needs the lock of a limit key that
+/// the slice did not take stays ready.
+///
+/// Errors: a statement failed; a ready step that has no node in the shape, or
+/// that is a `Join` node, which ends when its join holds and is never ready.
+async fn start_node_in(
+    tx: &mut Transaction<'_>,
+    ctx: &SliceContext<'_>,
+    state: &mut SliceState,
+    step_seq: i32,
+) -> Result<NodeStart, BrokerError> {
+    let node = ctx.start.shape.node(step_seq);
+    if let Some(node) = node {
+        let limit_key = limit_key_of_node(ctx, state, node)?;
+        if !state.locked_keys.holds(limit_key) {
+            return Ok(NodeStart::StaysReady);
+        }
+    }
+    let prepared = match node.map(|node| &node.kind) {
+        Some(GraphNodeKind::Task(spec)) => {
+            let prepare = prepare_task_root_in(
+                tx,
+                &ctx.start,
+                &mut state.steps.run,
+                &mut state.steps.rows,
+                &mut state.outcomes,
+                &mut state.starts,
+                step_seq,
+                spec,
+            );
+            Box::pin(prepare).await?
+        }
+        Some(GraphNodeKind::ChildWorkflow(spec)) => {
+            let prepare = prepare_child_root_in(
+                tx,
+                &ctx.start,
+                &mut state.steps.run,
+                &mut state.steps.rows,
+                &mut state.outcomes,
+                &mut state.starts,
+                step_seq,
+                spec,
+            );
+            Box::pin(prepare).await?
+        }
+        Some(GraphNodeKind::Sleep(spec)) => {
+            return Box::pin(start_sleep_in(tx, ctx, state, step_seq, spec)).await;
+        }
+        Some(GraphNodeKind::SignalWait(spec)) => {
+            return Box::pin(start_signal_wait_in(tx, ctx, state, step_seq, spec)).await;
+        }
+        Some(GraphNodeKind::Join) | None => {
+            let step = format!(
+                "the ready step {step_seq} of graph run {}",
+                ctx.start.begun.workflow_run_id
+            );
+            return Err(ContractBreach::fact_missing(step, "node with something to start").into());
+        }
+    };
+    Ok(note_prepared_root(state, step_seq, prepared))
+}
+
+/// Notes in `state` what the preparation of the task or child root `step_seq` did
+/// to its step row, and answers it.
+fn note_prepared_root(
+    state: &mut SliceState,
+    step_seq: i32,
+    prepared: DispatchStepResult,
+) -> NodeStart {
+    let steps = &mut state.steps;
+    match prepared {
+        DispatchStepResult::Started => {
+            let _was_ready = steps.ready.remove(&step_seq);
+            steps.recorded += 1;
+            state.emitted_notices = true;
+            NodeStart::Started
+        }
+        DispatchStepResult::FailedImmediately => {
+            let _was_ready = steps.ready.remove(&step_seq);
+            steps.recorded += 1;
+            steps.propagate_later(step_seq);
+            NodeStart::EndedAtOnce
+        }
+        DispatchStepResult::StaysReady => NodeStart::StaysReady,
+        DispatchStepResult::Quarantine(detail) => NodeStart::Refused(detail),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::workflow_engine::args_merge::NodeInputBinding;
+    use crate::workflow_engine::graph_runtime::{GraphEdge, GraphNodeSpec, GraphTaskNodeSpec};
+    use crate::workflow_engine::join_tree::GraphJoinTree;
+    use crate::workflow_engine::steps::run_steps::StepEnd;
+    use crate::workflow_engine::steps::test_graphs::{built_run_of, run_step, shape_of, task};
+
+    /// Steps 1 and 3 have ended. The consumer takes the outcomes of the steps 1 and 2.
+    #[test]
+    fn a_pass_reads_the_ended_steps_that_its_nodes_bind_and_no_other_one() {
+        let mut consumer = GraphTaskNodeSpec::new("t.b");
+        consumer
+            .input_bindings
+            .push(NodeInputBinding::JoinOutcomesOf {
+                field: "ends".to_owned(),
+                source_step_seqs: vec![1, 2],
+            });
+        let after = vec![GraphEdge::ended(1)];
+        let nodes = vec![
+            task(1, vec![]),
+            task(2, vec![]),
+            task(3, vec![]),
+            GraphNodeSpec::task(4, "consumer", consumer, after),
+        ];
+        let shape = shape_of(nodes, GraphJoinTree::all_of(vec![GraphEdge::succeeded(4)]));
+        let mut steps = built_run_of(&shape);
+        run_step(&mut steps, 1, StepEnd::Succeeded);
+        run_step(&mut steps, 3, StepEnd::Succeeded);
+        let sources = ended_sources_of(&shape, &steps.rows, &[4]);
+        assert_eq!(sources, BTreeSet::from([1]));
+    }
+}

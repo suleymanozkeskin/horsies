@@ -21,6 +21,7 @@ use super::walk_pair::{WalkEnd, WalkPlan};
 use crate::broker::error::BrokerError;
 use crate::broker::pools::core_pool_for_test_url;
 use crate::db::{RefusalCause, StatementFailure, CANCEL_GRACE, CANCEL_REQUEST_BOUND};
+use crate::test_support::own_process::OwnProcess;
 
 mod claim_lease;
 mod command_lock_order;
@@ -29,6 +30,17 @@ mod key_sweep;
 mod parent_cancel_cascade;
 mod raise_in_batch;
 mod release_reap;
+
+/// The walks run in a process of their own. A test of the telemetry installs a
+/// span sink in its process, and with a sink a path reads more facts: its
+/// statements change while a walk runs, and the walk ends at a divergence.
+const OWN_PROCESS: OwnProcess =
+    OwnProcess::of_module("sql_tests::v57::races::explore::pairs", "xw_");
+
+#[test]
+fn the_walks_run_in_a_process_of_their_own() {
+    OWN_PROCESS.run_module();
+}
 
 /// The longest wait for a change while no session is at its gate and each
 /// running session waits for a lock. It is above the server's

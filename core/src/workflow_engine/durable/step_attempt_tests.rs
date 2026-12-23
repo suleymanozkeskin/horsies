@@ -1,7 +1,8 @@
 //! Tests of the attempts of the steps that run inside their wake-up (an
 //! inline step and a database step): the time that the end of an attempt has,
-//! the write of an end that a database failure stopped, and the end of a step
-//! whose run ends before its next attempt. Each test runs the engine's
+//! the write of a begin and of an end that a database failure stopped, the end
+//! of a step whose run ends before its next attempt, and a step whose
+//! declaration a deploy changes between two attempts. Each test runs the engine's
 //! production path (`run_durable_wake_up`) on PostgreSQL. Time that a body
 //! uses passes on the client clock alone ([`pass_time`]).
 
@@ -48,7 +49,7 @@ use crate::workflow_engine::wake_up::{
 const LONGER_THAN_A_UNIT: Duration = Duration::from_secs(35);
 
 /// A wake-up time limit above [`LONGER_THAN_A_UNIT`].
-const WAKE_UP_LIMIT: Duration = Duration::from_secs(120);
+pub(super) const WAKE_UP_LIMIT: Duration = Duration::from_secs(120);
 
 /// The timeout of a database step whose body does not end in time.
 const STEP_TIMEOUT: Duration = Duration::from_millis(200);
@@ -86,7 +87,7 @@ where
 }
 
 /// Runs the begun wake-up `begun` of the parent run with `body`.
-async fn turn_of<F>(
+pub(super) async fn turn_of<F>(
     fx: &DurableFixture,
     begun: &BegunWakeUp,
     options: &DurableRunOptions,
@@ -405,7 +406,7 @@ async fn a_database_step_longer_than_a_unit_of_database_work_commits_its_writes(
 
 /// The target of a database step on a pool with one connection, as the pool
 /// of a child that runs one attempt at a time: the step holds the
-/// connection, so its watchdog gets none to cancel with.
+/// connection, so the pool gives none to the end of the step.
 fn lone_connection_target(fx: &DurableFixture) -> DatabaseStepTarget {
     DatabaseStepTarget {
         pool: Arc::new(session_core_pool_for_test_url_with_timeout(
@@ -447,9 +448,9 @@ pub(super) async fn assert_timeout_recorded(
 
 /// A database step that holds the only connection of its pool and passes its
 /// timeout in a statement: the server ends the statement, and the end of the
-/// attempt does not wait for the connection that the watchdog asked for.
+/// attempt waits for no other connection.
 #[tokio::test]
-async fn a_timed_out_database_step_does_not_wait_for_the_connection_of_its_watchdog() {
+async fn a_timed_out_database_step_that_holds_the_only_connection_of_its_pool_ends_at_once() {
     let fx = DurableFixture::new().await;
     let target = lone_connection_target(&fx);
     let run = fx.start_parent(b"{}").await;
@@ -486,9 +487,9 @@ async fn a_timed_out_database_step_does_not_wait_for_the_connection_of_its_watch
 }
 
 /// The body of a database step that goes on after the timeout of the step:
-/// no cancel reaches the server, because the step holds the only connection
-/// of its pool, and each statement is below the timeout. The next statement
-/// is refused, and the timeout is recorded.
+/// each statement is far below the timeout, so neither the server nor a cancel
+/// request ends the body. The next statement is refused, and the timeout is
+/// recorded.
 #[tokio::test]
 async fn a_database_step_body_starts_no_statement_after_its_timeout() {
     /// Far more statements of 50 ms than [`STEP_TIMEOUT`] has room for.
@@ -649,7 +650,7 @@ async fn turn_with_a_fault_at_the_end_write(
                         "work.inline",
                         input,
                         config,
-                        &step_end_hook(),
+                        &step_end_hook("work.echo"),
                         move |_input| {
                             let proxy = Arc::clone(&proxy);
                             async move {
@@ -716,8 +717,113 @@ async fn an_inline_end_that_lost_its_connection_is_written_again_and_recorded_on
     }
 }
 
+/// Runs a wake-up whose code arms `fault` and then makes the call of an inline
+/// step with one retry: the begin of the attempt meets the fault at its commit.
+/// The body counts itself in `bodies`, and ends by `body`.
+async fn turn_with_a_fault_at_the_begin(
+    fx: &DurableFixture,
+    proxy: &Arc<TaskFaultProxy>,
+    fault: WireFaultRule,
+    bodies: &Arc<AtomicUsize>,
+    body: InlineBodyEnd,
+) -> Result<DurableTurnOutcome, BrokerError> {
+    let begun = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let pool = warm_plaintext_proxy_pool(proxy, fx.db.url()).await;
+    let (proxy, bodies) = (Arc::clone(proxy), Arc::clone(bodies));
+    run_durable_wake_up(
+        pool,
+        StatementLog::Off,
+        &begun,
+        &long_wake_up(fx),
+        move |ctx| {
+            Box::pin(async move {
+                let config = InlineStepConfig {
+                    retry: retry_in_a_minute(),
+                    ..InlineStepConfig::default()
+                };
+                proxy.arm(fault);
+                let _step = ctx
+                    .inline_step("work.inline", b"{}".to_vec(), config, &[], move |_input| {
+                        let _before = bodies.fetch_add(1, Ordering::SeqCst);
+                        async move { body.result() }
+                    })
+                    .await?;
+                Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+            })
+        },
+    )
+    .await
+    .map(|report| report.outcome)
+}
+
+/// The commit of the begin of an inline attempt loses its connection, before the
+/// server got it or after (its reply is lost): the wake-up begins the same attempt
+/// again, and its body runs once. It is so for the first attempt of a step and for
+/// its retry.
+#[tokio::test]
+async fn an_inline_begin_that_lost_its_connection_is_sent_again_and_its_body_runs_once() {
+    for fault in [
+        WireFaultRule::ResetBeforeNextCommitSend,
+        WireFaultRule::ResetOnNextCommitReply,
+    ] {
+        for attempt in [1_i16, 2] {
+            let fx = DurableFixture::new().await;
+            let run = fx.start_parent(b"{}").await;
+            let proxy = Arc::new(TaskFaultProxy::start_for_url(fx.db.url()).await);
+            let bodies = Arc::new(AtomicUsize::new(0));
+            if attempt == 2 {
+                let (none, fails) = (WireFaultRule::PassThrough, InlineBodyEnd::Fails);
+                let first = turn_with_a_fault_at_the_begin(&fx, &proxy, none, &bodies, fails).await;
+                assert!(
+                    matches!(first, Ok(DurableTurnOutcome::Suspend { .. })),
+                    "the function waits for the next attempt: {first:?}"
+                );
+                pass_a_minute(&fx).await;
+                bodies.store(0, Ordering::SeqCst);
+            }
+
+            let returns = InlineBodyEnd::Returns;
+            let outcome =
+                turn_with_a_fault_at_the_begin(&fx, &proxy, fault, &bodies, returns).await;
+
+            assert!(
+                matches!(outcome, Ok(DurableTurnOutcome::Completed { .. })),
+                "{fault:?} attempt {attempt}: the begin is sent again: {outcome:?}"
+            );
+            let (lost_replies, lost_commits, _silenced) = proxy.fired();
+            assert_eq!(
+                lost_replies + lost_commits,
+                1,
+                "{fault:?} attempt {attempt}"
+            );
+            assert_eq!(
+                bodies.load(Ordering::SeqCst),
+                1,
+                "{fault:?} attempt {attempt}: the runs of the body"
+            );
+            assert_eq!(
+                step_run_end(&fx, run).await,
+                Some(StepRunEnd {
+                    final_attempt: Some(attempt),
+                    ..StepRunEnd::of_first_attempt(
+                        RunEndKind::Completed,
+                        SeatEndCode::BodyEnded,
+                        None,
+                    )
+                }),
+                "{fault:?} attempt {attempt}"
+            );
+            assert_eq!(
+                counters_after_the_step(&fx, run).await,
+                (0, 0, 1, 0),
+                "{fault:?} attempt {attempt}: open steps, failed steps, ranks, hook runs"
+            );
+        }
+    }
+}
+
 /// The wake-up `begun` on an isolated seat, whose body has 10 s to stop.
-fn hosted_alone(begun: &BegunWakeUp) -> HostedWakeUp {
+pub(super) fn hosted_alone(begun: &BegunWakeUp) -> HostedWakeUp {
     HostedWakeUp {
         dispatch: None,
         workflow_run_id: begun.workflow_run_id,
@@ -771,10 +877,9 @@ async fn engine_stopped_without_a_database(
     })
     .await;
     match report {
-        Err(error) if error.is_retryable() => WakeUpBodyDecision::TransientDbFailure {
-            steps_recorded: 0,
-            retry_due_at: None,
-        },
+        Err(error) if error.is_retryable() => {
+            WakeUpBodyDecision::TransientDbFailure { steps_recorded: 0 }
+        }
         other => panic!("the end of the inline attempt cannot be written: {other:?}"),
     }
 }
@@ -864,14 +969,39 @@ enum StepInWakeUp {
 
 /// The policy of the steps below: `FLAKY` is retried once, 60 s later.
 fn retry_in_a_minute() -> StepRetry {
-    StepRetry::from_stored_options(&flaky_retry_options(1, 60))
+    retries_in_a_minute(1)
 }
 
-fn step_end_hook() -> [HookTargetSpec; 1] {
+/// `FLAKY` is retried `retries` times, each 60 s after the failed attempt.
+fn retries_in_a_minute(retries: u32) -> StepRetry {
+    StepRetry::from_stored_options(&flaky_retry_options(retries, 60))
+}
+
+/// The end hook of a step that runs the queued task `task_name`.
+fn step_end_hook(task_name: &str) -> [HookTargetSpec; 1] {
     [HookTargetSpec::Task {
-        task_name: "work.echo".to_owned(),
+        task_name: task_name.to_owned(),
         deadline: EndHookDeadline::AfterEnd(Duration::from_secs(3_600)),
     }]
+}
+
+/// How one attempt of a step ends.
+#[derive(Debug, Clone, Copy)]
+enum AttemptGives {
+    AValue,
+    /// The declared error `FLAKY`.
+    Flaky,
+}
+
+/// What the code of one deploy declares for a step, and how the attempt that it
+/// runs ends.
+#[derive(Debug, Clone, Copy)]
+struct Deploy {
+    /// The retries of `FLAKY` after the first attempt, 60 s apart.
+    retries: u32,
+    /// The queued task that the end hook of the step runs.
+    hook_task: &'static str,
+    attempt: AttemptGives,
 }
 
 fn flaky_inline_failure() -> InlineStepBodyError {
@@ -890,31 +1020,59 @@ async fn flaky_step(
     kind: StepInWakeUp,
     target: &DatabaseStepTarget,
 ) -> Result<DurableStepOutcome, DurableBodyError> {
+    let deploy = Deploy {
+        retries: 1,
+        hook_task: "work.echo",
+        attempt: AttemptGives::Flaky,
+    };
+    step_of_deploy(ctx, kind, target, deploy).await
+}
+
+/// Runs one step of `kind` as the code of `deploy` declares it.
+async fn step_of_deploy(
+    ctx: &mut DurableContext,
+    kind: StepInWakeUp,
+    target: &DatabaseStepTarget,
+    deploy: Deploy,
+) -> Result<DurableStepOutcome, DurableBodyError> {
     let input = b"{}".to_vec();
-    let hooks = step_end_hook();
+    let hooks = step_end_hook(deploy.hook_task);
+    let retry = retries_in_a_minute(deploy.retries);
     match kind {
         StepInWakeUp::Inline => {
             let config = InlineStepConfig {
-                retry: retry_in_a_minute(),
+                retry,
                 ..InlineStepConfig::default()
             };
-            ctx.inline_step("work.inline", input, config, &hooks, |_input| async {
-                Err::<Vec<u8>, _>(flaky_inline_failure())
-            })
+            ctx.inline_step(
+                "work.inline",
+                input,
+                config,
+                &hooks,
+                move |_input| async move {
+                    match deploy.attempt {
+                        AttemptGives::AValue => Ok(b"1".to_vec()),
+                        AttemptGives::Flaky => Err(flaky_inline_failure()),
+                    }
+                },
+            )
             .await
         }
         StepInWakeUp::Database => {
             let config = DatabaseStepConfig {
-                retry: retry_in_a_minute(),
+                retry,
                 ..DatabaseStepConfig::default()
             };
-            ctx.database_step(target, "work.db", input, config, &hooks, |_db_tx| {
-                Box::pin(async {
-                    Err::<Vec<u8>, _>(DatabaseStepBodyError::Declared {
-                        error_code: "FLAKY".to_owned(),
-                        error_message: None,
-                        error_data: None,
-                    })
+            ctx.database_step(target, "work.db", input, config, &hooks, move |_db_tx| {
+                Box::pin(async move {
+                    match deploy.attempt {
+                        AttemptGives::AValue => Ok(b"1".to_vec()),
+                        AttemptGives::Flaky => Err(DatabaseStepBodyError::Declared {
+                            error_code: "FLAKY".to_owned(),
+                            error_message: None,
+                            error_data: None,
+                        }),
+                    }
                 })
             })
             .await
@@ -1157,4 +1315,135 @@ async fn an_ending_that_recovers_a_lost_inline_attempt_ends_the_run() {
     let ended = turn(&fx, &options, runs_no_code).await;
 
     assert_cancelled_with_no_open_step(&fx, run, &ended).await;
+}
+
+// ---------------------------------------------------------------------------
+// A deploy between two attempts of a step
+// ---------------------------------------------------------------------------
+
+/// Moves the clock of the database past the retry delay of
+/// [`retry_in_a_minute`].
+async fn pass_a_minute(fx: &DurableFixture) {
+    let _now = fx
+        .db
+        .client()
+        .query_one(
+            "SELECT horsies.horsies_test_clock_advance(interval '61 seconds')",
+            &[],
+        )
+        .await
+        .expect("advance the clock");
+}
+
+/// Runs the first attempt of a step of `kind` with the code of `first`, and the
+/// second one, 61 s later, with the code of `second`. Gives the end of the
+/// second wake-up, whose function returns after the step.
+async fn attempts_over_a_deploy(
+    fx: &DurableFixture,
+    kind: StepInWakeUp,
+    [first, second]: [Deploy; 2],
+) -> Result<DurableTurnOutcome, BrokerError> {
+    let options = DurableRunOptions::for_test_url(fx.db.url());
+    let target = database_target(fx);
+    let of_deploy = |deploy: Deploy| {
+        let target = target.clone();
+        turn(fx, &options, move |ctx| {
+            Box::pin(async move {
+                let _ended = step_of_deploy(ctx, kind, &target, deploy).await?;
+                Ok(DurableBodyResult::Completed(b"\"ok\"".to_vec()))
+            })
+        })
+    };
+    let waits = of_deploy(first).await;
+    assert!(
+        matches!(
+            waits,
+            Ok(DurableTurnOutcome::Suspend {
+                next_due_at: Some(_),
+                ..
+            })
+        ),
+        "{kind:?}: the function waits for the next attempt: {waits:?}"
+    );
+    pass_a_minute(fx).await;
+    of_deploy(second).await
+}
+
+/// The tasks of the hook runs that the steps of a run started.
+async fn hook_tasks(fx: &DurableFixture) -> Vec<String> {
+    fx.db
+        .client()
+        .query(
+            "SELECT n.name FROM horsies.horsies_task_runs r \
+             JOIN horsies.horsies_task_names n ON n.task_name_id = r.task_name_id \
+             WHERE r.origin = 5 ORDER BY n.name",
+            &[],
+        )
+        .await
+        .expect("read the hook runs")
+        .into_iter()
+        .map(|row| row.get(0))
+        .collect()
+}
+
+/// A step keeps the end hook that its first attempt stored: a deploy that names
+/// another task between two attempts changes new steps only.
+#[tokio::test]
+async fn a_deploy_between_two_attempts_does_not_change_the_hook_of_the_step() {
+    for kind in [StepInWakeUp::Inline, StepInWakeUp::Database] {
+        let fx = DurableFixture::new().await;
+        let _run = fx.start_parent(b"{}").await;
+        let first = Deploy {
+            retries: 1,
+            hook_task: "work.echo",
+            attempt: AttemptGives::Flaky,
+        };
+        let second = Deploy {
+            hook_task: "work.retry",
+            attempt: AttemptGives::AValue,
+            ..first
+        };
+
+        let ended = attempts_over_a_deploy(&fx, kind, [first, second]).await;
+
+        assert!(
+            matches!(ended, Ok(DurableTurnOutcome::Completed { .. })),
+            "{kind:?}: {ended:?}"
+        );
+        assert_eq!(hook_tasks(&fx).await, ["work.echo"], "{kind:?}");
+    }
+}
+
+/// A step keeps the number of attempts that its first attempt stored: after a
+/// deploy that allows more, the last attempt of the old number ends the step.
+#[tokio::test]
+async fn a_deploy_between_two_attempts_does_not_change_the_attempts_of_the_step() {
+    for kind in [StepInWakeUp::Inline, StepInWakeUp::Database] {
+        let fx = DurableFixture::new().await;
+        let run = fx.start_parent(b"{}").await;
+        let first = Deploy {
+            retries: 1,
+            hook_task: "work.echo",
+            attempt: AttemptGives::Flaky,
+        };
+        let second = Deploy {
+            retries: 4,
+            ..first
+        };
+
+        let ended = attempts_over_a_deploy(&fx, kind, [first, second]).await;
+
+        assert!(
+            matches!(ended, Ok(DurableTurnOutcome::Completed { .. })),
+            "{kind:?}: {ended:?}"
+        );
+        let end = step_run_end(&fx, run)
+            .await
+            .expect("the task run of the step has its end");
+        assert_eq!(
+            (end.outcome, end.final_attempt, end.error_code.as_deref()),
+            (RunEndKind::Failed.to_db_code(), Some(2), Some("FLAKY")),
+            "{kind:?}"
+        );
+    }
 }

@@ -9,7 +9,8 @@ tags: [rust, caller transaction, CallerConnection, CallerTransaction, SendHeld, 
 
 `Client::transaction(&mut connection)` wraps a driver connection that holds an open transaction on the horsies
 database. An unkeyed task send is written in that transaction: the run exists if and only if the caller commits.
-Horsies never commits or rolls back for the caller.
+Horsies never commits or rolls back for the caller. On a connection of another horsies database a call is refused with
+`CALLER_CONNECTION_OTHER_DATABASE`, and it writes nothing there.
 
 The driver adapters are Cargo features: `tokio-postgres` for a `tokio_postgres::Transaction` and `sqlx` for a
 `sqlx::Transaction`. Any type that implements `CallerConnection` works.
@@ -54,6 +55,7 @@ pub async fn send_with_the_order(
 - An unkeyed task send gives `Ok(SentOnCommit { run })`, or `Err(TransactionSendReason)`: `CallerTransactionFailed(..)`, `InvalidCall(..)` or `DeployError(..)`.
 - An unkeyed send batch and an unkeyed rerun are also written in the caller's transaction.
 - Every other call in a caller transaction is held and applied after the commit. It gives `Ok(SendHeld { run, call })` or the held answer of its verb. Read the answer after the commit with `app.call_answer(&held.call)`. `held.call.to_string()` is the text to store, and `DeferredCall::parse(text)` reads it back.
+- A held call waits until a worker applies it, also for days (no worker runs, or the value codec fails for a value of the call). Keep the wait shorter than the retention of the run: after that time retention can have removed the day of the call, and the apply refuses the call with `IdRangeClosed`.
 - A failed call leaves the caller transaction able only to roll back. Run the whole transaction again (`AFTER_CALLER_TRANSACTION_RESTART`). A failed statement on the caller connection gives `CallerTransactionFailed` with its cause.
 - The rule is the same for `tx` in a database step. After a failed call, a later statement or call of the body fails too, and the writes of the attempt do not commit.
 
@@ -73,7 +75,18 @@ then writes one outbox row in that transaction; a worker relays the row to the h
 
 The first worker (`serve`) installs the schema of the horsies database, or validates the schema that is there. A client
 with no worker installs nothing. `Client::create` does no I/O. Call `app.ops().install_outbox(database)` after the schema of an app database exists and
-before the first outbox transaction on it. The live check reports an outbox schema that is missing or old.
+before the first outbox transaction on it. The live check reports an outbox table that is missing
+(`APP_DATABASE_OUTBOX_MISSING`) or old (`APP_DATABASE_OUTBOX_SCHEMA_OLD`), an app database that is the horsies database
+(`APP_DATABASE_IS_HORSIES_DATABASE`) and one that cannot be read (`APP_DATABASE_UNREADABLE`).
+
+A worker compares the installation id of each app database with the id of the horsies database at its start. The same
+id refuses the start with `APP_DATABASE_IS_HORSIES_DATABASE`. An app database that the worker cannot read does not stop
+the start: the worker writes one WARNING record with the outcome `APP_DATABASE_UNREACHABLE` on the logger
+`horsies.worker`.
+
+A durable function writes your rows in a
+[database step](/horsies/rust/concepts/workflows/workflow-api/#database-steps). The body of the step gets a caller
+transaction on the horsies database.
 
 The reasons and their retry conditions are on [Errors Reference](/horsies/tasks/errors/). The shared behaviour of
-caller transactions is on [Send in the Caller Transaction](/horsies/tasks/sending-tasks/).
+caller transactions is on [Send in Your Transaction](/horsies/operations/send-in-your-transaction/).

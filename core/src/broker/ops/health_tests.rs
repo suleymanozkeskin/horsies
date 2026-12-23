@@ -14,20 +14,23 @@ use std::time::{Duration, Instant};
 
 use uuid::Uuid;
 
+use super::check_live::tests::send_plain_task;
 use super::health::{
     build_health_report, decide_ending_runs, decide_feed_reader_lag, decide_feed_sequencer_lag,
     decide_future_id_ranges, decide_pinned_ranges, decide_schema, decide_task_body_missing,
-    feed_sequencer_stall_limit, read_health, ClassHorizonFacts, EndingRunFacts, EndingScan,
-    FeedHealthFacts, FeedReaderFacts, FeedSequencerFacts, HealthCheck, HealthCheckName,
-    HealthFacts, HealthInputs, HealthReadSettings, HealthReport, HealthStatus, OldestOpenRun,
-    PinnedRangeFacts, RetentionHealthFacts, SchemaAdmission, SchemaFacts, ENDING_RUN_DRAIN_LIMIT,
-    END_WINDOW_OVERDUE_GRACE,
+    decide_unserved_routes, feed_sequencer_stall_limit, read_health, ClassHorizonFacts,
+    EndingRunFacts, EndingScan, FeedHealthFacts, FeedReaderFacts, FeedSequencerFacts, HealthCheck,
+    HealthCheckName, HealthFacts, HealthInputs, HealthReadSettings, HealthReport, HealthStatus,
+    OldestOpenRun, PinnedRangeFacts, RetentionHealthFacts, SchemaAdmission, SchemaFacts,
+    ENDING_RUN_DRAIN_LIMIT, END_WINDOW_OVERDUE_GRACE,
 };
 use super::health_facts::{feed_facts, FeedSequencerWatch};
 use super::worker_facts::WorkerFactsRead;
+use crate::broker::class_coverage::{StreamCoverage, StreamCoverageState};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::worker_state_read_tests::{insert_snapshot, Snapshot};
 use crate::core::history::purge::test_fixture::PinnedLeaf;
+use crate::core::task::ExecutionMode;
 use crate::feed::health::{FeedLagFacts, PendingGroups, PendingSnapshot, ReaderLagFact};
 use crate::feed::packed::FeedEventKind;
 use crate::feed::position::FeedPosition;
@@ -262,6 +265,49 @@ fn no_worker_without_a_released_task_fails_the_body_check() {
 }
 
 #[test]
+fn due_work_on_a_route_with_no_live_worker_or_no_seat_in_service_fails_the_route_check() {
+    let route = |queue: &str, coverage| StreamCoverage {
+        queue: queue.to_owned(),
+        execution: ExecutionMode::Isolated,
+        coverage,
+    };
+    let served = StreamCoverageState::Served {
+        workers: 1,
+        capacity: 4,
+    };
+    let no_seat = StreamCoverageState::NoCapacity { workers: 2 };
+    for (coverage, status) in [
+        (served, HealthStatus::Passing),
+        (no_seat, HealthStatus::Failing),
+        (StreamCoverageState::Unserved, HealthStatus::Failing),
+    ] {
+        let check = decide_unserved_routes(&[route("default", served), route("reports", coverage)]);
+        assert_eq!(check.status, status, "{coverage:?}: {}", check.detail);
+        let names_it = check.detail.contains("ISOLATED work of queue reports");
+        assert_eq!(
+            names_it,
+            status == HealthStatus::Failing,
+            "{}",
+            check.detail
+        );
+        assert!(!check.detail.contains("queue default"), "{}", check.detail);
+    }
+}
+
+/// A task that waits on a queue that no live worker serves fails the report.
+#[tokio::test]
+async fn a_task_that_waits_with_no_live_worker_fails_the_health_report() {
+    let fixture = TaskSendFixture::new().await;
+    let _sent = send_plain_task(&fixture).await;
+    let watch = FeedSequencerWatch::new();
+    let report = read_health(&fixture.core, StatementLog::Off, settings(&watch, 0))
+        .await
+        .expect("read the health");
+    let check = check_named(&report, HealthCheckName::UnservedRoutes);
+    assert_eq!(check.status, HealthStatus::Failing, "{}", check.detail);
+}
+
+#[test]
 fn the_report_holds_every_check_once_in_the_order_of_the_names() {
     let report = build_health_report(HealthFacts {
         schema: SchemaFacts {
@@ -274,6 +320,7 @@ fn the_report_holds_every_check_once_in_the_order_of_the_names() {
         },
         child_exits: Vec::new(),
         ending: ending(None, 0, EndingScan::Complete),
+        routes: Vec::new(),
         inputs: passing_inputs(),
     });
     let names: Vec<HealthCheckName> = report.checks.iter().map(|check| check.name).collect();
@@ -287,6 +334,7 @@ fn the_report_holds_every_check_once_in_the_order_of_the_names() {
             HealthCheckName::FeedSequencerLag,
             HealthCheckName::PinnedRanges,
             HealthCheckName::EndingRuns,
+            HealthCheckName::UnservedRoutes,
         ]
     );
     assert!(report
@@ -517,7 +565,7 @@ async fn health_and_database_time() {
         .await
         .expect("read the health");
     let after = chrono::Utc::now();
-    assert_eq!(report.checks.len(), 7);
+    assert_eq!(report.checks.len(), 8);
     assert!(
         report
             .checks

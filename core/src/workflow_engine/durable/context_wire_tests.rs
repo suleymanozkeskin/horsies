@@ -1220,6 +1220,59 @@ async fn wire_send_resolves_named_retention_class_from_cache_and_refuses_unknown
     assert_eq!(journal(&fx, run).await.len(), 2);
 }
 
+/// A replayed call whose retention class is no longer registered: the
+/// quarantine names the step of that call, not the step after the journal.
+#[tokio::test]
+async fn an_unknown_retention_class_in_a_replay_names_the_step_of_its_call() {
+    let fx = DurableFixture::new().await;
+    let _run = fx.start_parent(b"{}").await;
+    let code = Arc::new(AppCode::of_tasks(TaskRegistry::new()));
+    let sends_three = |ctx: DurableContextHandle| -> DurableBodyFuture {
+        Box::pin(async move {
+            for _send in 0..3 {
+                let sent = ask(&ctx, send_echo_wire_call(14)).await;
+                assert!(sent.is_some(), "a send answers");
+            }
+            Ok(DurableBodyResult::Yield)
+        })
+    };
+    let recorded = run_with(&fx, &code, &sends_three).await;
+    assert!(
+        matches!(recorded.outcome, DurableTurnOutcome::Yield { .. }),
+        "{:?}",
+        recorded.outcome
+    );
+
+    let second_reply: Arc<Mutex<Option<Heard>>> = Arc::default();
+    let changes_the_second = {
+        let second_reply = Arc::clone(&second_reply);
+        move |ctx: DurableContextHandle| -> DurableBodyFuture {
+            let second_reply = Arc::clone(&second_reply);
+            Box::pin(async move {
+                let first = ask(&ctx, send_echo_wire_call(14)).await;
+                assert!(first.is_some(), "the first send replays");
+                let reply = heard(ctx.dispatch_wire_bytes(send_echo_wire_call(365)).await);
+                *second_reply.lock().expect("lock") = Some(reply);
+                Ok(DurableBodyResult::Completed(b"\"done\"".to_vec()))
+            })
+        }
+    };
+    let _quarantined = run_with(&fx, &code, &changes_the_second).await;
+    let reply = second_reply
+        .lock()
+        .expect("lock")
+        .take()
+        .expect("the body ran");
+    assert_unknown_retention_refused(&reply);
+    let detail = unanswered(&reply)["error"]["detail"].clone();
+    assert!(
+        detail
+            .as_str()
+            .is_some_and(|text| text.contains("step 2 (send)")),
+        "{detail}"
+    );
+}
+
 fn read_published_wire_call(target_run: Uuid, value_name: &str) -> WireCall {
     plain_call(&json!({
         "call": "read_other_run",

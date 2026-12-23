@@ -4,10 +4,18 @@
 //! These statements run in autocommit on a connection of the session pool:
 //! `CREATE INDEX CONCURRENTLY`, `DROP INDEX CONCURRENTLY` and `VACUUM` do not
 //! run inside a transaction block. Each takes `SHARE UPDATE EXCLUSIVE` on one
-//! leaf, which no writer of the leaf waits for. A build that is cancelled
-//! leaves an invalid index; the next pass drops it and builds again. The
-//! indexes exist only on leaves that a purge handles, and go with the leaf at
-//! its drop. The engine never runs `VACUUM FULL` or `CLUSTER` (`ACCESS
+//! leaf, which no writer of the leaf waits for, and each runs under its own
+//! `lock_timeout` and `statement_timeout`. A caller that drops the upkeep (the
+//! stop of a worker) cancels the running statement on the server. A build that
+//! is cancelled leaves an invalid index; the next pass drops it and builds
+//! again.
+//!
+//! A build that runs now looks like a cancelled one: its index is invalid until
+//! the build ends. So a worker works on an index of a leaf only while it holds
+//! the tried DDL lock of the leaf, and it reads the index again under the lock.
+//!
+//! The indexes exist only on leaves that a purge handles, and go with the leaf
+//! at its drop. The engine never runs `VACUUM FULL` or `CLUSTER` (`ACCESS
 //! EXCLUSIVE`).
 
 #![deny(
@@ -19,24 +27,27 @@
     clippy::unused_result_ok
 )]
 
-use std::time::Duration;
+use std::collections::BTreeMap;
 
 use tokio_postgres::error::SqlState;
 
-use crate::broker::core_rows::{column, first_row, query_on, query_unnamed_on, StatementLog};
+use crate::broker::core_rows::{column, first_row, query_on, StatementLog};
 use crate::broker::registries::RetentionFamily;
 use crate::core::history::errors::HistoryError;
-use crate::core::history::partitions::catalog::{
-    checkout_maintenance, inspect_leaf_attachment_on, LeafAttachState,
+use crate::core::history::partitions::catalog::checkout_maintenance;
+use crate::core::history::partitions::ddl_lock::{
+    release_ddl_session_lock_on, try_ddl_session_lock_on, DdlLockAnswer,
+};
+use crate::core::history::partitions::session_timeouts::{
+    reset_session_timeouts_on, set_session_timeouts_on, StatementTimeouts,
 };
 use crate::core::history::purge::leaf_sql::{
     task_family_indexes, workflow_family_indexes, LeafIndex,
 };
 use crate::core::history::purge::options::PurgeOptions;
 use crate::core::history::purge::range::{PurgeRange, RangeLeaves};
-use crate::core::length::postgres_millis_setting;
 use crate::db::{
-    CorePool, ParameterType, PartitionDdlBound, StatementFailure, TypedStatement, WorkDeadline,
+    CorePool, ParameterType, PooledConnection, StatementFailure, TypedStatement, WorkDeadline,
     HORSIES_SCHEMA,
 };
 
@@ -46,14 +57,27 @@ const LEAF_AUTOVACUUM_SCALE_FACTOR: &str = "0.02";
 /// rows.
 const LEAF_AUTOVACUUM_THRESHOLD: u32 = 1_000;
 
+static READ_FIRST_UNATTACHED_LEAF: TypedStatement = TypedStatement::new(
+    "purge_read_first_unattached_leaf",
+    "SELECT q.name AS leaf \
+     FROM unnest($1::text[]) WITH ORDINALITY AS q(name, place) \
+     LEFT JOIN pg_namespace n ON n.nspname = $2 \
+     LEFT JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = q.name \
+     LEFT JOIN pg_inherits i ON i.inhrelid = c.oid \
+     WHERE i.inhrelid IS NULL OR i.inhdetachpending \
+     ORDER BY q.place \
+     LIMIT 1",
+    &[ParameterType::TextArray, ParameterType::Text],
+);
+
 static READ_INDEX_VALIDITY: TypedStatement = TypedStatement::new(
     "purge_read_index_validity",
-    "SELECT i.indisvalid AS valid \
+    "SELECT c.relname::text AS name, i.indisvalid AS valid \
      FROM pg_class c \
      JOIN pg_namespace n ON n.oid = c.relnamespace \
      JOIN pg_index i ON i.indexrelid = c.oid \
-     WHERE n.nspname = $2 AND c.relname = $1",
-    &[ParameterType::Text, ParameterType::Text],
+     WHERE n.nspname = $2 AND c.relname = ANY($1::text[])",
+    &[ParameterType::TextArray, ParameterType::Text],
 );
 
 static READ_LEAF_STORAGE: TypedStatement = TypedStatement::new(
@@ -74,14 +98,10 @@ static READ_LEAF_STORAGE: TypedStatement = TypedStatement::new(
 enum IndexState {
     Absent,
     Valid,
-    /// A build was cancelled or crashed: the server keeps the entry and does
-    /// not use it.
+    /// A build runs now, or a build was cancelled or crashed: the server keeps
+    /// the entry and does not use it. Only the DDL lock of the leaf tells the
+    /// two apart.
     Invalid,
-}
-
-/// The deadline of one unit of upkeep of `bound`.
-fn upkeep_deadline(bound: Duration) -> WorkDeadline {
-    WorkDeadline::partition_ddl(PartitionDdlBound::ServerStatementTimeout(bound))
 }
 
 /// The name of the first leaf of the range that is not attached to its class
@@ -94,72 +114,102 @@ pub(super) async fn first_unattached_leaf(
     leaves: &RangeLeaves,
 ) -> Result<Option<String>, HistoryError> {
     let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_maintenance(pool, "purge_inspect_leaves", deadline).await?;
-    for leaf in leaves.names() {
-        match inspect_leaf_attachment_on(&mut conn, log, leaf, deadline).await? {
-            LeafAttachState::Attached {
-                detach_pending: false,
-                ..
-            } => {}
-            LeafAttachState::Attached {
-                detach_pending: true,
-                ..
-            }
-            | LeafAttachState::Absent
-            | LeafAttachState::Detached => return Ok(Some(leaf.to_owned())),
-        }
+    let statement = &READ_FIRST_UNATTACHED_LEAF;
+    let mut conn = checkout_maintenance(pool, statement.name(), deadline).await?;
+    let names: Vec<String> = leaves.names().into_iter().map(str::to_owned).collect();
+    let schema = HORSIES_SCHEMA;
+    let bound = statement.bind().value(&names).value(&schema).finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
+    match first_row(rows) {
+        Some(row) => Ok(Some(column::<String>(&row, statement, "leaf")?)),
+        None => Ok(None),
     }
-    Ok(None)
 }
 
-async fn read_index_state(
-    pool: &CorePool,
+/// The state of each index of `names` that exists.
+///
+/// Errors: a statement failed ([`HistoryError::Statement`]).
+async fn read_index_states_on(
+    conn: &mut PooledConnection,
     log: StatementLog,
-    index_name: &str,
-) -> Result<IndexState, HistoryError> {
-    let deadline = pool.worker_parent_work_deadline();
-    let mut conn = checkout_maintenance(pool, READ_INDEX_VALIDITY.name(), deadline).await?;
-    let name = index_name.to_owned();
+    names: &[String],
+    deadline: WorkDeadline,
+) -> Result<BTreeMap<String, IndexState>, HistoryError> {
+    let names = names.to_vec();
     let schema = HORSIES_SCHEMA;
     let bound = READ_INDEX_VALIDITY
         .bind()
-        .value(&name)
+        .value(&names)
         .value(&schema)
         .finish();
-    let rows = query_on(&mut conn, log, &bound, deadline).await?;
-    match first_row(rows) {
-        None => Ok(IndexState::Absent),
-        Some(row) => match column::<bool>(&row, &READ_INDEX_VALIDITY, "valid")? {
-            true => Ok(IndexState::Valid),
-            false => Ok(IndexState::Invalid),
-        },
+    let rows = query_on(conn, log, &bound, deadline).await?;
+    let mut states = BTreeMap::new();
+    for row in &rows {
+        let name: String = column(row, &READ_INDEX_VALIDITY, "name")?;
+        let state = match column::<bool>(row, &READ_INDEX_VALIDITY, "valid")? {
+            true => IndexState::Valid,
+            false => IndexState::Invalid,
+        };
+        states.insert(name, state);
     }
+    Ok(states)
 }
 
-/// Runs one autocommit statement of the upkeep of a leaf.
-async fn run_upkeep_statement(
-    pool: &CorePool,
+/// How one statement of the upkeep ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UpkeepEnd {
+    Ran,
+    /// The statement waited for one lock past the wait limit (55P03): for an
+    /// index statement, an older transaction of the database; for the others,
+    /// the work of another session on the leaf. The server cancelled it.
+    WaitLimitReached,
+}
+
+/// Runs one autocommit statement of the upkeep on `conn` under its own
+/// `lock_timeout` and `statement_timeout`, and resets both after it. A drop of
+/// the call cancels the statement on the server.
+///
+/// Errors: the statement failed, or ran past the upkeep bound
+/// ([`HistoryError::Statement`]).
+async fn run_upkeep_statement_on(
+    conn: &mut PooledConnection,
     log: StatementLog,
     name: &'static str,
     sql: &str,
-    bound: Duration,
-) -> Result<(), HistoryError> {
-    let deadline = upkeep_deadline(bound);
-    let mut conn = checkout_maintenance(pool, name, deadline).await?;
-    let _rows = query_unnamed_on(&mut conn, log, name, sql, &[], &[], deadline).await?;
-    Ok(())
+    options: &PurgeOptions,
+) -> Result<UpkeepEnd, HistoryError> {
+    let timeouts = StatementTimeouts {
+        lock_wait: options.index_wait_limit,
+        run: options.leaf_upkeep_bound,
+    };
+    set_session_timeouts_on(conn, log, timeouts).await?;
+    let ran = conn
+        .run_cancelled_on_drop(name, sql, timeouts.deadline())
+        .await;
+    reset_session_timeouts_on(conn, log, timeouts).await;
+    match ran {
+        Ok(()) => Ok(UpkeepEnd::Ran),
+        Err(StatementFailure::StatementRefused { cause, .. })
+            if *cause.server_error().code() == SqlState::LOCK_NOT_AVAILABLE =>
+        {
+            Ok(UpkeepEnd::WaitLimitReached)
+        }
+        Err(failure) => Err(HistoryError::Statement(failure)),
+    }
 }
 
 /// What one index of the range needed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum IndexBuild {
-    /// A valid index existed; nothing ran.
+    /// Another worker had built it before this call held the lock.
     AlreadyValid,
     /// This call built it (dropping an invalid one first).
     Built,
     /// A build or drop waited for an older transaction past the wait limit
     /// and was cancelled.
     WaitedForOlderTransactions,
+    /// Another worker holds the DDL lock of the leaf; nothing ran.
+    HeldByAnotherWorker,
 }
 
 /// What the indexes of a range need before its first delete.
@@ -169,88 +219,74 @@ pub(super) enum LeafIndexes {
     Ready { built: usize },
     /// An index could not be built now; `built` were built before it.
     WaitingForOlderTransactions { built: usize },
+    /// Another worker works on an index of a leaf; `built` were built before
+    /// it.
+    HeldByAnotherWorker { built: usize },
 }
 
-static SET_LOCK_TIMEOUT: TypedStatement = TypedStatement::new(
-    "purge_set_lock_timeout",
-    "SELECT set_config('lock_timeout', $1::text, false)",
-    &[ParameterType::Text],
-);
-
-/// Runs one index statement in autocommit under a session `lock_timeout` of
-/// `wait_limit`, which ends the wait for older transactions. A refusal with
-/// SQLSTATE `55P03` is the wait limit; the lock timeout is reset after the
-/// statement, or the connection is discarded.
-async fn run_index_statement(
-    pool: &CorePool,
+/// Builds the index `index` on `conn`, which holds the DDL lock of its leaf:
+/// when it is absent; again, after a drop, when a cancelled build left it
+/// invalid; not when it is valid.
+async fn build_locked_index(
+    conn: &mut PooledConnection,
     log: StatementLog,
-    name: &'static str,
-    sql: &str,
+    index: &LeafIndex,
     options: &PurgeOptions,
+    read_deadline: WorkDeadline,
 ) -> Result<IndexBuild, HistoryError> {
-    let deadline = upkeep_deadline(options.leaf_upkeep_bound);
-    let mut conn = checkout_maintenance(pool, name, deadline).await?;
-    let timeout = postgres_millis_setting(options.index_wait_limit);
-    let _set = query_unnamed_on(
-        &mut conn,
-        log,
-        SET_LOCK_TIMEOUT.name(),
-        SET_LOCK_TIMEOUT.sql(),
-        &[ParameterType::Text],
-        &[&timeout],
-        deadline,
-    )
-    .await?;
-    let ran = query_unnamed_on(&mut conn, log, name, sql, &[], &[], deadline).await;
-    let reset = query_unnamed_on(
-        &mut conn,
-        log,
-        "purge_reset_lock_timeout",
-        "RESET lock_timeout",
-        &[],
-        &[],
-        deadline,
-    )
-    .await;
-    if reset.is_err() {
-        conn.discard();
-    }
-    match ran {
-        Ok(_rows) => Ok(IndexBuild::Built),
-        Err(StatementFailure::StatementRefused { cause, .. })
-            if *cause.server_error().code() == SqlState::LOCK_NOT_AVAILABLE =>
-        {
-            Ok(IndexBuild::WaitedForOlderTransactions)
+    let name = std::slice::from_ref(&index.name);
+    let states = read_index_states_on(conn, log, name, read_deadline).await?;
+    let state = states
+        .get(&index.name)
+        .copied()
+        .unwrap_or(IndexState::Absent);
+    match state {
+        IndexState::Valid => return Ok(IndexBuild::AlreadyValid),
+        IndexState::Invalid => {
+            let drop_sql = format!("DROP INDEX CONCURRENTLY IF EXISTS horsies.{}", index.name);
+            let step = "purge_drop_invalid_index";
+            match run_upkeep_statement_on(conn, log, step, &drop_sql, options).await? {
+                UpkeepEnd::Ran => {}
+                UpkeepEnd::WaitLimitReached => {
+                    return Ok(IndexBuild::WaitedForOlderTransactions);
+                }
+            }
         }
-        Err(failure) => Err(HistoryError::Statement(failure)),
+        IndexState::Absent => {}
+    }
+    let step = "purge_create_index";
+    match run_upkeep_statement_on(conn, log, step, &index.create_sql, options).await? {
+        UpkeepEnd::Ran => Ok(IndexBuild::Built),
+        UpkeepEnd::WaitLimitReached => Ok(IndexBuild::WaitedForOlderTransactions),
     }
 }
 
-/// Builds the leaf-local index when it is absent; drops and builds it again
-/// when a cancelled build left it invalid; keeps it when valid.
+/// Builds the index `index` under the tried session DDL lock of its leaf, on
+/// one connection that holds the lock through the work.
 async fn ensure_index(
     pool: &CorePool,
     log: StatementLog,
     index: &LeafIndex,
     options: &PurgeOptions,
 ) -> Result<IndexBuild, HistoryError> {
-    match read_index_state(pool, log, &index.name).await? {
-        IndexState::Valid => return Ok(IndexBuild::AlreadyValid),
-        IndexState::Invalid => {
-            let drop_sql = format!("DROP INDEX CONCURRENTLY IF EXISTS horsies.{}", index.name);
-            let dropped =
-                run_index_statement(pool, log, "purge_drop_invalid_index", &drop_sql, options)
-                    .await?;
-            if dropped == IndexBuild::WaitedForOlderTransactions {
-                return Ok(dropped);
-            }
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_maintenance(pool, "purge_build_index", deadline).await?;
+    match try_ddl_session_lock_on(&mut conn, log, &index.leaf, deadline).await {
+        Ok(DdlLockAnswer::Held) => {}
+        Ok(DdlLockAnswer::HeldByAnotherSession) => return Ok(IndexBuild::HeldByAnotherWorker),
+        Err(error) => {
+            conn.discard();
+            return Err(error);
         }
-        IndexState::Absent => {}
     }
-    run_index_statement(pool, log, "purge_create_index", &index.create_sql, options).await
+    let built = build_locked_index(&mut conn, log, index, options, deadline).await;
+    let release_deadline = pool.worker_parent_work_deadline();
+    release_ddl_session_lock_on(&mut conn, log, &index.leaf, release_deadline).await;
+    built
 }
 
 /// Makes sure every leaf-local purge index of the range exists and is valid.
+/// One worker at a time works on the indexes of a leaf.
 ///
 /// Errors: a statement failed or ran past the upkeep bound
 /// ([`HistoryError::Statement`]); the indexes built before stay, and the next
@@ -266,13 +302,25 @@ pub(super) async fn ensure_leaf_indexes(
         RetentionFamily::Workflow => workflow_family_indexes(leaves)?,
         RetentionFamily::Task => task_family_indexes(leaves)?,
     };
+    let names: Vec<String> = indexes.iter().map(|index| index.name.clone()).collect();
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_maintenance(pool, READ_INDEX_VALIDITY.name(), deadline).await?;
+    let states = read_index_states_on(&mut conn, log, &names, deadline).await?;
+    drop(conn);
+
     let mut built = 0_usize;
     for index in &indexes {
+        if states.get(&index.name) == Some(&IndexState::Valid) {
+            continue;
+        }
         match ensure_index(pool, log, index, options).await? {
             IndexBuild::AlreadyValid => {}
             IndexBuild::Built => built += 1,
             IndexBuild::WaitedForOlderTransactions => {
                 return Ok(LeafIndexes::WaitingForOlderTransactions { built });
+            }
+            IndexBuild::HeldByAnotherWorker => {
+                return Ok(LeafIndexes::HeldByAnotherWorker { built });
             }
         }
     }
@@ -280,14 +328,16 @@ pub(super) async fn ensure_leaf_indexes(
 }
 
 /// Lowers the autovacuum scale factor and threshold of every leaf of the
-/// range (and of its TOAST table, where it has one) that is not set yet.
+/// range (and of its TOAST table, where it has one) that is not set yet. A leaf
+/// whose lock another session keeps past the wait limit is left to the next
+/// pass.
 ///
 /// Errors: a statement failed ([`HistoryError::Statement`]).
 pub(super) async fn tune_leaf_autovacuum(
     pool: &CorePool,
     log: StatementLog,
     leaves: &RangeLeaves,
-    bound: Duration,
+    options: &PurgeOptions,
 ) -> Result<(), HistoryError> {
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_maintenance(pool, READ_LEAF_STORAGE.name(), deadline).await?;
@@ -299,7 +349,6 @@ pub(super) async fn tune_leaf_autovacuum(
         .value(&schema)
         .finish();
     let rows = query_on(&mut conn, log, &read, deadline).await?;
-    drop(conn);
 
     for row in &rows {
         let leaf: String = column(row, &READ_LEAF_STORAGE, "leaf")?;
@@ -320,13 +369,17 @@ pub(super) async fn tune_leaf_autovacuum(
             false => heap,
         };
         let sql = format!("ALTER TABLE horsies.{leaf} SET ({settings})");
-        run_upkeep_statement(pool, log, "purge_tune_leaf_autovacuum", &sql, bound).await?;
+        let step = "purge_tune_leaf_autovacuum";
+        match run_upkeep_statement_on(&mut conn, log, step, &sql, options).await? {
+            UpkeepEnd::Ran | UpkeepEnd::WaitLimitReached => {}
+        }
     }
     Ok(())
 }
 
 /// Runs `VACUUM (TRUNCATE ON)` on each leaf of the range. Returns the count
-/// of leaves vacuumed.
+/// of leaves vacuumed. A leaf that another session vacuums past the wait limit
+/// is left to that session.
 ///
 /// Errors: a statement failed ([`HistoryError::Statement`]); the leaves before
 /// it are vacuumed.
@@ -334,13 +387,18 @@ pub(super) async fn vacuum_leaves(
     pool: &CorePool,
     log: StatementLog,
     leaves: &RangeLeaves,
-    bound: Duration,
+    options: &PurgeOptions,
 ) -> Result<usize, HistoryError> {
     let mut vacuumed = 0_usize;
     for leaf in leaves.names() {
+        let deadline = pool.worker_parent_work_deadline();
+        let step = "purge_vacuum_leaf";
+        let mut conn = checkout_maintenance(pool, step, deadline).await?;
         let sql = format!("VACUUM (TRUNCATE ON) horsies.{leaf}");
-        run_upkeep_statement(pool, log, "purge_vacuum_leaf", &sql, bound).await?;
-        vacuumed += 1;
+        match run_upkeep_statement_on(&mut conn, log, step, &sql, options).await? {
+            UpkeepEnd::Ran => vacuumed += 1,
+            UpkeepEnd::WaitLimitReached => {}
+        }
     }
     Ok(vacuumed)
 }

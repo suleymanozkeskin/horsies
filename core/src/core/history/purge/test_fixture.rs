@@ -24,7 +24,7 @@ use uuid::Uuid;
 use super::leaf_upkeep::{ensure_leaf_indexes, LeafIndexes};
 use super::range::{list_purge_ranges, RangeLeaves};
 use super::seal::{seal_range, SealStep};
-use super::{run_purge_pass, PurgeEnd, PurgeOptions, PurgedCounts, RangePurgeOutcome};
+use super::{run_purge_pass, PurgeEnd, PurgeOptions, PurgePlaces, PurgedCounts, RangePurgeOutcome};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::partition_maintenance::{close_eligible_ranges, ensure_partition_coverage};
@@ -233,7 +233,7 @@ impl PinnedLeaf {
     pub(crate) async fn seal_and_index(&self) {
         let options = PurgeOptions::default();
         for _round in 0..4 {
-            let ranges = list_purge_ranges(&self.pool, StatementLog::Off, 16)
+            let ranges = list_purge_ranges(&self.pool, StatementLog::Off)
                 .await
                 .expect("the candidate ranges");
             let mut closed_a_range = false;
@@ -282,16 +282,31 @@ impl PinnedLeaf {
     }
 }
 
-/// Runs passes until one does no work. Returns every range outcome, or the
-/// error of the first pass that failed.
+/// Whether the next pass can have work in the range of `outcome`: this pass
+/// changed the range, or it spent its bound before the last candidate.
+fn has_more_work(outcome: &RangePurgeOutcome) -> bool {
+    let bound_spent = matches!(
+        outcome,
+        RangePurgeOutcome::Purged(purged) if purged.end == PurgeEnd::BoundSpent
+    );
+    outcome.did_work() || bound_spent
+}
+
+/// Runs the passes of one worker until one does no work. Returns every range
+/// outcome, or the error of the first range or run that a pass could not
+/// purge.
 pub(crate) async fn try_purge_until_idle(
     pool: &CorePool,
     options: &PurgeOptions,
 ) -> Result<Vec<RangePurgeOutcome>, HistoryError> {
+    let mut places = PurgePlaces::default();
     let mut outcomes = Vec::new();
     for _ in 0..PASS_LIMIT {
-        let report = run_purge_pass(pool, StatementLog::Off, options).await?;
-        let worked = report.ranges.iter().any(RangePurgeOutcome::did_work);
+        let report = run_purge_pass(pool, StatementLog::Off, options, &mut places).await?;
+        if let Some(failure) = report.failures.into_iter().next() {
+            return Err(failure.error);
+        }
+        let worked = report.ranges.iter().any(has_more_work);
         outcomes.extend(report.ranges);
         if !worked {
             return Ok(outcomes);
@@ -318,7 +333,8 @@ pub(crate) fn purged_class_of(outcome: &RangePurgeOutcome) -> Option<i16> {
         | RangePurgeOutcome::ClosedWithoutLiveWork { .. }
         | RangePurgeOutcome::NoLongerEligible { .. }
         | RangePurgeOutcome::LeafNotAttached { .. }
-        | RangePurgeOutcome::IndexBuildWaitedForOlderTransactions { .. } => None,
+        | RangePurgeOutcome::IndexBuildWaitedForOlderTransactions { .. }
+        | RangePurgeOutcome::IndexWorkHeldByAnotherWorker { .. } => None,
     }
 }
 
@@ -331,7 +347,8 @@ pub(crate) fn purged_counts(outcomes: &[RangePurgeOutcome]) -> PurgedCounts {
             | RangePurgeOutcome::ClosedWithoutLiveWork { .. }
             | RangePurgeOutcome::NoLongerEligible { .. }
             | RangePurgeOutcome::LeafNotAttached { .. }
-            | RangePurgeOutcome::IndexBuildWaitedForOlderTransactions { .. } => total,
+            | RangePurgeOutcome::IndexBuildWaitedForOlderTransactions { .. }
+            | RangePurgeOutcome::IndexWorkHeldByAnotherWorker { .. } => total,
         })
 }
 
@@ -562,33 +579,39 @@ impl BlockedPurge {
 /// `blocker_pid` while `step` executes. Unlike a wall-clock ceiling, this
 /// checks the real lock graph and does not fail on a slow unblocked query
 /// under heavy CPU load.
-async fn finishes_not_blocked_by<T>(
-    observer: &Client,
+///
+/// `step` is boxed before the returned future takes it. A step drives the
+/// engine, and a debug build that keeps it inline in an `async fn` overruns
+/// the 2 MiB stack of a test thread.
+fn finishes_not_blocked_by<'a, T: 'a>(
+    observer: &'a Client,
     blocker_pid: i32,
-    what: &str,
-    step: impl std::future::Future<Output = T>,
-) -> T {
-    let mut step = std::pin::pin!(step);
-    let mut tick = tokio::time::interval(POLL);
-    loop {
-        tokio::select! {
-            value = &mut step => return value,
-            _ = tick.tick() => {
-                let waiting: Vec<i32> = observer
-                    .query(
-                        "SELECT pid FROM pg_stat_activity \
-                         WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))",
-                        &[&blocker_pid],
-                    )
-                    .await
-                    .expect("read pg_blocking_pids")
-                    .into_iter()
-                    .map(|row| row.get(0))
-                    .collect();
-                assert!(
-                    waiting.is_empty(),
-                    "{what} waited on lock held by backend {blocker_pid}: blocked pids {waiting:?}"
-                );
+    what: &'a str,
+    step: impl std::future::Future<Output = T> + 'a,
+) -> impl std::future::Future<Output = T> + 'a {
+    let mut step = Box::pin(step);
+    async move {
+        let mut tick = tokio::time::interval(POLL);
+        loop {
+            tokio::select! {
+                value = &mut step => return value,
+                _ = tick.tick() => {
+                    let waiting: Vec<i32> = observer
+                        .query(
+                            "SELECT pid FROM pg_stat_activity \
+                             WHERE datname = current_database() AND $1 = ANY(pg_blocking_pids(pid))",
+                            &[&blocker_pid],
+                        )
+                        .await
+                        .expect("read pg_blocking_pids")
+                        .into_iter()
+                        .map(|row| row.get(0))
+                        .collect();
+                    assert!(
+                        waiting.is_empty(),
+                        "{what} waited on lock held by backend {blocker_pid}: blocked pids {waiting:?}"
+                    );
+                }
             }
         }
     }
@@ -613,9 +636,14 @@ pub(crate) async fn assert_other_paths_go_on(leaf: &PinnedLeaf, blocked: &Blocke
     assert!(close.busy_count() >= 1, "{close:?}");
 
     let second = finishes_not_blocked_by(observer, batch_backend, "the second purge pass", async {
-        run_purge_pass(&leaf.pool, StatementLog::Off, &PurgeOptions::default())
-            .await
-            .expect("a second pass")
+        run_purge_pass(
+            &leaf.pool,
+            StatementLog::Off,
+            &PurgeOptions::default(),
+            &mut PurgePlaces::default(),
+        )
+        .await
+        .expect("a second pass")
     })
     .await;
     assert!(

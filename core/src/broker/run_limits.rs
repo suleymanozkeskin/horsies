@@ -16,8 +16,10 @@ use std::collections::BTreeSet;
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
+use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::broker::claims::NextDue;
 use crate::broker::core_rows::{
     checkout_batch, checkout_reserved, column, count_column, execute_in, one_row, query_in,
     query_on, query_unnamed_in, required_column, roll_back, RowDecodeError, StatementLog,
@@ -41,6 +43,12 @@ use crate::workflow_engine::hooks::run_end::{
 };
 use crate::workflow_engine::hooks::start::insert_route_pairs_in;
 
+mod call_arrivals;
+
+pub(crate) use call_arrivals::{
+    arrive_due_entries_of_keys, arrive_new_runs, NewRun, NewRunArrival, NewRunArrivals, NewRunKind,
+};
+
 /// Default number of run-limit keys promoted per grow-pass transaction.
 pub const DEFAULT_GROW_BATCH: usize = GROW_BATCH;
 
@@ -62,44 +70,6 @@ static ACQUIRE_LIMIT_KEY_LOCKS: TypedStatement = TypedStatement::new(
      ) \
      SELECT pg_advisory_xact_lock($1, k) FROM sorted",
     &[ParameterType::Int4, ParameterType::Int4Array],
-);
-
-/// Arrives each due entry of one limit key at its limit, in due order over
-/// both queues. Every entry is locked before the first arrival.
-static ARRIVE_DUE_OF_KEY: TypedStatement = TypedStatement::new(
-    "run_limit_arrive_due_of_key",
-    "WITH due_attempts AS MATERIALIZED ( \
-         SELECT task_run_id AS id, arrives_at \
-         FROM horsies.horsies_attempt_queue \
-         WHERE run_limit_id = $1 \
-           AND limit_key_digest = $2 \
-           AND arrives_at >= '-infinity'::timestamptz \
-           AND arrives_at <= horsies.horsies_now() \
-         ORDER BY arrives_at, task_run_id \
-         FOR UPDATE \
-     ), \
-     due_wake_ups AS MATERIALIZED ( \
-         SELECT workflow_run_id AS id, arrives_at \
-         FROM horsies.horsies_wake_up_queue \
-         WHERE run_limit_id = $1 \
-           AND limit_key_digest = $2 \
-           AND arrives_at >= '-infinity'::timestamptz \
-           AND arrives_at <= horsies.horsies_now() \
-         ORDER BY arrives_at, workflow_run_id \
-         FOR UPDATE \
-     ), \
-     due AS MATERIALIZED ( \
-         SELECT id, arrives_at, 1 AS subject_kind FROM due_attempts \
-         UNION ALL \
-         SELECT id, arrives_at, 2 AS subject_kind FROM due_wake_ups \
-         ORDER BY arrives_at, id \
-     ) \
-     SELECT CASE due.subject_kind \
-                WHEN 1 THEN horsies.horsies_run_limit_arrive_attempt_locked(due.id) \
-                ELSE horsies.horsies_run_limit_arrive_wake_up_locked(due.id, false) \
-            END AS status \
-     FROM due",
-    &[ParameterType::Int4, ParameterType::Uuid],
 );
 
 static SCAN_DUE_STATE7_BATCH: TypedStatement = TypedStatement::new(
@@ -146,6 +116,24 @@ static SCAN_DUE_STATE7_WAKE_UP_BATCH: TypedStatement = TypedStatement::new(
      ORDER BY arrives_at, workflow_run_id \
      LIMIT $1",
     &[ParameterType::Int4],
+);
+
+/// How far the first later due time of a run that waits for its arrival is
+/// away on the clock of the database, over both queues: one index probe for
+/// each.
+static READ_NEXT_ARRIVAL: TypedStatement = TypedStatement::new(
+    "run_limit_read_next_arrival",
+    "SELECT extract(epoch FROM \
+                least( \
+                    (SELECT q.arrives_at FROM horsies.horsies_attempt_queue q \
+                     WHERE q.arrives_at > horsies.horsies_now() \
+                     ORDER BY q.arrives_at LIMIT 1), \
+                    (SELECT q.arrives_at FROM horsies.horsies_wake_up_queue q \
+                     WHERE q.arrives_at > horsies.horsies_now() \
+                     ORDER BY q.arrives_at LIMIT 1) \
+                ) - horsies.horsies_clock_timestamp() \
+            )::float8 AS next_arrival_seconds",
+    &[],
 );
 
 static ACQUIRE_SINGLE_ADVISORY_LOCK: TypedStatement = TypedStatement::new(
@@ -585,39 +573,22 @@ pub(crate) async fn acquire_limit_key_locks(
     Ok(())
 }
 
-/// Arrives every due entry of the limit key `(run_limit_id, limit_key_digest)`
-/// at its limit in `tx`, the attempts and the first wake-ups together, in due
-/// order. Gives how many arrived. One statement for any count of due entries.
+/// Reads when the first run that waits for a later arrival is due: a delayed
+/// run of a run limit, for which no notice comes when it is due.
 ///
-/// Precondition: the caller holds the transaction-scoped advisory lock
-/// `(LOCK_NS_LIMIT_KEY, horsies_run_limit_lock_key(run_limit_id, limit_key_digest))`.
-/// A direct arrival calls this first, so it never passes a run that was due
-/// before it.
-///
-/// A workflow run that its full REFUSE limit refuses stays in state 7 for
-/// [`run_workflow_arrival_pass`]: its end needs the locks of the run, which
-/// come before the limit key lock.
-pub async fn arrive_due_entries_of_key(
-    tx: &mut Transaction<'_>,
+/// Errors: the failure of the statement, or a row that breaks its contract.
+pub(crate) async fn read_next_arrival(
+    pool: &CorePool,
     log: StatementLog,
-    run_limit_id: i32,
-    limit_key_digest: Uuid,
-    deadline: WorkDeadline,
-) -> Result<usize, BrokerError> {
-    let statement = ARRIVE_DUE_OF_KEY
-        .bind()
-        .value(&run_limit_id)
-        .value(&limit_key_digest)
-        .finish();
-    let rows = query_in(tx, log, &statement, deadline).await?;
-    let mut arrived = 0_usize;
-    for row in &rows {
-        match ArrivalStatus::of_row(row, &ARRIVE_DUE_OF_KEY)? {
-            ArrivalStatus::Held | ArrivalStatus::Waiting | ArrivalStatus::Refused => arrived += 1,
-            ArrivalStatus::RefusedLater | ArrivalStatus::NotArriving => {}
-        }
-    }
-    Ok(arrived)
+) -> Result<NextDue, BrokerError> {
+    let statement = &READ_NEXT_ARRIVAL;
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, statement, deadline).await?;
+    let rows = query_on(&mut conn, log, &statement.bind().finish(), deadline).await?;
+    let answered_at = Instant::now();
+    let row = one_row(rows, statement)?;
+    let seconds_away: Option<f64> = column(&row, statement, "next_arrival_seconds")?;
+    Ok(NextDue::from_seconds_away(seconds_away, answered_at))
 }
 
 /// The answer of `horsies_run_limit_arrive_attempt_locked` and of

@@ -1,14 +1,19 @@
 ---
 title: Send in Your Transaction
 section: python
-summary: Caller transactions - make a send, a start, a signal or a rerun inside the database transaction of your own code, on the horsies database or on a separate app database with an outbox, so that the run exists if and only if your transaction commits.
+summary: Caller transactions - make a send, a start, a signal or a rerun inside the database transaction of your own code, on the horsies database or on a separate app database with an outbox. Which calls are written in the transaction, and which calls horsies applies after the commit.
 related: [deployment-topology, ../configuration/broker-connections, ../configuration/app-config]
 tags: [operations, caller transaction, outbox, app database, transaction, call_answer]
 ---
 
 # Send in Your Transaction
 
-A caller transaction adds horsies calls to a database transaction that your code owns. The calls commit with your own writes, or they roll back with them. The run that a call makes exists if and only if the transaction commits.
+A caller transaction adds horsies calls to a database transaction that your code owns. The calls commit with your own writes, or they roll back with them.
+
+- A **written** call makes its run in your transaction. The run exists if and only if the transaction commits.
+- A **held** call writes a record of the call in your transaction. horsies applies the record after the commit, and the apply can still be refused. Read the answer of a held call.
+
+[Two Forms](#two-forms) names the written calls. Every other call is held.
 
 `app.transaction(connection)` takes the open connection of your driver and returns the caller transaction. A connection in autocommit, or with no open transaction, is refused `InvalidCall(CALLER_TRANSACTION_NOT_OPEN)`. horsies never commits and never rolls back your transaction. It never changes a setting of it.
 
@@ -20,6 +25,10 @@ A caller transaction adds horsies calls to a database transaction that your code
 | On a separate app database | `app.transaction(conn, database="name")` | Every call is held, in an outbox table of your app database. horsies applies it after your commit. |
 
 Use the first form when your tables and the horsies tables are in one database. Use the second form when they are in different databases.
+
+In the first form, the connection must be on the horsies database of the app. On a connection of another horsies database a call is refused with `DeployError(CALLER_CONNECTION_OTHER_DATABASE)`, and it writes nothing there.
+
+A durable function writes your rows in a [database step](/horsies/concepts/workflows/durable-functions/#database-steps). The body of the step gets a caller transaction of the first form.
 
 Drivers: psycopg 3, asyncpg and SQLAlchemy 2 connections. See [Database Connections](/horsies/configuration/broker-connections/).
 
@@ -200,6 +209,12 @@ The transaction of `o-1` commits: the order row and the receipt run exist. The t
 
 `call.to_text()` gives a text that you can store, and `DeferredCall.parse(text)` reads it back. A call whose record retention removed answers `MaybeSent` with `OUTCOME_UNKNOWABLE`: reconcile by the run ids.
 
+### How Long a Held Call Waits
+
+A held call waits in `CallNotYetApplied` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec raises for a value of the call. A later apply still makes the run, with the id that the call gave you.
+
+Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `IdRangeClosed`, for example `NotSent(IdRangeClosed)`, and the run is not made.
+
 ## The Outbox on a Separate App Database
 
 Declare the app database in the app, with a name, a URL and a relay wake:
@@ -241,7 +256,12 @@ match await tx.send_keyed(fulfill_sale, sale, key=Once(f"sale:{sale.sale_id}", k
         await conn.rollback()
 ```
 
-`horsies check app:app --live` reads each app database and reports an outbox table that is missing (`APP_DATABASE_OUTBOX_MISSING`) or old (`APP_DATABASE_OUTBOX_SCHEMA_OLD`), and an app database that is the horsies database (`APP_DATABASE_IS_HORSIES_DATABASE`).
+`horsies check app:app --live` reads each app database and reports an outbox table that is missing (`APP_DATABASE_OUTBOX_MISSING`) or old (`APP_DATABASE_OUTBOX_SCHEMA_OLD`), an app database that is the horsies database (`APP_DATABASE_IS_HORSIES_DATABASE`), and an app database that cannot be read (`APP_DATABASE_UNREADABLE`).
+
+A worker reads each app database at its start and compares its installation id with the id of the horsies database:
+
+- The same id means that the two are one database. The worker refuses to start with `APP_DATABASE_IS_HORSIES_DATABASE`, and `horsies worker` exits with the code 3.
+- An app database that the worker cannot read does not stop the start. The worker writes one WARNING record on the logger `horsies.worker`, with the name of the app database, the outcome `APP_DATABASE_UNREACHABLE` and the cause.
 
 ## Next Steps
 

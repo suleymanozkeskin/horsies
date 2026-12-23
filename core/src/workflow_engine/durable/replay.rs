@@ -312,6 +312,41 @@ pub enum ReplayDecision {
     NewStep { step_seq: i32 },
 }
 
+impl ReplayDecision {
+    /// The step at which the call starts work in this wake-up: a new step, or
+    /// an open inline or database step, whose next attempt runs in the call.
+    /// `None` for a call that only reads its record: a step that ended, and an
+    /// open step of a kind whose work runs outside the wake-up. Pure.
+    pub(crate) fn starts_work_at(&self) -> Option<i32> {
+        let row = match self {
+            Self::NewStep { step_seq } => return Some(*step_seq),
+            Self::Replayed(row) => row,
+        };
+        match row.kind {
+            DurableStepKind::InlineTask | DurableStepKind::DatabaseTask => {
+                (!row.state.is_ended()).then_some(row.step_seq)
+            }
+            DurableStepKind::QueuedTask
+            | DurableStepKind::ChildWorkflow
+            | DurableStepKind::Sleep
+            | DurableStepKind::SignalWait
+            | DurableStepKind::RecordedCommand
+            | DurableStepKind::PublishedValue
+            | DurableStepKind::RecordedValue
+            | DurableStepKind::SignalReply
+            | DurableStepKind::RecordedRead
+            | DurableStepKind::SignalOrStart
+            | DurableStepKind::WaitFirst
+            | DurableStepKind::WaitAll
+            | DurableStepKind::StopSteps
+            | DurableStepKind::Signal
+            | DurableStepKind::JoinNode
+            | DurableStepKind::Send
+            | DurableStepKind::Start => None,
+        }
+    }
+}
+
 /// Replay invariant violation requiring quarantine of the workflow run: the
 /// step where the replay stopped and the quarantine's detail.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

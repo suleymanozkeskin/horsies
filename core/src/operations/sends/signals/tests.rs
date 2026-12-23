@@ -18,13 +18,14 @@ use crate::client::{Connected, FaultSeam};
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::value_codec::ValueCodecError;
 use crate::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
+use crate::operations::repeat::Repeat;
 use crate::operations::{
     dispatch, CallCopy, CallMode, CallName, CallOrigin, CallSite, CoreOperation, LostReplyRepair,
     StatementAccess,
 };
 use crate::refusal::{
-    CallField, ContractDefect, DefectCause, Failure, NameKind, Refusal, RefusalCode, RefusalKind,
-    RefusalOf, StoredWhat, WorkflowRunId,
+    CallField, ContractDefect, DefectCause, Failure, NameKind, NonEmptyRunIds, Refusal,
+    RefusalCode, RefusalKind, RefusalOf, RunId, RunsToReconcile, StoredWhat, WorkflowRunId,
 };
 use crate::workflow_engine::durable::{DurableBodyResult, DurableContext, DurableTurnOutcome};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
@@ -223,6 +224,46 @@ async fn a_repeat_of_a_signal_that_never_committed_applies_it_now() {
         .await
         .expect("repeat again");
     assert!(again.first_call_committed);
+    h.teardown().await;
+}
+
+/// The run that took the lost signal ended, and retention dropped it with its
+/// signals.
+#[tokio::test]
+async fn a_repeat_of_a_signal_to_a_run_that_retention_dropped_answers_that_its_outcome_cannot_be_known(
+) {
+    let h = fixture().await;
+    let on = connected(&h).await;
+    let run_id = mint_workflow_id().expect("a run id");
+    let dropped = crate::test_support::connect(h.db.url())
+        .await
+        .execute(
+            "UPDATE horsies.horsies_partition_ranges \
+             SET state = 4, closed_at = now(), dropped_at = now() \
+             WHERE retention_class_id = $1 AND lower_id <= $2 AND upper_id > $2",
+            &[&h.workflow_class_id, &run_id],
+        )
+        .await
+        .expect("drop the range");
+    assert_eq!(dropped, 1);
+    let signal = prepared(request(&h, run_id, "dur.sig", "approval", b"\"yes\""));
+    let LostReplyRepair::Repeat(lost) = signal.lost_reply() else {
+        panic!("a signal is repaired by its record");
+    };
+    let first = run(&on, signal, CallCopy::First).await;
+    assert_eq!(refusal_code(first), RefusalCode::RunDroppedByRetention);
+    let repeat = Repeat::of_text(lost.text().as_str()).expect("the text of the lost call");
+    let mode = CallMode::FIRST_FROM_APP;
+    let repeated = dispatch(&on, repeat, mode, &FaultSeam::Production).await;
+    let receiver = RunId::Workflow(WorkflowRunId::new(run_id));
+    assert_eq!(
+        repeated.map(drop).map_err(|refusal| refusal.kind),
+        Err(RefusalKind::OutcomeUnknowable {
+            run_ids: RunsToReconcile::Runs(
+                NonEmptyRunIds::new(vec![receiver]).expect("one run id")
+            )
+        })
+    );
     h.teardown().await;
 }
 

@@ -788,6 +788,7 @@ __all__ = [
     'CtxWaitFirstAnsChangedAnswerReplied',
     'CtxWaitFirstAnsChangedAnswerReplyNotComing',
     'CtxWaitFirstAnsChangedAnswerReplySignalNotFound',
+    'CtxWaitFirstAnsChangedAnswerEndedValueTooLarge',
     'CtxWaitFirstAnsChangedAnswer',
     'CtxWaitFirstAnsChanged',
     'CtxWaitFirstAnsTimeReached',
@@ -930,6 +931,7 @@ __all__ = [
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound',
+    'CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge',
     'CtxWaitAllAnsAllEndedMembersItemChangeAnswer',
     'CtxWaitAllAnsAllEndedMembersItemChange',
     'CtxWaitAllAnsAllEndedMembersItem',
@@ -3397,7 +3399,7 @@ type CtxReadOtherRunAnsWorkflowStateStateRunIdempotencyKey = CtxReadOtherRunAnsW
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxReadOtherRunAnsWorkflowStateStateRunQuarantine:
     id: int
-    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM']
+    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED']
     detail: str
     since: datetime
 
@@ -4425,7 +4427,7 @@ type CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunIdempotencyKey
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunQuarantine:
     id: int
-    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM']
+    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED']
     detail: str
     since: datetime
 
@@ -4746,7 +4748,12 @@ class CtxWaitFirstAnsChangedAnswerReplySignalNotFound:
     pass
 
 
-type CtxWaitFirstAnsChangedAnswer = CtxWaitFirstAnsChangedAnswerObserved | CtxWaitFirstAnsChangedAnswerRefused | CtxWaitFirstAnsChangedAnswerReplied | CtxWaitFirstAnsChangedAnswerReplyNotComing | CtxWaitFirstAnsChangedAnswerReplySignalNotFound
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitFirstAnsChangedAnswerEndedValueTooLarge:
+    end: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']
+
+
+type CtxWaitFirstAnsChangedAnswer = CtxWaitFirstAnsChangedAnswerObserved | CtxWaitFirstAnsChangedAnswerRefused | CtxWaitFirstAnsChangedAnswerReplied | CtxWaitFirstAnsChangedAnswerReplyNotComing | CtxWaitFirstAnsChangedAnswerReplySignalNotFound | CtxWaitFirstAnsChangedAnswerEndedValueTooLarge
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5187,7 +5194,7 @@ type CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateR
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateRunQuarantine:
     id: int
-    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM']
+    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED']
     detail: str
     since: datetime
 
@@ -5508,7 +5515,12 @@ class CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound:
     pass
 
 
-type CtxWaitAllAnsAllEndedMembersItemChangeAnswer = CtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound
+@dataclass(frozen=True, slots=True, kw_only=True)
+class CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge:
+    end: Literal['COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED']
+
+
+type CtxWaitAllAnsAllEndedMembersItemChangeAnswer = CtxWaitAllAnsAllEndedMembersItemChangeAnswerObserved | CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefused | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplied | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing | CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound | CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -5626,7 +5638,7 @@ class CtxUnansweredReplyFailedErrorSuspend:
 @dataclass(frozen=True, slots=True, kw_only=True)
 class CtxUnansweredReplyFailedErrorQuarantine:
     detail: str
-    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM']
+    reason: Literal['WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED']
 
 
 @dataclass(frozen=True, slots=True, kw_only=True)
@@ -10919,7 +10931,7 @@ def _dec_CtxReadOtherRunAnsWorkflowStateStateRunQuarantine(raw: object, dec: Wir
     if 'reason' not in obj:
         raise WireDecodeError(f'missing member CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.reason')
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM',), 'CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.reason'))
+    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED',), 'CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.reason'))
     if 'detail' not in obj:
         raise WireDecodeError(f'missing member CtxReadOtherRunAnsWorkflowStateStateRunQuarantine.detail')
     raw_v = obj['detail']
@@ -13447,7 +13459,7 @@ def _dec_CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunQuarantine
     if 'reason' not in obj:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunQuarantine.reason')
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM',), 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunQuarantine.reason'))
+    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED',), 'CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunQuarantine.reason'))
     if 'detail' not in obj:
         raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerObservedFactWorkflowStateStateRunQuarantine.detail')
     raw_v = obj['detail']
@@ -14343,6 +14355,17 @@ def _dec_CtxWaitFirstAnsChangedAnswerReplySignalNotFound(raw: object, dec: WireD
     return CtxWaitFirstAnsChangedAnswerReplySignalNotFound()
 
 
+def _dec_CtxWaitFirstAnsChangedAnswerEndedValueTooLarge(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswerEndedValueTooLarge:
+    obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswerEndedValueTooLarge')
+    if 'end' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitFirstAnsChangedAnswerEndedValueTooLarge.end')
+    raw_v = obj['end']
+    f_end = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CtxWaitFirstAnsChangedAnswerEndedValueTooLarge.end'))
+    return CtxWaitFirstAnsChangedAnswerEndedValueTooLarge(
+        end=f_end,
+    )
+
+
 def _dec_CtxWaitFirstAnsChangedAnswer(raw: object, dec: WireDecoder) -> CtxWaitFirstAnsChangedAnswer:
     obj = dec.expect_dict(raw, 'CtxWaitFirstAnsChangedAnswer')
     tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitFirstAnsChangedAnswer.kind')
@@ -14356,6 +14379,8 @@ def _dec_CtxWaitFirstAnsChangedAnswer(raw: object, dec: WireDecoder) -> CtxWaitF
         return _dec_CtxWaitFirstAnsChangedAnswerReplyNotComing(obj, dec)
     elif tag_val == 'reply_signal_not_found':
         return _dec_CtxWaitFirstAnsChangedAnswerReplySignalNotFound(obj, dec)
+    elif tag_val == 'ended_value_too_large':
+        return _dec_CtxWaitFirstAnsChangedAnswerEndedValueTooLarge(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitFirstAnsChangedAnswer')
 
 
@@ -15279,7 +15304,7 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateSt
     if 'reason' not in obj:
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateRunQuarantine.reason')
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateRunQuarantine.reason'))
+    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateRunQuarantine.reason'))
     if 'detail' not in obj:
         raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowStateStateRunQuarantine.detail')
     raw_v = obj['detail']
@@ -16175,6 +16200,17 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound(raw: ob
     return CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound()
 
 
+def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge:
+    obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge')
+    if 'end' not in obj:
+        raise WireDecodeError(f'missing member CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge.end')
+    raw_v = obj['end']
+    f_end = cast('Literal[\'COMPLETED\', \'FAILED\', \'CANCELLED\', \'DEADLINE_PASSED\']', dec.expect_choice(raw_v, ('COMPLETED', 'FAILED', 'CANCELLED', 'DEADLINE_PASSED',), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge.end'))
+    return CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge(
+        end=f_end,
+    )
+
+
 def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswer(raw: object, dec: WireDecoder) -> CtxWaitAllAnsAllEndedMembersItemChangeAnswer:
     obj = dec.expect_dict(raw, 'CtxWaitAllAnsAllEndedMembersItemChangeAnswer')
     tag_val = dec.expect_str(obj.get('kind'), 'CtxWaitAllAnsAllEndedMembersItemChangeAnswer.kind')
@@ -16188,6 +16224,8 @@ def _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswer(raw: object, dec: WireDeco
         return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplyNotComing(obj, dec)
     elif tag_val == 'reply_signal_not_found':
         return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerReplySignalNotFound(obj, dec)
+    elif tag_val == 'ended_value_too_large':
+        return _dec_CtxWaitAllAnsAllEndedMembersItemChangeAnswerEndedValueTooLarge(obj, dec)
     raise WireDecodeError(f'unknown tag {tag_val!r} for CtxWaitAllAnsAllEndedMembersItemChangeAnswer')
 
 
@@ -16471,7 +16509,7 @@ def _dec_CtxUnansweredReplyFailedErrorQuarantine(raw: object, dec: WireDecoder) 
     if 'reason' not in obj:
         raise WireDecodeError(f'missing member CtxUnansweredReplyFailedErrorQuarantine.reason')
     raw_v = obj['reason']
-    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM',), 'CtxUnansweredReplyFailedErrorQuarantine.reason'))
+    f_reason = cast('Literal[\'WORKFLOW_CODE_RAISED\', \'JOURNAL_MISMATCH\', \'STEP_INPUT_CHANGED\', \'WAKE_UP_CRASH_LIMIT_REACHED\', \'STEP_NOT_IN_DEFINITIONS\', \'SENT_RUN_NOT_IN_DEFINITIONS\', \'OBSERVED_RUN_NOT_IN_DEFINITIONS\', \'SEGMENT_FULL\', \'RECORD_UNREADABLE\', \'GRAPH_BUILD_REFUSED\', \'WAKE_UP_END_NOT_RECORDED\', \'END_HOOK_TARGET_NOT_IN_DEFINITIONS\', \'NEW_SEGMENT_VERSION_NOT_REGISTERED\', \'DURABLE_SUSPEND_SWALLOWED\', \'STEP_START_DEPLOYMENT_PROBLEM\', \'DATABASE_STATEMENT_REFUSED\']', dec.expect_choice(raw_v, ('WORKFLOW_CODE_RAISED', 'JOURNAL_MISMATCH', 'STEP_INPUT_CHANGED', 'WAKE_UP_CRASH_LIMIT_REACHED', 'STEP_NOT_IN_DEFINITIONS', 'SENT_RUN_NOT_IN_DEFINITIONS', 'OBSERVED_RUN_NOT_IN_DEFINITIONS', 'SEGMENT_FULL', 'RECORD_UNREADABLE', 'GRAPH_BUILD_REFUSED', 'WAKE_UP_END_NOT_RECORDED', 'END_HOOK_TARGET_NOT_IN_DEFINITIONS', 'NEW_SEGMENT_VERSION_NOT_REGISTERED', 'DURABLE_SUSPEND_SWALLOWED', 'STEP_START_DEPLOYMENT_PROBLEM', 'DATABASE_STATEMENT_REFUSED',), 'CtxUnansweredReplyFailedErrorQuarantine.reason'))
     return CtxUnansweredReplyFailedErrorQuarantine(
         detail=f_detail,
         reason=f_reason,

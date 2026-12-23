@@ -307,7 +307,7 @@ pub enum ReasonCode {
 }
 
 impl ReasonCode {
-    /// Every code, in the order of the model.
+    /// Every code, in the order of their declaration.
     pub const ALL: &'static [ReasonCode] = &[
         ReasonCode::InvalidConfig,
         ReasonCode::LostReply,
@@ -1554,6 +1554,7 @@ impl QuarantineReason {
             }
             QuarantineReason::DurableSuspendSwallowed => "DURABLE_SUSPEND_SWALLOWED",
             QuarantineReason::StepStartDeploymentProblem => "STEP_START_DEPLOYMENT_PROBLEM",
+            QuarantineReason::DatabaseStatementRefused => "DATABASE_STATEMENT_REFUSED",
         }
     }
 }

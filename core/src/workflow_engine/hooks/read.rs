@@ -10,8 +10,10 @@
 
 use uuid::Uuid;
 
+use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_unnamed_in, roll_back, StatementLog,
+    checkout_batch, column, first_row, query_in, query_unnamed_in, roll_back, RowDecodeError,
+    StatementLog,
 };
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::{
@@ -139,7 +141,7 @@ async fn read_in(
         )
         .await?,
         row.version_id,
-    );
+    )?;
     let owner = HookOwnerRun {
         run,
         root_workflow_run_id: row.root,
@@ -150,7 +152,8 @@ async fn read_in(
         EndHooksSubject::Run => {
             let stored: Option<Vec<i32>> =
                 column(&version, &READ_VERSION_FACTS, "hook_target_ids")?;
-            SubjectHooks::Ended(HookSubject::RunEnd, declared(stored)).unless_open(row.ended)
+            let hooks = stored_hook_list(&format!("workflow version {}", row.version_id), stored)?;
+            SubjectHooks::Ended(HookSubject::RunEnd, hooks).unless_open(row.ended)
         }
         EndHooksSubject::Step(selector) => {
             step_hooks_in(tx, log, &leaves, run, &row, selector, deadline).await?
@@ -185,20 +188,35 @@ impl SubjectHooks {
     }
 }
 
-/// The hooks of a stored `hook_target_ids` column, which its CHECK keeps at 1
-/// to `HOOKS_PER_SUBJECT_MAXIMUM` ids from the target id sequence.
-fn declared(stored: Option<Vec<i32>>) -> DeclaredEndHooks {
-    let shown = stored.clone();
-    DeclaredEndHooks::from_stored(stored)
-        .unwrap_or_else(|cause| panic!("stored hook list {shown:?}: {cause}, outside its CHECK"))
-}
-
-/// The row of a run's version, which the run's foreign key keeps.
-fn version_row(rows: Vec<Row>, version_id: i32) -> Row {
-    first_row(rows).unwrap_or_else(|| {
-        panic!("end hooks read: workflow version {version_id} of a run has no row")
+/// The hooks of the stored `hook_target_ids` column of `owner` (a workflow
+/// version or a step), which its CHECK keeps at 1 to
+/// `HOOKS_PER_SUBJECT_MAXIMUM` ids from the target id sequence. Pure.
+///
+/// Errors: a list outside that CHECK.
+pub(crate) fn stored_hook_list(
+    owner: &str,
+    stored: Option<Vec<i32>>,
+) -> Result<DeclaredEndHooks, ContractBreach> {
+    DeclaredEndHooks::from_stored(stored).map_err(|cause| {
+        ContractBreach::does_not_decode(format!("the end hook list of {owner}"), cause)
     })
 }
+
+/// The row of a run's version, which no path deletes.
+///
+/// Errors: no row.
+fn version_row(rows: Vec<Row>, version_id: i32) -> Result<Row, ContractBreach> {
+    first_row(rows).ok_or_else(|| {
+        ContractBreach::row_missing(
+            format!("workflow version {version_id} of a run"),
+            "horsies_workflow_versions",
+        )
+    })
+}
+
+/// The names of the two row reads in logs and decode errors.
+const RUN_ROW_STATEMENT: &str = "end_hooks_read_run_row";
+const STEP_ROW_STATEMENT: &str = "end_hooks_read_step_row";
 
 async fn read_run_row_in(
     tx: &mut Transaction<'_>,
@@ -216,7 +234,7 @@ async fn read_run_row_in(
     let rows = query_unnamed_in(
         tx,
         log,
-        "end_hooks_read_run_row",
+        RUN_ROW_STATEMENT,
         &sql,
         &[ParameterType::Uuid, ParameterType::Int2],
         &[&run.workflow_run_id, &run.retention_class_id],
@@ -227,23 +245,27 @@ async fn read_run_row_in(
         return Ok(None);
     };
     Ok(Some(RunRow {
-        root: run_column(&row, "root_workflow_run_id"),
-        depth: run_column(&row, "depth"),
-        version_id: run_column(&row, "workflow_version_id"),
-        form: run_column(&row, "form"),
-        build_stage: run_column(&row, "build_stage"),
-        shape_id: run_column(&row, "shape_id"),
-        ended: run_column(&row, "ended"),
+        root: named_column(&row, RUN_ROW_STATEMENT, "root_workflow_run_id")?,
+        depth: named_column(&row, RUN_ROW_STATEMENT, "depth")?,
+        version_id: named_column(&row, RUN_ROW_STATEMENT, "workflow_version_id")?,
+        form: named_column(&row, RUN_ROW_STATEMENT, "form")?,
+        build_stage: named_column(&row, RUN_ROW_STATEMENT, "build_stage")?,
+        shape_id: named_column(&row, RUN_ROW_STATEMENT, "shape_id")?,
+        ended: named_column(&row, RUN_ROW_STATEMENT, "ended")?,
     }))
 }
 
-/// One column of a row of this read: each statement names its type.
-fn run_column<'row, T: tokio_postgres::types::FromSql<'row>>(
+/// One column of a row of `statement`, which names its type.
+fn named_column<'row, T: tokio_postgres::types::FromSql<'row>>(
     row: &'row Row,
-    name: &'static str,
-) -> T {
-    row.try_get(name)
-        .unwrap_or_else(|cause| panic!("end hooks read: run row column {name}: {cause}"))
+    statement: &'static str,
+    column: &'static str,
+) -> Result<T, RowDecodeError> {
+    row.try_get(column).map_err(|cause| RowDecodeError::Column {
+        statement,
+        column,
+        cause,
+    })
 }
 
 async fn step_hooks_in(
@@ -283,7 +305,10 @@ async fn step_hooks_in(
     };
     let hooks = match shape_hooks {
         Some(hooks) => hooks,
-        None => declared(stored),
+        None => {
+            let step = format!("step {step_seq} of workflow run {}", run.workflow_run_id);
+            stored_hook_list(&step, stored)?
+        }
     };
     Ok(SubjectHooks::Ended(HookSubject::StepEnd { step_seq }, hooks).unless_open(ended))
 }
@@ -315,20 +340,28 @@ async fn graph_step_in(
     let Some(node) = node else {
         return Ok(StepLocated::Answer(EndHooksRead::StepNotInGraph));
     };
-    let hooks = shape_node_hooks(node.step_seq, &node.hook_target_ids);
+    let hooks = shape_node_hooks(node.step_seq, &node.hook_target_ids)?;
     Ok(StepLocated::Graph(node.step_seq, hooks))
 }
 
 /// The hooks of a graph node: the build wrote its ids from a checked hook
-/// list.
-pub(crate) fn shape_node_hooks(step_seq: i32, stored: &[i32]) -> DeclaredEndHooks {
+/// list. Pure.
+///
+/// Errors: stored ids that are no hook list.
+pub(crate) fn shape_node_hooks(
+    step_seq: i32,
+    stored: &[i32],
+) -> Result<DeclaredEndHooks, ContractBreach> {
     let ids = stored
         .iter()
         .map(|id| crate::workflow_engine::hooks::model::HookTargetId::new(*id))
         .collect::<Result<Vec<_>, _>>()
         .and_then(DeclaredEndHooks::from_targets);
-    ids.unwrap_or_else(|cause| {
-        panic!("graph node of step {step_seq}: stored hook list {stored:?}: {cause}")
+    ids.map_err(|cause| {
+        ContractBreach::does_not_decode(
+            format!("the end hook list of graph step {step_seq}"),
+            cause,
+        )
     })
 }
 
@@ -348,7 +381,7 @@ async fn read_step_row_in(
     let rows = query_unnamed_in(
         tx,
         log,
-        "end_hooks_read_step_row",
+        STEP_ROW_STATEMENT,
         &sql,
         &[
             ParameterType::Uuid,
@@ -362,8 +395,8 @@ async fn read_step_row_in(
     let Some(row) = first_row(rows) else {
         return Ok(None);
     };
-    let ended: bool = run_column(&row, "ended");
-    let stored: Option<Vec<i32>> = run_column(&row, "hook_target_ids");
+    let ended: bool = named_column(&row, STEP_ROW_STATEMENT, "ended")?;
+    let stored: Option<Vec<i32>> = named_column(&row, STEP_ROW_STATEMENT, "hook_target_ids")?;
     Ok(Some((ended, stored)))
 }
 

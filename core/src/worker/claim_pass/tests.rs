@@ -444,6 +444,85 @@ async fn a_scheduled_task_runs_input_is_decoded_at_its_claim_under_the_schedules
     );
 }
 
+/// An isolated seat runs every body. A shared seat runs only the bodies that the
+/// build declares for its mode; any other body runs on an isolated seat of the
+/// worker, or nowhere on a worker with no isolated child.
+#[test]
+fn a_body_runs_on_the_seats_of_its_route_or_on_an_isolated_seat_or_nowhere() {
+    use ExecutionMode::{Isolated, SharedAsync, SharedThread};
+
+    const ASYNC_TASK: i32 = 1;
+    const BLOCKING_TASK: i32 = 2;
+    const ISOLATED_TASK: i32 = 3;
+    const UNKNOWN_TASK: i32 = 4;
+    let bodies = RegisteredTaskBodies::from_ids([
+        (ASYNC_TASK, SharedAsync),
+        (BLOCKING_TASK, SharedThread),
+        (ISOLATED_TASK, Isolated),
+    ]);
+    let every_kind = ClaimPlan::for_children(1, 1, 1);
+    let no_isolated = ClaimPlan::for_children(0, 1, 1);
+    let only_isolated = ClaimPlan::for_children(1, 0, 0);
+    let on_isolated = |declared| Hosting::IsolatedSeat { declared };
+    let nowhere = |declared| Hosting::NoSeat { declared };
+    let cases = [
+        (
+            ASYNC_TASK,
+            SharedAsync,
+            no_isolated,
+            Hosting::SeatsOfTheRoute,
+        ),
+        (
+            BLOCKING_TASK,
+            SharedThread,
+            no_isolated,
+            Hosting::SeatsOfTheRoute,
+        ),
+        (
+            BLOCKING_TASK,
+            SharedAsync,
+            every_kind,
+            on_isolated(SharedThread),
+        ),
+        (
+            ASYNC_TASK,
+            SharedThread,
+            every_kind,
+            on_isolated(SharedAsync),
+        ),
+        (
+            ISOLATED_TASK,
+            SharedAsync,
+            every_kind,
+            on_isolated(Isolated),
+        ),
+        (
+            BLOCKING_TASK,
+            SharedAsync,
+            no_isolated,
+            nowhere(SharedThread),
+        ),
+        (ASYNC_TASK, SharedThread, no_isolated, nowhere(SharedAsync)),
+        (ISOLATED_TASK, SharedThread, no_isolated, nowhere(Isolated)),
+        (ASYNC_TASK, Isolated, every_kind, Hosting::SeatsOfTheRoute),
+        (
+            BLOCKING_TASK,
+            SharedAsync,
+            only_isolated,
+            Hosting::SeatsOfTheRoute,
+        ),
+        (UNKNOWN_TASK, SharedAsync, every_kind, Hosting::NoBody),
+    ];
+
+    for (task, route_mode, plan, hosting) in cases {
+        assert_eq!(
+            bodies.hosting(task, route_mode, plan),
+            hosting,
+            "task {task} on a {route_mode} route of {plan:?}"
+        );
+    }
+}
+
 /// Each mode has its own places: a place is taken once, and a mode with
 /// none left gives none, whatever the other modes hold.
 #[test]
@@ -620,6 +699,7 @@ fn a_state_conflict_and_an_absent_task_drop_the_claim_and_name_their_cause() {
         }]
     );
     assert_eq!(out.reconciled_without_dispatch, 1);
+    assert_eq!(out.settled_without_dispatch, 1);
     assert!(out.ready_to_dispatch.is_empty());
 
     let (id, out) = route(BeginAttemptOutcome::TaskAbsent);
@@ -636,6 +716,37 @@ fn a_state_conflict_and_an_absent_task_drop_the_claim_and_name_their_cause() {
     let (_, out) = route(BeginAttemptOutcome::LostClaim);
     assert!(out.dropped_claims.is_empty());
     assert_eq!(out.reconciled_without_dispatch, 1);
+}
+
+/// A begin that parked or ended its entry took it from the due ones, so the
+/// claim loop looks for the next ones at once. An attempt that is not due any
+/// more goes back to the queue and does not count.
+#[test]
+fn a_begin_that_parks_or_ends_its_entry_settles_the_claim_and_one_that_is_not_due_does_not() {
+    let settled_by = |answer: BeginAttemptOutcome| {
+        let mut out = ClaimPassOutcome::default();
+        let item = ReadyForBegin {
+            read: read_of_a_claimed_attempt(Uuid::new_v4()),
+            decoded_input: Some(b"input".to_vec()),
+        };
+        route_begin_outcome(1, item, &answer, &mut out);
+        (
+            out.reconciled_without_dispatch,
+            out.settled_without_dispatch,
+        )
+    };
+    let ended_at = Utc::now();
+    for answer in [
+        BeginAttemptOutcome::RunPaused,
+        BeginAttemptOutcome::RunQuarantined,
+        BeginAttemptOutcome::RunEnding { ended_at },
+        BeginAttemptOutcome::DeadlinePassed { ended_at },
+        BeginAttemptOutcome::LeaseExpired,
+    ] {
+        assert_eq!(settled_by(answer.clone()), (1, 1), "{answer:?}");
+    }
+    let not_due = BeginAttemptOutcome::NotDue { due_at: ended_at };
+    assert_eq!(settled_by(not_due), (1, 0));
 }
 
 /// The runs that `out` keeps for the same begin again.
@@ -701,7 +812,8 @@ async fn a_failed_begin_is_sent_again_as_it_is_only_when_no_reply_came() {
         statement: "the_begin",
         cause: crate::db::NotSentCause::ConnectionClosed,
     });
-    let broken_contract = BrokerError::HistoryReadContract("a row outside its CHECK".to_owned());
+    let breach = ContractBreach::outside_its_set("task run 7", "origin", 12);
+    let broken_contract = BrokerError::from(breach);
 
     assert_eq!(BeginFailure::of(&not_sent), BeginFailure::NoReply);
     for lock_wait_ended in ["55P03", "57014", "40P01"] {

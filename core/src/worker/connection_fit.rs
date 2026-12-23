@@ -4,16 +4,18 @@
 //! - its parent pool (the resolved `WorkerProfile.pool`),
 //! - its session pool when `session_database` differs from `database_url`,
 //! - its notification listener (1 connection),
-//! - its dedicated worker beat connection (1 connection on the beat writer
-//!   thread),
+//! - its worker beat connections, on the beat writer thread: 1, and 1 more
+//!   when `session_database` differs from `database_url`, because each beat
+//!   also checks the session database,
 //! - and the pool plus any configured `database_step_connections` of each child
 //!   process (isolated, shared async, shared thread; zero split-once incident
 //!   children).
 //!
-//! A shared slot holds at most two children: the child that it serves and a
-//! draining child beside it, while the replacement boots. The count of a
-//! shared mode is the drain peak: each slot counts one more child. The fit
-//! reports that worst case and never refuses a boot.
+//! A closed shared child drains beside the child that its slot serves. The
+//! count of a shared mode takes one draining child for each slot, while its
+//! replacement boots. More closed children drain at once when their runs are
+//! longer than the life of a child: they come on top of the count. The fit
+//! never refuses a boot.
 //!
 //! The relay connections of each separate app database are counted per app
 //! database (`app_database_relays`) and compared per server (`servers`):
@@ -56,7 +58,8 @@ use crate::db::{CheckoutClass, CorePool, TypedStatement};
 pub const LISTENER_CONNECTIONS_PER_WORKER: u32 = 1;
 
 /// Dedicated connection over which the worker beat writer thread updates
-/// `horsies_workers` (`beat_count`, `alive_at`).
+/// `horsies_workers` (`beat_count`, `alive_at`). A worker with a separate
+/// session database has one more ([`beat_connections`]).
 pub const WORKER_BEAT_CONNECTIONS_PER_WORKER: u32 = 1;
 
 /// Longest wait for the server to answer the connection limit read.
@@ -500,6 +503,15 @@ pub fn compare_connections_for_workload(
     }
 }
 
+/// The connections of the worker beat writer: one on the horsies database, and
+/// one more on a separate session database, which each beat checks too. Pure.
+fn beat_connections(session_pool: SessionPoolTerm) -> u32 {
+    match session_pool {
+        SessionPoolTerm::SharedWithWorkerPool => WORKER_BEAT_CONNECTIONS_PER_WORKER,
+        SessionPoolTerm::Separate { .. } => 2 * WORKER_BEAT_CONNECTIONS_PER_WORKER,
+    }
+}
+
 /// Computes the PostgreSQL connections required by one worker of `profile` on
 /// `broker`. Pure.
 pub fn worker_connection_need(
@@ -507,11 +519,12 @@ pub fn worker_connection_need(
     broker: &PostgresConfig,
 ) -> WorkerConnectionNeed {
     let parent_pool = profile.resolved_parent_pool().get();
+    let session_pool = session_pool_term(broker, parent_pool);
     WorkerConnectionNeed {
         parent_pool,
-        session_pool: session_pool_term(broker, parent_pool),
+        session_pool,
         listener: LISTENER_CONNECTIONS_PER_WORKER,
-        worker_beat: WORKER_BEAT_CONNECTIONS_PER_WORKER,
+        worker_beat: beat_connections(session_pool),
         child_pools: [
             isolated_pools(&profile.isolated),
             shared_async_pools(&profile.shared_async),

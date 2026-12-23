@@ -309,6 +309,9 @@ pub(crate) fn unreadable_record_detail(
 fn unreadable_subject(record: UnreadableRecord, place: RecordUnreadablePlace) -> String {
     match record {
         UnreadableRecord::RunInput => format!("run {}: the stored input", place.workflow_run_id),
+        UnreadableRecord::EngineRow => {
+            format!("run {}: a row of the engine", place.workflow_run_id)
+        }
         UnreadableRecord::StepInput
         | UnreadableRecord::StepOutcome
         | UnreadableRecord::RecordedValue

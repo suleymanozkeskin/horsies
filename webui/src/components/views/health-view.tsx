@@ -1,4 +1,4 @@
-// Health: the seven checks of the health read, each as one tile. A tile is a
+// Health: the eight checks of the health read, each as one tile. A tile is a
 // dot (passing or failing), the name of the check, and what the check saw.
 // A failing check shows its words at once; a passing one shows them on hover.
 
@@ -11,9 +11,8 @@ import { PageHeader } from '@/components/ui/page-header';
 import { ErrorState } from '@/components/views/error-state';
 import { errorText, Key, type KeyItem } from '@/components/views/shared';
 import { getHealth } from '@/services/api';
+import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
 import type { HealthCheck, HealthCheckName } from '@/types/api';
-
-const REFRESH_MS = 10_000;
 
 /** What each check looks at, in a short line. */
 export const CHECK_WORDS: Record<HealthCheckName, { title: string; meaning: string }> = {
@@ -41,6 +40,10 @@ export const CHECK_WORDS: Record<HealthCheckName, { title: string; meaning: stri
   ENDING_RUNS: {
     title: 'Ending runs',
     meaning: 'No run stays in its ending state or past its end window for long.',
+  },
+  UNSERVED_ROUTES: {
+    title: 'Unserved routes',
+    meaning: 'A live worker serves each queue and execution mode with due work.',
   },
 };
 
@@ -82,7 +85,11 @@ function Tile({ check }: { check: HealthCheck }): ReactNode {
 }
 
 export function HealthView(): ReactNode {
-  const query = useQuery({ queryKey: ['health'], queryFn: getHealth, refetchInterval: REFRESH_MS });
+  const query = useQuery({
+    queryKey: ['health'],
+    queryFn: getHealth,
+    refetchInterval: SNAPSHOT_REFRESH_MS,
+  });
   if (query.error !== null) {
     return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
   }

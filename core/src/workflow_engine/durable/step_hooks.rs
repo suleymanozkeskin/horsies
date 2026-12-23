@@ -15,17 +15,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::broker::core_rows::{query_unnamed_in, StatementLog};
+use crate::broker::contract_breach::ContractBreach;
+use crate::broker::core_rows::{query_unnamed_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::HookTargetSpec;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::DeployCode;
-use crate::db::{CorePool, ParameterType, Transaction, WorkDeadline};
+use crate::db::{CorePool, ParameterType, Row, Transaction, WorkDeadline};
 use crate::workflow_engine::durable::replay::RecordedStepRow;
 use crate::workflow_engine::durable::{
     DurableBodyError, DurableStepKind, DurableStepState, InvalidDurableCall,
 };
-use crate::workflow_engine::hooks::model::{DeclaredEndHooks, EndHookList};
+use crate::workflow_engine::hooks::model::{DeclaredEndHooks, EndHookList, HookOwnerRun};
+use crate::workflow_engine::hooks::read::stored_hook_list;
 use crate::workflow_engine::hooks::run_end::read_hook_owner_in;
 use crate::workflow_engine::hooks::steps::StepHookPlan;
 use crate::workflow_engine::hooks::target_ids::{
@@ -115,6 +117,8 @@ pub(crate) fn hook_detail_target(target: &HookTargetSpec) -> DetailTarget {
 /// that the caller holds (a step whose row the transaction writes with its
 /// end). Reads only; the caller takes the plan's limit key locks before its
 /// first in-flight write.
+///
+/// Errors: as [`read_step_hook_plan_in`].
 pub(crate) async fn read_declared_step_hook_plan_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -122,12 +126,7 @@ pub(crate) async fn read_declared_step_hook_plan_in(
     (step_seq, hooks): (i32, &DeclaredEndHooks),
     deadline: WorkDeadline,
 ) -> Result<StepHookPlan, BrokerError> {
-    let Some(owner) = read_hook_owner_in(tx, log, run, deadline).await? else {
-        panic!(
-            "durable run {} has no row while its step {step_seq} ends under its row lock",
-            run.workflow_run_id
-        );
-    };
+    let owner = owner_of_ending_steps_in(tx, log, run, deadline).await?;
     let mut lists = BTreeMap::new();
     match hooks {
         DeclaredEndHooks::NoHooks => {}
@@ -182,7 +181,28 @@ pub(crate) fn steps_ended_since(open: &BTreeSet<i32>, steps: &[RecordedStepRow])
         .collect()
 }
 
+/// The hook owner facts of `run`, whose steps end under its row lock.
+///
+/// Errors: a failed statement; no run row ([`BrokerError::ReadContract`]).
+async fn owner_of_ending_steps_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    run: WorkflowRunLocation,
+    deadline: WorkDeadline,
+) -> Result<HookOwnerRun, BrokerError> {
+    let owner = read_hook_owner_in(tx, log, run, deadline).await?;
+    Ok(owner.ok_or_else(|| {
+        ContractBreach::row_missing(
+            format!("workflow run {}", run.workflow_run_id),
+            "horsies_workflow_runs, while its steps end under its row lock",
+        )
+    })?)
+}
+
 /// Reads the step hook plan of `open` (steps of `run`, rows in `steps_leaf`).
+///
+/// Errors: a failed statement; no run row, or a stored hook list or a target
+/// that breaks its contract ([`BrokerError::ReadContract`]).
 pub(crate) async fn read_step_hook_plan_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
@@ -191,12 +211,7 @@ pub(crate) async fn read_step_hook_plan_in(
     open: &BTreeSet<i32>,
     deadline: WorkDeadline,
 ) -> Result<StepHookPlan, BrokerError> {
-    let Some(owner) = read_hook_owner_in(tx, log, run, deadline).await? else {
-        panic!(
-            "durable run {} has no row while its steps end under its row lock",
-            run.workflow_run_id
-        );
-    };
+    let owner = owner_of_ending_steps_in(tx, log, run, deadline).await?;
     let lists = read_hook_lists_in(tx, log, steps_leaf, run, open, deadline).await?;
     StepHookPlan::read_in(tx, log, owner, lists, deadline).await
 }
@@ -221,7 +236,7 @@ async fn read_hook_lists_in(
     let rows = query_unnamed_in(
         tx,
         log,
-        "durable_read_step_hook_lists",
+        HOOK_LISTS_STATEMENT,
         &sql,
         &[
             ParameterType::Uuid,
@@ -234,19 +249,10 @@ async fn read_hook_lists_in(
     .await?;
     let mut lists = BTreeMap::new();
     for row in &rows {
-        let seq: i32 = row
-            .try_get("step_seq")
-            .unwrap_or_else(|cause| defect(&cause.to_string()));
-        let stored: Option<Vec<i32>> = row
-            .try_get("hook_target_ids")
-            .unwrap_or_else(|cause| defect(&cause.to_string()));
-        let shown = stored.clone();
-        let declared = DeclaredEndHooks::from_stored(stored).unwrap_or_else(|cause| {
-            defect(&format!(
-                "step {seq}: stored list {shown:?}: {cause}, outside its CHECK"
-            ))
-        });
-        match declared {
+        let seq: i32 = list_column(row, "step_seq")?;
+        let stored: Option<Vec<i32>> = list_column(row, "hook_target_ids")?;
+        let step = format!("step {seq} of workflow run {}", run.workflow_run_id);
+        match stored_hook_list(&step, stored)? {
             DeclaredEndHooks::NoHooks => {}
             DeclaredEndHooks::Listed(list) => {
                 let _replaced = lists.insert(seq, list);
@@ -256,7 +262,17 @@ async fn read_hook_lists_in(
     Ok(lists)
 }
 
-/// A step hook list row that breaks its statement or its CHECK: fails loud.
-fn defect(cause: &str) -> ! {
-    panic!("durable step hook lists: {cause}")
+/// The name of the read of the hook lists in logs and decode errors.
+const HOOK_LISTS_STATEMENT: &str = "durable_read_step_hook_lists";
+
+/// One column of a hook list row: the statement names its type.
+fn list_column<'row, T: tokio_postgres::types::FromSql<'row>>(
+    row: &'row Row,
+    column: &'static str,
+) -> Result<T, RowDecodeError> {
+    row.try_get(column).map_err(|cause| RowDecodeError::Column {
+        statement: HOOK_LISTS_STATEMENT,
+        column,
+        cause,
+    })
 }

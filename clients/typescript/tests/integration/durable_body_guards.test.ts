@@ -308,7 +308,7 @@ describe("a durable body that breaks a rule of its context", () => {
       const started = assertOk(await rt.app.start(guarded, { how: "HANDLES_THE_REFUSAL_OF_A_SECOND_REPLY" }));
 
       assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
-      assertOk(await rt.app.signal(started.run, ASK, "ready?"));
+      assert.equal(assertOk(await rt.app.signal(started.run, ASK, "ready?")).kind, "SIGNALED");
       assertDone(await rt.runUntilIdle({ maxSteps: 100 }));
 
       const quarantine = requireQuarantine(assertOk(await rt.app.state(started.run)));

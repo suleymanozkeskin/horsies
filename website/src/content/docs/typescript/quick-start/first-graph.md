@@ -129,6 +129,16 @@ horsies worker app.ts
 
 ```text
 check passed: 3 definitions, 1 builders
+[DEFAULT] queue (task double): default (priority 50)
+[DEFAULT] retry (task double): none (at most one attempt)
+[DEFAULT] retention (task double): 7 days
+[DEFAULT] cancel_grace (task double): 5 s
+[DEFAULT] queue (task add): default (priority 50)
+[DEFAULT] retry (task add): none (at most one attempt)
+[DEFAULT] retention (task add): 7 days
+[DEFAULT] cancel_grace (task add): 5 s
+[DEFAULT] queue (workflow sum_of_doubles version 1): default (priority 50)
+[DEFAULT] retention (workflow sum_of_doubles version 1): 7 days
 ```
 
 ## 3. Start the Graph
@@ -195,7 +205,9 @@ bun producer.ts
 
 ## What the Graph Does When a Node Fails
 
-A failed or skipped dependency skips the nodes that wait for it. A node that waits for `node.ended()` or takes `node.outcome()` tolerates a failed dependency. Independent branches still run.
+A failed or skipped dependency skips the nodes that wait for it. Only a node that waits for `node.ended()` tolerates a failed dependency. A node that reads `node.outcome()` must wait for `node.ended()`.
+
+The other nodes run while `completesWhen` can still hold. When a failure makes it impossible, the run ends: horsies asks the running attempts to stop and skips the nodes that did not start. In this example every node must complete, so one failed node ends the run. See [What a Failing Node Does](/horsies/typescript/concepts/workflows/workflow-api/#what-a-failing-node-does).
 
 `node.outcome()` gives a later node the outcome of a node: a completed value, a declared error, a system failure, a returned failed outcome (`FAILED_OUTCOME_RETURNED`), a cancel, a deadline, `NODE_SKIPPED`, or `NODE_NOT_ENDED` (the node had not ended when the task read it). `outcomesOf(nodes)` gives the outcomes of a list of nodes in order. See [Workflow Semantics](/horsies/concepts/workflows/workflow-semantics/).
 

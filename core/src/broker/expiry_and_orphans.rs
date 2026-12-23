@@ -40,7 +40,8 @@ pub use crate::broker::run_limits::{
 
 static LEASE_EXPIRY_PASS: TypedStatement = TypedStatement::new(
     "expiry_lease_expiry_pass",
-    "SELECT horsies.horsies_lease_expiry_pass($1) AS returned",
+    "SELECT horsies.horsies_lease_expiry_pass($1) \
+         + horsies.horsies_wake_up_claim_expiry_pass($1) AS returned",
     &[ParameterType::Int4],
 );
 
@@ -180,11 +181,12 @@ impl DeadlinePassReport {
     }
 }
 
-/// Runs one bounded claim-lease expiry pass (`horsies_lease_expiry_pass`).
+/// Runs one bounded claim-lease expiry pass (`horsies_lease_expiry_pass`,
+/// `horsies_wake_up_claim_expiry_pass`), one statement.
 ///
-/// Returns expired claimed-not-begun (`state = 2`) attempts back to waiting
-/// (`state = 1`) without ending the task run or acquiring any run-limit key
-/// lock.
+/// Returns expired claimed-not-begun (`state = 2`) attempts and wake-ups back
+/// to waiting (`state = 1`), at most `batch_size` of each, without ending a
+/// run or acquiring any run-limit key lock. Gives how many went back.
 pub async fn run_lease_expiry_pass(
     pool: &CorePool,
     log: StatementLog,

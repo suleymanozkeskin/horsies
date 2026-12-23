@@ -104,7 +104,7 @@ fn begun_run_and_shared_run_frames_round_trip_with_fence_fields() {
 }
 
 #[test]
-fn cancel_run_round_trips_all_seven_causes() {
+fn cancel_run_of_an_isolated_run_round_trips_each_cause() {
     for cause in [
         CancelRunCause::Operator,
         CancelRunCause::WorkflowEnding,
@@ -113,6 +113,7 @@ fn cancel_run_round_trips_all_seven_causes() {
         CancelRunCause::ClaimLost,
         CancelRunCause::WakeUpTimeLimit,
         CancelRunCause::WorkerDraining,
+        CancelRunCause::Timeout,
     ] {
         let frame = ParentFrame::CancelRun {
             target: CancelTarget::Isolated {

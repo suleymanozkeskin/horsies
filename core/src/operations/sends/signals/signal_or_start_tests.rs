@@ -6,6 +6,7 @@ use uuid::Uuid;
 use super::SignalOrStartWorkflow;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
+use crate::broker::pools::session_core_pool_for_test_url;
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WorkflowForm,
 };
@@ -14,7 +15,7 @@ use crate::catalog::{DeployCode, EndingTaskPolicy, TransientCode, WorkflowRunSta
 use crate::client::{Connected, FaultSeam};
 use crate::core::history::enqueue::DeclaredRunLimitBinding;
 use crate::core::task::send_types::SendOnce;
-use crate::db::{CancelRequestOutcome, StatementFailure, UnknownOutcomeCause};
+use crate::db::{CancelRequestOutcome, CheckoutClass, StatementFailure, UnknownOutcomeCause};
 use crate::operations::{dispatch, CallMode, CallOrigin};
 use crate::operations::{
     CallCopy, CallName, CallSite, CoreOperation, LostCallRecord, LostCallText, LostReplyRepair,
@@ -26,6 +27,7 @@ use crate::refusal::{
 };
 use crate::refusal::{ContractDefect, DefectCause, Failure};
 use crate::text_forms::signal_or_start::OutcomeUnknownSignalOrStart;
+use crate::worker::task_path_fault_tests::{TaskFaultProxy, WireFaultRule};
 use crate::workflow_engine::lifecycle::WorkflowRunCommandAction;
 use crate::workflow_engine::port_tests::support::{
     GraphTestHarness, HarnessConfig, WorkflowSpecConfig,
@@ -359,6 +361,88 @@ async fn a_repeat_answers_its_first_copy_when_the_key_names_a_later_run_than_the
     assert_repeat_answers_the_first_copy(&h, &call).await;
     end_run(&h, later.run).await;
     assert_repeat_answers_the_first_copy(&h, &call).await;
+    h.teardown().await;
+}
+
+/// The first copy signaled a run, the run ended, and the key names a later run:
+/// no stored fact names the run that holds the signal of the first copy.
+#[tokio::test]
+async fn a_repeat_answers_its_first_copy_when_the_key_names_a_later_run_than_the_one_it_signaled() {
+    let h = fixture().await;
+    let call = committed_call(&h, FirstCopy::SignaledTheOpenRun, "sos-later-signaled", 0).await;
+    end_run(&h, call.run).await;
+    let later = committed_call(&h, FirstCopy::StartedItsRun, "sos-later-signaled", 0).await;
+    assert_ne!(later.run, call.run, "the key names a later run");
+    assert_repeat_answers_the_first_copy(&h, &call).await;
+    h.teardown().await;
+}
+
+/// Runs the first copy of a call that signals the open run of `key`, over a
+/// connection that breaks at its commit as `rule` says: its outcome is unknown.
+async fn call_with_a_lost_commit(
+    h: &GraphTestHarness,
+    key: &str,
+    rule: WireFaultRule,
+) -> CommittedCall {
+    let mut item = keyed_item(h, "dur.sig", key);
+    item.once = Some(SendOnce::new(key, 0).expect("a key"));
+    let run = applied(h, &operation(&item, b"1")).await;
+    let op = operation(&item, b"2");
+    let proxy = TaskFaultProxy::start_for_url(h.db.url()).await;
+    let pool = session_core_pool_for_test_url(&proxy.plaintext_url_for(h.db.url()), 1);
+    // The first checkout of a pool commits a check of its own.
+    let checked = pool.checkout(CheckoutClass::Batch).await;
+    drop(checked.expect("open the connection of the call"));
+    proxy.arm(rule);
+    let lost = signal_or_start(&pool, StatementLog::Off, None, None, op.prepared()).await;
+    assert!(
+        matches!(
+            lost,
+            Err(SignalOrStartError::Signal(
+                SignalSendError::OutcomeUnknown { .. }
+            ))
+        ),
+        "got {lost:?}"
+    );
+    pool.close();
+    CommittedCall { op, run }
+}
+
+#[tokio::test]
+async fn a_repeat_after_a_lost_commit_reply_finds_its_signal_in_the_run_that_the_key_left() {
+    let h = fixture().await;
+    let key = "sos-lost-reply";
+    let call = call_with_a_lost_commit(&h, key, WireFaultRule::ResetOnNextCommitReply).await;
+    end_run(&h, call.run).await;
+    let later = committed_call(&h, FirstCopy::StartedItsRun, key, 0).await;
+    assert_ne!(later.run, call.run, "the key names a later run");
+    assert_repeat_answers_the_first_copy(&h, &call).await;
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_repeat_after_a_commit_that_never_arrived_signals_the_run_that_the_key_names() {
+    let h = fixture().await;
+    let key = "sos-lost-commit";
+    let call = call_with_a_lost_commit(&h, key, WireFaultRule::ResetBeforeNextCommitSend).await;
+    end_run(&h, call.run).await;
+    let later = committed_call(&h, FirstCopy::StartedItsRun, key, 0).await;
+    let repeat =
+        repeat_signal_or_start(&h.pool, StatementLog::Off, None, None, call.op.prepared()).await;
+    assert!(
+        matches!(
+            repeat,
+            Ok(SignalOrStartRepaired {
+                first_call_committed: false,
+                answer: SignalOrStartAnswer::SignaledOpenRun {
+                    workflow_run_id,
+                    signal: SignalSendAnswer::Accepted { .. },
+                    ..
+                },
+            }) if workflow_run_id == later.run
+        ),
+        "the first copy wrote nothing, and its repeat answered {repeat:?}"
+    );
     h.teardown().await;
 }
 

@@ -507,6 +507,49 @@ async fn read_rows(
     })
 }
 
+/// The first rows of an answer, and the count of all its rows.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct FirstRows<T> {
+    pub(crate) rows: Vec<T>,
+    pub(crate) answered: usize,
+}
+
+/// The first rows of an answer, and the count of its command.
+#[derive(Debug)]
+pub(crate) struct CountedFirstRows {
+    pub(crate) first: FirstRows<Row>,
+    pub(crate) count: CommandCount,
+}
+
+/// Reads `rows` to its end and keeps the first `most` of them: each later row
+/// is dropped when the driver hands it over. `seen` gets every row. The read
+/// goes to the end because the server can refuse the statement after its first
+/// rows, and the count is a part of the answer.
+///
+/// Errors: the error that ended the stream.
+async fn keep_first<T, E>(
+    rows: impl Stream<Item = Result<T, E>>,
+    most: usize,
+    seen: impl Fn(&T),
+) -> Result<FirstRows<T>, E> {
+    let mut rows = std::pin::pin!(rows);
+    let mut first = FirstRows {
+        rows: Vec::new(),
+        answered: 0,
+    };
+    while let Some(row) = std::future::poll_fn(|context| rows.as_mut().poll_next(context))
+        .await
+        .transpose()?
+    {
+        seen(&row);
+        first.answered += 1;
+        if first.rows.len() < most {
+            first.rows.push(row);
+        }
+    }
+    Ok(first)
+}
+
 /// A SQL text of one or more statements with no parameters, such as a
 /// migration. It is sent with the simple query protocol, in one `Query`
 /// message: nothing is prepared, so a script also passes PgBouncer
@@ -657,6 +700,38 @@ pub(crate) async fn query_rows_unnamed(
     read_rows(rows, sql, read).await.map_err(at(Stage::Run))
 }
 
+/// Runs a statement as [`query_rows_unnamed`] and keeps the first `most` rows
+/// of its answer ([`keep_first`]), with the count of its command.
+pub(crate) async fn query_first_rows_unnamed(
+    client: &ClientWrapper,
+    sql: &str,
+    parameters: &[(ParameterType, &(dyn ToSql + Sync))],
+    most: usize,
+    sent: &ParameterBytes,
+    read: &LargestRow,
+) -> Result<CountedFirstRows, AttemptError> {
+    let metered: Vec<MeteredValue<'_>> = parameters
+        .iter()
+        .map(|(_type, value)| MeteredValue {
+            value: *value,
+            meter: sent,
+        })
+        .collect();
+    let postgres_types = parameters
+        .iter()
+        .map(|(parameter_type, _value)| parameter_type.postgres_type());
+    let rows = client
+        .query_typed_raw(sql, metered.iter().map(as_parameter).zip(postgres_types))
+        .await
+        .map_err(at(Stage::Run))?;
+    let mut rows = std::pin::pin!(rows);
+    let first = keep_first(rows.as_mut(), most, |row| read.record(row))
+        .await
+        .map_err(at(Stage::Run))?;
+    let count = CommandCount::of_command(sql, rows.rows_affected());
+    Ok(CountedFirstRows { first, count })
+}
+
 /// Runs a dynamically constructed statement using the unnamed statement
 /// protocol and reads the count of affected rows. The bytes that the driver
 /// encodes for the parameter values add to `sent`.
@@ -745,6 +820,26 @@ mod tests {
         "SELECT $1::text, $2::int8",
         &[ParameterType::Text, ParameterType::Int8],
     );
+
+    /// Each row that the read does not keep is dropped before the next one is
+    /// read, so the read holds at most the rows that it keeps and one more.
+    #[tokio::test]
+    async fn a_read_of_the_first_rows_counts_every_row_and_holds_no_later_one() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        let alive = Rc::new(());
+        let most_alive = Cell::new(0);
+        let rows = futures::stream::iter((0..100).map(|_row| Ok::<_, ()>(Rc::clone(&alive))));
+        let first = keep_first(rows, 10, |_row| {
+            // `alive` itself is not a row.
+            most_alive.set(most_alive.get().max(Rc::strong_count(&alive) - 1));
+        })
+        .await
+        .expect("the stream has no error");
+        assert_eq!((first.rows.len(), first.answered), (10, 100));
+        assert_eq!(most_alive.get(), 11);
+    }
 
     #[test]
     fn a_script_keeps_its_name_and_text() {

@@ -24,10 +24,10 @@ use crate::broker::claims::{
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::broker::expiry_and_orphans::{run_lease_expiry_pass, PassBatchSize};
+use crate::broker::registries::refresh::{do_registry_duty, RegistryDuty};
 use crate::broker::registries::tests::{cap_of, empty_request, simple_version, simple_workflow};
 use crate::broker::registries::{
-    register_worker, takeover_dead_cluster_settings, ExecutionMode, QueueDeclaration,
-    RegisteredIds, WorkflowForm,
+    register_worker, ExecutionMode, QueueDeclaration, RegisteredIds, WorkflowForm,
 };
 use crate::broker::terminalization::{end_task_run_batch, EndBatchOptions, EndTaskRunItem};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
@@ -302,19 +302,19 @@ async fn a_cluster_whose_newest_registration_has_no_cap_is_claimed_without_a_bou
 }
 
 #[tokio::test]
-async fn a_takeover_of_the_cluster_settings_with_no_cap_removes_the_cluster_cap() {
+async fn a_registry_that_a_worker_with_no_cluster_cap_writes_again_has_no_cluster_cap() {
     let fx = TaskSendFixture::new().await;
     let mut client = connect(&fx).await;
     let registrant = register(&fx, UNCAPPED, Bounded::Cluster, Some(2)).await;
     declare_dead(&client, registrant.worker_id).await;
-    let no_cap = empty_request("takeover").cluster_settings;
-    assert_eq!(no_cap.cluster_cap, None);
+    let no_cap = empty_request("no-cap");
+    assert_eq!(no_cap.cluster_settings.cluster_cap, None);
 
-    let taken = takeover_dead_cluster_settings(&mut client, fx.ids.worker_id, &no_cap)
+    let written = do_registry_duty(&mut client, fx.ids.worker_id, &no_cap, None)
         .await
-        .expect("the takeover");
+        .expect("the refresh");
 
-    assert!(taken);
+    assert_eq!(written, RegistryDuty::WholeDeclaration);
     assert_eq!(pool_permits(&client, Bounded::Cluster).await, None);
 }
 

@@ -664,12 +664,24 @@ impl<W: Write + Send + 'static> LogSubscriber<W> {
 }
 
 /// Installs a [`LogSubscriber`] that writes `format` lines of `INFO` and more
-/// severe to standard error as the process-global `tracing` subscriber.
+/// severe to standard error as the process-global `tracing` subscriber: the log
+/// output of a worker.
 ///
 /// Returns `true` when this call installed it. Returns `false` when the
 /// process already has a global subscriber: the existing subscriber stays.
 pub fn install_global_stderr(format: LogFormat) -> bool {
-    let subscriber = LogSubscriber::new(format, Level::INFO, std::io::stderr());
+    install_global_stderr_from(Level::INFO, format)
+}
+
+/// As [`install_global_stderr`], with the lines of `WARN` and more severe: the
+/// log output of a command that is no worker. The commands of the Python and of
+/// the TypeScript client write the same lines by default.
+pub fn install_global_stderr_of_command(format: LogFormat) -> bool {
+    install_global_stderr_from(Level::WARN, format)
+}
+
+fn install_global_stderr_from(lowest: Level, format: LogFormat) -> bool {
+    let subscriber = LogSubscriber::new(format, lowest, std::io::stderr());
     tracing::subscriber::set_global_default(subscriber).is_ok()
 }
 

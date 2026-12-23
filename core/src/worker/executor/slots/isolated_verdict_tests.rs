@@ -15,8 +15,8 @@ use uuid::Uuid;
 use super::scripted::{
     act_on_runs, answer_of, answer_runs, boot, idle_child, isolated_config, isolated_init,
     printf_bytes, process_ended, read_frame, reported, result_frame, send, serving, serving_pid,
-    shell, start_isolated, submit_isolated, task, ticket, tickets, timeout_micros, until, Shown,
-    TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
+    shell, start_isolated, submit_isolated, submit_isolated_with_a_short_grace, task, ticket,
+    tickets, timeout_micros, until, Shown, TestDir, SPAWNER_STOP_WAIT, STATE_WAIT,
 };
 use super::RetryPlacement;
 use super::*;
@@ -288,7 +288,7 @@ async fn the_deadline_kills_a_child_that_spins() {
     let spawner = Spawner::start().unwrap();
     let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
 
-    let answer = answer_of(submit_isolated(
+    let answer = answer_of(submit_isolated_with_a_short_grace(
         &pool,
         &first,
         IsolatedDeadline::After(timeout_micros(1_000_000)),
@@ -413,7 +413,8 @@ async fn a_crash_ends_the_subprocesses_of_the_child() {
 }
 
 /// Python `TestKill::test_kill_works_on_a_stopped_child`: a child stopped
-/// with half a frame written is killed at the deadline.
+/// with half a frame written reads no stop of its timeout, and is killed at the
+/// end of the grace.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_deadline_kills_a_stopped_child() {
     let first = task(1, ExecutionMode::Isolated);
@@ -429,7 +430,7 @@ async fn the_deadline_kills_a_stopped_child() {
     let spawner = Spawner::start().unwrap();
     let (pool, _board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
 
-    let answer = answer_of(submit_isolated(
+    let answer = answer_of(submit_isolated_with_a_short_grace(
         &pool,
         &first,
         IsolatedDeadline::After(timeout_micros(1_000_000)),
@@ -480,7 +481,7 @@ async fn the_deadline_end_comes_after_the_exit_of_the_killed_child() {
     let (pool, board) = start_isolated(&spawner, 1, isolated_config(shell(&script)));
     let pid = serving(&board, 0).await;
 
-    let answer = answer_of(submit_isolated(
+    let answer = answer_of(submit_isolated_with_a_short_grace(
         &pool,
         &first,
         IsolatedDeadline::After(timeout_micros(1_000_000)),
@@ -694,6 +695,52 @@ async fn a_retire_spares_a_background_process_of_a_task() {
     let background = pid_in(&dir, "background.pid").await;
     assert!(!process_ended(background));
     sigkill(background);
+    stop_pool(pool, spawner).await;
+}
+
+/// One of two idle children closes its socket and lives on: it can take no
+/// run. Its slot leaves the wait for work, and a run goes to the other child
+/// at once. It does not wait for the next child of the slot, which is never
+/// ready here.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_run_goes_to_the_ready_child_when_another_idle_child_closed_its_socket() {
+    let dir = TestDir::new();
+    let first = task(1, ExecutionMode::Isolated);
+    let init = isolated_init();
+    let closes = format!(
+        r#"{}eval "exec $0>&-"; touch "{}"; exec sleep 60"#,
+        boot(&init),
+        dir.file("closed"),
+    );
+    let serves = format!(
+        r#"while [ ! -e "{}" ]; do sleep 0.05; done; {}echo $$ > "{}"; {}"#,
+        dir.file("closed"),
+        boot(&init),
+        dir.file("ready.pid"),
+        answer_runs(&[(&first, vec![result_frame(&first, 1)])], 1),
+    );
+    let script = format!(
+        "{}case $n in 1) {closes};; 2) {serves};; *) exec sleep 60;; esac",
+        ticket(&dir),
+    );
+    let spawner = Spawner::start().unwrap();
+    let (pool, board) = start_isolated(&spawner, 2, isolated_config(shell(&script)));
+    let ready = pid_in(&dir, "ready.pid").await;
+    until(
+        "the second child serves",
+        STATE_WAIT,
+        &[Shown::Board(&board), Shown::Tickets(&dir)],
+        || {
+            [0, 1]
+                .into_iter()
+                .any(|slot| serving_pid(&board, slot).is_some_and(|pid| pid.as_pid_t() == ready))
+        },
+    )
+    .await;
+
+    let answer = answer_of(submit_isolated(&pool, &first, IsolatedDeadline::NoDeadline)).await;
+
+    assert_eq!(answer, reported(1));
     stop_pool(pool, spawner).await;
 }
 

@@ -1,5 +1,5 @@
 //! The retries of the worker's database start: the connect of the worker
-//! process ([`connect_process`]) again after a failure that can clear.
+//! process ([`connect_until_stopped`]) again after a failure that can clear.
 //!
 //! - The rule is the library's own ([`StartRetrySchedule::WORKER_START`]):
 //!   no client sets it. The wait before retry `n` is
@@ -10,9 +10,9 @@
 //! - The retries after the first attempt are at most [`START_RETRY_LIMIT`].
 //! - A failure that cannot clear ([`ProcessConnectError::is_retryable`])
 //!   ends the start at once with its cause; no retry follows it.
-//! - A stop during a wait ends the start with no connection. It is not a
-//!   failure. A connect that runs is not cut: each of its statements has
-//!   its own bound.
+//! - A stop ends the start with no connection, during a wait and during an
+//!   attempt. It is not a failure. An attempt can wait for minutes for the
+//!   install lock of another worker; a stop closes its pools.
 //!
 //! Each failed attempt that is retried is logged as a warning with its
 //! cause and its wait.
@@ -34,7 +34,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::broker::client_family::ClientFamily;
 use crate::broker::connect::{
-    connect_process, ConnectingProcess, ProcessConnectError, ProcessConnection,
+    connect_until_stopped, ConnectEnd, ConnectingProcess, ProcessConnectError, ProcessConnection,
 };
 use crate::client::ConnectInputs;
 use crate::worker::reconnect_flush::JitterFraction;
@@ -128,10 +128,19 @@ pub(crate) fn jittered_wait(doubled: Duration, fraction: JitterFraction) -> Dura
     doubled.mul_f64(factor).max(START_RETRY_WAIT_FLOOR)
 }
 
+/// How one attempt of the database start ended, when it did not fail.
+pub(crate) enum StartAttempt<Connection> {
+    Connected(Connection),
+    /// The stop ended the attempt: the pools that it built are closed.
+    Stopped,
+}
+
 /// How the database start ended, when it did not fail.
 pub(crate) enum DatabaseStart<Connection> {
     /// An attempt connected.
     Connected(Connection),
+    /// The stop came during an attempt: no connection is open.
+    StoppedDuringAttempt,
     /// The stop came during the wait after a failure that can clear: no
     /// connection is open. `last` is the cause of the last attempt.
     StoppedDuringWait { last: ProcessConnectError },
@@ -158,10 +167,11 @@ pub enum DatabaseStartFailed {
 }
 
 /// Connects the worker process `process` of family `family` with the parsed
-/// settings `inputs` ([`connect_process`]) and tries again by `schedule` after each failure
-/// that can clear. A failure that cannot clear ends the start at once.
-/// `stop` ends a wait between two attempts. Writes only through the
-/// connects (the install of the schema, the session check's NOTIFY).
+/// settings `inputs` ([`connect_until_stopped`]) and tries again by `schedule`
+/// after each failure that can clear. A failure that cannot clear ends the
+/// start at once. `stop` ends an attempt and a wait between two attempts.
+/// Writes only through the connects (the install of the schema, the session
+/// check's NOTIFY).
 ///
 /// The worker builder calls it at the worker start, after the memory fit
 /// log and before the connection fit log.
@@ -174,8 +184,12 @@ pub(crate) async fn start_database(
     schedule: &StartRetrySchedule,
     stop: &CancellationToken,
 ) -> Result<DatabaseStart<ProcessConnection>, DatabaseStartFailed> {
-    run_with_retries(schedule, stop, JitterFraction::random, || {
-        connect_process(inputs, family, process)
+    run_with_retries(schedule, stop, JitterFraction::random, || async {
+        let ended = connect_until_stopped(inputs, family, process, stop).await?;
+        Ok(match ended {
+            ConnectEnd::Connected(connection) => StartAttempt::Connected(*connection),
+            ConnectEnd::Stopped { pools: _ } => StartAttempt::Stopped,
+        })
     })
     .await
 }
@@ -192,12 +206,15 @@ pub(crate) async fn run_with_retries<Connection, Attempt, Connecting>(
 ) -> Result<DatabaseStart<Connection>, DatabaseStartFailed>
 where
     Attempt: FnMut() -> Connecting,
-    Connecting: Future<Output = Result<Connection, ProcessConnectError>>,
+    Connecting: Future<Output = Result<StartAttempt<Connection>, ProcessConnectError>>,
 {
     let mut attempts = NonZeroU64::MIN;
     loop {
         let cause = match attempt().await {
-            Ok(connection) => return Ok(DatabaseStart::Connected(connection)),
+            Ok(StartAttempt::Connected(connection)) => {
+                return Ok(DatabaseStart::Connected(connection))
+            }
+            Ok(StartAttempt::Stopped) => return Ok(DatabaseStart::StoppedDuringAttempt),
             Err(cause) => cause,
         };
         if !cause.is_retryable() {
