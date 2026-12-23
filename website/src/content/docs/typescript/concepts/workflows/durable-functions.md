@@ -374,7 +374,7 @@ export const recordPaymentBody = implement(recordPayment, async (tx, input): Pro
     input.cents,
     input.orderId,
   ]);
-  const sent = await tx.send(sendReceipt, input);
+  const sent = await tx.now.send(sendReceipt, input);
 
   if (sent.kind !== "SENT_ON_COMMIT") {
     return sent;
@@ -405,7 +405,7 @@ export const takePaymentBody = implement(takePayment, async (ctx, input): Promis
 
 The tables of a database step are in the horsies database, and the database role of the worker has the rights to write them. For another database, use a task whose write is safe to repeat.
 
-`tx` is a [caller transaction](/horsies/typescript/operations/send-in-your-transaction/). An unkeyed `tx.send` is written with the step. A keyed send, a `tx.start` and a `tx.signal` are held: horsies applies them after the commit.
+`tx` is a [caller transaction](/horsies/typescript/operations/send-in-your-transaction/). A call of `tx.now` (an unkeyed send, send batch or rerun) is written with the step. A call of `tx.afterCommit` (a keyed send, a start, a signal) is held: horsies applies it after the commit.
 
 ### How a Database Step Ends
 
