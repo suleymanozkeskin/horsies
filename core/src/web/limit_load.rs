@@ -10,20 +10,31 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use axum::extract::{RawQuery, State};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
+use uuid::Uuid;
 
 use super::app::WebState;
 use super::common::{ApiError, QueryValues};
 use super::recent_tasks::WINDOW_RUNS;
 use super::time_text::utc;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::limit_load::{read_limit_load, LimitLoadRead, LimitSpans, LimitedSpan};
+use crate::broker::ops::limit_load::{
+    read_limit_load, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan, LoadWindow, SpanStanding,
+};
+
+/// The chart draws the time of the runs that the Tasks page counts, and reads as
+/// many older ones. Engine tuning: with more, the start of the chart holds runs
+/// that waited longer, and the read takes longer.
+const LOAD_WINDOW: LoadWindow = LoadWindow {
+    drawn: WINDOW_RUNS,
+    read: 2 * WINDOW_RUNS,
+};
 
 /// The instants of one series after its first one. Engine tuning: more
 /// instants make a finer chart and a longer answer.
@@ -34,11 +45,13 @@ const INSTANTS: i32 = 120;
 pub(crate) struct LoadPointView {
     #[serde(serialize_with = "utc")]
     pub at: DateTime<Utc>,
-    /// The runs that held a place: from their claim to their end.
+    /// The runs that held a place: an ended run from its latest claim, a live
+    /// one since it may run.
     pub held: u32,
     /// The places that no run could use yet after the end of their holder.
     pub cooling: u32,
-    /// The runs that were due and that no worker had claimed.
+    /// The runs in line. The waiting runs that the read does not hold count at
+    /// every instant, so the last one has the line that the limit has now.
     pub waiting: u32,
     /// The most places of the keys that held, cooled or waited.
     pub ceiling: i64,
@@ -60,21 +73,21 @@ pub(crate) enum WaitView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct LimitLoadView {
     pub name: String,
-    /// The limited task runs of the window.
+    /// The task runs of the limit whose time is drawn.
     pub runs: usize,
     pub wait: WaitView,
     pub points: Vec<LoadPointView>,
 }
 
-/// The load of each limit that the window has a task run of. A workflow run
-/// keeps no time of its place, so the answer counts task runs only.
+/// The load of each limit that the drawn time has a task run of. An ended
+/// workflow run is not in it; a live one is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum LoadView {
     /// The database has no task run.
     Empty,
     Newest {
-        /// The task runs of the window, limited or not.
+        /// The task runs whose time is drawn, limited or not.
         runs: i64,
         #[serde(serialize_with = "utc")]
         oldest_sent_at: DateTime<Utc>,
@@ -94,45 +107,96 @@ enum SpanAt {
     Cools,
 }
 
-fn span_at(span: &LimitedSpan, reuse: TimeDelta, at: DateTime<Utc>) -> SpanAt {
+fn span_at(
+    span: &LimitedSpan,
+    reuse: TimeDelta,
+    at: DateTime<Utc>,
+    as_of: DateTime<Utc>,
+) -> SpanAt {
     if at < span.due_at {
         return SpanAt::Nothing;
     }
-    match (span.claimed_at, span.ended_at) {
-        (Some(claimed), Some(ended)) if at >= ended => {
+    match span.standing {
+        SpanStanding::InLine => SpanAt::Waits,
+        SpanStanding::NotArrived => SpanAt::Nothing,
+        SpanStanding::HoldsPlace { taken_from } if at >= taken_from => SpanAt::Holds,
+        // It got the place at a time that no row keeps; now it has it.
+        SpanStanding::HoldsPlace { .. } if at >= as_of => SpanAt::Cools,
+        SpanStanding::HoldsPlace { .. } => SpanAt::Waits,
+        SpanStanding::Ended { ended_at } if at >= ended_at => {
             // A time past the range of the clock is never reached.
-            match claimed
-                .checked_add_signed(reuse)
-                .is_none_or(|free| at < free)
-            {
+            let cools = span.claimed_at.is_some_and(|claimed| {
+                claimed
+                    .checked_add_signed(reuse)
+                    .is_none_or(|free| at < free)
+            });
+            match cools {
                 true => SpanAt::Cools,
                 false => SpanAt::Nothing,
             }
         }
-        (None, Some(ended)) if at >= ended => SpanAt::Nothing,
-        (Some(claimed), _) if at >= claimed => SpanAt::Holds,
-        (Some(_) | None, _) => SpanAt::Waits,
+        SpanStanding::Ended { .. } => match span.claimed_at {
+            Some(claimed) if at >= claimed => SpanAt::Holds,
+            Some(_) | None => SpanAt::Waits,
+        },
     }
 }
 
-fn point(limit: &LimitSpans, reuse: TimeDelta, at: DateTime<Utc>) -> LoadPointView {
-    let (mut held, mut cooling, mut waiting) = (0, 0, 0);
-    let mut keys = BTreeSet::new();
+/// The runs in the line of each key that `limit` does not hold as spans. They
+/// were sent before the read, or they are workflow runs, and they count for the
+/// whole time. With them, the last point has the line that the limit has now.
+fn other_lines(limit: &LimitSpans) -> Vec<KeyLine> {
+    let mut read: BTreeMap<Uuid, u32> = BTreeMap::new();
     for span in &limit.spans {
-        match span_at(span, reuse, at) {
-            SpanAt::Nothing => continue,
-            SpanAt::Waits => waiting += 1,
-            SpanAt::Holds => held += 1,
-            SpanAt::Cools => cooling += 1,
+        if span.standing == SpanStanding::InLine {
+            *read.entry(span.key_digest).or_default() += 1;
         }
-        let _new = keys.insert(span.key_digest);
     }
-    LoadPointView {
-        at,
-        held,
-        cooling,
-        waiting,
-        ceiling: i64::try_from(keys.len()).unwrap_or(i64::MAX) * i64::from(limit.max_open),
+    limit
+        .lines
+        .iter()
+        .map(|line| KeyLine {
+            key_digest: line.key_digest,
+            in_line: line
+                .in_line
+                .saturating_sub(read.get(&line.key_digest).copied().unwrap_or(0)),
+        })
+        .filter(|line| line.in_line > 0)
+        .collect()
+}
+
+/// The load of a limit at the instants of the window.
+struct LoadOfLimit<'a> {
+    limit: &'a LimitSpans,
+    reuse: TimeDelta,
+    as_of: DateTime<Utc>,
+    others: Vec<KeyLine>,
+}
+
+impl LoadOfLimit<'_> {
+    fn point(&self, at: DateTime<Utc>) -> LoadPointView {
+        let (mut held, mut cooling, mut waiting) = (0, 0, 0);
+        let mut keys = BTreeSet::new();
+        for span in &self.limit.spans {
+            match span_at(span, self.reuse, at, self.as_of) {
+                SpanAt::Nothing => continue,
+                SpanAt::Waits => waiting += 1,
+                SpanAt::Holds => held += 1,
+                SpanAt::Cools => cooling += 1,
+            }
+            let _new = keys.insert(span.key_digest);
+        }
+        for line in &self.others {
+            waiting += line.in_line;
+            let _new = keys.insert(line.key_digest);
+        }
+        LoadPointView {
+            at,
+            held,
+            cooling,
+            waiting,
+            ceiling: i64::try_from(keys.len()).unwrap_or(i64::MAX) * i64::from(self.limit.max_open),
+        }
     }
 }
 
@@ -146,6 +210,7 @@ fn percentile(waits: &[i64], percent: usize) -> Option<i64> {
 fn wait_of(spans: &[LimitedSpan]) -> WaitView {
     let mut waits: Vec<i64> = spans
         .iter()
+        .filter(|span| span.is_drawn)
         .filter_map(|span| {
             span.claimed_at
                 .map(|at| (at - span.due_at).num_milliseconds())
@@ -165,20 +230,29 @@ pub(crate) fn load_view(read: &LimitLoadRead) -> LoadView {
         return LoadView::Empty;
     };
     let step = (read.as_of - oldest_sent_at) / INSTANTS;
+    let instants: Vec<DateTime<Utc>> = (0..INSTANTS)
+        .map(|index| oldest_sent_at + step * index)
+        .chain([read.as_of])
+        .collect();
     let limits = read
         .limits
         .iter()
-        .map(|limit| {
-            // A reuse time past the range of a time difference never ends.
-            let reuse = TimeDelta::from_std(limit.place_reuse).unwrap_or(TimeDelta::MAX);
-            LimitLoadView {
+        .filter_map(|limit| {
+            let runs = limit.spans.iter().filter(|span| span.is_drawn).count();
+            let load = LoadOfLimit {
+                limit,
+                // A reuse time past the range of a time difference never ends.
+                reuse: TimeDelta::from_std(limit.place_reuse).unwrap_or(TimeDelta::MAX),
+                as_of: read.as_of,
+                others: other_lines(limit),
+            };
+            // A limit with no drawn run has no load over the drawn time.
+            (runs > 0).then(|| LimitLoadView {
                 name: limit.limit_name.clone(),
-                runs: limit.spans.len(),
+                runs,
                 wait: wait_of(&limit.spans),
-                points: (0..=INSTANTS)
-                    .map(|index| point(limit, reuse, oldest_sent_at + step * index))
-                    .collect(),
-            }
+                points: instants.iter().map(|at| load.point(*at)).collect(),
+            })
         })
         .collect();
     LoadView::Newest {
@@ -199,7 +273,7 @@ async fn limit_load(
 ) -> Result<Json<LoadView>, ApiError> {
     QueryValues::parse(raw.as_deref()).refuse_unknown(&[])?;
     let pools = state.open().await?;
-    let read = read_limit_load(pools.main(), StatementLog::Off, WINDOW_RUNS)
+    let read = read_limit_load(pools.main(), StatementLog::Off, LOAD_WINDOW)
         .await
         .map_err(|error| ApiError::from_broker("load of the run limits", &error))?;
     Ok(Json(load_view(&read)))

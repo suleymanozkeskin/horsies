@@ -13,7 +13,9 @@ use super::read_count_tests::CountedWeb;
 use super::StatusCode;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
-use crate::broker::ops::limit_load::{LimitLoadRead, LimitSpans, LimitedSpan};
+use crate::broker::ops::limit_load::{
+    read_limit_load, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan, LoadWindow, SpanStanding,
+};
 use crate::core::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
@@ -161,20 +163,39 @@ fn at(second: i64) -> DateTime<Utc> {
     DateTime::UNIX_EPOCH + TimeDelta::seconds(second)
 }
 
-fn span(key: u128, due: i64, claimed: Option<i64>, ended: Option<i64>) -> LimitedSpan {
+fn span(key: u128, due: i64, claimed: Option<i64>, standing: SpanStanding) -> LimitedSpan {
     LimitedSpan {
         key_digest: Uuid::from_u128(key),
+        is_drawn: true,
         due_at: at(due),
         claimed_at: claimed.map(at),
-        ended_at: ended.map(at),
+        standing,
     }
 }
 
-/// A run counts as waiting, then as held, then its place cools down until the
-/// reuse time after its take.
-#[test]
-fn a_run_waits_holds_and_cools_over_the_time_of_the_window() {
-    let read = LimitLoadRead {
+fn ended(second: i64) -> SpanStanding {
+    SpanStanding::Ended {
+        ended_at: at(second),
+    }
+}
+
+fn holds_from(second: i64) -> SpanStanding {
+    SpanStanding::HoldsPlace {
+        taken_from: at(second),
+    }
+}
+
+fn line(key: u128, in_line: u32) -> KeyLine {
+    KeyLine {
+        key_digest: Uuid::from_u128(key),
+        in_line,
+    }
+}
+
+/// The load of one limit with two places for each key, with one instant for
+/// each second of two minutes.
+fn load_of(spans: Vec<LimitedSpan>, lines: Vec<KeyLine>) -> LoadView {
+    load_view(&LimitLoadRead {
         runs: 9,
         oldest_sent_at: Some(at(0)),
         as_of: at(120),
@@ -182,30 +203,44 @@ fn a_run_waits_holds_and_cools_over_the_time_of_the_window() {
             limit_name: "per_domain".to_owned(),
             max_open: 2,
             place_reuse: Duration::from_secs(50),
-            spans: vec![
-                span(1, 0, Some(10), Some(30)),
-                span(2, 20, Some(80), None),
-                span(2, 100, None, None),
-                span(3, 100, None, Some(110)),
-            ],
+            spans,
+            lines,
         }],
-    };
+    })
+}
 
-    let LoadView::Newest { limits, .. } = load_view(&read) else {
+/// Held, cooling, waiting and the ceiling at `second`.
+fn counts(load: &LoadView, second: usize) -> (u32, u32, u32, i64) {
+    let LoadView::Newest { limits, .. } = load else {
         panic!("the window has runs");
     };
+    let point = &limits[0].points[second];
+    (point.held, point.cooling, point.waiting, point.ceiling)
+}
 
-    // One instant for each second.
-    let counts = |second: usize| {
-        let point = &limits[0].points[second];
-        (point.held, point.cooling, point.waiting, point.ceiling)
+/// A run counts as waiting, then as held, then its place cools down until the
+/// reuse time after its take.
+#[test]
+fn a_run_waits_holds_and_cools_over_the_time_of_the_window() {
+    let load = load_of(
+        vec![
+            span(1, 0, Some(10), ended(30)),
+            span(2, 20, Some(80), holds_from(80)),
+            span(2, 100, None, SpanStanding::InLine),
+            span(3, 100, None, ended(110)),
+        ],
+        vec![line(2, 1)],
+    );
+
+    assert_eq!(counts(&load, 5), (0, 0, 1, 2));
+    assert_eq!(counts(&load, 25), (1, 0, 1, 4));
+    assert_eq!(counts(&load, 59), (0, 1, 1, 4));
+    assert_eq!(counts(&load, 60), (0, 0, 1, 2));
+    assert_eq!(counts(&load, 105), (1, 0, 2, 4));
+    assert_eq!(counts(&load, 120), (1, 0, 1, 2));
+    let LoadView::Newest { limits, .. } = &load else {
+        panic!("the window has runs");
     };
-    assert_eq!(counts(5), (0, 0, 1, 2));
-    assert_eq!(counts(25), (1, 0, 1, 4));
-    assert_eq!(counts(59), (0, 1, 1, 4));
-    assert_eq!(counts(60), (0, 0, 1, 2));
-    assert_eq!(counts(105), (1, 0, 2, 4));
-    assert_eq!(counts(120), (1, 0, 1, 2));
     assert_eq!(
         limits[0].wait,
         WaitView::Measured {
@@ -213,4 +248,106 @@ fn a_run_waits_holds_and_cools_over_the_time_of_the_window() {
             p99_ms: 60_000
         }
     );
+}
+
+/// A run that waited before the read is in the line of its key now, and in no
+/// row of the read: it counts for the whole time.
+#[test]
+fn a_waiting_run_that_the_read_does_not_hold_counts_for_the_whole_time() {
+    let load = load_of(
+        vec![span(1, 100, None, SpanStanding::InLine)],
+        vec![line(1, 4), line(2, 5)],
+    );
+
+    assert_eq!(counts(&load, 0), (0, 0, 8, 4));
+    assert_eq!(counts(&load, 99), (0, 0, 8, 4));
+    assert_eq!(counts(&load, 120), (0, 0, 9, 4));
+}
+
+/// A place that a run got while it still cools down is no place in line at the
+/// end; since when the run has it, no row keeps.
+#[test]
+fn a_live_holder_waits_until_its_place_is_free_and_leaves_the_line_now() {
+    let load = load_of(
+        vec![
+            span(1, 10, None, holds_from(130)),
+            span(1, 10, Some(90), holds_from(40)),
+            span(1, 10, None, SpanStanding::NotArrived),
+        ],
+        Vec::new(),
+    );
+
+    assert_eq!(counts(&load, 9), (0, 0, 0, 0));
+    assert_eq!(counts(&load, 39), (0, 0, 2, 2));
+    // The second run is in its retry: it held its place before its last claim.
+    assert_eq!(counts(&load, 40), (1, 0, 1, 2));
+    assert_eq!(counts(&load, 119), (1, 0, 1, 2));
+    assert_eq!(counts(&load, 120), (1, 1, 0, 2));
+}
+
+/// The older runs of the read fill the start of the chart, and no number is
+/// about them.
+#[test]
+fn a_run_before_the_drawn_time_counts_in_the_lines_only() {
+    let older = LimitedSpan {
+        is_drawn: false,
+        ..span(1, -50, Some(20), ended(30))
+    };
+    let load = load_of(
+        vec![older.clone(), span(1, 5, Some(6), ended(7))],
+        Vec::new(),
+    );
+    let only_older = load_of(vec![older], vec![line(1, 1)]);
+
+    assert_eq!(counts(&load, 0), (0, 0, 1, 2));
+    let LoadView::Newest { limits, .. } = &load else {
+        panic!("the window has runs");
+    };
+    assert_eq!(limits[0].runs, 1);
+    assert_eq!(
+        limits[0].wait,
+        WaitView::Measured {
+            p50_ms: 1_000,
+            p99_ms: 1_000
+        }
+    );
+    let LoadView::Newest { limits, .. } = &only_older else {
+        panic!("the window has runs");
+    };
+    assert!(limits.is_empty(), "no run of the limit is drawn");
+}
+
+/// The last point of the chart has the counts that the list of the limits has,
+/// also when the read holds one run of the limit only.
+#[tokio::test]
+async fn the_load_ends_at_the_counts_of_the_limit() {
+    let fx = TaskSendFixture::new().await;
+    for tenant in ["acme", "acme", "acme", "globex", "acme"] {
+        let _sent = send_of_tenant(&fx, &json!(tenant), &json!({"tenant": tenant})).await;
+    }
+    let web = CountedWeb::on(fx.pool.url()).await;
+
+    let (_, listed) = web.count("/api/run-limits").await;
+    let whole = LoadWindow { drawn: 5, read: 5 };
+    let one_run = LoadWindow { drawn: 1, read: 1 };
+
+    let limits = listed["entries"].as_array().expect("the limits");
+    let limit = limits
+        .iter()
+        .find(|limit| limit["name"] == "wait_per_field")
+        .expect("the limit");
+    let of_the_list = ["held", "cooling", "waiting"].map(|name| limit[name].clone());
+    assert!(limit["waiting"].as_i64() > Some(1), "{limit}");
+    for window in [whole, one_run] {
+        let read = read_limit_load(&fx.core, StatementLog::Off, window)
+            .await
+            .expect("the load");
+        let LoadView::Newest { limits, .. } = load_view(&read) else {
+            panic!("the window has runs");
+        };
+        let last = limits[0].points.last().expect("the last instant");
+        assert_eq!(last.at, read.as_of);
+        let of_the_chart = [last.held, last.cooling, last.waiting].map(|count| json!(count));
+        assert_eq!(of_the_chart, of_the_list, "{window:?}");
+    }
 }
