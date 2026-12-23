@@ -65,9 +65,9 @@ const TICK: Duration = Duration::from_millis(50);
 const SHORT_TIMEOUT: Duration = Duration::from_secs(1);
 /// The timeout of the other tasks.
 const LONG_TIMEOUT: Duration = Duration::from_secs(60);
-/// The timeout of the inline steps that only the cancel of their run stops: `check` wants it below the time limit of a
-/// wake-up.
-const LONG_STEP_TIMEOUT: Duration = Duration::from_secs(50);
+/// The timeout of the inline steps that the cancel of their run or the time limit of their wake-up stops. `check` wants it
+/// below that limit, and it is above the time that the own code of a body before the step leaves.
+const LONG_STEP_TIMEOUT: Duration = Duration::from_secs(WAKE_UP_TIME_LIMIT.as_secs() - 1);
 /// The time between the stop request of a body and its cancel.
 const GRACE: Duration = Duration::from_secs(3);
 /// How long a body goes on after its stop request or its cancel.
@@ -1132,12 +1132,6 @@ async fn lines_until_the_step(job: &Job) -> Lines {
     lines
 }
 
-/// The timeout of an inline step that can still run at the time limit of its wake-up: below that limit, as the check
-/// asks, and above the time that the own code before the step leaves.
-fn timeout_below_the_limit() -> Duration {
-    WAKE_UP_TIME_LIMIT.saturating_sub(Duration::from_secs(1))
-}
-
 /// An inline step whose first attempt waits until something stops it, in the case whose body goes on.
 struct WaitsForTheLimit;
 
@@ -1148,7 +1142,7 @@ impl Task for WaitsForTheLimit {
     type Output = String;
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Shared, timeout_below_the_limit()).retry(Retry::none())
+        TaskSpec::new(Execution::Shared, LONG_STEP_TIMEOUT).retry(Retry::none())
     }
     async fn run(attempt: Attempt, does: Does) -> Result<String, AttemptStop<NoError>> {
         if attempt.number() == 1 && does == Does::GoesOnForATime {
@@ -1258,7 +1252,7 @@ impl Task for LimitedStep {
     type Output = String;
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Shared, timeout_below_the_limit())
+        TaskSpec::new(Execution::Shared, LONG_STEP_TIMEOUT)
             .cancel_grace(GRACE)
             .retry(second_attempt())
     }

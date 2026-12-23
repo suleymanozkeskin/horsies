@@ -803,8 +803,7 @@ impl Client {
     /// Registers the definitions and runs the worker (and the scheduler, when configured) until a stop signal or a
     /// drain request. No worker configured: `InvalidCall` (`WorkerConfigMissing`). A worker that runs when a
     /// migration commits whose oldest served schema version is above this build stops at once and gives `DeployError`
-    /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`. Keep the future until it ends: a drop of it
-    /// gives the worker no drain. To stop the worker, send the process a stop signal or drain the worker.
+    /// `DatabaseSchemaNewerThanClient` with `ReasonTarget::SchemaVersions`.
     pub fn serve(&self) -> Result<WorkerStopped, ServeReason> {
         unimplemented!("API design crate")
     }

@@ -129,7 +129,7 @@ impl<In, T> WorkflowOps for GraphRunRef<In, T> {
 
 /// The kind of the run that the type of a ref names, with the form of a workflow run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum RunForm {
+pub enum RefRunKind {
     Task,
     Workflow(RefFormWire),
 }
@@ -151,7 +151,7 @@ pub trait RunOps: Sized {
     type OpsStep;
 
     /// What the type of the ref says of the run.
-    const RUN_FORM: RunForm;
+    const RUN_FORM: RefRunKind;
 
     /// The name of the definition that the ref names; empty for a ref made by `of_id`.
     fn definition_name(&self) -> &str;
@@ -298,7 +298,7 @@ macro_rules! run_ops_impl {
             type OpsChangeEnd = $change_end;
             type OpsStep = $step;
 
-            const RUN_FORM: RunForm = $form;
+            const RUN_FORM: RefRunKind = $form;
 
             fn definition_name(&self) -> &str {
                 self.$name()
@@ -366,7 +366,7 @@ run_ops_impl!(
     TaskRunRef<In, T, E>,
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: StoredError],
     name: task_name_str,
-    form: RunForm::Task,
+    form: RefRunKind::Task,
     in: In, out: T, fail: E, end: TaskRunEndReason, code: TaskRunStateCode, state: TaskRunState,
     how: CancelScope, cancel: TaskCancelReason, change_end: ChangeOfTaskEndReason, step: Result<T, StepError<E, NodeEndReason>>,
     named: task_name_str,
@@ -382,7 +382,7 @@ run_ops_impl!(
     DurableRunRef<In, T, E>,
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned, E: StoredError],
     name: workflow_name_str,
-    form: RunForm::Workflow(RefFormWire::DurableFunction),
+    form: RefRunKind::Workflow(RefFormWire::DurableFunction),
     in: In, out: T, fail: E, end: DurableRunEndReason, code: WorkflowRunStateCode, state: WorkflowRunState,
     how: RunningSteps, cancel: WorkflowCommandReason, change_end: ChangeOfWorkflowEndReason, step: Result<T, StepError<E, ChildStepEndReason>>,
     named: named_workflow,
@@ -398,7 +398,7 @@ run_ops_impl!(
     GraphRunRef<In, T>,
     bounds: [In: serde::de::DeserializeOwned, T: serde::de::DeserializeOwned],
     name: workflow_name_str,
-    form: RunForm::Workflow(RefFormWire::Graph),
+    form: RefRunKind::Workflow(RefFormWire::Graph),
     in: In, out: T, fail: NoError, end: GraphRunEndReason, code: WorkflowRunStateCode, state: WorkflowRunState,
     how: RunningSteps, cancel: WorkflowCommandReason, change_end: ChangeOfWorkflowEndReason, step: Result<T, StepError<NoError, GraphChildStepEndReason>>,
     named: named_workflow,
