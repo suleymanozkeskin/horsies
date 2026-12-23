@@ -26,6 +26,7 @@ mod broken_row_tests;
 mod changed_input_tests;
 #[cfg(test)]
 mod claim_fence_tests;
+mod context_database;
 #[cfg(test)]
 mod context_wire_not_known_tests;
 #[cfg(test)]
