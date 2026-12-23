@@ -16,6 +16,7 @@ import {
   loadDevAddon,
   requireDevAddon,
 } from "../../horsies/src/native/dev-addon.ts";
+import { BUILD_TEXT } from "../../horsies/src/native/build_text.ts";
 import type { AddonLoad } from "../../horsies/src/native/load.ts";
 import { linuxLibc, loadedFrom, nativePlatform } from "../../horsies/src/native/load.ts";
 import { openPlatformPackage } from "../../horsies/src/native/platform-open/node.ts";
@@ -82,8 +83,20 @@ describe("the open of an addon file", () => {
   it("is loaded from its source when the file opened, and loadFailed with its source and cause when it did not", () => {
     const source = { kind: "devBuild", path: "/x.node" } as const;
 
-    assert.deepEqual(loadedFrom(source, { kind: "opened", exports: { a: 1 } }), { kind: "loaded", exports: { a: 1 }, source });
+    const exports = { buildText: (): string => BUILD_TEXT };
+
+    assert.deepEqual(loadedFrom(source, { kind: "opened", exports }), { kind: "loaded", exports, source });
     assert.deepEqual(loadedFrom(source, { kind: "openFailed", cause: "no such file" }), { kind: "loadFailed", source, cause: "no such file" });
+  });
+
+  it("is loadFailed for an addon of another build and for an addon with no build text, with a cause that names both", () => {
+    const source = { kind: "platformPackage", packageName: "@horsies/native-linux-x64-gnu" } as const;
+    const another = loadedFrom(source, { kind: "opened", exports: { buildText: () => "0.9.0 of another source" } });
+    const none = loadedFrom(source, { kind: "opened", exports: {} });
+
+    assert.ok(another.kind === "loadFailed" && none.kind === "loadFailed");
+    assert.ok(another.cause.includes("the build \"0.9.0 of another source\"") && another.cause.includes(JSON.stringify(BUILD_TEXT)), another.cause);
+    assert.ok(none.cause.includes("no build text") && none.cause.includes(JSON.stringify(BUILD_TEXT)), none.cause);
   });
 
   it("fails for a file that does not exist, with a cause that names the path", () => {
