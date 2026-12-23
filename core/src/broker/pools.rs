@@ -1567,12 +1567,12 @@ mod tests {
 #[cfg(test)]
 mod kept_session_tests {
     //! The session settings of the core pools on the test server: a connection
-    //! that keeps its session runs `jit = off` and
-    //! `plan_cache_mode = force_generic_plan`, sent once in autocommit when the
-    //! connection opens, so a rollback of a transaction on it keeps both
-    //! settings. In PgBouncer transaction mode the main pool sets nothing (a
+    //! that keeps its session runs `jit = off`,
+    //! `plan_cache_mode = force_generic_plan` and `enable_seqscan = off`, sent
+    //! once in autocommit when the connection opens, so a rollback of a
+    //! transaction on it keeps the settings. In PgBouncer transaction mode the main pool sets nothing (a
     //! session `SET` would reach other clients of the server connection), and
-    //! the session pool still runs both settings.
+    //! the session pool still runs the settings.
     //!
     //! Each read also returns `pg_settings.source`: a `SET` on the connection
     //! makes it `session`. So the tests hold even on a server whose own
@@ -1587,15 +1587,17 @@ mod kept_session_tests {
     };
     use crate::test_support::TestDatabase;
 
-    /// The values and `pg_settings.source` of `jit` and `plan_cache_mode` on
-    /// the connection.
+    /// The value and `pg_settings.source` of each kept setting on the connection.
     static KEPT_SESSION_SETTINGS: TypedStatement = TypedStatement::new(
         "test_kept_session_settings",
         "SELECT current_setting('jit') AS jit, \
                 (SELECT source FROM pg_settings WHERE name = 'jit') AS jit_source, \
                 current_setting('plan_cache_mode') AS plan_cache_mode, \
                 (SELECT source FROM pg_settings WHERE name = 'plan_cache_mode') \
-                    AS plan_cache_mode_source",
+                    AS plan_cache_mode_source, \
+                current_setting('enable_seqscan') AS enable_seqscan, \
+                (SELECT source FROM pg_settings WHERE name = 'enable_seqscan') \
+                    AS enable_seqscan_source",
         &[],
     );
 
@@ -1603,14 +1605,16 @@ mod kept_session_tests {
     static STATEMENT_IN_TRANSACTION: TypedStatement =
         TypedStatement::new("test_statement_in_transaction", "SELECT 1", &[]);
 
-    /// `jit` and `plan_cache_mode` as the connection runs them: each value and
-    /// its `pg_settings.source`.
+    /// The kept settings as the connection runs them: each value and its
+    /// `pg_settings.source`.
     #[derive(Debug, PartialEq, Eq)]
     struct KeptSessionSettings {
         jit: String,
         jit_source: String,
         plan_cache_mode: String,
         plan_cache_mode_source: String,
+        enable_seqscan: String,
+        enable_seqscan_source: String,
     }
 
     impl KeptSessionSettings {
@@ -1620,6 +1624,8 @@ mod kept_session_tests {
                 jit_source: "session".to_owned(),
                 plan_cache_mode: "force_generic_plan".to_owned(),
                 plan_cache_mode_source: "session".to_owned(),
+                enable_seqscan: "off".to_owned(),
+                enable_seqscan_source: "session".to_owned(),
             }
         }
     }
@@ -1644,6 +1650,12 @@ mod kept_session_tests {
             plan_cache_mode_source: row
                 .try_get("plan_cache_mode_source")
                 .expect("the plan_cache_mode_source column"),
+            enable_seqscan: row
+                .try_get("enable_seqscan")
+                .expect("the enable_seqscan column"),
+            enable_seqscan_source: row
+                .try_get("enable_seqscan_source")
+                .expect("the enable_seqscan_source column"),
         }
     }
 
@@ -1667,7 +1679,7 @@ mod kept_session_tests {
     /// The settings survive a rollback of the first transaction.
     /// The connection opens at the first checkout, runs the settings, then the
     /// statement-pooling check; the transaction of the test rolls back after
-    /// both, and both settings stay.
+    /// both, and the settings stay.
     #[tokio::test]
     async fn a_kept_session_runs_without_jit_after_a_transaction_rolls_back() {
         let database = TestDatabase::create_empty().await;

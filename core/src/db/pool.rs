@@ -121,10 +121,25 @@ pub const KEPT_OPEN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// - `plan_cache_mode = force_generic_plan`: every core statement is shaped for
 ///   a stable generic plan (verified by the generic-plan SQL suite), avoiding
 ///   five-execution custom-plan churn and parameter-skew plan flips.
+/// - `enable_seqscan = off`: no statement of the core may read a growing table
+///   whole; a new statement needs an index for its rows. The one plan of a
+///   statement can be made while its table holds a few rows, and it stays until
+///   the next `ANALYZE` of the table. Without this setting, such a plan can be a
+///   whole-table read that goes on after the table has grown. A table without a
+///   useful index is still read whole, so such a table must stay small.
+///   Two statements do not keep the rule yet, with or without the setting: the
+///   timer scan of paused queues and the count of claimed entries for a new permit
+///   pool have no index condition on the wake-up queue. They walk its primary key
+///   with this setting: 22 and 14 ms at 100,000 entries, 15 and 3 ms without it.
+///   Measured: one claim over 40 routes, plan made on a queue of one row, then
+///   20,000 due attempts and no `ANALYZE`, PostgreSQL 18.7, median of 9 claims:
+///   107 to 111 ms without the setting, 1.1 to 1.3 ms with it. After an `ANALYZE`:
+///   1.4 to 1.5 ms without it, 1.0 to 1.7 ms with it.
 ///
 /// A PgBouncer transaction-mode connection does not run it: its server
 /// sessions are shared, so a session `SET` would reach other clients.
-pub const KEPT_SESSION_SETUP_SQL: &str = "SET jit = off; SET plan_cache_mode = force_generic_plan";
+pub const KEPT_SESSION_SETUP_SQL: &str =
+    "SET jit = off; SET plan_cache_mode = force_generic_plan; SET enable_seqscan = off";
 
 const PING_SQL: &str = "SELECT 1";
 
