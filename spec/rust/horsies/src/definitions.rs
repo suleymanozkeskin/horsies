@@ -16,7 +16,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::blocking_forms;
-use crate::client::CallerTransaction;
+use crate::client::{CallerTransaction, Cluster};
 use crate::code_sets::*;
 use crate::context::{
     Attempt, AttemptStop, EndRequested, GraphRunEndHookInput, RunEndHookInput, RunStop,
@@ -1322,7 +1322,7 @@ impl<In, T, E> ScheduleTarget for TaskCall<In, T, E> {}
 impl<In, T, E> ScheduleTarget for DurableFunctionCall<In, T, E> {}
 impl<In, T> ScheduleTarget for GraphCall<In, T> {}
 
-/// A schedule: the same value for a code schedule (`Definitions::schedule`) and a data schedule
+/// A schedule: the same value for a code schedule (in a [`ScheduleSet`]) and a data schedule
 /// (`app.schedules().create`). `catch_up`: after downtime, how many of the newest missed fire times fire (1 to
 /// 2,147,483,647).
 #[derive(Debug)]
@@ -1357,8 +1357,33 @@ impl Schedule {
     }
 }
 
-/// The registry of an app: every task, workflow and code schedule, and the retention default of the app (bounded
-/// list sizes: `DefinitionListAboveMaximum`).
+/// The code schedules that one service owns, under a name of its own (`name`: 1 to 255 bytes; at most 10,000
+/// schedules). A worker that starts writes the schedules of its set, and deletes the schedules of the same set that the
+/// set lists no more. It never touches a schedule of another set. A set with no schedule removes every schedule of the
+/// set. A schedule name belongs to one set: a worker whose set lists a name of another set does not start
+/// (`ScheduleNameOwnedByOtherSet`).
+#[derive(Debug)]
+pub struct ScheduleSet {
+    name: String,
+}
+
+impl ScheduleSet {
+    /// The set `name` with no schedule.
+    pub fn new(name: impl Into<String>) -> ScheduleSet {
+        unimplemented!("API design crate")
+    }
+    /// Adds a schedule to the set.
+    pub fn schedule(self, schedule: Schedule) -> ScheduleSet {
+        unimplemented!("API design crate")
+    }
+}
+
+/// The registry of an app: every task, workflow and code schedule, the retention default of the app, and the settings
+/// of the whole database (bounded list sizes: `DefinitionListAboveMaximum`).
+///
+/// The workers of one database share one registry in the database. Each worker writes its definitions there at its
+/// start, and the newest registration wins: the queue, the options and the retention of a task, and the cluster
+/// settings, are those of the newest worker.
 #[derive(Debug)]
 pub struct Definitions {
     names: Vec<&'static str>,
@@ -1389,7 +1414,12 @@ impl Definitions {
     pub fn graph<D: Graph>(self) -> Definitions {
         unimplemented!("API design crate")
     }
-    pub fn schedule(self, schedule: Schedule) -> Definitions {
+    /// The code schedules of this app. No call: it owns none, and a worker deletes none. A second call replaces the set.
+    pub fn schedules(self, set: ScheduleSet) -> Definitions {
+        unimplemented!("API design crate")
+    }
+    /// The settings of the whole database. No call: `Cluster::new()`.
+    pub fn cluster(self, cluster: Cluster) -> Definitions {
         unimplemented!("API design crate")
     }
     /// The retention of a definition that names none. No call: `Retention::days(7)`. `horsies::check` prints it.

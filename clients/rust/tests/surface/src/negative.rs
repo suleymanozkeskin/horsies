@@ -1437,6 +1437,24 @@ pub mod by_id_value_decoded {
     }
 }
 
+#[cfg(feature = "schedule_with_no_set")]
+pub mod schedule_with_no_set {
+    use horsies::{Definitions, Schedule};
+    /// A schedule has an owner: definitions take a `ScheduleSet`, not a schedule (E0308).
+    pub fn case(schedule: Schedule) -> Definitions {
+        Definitions::new().schedules(schedule)
+    }
+}
+
+#[cfg(feature = "cluster_settings_on_a_worker")]
+pub mod cluster_settings_on_a_worker {
+    use horsies::{Cluster, Worker};
+    /// The settings of the database are not an option of one worker (E0599).
+    pub fn case() -> Worker {
+        Worker::new("w").cluster(Cluster::new())
+    }
+}
+
 #[cfg(feature = "schedule_target_database_step")]
 pub mod schedule_target_database_step {
     use crate::fixtures::*;

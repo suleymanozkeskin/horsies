@@ -150,15 +150,23 @@ inputs = [
 ]
 patterns = ["interval(every >= 1 s)", "hourly(minute, second)", "daily(hour, minute)", "weekly(days, hour, minute)", "monthly(day, hour, minute)", "cron(text <= 255 bytes)"]
 
+[definition.schedule_set]
+capability = ["DEF-33", "DEF-36"]
+inputs = [
+  { name = "name", type = "text", bound = "1..255 bytes" }, { name = "schedules", type = "list of Schedule", bound = "0..10,000" },
+]
+rule = "each code schedule belongs to one named set; a registration deletes only the schedules of its own set that the set lists no more, an empty set removes every schedule of the set, and definitions with no set delete nothing; a schedule name that another set owns refuses the registration (SCHEDULE_NAME_OWNED_BY_OTHER_SET)"
+
 [definition.definitions]
 capability = ["DEF-36", "DEF-37"]
 inputs = [
   { name = "tasks", type = "list of tasks", bound = "0..10,000" },
   { name = "workflows", type = "list of workflows", bound = "0..10,000" },
-  { name = "schedules", type = "list of Schedule", bound = "0..10,000" },
+  { name = "schedules", type = "ScheduleSet", default = "none: this app owns no code schedule" },
   { name = "default_retention", type = "Retention", default = "Retention.days(7)" },
+  { name = "cluster", type = "Cluster", default = "Cluster()" },
 ]
-rule = "queues, run limits, signals and published values come from the definitions that name them"
+rule = "the workers of one database share one registry, and the newest registration wins; queues, run limits, signals and published values come from the definitions that name them"
 
 [definition.execution]
 capability = ["DEF-3", "DEF-4", "DEF-5", "DEF-6", "DEF-41"]
@@ -203,7 +211,7 @@ inputs = [
   { name = "name", type = "text" }, { name = "shared_async", type = "SharedAsyncProcesses", default = "none" },
   { name = "shared_thread", type = "SharedThreadProcesses", default = "none" }, { name = "isolated", type = "IsolatedProcesses", default = "none" },
   { name = "workflows", type = "WorkflowPolicy", default = "none" }, { name = "prefetch_buffer", type = "count", default = "none" },
-  { name = "child_process_start", type = "ChildProcessStart", default = "none" }, { name = "cluster", type = "Cluster", default = "Cluster()" },
+  { name = "child_process_start", type = "ChildProcessStart", default = "none" },
   { name = "claim_lease", type = "duration", default = "60 s" }, { name = "beat_interval", type = "duration", default = "30 s" },
   { name = "self_stop_after", type = "duration", default = "120 s" }, { name = "liveness_margin", type = "duration", default = "30 s" },
   { name = "shutdown_wait_limit", type = "duration", default = "300 s" }, { name = "parent_cpu", type = "ParentCpu", default = "SHARED" },
@@ -212,6 +220,7 @@ inputs = [
 [config.scheduler]
 capability = ["CFG-13", "SCH-10"]
 inputs = [{ name = "check_interval", type = "duration", default = "1 s", bound = "whole seconds 1..60" }]
+rule = "a worker whose definitions have a set with a schedule runs the scheduler with no scheduler option; the option sets the interval, and turns the scheduler on for an app that has only schedules in the database"
 
 [config.telemetry]
 capability = ["CFG-15", "CFG-16"]

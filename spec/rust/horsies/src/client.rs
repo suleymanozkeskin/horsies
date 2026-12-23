@@ -109,7 +109,7 @@ pub enum RelayWake {
     Poll(Duration),
 }
 
-/// Settings of the whole cluster; each worker registers them. Defaults: `stored_value_limit_bytes` 8 MiB;
+/// Settings of the whole database, given once with [`Definitions::cluster`]. Defaults: `stored_value_limit_bytes` 8 MiB;
 /// `repeat_records` 1 day; `worker_snapshots` 7 days; `incident_records` 30 days; `batches_at_once` 4;
 /// `lock_entries_for_other_apps` 1,000; `cluster_cap` `Cap::Unlimited`. Bounds: `stored_value_limit_bytes` 1 KiB to
 /// 256 MiB; the record lengths are whole days, 1 to 1,825; `batches_at_once` 0 to 10,000.
@@ -264,7 +264,7 @@ impl ChildProcessStart {
     }
 }
 
-/// A worker: what this process runs when `serve` is called. Defaults: [`Cluster`] defaults; `claim_lease` 60 s;
+/// A worker: what this process runs when `serve` is called. Defaults: `claim_lease` 60 s;
 /// `beat_interval` 30 s; `self_stop_after` 120 s; `liveness_margin` 30 s; `shutdown_wait_limit` 300 s; no prefetch; no
 /// child process start; `parent_cpu` [`ParentCpu::Shared`]. A worker needs at least one group of child processes; an
 /// app with workflows gives `workflows` (`WorkflowPolicyMissing`).
@@ -296,9 +296,6 @@ impl Worker {
     pub fn child_process_start(self, start: ChildProcessStart) -> Worker {
         unimplemented!("API design crate")
     }
-    pub fn cluster(self, cluster: Cluster) -> Worker {
-        unimplemented!("API design crate")
-    }
     pub fn claim_lease(self, lease: Duration) -> Worker {
         unimplemented!("API design crate")
     }
@@ -328,7 +325,9 @@ pub enum ParentCpu {
 }
 
 /// The scheduler of this process. Several schedulers never fire a fire time twice. `check_interval`: whole seconds,
-/// 1 to 60 (default 1 s).
+/// 1 to 60 (default 1 s). A worker whose [`Definitions`] have a schedule runs the scheduler with no
+/// `Config::scheduler`. Give it to set the interval, or when the only schedules are the data schedules of the database
+/// (`schedules().create`).
 #[derive(Debug, Clone)]
 pub struct Scheduler {
     check_interval: Duration,
@@ -580,6 +579,7 @@ pub enum CheckProblemCode {
     RunLimitLiveMaxOpenDiffersFromInitial,
     TaskRunLimitConflict,
     ScheduleNameOwnedByData,
+    ScheduleNameOwnedByOtherSet,
     ChildProcessExitNotSeen,
     SynchronousReplicationOff,
     IdleTransactionTimeoutOff,
@@ -1171,7 +1171,7 @@ impl RunFilter {
     }
 }
 
-/// Schedules at run time. A schedule is declared in code (`Definitions::schedule`) or made at run time with
+/// Schedules at run time. A schedule is declared in code (`Definitions::schedules`) or made at run time with
 /// `schedules().create` (owned by data). `reason`: 1 to 1,024 bytes, kept with the command.
 #[derive(Debug)]
 pub struct Schedules {

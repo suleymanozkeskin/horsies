@@ -379,7 +379,7 @@ class SchedulePattern:
 
 @final
 class Schedule:
-    """A schedule owned by code, registered from `Definitions.schedules`. `catch_up` 1 to 2,147,483,647; `retention`
+    """A schedule owned by code, registered from the `ScheduleSet` of `Definitions.schedules`. `catch_up` 1 to 2,147,483,647; `retention`
     none: the target's; `priority` and `deadline_after` are for a task target only."""
     @overload
     def __init__[In, T, E](
@@ -399,12 +399,40 @@ class Schedule:
     ) -> None: ...
 
 @final
+class ScheduleSet:
+    """The code schedules that one service owns, under a name of its own (`name`: 1 to 255 bytes; at most 10,000
+    schedules). A worker that starts writes the schedules of its set, and deletes the schedules of the same set that the
+    set lists no more. It never touches a schedule of another set. `ScheduleSet(name, ())` removes every schedule of the
+    set. A schedule name belongs to one set: a worker whose set lists a name of another set does not start
+    (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`)."""
+    def __init__(self, name: str, schedules: tuple[Schedule, ...]) -> None: ...
+
+@final
+class Cluster:
+    """Settings of the whole database, given once in `Definitions` (all optional with defaults).
+    Defaults: `stored_value_limit_bytes` 8,388,608 (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
+    `incident_records` 30 days; `batches_at_once` 4 (sizes live lock-table check); `lock_entries_for_other_apps` 1,000;
+    `cluster_cap` `Cap.UNLIMITED`. Bounds: `stored_value_limit_bytes` 1 KiB to 256 MiB; `repeat_records`, `worker_snapshots`
+    and `incident_records` are whole days, 1 to 1,825 (`horsies check` refuses a part of a day); `batches_at_once` 0 to 10,000."""
+    def __init__(
+        self, *, stored_value_limit_bytes: int = 8_388_608, repeat_records: timedelta = ...,
+        worker_snapshots: timedelta = ..., incident_records: timedelta = ..., batches_at_once: int = 4,
+        lock_entries_for_other_apps: int = 1_000, cluster_cap: Cap = ...,
+    ) -> None: ...
+
+@final
 class Definitions:
-    """The registry of every task, workflow and code schedule (each list up to 10,000). Pure: `horsies check` reads it
-    with no database. Queues, run limits, signals and published values come from the definitions that name them.
-    `default_retention` (7 days by default) is the retention of a definition that names none."""
+    """The registry of every task, workflow and code schedule (`tasks` and `workflows` up to 10,000 each). Pure:
+    `horsies check` reads it with no database. Queues, run limits, signals and published values come from the definitions
+    that name them. `schedules`: the code schedules of this app (`None`: it owns none, and a worker deletes none).
+    `default_retention` (7 days by default) is the retention of a definition that names none. `cluster`: the settings of
+    the whole database.
+
+    The workers of one database share one registry in the database. Each worker writes its definitions there at its
+    start, and the newest registration wins: the queue, the options and the retention of a task, and the cluster
+    settings, are those of the newest worker."""
     # The retention default of the app lives on Definitions: 7 days.
     def __init__(
         self, *, tasks: tuple[AnyTask, ...] = (), workflows: tuple[AnyWorkflow, ...] = (),
-        schedules: tuple[Schedule, ...] = (), default_retention: Retention = ...,
+        schedules: ScheduleSet | None = None, default_retention: Retention = ..., cluster: Cluster = ...,
     ) -> None: ...

@@ -7,6 +7,7 @@ import {
   ChangeOf,
   defineDatabaseStepTask,
   defineGraph,
+  Definitions,
   Duration,
   EndHook,
   EndRequest,
@@ -31,6 +32,7 @@ import {
   type StateChangeCause,
   type Telemetry,
   type TaskRunEndedEvent,
+  type Worker,
   type WorkflowContext,
   type WorkflowRunEndedEvent,
   type WorkflowRunQuarantinedEvent,
@@ -444,3 +446,11 @@ export async function neg118(app: Horsies, workflow: OrderRef): Promise<string> 
       return "";
   }
 }
+
+export function neg119(schedule: Schedule): Definitions {
+  // @ts-expect-error NEG 119: a list of schedules has no owner; a `ScheduleSet` names one.
+  return Definitions({ schedules: [schedule] });
+}
+
+// @ts-expect-error NEG 120: the settings of the database are not an option of one worker.
+export const neg120: Worker = { name: "neg120", cluster: {} };

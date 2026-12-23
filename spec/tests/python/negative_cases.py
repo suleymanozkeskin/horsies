@@ -667,5 +667,10 @@ def blocking_wait_on_another_run_needs_a_bound(ctx: horsies.WorkflowContext, run
     return ctx.wait_all(ChangeOf.end(run))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P56: a `ChangeOf` member needs `until`
 
 
+def code_schedules_and_cluster_settings_have_one_place(schedule: horsies.Schedule) -> None:
+    print(horsies.Definitions(schedules=(schedule,)))  # pyright: ignore[reportArgumentType]  # NEG P57: a list of schedules has no owner; a `ScheduleSet` names one
+    print(horsies.Worker("w", cluster=horsies.Cluster()))  # pyright: ignore[reportCallIssue]  # NEG P58: the settings of the database are not an option of one worker
+
+
 def unused_names() -> tuple[object, ...]:
     return (Ack, MailRejected, notify, Queue, PublishedValue)

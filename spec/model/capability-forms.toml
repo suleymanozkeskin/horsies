@@ -121,9 +121,9 @@ rs = "Schedule::new(name, target, pattern, tz, catch_up).retention(r)"
 ts = "Schedule({ name, target, input, pattern, timezone, catchUp, retention? })"
 
 [row.DEF-36]
-py = "Definitions(tasks=(), workflows=(), schedules=(), default_retention=Retention.days(7))"
-rs = "Definitions::new().task::<T>()...default_retention(r)"
-ts = "Definitions({ tasks, workflows, schedules, defaultRetention? })"
+py = "Definitions(tasks=(), workflows=(), schedules=ScheduleSet(name, (...)), default_retention=Retention.days(7), cluster=Cluster())"
+rs = "Definitions::new().task::<T>()...schedules(ScheduleSet::new(name).schedule(s)).default_retention(r).cluster(c)"
+ts = "Definitions({ tasks, workflows, schedules: ScheduleSet({ name, schedules }), defaultRetention?, cluster? })"
 
 [row.DEF-39]
 py = "plain int, str, timedelta; the call checks the bound (InvalidCall) or horsies check does (a static value)"
