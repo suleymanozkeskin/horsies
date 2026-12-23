@@ -25,6 +25,7 @@ import pytest
 import horsies
 
 from faults.tier1.app import instance as tier1_instance
+from faults.tier1.app.config import ProfileTiming
 from faults.tier1.harness.db import (
     ensure_external_tables,
     set_current_database_idle_timeout,
@@ -56,6 +57,7 @@ from faults.tier2.harness.replication import (
     wait_sync_standby_ready,
 )
 from faults.tier2.harness.verdicts import (
+    L27_PRODUCER_STATEMENT_BOUND_S,
     SyncReplicationLoadBounds,
     SyncReplicationLoadObservation,
     SyncReplicationWaiterPhaseObservation,
@@ -87,7 +89,8 @@ WAITER_DEADLINE_CHECK_SLACK_S: Final = 0.2
 WAITER_LOWER_TOLERANCE_S: Final = 0.45
 WORST_END_AFTER_DEADLINE_S: Final = 10.0
 LOAD_CALL_RETURN_ALLOWANCE_S: Final = 10.0
-LOAD_CLIENT_DEADLINE_S: Final = 1.0
+# The wait of a load call for a connection. The bound of its statement is `L27_PRODUCER_STATEMENT_BOUND_S`.
+LOAD_ACQUIRE_TIMEOUT_S: Final = 1.0
 HOLD_EXTRA_S: Final = 1.5
 STAGED_TASKS_PER_PHASE: Final = 2
 SEND_INTERVAL_S: Final = 0.2
@@ -151,13 +154,26 @@ class _LoadOutcomes:
     errors: list[str] = field(default_factory=list)
 
 
+def _hold_s(timing: ProfileTiming) -> float:
+    """How long the standby stays away: past the end of every waiter, a worker end and a producer call.
+
+    The workers of the fast profile stop themselves before a producer call ends. There the hold covers only the worker
+    ends, and the row reports `producer_waiters_not_proven`.
+    """
+    after_deadline_s = WORST_END_AFTER_DEADLINE_S + HOLD_EXTRA_S
+    every_waiter_s = max(timing.runner_heartbeat_s, L27_PRODUCER_STATEMENT_BOUND_S) + after_deadline_s
+    if every_waiter_s < timing.fail_closed_window_s:
+        return every_waiter_s
+    return timing.runner_heartbeat_s + after_deadline_s
+
+
 def _make_load_app(url: str, definitions: horsies.Definitions) -> horsies.AsyncHorsies:
     created = horsies.AsyncHorsies.create(
         definitions,
         database=horsies.Database(
             url=url,
             pool_size=LOAD_POOL_SIZE,
-            acquire_timeout=timedelta(seconds=LOAD_CLIENT_DEADLINE_S),
+            acquire_timeout=timedelta(seconds=LOAD_ACQUIRE_TIMEOUT_S),
         ),
         give_up_after=timedelta(0),
     )
@@ -524,11 +540,11 @@ async def test_sync_standby_loss_and_proxy_cut_under_live_load(
     bounds = SyncReplicationLoadBounds(
         end_write_deadline_ms=timing.runner_heartbeat_interval_ms,
         end_write_deadline_s=timing.runner_heartbeat_s,
-        producer_deadline_s=LOAD_CLIENT_DEADLINE_S,
+        producer_deadline_s=L27_PRODUCER_STATEMENT_BOUND_S,
         waiter_deadline_lower_tolerance_s=WAITER_LOWER_TOLERANCE_S,
         worst_end_after_deadline_s=WORST_END_AFTER_DEADLINE_S,
         load_call_return_allowance_s=LOAD_CALL_RETURN_ALLOWANCE_S,
-        hold_s=timing.runner_heartbeat_s + WORST_END_AFTER_DEADLINE_S + HOLD_EXTRA_S,
+        hold_s=_hold_s(timing),
     )
     run_id = tier2_env.new_run_id('sync_load')
     primary_db = tier2_env.primary_direct_db_url
