@@ -24,6 +24,8 @@ API_DIR = Path(__file__).resolve().parent.parent
 TARGET = API_DIR / "capability-table.md"
 PREFIX = {
     "app": "app", "no_wait_app": "attempt.app", "caller_transaction": "tx", "outbox_transaction": "tx (app database)",
+    "calls_now": "tx.now", "calls_after_commit": "tx.after_commit",
+    "outbox_calls_after_commit": "tx (app database).after_commit",
     "schedules": "app.schedules", "queues": "app.queues", "limits": "app.limits", "feed": "app.feed", "ops": "app.ops",
     "attempt": "attempt", "output_writer": "attempt.output", "workflow_context": "ctx", "change_of": "ChangeOf",
     "graph_builder": "g", "test_runtime": "rt", "test_clock": "rt.clock", "module": "horsies", "task": "task",
@@ -74,7 +76,8 @@ def outcome_text(call: model_module.Call, model: model_module.Model, language: s
 
 
 def call_form(call: model_module.Call, model: model_module.Model, language: str) -> str:
-    surfaces = sorted({PREFIX.get(s, s) for s in call.surfaces})
+    shown = {s: camel(p) if language == "ts" else p for s, p in PREFIX.items()}
+    surfaces = sorted({shown.get(s, s) for s in call.surfaces})
     name = camel(call.name) if language == "ts" else call.name
     required = [str(i["name"]) for i in call.inputs if "default" not in i]
     optional = [str(i["name"]) for i in call.inputs if "default" in i]

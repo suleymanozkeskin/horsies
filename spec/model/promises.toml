@@ -2013,7 +2013,7 @@ promise = "A retry policy that breaks a field rule is refused when the task is d
 id = "R07p"
 area = "The shared run"
 status = "planned"
-promise = "tx.start writes a held call; rollback writes nothing; call_answer reads it."
+promise = "tx.after_commit.start writes a held call; rollback writes nothing; call_answer reads it."
 
 [[promises]]
 id = "R7"

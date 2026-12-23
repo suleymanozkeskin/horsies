@@ -1,9 +1,11 @@
 # horsies API v10: caller transactions (capability rows CTX-*).
 # A failed call leaves the caller transaction able only to roll back, so a call here has no Maybe: the commit of the
-# caller decides. Inline calls (an unkeyed send, an unkeyed send batch, an unkeyed rerun, on the horsies database)
-# give ...OnCommit: the run exists if and only if the caller transaction commits. Held calls (every other call, and
-# every call on an app database) give ...Held: horsies applies them after the commit, and app.call_answer(call)
-# reads the answer of the apply ([[held_answer]] below).
+# caller decides. The transaction has no verb of its own. Its two objects say when a call takes effect:
+# - `now` (the horsies database only): an unkeyed send, an unkeyed send batch and an unkeyed rerun. The call is written
+#   in the caller transaction and gives ...OnCommit: the run exists if and only if the caller transaction commits.
+# - `after_commit`: every held call, and every call on an app database. The call gives ...Held: horsies applies it
+#   after the commit, and app.call_answer(call) reads the answer of the apply ([[held_answer]] below). The apply can
+#   refuse the call.
 # A held call names the held fact per verb and carries the pre-assigned run, so a handler can answer with the run id
 # at once.
 # A call is identified by its pre-assigned run id: two calls with the same run id are the same call by definition.
@@ -63,9 +65,36 @@ blocking = true
 returns = "the driver connection of the caller transaction"
 
 [[call]]
-id = "caller_transaction.send"
-capability = ["CTX-2"]
+id = "caller_transaction.now"
+capability = ["CTX-1"]
 surfaces = ["caller_transaction"]
+name = "now"
+family = "value"
+blocking = true
+returns = "CallsNow: the calls that are written in the caller transaction"
+
+[[call]]
+id = "caller_transaction.after_commit"
+capability = ["CTX-1"]
+surfaces = ["caller_transaction"]
+name = "after_commit"
+family = "value"
+blocking = true
+returns = "CallsAfterCommit: the held calls, which horsies applies after the commit"
+
+[[call]]
+id = "outbox_transaction.after_commit"
+capability = ["CTX-1", "CTX-10"]
+surfaces = ["outbox_transaction"]
+name = "after_commit"
+family = "value"
+blocking = true
+returns = "OutboxCallsAfterCommit: every call of an app database, which horsies applies after the commit"
+
+[[call]]
+id = "calls_now.send"
+capability = ["CTX-2"]
+surfaces = ["calls_now"]
 name = "send"
 family = "write"
 blocking = true
@@ -74,9 +103,9 @@ outcomes = ["SentOnCommit", { name = "NotSent", reasons = ["CallerTransactionFai
 codes = ["tx_send"]
 
 [[call]]
-id = "caller_transaction.send_keyed"
+id = "calls_after_commit.send_keyed"
 capability = ["CTX-3"]
-surfaces = ["caller_transaction"]
+surfaces = ["calls_after_commit"]
 name = "send_keyed"
 family = "write"
 blocking = true
@@ -86,9 +115,9 @@ held_answer = "send_keyed"
 codes = ["tx_send_keyed"]
 
 [[call]]
-id = "caller_transaction.send_batch"
+id = "calls_now.send_batch"
 capability = ["CTX-7"]
-surfaces = ["caller_transaction"]
+surfaces = ["calls_now"]
 name = "send_batch"
 family = "write"
 blocking = true
@@ -97,9 +126,9 @@ outcomes = ["BatchSentOnCommit", { name = "NotSent", reasons = ["BatchItemRefuse
 codes = ["tx_send_batch"]
 
 [[call]]
-id = "caller_transaction.send_batch_keyed"
+id = "calls_after_commit.send_batch_keyed"
 capability = ["CTX-7"]
-surfaces = ["caller_transaction"]
+surfaces = ["calls_after_commit"]
 name = "send_batch_keyed"
 family = "write"
 blocking = true
@@ -109,9 +138,9 @@ held_answer = "send_batch_keyed"
 codes = ["tx_send_batch_keyed"]
 
 [[call]]
-id = "caller_transaction.start"
+id = "calls_after_commit.start"
 capability = ["CTX-4"]
-surfaces = ["caller_transaction"]
+surfaces = ["calls_after_commit"]
 name = "start"
 family = "write"
 targets = ["durable", "graph"]
@@ -122,9 +151,9 @@ held_answer = "start"
 codes = ["tx_start"]
 
 [[call]]
-id = "caller_transaction.start_keyed"
+id = "calls_after_commit.start_keyed"
 capability = ["CTX-4"]
-surfaces = ["caller_transaction"]
+surfaces = ["calls_after_commit"]
 name = "start_keyed"
 family = "write"
 targets = ["durable", "graph"]
@@ -135,9 +164,9 @@ held_answer = "start_keyed"
 codes = ["tx_start_keyed"]
 
 [[call]]
-id = "caller_transaction.start_batch"
+id = "calls_after_commit.start_batch"
 capability = ["CTX-7"]
-surfaces = ["caller_transaction"]
+surfaces = ["calls_after_commit"]
 name = "start_batch"
 family = "write"
 targets = ["durable", "graph"]
@@ -148,9 +177,9 @@ held_answer = "start_batch"
 codes = ["tx_start_batch"]
 
 [[call]]
-id = "caller_transaction.start_batch_keyed"
+id = "calls_after_commit.start_batch_keyed"
 capability = ["CTX-7"]
-surfaces = ["caller_transaction"]
+surfaces = ["calls_after_commit"]
 name = "start_batch_keyed"
 family = "write"
 targets = ["durable", "graph"]
@@ -161,9 +190,9 @@ held_answer = "start_batch_keyed"
 codes = ["tx_start_batch"]
 
 [[call]]
-id = "caller_transaction.signal"
+id = "calls_after_commit.signal"
 capability = ["CTX-5"]
-surfaces = ["caller_transaction"]
+surfaces = ["calls_after_commit"]
 name = "signal"
 family = "write"
 targets = ["workflow"]
@@ -174,9 +203,9 @@ held_answer = "signal"
 codes = ["tx_signal"]
 
 [[call]]
-id = "caller_transaction.signal_or_start"
+id = "calls_after_commit.signal_or_start"
 capability = ["CTX-5"]
-surfaces = ["caller_transaction"]
+surfaces = ["calls_after_commit"]
 name = "signal_or_start"
 family = "write"
 targets = ["durable", "graph"]
@@ -187,9 +216,9 @@ held_answer = "signal_or_start"
 codes = ["tx_signal_or_start"]
 
 [[call]]
-id = "caller_transaction.rerun.task"
+id = "calls_now.rerun.task"
 capability = ["CTX-6"]
-surfaces = ["caller_transaction"]
+surfaces = ["calls_now"]
 name = "rerun"
 family = "write"
 targets = ["task"]
@@ -199,9 +228,9 @@ outcomes = ["RerunOnCommit", { name = "NotRerun", reasons = ["RerunRefusedSource
 codes = ["tx_rerun"]
 
 [[call]]
-id = "caller_transaction.rerun.workflow"
+id = "calls_now.rerun.workflow"
 capability = ["CTX-6"]
-surfaces = ["caller_transaction"]
+surfaces = ["calls_now"]
 name = "rerun"
 family = "write"
 targets = ["durable", "graph"]
@@ -211,9 +240,9 @@ outcomes = ["RerunOnCommit", { name = "NotRerun", reasons = ["RerunRefusedSource
 codes = ["tx_rerun"]
 
 [[call]]
-id = "caller_transaction.rerun_keyed"
+id = "calls_after_commit.rerun_keyed"
 capability = ["CTX-6"]
-surfaces = ["caller_transaction"]
+surfaces = ["calls_after_commit"]
 name = "rerun_keyed"
 family = "write"
 targets = ["task", "durable", "graph"]
@@ -226,9 +255,9 @@ codes = ["tx_rerun_keyed"]
 # On a separate app database every call is held: it writes one outbox row in the caller transaction.
 
 [[call]]
-id = "outbox_transaction.send"
+id = "outbox_calls_after_commit.send"
 capability = ["CTX-2", "CTX-10"]
-surfaces = ["outbox_transaction"]
+surfaces = ["outbox_calls_after_commit"]
 name = "send"
 family = "write"
 blocking = true
@@ -238,9 +267,9 @@ held_answer = "send"
 codes = ["outbox_call"]
 
 [[call]]
-id = "outbox_transaction.send_keyed"
+id = "outbox_calls_after_commit.send_keyed"
 capability = ["CTX-3", "CTX-10"]
-surfaces = ["outbox_transaction"]
+surfaces = ["outbox_calls_after_commit"]
 name = "send_keyed"
 family = "write"
 blocking = true
@@ -250,9 +279,9 @@ held_answer = "send_keyed"
 codes = ["outbox_call"]
 
 [[call]]
-id = "outbox_transaction.send_batch"
+id = "outbox_calls_after_commit.send_batch"
 capability = ["CTX-7", "CTX-10"]
-surfaces = ["outbox_transaction"]
+surfaces = ["outbox_calls_after_commit"]
 name = "send_batch"
 family = "write"
 blocking = true
@@ -262,9 +291,9 @@ held_answer = "send_batch"
 codes = ["outbox_call"]
 
 [[call]]
-id = "outbox_transaction.send_batch_keyed"
+id = "outbox_calls_after_commit.send_batch_keyed"
 capability = ["CTX-7", "CTX-10"]
-surfaces = ["outbox_transaction"]
+surfaces = ["outbox_calls_after_commit"]
 name = "send_batch_keyed"
 family = "write"
 blocking = true
@@ -274,9 +303,9 @@ held_answer = "send_batch_keyed"
 codes = ["outbox_call"]
 
 [[call]]
-id = "outbox_transaction.start"
+id = "outbox_calls_after_commit.start"
 capability = ["CTX-4", "CTX-10"]
-surfaces = ["outbox_transaction"]
+surfaces = ["outbox_calls_after_commit"]
 name = "start"
 family = "write"
 targets = ["durable", "graph"]
@@ -287,9 +316,9 @@ held_answer = "start"
 codes = ["outbox_call"]
 
 [[call]]
-id = "outbox_transaction.start_keyed"
+id = "outbox_calls_after_commit.start_keyed"
 capability = ["CTX-4", "CTX-10"]
-surfaces = ["outbox_transaction"]
+surfaces = ["outbox_calls_after_commit"]
 name = "start_keyed"
 family = "write"
 targets = ["durable", "graph"]
@@ -300,9 +329,9 @@ held_answer = "start_keyed"
 codes = ["outbox_call"]
 
 [[call]]
-id = "outbox_transaction.start_batch"
+id = "outbox_calls_after_commit.start_batch"
 capability = ["CTX-7", "CTX-10"]
-surfaces = ["outbox_transaction"]
+surfaces = ["outbox_calls_after_commit"]
 name = "start_batch"
 family = "write"
 targets = ["durable", "graph"]
@@ -313,9 +342,9 @@ held_answer = "start_batch"
 codes = ["outbox_call"]
 
 [[call]]
-id = "outbox_transaction.start_batch_keyed"
+id = "outbox_calls_after_commit.start_batch_keyed"
 capability = ["CTX-7", "CTX-10"]
-surfaces = ["outbox_transaction"]
+surfaces = ["outbox_calls_after_commit"]
 name = "start_batch_keyed"
 family = "write"
 targets = ["durable", "graph"]
@@ -326,9 +355,9 @@ held_answer = "start_batch_keyed"
 codes = ["outbox_call"]
 
 [[call]]
-id = "outbox_transaction.signal"
+id = "outbox_calls_after_commit.signal"
 capability = ["CTX-5", "CTX-10"]
-surfaces = ["outbox_transaction"]
+surfaces = ["outbox_calls_after_commit"]
 name = "signal"
 family = "write"
 targets = ["workflow"]
@@ -339,9 +368,9 @@ held_answer = "signal"
 codes = ["outbox_call"]
 
 [[call]]
-id = "outbox_transaction.signal_or_start"
+id = "outbox_calls_after_commit.signal_or_start"
 capability = ["CTX-5", "CTX-10"]
-surfaces = ["outbox_transaction"]
+surfaces = ["outbox_calls_after_commit"]
 name = "signal_or_start"
 family = "write"
 targets = ["durable", "graph"]
@@ -352,9 +381,9 @@ held_answer = "signal_or_start"
 codes = ["outbox_call"]
 
 [[call]]
-id = "outbox_transaction.rerun"
+id = "outbox_calls_after_commit.rerun"
 capability = ["CTX-6", "CTX-10"]
-surfaces = ["outbox_transaction"]
+surfaces = ["outbox_calls_after_commit"]
 name = "rerun"
 family = "write"
 targets = ["task", "durable", "graph"]
@@ -365,9 +394,9 @@ held_answer = "rerun"
 codes = ["outbox_call"]
 
 [[call]]
-id = "outbox_transaction.rerun_keyed"
+id = "outbox_calls_after_commit.rerun_keyed"
 capability = ["CTX-6", "CTX-10"]
-surfaces = ["outbox_transaction"]
+surfaces = ["outbox_calls_after_commit"]
 name = "rerun_keyed"
 family = "write"
 targets = ["task", "durable", "graph"]

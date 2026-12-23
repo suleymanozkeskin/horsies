@@ -546,31 +546,41 @@ class KeyedStartItem[In]:
     def _input(self) -> In: ...
 
 @final
-class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
-    """Calls written in an open caller transaction on the horsies database. A failed call leaves the transaction able
-    only to roll back; the commit of the caller decides, so there is no `Maybe...`. An unkeyed send, an unkeyed send
-    batch and an unkeyed rerun are written in the transaction (`...OnCommit`); every other call is held and horsies
-    applies it after the commit (`...Held`). Usable as an async context manager; it never commits or rolls back."""
-    @property
-    def connection(self) -> C:
-        """The driver connection, for the SQL of the application in this transaction."""
-    async def __aenter__(self) -> Self: ...
-    async def __aexit__(
-        self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
-    ) -> None: ...
+class AsyncCallsNow:
+    """`tx.now`: the calls that horsies writes in the caller transaction (`...OnCommit`). The run exists if and only if
+    the transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies
+    can write there; every other call is in `tx.after_commit`."""
     async def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> TxSendOutcome[TaskRunRef[In, T, E]]: ...
+    async def send_batch[In, T, E](
+        self, task: Task[In, T, E], items: Sequence[SendItem[In]]
+    ) -> TxSendBatchOutcome[TaskRunRef[In, T, E]]: ...
+    @overload
+    async def rerun[In, T, E](
+        self, source: TaskRunRef[In, T, E], *, reason: str
+    ) -> TxTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
+    @overload
+    async def rerun[In, T, E](
+        self, source: DurableRunRef[In, T, E], *, reason: str
+    ) -> TxWorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
+    @overload
+    async def rerun[In, T](
+        self, source: GraphRunRef[In, T], *, reason: str
+    ) -> TxWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
+
+@final
+class AsyncCallsAfterCommit:
+    """`tx.after_commit`: the held calls (`...Held`). The transaction stores the call, and horsies applies it after the
+    commit. The apply can refuse the call when the transaction has already committed: `app.call_answer(held.call)` reads
+    its answer. A rollback leaves no call."""
     async def send_keyed[In, T, E](
         self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
         queue: Queue | None = None,
     ) -> TxSendKeyedOutcome[TaskRunRef[In, T, E]]: ...
-    async def send_batch[In, T, E](
-        self, task: Task[In, T, E], items: Sequence[SendItem[In]]
-    ) -> TxSendBatchOutcome[TaskRunRef[In, T, E]]: ...
     async def send_batch_keyed[In, T, E](
         self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]
     ) -> TxSendBatchKeyedOutcome[TaskRunRef[In, T, E]]: ...
@@ -635,18 +645,6 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
         match_key: str | None = None, dedup_key: str | None = None,
     ) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
     @overload
-    async def rerun[In, T, E](
-        self, source: TaskRunRef[In, T, E], *, reason: str
-    ) -> TxTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
-    @overload
-    async def rerun[In, T, E](
-        self, source: DurableRunRef[In, T, E], *, reason: str
-    ) -> TxWorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
-    @overload
-    async def rerun[In, T](
-        self, source: GraphRunRef[In, T], *, reason: str
-    ) -> TxWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
-    @overload
     async def rerun_keyed[In, T, E](
         self, source: TaskRunRef[In, T, E], *, reason: str, key: Once
     ) -> TxRerunKeyedOutcome[TaskRunRef[In, T, E]]: ...
@@ -660,15 +658,30 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
     ) -> TxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
 
 @final
-class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
-    """Calls written in an open caller transaction on a separate app database. Every call writes one outbox row and is
-    held (`...Held`); horsies applies it on the horsies database after the commit."""
+class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
+    """An open caller transaction on the horsies database. Its two objects say when a call takes effect: `now` writes the
+    call in the transaction, and `after_commit` holds the call, which horsies applies after the commit. A failed call
+    leaves the transaction able only to roll back; the commit of the caller decides, so there is no `Maybe...`. Usable as
+    an async context manager; it never commits or rolls back."""
     @property
-    def connection(self) -> C: ...
+    def connection(self) -> C:
+        """The driver connection, for the SQL of the application in this transaction."""
+    @property
+    def now(self) -> AsyncCallsNow:
+        """The calls that are written in this transaction: `send`, `send_batch` and `rerun`."""
+    @property
+    def after_commit(self) -> AsyncCallsAfterCommit:
+        """The calls that horsies applies after this transaction commits: every keyed call, start and signal."""
     async def __aenter__(self) -> Self: ...
     async def __aexit__(
         self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
     ) -> None: ...
+
+@final
+class AsyncOutboxCallsAfterCommit:
+    """`tx.after_commit` of a transaction on an app database: every call writes one outbox row and is held (`...Held`).
+    horsies applies it on the horsies database after the commit. The apply can refuse the call:
+    `app.call_answer(held.call)` reads its answer."""
     async def send[In, T, E](
         self, task: Task[In, T, E], input: In, *, deadline: Deadline | None = None,
         delay: timedelta | datetime | None = None, priority: int | None = None, retention: Retention | None = None,
@@ -765,6 +778,20 @@ class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
     async def rerun_keyed[In, T](
         self, source: GraphRunRef[In, T], *, reason: str, key: Once
     ) -> OutboxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
+
+@final
+class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
+    """An open caller transaction on a separate app database. It has only `after_commit`: no call can be a part of the
+    commit of another database. Usable as an async context manager; it never commits or rolls back."""
+    @property
+    def connection(self) -> C: ...
+    @property
+    def after_commit(self) -> AsyncOutboxCallsAfterCommit:
+        """The calls that horsies applies after this transaction commits."""
+    async def __aenter__(self) -> Self: ...
+    async def __aexit__(
+        self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None
+    ) -> None: ...
 
 # --- Lists, sub-surfaces and operations
 

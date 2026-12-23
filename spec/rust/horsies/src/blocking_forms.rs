@@ -42,15 +42,31 @@ impl CallerConnection for StepConnection {
     }
 }
 
-/// The caller's own transaction on the horsies database (blocking). The same inline and held rules as
-/// [`crate::CallerTransaction`]; no `Drop`.
+/// The caller's own transaction on the horsies database (blocking), as [`crate::CallerTransaction`]: `now()` writes a call
+/// in the transaction, `after_commit()` holds it. No `Drop`.
 pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
     connection: &'c mut C,
 }
 
-/// The caller's own transaction on a separate app database (blocking). Every call is held.
+/// The caller's own transaction on a separate app database (blocking), as [`crate::OutboxTransaction`]: it has only
+/// `after_commit()`.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
     connection: &'c mut C,
+}
+
+/// `tx.now()` (blocking): the calls that are written in the transaction, as [`crate::CallsNow`].
+pub struct CallsNow<'t, C: CallerConnection = StepConnection> {
+    connection: &'t mut C,
+}
+
+/// `tx.after_commit()` (blocking): the held calls, as [`crate::CallsAfterCommit`].
+pub struct CallsAfterCommit<'t, C: CallerConnection = StepConnection> {
+    connection: &'t mut C,
+}
+
+/// `tx.after_commit()` of a transaction on an app database (blocking), as [`crate::OutboxCallsAfterCommit`].
+pub struct OutboxCallsAfterCommit<'t, C: CallerConnection> {
+    connection: &'t mut C,
 }
 
 /// Schedules at run time (blocking).
@@ -123,12 +139,40 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     pub fn connection(&mut self) -> &mut C {
         self.connection
     }
+    /// The calls that are written in this transaction: `send`, `send_batch` and `rerun`.
+    pub fn now(&mut self) -> CallsNow<'_, C> {
+        unimplemented!("API design crate")
+    }
+    /// The calls that horsies applies after this transaction commits: every keyed call, start and signal.
+    pub fn after_commit(&mut self) -> CallsAfterCommit<'_, C> {
+        unimplemented!("API design crate")
+    }
+}
+
+impl<'t, C: CallerConnection> CallsNow<'t, C> {
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
         unimplemented!("API design crate")
     }
+    /// 1 to 1,000 unkeyed sends.
+    pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        calls: Vec<TaskCall<In, T, E>>,
+    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
+        unimplemented!("API design crate")
+    }
+    pub fn rerun<R: RunRef>(
+        &mut self,
+        source: &R,
+        reason: &str,
+    ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
+        unimplemented!("API design crate")
+    }
+}
+
+impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
@@ -139,14 +183,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     > {
         unimplemented!("API design crate")
     }
-    /// 1 to 1,000 unkeyed sends, written in the transaction.
-    pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
-        &mut self,
-        calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
-        unimplemented!("API design crate")
-    }
-    /// 1 to 1,000 keyed sends, held.
+    /// 1 to 1,000 keyed sends.
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
@@ -182,7 +219,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     {
         unimplemented!("API design crate")
     }
-    /// Held: the signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
+    /// The signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
     /// the commit.
     pub fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
@@ -199,15 +236,6 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
         unimplemented!("API design crate")
     }
-    /// An unkeyed rerun, written in the transaction.
-    pub fn rerun<R: RunRef>(
-        &mut self,
-        source: &R,
-        reason: &str,
-    ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
-        unimplemented!("API design crate")
-    }
-    /// A keyed rerun, held.
     pub fn rerun_keyed<R: RunRef>(
         &mut self,
         source: &R,
@@ -223,6 +251,13 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     pub fn connection(&mut self) -> &mut C {
         self.connection
     }
+    /// The calls that horsies applies after this transaction commits.
+    pub fn after_commit(&mut self) -> OutboxCallsAfterCommit<'_, C> {
+        unimplemented!("API design crate")
+    }
+}
+
+impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,

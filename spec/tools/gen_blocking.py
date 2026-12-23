@@ -18,7 +18,10 @@ PACKAGE = Path(__file__).resolve().parent.parent / "python" / "horsies"
 TARGET = PACKAGE / "_blocking.pyi"
 # async class -> blocking class, in output order, with the module that holds the async class.
 CLASSES = (
+    ("_app.pyi", "AsyncCallsNow", "CallsNow"),
+    ("_app.pyi", "AsyncCallsAfterCommit", "CallsAfterCommit"),
     ("_app.pyi", "AsyncCallerTransaction", "CallerTransaction"),
+    ("_app.pyi", "AsyncOutboxCallsAfterCommit", "OutboxCallsAfterCommit"),
     ("_app.pyi", "AsyncOutboxTransaction", "OutboxTransaction"),
     ("_app.pyi", "AsyncSchedules", "Schedules"),
     ("_app.pyi", "AsyncQueues", "Queues"),
@@ -71,7 +74,7 @@ def to_blocking(block: str) -> str:
     out = out.replace("async def ", "def ")
     for async_name, name in RENAMES.items():
         out = re.sub(rf"\b{async_name}\b", name, out)
-    out = out.replace("as an async context manager", "as a context manager").replace("`async with app:`", "`with app:`")
+    out = out.replace("an async context manager", "a context manager").replace("`async with app:`", "`with app:`")
     out = out.replace("The async horsies client.", "The blocking horsies client.")
     out = out.replace("an `async def` task body", "a `def` task body").replace("an `async def` durable body",
                                                                             "a `def` durable body")

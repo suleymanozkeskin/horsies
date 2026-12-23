@@ -873,12 +873,12 @@ impl CallerConnection for StepConnection {
     }
 }
 
-/// The caller's own transaction on the horsies database. An unkeyed send, an unkeyed send batch and an unkeyed rerun
-/// are written in it (`…OnCommit`: the run exists if and only if it commits); every other call is held (`…Held`:
-/// horsies applies it after the commit, and `call_answer` reads the apply). There is no `Maybe…`: the caller's commit
-/// decides. A failed call leaves the transaction able only to roll back (horsies runs a statement that fails on
-/// purpose), so the row and the run are stored together, or not at all. It has no `Drop`: the caller's driver
-/// transaction commits or rolls back, and the borrow ends at the last call.
+/// The caller's own transaction on the horsies database. Its two objects say when a call takes effect:
+/// [`now`](CallerTransaction::now) writes the call in the transaction, and
+/// [`after_commit`](CallerTransaction::after_commit) holds the call, which horsies applies after the commit. There is no
+/// `Maybe…`: the caller's commit decides. A failed call leaves the transaction able only to roll back (horsies runs a
+/// statement that fails on purpose), so the row and the run are stored together, or not at all. It has no `Drop`: the
+/// caller's driver transaction commits or rolls back, and the borrow ends at the last call.
 pub struct CallerTransaction<'c, C: CallerConnection = StepConnection> {
     connection: &'c mut C,
 }
@@ -888,12 +888,54 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     pub fn connection(&mut self) -> &mut C {
         self.connection
     }
+    /// The calls that are written in this transaction: `send`, `send_batch` and `rerun`.
+    pub fn now(&mut self) -> CallsNow<'_, C> {
+        unimplemented!("API design crate")
+    }
+    /// The calls that horsies applies after this transaction commits: every keyed call, start and signal.
+    pub fn after_commit(&mut self) -> CallsAfterCommit<'_, C> {
+        unimplemented!("API design crate")
+    }
+}
+
+/// `tx.now()`: the calls that horsies writes in the caller's transaction (`…OnCommit`). The run exists if and only if the
+/// transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies can
+/// write there; every other call is in `tx.after_commit()`.
+pub struct CallsNow<'t, C: CallerConnection = StepConnection> {
+    connection: &'t mut C,
+}
+
+impl<'t, C: CallerConnection> CallsNow<'t, C> {
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
     ) -> Result<SentOnCommit<TaskRunRef<In, T, E>>, TransactionSendReason> {
         unimplemented!("API design crate")
     }
+    /// 1 to 1,000 unkeyed sends.
+    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
+        &mut self,
+        calls: Vec<TaskCall<In, T, E>>,
+    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
+        unimplemented!("API design crate")
+    }
+    pub async fn rerun<R: RunRef>(
+        &mut self,
+        source: &R,
+        reason: &str,
+    ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
+        unimplemented!("API design crate")
+    }
+}
+
+/// `tx.after_commit()`: the held calls (`…Held`). The transaction stores the call, and horsies applies it after the commit.
+/// The apply can refuse the call when the transaction has already committed: `call_answer` reads its answer. A rollback
+/// leaves no call.
+pub struct CallsAfterCommit<'t, C: CallerConnection = StepConnection> {
+    connection: &'t mut C,
+}
+
+impl<'t, C: CallerConnection> CallsAfterCommit<'t, C> {
     pub async fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
@@ -904,14 +946,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     > {
         unimplemented!("API design crate")
     }
-    /// 1 to 1,000 unkeyed sends, written in the transaction.
-    pub async fn send_batch<In: Value, T: Value, E: HorsiesError>(
-        &mut self,
-        calls: Vec<TaskCall<In, T, E>>,
-    ) -> Result<BatchSentOnCommit<TaskRunRef<In, T, E>>, TransactionBatchSendReason> {
-        unimplemented!("API design crate")
-    }
-    /// 1 to 1,000 keyed sends, held.
+    /// 1 to 1,000 keyed sends.
     pub async fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
@@ -947,7 +982,7 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     {
         unimplemented!("API design crate")
     }
-    /// Held: the signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
+    /// The signal finds its run at the apply, so a signal to a run that this transaction starts arrives after
     /// the commit.
     pub async fn signal<W: WorkflowRef, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
@@ -964,15 +999,6 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     ) -> Result<SignalOrStartHeld<S::Run, R>, TransactionSignalOrStartReason> {
         unimplemented!("API design crate")
     }
-    /// An unkeyed rerun, written in the transaction.
-    pub async fn rerun<R: RunRef>(
-        &mut self,
-        source: &R,
-        reason: &str,
-    ) -> Result<RerunOnCommit<R>, R::TransactionRerunReason> {
-        unimplemented!("API design crate")
-    }
-    /// A keyed rerun, held.
     pub async fn rerun_keyed<R: RunRef>(
         &mut self,
         source: &R,
@@ -983,8 +1009,9 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
     }
 }
 
-/// The caller's own transaction on a separate [`AppDatabase`] (`transaction_in`). Every call writes one outbox row
-/// and is held: horsies relays it after the commit. Nothing is written when the caller rolls back.
+/// The caller's own transaction on a separate [`AppDatabase`] (`transaction_in`). It has only
+/// [`after_commit`](OutboxTransaction::after_commit): no call can be a part of the commit of another database. Nothing is
+/// written when the caller rolls back.
 pub struct OutboxTransaction<'c, C: CallerConnection> {
     connection: &'c mut C,
 }
@@ -994,6 +1021,19 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
     pub fn connection(&mut self) -> &mut C {
         self.connection
     }
+    /// The calls that horsies applies after this transaction commits.
+    pub fn after_commit(&mut self) -> OutboxCallsAfterCommit<'_, C> {
+        unimplemented!("API design crate")
+    }
+}
+
+/// `tx.after_commit()` of a transaction on an app database: every call writes one outbox row and is held (`…Held`). horsies
+/// applies it on the horsies database after the commit. The apply can refuse the call: `call_answer` reads its answer.
+pub struct OutboxCallsAfterCommit<'t, C: CallerConnection> {
+    connection: &'t mut C,
+}
+
+impl<'t, C: CallerConnection> OutboxCallsAfterCommit<'t, C> {
     pub async fn send<In: Value, T: Value, E: HorsiesError>(
         &mut self,
         call: TaskCall<In, T, E>,
