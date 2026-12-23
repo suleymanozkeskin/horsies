@@ -16,7 +16,9 @@ use std::time::Duration;
 use tokio_postgres::Client;
 use uuid::Uuid;
 
-use super::{planned_stripes, InUse, PermitCap, StripePermits};
+use super::{
+    count_running_sql, planned_stripes, InUse, PermitCap, PoolOwner, QueueTable, StripePermits,
+};
 use crate::broker::claims::{
     claim_attempts, release_attempt, ClaimAttemptsRequest, ClaimLimit, ClaimRouteInput,
     ClaimedAttempt, ReleaseAttemptOutcome, SkippedTaskNameIds,
@@ -32,6 +34,7 @@ use crate::broker::registries::{
 use crate::broker::terminalization::{end_task_run_batch, EndBatchOptions, EndTaskRunItem};
 use crate::core::history::enqueue::{prepare_task_send, PrepareSendConfig, TaskSendItem};
 use crate::core::lifecycle::AttemptFence;
+use crate::test_support::queue_plans::{fill_wake_up_queue, plan_in_a_core_session, reads_index};
 use crate::test_support::task_send_fixture::TaskSendFixture;
 use crate::worker::recovery::{reap_unreaped_workers, ReapWorkersOptions};
 
@@ -654,4 +657,22 @@ fn a_plan_with_no_permit_in_use_is_the_even_share_of_the_limit() {
     };
     let even = BTreeMap::from([(1, share(3)), (2, share(2)), (3, share(2))]);
     assert_eq!(planned_stripes(cap, &InUse::new()), even);
+}
+
+/// The count for a new pool finds the claimed wake-ups by their index, not in the
+/// whole wake-up queue.
+#[tokio::test]
+async fn the_count_for_a_new_pool_reads_the_claimed_wake_ups_by_their_index() {
+    let fx = TaskSendFixture::new().await;
+    let client = connect(&fx).await;
+    fill_wake_up_queue(&client).await;
+
+    for owner in [PoolOwner::Cluster, PoolOwner::Queue { queue_id: 9001 }] {
+        let sql = count_running_sql(QueueTable::WakeUps, owner);
+        let plan = plan_in_a_core_session(&client, &sql).await;
+        assert!(
+            reads_index(&plan, "horsies_wake_up_queue_claimed_by_worker"),
+            "{plan:#?}"
+        );
+    }
 }
