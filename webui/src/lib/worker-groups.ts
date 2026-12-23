@@ -25,13 +25,14 @@ export function profilesOf(workers: Worker[]): Profile[] {
 export interface ModeSeats {
   execution: ExecutionMode;
   seats: number;
-  /** The seats lie evenly in more than one seat for each of its processes. */
+  /** Its child processes, when each has the same number of seats. */
   split: { processes: number; each: number } | null;
   /** `null`: the reading of the running work failed or is not here. */
   busy: number | null;
 }
 
-const EXECUTIONS = ['ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD'] as const;
+/** The execution modes in the order of every list of the page. */
+export const EXECUTIONS = ['ISOLATED', 'SHARED_ASYNC', 'SHARED_THREAD'] as const;
 
 /** The modes with a seat of `worker`. The number of the seats is of its start,
  * and the busy ones are of the moment of the queues. */
@@ -48,7 +49,7 @@ export function modeSeats({ worker_id, snapshot }: Worker, fleet: Fleet | undefi
     return {
       execution,
       seats: all[execution],
-      split: execution !== 'ISOLATED' && processes > 0 && Number.isInteger(each) ? { processes, each } : null,
+      split: processes > 0 && Number.isInteger(each) ? { processes, each } : null,
       busy: running?.kind === 'READ' ? (running.value.find(work => work.worker_id === worker_id && work.execution === execution)?.busy ?? 0) : null,
     };
   });
@@ -59,6 +60,40 @@ export const seatUse = (modes: readonly ModeSeats[]): { busy: number | null; sea
   busy: modes.reduce<number | null>((sum, { busy }) => (sum === null || busy === null ? null : sum + busy), 0),
   seats: modes.reduce((sum, { seats }) => sum + seats, 0),
 });
+
+/** A live worker that is not draining: only such a worker claims work. */
+export const claims = ({ liveness }: Worker): boolean => liveness.kind === 'live';
+
+/** Whether `worker` told that it serves `queue`. */
+export const serves = ({ snapshot }: Worker, queue: string): boolean => snapshot !== null && snapshot.queues.includes(queue);
+
+/** The workers that claim from `queue`, and their seats of its `modes`. */
+export function servedBy(workers: readonly Worker[], queue: string, modes: ReadonlySet<ExecutionMode>): { workers: number; seats: number } {
+  const own = workers.filter(worker => claims(worker) && serves(worker, queue));
+  const seats = own.flatMap(worker => modeSeats(worker, undefined)).filter(mode => modes.has(mode.execution));
+  return { workers: own.length, seats: seats.reduce((sum, mode) => sum + mode.seats, 0) };
+}
+
+/** The seats of `execution` of a worker that are free in a child process that
+ * takes no new work. */
+const outOfService = ({ snapshot }: Worker, { execution, split }: ModeSeats): number =>
+  (snapshot?.children ?? [])
+    .filter(child => child.mode === execution && child.state !== 'SERVING')
+    .reduce((sum, child) => sum + Math.max((split?.each ?? 1) - child.occupants, 0), 0);
+
+/** The seats of `execution` that can take work now, over the workers that claim.
+ * `free`: `null` while the running work is not read. */
+export function freeSeats(workers: readonly Worker[], fleet: Fleet | undefined, execution: ExecutionMode): { free: number | null; seats: number } {
+  let free: number | null = 0;
+  let seats = 0;
+  for (const worker of workers.filter(claims)) {
+    for (const mode of modeSeats(worker, fleet).filter(each => each.execution === execution)) {
+      seats += mode.seats;
+      free = free === null || mode.busy === null ? null : free + Math.max(mode.seats - mode.busy - outOfService(worker, mode), 0);
+    }
+  }
+  return { free, seats };
+}
 
 /** The workers that stopped or died, the newest end first. */
 export function endedWorkers(workers: Worker[]): { worker: Worker; atMs: number }[] {

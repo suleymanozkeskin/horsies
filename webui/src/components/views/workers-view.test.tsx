@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { cleanup, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { seatsOfChild } from '@/components/views/child-processes';
@@ -7,6 +7,7 @@ import { calledUrls, stubServer, type Answers } from '@/test/render';
 import { renderPage } from '@/test/render-page';
 import { actingMeta, childExits, commandAnswer, fleetNow, noRecentTasks, recentTasks, workerConfiguration, workerFacts, workerLoad } from '@/test/server-views';
 
+const up = workerFacts.workers.filter(({ liveness }) => liveness.kind === 'live' || liveness.kind === 'draining');
 const live = workerFacts.workers.find(worker => worker.liveness.kind === 'live')!;
 
 function show(path: string, changes: Answers = {}) {
@@ -37,6 +38,13 @@ async function send(server: ReturnType<typeof stubServer>, scope: HTMLElement, l
   return String(posted()![0]);
 }
 
+/** A storage for one test: the test environment has none. */
+function storage(): Map<string, string> {
+  const kept = new Map<string, string>();
+  vi.stubGlobal('localStorage', { getItem: (key: string) => kept.get(key) ?? null, setItem: (key: string, value: string) => void kept.set(key, value) });
+  return kept;
+}
+
 afterEach(() => {
   vi.unstubAllGlobals();
 });
@@ -55,11 +63,10 @@ describe('the workers page', () => {
 
   it('names each child process that does not simply serve', async () => {
     show('/workers');
-    const up = workerFacts.workers.filter(({ liveness }) => liveness.kind === 'live' || liveness.kind === 'draining');
     const troubled = up.flatMap(({ snapshot }) => snapshot?.children ?? []).filter(child => child.state !== 'SERVING' || child.stuck > 0);
     expect(troubled.length).toBeGreaterThan(0);
     for (const child of troubled) {
-      expect((await screen.findAllByText(new RegExp(` ${child.pid} (is|has) `))).length).toBeGreaterThan(0);
+      expect((await screen.findAllByText(new RegExp(`^(isolated|async|thread) ${child.pid}: `))).length).toBeGreaterThan(0);
     }
   });
 
@@ -68,7 +75,47 @@ describe('the workers page', () => {
     const [modes] = await screen.findAllByRole('list', { name: 'Seats by mode' });
     await waitFor(() => expect(modes?.textContent).toMatch(/\d+ \/ \d+/));
     const [profile] = screen.getAllByRole('heading', { name: /seats busy/ });
-    expect(profile?.textContent).toMatch(/\d+ of \d+ seats busy$/);
+    expect(profile?.textContent).toMatch(/\d+ workers?, \d+ of \d+ seats busy$/);
+  });
+
+  it('has the due work against the free seats of each mode', async () => {
+    show('/workers');
+    const rows = within(await screen.findByRole('list', { name: 'Due work and free seats by mode' })).getAllByRole('listitem');
+    expect(rows.map(row => row.textContent)).toEqual([
+      expect.stringMatching(/^0isolated\d+of \d+$/),
+      expect.stringMatching(/^≥200,000async\d+of \d+$/),
+      expect.stringMatching(/^0thread\d+of \d+$/),
+    ]);
+  });
+
+  it('lights the modes that serve the selected queue, and shows all again, with no request', async () => {
+    const server = show('/workers');
+    const lights = () => [...document.querySelectorAll('[data-light]')].map(mode => mode.getAttribute('data-light'));
+    const queue = await screen.findByRole('button', { name: 'Light the workers of the queue default' });
+    await screen.findAllByRole('list', { name: 'Seats by mode' });
+    expect(new Set(lights())).toEqual(new Set(['NOTHING_SELECTED']));
+    await waitFor(() => expect(calledUrls(server).filter(url => url.includes('/history'))).toHaveLength(up.filter(({ snapshot }) => snapshot !== null).length));
+    const sent = server.mock.calls.length;
+    fireEvent.click(queue);
+    expect(queue.getAttribute('aria-pressed')).toBe('true');
+    expect(new Set(lights())).toEqual(new Set(['LIT', 'DIM']));
+    fireEvent.click(screen.getByRole('button', { name: 'Show all workers, not only those of default' }));
+    expect(new Set(lights())).toEqual(new Set(['NOTHING_SELECTED']));
+    expect(server.mock.calls).toHaveLength(sent);
+  });
+
+  it('shows one line for each worker in the compact form, reads no load, and keeps the choice', async () => {
+    const kept = storage();
+    show('/workers');
+    await screen.findAllByRole('list', { name: 'Seats by mode' });
+    fireEvent.click(screen.getByRole('radio', { name: 'compact' }));
+    expect(screen.queryByRole('list', { name: 'Seats by mode' })).toBeNull();
+    expect(screen.getAllByRole('listitem', { name: /^Worker \d+$/ })).toHaveLength(up.length);
+    expect(kept.get('horsies-workers-form')).toBe('"compact"');
+    cleanup();
+    const again = show('/workers');
+    expect(await screen.findAllByRole('listitem', { name: /^Worker \d+$/ })).toHaveLength(up.length);
+    expect(calledUrls(again).some(url => url.includes('/history'))).toBe(false);
   });
 
   it('shows the cap of a queue, and what its work waits for', async () => {

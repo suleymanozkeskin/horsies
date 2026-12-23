@@ -148,3 +148,47 @@ export function queueLoads(fleet: Fleet): QueueLoad[] {
     }))
     .sort((a, b) => Number(b.gaps.length > 0) - Number(a.gaps.length > 0) || queueSize(b) - queueSize(a) || a.name.localeCompare(b.name));
 }
+
+/** The due work of one execution mode, over the queues that are not paused. */
+export interface DueOfMode {
+  seat: Count;
+  cap: Count;
+}
+
+const dueCounts = ({ waiting_tasks: tasks, wake_ups: turns }: Fleet, queue: string): Part<(Counted & { execution: ExecutionMode })[]> =>
+  tasks.kind === 'FAILED' || turns.kind === 'FAILED'
+    ? { kind: 'FAILED' }
+    : { kind: 'READ', value: [...tasks.value, ...turns.value.waiting].filter(each => each.queue === queue) };
+
+/** What the due work of `execution` waits for. The caps count a queue and not a
+ * mode, and the reading does not say which work gets the room that a cap has
+ * left: a queue with due work in two modes shares it in proportion. */
+export function dueOfMode(fleet: Fleet, execution: ExecutionMode): DueOfMode {
+  const total: DueOfMode = { seat: NONE, cap: NONE };
+  for (const { name, waits, pausedAt } of queueLoads(fleet)) {
+    const due = dueCounts(fleet, name);
+    if (due.kind === 'FAILED' || waits.seat.kind === 'FAILED' || waits.cap.kind === 'FAILED') {
+      return { seat: { kind: 'FAILED' }, cap: { kind: 'FAILED' } };
+    }
+    const own = sumOf(
+      due.value.filter(each => each.execution === execution),
+      name
+    );
+    const all = waits.seat.count + waits.cap.count;
+    if (pausedAt === null && own.kind === 'READ' && own.count > 0 && all > 0) {
+      const seat = Math.round((waits.seat.count * own.count) / all);
+      total.seat = both(total.seat, { kind: 'READ', count: seat, capped: waits.seat.capped });
+      total.cap = both(total.cap, { kind: 'READ', count: own.count - seat, capped: waits.cap.capped });
+    }
+  }
+  return total;
+}
+
+/** The modes that the tasks and the workflows of `queue` have. */
+export function modesOfQueue(fleet: Fleet, queue: string): ReadonlySet<ExecutionMode> {
+  const due = dueCounts(fleet, queue);
+  const held = fleet.held_tasks.kind === 'READ' ? fleet.held_tasks.value : [];
+  const covered = fleet.coverage.kind === 'READ' ? fleet.coverage.value.classes : [];
+  const classes = [...(due.kind === 'READ' ? due.value : []), ...held, ...covered];
+  return new Set(classes.filter(each => each.queue === queue).map(each => each.execution));
+}
