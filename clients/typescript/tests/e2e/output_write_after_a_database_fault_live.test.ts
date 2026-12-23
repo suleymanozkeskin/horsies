@@ -114,6 +114,14 @@ describe("attempt.output.write", () => {
         try {
           await untilLive(app, worker.stderr);
 
+          // The start of a worker needs the output table too. A completed run shows that the start is over before the lock.
+          const first = await app.send(STREAMS, null);
+
+          assert.ok(first.kind === "SENT", JSON.stringify(first));
+          const firstEnd = await app.wait(first.run, { maxWait: Duration.seconds(60) });
+
+          assert.equal(firstEnd.kind, "COMPLETED", JSON.stringify(firstEnd));
+
           const run = await endSessionsInAnOutputWrite(databaseUrl, async () => {
             const sent = await app.send(STREAMS, null);
 
