@@ -5165,7 +5165,8 @@ export interface DefinitionDefaults {
   readonly used: readonly [UsedDefault, ...UsedDefault[]];
 }
 /** `check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
- * not read (for example a body with no source) and an outcome that a body drops.
+ * not read (for example a body with no source), a target that the check cannot name beside a `waitsOn`, and a stop
+ * request that a body does not ask for.
  * `defaults` lists the defaults that each definition uses (queue, retry, retention, cancel grace), in the order of
  * the definitions; `horsies check` prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`. */
 export interface CheckPassed {

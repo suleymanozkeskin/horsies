@@ -1018,10 +1018,10 @@ impl DefinitionDefaults {
 }
 
 /// `check` passed: the definitions checked and the graph builders run on their check inputs. `findings` lists what does
-/// not block (each with `CheckSeverity::Finding`): a body that the check could not read (for example a body with no
-/// source) and an outcome that a body drops. `defaults` lists the defaults that each definition uses (queue, retry,
-/// retention, cancel grace), in the order of the definitions; `Display` prints them, one line each: `[DEFAULT] queue
-/// (task charge): default (priority 50)`.
+/// not block (each with `CheckSeverity::Finding`): a body that the check could not read to its end, a target that the
+/// check cannot name beside a `.waits_on`, and a stop request that a body does not ask for. `defaults` lists the
+/// defaults that each definition uses (queue, retry, retention, cancel grace), in the order of the definitions;
+/// `Display` prints them, one line each: `[DEFAULT] queue (task charge): default (priority 50)`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct CheckPassed {

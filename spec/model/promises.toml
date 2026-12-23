@@ -764,7 +764,7 @@ promise = "Blocking durable bodies run on thread seats."
 id = "D65p"
 area = "Durable functions"
 status = "planned"
-promise = "A version's step targets are the named call sites plus `waits_on`; a body with an unnameable call site must declare `waits_on` (`WAIT_TARGETS_NOT_DECLARED` at check); a step or child to a target outside the list quarantines the run (`STEP_NOT_IN_DEFINITIONS`) before any step write."
+promise = "A version's step targets are the named call sites of the body or of the graph builder plus `waits_on`; a body or a builder with an unnameable call site must declare `waits_on` (`WAIT_TARGETS_NOT_DECLARED` at check, and the finding `WAIT_TARGET_NOT_NAMED` for each such call beside a `waits_on`); a step or child to a target outside the list quarantines the run (`STEP_NOT_IN_DEFINITIONS`) before any step write."
 
 [[promises]]
 id = "D66p"

@@ -490,7 +490,8 @@ class DefinitionDefaults:
 @dataclass(frozen=True)
 class CheckPassed:
     """`check` found no problem that blocks a start. `findings` lists what does not block: a body that the check could
-    not read (for example a body with no source) and an outcome that a body drops. `defaults` lists the defaults that
+    not read (for example a body with no source), an outcome that a body drops, a target that the check cannot name
+    beside a `waits_on`, and a stop request that a body does not ask for. `defaults` lists the defaults that
     each definition uses (queue, retry, retention, cancel grace), in the order of the definitions; `horsies check`
     prints one line for each: `[DEFAULT] queue (task charge): default (priority 50)`.
     """
