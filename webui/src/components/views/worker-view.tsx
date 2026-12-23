@@ -8,7 +8,7 @@ import { Link, useNavigate, useParams } from '@tanstack/react-router';
 
 import { Hint } from '@/components/ui/hint';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { ChildProcesses, SEATS_KEY } from '@/components/views/child-processes';
+import { ChildProcesses, SEATS_KEY, SeatsAge } from '@/components/views/child-processes';
 import { CommandButton, Effect } from '@/components/views/command-button';
 import { NoRows, ReadPart } from '@/components/views/read-states';
 import { RunName, type RunToOpen } from '@/components/views/run-trail';
@@ -137,7 +137,12 @@ function Snapshot({ worker }: { worker: Worker }): ReactNode {
   return (
     <section className="flex flex-col gap-2" aria-label="Seats">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">Child processes</h2>
+        <h2 className="text-sm font-semibold">
+          Child processes
+          <span className="font-normal text-muted-foreground tabular-nums">
+            <SeatsAge snapshots={[snapshot.snapshot_at]} />
+          </span>
+        </h2>
         <Key items={SEATS_KEY} />
       </div>
       <ChildProcesses snapshot={snapshot} />

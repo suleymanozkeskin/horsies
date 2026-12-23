@@ -1,4 +1,5 @@
-import type { QuarantineReason } from '@/types/api';
+import { kindWords } from '@/lib/run-timeline';
+import type { CodeAtStep, QuarantineReason } from '@/types/api';
 
 /** Why a run is quarantined, in words. */
 export const QUARANTINE_WORDS: Record<QuarantineReason, string> = {
@@ -21,3 +22,33 @@ export const QUARANTINE_WORDS: Record<QuarantineReason, string> = {
   NEW_SEGMENT_DROPS_BUFFERED_SIGNAL: 'the version of the new segment does not accept a waiting signal',
   NEW_SEGMENT_CHANGES_RUN_LIMIT: 'the version of the new segment has another run limit',
 };
+
+/** What the code does now at a step, as the two lines of a card. */
+export interface CodeWords {
+  kind: string;
+  subject: string;
+}
+
+function callSubject({ name, version, stopped_steps, stopped_step_count }: Extract<CodeAtStep, { does: 'MAKES_CALL' }>): string {
+  if (name !== null) {
+    return version === null ? name : `${name} v${version}`;
+  }
+  if (stopped_step_count === 0) {
+    return '';
+  }
+  const more = stopped_step_count - stopped_steps.length;
+  return `${stopped_step_count === 1 ? 'step' : 'steps'} ${stopped_steps.join(', ')}${more > 0 ? ` and ${more} more` : ''}`;
+}
+
+export function codeWords(code: CodeAtStep, reason: QuarantineReason): CodeWords {
+  switch (code.does) {
+    case 'MAKES_CALL': {
+      const kind = kindWords(code.kind);
+      return { kind: reason === 'STEP_INPUT_CHANGED' ? `${kind}, another input` : kind, subject: callSubject(code) };
+    }
+    case 'RETURNED':
+      return { kind: 'no call', subject: 'returned' };
+    case 'LEFT_NO_RECORD':
+      return { kind: 'left no record', subject: code.call };
+  }
+}
