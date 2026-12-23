@@ -397,12 +397,15 @@ mod tests {
     /// PostgreSQL refuses the character in each statement that stores the
     /// reason, so the call is refused before it.
     #[test]
-    fn a_reason_with_the_character_nul_is_a_malformed_text_of_the_reason() {
+    fn a_reason_with_the_character_nul_is_refused_with_its_own_code() {
         let refused = OperatorReason::new("import failed: \0".to_owned()).expect_err("a NUL");
-        assert_eq!(refused, OperatorReasonRefused::HoldsNul { at: 15 });
+        assert_eq!(
+            refused,
+            OperatorReasonRefused::HasNul(TextHasNul { offset: 15 })
+        );
         assert_eq!(
             refused.invalid_call(),
-            (InvalidCallCode::TextFormMalformed, CallField::Reason)
+            (InvalidCallCode::TextHasNul, CallField::Reason)
         );
     }
 
