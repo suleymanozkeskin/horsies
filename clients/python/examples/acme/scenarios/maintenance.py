@@ -1,42 +1,44 @@
 # clients/python/examples/acme/scenarios/maintenance.py
-"""Start the back-office workflows once each.
+"""Start the back office workflows once each.
 
     uv run python -m examples.acme.scenarios maintenance
 
-The order path is what `steady` exercises. These are the rest of the business:
-a routine price sync, a winback campaign, a stock transfer between sites, a
-seasonal markdown, and a fraud review. Each is a distinct definition with a
-distinct shape, and running them once fills the workflow list with something
-other than a hundred identical order runs.
-
-`fraud_review` is worth opening afterwards. Like `returns_review` it is
-declared `OnError.PAUSE`, but for a different reason: the pause guards an
-irreversible refund rather than a judgement about a returned item.
+A price sync, a win-back campaign, a stock transfer, a seasonal markdown, and a
+fraud review. The first four are graphs. The fraud review is a durable
+function.
 """
 
 from __future__ import annotations
 
-from uuid import UUID
-
-from horsies import Err, Ok
+from horsies import DurableFunction, Err, Error, Graph, Ok
 
 from .. import store, tuning
 from ..settings import DATABASE
-from ..workflows.customer_winback import build_customer_winback
-from ..workflows.fraud_review import build_fraud_review
-from ..workflows.price_sync import build_price_sync
-from ..workflows.seasonal_markdown import build_seasonal_markdown
-from ..workflows.warehouse_transfer import build_warehouse_transfer
-from . import WEB_BASE_URL, bullet, heading, say
+from ..workflows.customer_winback import WinbackParams, customer_winback
+from ..workflows.flash_sale import CampaignParams
+from ..workflows.fraud_review import DisputeParams, fraud_review
+from ..workflows.price_sync import price_sync
+from ..workflows.seasonal_markdown import MarkdownParams, seasonal_markdown
+from ..workflows.warehouse_transfer import TransferParams, warehouse_transfer
+from . import WEB_BASE_URL, bullet, heading, run_url, say, start
 
 
-def _started(label: str, workflow_id: UUID) -> None:
-    say(f'{label:22s} ->  {WEB_BASE_URL}/workflows?run={workflow_id}')
+def _start[In, T, E: Error](
+    label: str,
+    workflow: Graph[In, T] | DurableFunction[In, T, E],
+    input: In,
+) -> None:
+    """Start one run and print its address."""
+    run_id = start(workflow, input)
+    if run_id is None:
+        say(f'{label} did not start')
+    else:
+        say(f'{label:22s} ->  {run_url(run_id)}')
 
 
 def run() -> int:
-    """Start one run of each back-office workflow. Returns an exit code."""
-    heading('Acme Clothing — maintenance')
+    """Start one run of each back office workflow. Returns a process exit code."""
+    heading('Acme Clothing: maintenance')
     say(f'database: {DATABASE.database_name}  (resolved from {DATABASE.source})')
 
     match store.list_catalog():
@@ -45,41 +47,33 @@ def run() -> int:
             return 1
         case Ok(catalog):
             if not catalog:
-                say('the catalog is empty — run the seed scenario first')
+                say('the catalog is empty: run the seed scenario first')
                 return 1
             skus = [entry.product.sku for entry in catalog]
 
-    heading('back-office runs')
-
-    match build_price_sync(campaign_id='SYNC-0001', sku=skus[0]).start():
-        case Err(error):
-            say(f'price_sync failed to start: [{error.code}]')
-        case Ok(handle):
-            _started('price_sync', handle.workflow_id)
-
-    match build_customer_winback(
-        segment='winback-manual',
-        older_than_minutes=tuning.ABANDONED_CART_AGE_MINUTES,
-    ).start():
-        case Err(error):
-            say(f'customer_winback failed to start: [{error.code}]')
-        case Ok(handle):
-            _started('customer_winback', handle.workflow_id)
-
-    match build_warehouse_transfer(sku=skus[1], quantity=5).start():
-        case Err(error):
-            say(f'warehouse_transfer failed to start: [{error.code}]')
-        case Ok(handle):
-            _started('warehouse_transfer', handle.workflow_id)
-
-    match build_seasonal_markdown(
-        campaign_id='MARKDOWN-0001',
-        skus=skus[: tuning.FLASH_SALE_SKUS],
-    ).start():
-        case Err(error):
-            say(f'seasonal_markdown failed to start: [{error.code}]')
-        case Ok(handle):
-            _started('seasonal_markdown', handle.workflow_id)
+    heading('back office runs')
+    _start('price_sync', price_sync, CampaignParams(campaign_id='SYNC-0001', sku=skus[0]))
+    _start(
+        'customer_winback',
+        customer_winback,
+        WinbackParams(
+            segment='winback-manual',
+            older_than_minutes=tuning.ABANDONED_CART_AGE_MINUTES,
+        ),
+    )
+    _start(
+        'warehouse_transfer',
+        warehouse_transfer,
+        TransferParams(sku=skus[1], quantity=5),
+    )
+    _start(
+        'seasonal_markdown',
+        seasonal_markdown,
+        MarkdownParams(
+            campaign_id='MARKDOWN-0001',
+            skus=tuple(skus[: tuning.FLASH_SALE_SKUS]),
+        ),
+    )
 
     match store.list_returnable_orders(1):
         case Err(error):
@@ -88,22 +82,19 @@ def run() -> int:
         case Ok(orders):
             if not orders:
                 say('fraud_review skipped: no captured order to dispute yet')
-                say('run steady for a few minutes, then run this scenario again')
+                say('run steady first, then run this scenario again')
                 return 0
             disputed_order_id = orders[0][0]
 
-    match build_fraud_review(
-        order_id=disputed_order_id,
-        amount_cents=4_900,
-    ).start():
-        case Err(error):
-            say(f'fraud_review failed to start: [{error.code}]')
-        case Ok(handle):
-            _started('fraud_review', handle.workflow_id)
+    _start(
+        'fraud_review',
+        fraud_review,
+        DisputeParams(order_id=disputed_order_id, amount_cents=4_900),
+    )
 
     heading('what to watch')
-    bullet(f'{WEB_BASE_URL}/workflows  five differently-shaped runs, side by side')
-    bullet('  price_sync joins on all — compare it with flash_sale, same tasks')
-    bullet('  seasonal_markdown fans out and joins; catalog_import fans out and does not')
-    bullet('  fraud_review pauses if reconciliation fails, before any refund moves')
+    bullet(f'{WEB_BASE_URL}  the web UI, page Durable functions')
+    bullet('price_sync waits for both publishes; compare it with flash_sale')
+    bullet('seasonal_markdown ends with one node after the fan-out')
+    bullet('fraud_review waits for a person when the reconciliation fails')
     return 0

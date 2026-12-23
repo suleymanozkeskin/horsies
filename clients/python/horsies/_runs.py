@@ -1560,6 +1560,7 @@ class WorkerFacts:
     memory_bytes: int | None
     children_memory_bytes: int | None
     cpu_millicores: int | None
+    children_cpu_millicores: int | None
     attempts_running: int
     attempts_claimed: int
     wake_ups_running: int

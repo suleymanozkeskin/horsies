@@ -166,6 +166,7 @@ pub(crate) struct SnapshotFacts {
     pub memory_bytes: Option<i64>,
     pub children_memory_bytes: Option<i64>,
     pub cpu_millicores: Option<i32>,
+    pub children_cpu_millicores: Option<i32>,
     pub attempts_running: u32,
     pub attempts_claimed: u32,
     pub wake_ups_running: u32,
@@ -217,6 +218,7 @@ fn snapshot_view(snapshot: &ops::SnapshotFacts) -> SnapshotFacts {
         memory_bytes: snapshot.memory_bytes,
         children_memory_bytes: snapshot.children_memory_bytes,
         cpu_millicores: snapshot.cpu_millicores,
+        children_cpu_millicores: snapshot.children_cpu_millicores,
         attempts_running: snapshot.attempts_running,
         attempts_claimed: snapshot.attempts_claimed,
         wake_ups_running: snapshot.wake_ups_running,
@@ -362,6 +364,7 @@ mod tests {
             memory_bytes: Some(1_000),
             children_memory_bytes: Some(2_000),
             cpu_millicores: Some(750),
+            children_cpu_millicores: Some(1_500),
             attempts_running: 3,
             attempts_claimed: 5,
             wake_ups_running: 1,
@@ -436,6 +439,7 @@ mod tests {
         assert_eq!(snapshot["queues"], serde_json::json!(["default", "capped"]));
         assert_eq!(snapshot["memory_bytes"], 1_000);
         assert_eq!(snapshot["cpu_millicores"], 750);
+        assert_eq!(snapshot["children_cpu_millicores"], 1_500);
     }
 
     #[test]

@@ -1973,6 +1973,9 @@ export function createOps(
               ? { childrenMemoryBytes: Number(s.childrenMemoryBytes) }
               : {}),
             ...(s.cpuMillicores !== null ? { cpuMillicores: s.cpuMillicores } : {}),
+            ...(s.childrenCpuMillicores !== null
+              ? { childrenCpuMillicores: s.childrenCpuMillicores }
+              : {}),
             attemptsRunning: s.attemptsRunning,
             attemptsClaimed: s.attemptsClaimed,
             wakeUpsRunning: s.wakeUpsRunning,

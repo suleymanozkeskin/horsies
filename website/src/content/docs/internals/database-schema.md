@@ -693,6 +693,7 @@ CHECK constraints: 8.
 | `children_memory_bytes` | `bigint` | yes | the resident memory of its child processes; NULL: not measured |
 | `pid` | `integer` | no |  |
 | `cpu_millicores` | `integer` | yes | CPU use since the last snapshot, 1,000 per core; NULL: not measured |
+| `children_cpu_millicores` | `integer` | yes | the CPU use of its child processes together; NULL: not measured |
 | `attempts_running` | `integer` | no | begun attempts on its seats |
 | `attempts_claimed` | `integer` | no | claimed attempts not begun yet |
 | `wake_ups_running` | `integer` | no | wake-ups on its seats |

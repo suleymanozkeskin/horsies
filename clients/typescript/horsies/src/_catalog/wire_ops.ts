@@ -11356,6 +11356,7 @@ export interface ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot {
   readonly memoryBytes: bigint | null;
   readonly childrenMemoryBytes: bigint | null;
   readonly cpuMillicores: number | null;
+  readonly childrenCpuMillicores: number | null;
   readonly attemptsRunning: number;
   readonly attemptsClaimed: number;
   readonly wakeUpsRunning: number;
@@ -43391,6 +43392,8 @@ function decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(raw: WireJson 
   const fChildrenMemoryBytes = rawChildrenMemoryBytes === undefined || rawChildrenMemoryBytes === null ? null : dec.expectDecimalBigInt(rawChildrenMemoryBytes, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.children_memory_bytes");
   const rawCpuMillicores = obj["cpu_millicores"];
   const fCpuMillicores = rawCpuMillicores === undefined || rawCpuMillicores === null ? null : dec.expectInt(rawCpuMillicores, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.cpu_millicores");
+  const rawChildrenCpuMillicores = obj["children_cpu_millicores"];
+  const fChildrenCpuMillicores = rawChildrenCpuMillicores === undefined || rawChildrenCpuMillicores === null ? null : dec.expectInt(rawChildrenCpuMillicores, "ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.children_cpu_millicores");
 
   if (!Object.hasOwn(obj, "attempts_running")) {
     throw new WireDecodeError("missing member ReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot.attempts_running");
@@ -43484,6 +43487,7 @@ function decReadHealthAnsWorkersWorkersItemReportedWorkerSnapshot(raw: WireJson 
     memoryBytes: fMemoryBytes,
     childrenMemoryBytes: fChildrenMemoryBytes,
     cpuMillicores: fCpuMillicores,
+    childrenCpuMillicores: fChildrenCpuMillicores,
     attemptsRunning: fAttemptsRunning,
     attemptsClaimed: fAttemptsClaimed,
     wakeUpsRunning: fWakeUpsRunning,

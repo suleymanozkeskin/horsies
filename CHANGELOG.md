@@ -117,8 +117,8 @@ before you upgrade a 0.8 deployment.
   use the tables of the migration page.
 - **A graph run ends when its end rule can no longer hold.** `g.end(output=,
   completes_when=)` replaces `SuccessPolicy`. When `completes_when` can no
-  longer hold, horsies asks the running attempts to stop, skips the nodes
-  that did not start, and ends the run `END_JOIN_NOT_MET`. In 0.8.2 the other
+  longer hold, horsies skips the nodes that did not start, the running
+  attempts finish, and then the run ends `END_JOIN_NOT_MET`. In 0.8.2 the other
   branches and the recovery tasks (`allow_failed_dependencies=True`) ran to
   their end, and then the workflow failed. Migration: name each node that may
   fail with `node.ended()` in `completes_when`, or write a durable function.
@@ -313,8 +313,12 @@ before you upgrade a 0.8 deployment.
 - **Monitoring reads.** `app.state`, `app.attempts`, `app.steps`,
   `app.history`, `app.ops.list_runs` and `app.ops.health` replace the reads
   of the broker and of `horsies.monitoring`. The first step of a workflow run
-  has the number 1; the node index of 0.8.2 started at 0. Migration: use the
-  new reads; SQL on the 0.8 tables has no 0.9.0 form.
+  has the number 1; the node index of 0.8.2 started at 0. A worker reports
+  its memory in bytes (`memory_bytes`, `children_memory_bytes`) and its CPU
+  use in thousandths of a core (`cpu_millicores`). The CPU use of its child
+  processes is new (`children_cpu_millicores`), and `memory_percent` is gone.
+  In 0.8.2 the units were megabytes and percent. Migration: use the new
+  reads; SQL on the 0.8 tables has no 0.9.0 form.
 - **Logs.** `Telemetry(logs=LogFormat.JSON)` replaces `log_format` and
   `logFormat`. The three clients write the same keys. `task_run_id`,
   `workflow_run_id` and `worker_id` hold the text form of the ids (`tr_...`,

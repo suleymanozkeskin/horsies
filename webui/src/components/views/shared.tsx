@@ -3,8 +3,6 @@
 
 import type { CSSProperties, ReactNode } from 'react';
 
-import { ErrorState } from '@/components/views/error-state';
-import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
 import { ApiError } from '@/lib/http';
 import { statusColorVar, statusLabel, type ChipState } from '@/lib/status-utils';
@@ -118,50 +116,5 @@ export function Key({ items }: { items: KeyItem[] }): ReactNode {
         </li>
       ))}
     </ul>
-  );
-}
-
-/** The states of a list that has not shown rows yet, and the footer of one that has. */
-export function ListStates({
-  isLoading,
-  error,
-  count,
-  emptyText,
-  hasMore,
-  isLoadingMore,
-  onLoadMore,
-  onRetry,
-  children,
-}: {
-  isLoading: boolean;
-  error: unknown;
-  count: number;
-  emptyText: string;
-  hasMore: boolean;
-  isLoadingMore: boolean;
-  onLoadMore: () => void;
-  onRetry: () => void;
-  children: ReactNode;
-}): ReactNode {
-  if (error !== null && error !== undefined) {
-    return <ErrorState message={errorText(error)} onRetry={onRetry} />;
-  }
-  if (isLoading) {
-    return <p className="p-4 text-sm text-muted-foreground">Loading…</p>;
-  }
-  if (count === 0) {
-    return <p className="p-4 text-sm text-muted-foreground">{emptyText}</p>;
-  }
-  return (
-    <>
-      {children}
-      {hasMore && (
-        <div className="flex justify-center p-3">
-          <Button variant="outline" size="sm" onClick={onLoadMore} disabled={isLoadingMore}>
-            {isLoadingMore ? 'Loading…' : 'Load more'}
-          </Button>
-        </div>
-      )}
-    </>
   );
 }

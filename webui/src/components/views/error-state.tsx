@@ -1,4 +1,4 @@
-import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { CircleX, RefreshCw } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
 
@@ -7,38 +7,18 @@ import { Button } from '@/components/ui/button';
  * reads as "all clear" when the truth is "blind". The refusal text names the
  * closed code, and a retry asks again.
  */
-export function ErrorState({
-  message,
-  onRetry,
-  compact = false,
-}: {
-  message: string;
-  onRetry?: () => void;
-  compact?: boolean;
-}) {
+export function ErrorState({ title = 'not read', message, onRetry }: { title?: string; message: string; onRetry?: () => void }) {
   return (
-    <div
-      className={
-        compact
-          ? 'flex items-center gap-3 rounded-lg border px-3 py-2 text-sm'
-          : 'flex flex-col items-center gap-3 rounded-xl border p-6 text-center'
-      }
-      style={{ borderColor: 'var(--error)' }}
-      role="alert"
-    >
-      <AlertTriangle className="size-4 shrink-0" style={{ color: 'var(--error)' }} aria-hidden />
-      <span className="text-sm" style={{ color: 'var(--error)' }}>
-        {message}
-      </span>
+    <div className="flex flex-col items-start gap-2 py-2 text-sm" role="alert">
+      <b className="flex items-center gap-2 font-semibold">
+        <CircleX className="size-4 shrink-0 text-error" aria-hidden />
+        {title}
+      </b>
+      <span className="font-mono text-xs break-words text-muted-foreground">{message}</span>
       {onRetry && (
-        <Button
-          variant="outline"
-          size="sm"
-          className={compact ? 'ml-auto h-7' : 'h-8'}
-          onClick={onRetry}
-        >
+        <Button variant="outline" size="sm" className="h-8" onClick={onRetry}>
           <RefreshCw className="size-3.5" />
-          Retry
+          retry
         </Button>
       )}
     </div>

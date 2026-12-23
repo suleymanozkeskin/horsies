@@ -5,12 +5,15 @@
 #     uv run python -m examples.acme.scenarios seed
 #
 # Port 5433, not 5432, so this never collides with a Postgres already running
-# on the host. Any Postgres 16+ works; this file exists so that "I do not have
-# a database" is not a reason to skip the demo.
+# on the host. Any PostgreSQL 16 or later works.
 services:
   postgres:
     image: postgres:16-alpine
     container_name: acme-showcase-postgres
+    # PostgreSQL has no limit on an idle transaction by default, and
+    # `horsies check --live` reports that as a problem. Keep it above 0 and
+    # below the wake-up time limit of the worker (60 s).
+    command: postgres -c idle_in_transaction_session_timeout=30s
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: postgres

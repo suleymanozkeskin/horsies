@@ -2778,6 +2778,7 @@ CREATE TABLE horsies_worker_states (
     children_memory_bytes bigint NULL,    -- the resident memory of its child processes; NULL: not measured
     pid integer NOT NULL,
     cpu_millicores integer NULL,          -- CPU use since the last snapshot, 1,000 per core; NULL: not measured
+    children_cpu_millicores integer NULL, -- the CPU use of its child processes together; NULL: not measured
     attempts_running integer NOT NULL,    -- begun attempts on its seats
     attempts_claimed integer NOT NULL,    -- claimed attempts not begun yet
     wake_ups_running integer NOT NULL,    -- wake-ups on its seats
@@ -2811,6 +2812,7 @@ CREATE TABLE horsies_worker_states (
         AND child_process_count >= 0 AND tasks_without_body_count >= 0
         AND (memory_bytes IS NULL OR memory_bytes >= 0) AND (children_memory_bytes IS NULL OR children_memory_bytes >= 0)
         AND (cpu_millicores IS NULL OR cpu_millicores >= 0)
+        AND (children_cpu_millicores IS NULL OR children_cpu_millicores >= 0)
     ),
     CONSTRAINT horsies_worker_states_telemetry_known CHECK (telemetry_state BETWEEN 1 AND 4),
     CONSTRAINT horsies_worker_states_handler_child_known CHECK (handler_child_state BETWEEN 1 AND 4),

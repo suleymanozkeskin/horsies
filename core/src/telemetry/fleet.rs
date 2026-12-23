@@ -1268,6 +1268,7 @@ mod tests {
                 memory_bytes: None,
                 children_memory_bytes: None,
                 cpu_millicores: None,
+                children_cpu_millicores: None,
                 attempts_running: 0,
                 attempts_claimed: 0,
                 wake_ups_running: 0,

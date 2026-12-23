@@ -11,7 +11,8 @@ import { Button } from '@/components/ui/button';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ErrorState } from '@/components/views/error-state';
 import { leadsAlong, RunLink, Trail, trailAt, trailTo, type RunToOpen } from '@/components/views/run-trail';
-import { ListStates, ShortId, StateChip } from '@/components/views/shared';
+import { PagedList } from '@/components/views/read-states';
+import { ShortId, StateChip } from '@/components/views/shared';
 import { TaskDetailPanel } from '@/components/views/task-detail';
 import { WorkflowDetailPanel } from '@/components/views/workflow-detail';
 import { usePages } from '@/hooks/use-pages';
@@ -107,16 +108,7 @@ function RelatedRuns({
       <h2 className="text-sm font-semibold">
         {relation.label} <span className="font-normal text-muted-foreground">{pages.entries.length} loaded</span>
       </h2>
-      <ListStates
-        isLoading={pages.isLoading}
-        error={pages.error}
-        count={pages.entries.length}
-        emptyText={relation.emptyText}
-        hasMore={pages.hasMore}
-        isLoadingMore={pages.isLoadingMore}
-        onLoadMore={pages.loadMore}
-        onRetry={pages.refetch}
-      >
+      <PagedList pages={pages} noun={relation.emptyText}>
         <Table>
           <TableHeader>
             <TableRow>
@@ -134,7 +126,7 @@ function RelatedRuns({
             ))}
           </TableBody>
         </Table>
-      </ListStates>
+      </PagedList>
     </section>
   );
 }
@@ -195,6 +187,7 @@ export function OpenedRun({
           Back to the list
         </Button>
         <ErrorState
+          title="no such run"
           message={`"${runId}" is no run id. A run id starts with tr_ (a task run) or wr_ (a workflow run).`}
         />
       </div>
