@@ -701,7 +701,7 @@ async def test_caller_tx_generic_async_and_blocking_runners() -> None:
     assert fail_async['ok'] is False and fail_async['sqlstate'] == '40001'
 
     asked.clear()
-    two_parameters = {'sql': 'SELECT $1, $2', 'named_sql': 'SELECT :p1, :p2', 'parameters': [1, 'b'], 'shape': 'ROWS'}
+    two_parameters = {'sql': 'SELECT $1, $2', 'named_sql': 'SELECT :p1, :p2', 'parameters': [('INT4', 1), ('TEXT', 'b')], 'shape': 'ROWS'}
     assert sync_run(dict(two_parameters))['ok'] is True
     assert (await async_run(dict(two_parameters)))['ok'] is True
     assert [(sql, list(params)) for sql, params in asked] == [('SELECT $1, $2', [1, 'b'])] * 2
