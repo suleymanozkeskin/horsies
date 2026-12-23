@@ -267,6 +267,7 @@ describe("a live worker ends and refuses as the spec says", () => {
           let txEntries: ReadonlyArray<readonly [string, string, Refused]> = [];
 
           ignore(await client.inTransaction(pg, async (tx) => {
+            // SAFETY: the options break the types on purpose; the client refuses each of them at run time.
             const written = tx.now as unknown as Record<string, (...args: unknown[]) => Promise<Refused>>;
             const held = tx.afterCommit as unknown as Record<string, (...args: unknown[]) => Promise<Refused>>;
 
