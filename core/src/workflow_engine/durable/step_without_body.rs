@@ -29,7 +29,7 @@
 
 use crate::broker::core_rows::checkout_batch;
 use crate::worker::executor::protocol::WakeUpPhase;
-use crate::workflow_engine::durable::frontier::DurableContext;
+use crate::workflow_engine::durable::frontier::{DurableContext, StopCheck};
 use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, DurableReplayOp, ReplayDecision,
 };
@@ -113,7 +113,8 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => row.step_seq,
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        self.fence_new_work_before_side_effects().await?;
+        self.fence_new_work_before_side_effects(StopCheck::BeforeTheCall)
+            .await?;
         let _listed = self.listed_task(step_seq, step.task_name).await?;
         match step.not_run {
             BodyNotRun::Missing(missing) => Err(DurableBodyError::Quarantine(missing)),

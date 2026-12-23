@@ -45,7 +45,7 @@ use crate::core::value_codec::ValueCodec;
 use crate::db::{IsolationLevel, Transaction, WorkDeadline};
 use crate::operations::CallName;
 use crate::worker::executor::protocol::WakeUpPhase;
-use crate::workflow_engine::durable::frontier::DurableContext;
+use crate::workflow_engine::durable::frontier::{DurableContext, StopCheck};
 use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
 use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, DurableStepKind};
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
@@ -236,7 +236,9 @@ impl DurableContext {
         if let RecordedCallRefusal::DeploymentCause(deployment) = refusal {
             let refused =
                 deployment_cause_end(step.step_seq, StepCallKind::SignalOrStart, deployment);
-            return Err(self.refusal_on_an_active_run(refused).await);
+            return Err(self
+                .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
+                .await);
         }
         let recorded = RecordedSignalOrStart::Refused(RecordedSignalOrStartRefusal::Start(
             RecordedRunRefusal::InputRefused { cause },

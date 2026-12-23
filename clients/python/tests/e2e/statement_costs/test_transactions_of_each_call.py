@@ -104,7 +104,10 @@ CLAIM_POLL_SECONDS: Final = 5.0
 """The interval at which the claim loop runs every claim turn (`CLAIM_POLL_INTERVAL` of the core)."""
 CLAIMS_OF_A_FULL_ROUND: Final = 4
 """The attempts and the wake-ups, for each of the two seat budgets of the measured worker."""
-READ_GAP: Final = 'the inbox and the registry facts of the task are read in transactions of their own at each call'
+READ_GAP: Final = (
+    'a read has a transaction of its own: the look for a stop before a call that runs code of the app first, or the look '
+    'before a wake-up lingers'
+)
 
 CASES: Final = (
     Case('tasks', Kind.CLAIM_ROUND, 1, 'one task becomes due once'),
@@ -131,7 +134,7 @@ CASES: Final = (
     Case('sends', Kind.STOP_CHECK, 0, 'the recorded send checks the run under its lock'),
     Case('one_run', Kind.CLAIM_ROUND, 1, 'a new run becomes due once'),
     Case('one_run', Kind.WAKE_UP_BEGIN, 1, 'a run that waits for nothing has one wake-up'),
-    Case('one_run', Kind.SINGLE_READ, 0, 'the begin of the wake-up can give what the engine needs', READ_GAP),
+    Case('one_run', Kind.SINGLE_READ, 0, 'the first transaction of the wake-up reads what the engine needs'),
     Case('children', Kind.CLAIM_ROUND, 1, 'the child becomes due once, and its parent keeps its claim'),
     Case('children', Kind.WAKE_UP_BEGIN, 1, 'the wake-up of the parent goes on when its child ends in the linger time'),
     Case('children', Kind.STOP_CHECK, 0, 'the start of a child checks the run under its lock'),
@@ -182,7 +185,8 @@ def transactions(reports: pathlib.Path, operation: str, units: int, kind: Kind) 
 
 def by_the_clock(reports: pathlib.Path, operation: str, units: int, kind: Kind) -> int:
     """The most transactions of `kind` in one window that no unit made: the full rounds of the claim loop with their
-    drains, and the drains of the feed orders."""
+    drains, and the drains of the feed orders. It is above zero for each kind whose budget is an upper bound, and zero
+    for each kind that has an exact count."""
     rounds = int(report_of(reports, operation, units)['window_seconds'] // CLAIM_POLL_SECONDS) + 1
     match kind:
         case Kind.CLAIM_ROUND | Kind.DURABLE_COMMIT:
@@ -216,11 +220,8 @@ def test_a_call_makes_no_more_transactions_than_its_promises_need(reports: pathl
         # No AssertionError: a marked case must not take a changed statement text for its known gap.
         pytest.fail(f'no transaction of {case.operation} is recognised as {case.kind.value}: did its statement change?')
     counted, allowed = many - few, case.budget * (MANY - FEW)
-    match case.kind:
-        case Kind.CLAIM_ROUND | Kind.NOTICE_DRAIN | Kind.DURABLE_COMMIT:
-            within = counted <= allowed + by_the_clock(reports, case.operation, MANY, case.kind)
-        case _:
-            within = counted == allowed
+    of_the_clock = by_the_clock(reports, case.operation, MANY, case.kind)
+    within = counted <= allowed + of_the_clock if of_the_clock > 0 else counted == allowed
     assert within, (
         f'{case.kind.value}: {counted / (MANY - FEW)} for each unit of {case.operation}; '
         f'the budget is {case.budget}, because {case.reason}'

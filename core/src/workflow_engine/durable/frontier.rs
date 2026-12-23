@@ -1484,7 +1484,7 @@ impl DurableContext {
             task_name: req.task_name.clone(),
             input_digest,
         };
-        let step_seq = match self.advance_with_input(&op, &req.plain_input).await? {
+        let step_seq = match self.advance_start(&op, &req.plain_input).await? {
             ReplayDecision::Replayed(row) => {
                 return Ok(DurableHandle {
                     step_seq: row.step_seq,
@@ -1495,7 +1495,10 @@ impl DurableContext {
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        self.fence_before_hook_targets(&req.end_hooks).await?;
+        let stop = StopCheck::WithTheLock { step_seq };
+        if let Err(refused) = self.fence_before_hook_targets(&req.end_hooks, stop).await {
+            return Err(self.with_its_suspend_armed(refused));
+        }
 
         let encoded = encode_stored_bytes(
             Some(self.codec.as_ref()),
@@ -1510,7 +1513,8 @@ impl DurableContext {
             Ok(encoded) => encoded,
             Err(err) => {
                 let refused = step_input_not_encoded(step_seq, &err);
-                return Err(self.refusal_on_an_active_run(refused).await);
+                let refused = self.refusal_on_an_active_run(refused, stop).await;
+                return Err(self.with_its_suspend_armed(refused));
             }
         };
 
@@ -1551,7 +1555,9 @@ impl DurableContext {
                 Err(DurableBodyError::Quarantine(refusal)) => Err(refusal),
                 Err(failed) => return Err(failed),
             };
-            let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
+            let run = self
+                .lock_and_fence_new_step_in_tx(&mut tx, stop, deadline)
+                .await?;
             let (db_now, _) =
                 read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
             let registered = registered.map_err(DurableBodyError::Quarantine)?;
@@ -1914,7 +1920,7 @@ impl DurableContext {
             }
             Err(err) => {
                 let _ = roll_back(tx, deadline).await;
-                Err(err)
+                Err(self.with_its_suspend_armed(err))
             }
         }
     }
@@ -2072,13 +2078,16 @@ impl DurableContext {
             version: req.version,
             input_digest,
         };
-        let step_seq = match self.advance_with_input(&op, &req.plain_input).await? {
+        let step_seq = match self.advance_start(&op, &req.plain_input).await? {
             ReplayDecision::Replayed(row) => {
                 return self.child_handle(row.step_seq, row.child_workflow_run_id);
             }
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        self.fence_before_hook_targets(&req.end_hooks).await?;
+        let stop = StopCheck::WithTheLock { step_seq };
+        if let Err(refused) = self.fence_before_hook_targets(&req.end_hooks, stop).await {
+            return Err(self.with_its_suspend_armed(refused));
+        }
 
         let encoded = encode_stored_bytes(
             Some(self.codec.as_ref()),
@@ -2093,7 +2102,8 @@ impl DurableContext {
             Ok(encoded) => encoded,
             Err(err) => {
                 let refused = step_input_not_encoded(step_seq, &err);
-                return Err(self.refusal_on_an_active_run(refused).await);
+                let refused = self.refusal_on_an_active_run(refused, stop).await;
+                return Err(self.with_its_suspend_armed(refused));
             }
         };
 
@@ -2120,13 +2130,9 @@ impl DurableContext {
         );
 
         let result = async {
-            let run = self.lock_and_fence_in_tx(&mut tx, deadline).await?;
-            if self.stop_accepted_in_tx(&mut tx, deadline).await? {
-                return Err(DurableBodyError::Suspend(stop_pending_signal(
-                    step_seq,
-                    self.wake_up.generation(),
-                )));
-            }
+            let run = self
+                .lock_and_fence_new_step_in_tx(&mut tx, stop, deadline)
+                .await?;
             let (db_now, _) =
                 read_clock_and_stored_value_limit_in(&mut tx, self.log, deadline).await?;
 
@@ -2626,10 +2632,7 @@ impl DurableContext {
             }
             Err(err) => {
                 let _ = roll_back(tx, deadline).await;
-                if let DurableBodyError::Suspend(signal) = &err {
-                    self.cursor.arm_suspend(signal.clone());
-                }
-                Err(err)
+                Err(self.with_its_suspend_armed(err))
             }
         }
     }
@@ -3960,7 +3963,8 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => (row.step_seq, StepAtCall::OpenBefore),
             ReplayDecision::NewStep { step_seq } => (step_seq, StepAtCall::New),
         };
-        self.fence_before_hook_targets(end_hooks).await?;
+        self.fence_before_hook_targets(end_hooks, StopCheck::BeforeTheCall)
+            .await?;
         let (task, encoded_input) = self
             .prepared_step_in_wake_up(step_seq, task_name, &plain_input, config.stored_value_limit)
             .await?;
@@ -4229,7 +4233,8 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => (row.step_seq, StepAtCall::OpenBefore),
             ReplayDecision::NewStep { step_seq } => (step_seq, StepAtCall::New),
         };
-        self.fence_before_hook_targets(end_hooks).await?;
+        self.fence_before_hook_targets(end_hooks, StopCheck::BeforeTheCall)
+            .await?;
         let (task, encoded_input) = self
             .prepared_step_in_wake_up(step_seq, task_name, &plain_input, config.stored_value_limit)
             .await?;
@@ -4559,7 +4564,27 @@ impl DurableContext {
         self.advance_call(op, Some(live_input)).await
     }
 
+    /// The decision of the journal for a call that starts a queued step or a child
+    /// run with `live_input`: the transaction that starts it also looks for an
+    /// accepted stop ([`StopCheck::WithTheLock`]).
+    async fn advance_start(
+        &mut self,
+        op: &DurableReplayOp,
+        live_input: &[u8],
+    ) -> Result<ReplayDecision, DurableBodyError> {
+        self.advance_journal(op, Some(live_input)).await
+    }
+
     async fn advance_call(
+        &mut self,
+        op: &DurableReplayOp,
+        live_input: Option<&[u8]>,
+    ) -> Result<ReplayDecision, DurableBodyError> {
+        let decision = self.advance_journal(op, live_input).await?;
+        self.refuse_work_after_stop(decision).await
+    }
+
+    async fn advance_journal(
         &mut self,
         op: &DurableReplayOp,
         live_input: Option<&[u8]>,
@@ -4575,13 +4600,12 @@ impl DurableContext {
         if self.wake_up.is_dry_replay() {
             return self.advance_dry_replay(advanced);
         }
-        let decision = match self.version_move {
-            MoveReplay::Replaying(pair) => self.advance_move_replay(advanced, pair).await?,
+        match self.version_move {
+            MoveReplay::Replaying(pair) => self.advance_move_replay(advanced, pair).await,
             MoveReplay::OwnVersion | MoveReplay::Moved => {
-                advanced.map_err(|mismatch| self.replay_mismatch_error(mismatch))?
+                advanced.map_err(|mismatch| self.replay_mismatch_error(mismatch))
             }
-        };
-        self.refuse_work_after_stop(decision).await
+        }
     }
 
     /// A call that starts work (a new step, or the next attempt of an open
@@ -4678,11 +4702,21 @@ impl DurableContext {
     async fn fence_before_hook_targets(
         &self,
         end_hooks: &[HookTargetSpec],
+        stop: StopCheck,
     ) -> Result<(), DurableBodyError> {
         match end_hooks {
             [] => Ok(()),
-            [_, ..] => self.fence_new_work_before_side_effects().await,
+            [_, ..] => self.fence_new_work_before_side_effects(stop).await,
         }
+    }
+
+    /// `refused` as the end of a call: a suspend is armed in the cursor, so each
+    /// later call of the body suspends too.
+    fn with_its_suspend_armed(&mut self, refused: DurableBodyError) -> DurableBodyError {
+        if let DurableBodyError::Suspend(signal) = &refused {
+            self.cursor.arm_suspend(signal.clone());
+        }
+        refused
     }
 
     /// What an inline or a database step needs before its transaction: the
@@ -4709,14 +4743,16 @@ impl DurableContext {
             Ok(encoded) => encoded,
             Err(err) => {
                 let refused = step_input_not_encoded(step_seq, &err);
-                return Err(self.refusal_on_an_active_run(refused).await);
+                return Err(self
+                    .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
+                    .await);
             }
         };
         match self.listed_task(step_seq, task_name).await {
             Ok(task) => Ok((task, encoded_input)),
-            Err(refused @ DurableBodyError::Quarantine(_)) => {
-                Err(self.refusal_on_an_active_run(refused).await)
-            }
+            Err(refused @ DurableBodyError::Quarantine(_)) => Err(self
+                .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
+                .await),
             Err(failed) => Err(failed),
         }
     }
@@ -4728,8 +4764,9 @@ impl DurableContext {
     pub(super) async fn refusal_on_an_active_run(
         &self,
         refused: DurableBodyError,
+        stop: StopCheck,
     ) -> DurableBodyError {
-        match self.fence_new_work_before_side_effects().await {
+        match self.fence_new_work_before_side_effects(stop).await {
             Ok(()) => refused,
             Err(stopped) => stopped,
         }
@@ -4739,18 +4776,50 @@ impl DurableContext {
     /// holds the claim and the run is active, and writes nothing. It is a
     /// transaction of its own, so a call runs it only when it would write or
     /// fail before the transaction of its step, which makes the same check.
-    pub(super) async fn fence_new_work_before_side_effects(&self) -> Result<(), DurableBodyError> {
+    pub(super) async fn fence_new_work_before_side_effects(
+        &self,
+        stop: StopCheck,
+    ) -> Result<(), DurableBodyError> {
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
-        let checked = self.lock_and_fence_in_tx(&mut tx, deadline).await;
+        let checked = self
+            .lock_and_fence_new_step_in_tx(&mut tx, stop, deadline)
+            .await;
         let released = roll_back(tx, deadline).await;
         checked?;
         released?;
         Ok(())
+    }
+
+    /// The fence of a new-work call ([`Self::lock_and_fence_in_tx`]), with the look
+    /// for an accepted stop as `stop` says. An accepted stop comes before the
+    /// refusal of a run that is not active: the next wake-up applies the stop.
+    async fn lock_and_fence_new_step_in_tx(
+        &self,
+        tx: &mut Transaction<'_>,
+        stop: StopCheck,
+        deadline: WorkDeadline,
+    ) -> Result<DurableRunRow, DurableBodyError> {
+        let fenced = self.lock_and_fence_in_tx(tx, deadline).await;
+        let looks_at = match (stop, &fenced) {
+            (
+                StopCheck::WithTheLock { step_seq },
+                Ok(_) | Err(DurableBodyError::RunNotActive { .. }),
+            ) => Some(step_seq),
+            // This wake-up lost the run, or a statement failed.
+            (StopCheck::WithTheLock { .. }, Err(_)) | (StopCheck::BeforeTheCall, _) => None,
+        };
+        if let Some(step_seq) = looks_at {
+            if self.stop_accepted_in_tx(tx, deadline).await? {
+                let signal = stop_pending_signal(step_seq, self.wake_up.generation());
+                return Err(DurableBodyError::Suspend(signal));
+            }
+        }
+        fenced
     }
 
     /// The fence of a new-work call: a paused run refuses it with
@@ -5373,6 +5442,16 @@ impl DurableContext {
     }
 }
 
+/// Where a call that starts work looks for a stop that its run accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum StopCheck {
+    /// The call looked before it did anything: it runs code of the app, or it
+    /// begins in a transaction of another module.
+    BeforeTheCall,
+    /// The transaction that starts the step `step_seq` looks, under the run lock.
+    WithTheLock { step_seq: i32 },
+}
+
 /// The suspend signal of a new recorded call of a run that accepted a stop:
 /// the body suspends with [`DurableSuspendReason::StopPending`], and the next
 /// wake-up (due at once: the stop is in the inbox) applies the stop. Pure.
@@ -5391,6 +5470,36 @@ pub(super) fn stop_pending_signal(
 // ---------------------------------------------------------------------------
 // Top-level durable function wake-up driver
 // ---------------------------------------------------------------------------
+
+/// The claim time of the entry of `begun` (for the attempt rows of its inline and
+/// database steps), and why the turn looks at the other runs of its open wait before
+/// phase 1. `None`: no entry of this claim is there. Reads in `tx`, with no lock.
+///
+/// Errors: the statement failed, or a column does not decode.
+async fn read_claim_of_turn_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    begun: &BegunWakeUp,
+    deadline: WorkDeadline,
+) -> Result<Option<(DateTime<Utc>, EarlyLookCause)>, BrokerError> {
+    let targets_of_one_transaction = i64::try_from(FRONTIER_TARGETS_MAXIMUM).unwrap_or(i64::MAX);
+    let read = READ_WAKE_UP_CLAIMED_AT
+        .bind()
+        .value(&begun.workflow_run_id)
+        .value(&begun.worker_id)
+        .value(&begun.claim_generation)
+        .value(&targets_of_one_transaction)
+        .finish();
+    let Some(row) = first_row(query_in(tx, log, &read, deadline).await?) else {
+        return Ok(None);
+    };
+    let cause = EarlyLookCause {
+        many_changes: column(&row, &READ_WAKE_UP_CLAIMED_AT, "many_changes")?,
+        time_passed: column(&row, &READ_WAKE_UP_CLAIMED_AT, "time_passed")?,
+    };
+    let claimed_at = column(&row, &READ_WAKE_UP_CLAIMED_AT, "claimed_at")?;
+    Ok(Some((claimed_at, cause)))
+}
 
 /// Drives one begun wake-up turn for a durable function workflow (`form = 2`).
 ///
@@ -5740,82 +5849,65 @@ where
         class_meta,
     )?;
 
-    // The claim time of the wake-up's entry (for inline and database step
-    // attempt rows). No claimed entry of this wake-up: its claim is gone, and
-    // the wake-up writes nothing.
-    let targets_of_one_transaction = i64::try_from(FRONTIER_TARGETS_MAXIMUM).unwrap_or(i64::MAX);
-    let q_rows = query_on(
-        &mut conn,
-        log,
-        &READ_WAKE_UP_CLAIMED_AT
-            .bind()
-            .value(&begun.workflow_run_id)
-            .value(&begun.worker_id)
-            .value(&begun.claim_generation)
-            .value(&targets_of_one_transaction)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    let Some(claimed_row) = first_row(q_rows) else {
-        return Ok(DurableWakeUpReport {
-            outcome: DurableTurnOutcome::LostClaim,
-            segment: SegmentLoad::NotLoaded,
-        });
-    };
-    let wake_up_claimed_at: DateTime<Utc> =
-        column(&claimed_row, &READ_WAKE_UP_CLAIMED_AT, "claimed_at")?;
-    // The other runs of the open wait that phase 1 need not read, or must read
-    // before the time of the wait answers: found first, outside its transaction.
-    let cause = EarlyLookCause {
-        many_changes: column(&claimed_row, &READ_WAKE_UP_CLAIMED_AT, "many_changes")?,
-        time_passed: column(&claimed_row, &READ_WAKE_UP_CLAIMED_AT, "time_passed")?,
-    };
-    let look = match cause.many_changes || cause.time_passed {
-        true => {
-            let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
-            let own_location = WorkflowRunLocation {
-                workflow_run_id: begun.workflow_run_id,
-                retention_class_id: begun.retention_class_id,
-            };
-            let look =
-                look_before_phase1_on(&mut conn, log, &leaves, own_location, cause, deadline);
-            Box::pin(look).await?
-        }
-        false => EarlyLook::default(),
-    };
-
     // Phase 1: atomic reconciliation of inbox, due timers, stop_steps, and lost inline attempts.
-    let phase1 = {
+    // Its first statement reads the claim of the wake-up, before any lock.
+    let mut early_look: Option<EarlyLook> = None;
+    let (wake_up_claimed_at, phase1) = loop {
         let _db_phase = options.phase.enter(WakeUpPhase::HorsiesDbCall);
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
             .map_err(BrokerError::from)?;
         tx.watch_spans(begun.workflow_run_id, begun.retention_class_id);
-        match phase1_reconcile_in_tx(
-            &mut tx,
-            &Phase1Input {
-                log,
-                leaves: &leaves,
-                task_runs_leaf: &task_runs_leaf,
-                sup_leaf: &sup_leaf,
-                begun,
-                look: &look,
-                declared_step_limit: declared_step_limit(options.max_steps_per_segment),
-                kept_front: &options.kept_front,
-                deadline,
-            },
-        )
-        .await
-        {
+        let claim = match read_claim_of_turn_in(&mut tx, log, begun, deadline).await {
+            Ok(claim) => claim,
+            Err(err) => {
+                let _ = roll_back(tx, deadline).await;
+                return Err(err);
+            }
+        };
+        // No claimed entry of this wake-up: its claim is gone, and it writes nothing.
+        let Some((claimed_at, cause)) = claim else {
+            roll_back(tx, deadline).await?;
+            return Ok(DurableWakeUpReport {
+                outcome: DurableTurnOutcome::LostClaim,
+                segment: SegmentLoad::NotLoaded,
+            });
+        };
+        if early_look.is_none() && (cause.many_changes || cause.time_passed) {
+            // The other runs of the open wait that phase 1 need not read, or must read
+            // before the time of the wait answers: found outside its transaction. The
+            // look runs at most once: the next round has it.
+            roll_back(tx, deadline).await?;
+            let own_location = WorkflowRunLocation {
+                workflow_run_id: begun.workflow_run_id,
+                retention_class_id: begun.retention_class_id,
+            };
+            let look =
+                look_before_phase1_on(&mut conn, log, &leaves, own_location, cause, deadline);
+            early_look = Some(Box::pin(look).await?);
+            continue;
+        }
+        let look = early_look.take().unwrap_or_default();
+        let input = Phase1Input {
+            log,
+            leaves: &leaves,
+            task_runs_leaf: &task_runs_leaf,
+            sup_leaf: &sup_leaf,
+            begun,
+            look: &look,
+            declared_step_limit: declared_step_limit(options.max_steps_per_segment),
+            kept_front: &options.kept_front,
+            deadline,
+        };
+        match phase1_reconcile_in_tx(&mut tx, &input).await {
             Ok(p1) => {
                 if let Err(err) = start_phase1_step_hooks_in(&mut tx, log, &p1, deadline).await {
                     let _ = roll_back(tx, deadline).await;
                     return Err(err);
                 }
                 tx.commit(deadline).await.map_err(BrokerError::from)?;
-                p1
+                break (claimed_at, p1);
             }
             Err(err) => {
                 let _ = roll_back(tx, deadline).await;

@@ -42,7 +42,12 @@ use crate::workflow_engine::lifecycle::{
 use crate::workflow_engine::signals::{SignalDedup, SignalMatchKey, SignalSendRequest};
 use crate::workflow_engine::start::WorkflowStartItem;
 
-async fn command(pool: &CorePool, run: Uuid, class: i16, action: WorkflowRunCommandAction) {
+pub(super) async fn command(
+    pool: &CorePool,
+    run: Uuid,
+    class: i16,
+    action: WorkflowRunCommandAction,
+) {
     let request = WorkflowRunCommand {
         target: WorkflowRunLocation {
             workflow_run_id: run,
