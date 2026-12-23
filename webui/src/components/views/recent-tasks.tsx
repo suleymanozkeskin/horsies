@@ -91,6 +91,7 @@ function StatusCard({ count, on, onPick }: { count: StatusCount; on: boolean; on
       <button
         type="button"
         aria-pressed={on}
+        aria-label={`${count.count.toLocaleString('en-US')} ${statusLabel(count.status)}`}
         onClick={onPick}
         className={cn(
           'content-surface inline-flex h-9 items-center gap-2 rounded-xl px-3 text-sm focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-ring',

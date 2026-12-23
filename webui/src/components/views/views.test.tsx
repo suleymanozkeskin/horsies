@@ -18,7 +18,7 @@ import {
 } from '@/test/fixtures';
 import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
 import { renderPage } from '@/test/render-page';
-import { workerFacts } from '@/test/server-views';
+import { noRecentTasks, workerFacts } from '@/test/server-views';
 
 const page = <T,>(entries: T[]) => ({ entries, next_cursor: null, has_more: false });
 
@@ -28,8 +28,9 @@ afterEach(() => {
 
 describe('the task runs view', () => {
   it('lists the runs and opens the detail of the run that a row selects', async () => {
-    stubServer({ '/tasks': page([taskEntry]), [`/tasks/${RUN_ID}`]: taskDetail });
+    stubServer({ '/tasks/recent-summary': noRecentTasks, '/tasks': page([taskEntry]), [`/tasks/${RUN_ID}`]: taskDetail });
     renderPage('/tasks');
+    fireEvent.click(await screen.findByRole('radio', { name: 'all, in the order of sending' }));
 
     fireEvent.click(await screen.findByText('send_invoice'));
 
@@ -40,8 +41,9 @@ describe('the task runs view', () => {
   });
 
   it('asks only for the live runs when the box is checked', async () => {
-    const server = stubServer({ '/tasks': page([taskEntry]) });
+    const server = stubServer({ '/tasks/recent-summary': noRecentTasks, '/tasks': page([taskEntry]) });
     renderPage('/tasks');
+    fireEvent.click(await screen.findByRole('radio', { name: 'all, in the order of sending' }));
     await screen.findByText('send_invoice');
 
     fireEvent.click(screen.getByLabelText('queued and running only'));
