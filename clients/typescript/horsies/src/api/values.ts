@@ -92,12 +92,25 @@ export type EndHook<H> = T.EndHook<H>;
 /** When a schedule fires, in its time zone. */
 export type SchedulePattern = T.SchedulePattern;
 
-/** A schedule owned by code (`Definitions.schedules`): each registration writes it. */
+/** A schedule owned by code (in the `ScheduleSet` of `Definitions.schedules`): each registration writes it. */
 export type Schedule = T.Schedule;
 
-/** The registry of an app: every body, every code schedule, and the retention of a definition that names none
- * (default `Retention.days(7)`). At most 10,000 items per list. Queues, run limits, signals and published values come
- * from the definitions that name them. */
+/** The code schedules that one service owns, under a name of its own (`name`: 1 to 255 bytes; at most 10,000
+ * schedules). A worker that starts writes the schedules of its set, and deletes the schedules of the same set that the
+ * set lists no more. It never touches a schedule of another set. A set with an empty list removes every schedule of the
+ * set. A schedule name belongs to one set: a worker whose set lists a name of another set does not start
+ * (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`). */
+export type ScheduleSet = T.ScheduleSet;
+
+/** The registry of an app: every body (at most 10,000 `tasks` and 10,000 `workflows`), the code schedules, the
+ * retention of a definition that names none (default `Retention.days(7)`), and the settings of the whole database.
+ * Queues, run limits, signals and published values come from the definitions that name them.
+ * - `schedules`: the code schedules of this app (absent: it owns none, and a worker deletes none).
+ * - `cluster`: the settings of the whole database (absent: the defaults of `Cluster`).
+ *
+ * The workers of one database share one registry in the database. Each worker writes its definitions there at its
+ * start, and the newest registration wins: the queue, the options and the retention of a task, and the cluster
+ * settings, are those of the newest worker. */
 export type Definitions = T.Definitions;
 
 /** Which runs a list holds. A filter with `before` holds only runs recorded before that time. */
@@ -145,6 +158,7 @@ import { defineGraph as engine_defineGraph } from "../engine/definitions.ts";
 import { implement as engine_implement } from "../engine/definitions.ts";
 import { SchedulePattern as engine_SchedulePattern } from "../engine/definitions.ts";
 import { Schedule as engine_Schedule } from "../engine/definitions.ts";
+import { ScheduleSet as engine_ScheduleSet } from "../engine/definitions.ts";
 import { Definitions as engine_Definitions } from "../engine/definitions.ts";
 import { ChangeOf as engine_ChangeOf } from "../engine/context.ts";
 import { AllOf as engine_AllOf } from "../engine/graph.ts";
@@ -233,6 +247,7 @@ export const defineGraph: T.defineGraphApi = engine_defineGraph;
 export const implement: T.implementApi = engine_implement;
 export const SchedulePattern: T.SchedulePatternApi = engine_SchedulePattern;
 export const Schedule: T.ScheduleApi = engine_Schedule;
+export const ScheduleSet: T.ScheduleSetApi = engine_ScheduleSet;
 export const Definitions: T.DefinitionsApi = engine_Definitions;
 
 /** Wait members that watch another run inside `ctx.waitFirst` and `ctx.waitAll`. Each answers as the matching wait of

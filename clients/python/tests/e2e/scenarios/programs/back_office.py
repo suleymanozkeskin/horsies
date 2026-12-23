@@ -206,7 +206,7 @@ def program(mode: Mode) -> Program:
     )
     definitions = horsies.Definitions(
         tasks=(rollup_node, sync_step, quota_step, report_step),
-        workflows=(daily_rollup, sync_accounts, quota_check, quota_report), schedules=schedules,
+        workflows=(daily_rollup, sync_accounts, quota_check, quota_report), schedules=horsies.ScheduleSet('test', schedules),
     )
     return Program(
         mode=mode, definitions=definitions, rollup_node=rollup_node, sync_step=sync_step, quota_step=quota_step,

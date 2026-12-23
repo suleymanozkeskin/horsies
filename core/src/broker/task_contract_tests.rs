@@ -1253,6 +1253,7 @@ async fn schedule_create_and_code_sync_refuse_unregistered_target_task() {
     let code_err = sync_code_schedules(
         &fx.core,
         StatementLog::Off,
+        "test-set",
         &[CodeScheduleInput {
             name: "sched.unknown_code".to_owned(),
             pattern,
@@ -1300,7 +1301,7 @@ async fn scheduler_tick_with_no_free_db_connection_fails_cleanly_and_writes_noth
         retention_class_id: fx.period_14d_class,
         catch_up: 2,
     };
-    let _ = sync_code_schedules(&fx.core, StatementLog::Off, &[sched], None)
+    let _ = sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &[sched], None)
         .await
         .expect("sync schedule");
     let before = get_schedule(&fx.core, StatementLog::Off, "sched.pool_exhausted")
@@ -1422,6 +1423,7 @@ async fn stored_value_limit_refuses_oversized_send_and_schedule_creation_writing
     let code_err = sync_code_schedules(
         &fx.core,
         StatementLog::Off,
+        "test-set",
         &[CodeScheduleInput {
             name: "sched.too_big_code".to_owned(),
             pattern,
@@ -2152,7 +2154,7 @@ async fn two_session_schedule_pause_race_sees_pause_and_fires_zero_runs() {
         retention_class_id: fx.period_14d_class,
         catch_up: 3,
     };
-    let _ = sync_code_schedules(&fx.core, StatementLog::Off, &[sched], None)
+    let _ = sync_code_schedules(&fx.core, StatementLog::Off, "test-set", &[sched], None)
         .await
         .expect("sync schedule");
     let sched_id: i32 = sql::query_scalar(

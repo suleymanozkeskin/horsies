@@ -474,18 +474,13 @@ const CONFIG_COUNTS: ReadonlySet<string> = new Set([
   "wakeUpCrashLimit",
 ]);
 
-/** The place of the cluster settings in the configuration. They go to the core with the definitions, each number as the app
- * wrote it, so the core judges them. */
-const CLUSTER_SETTINGS_PLACE = "worker.cluster.";
-
 /** The problem of the number `value` at `path` of the configuration, or `undefined`. Every number there is a whole count
  * or a size from 0 on. JSON writes `null` for `NaN` and for an infinite number, and the bridge reads `null` as "not
- * set", so such a value must not reach it. `metricsPortProblems` judges the metrics port, and the core judges the cluster
- * settings. Pure. */
+ * set", so such a value must not reach it. `metricsPortProblems` judges the metrics port. Pure. */
 function configNumberProblem(path: string, value: number): ConfigProblem | undefined {
   const field = path.slice(path.lastIndexOf(".") + 1);
   const largest = CONFIG_COUNTS.has(field) ? LARGEST_BRIDGE_COUNT : Number.MAX_SAFE_INTEGER;
-  const isJudgedElsewhere = field === "metricsPort" || path.startsWith(CLUSTER_SETTINGS_PLACE);
+  const isJudgedElsewhere = field === "metricsPort";
 
   if (isJudgedElsewhere || (Number.isInteger(value) && value >= 0 && value <= largest)) {
     return undefined;
@@ -547,7 +542,7 @@ function configTextProblem(path: string, value: string): ConfigProblem | undefin
 }
 
 /** The problem of a length of `micros` microseconds at `path` of the configuration, or `undefined`: below zero, or with a
- * part below one microsecond. The core judges the part below one day of a window of the cluster settings. Pure. */
+ * part below one microsecond. Pure. */
 function configLengthProblem(path: string, micros: number): ConfigProblem | undefined {
   if (micros < 0) {
     return {
@@ -559,7 +554,7 @@ function configLengthProblem(path: string, micros: number): ConfigProblem | unde
     };
   }
 
-  if (Number.isInteger(micros) || path.startsWith(CLUSTER_SETTINGS_PLACE)) {
+  if (Number.isInteger(micros)) {
     return undefined;
   }
 
@@ -5246,7 +5241,6 @@ export const Horsies: HorsiesApi = Object.freeze({
     }
 
     const serialized = serializeDefinitions(definitions, {
-      cluster: config.worker?.cluster,
       valueCodec: config.valueCodec,
       parseProgram: parseWithAcorn,
       readSource: readSourceFile,

@@ -92,6 +92,7 @@ pub(super) const DEPLOY_CODES: &[RefusalCode] = &[
     RefusalCode::WorkflowFormConflict,
     RefusalCode::VersionDefinitionConflict,
     RefusalCode::ScheduleNameOwnedByData,
+    RefusalCode::ScheduleNameOwnedByOtherSet,
     RefusalCode::WorkerHostNameInvalid,
     RefusalCode::RegistryIdRangeExhausted,
     RefusalCode::WorkerPlacementNotOnLinux,

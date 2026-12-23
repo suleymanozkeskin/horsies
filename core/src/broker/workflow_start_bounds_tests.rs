@@ -260,7 +260,7 @@ fn minimal_request(
             published_value_names: Vec::new(),
         }],
         workflow_versions: versions,
-        code_schedules: Vec::new(),
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 8_388_608,
             cluster_cap: None,

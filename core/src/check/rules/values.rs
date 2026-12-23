@@ -92,7 +92,7 @@ fn schedule_time_zone_problem(
 
 /// `TIME_ZONE_UNKNOWN` for each schedule whose time zone is not an IANA name.
 pub(crate) fn time_zone_problems(defs: &DeclaredDefinitions, found: &mut Found) {
-    for schedule in &defs.code_schedules {
+    for schedule in defs.code_schedules.listed() {
         let owner = format!("schedule {}", schedule.name);
         schedule_time_zone_problem(found, &owner, &schedule.time_zone, schedule.site.location());
     }
@@ -115,7 +115,7 @@ pub(super) fn usable_stored_value_limit(defs: &DeclaredDefinitions) -> Option<us
 /// holds a run back.
 pub(crate) fn size_and_count_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     let cap = usable_stored_value_limit(defs);
-    for schedule in &defs.code_schedules {
+    for schedule in defs.code_schedules.listed() {
         let size = schedule.input.len();
         if cap.is_some_and(|cap| size > cap) {
             found.add(
@@ -172,7 +172,7 @@ pub(crate) fn size_and_count_problems(defs: &DeclaredDefinitions, found: &mut Fo
 /// field holding a canonical key text (a JSON string or a signed 64-bit
 /// integer). The subject names the schedule and the key field.
 fn schedule_limit_key_problems(defs: &DeclaredDefinitions, found: &mut Found) {
-    for schedule in &defs.code_schedules {
+    for schedule in defs.code_schedules.listed() {
         let binding = match &schedule.target {
             DeclaredScheduleTarget::Task { task_name, .. } => defs
                 .tasks

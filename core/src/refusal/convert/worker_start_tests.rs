@@ -249,6 +249,14 @@ fn each_registry_conflict_with_the_stored_definitions_has_its_own_deploy_code() 
             },
             DeployCode::ScheduleNameOwnedByData,
         ),
+        (
+            RegistrationError::ScheduleNameOwnedByOtherSet {
+                name: "s".to_owned(),
+                declared_set: "a".to_owned(),
+                owner_set: "b".to_owned(),
+            },
+            DeployCode::ScheduleNameOwnedByOtherSet,
+        ),
     ];
     for (error, expected) in conflicts {
         assert_eq!(deploy_code_of(registry(error)), expected);

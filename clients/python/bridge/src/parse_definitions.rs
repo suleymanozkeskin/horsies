@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use horsies_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckProblem, CheckProblemCode, CheckSeverity,
     CheckSubject, ClientCheckCode, ClientCheckCodeRefused, ClientCheckProblem, DeclaredBackoff,
-    DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule,
+    DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredScheduleSet,
     DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline, DeclaredHookTarget,
     DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest, DeclaredPublishedValue,
     DeclaredQueue, DeclaredQueueCap, DeclaredRetention, DeclaredRetentionClass,
@@ -85,11 +85,7 @@ pub fn parse_declared_definitions(dict: &Bound<'_, PyDict>) -> PyResult<Declared
             "workflow version",
             parse_workflow_version,
         )?,
-        code_schedules: each_dict(
-            &req_list(dict, "code_schedules")?,
-            "code schedule",
-            parse_code_schedule,
-        )?,
+        code_schedules: parse_code_schedules(opt_dict(dict, "schedule_set")?.as_ref())?,
         cluster_settings: parse_cluster_settings(&req_dict(dict, "cluster_settings")?)?,
         site: parse_optional_site(dict, "site")?,
     })
@@ -943,6 +939,22 @@ fn parse_wait_targets(list: &Bound<'_, PyList>) -> PyResult<Vec<WaitTarget>> {
             ))),
         }
     })
+}
+
+/// The schedule set of the app; `None` for definitions with no set.
+fn parse_code_schedules(set: Option<&Bound<'_, PyDict>>) -> PyResult<DeclaredCodeSchedules> {
+    let Some(set) = set else {
+        return Ok(DeclaredCodeSchedules::NoSet);
+    };
+    Ok(DeclaredCodeSchedules::Set(DeclaredScheduleSet {
+        name: req_str(set, "name")?,
+        schedules: each_dict(
+            &req_list(set, "schedules")?,
+            "code schedule",
+            parse_code_schedule,
+        )?,
+        site: parse_optional_site(set, "site")?,
+    }))
 }
 
 fn parse_code_schedule(dict: &Bound<'_, PyDict>) -> PyResult<DeclaredCodeSchedule> {

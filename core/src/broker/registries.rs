@@ -36,7 +36,7 @@ use crate::workflow_engine::hooks::target_ids::{
 use conflicts::{
     compare_run_limit_definition, compare_task_run_limit, compare_version_definition,
     compare_version_hooks, compare_version_wait_edges, compare_workflow_form,
-    refuse_hook_target_rows_above_maximum, refuse_schedule_name_owned_by_data, stored_wait_edge,
+    refuse_hook_target_rows_above_maximum, refuse_schedule_name_of_another_owner, stored_wait_edge,
     RunLimitDefinition, ScheduleOwner, TaskRunLimitBinding, VersionDefinition,
     READ_VERSION_WAIT_EDGES_SQL,
 };
@@ -1045,6 +1045,57 @@ impl CodeScheduleDeclaration {
     }
 }
 
+/// The code schedules that one service owns, under the name of their set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ScheduleSetDeclaration {
+    /// 1 to 255 bytes.
+    pub name: String,
+    /// Empty: the registration removes every schedule of the set.
+    pub schedules: Vec<CodeScheduleDeclaration>,
+}
+
+/// The code schedules of an app. A registration writes and deletes only
+/// schedules of its own set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CodeSchedules {
+    /// The app owns no schedule set: its registration writes and deletes no
+    /// schedule.
+    NoSet,
+    Set(ScheduleSetDeclaration),
+}
+
+impl CodeSchedules {
+    /// The schedules of the set; none without a set. Pure.
+    pub fn listed(&self) -> &[CodeScheduleDeclaration] {
+        match self {
+            Self::NoSet => &[],
+            Self::Set(set) => &set.schedules,
+        }
+    }
+
+    /// The schedules of the set `test-set`.
+    #[cfg(test)]
+    pub(crate) fn test_set(schedules: Vec<CodeScheduleDeclaration>) -> Self {
+        Self::Set(ScheduleSetDeclaration {
+            name: "test-set".to_owned(),
+            schedules,
+        })
+    }
+
+    /// The schedules of the set, to change them; it makes the empty set
+    /// `test-set` when there is no set.
+    #[cfg(test)]
+    pub(crate) fn listed_mut(&mut self) -> &mut Vec<CodeScheduleDeclaration> {
+        if *self == Self::NoSet {
+            *self = Self::test_set(Vec::new());
+        }
+        match self {
+            Self::Set(set) => &mut set.schedules,
+            Self::NoSet => panic!("the set is made above"),
+        }
+    }
+}
+
 /// The cap of the running tasks of the whole cluster. The stripes of its
 /// permit pool exist only inside the cap.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1113,7 +1164,7 @@ pub struct RegistrationRequest {
     pub tasks: Vec<TaskDeclaration>,
     pub workflows: Vec<WorkflowDeclaration>,
     pub workflow_versions: Vec<WorkflowVersionDeclaration>,
-    pub code_schedules: Vec<CodeScheduleDeclaration>,
+    pub code_schedules: CodeSchedules,
     pub cluster_settings: ClusterSettingsDeclaration,
 }
 
@@ -1288,6 +1339,15 @@ pub enum RegistrationError {
 
     #[error("code schedule `{name}` conflicts with a data-owned schedule of the same name")]
     ScheduleNameOwnedByData { name: String },
+
+    #[error(
+        "code schedule `{name}` of the schedule set `{declared_set}` belongs to the schedule set `{owner_set}`"
+    )]
+    ScheduleNameOwnedByOtherSet {
+        name: String,
+        declared_set: String,
+        owner_set: String,
+    },
 
     #[error("worker prefetch buffer cannot be enabled while a cluster cap is configured")]
     ClusterCapWithPrefetch,
@@ -1825,8 +1885,11 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
         }
     }
 
+    if let CodeSchedules::Set(set) = &req.code_schedules {
+        validate_non_empty_text("schedule set name", &set.name, REGISTRY_NAME_MAX_BYTES)?;
+    }
     let mut schedule_names = HashSet::new();
-    for sched in &req.code_schedules {
+    for sched in req.code_schedules.listed() {
         validate_non_empty_text("schedule name", &sched.name, REGISTRY_NAME_MAX_BYTES)?;
         // The stored form has 1 to `STORED_PATTERN_MAX_BYTES` bytes.
         canonical_pattern_text(&sched.pattern)
@@ -2737,52 +2800,56 @@ async fn lock_registry_in_tx(tx: &Transaction<'_>) -> Result<(), RegistrationErr
 }
 
 /// Locks the state rows of the code schedules whose definitions a declaration
-/// of `code_schedules` writes or deletes.
+/// of `code_schedules` writes or deletes: the ones of its set and the ones that
+/// it names. Locks nothing without a set.
 ///
 /// Errors: [`RegistrationError::ScheduleNameOwnedByData`] for a declared name
-/// that a data schedule has; [`RegistrationError::Statement`].
+/// that a data schedule has; [`RegistrationError::ScheduleNameOwnedByOtherSet`]
+/// for a declared name that a schedule of another set has;
+/// [`RegistrationError::Statement`].
 async fn lock_code_schedules_in_tx(
     tx: &Transaction<'_>,
-    code_schedules: &[CodeScheduleDeclaration],
+    code_schedules: &CodeSchedules,
 ) -> Result<(), RegistrationError> {
-    // 2. Lock existing code schedule state rows (owner = 1) and any target
-    //    schedule state rows named by this registration in ascending name order
-    //    before any write, honoring the transaction lock order.
-    let target_schedule_names: Vec<String> =
-        code_schedules.iter().map(|s| s.name.clone()).collect();
+    let CodeSchedules::Set(set) = code_schedules else {
+        return Ok(());
+    };
+    // 2. Lock the state rows of the schedules of the set and of any schedule named by this
+    //    registration in ascending name order before any write, honoring the transaction lock order.
+    let target_schedule_names: Vec<&str> = set.schedules.iter().map(|s| s.name.as_str()).collect();
     let _locked_states = tx
         .query(
             "SELECT s.schedule_name_id, n.name \
              FROM horsies.horsies_schedule_state AS s \
              JOIN horsies.horsies_schedule_names AS n ON n.schedule_name_id = s.schedule_name_id \
              LEFT JOIN horsies.horsies_schedule_definitions AS d ON d.schedule_name_id = s.schedule_name_id \
-             WHERE d.owner = 1 OR n.name = ANY($1::text[]) \
+             WHERE d.schedule_set = $2 OR n.name = ANY($1::text[]) \
              ORDER BY n.name ASC \
              FOR UPDATE OF s",
-            &[&target_schedule_names],
+            &[&target_schedule_names, &set.name],
         )
         .await?;
 
-    // Fail fast if any declared code schedule name is currently owned by data (owner = 2).
-    if !target_schedule_names.is_empty() {
-        if let Some(conflict_row) = tx
-            .query_opt(
-                "SELECT n.name \
-                 FROM horsies.horsies_schedule_definitions AS d \
-                 JOIN horsies.horsies_schedule_names AS n ON n.schedule_name_id = d.schedule_name_id \
-                 WHERE d.owner = 2 AND n.name = ANY($1::text[]) \
-                 ORDER BY n.name ASC \
-                 LIMIT 1",
-                &[&target_schedule_names],
-            )
-            .await?
-        {
-            let name: String = conflict_row.get(0);
-            // The row is data-owned (owner 2), so this call refuses.
-            refuse_schedule_name_owned_by_data(&name, ScheduleOwner::Data)?;
-        }
+    // Fail fast if data (owner = 2) or another set owns a declared name.
+    let conflict_row = tx
+        .query_opt(
+            "SELECT n.name, d.owner, d.schedule_set \
+             FROM horsies.horsies_schedule_definitions AS d \
+             JOIN horsies.horsies_schedule_names AS n ON n.schedule_name_id = d.schedule_name_id \
+             WHERE d.schedule_set IS DISTINCT FROM $2 AND n.name = ANY($1::text[]) \
+             ORDER BY n.name ASC \
+             LIMIT 1",
+            &[&target_schedule_names, &set.name],
+        )
+        .await?;
+    match conflict_row {
+        Some(row) => refuse_schedule_name_of_another_owner(
+            row.get(0),
+            &set.name,
+            &ScheduleOwner::of_stored(row.get(1), row.get(2))?,
+        ),
+        None => Ok(()),
     }
-    Ok(())
 }
 
 /// Writes the bookkeeping rows of the database that the first registration
@@ -3579,9 +3646,14 @@ async fn write_workflows_and_schedules_in_tx(
         return Err(RegistrationError::RunLimitWaitCycle { cycle });
     }
 
-    // 15. Code-owned schedules: upsert declared list, delete the definitions of unlisted code
-    //     schedules while preserving their horsies_schedule_names and horsies_schedule_state rows.
-    let db_now: Option<DateTime<Utc>> = match req.code_schedules.is_empty() {
+    // 15. Code-owned schedules: upsert the declared set, delete the definitions of the schedules of
+    //     this set that it lists no more, while preserving their horsies_schedule_names and
+    //     horsies_schedule_state rows. The schedules of another set are never written.
+    let (set_name, listed_schedules) = match &req.code_schedules {
+        CodeSchedules::NoSet => (None, [].as_slice()),
+        CodeSchedules::Set(set) => (Some(set.name.as_str()), set.schedules.as_slice()),
+    };
+    let db_now: Option<DateTime<Utc>> = match listed_schedules.is_empty() {
         true => None,
         // The time of this read, after the lock waits of the transaction: no first fire time is
         // from before their end.
@@ -3591,8 +3663,8 @@ async fn write_workflows_and_schedules_in_tx(
                 .get(0),
         ),
     };
-    let mut listed_schedule_ids: Vec<i32> = Vec::with_capacity(req.code_schedules.len());
-    for sched in &req.code_schedules {
+    let mut listed_schedule_ids: Vec<i32> = Vec::with_capacity(listed_schedules.len());
+    for sched in listed_schedules {
         let retention_class_id =
             ensure_retention_class(tx, sched.retention_class(), &mut ids.retention_classes).await?;
 
@@ -3617,15 +3689,14 @@ async fn write_workflows_and_schedules_in_tx(
 
         let stored_definition = tx
             .query_opt(
-                "SELECT owner FROM horsies.horsies_schedule_definitions WHERE schedule_name_id = $1",
+                "SELECT owner, schedule_set FROM horsies.horsies_schedule_definitions \
+                 WHERE schedule_name_id = $1",
                 &[&schedule_name_id],
             )
             .await?;
-        if let Some(owner_row) = &stored_definition {
-            let owner_code: i16 = owner_row.get(0);
-            if let Some(owner) = ScheduleOwner::of_stored(owner_code) {
-                refuse_schedule_name_owned_by_data(&sched.name, owner)?;
-            }
+        if let (Some(owner_row), Some(set_name)) = (&stored_definition, set_name) {
+            let owner = ScheduleOwner::of_stored(owner_row.get(0), owner_row.get(1))?;
+            refuse_schedule_name_of_another_owner(&sched.name, set_name, &owner)?;
         }
 
         let (
@@ -3740,14 +3811,14 @@ async fn write_workflows_and_schedules_in_tx(
             "INSERT INTO horsies.horsies_schedule_definitions ( \
                  schedule_name_id, command_id, request_digest, created_at, deadline_after, \
                  task_name_id, workflow_id, workflow_version, catch_up, priority, \
-                 retention_class_id, owner, target_kind, input, pattern, time_zone \
+                 retention_class_id, owner, target_kind, input, pattern, time_zone, schedule_set \
              ) VALUES ( \
                  $1, NULL, $2, horsies.horsies_now(), \
                  CASE WHEN $3::bigint IS NULL THEN NULL \
                       ELSE ($3::bigint || ' microseconds')::interval \
                  END, \
                  $4, $5, $6, $7, $8, $9, \
-                 1, $10, $11, $12, $13 \
+                 1, $10, $11, $12, $13, $14 \
              ) \
              ON CONFLICT (schedule_name_id) DO UPDATE SET \
                  request_digest = EXCLUDED.request_digest, \
@@ -3762,7 +3833,7 @@ async fn write_workflows_and_schedules_in_tx(
                  input = EXCLUDED.input, \
                  pattern = EXCLUDED.pattern, \
                  time_zone = EXCLUDED.time_zone \
-             WHERE horsies_schedule_definitions.owner = 1",
+             WHERE horsies_schedule_definitions.schedule_set = EXCLUDED.schedule_set",
             &[
                 &schedule_name_id,
                 &prepared.request_digest,
@@ -3777,6 +3848,7 @@ async fn write_workflows_and_schedules_in_tx(
                 &prepared.encoded_input,
                 &prepared.pattern_text,
                 &prepared.timezone,
+                &set_name,
             ],
         )
         .await?;
@@ -3829,13 +3901,15 @@ async fn write_workflows_and_schedules_in_tx(
         listed_schedule_ids.push(schedule_name_id);
     }
 
-    tx.execute(
-        "DELETE FROM horsies.horsies_schedule_definitions AS d \
-         WHERE d.owner = 1 \
-           AND d.schedule_name_id <> ALL($1::int4[])",
-        &[&listed_schedule_ids],
-    )
-    .await?;
+    if let Some(set_name) = set_name {
+        tx.execute(
+            "DELETE FROM horsies.horsies_schedule_definitions AS d \
+             WHERE d.schedule_set = $2 \
+               AND d.schedule_name_id <> ALL($1::int4[])",
+            &[&listed_schedule_ids, &set_name],
+        )
+        .await?;
+    }
 
     // 16. Singleton cluster settings (newest registration wins).
     tx.execute(

@@ -166,12 +166,16 @@ def _check_codes(definitions: horsies.Definitions) -> tuple[str, set[str]]:
 
 
 def _created_codes(definitions: horsies.Definitions, url: str, *, stored_limit: int | None = None) -> tuple[str, set[str]]:
-    cluster = None if stored_limit is None else horsies.Cluster(stored_value_limit_bytes=stored_limit)
     worker = None
-    if cluster is not None:
+    if stored_limit is not None:
+        definitions = horsies.Definitions(
+            tasks=definitions._tasks,
+            workflows=definitions._workflows,
+            schedules=definitions._schedules,
+            cluster=horsies.Cluster(stored_value_limit_bytes=stored_limit),
+        )
         worker = horsies.Worker(
             'rm-worker',
-            cluster=cluster,
             shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * SECONDS),
             workflows=horsies.WorkflowPolicy(wake_up_crash_limit=3),
         )
@@ -559,12 +563,12 @@ def test_a_schedule_input_that_does_not_fit_is_refused_at_definition(
     misfits = kind.misfits
     sample = misfits[sample_index % len(misfits)]
     valid = _schedule(f'rm_sched_{kind.name}_ok', task, kind.valid[0])
-    valid_status, valid_codes = _check_codes(horsies.Definitions(tasks=(task,), schedules=(valid,)))
+    valid_status, valid_codes = _check_codes(horsies.Definitions(tasks=(task,), schedules=horsies.ScheduleSet('test', (valid,))))
     assert (valid_status, valid_codes) == ('ok', set()), kind.name
     bad = _schedule(f'rm_sched_{kind.name}_bad', task, sample.value)
-    status, codes = _check_codes(horsies.Definitions(tasks=(task,), schedules=(bad,)))
+    status, codes = _check_codes(horsies.Definitions(tasks=(task,), schedules=horsies.ScheduleSet('test', (bad,))))
     assert (status, codes) == ('err', {rm.SCHEDULE_INPUT_DOES_NOT_FIT}), (kind.name, sample.label)
-    created, created_codes = _created_codes(horsies.Definitions(tasks=(task,), schedules=(bad,)), database_url)
+    created, created_codes = _created_codes(horsies.Definitions(tasks=(task,), schedules=horsies.ScheduleSet('test', (bad,))), database_url)
     assert (created, created_codes) == ('err', {rm.SCHEDULE_INPUT_DOES_NOT_FIT}), (kind.name, sample.label)
 
 
@@ -574,9 +578,9 @@ async def test_a_schedule_input_with_an_unencodable_value_is_refused_at_definiti
         for sample in kind.unencodable:
             task = _echo_task(kind)
             bad = _schedule(f'rm_sched_u_{kind.name}', task, sample.value)
-            status, codes = _check_codes(horsies.Definitions(tasks=(task,), schedules=(bad,)))
+            status, codes = _check_codes(horsies.Definitions(tasks=(task,), schedules=horsies.ScheduleSet('test', (bad,))))
             assert (status, codes) == ('err', {rm.SCHEDULE_INPUT_DOES_NOT_FIT}), (kind.name, sample.label)
-            created, created_codes = _created_codes(horsies.Definitions(tasks=(task,), schedules=(bad,)), database_url)
+            created, created_codes = _created_codes(horsies.Definitions(tasks=(task,), schedules=horsies.ScheduleSet('test', (bad,))), database_url)
             assert (created, created_codes) == ('err', {rm.SCHEDULE_INPUT_DOES_NOT_FIT}), (kind.name, sample.label)
 
 
@@ -605,7 +609,7 @@ def test_a_schedule_input_above_the_registered_stored_limit_is_refused_at_defini
     task = _echo_task(kind)
     schedule = _schedule('rm_sched_too_large', task, 'a' * 2_000)
     created, codes = _created_codes(
-        horsies.Definitions(tasks=(task,), schedules=(schedule,)), database_url, stored_limit=1024
+        horsies.Definitions(tasks=(task,), schedules=horsies.ScheduleSet('test', (schedule,))), database_url, stored_limit=1024
     )
     assert (created, codes) == ('err', {rm.SCHEDULE_INPUT_TOO_LARGE})
 
@@ -702,7 +706,7 @@ async def test_a_stored_data_schedule_input_of_a_changed_target_type_is_refused_
 
     task_a = _task('rm_sched_deploy_target', int, int, body)
     schedule = _schedule('rm_sched_deploy_value', task_a, 7)
-    runtime = await _open(horsies.Definitions(tasks=(task_a,), schedules=(schedule,)), database_url)
+    runtime = await _open(horsies.Definitions(tasks=(task_a,), schedules=horsies.ScheduleSet('test', (schedule,))), database_url)
     async with runtime:
         async with await psycopg.AsyncConnection.connect(database_url, autocommit=True) as conn:
             await conn.execute('SET session_replication_role = replica')

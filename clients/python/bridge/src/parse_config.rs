@@ -361,7 +361,7 @@ fn parse_command(dict: &Bound<'_, PyDict>) -> PyResult<ChildCommand> {
 
 fn parse_scheduler_settings(dict: Option<&Bound<'_, PyDict>>) -> PyResult<SchedulerSettings> {
     let Some(dict) = dict else {
-        return Ok(SchedulerSettings::NoScheduler);
+        return Ok(SchedulerSettings::NotDeclared);
     };
     Ok(SchedulerSettings::RunScheduler {
         check_interval: micros_duration(req_u64(dict, "check_interval_us")?),

@@ -165,6 +165,7 @@ impl CheckProblemCode {
             | C::RunLimitLiveMaxOpenDiffersFromInitial
             | C::TaskRunLimitConflict
             | C::ScheduleNameOwnedByData
+            | C::ScheduleNameOwnedByOtherSet
             | C::ScheduleStoredInputDoesNotFit
             | C::BodySourceNotAvailable
             | C::BodyScanBoundReached
@@ -341,6 +342,7 @@ impl CheckProblemCode {
             CheckProblemCode::RunLimitLiveMaxOpenDiffersFromInitial => CheckOrigin::Live,
             CheckProblemCode::TaskRunLimitConflict => CheckOrigin::Live,
             CheckProblemCode::ScheduleNameOwnedByData => CheckOrigin::Live,
+            CheckProblemCode::ScheduleNameOwnedByOtherSet => CheckOrigin::Live,
             CheckProblemCode::VersionDefinitionConflict => CheckOrigin::Live,
             CheckProblemCode::WorkflowFormConflict => CheckOrigin::Live,
             CheckProblemCode::EndHookTargetMaximumReached => CheckOrigin::Live,

@@ -255,7 +255,7 @@ def test_compile_cluster_settings_and_cap(cap: Cap, expected_cap: int | None) ->
         batches_at_once=64,
         lock_entries_for_other_apps=128,
     )
-    app_defs = compile_mod.compile_app_definitions(_sample_defs(), cluster=cluster)
+    app_defs = compile_mod.compile_app_definitions(Definitions(tasks=_sample_defs()._tasks, cluster=cluster))
     cl_cfg: Any = app_defs['cluster_settings']
     assert cl_cfg['stored_value_limit'] == 2 * 1024 * 1024
     if expected_cap is None:

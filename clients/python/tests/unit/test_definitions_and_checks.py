@@ -43,6 +43,7 @@ from horsies import (
     RunEndHookInput,
     RunLimit,
     Schedule,
+    ScheduleSet,
     SchedulePattern,
     Signal,
     TaskResult,
@@ -185,7 +186,7 @@ def test_full_valid_definitions_pass_static_check() -> None:
         catch_up=1,
     )
 
-    defs = Definitions(tasks=(compute, record_row), workflows=(order_flow, fan_graph), schedules=(sched,))
+    defs = Definitions(tasks=(compute, record_row), workflows=(order_flow, fan_graph), schedules=ScheduleSet('test', (sched,)))
     res = horsies.check(defs)
     assert isinstance(res, Ok), res
     assert isinstance(res.value, CheckPassed)
@@ -678,7 +679,7 @@ def test_check_core_answers_a_database_step_as_end_hook_target_and_as_schedule_t
         timezone=ZoneInfo('UTC'),
         catch_up=1,
     )
-    res = horsies.check(Definitions(tasks=(db_target,), workflows=(wf_db_hook,), schedules=(sched,)))
+    res = horsies.check(Definitions(tasks=(db_target,), workflows=(wf_db_hook,), schedules=ScheduleSet('test', (sched,))))
     assert isinstance(res, Err), res
     assert isinstance(res.error, InvalidConfig)
     codes = {p.code for p in res.error.problems}

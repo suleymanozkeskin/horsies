@@ -16,7 +16,7 @@ use horsies_core::catalog::BuiltInCode;
 use horsies_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckSubject, ClientCheckCode, ClientCheckCodeRefused,
     ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
-    DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode,
+    DeclaredScheduleSet, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions, DeclaredErrorCode,
     DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredOnStopRequest,
     DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
     DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
@@ -149,7 +149,8 @@ pub struct DeclaredDefinitionsDto {
     #[serde(default)]
     pub workflow_published_value_sites: Option<Vec<Option<Vec<Option<SiteDto>>>>>,
     pub workflow_versions: Vec<WorkflowVersionDto>,
-    pub code_schedules: Vec<CodeScheduleDto>,
+    /// `null`: the definitions have no schedule set.
+    pub schedule_set: Option<ScheduleSetDto>,
     pub cluster_settings: ClusterSettingsDto,
     #[serde(default)]
     pub site: Option<SiteDto>,
@@ -403,6 +404,15 @@ pub enum ScheduleTargetDto {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ScheduleSetDto {
+    pub name: String,
+    pub schedules: Vec<CodeScheduleDto>,
+    #[serde(default)]
+    pub site: Option<SiteDto>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ClusterSettingsDto {
     pub stored_value_limit: WideNumber,
     pub cluster_cap: CapDto,
@@ -600,11 +610,7 @@ fn convert_definitions(dto: DeclaredDefinitionsDto) -> Result<DeclaredDefinition
         .into_iter()
         .map(convert_workflow_version)
         .collect::<Result<Vec<_>, _>>()?;
-    let code_schedules = dto
-        .code_schedules
-        .into_iter()
-        .map(convert_code_schedule)
-        .collect::<Result<Vec<_>, _>>()?;
+    let code_schedules = convert_schedule_set(dto.schedule_set)?;
     let error_code_sites = convert_sites(dto.error_code_sites, dto.error_codes.len())?;
     Ok(DeclaredDefinitions {
         queues: dto
@@ -972,6 +978,21 @@ fn convert_hook_target(dto: HookTargetDto) -> DeclaredHookTarget {
     }
 }
 
+fn convert_schedule_set(dto: Option<ScheduleSetDto>) -> Result<DeclaredCodeSchedules, String> {
+    let Some(set) = dto else {
+        return Ok(DeclaredCodeSchedules::NoSet);
+    };
+    Ok(DeclaredCodeSchedules::Set(DeclaredScheduleSet {
+        name: set.name,
+        schedules: set
+            .schedules
+            .into_iter()
+            .map(convert_code_schedule)
+            .collect::<Result<Vec<_>, _>>()?,
+        site: convert_site(set.site)?,
+    }))
+}
+
 fn convert_code_schedule(dto: CodeScheduleDto) -> Result<DeclaredCodeSchedule, String> {
     let target = match dto.target {
         ScheduleTargetDto::Task {
@@ -1160,7 +1181,7 @@ mod tests {
                 "queues": [{queues}], "retention_classes": [],
                 "default_retention": {{"kind": "PERIOD", "days": 7}}, "error_codes": [],
                 "run_limits": [], "tasks": [{tasks}], "workflows": [],
-                "workflow_versions": [], "code_schedules": [],
+                "workflow_versions": [], "schedule_set": null,
                 "cluster_settings": {CLUSTER_SETTINGS}
             }},
             "host_problems": [{host_problems}]
@@ -1247,7 +1268,7 @@ mod tests {
             "definitions": {"queues": [], "retention_classes": [],
                 "default_retention": {"kind": "PERIOD", "days": 7}, "error_codes": [],
                 "run_limits": [], "tasks": [], "workflows": [], "workflow_versions": [],
-                "code_schedules": [], "cluster_settings": CLUSTER},
+                "schedule_set": null, "cluster_settings": CLUSTER},
             "task_checks": []
         }"#
         .replace("CLUSTER", CLUSTER_SETTINGS);

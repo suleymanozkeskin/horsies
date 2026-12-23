@@ -36,6 +36,7 @@ import type {
   DatabaseStepTaskDefinition,
   Deadline as DeadlineType,
   DeadlineApi,
+  Cluster,
   Definitions as DefinitionsType,
   DurableFunctionDefinition,
   Duration,
@@ -71,6 +72,7 @@ import type {
   RunEndHookInput,
   RunLimit as RunLimitType,
   Schedule as ScheduleType,
+  ScheduleSet as ScheduleSetType,
   SchedulePattern as SchedulePatternType,
   SchedulePatternApi,
   Schema,
@@ -288,14 +290,27 @@ export interface ScheduleInternal extends ScheduleType {
   readonly _site?: SourceSite | undefined;
 }
 
+export interface ScheduleSetInternal extends ScheduleSetType {
+  readonly _schedules: readonly ScheduleInternal[];
+  readonly _site?: SourceSite | undefined;
+}
+
 export interface DefinitionsInternal extends DefinitionsType {
   /** The retention of a definition that names none (default 7 days). */
   readonly _defaultRetention: RetentionInternal;
   readonly _defaultRetentionIsSet?: boolean | undefined;
   readonly _tasks: readonly TaskImplementationInternal[];
   readonly _workflows: readonly WorkflowImplementationInternal[];
-  readonly _schedules: readonly ScheduleInternal[];
+  /** Absent: the app owns no code schedule. */
+  readonly _scheduleSet?: ScheduleSetInternal | undefined;
+  /** Absent: the defaults of `Cluster`. */
+  readonly _cluster?: Cluster | undefined;
   readonly _site?: SourceSite | undefined;
+}
+
+/** The schedules of the schedule set of `defs`; none for definitions with no set. Pure. */
+export function codeSchedulesOf(defs: DefinitionsInternal): readonly ScheduleInternal[] {
+  return defs._scheduleSet?._schedules ?? [];
 }
 
 // ---- Public value implementations ----
@@ -1426,11 +1441,27 @@ export function Schedule<T extends AnyTaskDefinition | AnyWorkflowDefinition>(
   return Object.freeze(sched);
 }
 
+export function ScheduleSet(declaration: {
+  readonly name: string;
+  readonly schedules: readonly ScheduleType[];
+}): ScheduleSetType {
+  const set: ScheduleSetInternal = {
+    [brand]: "ScheduleSet",
+    name: declaration.name,
+    // SAFETY: a schedule is made by `Schedule`, which builds a `ScheduleInternal`.
+    _schedules: [...(declaration.schedules as unknown as ScheduleInternal[])],
+    _site: callerSite(),
+  };
+
+  return Object.freeze(set);
+}
+
 export function Definitions(bundle: {
   readonly tasks?: readonly TaskImplementation[] | undefined;
   readonly workflows?: readonly WorkflowImplementation[] | undefined;
-  readonly schedules?: readonly ScheduleType[] | undefined;
+  readonly schedules?: ScheduleSetType | undefined;
   readonly defaultRetention?: RetentionType | undefined;
+  readonly cluster?: Cluster | undefined;
 }): DefinitionsType {
   const defs: DefinitionsInternal = {
     [brand]: "Definitions",
@@ -1439,7 +1470,9 @@ export function Definitions(bundle: {
     _defaultRetentionIsSet: bundle.defaultRetention !== undefined,
     _tasks: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.tasks ?? []) as unknown as TaskImplementationInternal[])],
     _workflows: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.workflows ?? []) as unknown as WorkflowImplementationInternal[])],
-    _schedules: [...(/* SAFETY: runtime check and wire contract guarantee this narrowed type. */ (bundle.schedules ?? []) as unknown as ScheduleInternal[])],
+    // SAFETY: a schedule set is made by `ScheduleSet`, which builds a `ScheduleSetInternal`.
+    _scheduleSet: bundle.schedules as unknown as ScheduleSetInternal | undefined,
+    _cluster: bundle.cluster,
     _site: callerSite(),
   };
 
@@ -1470,6 +1503,8 @@ export type Retry<X extends AnyErrorDefinition = never> = RetryType<X>;
 export type RunLimit = RunLimitType;
 
 export type Schedule = ScheduleType;
+
+export type ScheduleSet = ScheduleSetType;
 
 export type SchedulePattern = SchedulePatternType;
 

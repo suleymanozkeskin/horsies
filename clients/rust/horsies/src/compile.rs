@@ -13,10 +13,10 @@ use horsies_core::check::{
     BodyKind, BuilderAnswer, BuiltBlueprint, CheckProblem, CheckProblemCode as CoreCheckCode,
     CheckSeverity as CoreSeverity, CheckSubject, ClientCheckCode, ClientCheckProblem,
     DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings,
-    DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline,
+    DeclaredCodeSchedule, DeclaredCodeSchedules, DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline,
     DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest,
     DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
-    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
+    DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleSet, DeclaredScheduleTarget,
     DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
     DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
     DefinitionSite, DurableBodyScan, GRAPH_CHECK_INPUT_MAXIMUM, NoSourceCause, ProblemLocation,
@@ -40,7 +40,7 @@ use crate::graph_build::{BuildStopped, BuiltGraph};
 use crate::input_shape::InputShape;
 use crate::registry::{
     CallSpecs, CodeScheduleEntry, DatabaseStepEntry, DurableFunctionSpecData, EndHookTargetData,
-    ExecutionData, PatternData, Registry, RetryData, RetryPolicy, RunLimitData, ScheduleTargetKind,
+    ExecutionData, PatternData, Registry, RetryData, RetryPolicy, RunLimitData, ScheduleSetEntry, ScheduleTargetKind,
     ScopeData, StoredValueLimit, TaskEntry, WaitTargetData, WorkflowEntry, WorkflowKindEntry,
 };
 
@@ -1477,6 +1477,30 @@ fn compile_code_schedule(
     })
 }
 
+/// The declared schedule set of the app. A schedule that does not compile is left out, and its problem is listed.
+fn declared_code_schedules(
+    registry: &Registry,
+    problems: &mut Vec<CheckProblem>,
+    client_problems: &mut Vec<ClientCheckProblem>,
+) -> DeclaredCodeSchedules {
+    let ScheduleSetEntry::Set {
+        name,
+        schedules,
+        site,
+    } = &registry.schedules
+    else {
+        return DeclaredCodeSchedules::NoSet;
+    };
+    DeclaredCodeSchedules::Set(DeclaredScheduleSet {
+        name: name.clone(),
+        schedules: schedules
+            .iter()
+            .filter_map(|entry| compile_code_schedule(entry, registry, problems, client_problems))
+            .collect(),
+        site: site.clone(),
+    })
+}
+
 fn push_retention_class(
     classes: &mut Vec<DeclaredRetentionClass>,
     family: RetentionFamily,
@@ -1663,23 +1687,18 @@ pub(crate) fn stored_value_limit_of(cluster: &Cluster) -> StoredValueLimit {
 
 /// The call specs that the bodies of the app read: the stored options texts of the steps and the stored value limit of
 /// the cluster (`stored_value_limit_of`).
-fn call_specs_of(
-    registry: &Registry,
-    declared: &DeclaredTasks,
-    cluster: &Cluster,
-) -> Arc<CallSpecs> {
+fn call_specs_of(registry: &Registry, declared: &DeclaredTasks) -> Arc<CallSpecs> {
     Arc::new(registry.call_specs_with(
         &declared.task_option_texts,
         &declared.db_step_option_texts,
-        stored_value_limit_of(cluster),
+        stored_value_limit_of(&registry.cluster),
     ))
 }
 
-/// Makes the declared definitions and the code parts of `registry`, under the cluster settings `cluster`, optional
+/// Makes the declared definitions and the code parts of `registry`, under its cluster settings, the optional
 /// value codec `codec`, optional child start hook `child_start`, and the panic strategy `panic_strategy` of the build.
 pub(crate) fn compile(
     registry: &Registry,
-    cluster: &Cluster,
     codec: Option<&Arc<dyn ValueCodec>>,
     child_start: Option<&ChildProcessStart>,
     panic_strategy: PanicStrategy,
@@ -1692,7 +1711,7 @@ pub(crate) fn compile(
     let mut value_types: ValueTypes = BTreeMap::new();
 
     let mut declared = declared_tasks(registry, &mut run_limits);
-    let specs = call_specs_of(registry, &declared, cluster);
+    let specs = call_specs_of(registry, &declared);
     let core_codec = crate::bodies::core_codec_of(codec);
     let (tasks, database_steps) = task_bodies(registry, &specs, &mut value_types);
 
@@ -1718,17 +1737,11 @@ pub(crate) fn compile(
         ..
     } = outputs;
 
-    let code_schedules: Vec<DeclaredCodeSchedule> = registry
-        .schedules
-        .iter()
-        .filter_map(|entry| {
-            compile_code_schedule(entry, registry, &mut problems, &mut client_problems)
-        })
-        .collect();
+    let code_schedules = declared_code_schedules(registry, &mut problems, &mut client_problems);
 
     let definitions = DeclaredDefinitions {
         queues: declared_queues(registry),
-        retention_classes: retention_classes(registry, &code_schedules),
+        retention_classes: retention_classes(registry, code_schedules.listed()),
         default_retention: registry
             .default_retention
             .explicit()
@@ -1739,7 +1752,7 @@ pub(crate) fn compile(
         workflows,
         workflow_versions,
         code_schedules,
-        cluster_settings: declared_cluster_settings(cluster),
+        cluster_settings: declared_cluster_settings(&registry.cluster),
         site: DefinitionSite::NotCaptured,
     };
     let parts = AppCodeParts {

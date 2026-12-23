@@ -645,7 +645,7 @@ def program() -> Program:
         sr_other_task, sr_pause_kill,
     )
     definitions = horsies.Definitions(
-        tasks=tasks, workflows=(sr_graph, *workflows), schedules=(code_schedule,)
+        tasks=tasks, workflows=(sr_graph, *workflows), schedules=horsies.ScheduleSet('test', (code_schedule,))
     )
     subset_definitions = horsies.Definitions(tasks=(sr_echo,))
     return Program(

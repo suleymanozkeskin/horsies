@@ -10,7 +10,7 @@ use std::time::Duration;
 use horsies_core::testing::{AttemptView, StandInFailure, StandInResult};
 
 use crate::blocking_forms;
-use crate::client::{CallerTransaction, Client, Cluster, SecretUrl};
+use crate::client::{CallerTransaction, Client, SecretUrl};
 use crate::code_sets::*;
 use crate::context::{Attempt, AttemptStop};
 use crate::definitions::{
@@ -211,10 +211,8 @@ impl TestRuntime {
         definitions: Definitions,
         settings: TestSettings,
     ) -> Result<TestRuntime, TestRuntimeReason> {
-        let cluster = Cluster::new();
         let compiled = crate::compile::compile(
             definitions.registry(),
-            &cluster,
             None,
             None,
             crate::compile::PanicStrategy::of_this_build(),

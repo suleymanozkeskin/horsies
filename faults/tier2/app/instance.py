@@ -239,7 +239,7 @@ def build_definitions() -> horsies.Definitions:
     return horsies.Definitions(
         tasks=(*base._tasks, l46_marker, l8_retryable_echo, l8_hold_echo),  # pyright: ignore[reportPrivateUsage]
         workflows=(*base._workflows, fault_l26_pair, fault_l24_diamond),  # pyright: ignore[reportPrivateUsage]
-        schedules=build_l19_schedules(),
+        schedules=horsies.ScheduleSet('test', build_l19_schedules()),
         default_retention=base._default_retention,  # pyright: ignore[reportPrivateUsage]
     )
 

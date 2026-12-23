@@ -146,7 +146,7 @@ def build_partition_definitions() -> horsies.Definitions:
             *base._workflows,  # pyright: ignore[reportPrivateUsage] -- extend the shared tier 1 workflow list with this row's graph
             partition_held_graph,
         ),
-        schedules=schedules,
+        schedules=horsies.ScheduleSet('test', schedules),
     )
 
 

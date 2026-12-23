@@ -181,7 +181,7 @@ pub(super) fn clean_definitions() -> AppDefinitions {
             version("wf.g", vec![WaitTarget::Task("t.a".to_owned())], &["go"]),
             durable,
         ],
-        code_schedules: Vec::new(),
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,
@@ -348,7 +348,7 @@ impl Fixture {
             database_url: "postgresql://u@h/d".to_owned(),
             session_url: None,
             app_databases: BTreeMap::new(),
-            scheduler: SchedulerSettings::NoScheduler,
+            scheduler: SchedulerSettings::NotDeclared,
             otlp_trace: OtlpEndpoint::Off,
             config_sites: crate::client::ConfigSites::not_captured(),
             host_problems: Vec::new(),
@@ -1294,7 +1294,10 @@ rule_case!(
     a_schedule_declared_twice_is_schedule_name_repeated,
     ScheduleNameRepeated,
     |f| {
-        f.defs.code_schedules = vec![schedule("s", Vec::new()), schedule("s", Vec::new())];
+        f.defs.code_schedules = crate::check::DeclaredCodeSchedules::test_set(vec![
+            schedule("s", Vec::new()),
+            schedule("s", Vec::new()),
+        ]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -1311,7 +1314,7 @@ fn a_schedule_time_zone_that_is_no_iana_name_is_time_zone_unknown() {
         let mut f = Fixture::clean();
         let mut declared = schedule("s", Vec::new());
         declared.time_zone = time_zone.to_owned();
-        f.defs.code_schedules = vec![declared];
+        f.defs.code_schedules = crate::check::DeclaredCodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -1331,7 +1334,7 @@ fn a_schedule_interval_with_a_part_below_a_second_is_duration_not_whole_seconds(
         crate::core::config::SchedulePattern::Interval(crate::core::config::IntervalSchedule {
             every: std::time::Duration::from_millis(1500),
         });
-    f.defs.code_schedules = vec![declared];
+    f.defs.code_schedules = crate::check::DeclaredCodeSchedules::test_set(vec![declared]);
     f.scheduler = SchedulerSettings::RunScheduler {
         check_interval: std::time::Duration::from_secs(5),
     };
@@ -1381,9 +1384,10 @@ fn a_schedule_pattern_text_that_parses_has_no_problem() {
 /// The problems of definitions with one schedule of the pattern `text`.
 fn problems_of_a_pattern(text: String) -> Vec<CheckProblemCode> {
     let mut f = Fixture::clean();
-    f.defs.code_schedules = vec![schedule("s", Vec::new())];
+    f.defs.code_schedules =
+        crate::check::DeclaredCodeSchedules::test_set(vec![schedule("s", Vec::new())]);
     f.declared_edits.push(Box::new(move |declared| {
-        for schedule in &mut declared.code_schedules {
+        for schedule in declared.code_schedules.listed_mut() {
             schedule.pattern_text = text.clone();
         }
     }));
@@ -1426,7 +1430,7 @@ fn a_schedule_time_zone_that_is_an_iana_name_passes_the_check() {
         let mut f = Fixture::clean();
         let mut declared = schedule("s", Vec::new());
         declared.time_zone = time_zone.to_owned();
-        f.defs.code_schedules = vec![declared];
+        f.defs.code_schedules = crate::check::DeclaredCodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -1444,7 +1448,7 @@ rule_case!(
             version: 30_000,
             retention: RetentionKind::Forever,
         };
-        f.defs.code_schedules = vec![declared];
+        f.defs.code_schedules = crate::check::DeclaredCodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -1455,7 +1459,8 @@ rule_case!(
     a_schedule_input_above_the_stored_limit_is_schedule_input_too_large,
     ScheduleInputTooLarge,
     |f| {
-        f.defs.code_schedules = vec![schedule("s", vec![0; 2_000_000])];
+        f.defs.code_schedules =
+            crate::check::DeclaredCodeSchedules::test_set(vec![schedule("s", vec![0; 2_000_000])]);
     }
 );
 
@@ -1474,7 +1479,8 @@ fn fixture_with_keyed_schedule(input: &[u8]) -> Fixture {
             });
         }
     }
-    f.defs.code_schedules = vec![schedule("s", input.to_vec())];
+    f.defs.code_schedules =
+        crate::check::DeclaredCodeSchedules::test_set(vec![schedule("s", input.to_vec())]);
     f.scheduler = SchedulerSettings::RunScheduler {
         check_interval: std::time::Duration::from_secs(5),
     };
@@ -2257,7 +2263,8 @@ fn a_slice_and_linger_not_below_the_limit_is_reported_with_no_workflow_in_the_de
 fn a_stored_value_limit_outside_its_bound_makes_no_size_problem() {
     let mut fixture = Fixture::clean();
     fixture.defs.cluster_settings.stored_value_limit = 1;
-    fixture.defs.code_schedules = vec![schedule("s", vec![0; 2_000])];
+    fixture.defs.code_schedules =
+        crate::check::DeclaredCodeSchedules::test_set(vec![schedule("s", vec![0; 2_000])]);
     let found = fixture.problems();
     assert!(found.contains(&CheckProblemCode::ValueOutOfBound));
     assert!(!found.contains(&CheckProblemCode::ScheduleInputTooLarge));
@@ -2420,7 +2427,7 @@ rule_case!(
             deadline_after: None,
             retention: RetentionKind::Forever,
         };
-        f.defs.code_schedules = vec![declared];
+        f.defs.code_schedules = crate::check::DeclaredCodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -2448,7 +2455,7 @@ rule_case!(
             deadline_after: None,
             retention: RetentionKind::Forever,
         };
-        f.defs.code_schedules = vec![declared];
+        f.defs.code_schedules = crate::check::DeclaredCodeSchedules::test_set(vec![declared]);
         f.scheduler = SchedulerSettings::RunScheduler {
             check_interval: std::time::Duration::from_secs(5),
         };
@@ -3328,7 +3335,8 @@ fn codes_of(fixture: Fixture) -> Vec<CheckProblemCode> {
 /// A fixture with one schedule `s` of the task `t.b` and a scheduler.
 fn with_one_schedule() -> Fixture {
     let mut fixture = Fixture::clean();
-    fixture.defs.code_schedules = vec![schedule("s", Vec::new())];
+    fixture.defs.code_schedules =
+        crate::check::DeclaredCodeSchedules::test_set(vec![schedule("s", Vec::new())]);
     fixture.scheduler = SchedulerSettings::RunScheduler {
         check_interval: Duration::from_secs(5),
     };
@@ -3341,7 +3349,7 @@ fn with_one_schedule() -> Fixture {
 fn a_time_zone_outside_1_to_64_bytes_is_one_time_zone_unknown() {
     for time_zone in [String::new(), "A".repeat(65)] {
         let mut fixture = with_one_schedule();
-        fixture.defs.code_schedules[0].time_zone = time_zone.clone();
+        fixture.defs.code_schedules.listed_mut()[0].time_zone = time_zone.clone();
         assert_eq!(
             codes_of(fixture),
             vec![CheckProblemCode::TimeZoneUnknown],
@@ -3472,7 +3480,7 @@ fn every_declared_deadline_length_is_one_problem_of_its_cause() {
             if let DeclaredScheduleTarget::Task {
                 deadline_after_micros,
                 ..
-            } = &mut d.code_schedules[0].target
+            } = &mut d.code_schedules.listed_mut()[0].target
             {
                 *deadline_after_micros = Some(n);
             }

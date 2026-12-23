@@ -385,6 +385,7 @@ def program(mode: Mode) -> Program:
         tasks=(noop, raises, wrong_type, unencodable, returns_none, times_out, too_large, drops_refusal,
                returns_refusal, drops_maybe, exhausts, blocked),
         workflows=(failure_catalogue,),
+        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
     )
     return Program(mode=mode, definitions=definitions, failure_catalogue=failure_catalogue, tasks=tasks)
 
@@ -396,7 +397,6 @@ def _worker(name: str) -> horsies.Worker:
         shared_async=horsies.SharedAsyncProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
         shared_thread=horsies.SharedThreadProcesses(count=1, seats_per_process=SEATS_PER_SHARED_PROCESS, max_drain_time=MAX_DRAIN_TIME),
         workflows=horsies.WorkflowPolicy(wake_up_crash_limit=WAKE_UP_CRASH_LIMIT),
-        cluster=horsies.Cluster(stored_value_limit_bytes=STORED_VALUE_LIMIT_BYTES),
         claim_lease=CLAIM_LEASE,
         beat_interval=BEAT_INTERVAL,
         self_stop_after=SELF_STOP_AFTER,

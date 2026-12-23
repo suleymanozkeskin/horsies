@@ -70,7 +70,8 @@ async fn task_run_ids(database: &TestDatabase) -> Vec<Uuid> {
 async fn a_schedule_that_is_due_on_the_test_clock_fires_at_the_next_step_and_its_task_run_ends() {
     let database = TestDatabase::create_empty().await;
     let mut inputs = definitions();
-    inputs.definitions.code_schedules = vec![every_minute_schedule()];
+    inputs.definitions.code_schedules =
+        crate::check::DeclaredCodeSchedules::test_set(vec![every_minute_schedule()]);
     let runtime = runtime_with(inputs, &database).await;
 
     idle(&runtime).await;
@@ -102,11 +103,12 @@ async fn runtime_with_schedule(
     catch_up: i64,
 ) -> TestRuntime {
     let mut inputs = definitions();
-    inputs.definitions.code_schedules = vec![DeclaredCodeSchedule {
-        pattern_text: pattern_text.to_owned(),
-        catch_up: catch_up.into(),
-        ..every_minute_schedule()
-    }];
+    inputs.definitions.code_schedules =
+        crate::check::DeclaredCodeSchedules::test_set(vec![DeclaredCodeSchedule {
+            pattern_text: pattern_text.to_owned(),
+            catch_up: catch_up.into(),
+            ..every_minute_schedule()
+        }]);
     runtime_with(inputs, database).await
 }
 
@@ -239,7 +241,8 @@ async fn a_schedule_time_zone_that_is_no_iana_name_is_refused_by_create() {
         let mut inputs = definitions();
         let mut schedule = every_minute_schedule();
         schedule.time_zone = time_zone.to_owned();
-        inputs.definitions.code_schedules = vec![schedule];
+        inputs.definitions.code_schedules =
+            crate::check::DeclaredCodeSchedules::test_set(vec![schedule]);
         let codes = refused_codes(inputs, &database).await;
         assert!(
             codes.contains(&CheckProblemCode::TimeZoneUnknown),
@@ -355,7 +358,8 @@ async fn the_test_runtime_scheduler_decodes_its_stored_input_with_the_app_codec(
     });
     let mut schedule = every_minute_schedule();
     schedule.input = br#"{"tenant":"acme"}"#.to_vec();
-    inputs.definitions.code_schedules = vec![schedule];
+    inputs.definitions.code_schedules =
+        crate::check::DeclaredCodeSchedules::test_set(vec![schedule]);
     inputs.code.codec = AppCodec::Codec(Arc::new(MaskCodec) as Arc<dyn ValueCodec>);
     let runtime = runtime_with(inputs, &database).await;
 

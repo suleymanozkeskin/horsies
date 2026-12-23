@@ -49,6 +49,7 @@ from horsies import (
     WorkflowResult,
     ignore,
 )
+from horsies._definitions import code_schedules_of
 from tests.e2e.generated.invalid import CheckExpectation, Panics, Passes, Refuses, check_refuses
 from tests.e2e.generated.palette import Palette
 
@@ -96,7 +97,7 @@ def with_extra(pal: Palette, extra: Extra) -> horsies.Definitions:
     return horsies.Definitions(
         tasks=(*pal.definitions._tasks, *extra.tasks),
         workflows=(*pal.definitions._workflows, *extra.workflows),
-        schedules=(*pal.definitions._schedules, *extra.schedules),
+        schedules=horsies.ScheduleSet('invalid', (*code_schedules_of(pal.definitions), *extra.schedules)),
     )
 
 

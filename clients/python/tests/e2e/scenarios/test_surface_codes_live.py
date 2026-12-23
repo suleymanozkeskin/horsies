@@ -323,7 +323,7 @@ async def test_surface_codes_pool_acquire_timeout_and_cluster_settings(scenario:
         assert len(mismatch) == 1 and 'batches_at_once' in mismatch[0].detail, f'cluster settings disagreement: {mismatch}'
 
     checking = horsies.AsyncHorsies.create(
-        prog.definitions, database=horsies.Database(url=scenario.url), worker=sc.cluster_worker('checker')
+        sc.with_other_cluster_settings(prog.definitions), database=horsies.Database(url=scenario.url), worker=sc.worker('checker')
     )
     assert isinstance(checking, horsies.Ok), checking
     async with checking.value as cluster_app:

@@ -69,7 +69,7 @@ async fn register_a_build(database: &TestDatabase, definitions: AppDefinitions) 
         tasks: definitions.tasks,
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: Vec::new(),
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: definitions.cluster_settings,
     };
     let ids = register_worker(&mut client, &request)

@@ -7,7 +7,6 @@ use std::collections::BTreeMap;
 
 use horsies_core::definitions::WaitTarget;
 
-use crate::client::Cluster;
 use crate::definitions::Task;
 use crate::{CheckProblemCode, Definitions};
 
@@ -18,7 +17,6 @@ mod programs;
 fn sent_edges(definitions: &Definitions) -> BTreeMap<String, (Vec<String>, Vec<String>)> {
     let compiled = crate::compile::compile(
         definitions.registry(),
-        &Cluster::new(),
         None,
         None,
         crate::compile::PanicStrategy::Unwind,

@@ -253,7 +253,7 @@ mod tests {
                     retention: Some(RetentionKind::Period { days: 30 }),
                 },
             ],
-            code_schedules: vec![],
+            code_schedules: crate::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,
@@ -1713,7 +1713,7 @@ mod tests {
             tasks: vec![],
             workflows: vec![tree_decl.to_workflow_declaration().unwrap()],
             workflow_versions: vec![tree_decl.to_workflow_version_declaration().unwrap()],
-            code_schedules: vec![],
+            code_schedules: crate::CodeSchedules::NoSet,
             cluster_settings: ClusterSettingsDeclaration {
                 stored_value_limit: 8_388_608,
                 cluster_cap: None,

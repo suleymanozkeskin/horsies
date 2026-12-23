@@ -136,7 +136,7 @@ pub fn check_definitions(input: &DefinitionInputs<'_>) -> Result<CheckPassed, In
         definitions: count_of(
             input.definitions.tasks.len()
                 + input.definitions.workflow_versions.len()
-                + input.definitions.code_schedules.len(),
+                + input.definitions.code_schedules.listed().len(),
         ),
         builders_run: count_of(input.blueprints.len()),
         findings,
