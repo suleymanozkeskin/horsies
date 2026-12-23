@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use chrono::{DateTime, Utc};
 use sha2::{Digest, Sha256};
+use tokio_postgres::types::ToSql;
 use tokio_postgres::{Client, IsolationLevel, Transaction};
 use uuid::Uuid;
 
@@ -40,10 +41,16 @@ use conflicts::{
     READ_VERSION_WAIT_EDGES_SQL,
 };
 use permit_pools::{settle_permit_pools, DeclaredCap, PoolOwner};
+use worker_configuration::ConfigurationColumns;
+pub use worker_configuration::{
+    ChildrenConfiguration, ModeConfiguration, StartedConfiguration, TurnConfiguration,
+    TurnsConfiguration, WorkerConfiguration,
+};
 
 pub(crate) mod conflicts;
 mod permit_pools;
 pub(crate) mod refresh;
+mod worker_configuration;
 
 #[cfg(test)]
 mod tests;
@@ -1089,6 +1096,8 @@ pub struct WorkerIdentity {
     /// How long a claimed wake-up that this worker never began stays claimed after
     /// the later of its claim and the last beat of the worker.
     pub claim_lease: Duration,
+    /// What the worker started with. It is for the operator; no rule reads it.
+    pub configuration: StartedConfiguration,
 }
 
 /// Complete registration payload submitted by a starting worker.
@@ -2798,7 +2807,7 @@ async fn seed_registry_singletons_in_tx(tx: &Transaction<'_>) -> Result<(), Regi
 }
 
 /// Inserts the row of the worker process and gives its id.
-async fn insert_worker_row_in_tx(
+pub(crate) async fn insert_worker_row_in_tx(
     tx: &Transaction<'_>,
     worker: &WorkerIdentity,
 ) -> Result<i32, RegistrationError> {
@@ -2809,29 +2818,44 @@ async fn insert_worker_row_in_tx(
     let death_span_micros = i64::try_from(worker.death_span.as_micros()).unwrap_or(i64::MAX);
     let settle_span_micros = i64::try_from(worker.settle_span.as_micros()).unwrap_or(i64::MAX);
     let claim_lease_micros = i64::try_from(worker.claim_lease.as_micros()).unwrap_or(i64::MAX);
+    let configuration = ConfigurationColumns::of(&worker.configuration);
+    let mut values: Vec<&(dyn ToSql + Sync)> = vec![
+        &worker.pid,
+        &worker.hostname,
+        &worker.process_name,
+        &worker.capabilities,
+        &schema_version,
+        &death_span_micros,
+        &claim_lease_micros,
+        &settle_span_micros,
+    ];
+    values.extend(configuration.values());
     let worker_id: i32 = tx
         .query_one(
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities, \
-                 schema_version, death_span, claim_lease, settle_span \
+                 schema_version, death_span, claim_lease, settle_span, \
+                 beat_interval, self_stop_after, drain_timeout, turn_linger, turn_time_slice, \
+                 turn_time_limit, turn_crash_limit, claims_past_seats, connections, \
+                 isolated_children, isolated_connections, isolated_replaced_after_tasks, \
+                 isolated_replaced_above_bytes, shared_async_children, shared_async_seats, \
+                 shared_async_connections, shared_async_replaced_after_tasks, \
+                 shared_async_replaced_above_bytes, shared_thread_children, shared_thread_seats, \
+                 shared_thread_connections, shared_thread_replaced_after_tasks, \
+                 shared_thread_replaced_above_bytes \
              ) VALUES ( \
                  nextval('horsies.horsies_worker_id')::integer, 0, horsies.horsies_now(), horsies.horsies_now(), \
                  NULL, NULL, NULL, NULL, $1, $2, $3, $4, $5, \
                  $6::bigint * interval '1 microsecond', $7::bigint * interval '1 microsecond', \
-                 $8::bigint * interval '1 microsecond' \
+                 $8::bigint * interval '1 microsecond', \
+                 $9::bigint * interval '1 microsecond', $10::bigint * interval '1 microsecond', \
+                 $11::bigint * interval '1 microsecond', $12::bigint * interval '1 microsecond', \
+                 $13::bigint * interval '1 microsecond', $14::bigint * interval '1 microsecond', \
+                 $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, $29, $30, $31 \
              ) \
              RETURNING worker_id",
-            &[
-                &worker.pid,
-                &worker.hostname,
-                &worker.process_name,
-                &worker.capabilities,
-                &schema_version,
-                &death_span_micros,
-                &claim_lease_micros,
-                &settle_span_micros,
-            ],
+            &values,
         )
         .await?
         .get(0);

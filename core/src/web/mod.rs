@@ -32,6 +32,7 @@ mod step_timing;
 mod time_text;
 mod trace_link;
 mod view;
+mod worker_configuration;
 mod worker_facts;
 mod worker_load;
 

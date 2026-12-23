@@ -258,6 +258,7 @@ fn declared_of(definitions: &AppDefinitions) -> RegistrationRequest {
             death_span: Duration::ZERO,
             settle_span: Duration::ZERO,
             claim_lease: Duration::ZERO,
+            configuration: crate::broker::registries::StartedConfiguration::NoProfile,
         },
         prefetch_buffer: 0,
         retention_classes: definitions.retention_classes.clone(),

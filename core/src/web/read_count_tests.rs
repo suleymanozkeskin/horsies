@@ -116,6 +116,21 @@ async fn the_worker_list_sends_two_statements_and_measures_the_second() {
 
 /// The holders and the line of a run limit: one statement for each page.
 #[tokio::test]
+async fn what_a_worker_started_with_is_one_statement() {
+    let fx = TaskSendFixture::new().await;
+    let web = CountedWeb::on(fx.pool.url()).await;
+    let path = format!("/api/workers/{}/configuration", fx.ids.worker_id);
+
+    let (statements, body) = web.count(&path).await;
+
+    assert_eq!(statements, 1);
+    assert_eq!(body["profile"], Value::Null, "{body}");
+    assert_eq!(body["claim_lease_ms"], 60_000, "{body}");
+    let (status, refusal) = get(&web.handler, "/api/workers/99999/configuration").await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{refusal}");
+}
+
+#[tokio::test]
 async fn a_page_of_the_runs_of_a_limit_sends_one_statement() {
     let fx = TaskSendFixture::new().await;
     let web = CountedWeb::on(fx.pool.url()).await;

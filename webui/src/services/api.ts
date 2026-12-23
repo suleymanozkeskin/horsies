@@ -23,6 +23,7 @@ import type {
   StepTiming,
   TaskEntry,
   WorkerFactsRead,
+  WorkerConfiguration,
   WorkerLoad,
   WorkflowDetail,
   WorkflowEntry,
@@ -77,6 +78,10 @@ export const listWorkers = (params: QueryParams): Promise<WorkerFactsRead> =>
 
 export const getWorkerHistory = (workerId: number, window: LoadWindow): Promise<WorkerLoad> =>
   apiGet<WorkerLoad>(`/workers/${workerId}/history`, { window });
+
+/** What a worker started with: one read for a page, because it never changes. */
+export const getWorkerConfiguration = (workerId: number): Promise<WorkerConfiguration> =>
+  apiGet<WorkerConfiguration>(`/workers/${workerId}/configuration`);
 
 export const getHealth = (): Promise<Health> => apiGet<Health>('/health');
 
