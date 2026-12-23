@@ -3354,6 +3354,21 @@ mod tests {
         );
     }
 
+    /// A retry policy matches by the text of a code, so a name that no producer
+    /// writes would pass the check and never start a retry.
+    #[test]
+    fn a_code_that_nothing_writes_is_no_built_in_code() {
+        for text in [
+            "WORKER_CRASHED",
+            "TASK_EXCEPTION",
+            "TASK_BLOCKED_LOOP",
+            "DATABASE_ERROR",
+            "WAIT_TIMEOUT",
+        ] {
+            assert_eq!(BuiltInCode::from_str_code(text), None, "{text}");
+        }
+    }
+
     /// One list owns each end code: no text is a member of two of the lists
     /// that name the end of a run, a step or an attempt (a reader that tries
     /// them in turn can never read a code as the wrong cause).
