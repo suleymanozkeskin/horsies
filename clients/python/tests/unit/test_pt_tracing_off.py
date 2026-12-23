@@ -1,4 +1,4 @@
-"""An app with no tracing setting loads no OpenTelemetry module, and works where OpenTelemetry is not installed."""
+"""An app with no tracing setting loads no OpenTelemetry module, works where OpenTelemetry is not installed, and looks for it once."""
 
 from __future__ import annotations
 
@@ -74,3 +74,61 @@ def test_horsies_imports_and_builds_an_app_with_no_tracing_setting_and_loads_no_
     lines = _run(code).strip().splitlines()
     assert lines[-1] == 'MODULES='
     assert (lines[0] == 'BLOCKED') is blocked
+
+
+# Counts each search of the import path for an OpenTelemetry module. It stands first, so it sees each one.
+_COUNT_OPENTELEMETRY_SEARCHES = """
+class _Counter:
+    searched = []
+
+    def find_spec(self, name, path=None, target=None):
+        if name == 'opentelemetry' or name.startswith('opentelemetry.'):
+            self.searched.append(name)
+        return None
+
+sys.meta_path.insert(0, _Counter())
+"""
+
+_SEND_AGAIN_AND_AGAIN = """
+import asyncio
+import json
+import uuid
+from horsies._app_calls import AsyncNoWaitApp
+from horsies._blocking_calls import NoWaitApp
+
+REPLY = (
+    True,
+    json.dumps({'answer': {'item': {'kind': 'replayed', 'run': str(uuid.uuid4()), 'end': None, 'kept_until': None}}}).encode(),
+    b'',
+)
+
+class _Wire:
+    def run_wire_blocking(self, meta, values):
+        return REPLY
+
+    async def run_wire_async(self, meta, values):
+        return REPLY
+
+async def send_async():
+    assert isinstance(await AsyncNoWaitApp(_Wire()).send(echo, 'a'), horsies.Sent)
+
+def send_blocking():
+    assert isinstance(NoWaitApp(_Wire()).send(echo, 'a'), horsies.Sent)
+
+send_blocking()
+print('FIRST=' + str(len(_Counter.searched)))
+_Counter.searched.clear()
+for _ in range(5):
+    send_blocking()
+    asyncio.run(send_async())
+print('LATER=' + ','.join(_Counter.searched))
+"""
+
+
+@pytest.mark.parametrize('blocked', [False, True], ids=['extra_installed', 'extra_not_installed'])
+def test_only_the_first_send_of_a_process_looks_for_opentelemetry(blocked: bool) -> None:
+    code = 'import sys\n' + (_BLOCK_OPENTELEMETRY if blocked else '')
+    lines = _run(code + _COUNT_OPENTELEMETRY_SEARCHES + _BUILD_AN_APP + _SEND_AGAIN_AND_AGAIN).strip().splitlines()
+    first, later = lines[-2:]
+    assert first.startswith('FIRST=') and first != 'FIRST=0', 'the counter did not see the search of the first send'
+    assert later == 'LATER='
