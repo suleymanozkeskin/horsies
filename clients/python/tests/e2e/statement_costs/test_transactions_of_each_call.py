@@ -182,14 +182,18 @@ def transactions(reports: pathlib.Path, operation: str, units: int, kind: Kind) 
 
 def by_the_clock(reports: pathlib.Path, operation: str, units: int, kind: Kind) -> int:
     """The most transactions of `kind` in one window that no unit made: the full rounds of the claim loop with their
-    drains, and the drains of the feed orders."""
+    drains, and the drains of the feed orders. It is above zero for each kind whose budget is an upper bound, and zero
+    for each kind that has an exact count."""
     rounds = int(report_of(reports, operation, units)['window_seconds'] // CLAIM_POLL_SECONDS) + 1
     match kind:
         case Kind.CLAIM_ROUND | Kind.DURABLE_COMMIT:
             return rounds * CLAIMS_OF_A_FULL_ROUND
         case Kind.NOTICE_DRAIN:
             return rounds + transactions(reports, operation, units, Kind.FEED_ORDER)
-        case _:
+        case (
+            Kind.ATTEMPT_BEGIN | Kind.ATTEMPT_END | Kind.WAKE_UP_BEGIN | Kind.ENGINE_COMMIT | Kind.STOP_CHECK
+            | Kind.SIGNAL_READ | Kind.SINGLE_READ | Kind.FEED_ORDER
+        ):
             return 0
 
 
@@ -207,11 +211,8 @@ def test_a_call_makes_no_more_transactions_than_its_promises_need(reports: pathl
         # No AssertionError: a marked case must not take a changed statement text for its known gap.
         pytest.fail(f'no transaction of {case.operation} is recognised as {case.kind.value}: did its statement change?')
     counted, allowed = many - few, case.budget * (MANY - FEW)
-    match case.kind:
-        case Kind.CLAIM_ROUND | Kind.NOTICE_DRAIN | Kind.DURABLE_COMMIT:
-            within = counted <= allowed + by_the_clock(reports, case.operation, MANY, case.kind)
-        case _:
-            within = counted == allowed
+    of_the_clock = by_the_clock(reports, case.operation, MANY, case.kind)
+    within = counted <= allowed + of_the_clock if of_the_clock > 0 else counted == allowed
     assert within, (
         f'{case.kind.value}: {counted / (MANY - FEW)} for each unit of {case.operation}; '
         f'the budget is {case.budget}, because {case.reason}'
