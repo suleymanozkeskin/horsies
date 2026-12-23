@@ -164,7 +164,7 @@ pub(crate) fn workflow_read_error(error: &WorkflowReadError) -> ApiError {
 
 /// What a read of the workflow run `run_id` found, or the answer for a read
 /// that failed and for a run that is absent.
-fn found_run<T>(
+pub(super) fn found_run<T>(
     run_id: Uuid,
     read: Result<WorkflowReadOutcome<T>, WorkflowReadError>,
 ) -> Result<T, ApiError> {
@@ -389,7 +389,7 @@ async fn workflow_detail(
     run.segment_fill_warning = segment_fill_warning(&detail, &parts.steps, &state.segment_limits);
     Ok(Json(WorkflowDetailView {
         run,
-        steps: step_views(&parts.steps, shape.as_ref()),
+        steps: step_views(&parts.steps, shape.as_ref(), &parts.wake_ups.rows),
         steps_truncated: ended_steps > 0,
         graph: shape.as_ref().map(graph_nodes),
         open_waits: parts.open_waits.iter().map(Into::into).collect(),

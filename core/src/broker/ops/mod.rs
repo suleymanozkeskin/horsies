@@ -14,6 +14,7 @@ pub mod health_facts;
 pub mod limits;
 pub mod list_runs;
 pub mod registered;
+pub(crate) mod step_times;
 pub mod worker_facts;
 pub(crate) mod worker_load;
 pub(crate) mod workflow_view;
