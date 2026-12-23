@@ -685,7 +685,7 @@ pub enum CheckProblemCode {
         remedy = "Give the schedule input the key field of the target's run limit, with a canonical key text."
     )]
     ScheduleLimitKeyInvalid,
-    /// A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in `waits_on`.
+    /// A durable body has an unnameable step or child call, an unreadable body, or passes its context on, or it observes another run, without declaring the possible targets in `waits_on`.
     #[code_catalog(
         remedy = "Name each step or child target directly at its call site, or list every possible target in `waits_on`."
     )]
