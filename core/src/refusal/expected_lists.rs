@@ -456,7 +456,7 @@ pub(crate) const EXPECTED_CALL_NAMES: [&str; 63] = [
 ];
 
 /// The members of the v9 `RetryCondition`, in the order of the stub.
-pub(crate) const EXPECTED_RETRY_CONDITIONS: [&str; 9] = [
+pub(crate) const EXPECTED_RETRY_CONDITIONS: [&str; 10] = [
     "AFTER_CALL_CHANGE",
     "NEVER",
     "AFTER_DEPLOYMENT_CHANGE",
@@ -464,6 +464,7 @@ pub(crate) const EXPECTED_RETRY_CONDITIONS: [&str; 9] = [
     "AFTER_TARGET_STATE_CHANGE",
     "ONLY_AS_REPEAT",
     "SAME_CALL_AGAIN",
+    "SAME_CALL_READS_THE_STATE",
     "RECONCILE_BY_IDS",
     "AFTER_CALLER_TRANSACTION_RESTART",
 ];

@@ -144,6 +144,10 @@ try {
         ? await app.waitPublished(run, PERCENT, { maxWait: Duration.seconds(10) })
         : await app.waitPublished(run, PERCENT, { after: token, maxWait: Duration.seconds(10) });
 
+    if (seen.kind === "NO_NEW_VALUE_YET") {
+      continue;
+    }
+
     if (seen.kind !== "SEEN") {
       break;
     }
@@ -310,7 +314,7 @@ A build can read a run that another build ran. A stored value that does not fit 
 A task declares a value with `definePublishedValue({ name, value })`, lists it in `published`, and writes it with `await attempt.publish(declaration, value)`. A reader sees the latest value.
 
 - `app.published(run, declaration)` gives `PUBLISHED`, or `NOT_PUBLISHED_YET` when the run has not written one.
-- `app.waitPublished(run, declaration, { after, maxWait })` waits for a value newer than `after`. `SEEN` carries the `value` and its `token`. `skipped` counts the values between `after` and `token`: the wait gives the latest value, not each value. `NO_NEW_VALUE_YET` says that no newer value came within `maxWait`, or that the run ended with none. After the end of the run the answer comes at once, with the `state` `"ENDED"`: leave the loop when you read it.
+- `app.waitPublished(run, declaration, { after, maxWait })` waits for a value newer than `after`. `SEEN` carries the `value` and its `token`. `skipped` counts the values between `after` and `token`: the wait gives the latest value, not each value. `NO_NEW_VALUE_YET` says that no newer value came within `maxWait` and that the run is open: wait again. `NO_MORE_VALUES` says that the run ended (`end`) and published no newer value: leave the loop. It comes at once after the end of the run. A value that the run published before its end and that you have not seen comes first, as `SEEN`.
 - A token belongs to one run. A token of another run gives `NOT_READ` with the code `TOKEN_OF_ANOTHER_RUN`.
 - A task body that fails to write gets no outcome: horsies records the failure and the attempt goes on. A value over the protocol size is a defect.
 

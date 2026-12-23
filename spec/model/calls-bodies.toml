@@ -280,6 +280,7 @@ inputs = [{ name = "run", type = "DurableRunRef or GraphRunRef" }, { name = "pay
 outcomes = ["Signaled", { name = "NotSignaled", reasons = ["@READ", "RunAlreadyEnded", "SignalRefusedWorkflowRunEnding", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall"] }]
 codes = ["recorded_signal"]
 
+# The dedup key is optional in a durable body: the record of the run holds the call, so a replay sends no second signal.
 [[call]]
 id = "workflow_context.signal_or_start"
 capability = ["DUR-9"]

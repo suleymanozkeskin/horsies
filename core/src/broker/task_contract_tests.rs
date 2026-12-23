@@ -1979,9 +1979,9 @@ async fn wait_task_run_published_wakes_on_publish_and_end_holding_zero_pooled_co
     .expect("wait after run end");
     assert_eq!(
         ended,
-        TaskPublishedWaitOutcome::TimedOut {
+        TaskPublishedWaitOutcome::NoMoreValues {
             task_run_id,
-            last_state: TaskRunStateCode::Ended,
+            end: RunEndKind::Completed,
         }
     );
     wait_pool.close();

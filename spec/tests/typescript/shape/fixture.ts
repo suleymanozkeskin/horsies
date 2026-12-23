@@ -18,7 +18,7 @@ import {
   type Err,
   type Horsies,
   type KeyedSendOutcome,
-  type LostReplyCallingAgain,
+  type LostReplyReadsTheState,
   type MaybeApplied,
   type MaybeCreated,
   type MaybeFired,
@@ -147,13 +147,13 @@ export function describe(r: Err<h.infer<typeof OrderOutOfStock>> | NotCompleted)
 }
 
 /** The repair kind of the repeat-by-calling-again Maybe outcomes names the lost reply. */
-export type MaybeReasonIsCallingAgain<M> = M extends { readonly reason: infer R }
-  ? R extends LostReplyCallingAgain
+export type MaybeReasonReadsTheState<M> = M extends { readonly reason: infer R }
+  ? R extends LostReplyReadsTheState
     ? true
     : never
   : never;
 export const callingAgainReasons: readonly [
-  MaybeReasonIsCallingAgain<MaybeApplied>,
-  MaybeReasonIsCallingAgain<MaybeCreated>,
-  MaybeReasonIsCallingAgain<MaybeFired>,
+  MaybeReasonReadsTheState<MaybeApplied>,
+  MaybeReasonReadsTheState<MaybeCreated>,
+  MaybeReasonReadsTheState<MaybeFired>,
 ] = [true, true, true];

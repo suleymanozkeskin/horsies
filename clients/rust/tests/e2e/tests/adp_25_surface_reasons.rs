@@ -249,7 +249,8 @@ async fn surface_02_ending_run_refuses_signal_fail_and_keyed_calls() {
             GO.with(Go {
                 note: note.to_owned(),
             })
-            .match_key("keyed"),
+            .match_key("keyed")
+            .dedup_key(format!("keyed-{note}")),
         )
         .await
     };
@@ -2711,7 +2712,7 @@ async fn surface_02_call_name_enum_and_live_subject_calls() {
         .signal_or_start(
             program::SrWaitGo::call(label_of("cn-sos")),
             Once::forever(long_key.clone()),
-            go_signal("cn", "cn"),
+            go_signal("cn", "cn").dedup_key("cn"),
         )
         .await;
     let SignalOrStartOutcome::NotSignaledOrStarted(reason) = either else {

@@ -78,7 +78,7 @@ A command is a write on an open run. Each command takes a `reason` of 1 to 1,024
 - An `ENDING` run takes only a cancel. The cancel keeps the end of the run, and it can only widen the policy: `STOP_RUNNING_STEPS` stops the steps that `LET_RUNNING_STEPS_FINISH` let run. A pause, a resume and a fail of an `ENDING` run give `NotApplied(CommandNotAllowedInState)`.
 - A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end of the run.
 - A body can command other runs with the same calls on `ctx`, but never its own run (`CommandOnOwnRun`).
-- A lost reply gives `MaybeApplied` with `retry` `ONLY_AS_REPEAT`, and `app.repeat` does not take it. A command sets a state, so the same call again is safe, and its answer shows whether the first call was applied. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+- A lost reply gives `MaybeApplied` with `retry` `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 The cancel of a parent does not lift the quarantine of its child: a child that is `QUARANTINED_WHILE_ENDING` stays so, and the parent stays `ENDING`, until an operator unblocks or cancels the child.
 

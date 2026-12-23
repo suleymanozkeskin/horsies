@@ -480,15 +480,15 @@ export type SurfaceMaybeKind =
 
 /**
  * The expected `LostReply.retry` value for a subsurface `MAYBE_...` outcome.
- * Commands and schedule create/fire use the core's unkeyed command record (`ONLY_AS_REPEAT`);
+ * Commands and schedule create/fire act on the state that they find (`SAME_CALL_READS_THE_STATE`);
  * feed writes use `OutcomeUnknownCallAgain` (`SAME_CALL_AGAIN`).
  */
-function expectedMaybeRetry(maybeKind: SurfaceMaybeKind): "ONLY_AS_REPEAT" | "SAME_CALL_AGAIN" {
+function expectedMaybeRetry(maybeKind: SurfaceMaybeKind): "SAME_CALL_READS_THE_STATE" | "SAME_CALL_AGAIN" {
   switch (maybeKind) {
     case "MAYBE_APPLIED":
     case "MAYBE_CREATED":
     case "MAYBE_FIRED":
-      return "ONLY_AS_REPEAT";
+      return "SAME_CALL_READS_THE_STATE";
     case "MAYBE_REGISTERED":
     case "MAYBE_REMOVED":
     case "MAYBE_READ":

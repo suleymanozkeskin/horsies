@@ -136,7 +136,7 @@ Every `NOT_...` outcome and `NOT_READ` carries a reason with the facts `code`, `
 | `DeployError` | from a call catalog | `AFTER_DEPLOYMENT_CHANGE` | The call is valid and the deployment is not ready. Nothing was written. |
 | `InvalidCall` | from a call catalog | `AFTER_CALL_CHANGE` | An argument failed the check at the boundary. Nothing was written. `field` names the argument. |
 | `InvalidConfig` | `INVALID_CONFIG` | `AFTER_CALL_CHANGE` | create or check found problems in the configuration or the definitions. |
-| `LostReply` | `LOST_REPLY` | `SAME_CALL_AGAIN` with a key, `ONLY_AS_REPEAT` without | The reply of a write was lost after every repeat inside giveUpAfter; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT when it had none. A command, a schedule write and a schedule fire have no key: their retry is ONLY_AS_REPEAT, and app.repeat does not take their outcome (see [The Same Call Again](/horsies/tasks/errors/#the-same-call-again)). |
+| `LostReply` | `LOST_REPLY` | `SAME_CALL_AGAIN`, `ONLY_AS_REPEAT` or `SAME_CALL_READS_THE_STATE` | The reply of a write was lost after every repeat inside giveUpAfter; the write may have happened. SAME_CALL_AGAIN when the call had a key (a key, a dedup key, a feed reader name); ONLY_AS_REPEAT for a send, a start, a signal or a rerun with none; SAME_CALL_READS_THE_STATE for a command, a schedule write and a schedule fire. |
 | `OutcomeUnknowable` | `OUTCOME_UNKNOWABLE` | `RECONCILE_BY_IDS` | Only from app.repeat and app.callAnswer: retention removed the record of the first call, so no call can tell whether it committed. |
 | `CallerTransactionFailed` | `CALLER_TRANSACTION_FAILED` | `AFTER_CALLER_TRANSACTION_RESTART` | A statement failed on the caller connection; the caller transaction can only roll back. |
 | `ApplyRefused` | `APPLY_REFUSED` | `AFTER_DEPLOYMENT_CHANGE` | The caller transaction committed a held call, and its apply was refused. The call never applies. |
@@ -219,7 +219,9 @@ export function nextStepOf(reason: Reason): string {
     case "SAME_CALL_AGAIN":
       return "make the same call again: its key makes it safe";
     case "ONLY_AS_REPEAT":
-      return "after a send, a start, a signal or a rerun: call app.repeat with the outcome; after a command or a schedule call: make the same call again";
+      return "call app.repeat with the outcome";
+    case "SAME_CALL_READS_THE_STATE":
+      return "make the same call again: its answer says which state it found";
     case "RECONCILE_BY_IDS":
       return "compare the run ids with the database";
     case "AFTER_CALLER_TRANSACTION_RESTART":
@@ -239,8 +241,9 @@ export function nextStepOf(reason: Reason): string {
 | `AFTER_DEPLOYMENT_CHANGE` | The same call can work after a deployment change (registration, grant, schema, setting, build). |
 | `LATER` | Nothing was written. The same call later can work with no other change. |
 | `AFTER_TARGET_STATE_CHANGE` | Nothing was written. The state of the target refuses the call now. |
-| `ONLY_AS_REPEAT` | The write may have happened and the call had no key. After a send, a batch send, a start, a batch start, a signal or a rerun, only `app.repeat(maybe)` is safe: it keeps the run id. `app.repeat` takes no other `Maybe`. A command, a schedule write and a schedule fire set a state, so the same call again is safe, and its answer shows whether the first call was applied. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again). A `signalOrStart` with no `dedupKey` cannot be repaired. |
+| `ONLY_AS_REPEAT` | The write may have happened and the call had no key. Only `app.repeat(maybe)` is safe: it keeps the ids of the first call. |
 | `SAME_CALL_AGAIN` | The write may have happened and the call had a key. The same call again is safe. |
+| `SAME_CALL_READS_THE_STATE` | The write may have happened (a command, a schedule write, a schedule fire). The same call again is safe: it finds the state that the first call set, or sets it now, and its answer says which state it found. `app.repeat` does not take it. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again). |
 | `RECONCILE_BY_IDS` | No call can tell whether the first call committed. Reconcile by the run ids. |
 | `AFTER_CALLER_TRANSACTION_RESTART` | The caller transaction can only roll back. Run the whole transaction again. |
 

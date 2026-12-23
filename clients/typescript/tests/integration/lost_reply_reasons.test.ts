@@ -70,8 +70,8 @@ const wfBody = implement(wfDef, async (ctx) => {
 
 describe("lost reply retry reasons", () => {
   test("failedOutcome throws HorsiesDefect when retry does not match the outcome", () => {
-    const sameCall = makeLostReply({ call: "CANCEL_RUN" }, "lost", { keyed: true });
-    const onlyRepeat = makeLostReply({ call: "REGISTER_FEED_READER" }, "lost", { keyed: false, text: "t", runs: [] });
+    const sameCall = makeLostReply({ call: "CANCEL_RUN" }, "lost", { retry: "SAME_CALL_AGAIN" });
+    const onlyRepeat = makeLostReply({ call: "REGISTER_FEED_READER" }, "lost", { retry: "ONLY_AS_REPEAT", text: "t", runs: [] });
 
     assert.throws(
       () => failedCommand(sameCall, "app.cancel", undefined),
@@ -81,6 +81,11 @@ describe("lost reply retry reasons", () => {
     assert.throws(
       () => failedOutcome(sameCall, "NOT_APPLIED", "MAYBE_APPLIED", undefined, "app.cancel"),
       (err: unknown) => err instanceof HorsiesDefect && err.message.includes("app.cancel") && err.message.includes("SAME_CALL_AGAIN"),
+    );
+
+    assert.throws(
+      () => failedOutcome(onlyRepeat, "NOT_APPLIED", "MAYBE_APPLIED", undefined, "app.cancel"),
+      (err: unknown) => err instanceof HorsiesDefect && err.message.includes("app.cancel") && err.message.includes("ONLY_AS_REPEAT"),
     );
 
     assert.throws(
@@ -138,21 +143,21 @@ describe("lost reply retry reasons", () => {
         const cancelled = await rt.app.cancel(sent.run, { scope: "STOP_IF_RUNNING", reason: "lost cancel" });
 
         assert.equal(cancelled.kind, "MAYBE_APPLIED");
-        assert.equal(cancelled.reason.retry, "ONLY_AS_REPEAT");
+        assert.equal(cancelled.reason.retry, "SAME_CALL_READS_THE_STATE");
 
         rt.loseReplyUntilGiveUp("PAUSE_QUEUE");
 
         const paused = await rt.app.queues.pause(QUEUE.name, { reason: "lost pause" });
 
         assert.equal(paused.kind, "MAYBE_APPLIED");
-        assert.equal(paused.reason.retry, "ONLY_AS_REPEAT");
+        assert.equal(paused.reason.retry, "SAME_CALL_READS_THE_STATE");
 
         rt.loseReplyUntilGiveUp("SET_MAX_OPEN");
 
         const maxOpen = await rt.app.limits.setMaxOpen(LIMIT.name, { maxOpen: 2, reason: "lost limit" });
 
         assert.equal(maxOpen.kind, "MAYBE_APPLIED");
-        assert.equal(maxOpen.reason.retry, "ONLY_AS_REPEAT");
+        assert.equal(maxOpen.reason.retry, "SAME_CALL_READS_THE_STATE");
 
         rt.loseReplyUntilGiveUp("CREATE_SCHEDULE");
 
@@ -167,7 +172,7 @@ describe("lost reply retry reasons", () => {
         });
 
         assert.equal(sched.kind, "MAYBE_CREATED");
-        assert.equal(sched.reason.retry, "ONLY_AS_REPEAT");
+        assert.equal(sched.reason.retry, "SAME_CALL_READS_THE_STATE");
 
         const createdSched = await rt.app.schedules.create({
           name: "lr_ts_sched_fire",
@@ -189,7 +194,7 @@ describe("lost reply retry reasons", () => {
         });
 
         assert.equal(fired.kind, "MAYBE_FIRED");
-        assert.equal(fired.reason.retry, "ONLY_AS_REPEAT");
+        assert.equal(fired.reason.retry, "SAME_CALL_READS_THE_STATE");
 
         rt.loseReplyUntilGiveUp("REGISTER_FEED_READER");
 
@@ -250,22 +255,13 @@ describe("lost reply retry reasons", () => {
 
         rt.loseReplyUntilGiveUp("SIGNAL_OR_START");
 
-        const sosUnkeyed = await rt.app.signalOrStart(wfDef, { n: 1 }, Ping, { value: 3 }, {
-          key: Once.forever("lr-ts-sos-unkeyed"),
-        });
-
-        assert.equal(sosUnkeyed.kind, "MAYBE_SIGNALED_OR_STARTED");
-        assert.equal(sosUnkeyed.reason.retry, "ONLY_AS_REPEAT");
-
-        rt.loseReplyUntilGiveUp("SIGNAL_OR_START");
-
-        const sosKeyed = await rt.app.signalOrStart(wfDef, { n: 1 }, Ping, { value: 4 }, {
-          key: Once.forever("lr-ts-sos-keyed"),
+        const sos = await rt.app.signalOrStart(wfDef, { n: 1 }, Ping, { value: 4 }, {
+          key: Once.forever("lr-ts-sos"),
           dedupKey: "lr-ts-sos-dedup",
         });
 
-        assert.equal(sosKeyed.kind, "MAYBE_SIGNALED_OR_STARTED");
-        assert.equal(sosKeyed.reason.retry, "SAME_CALL_AGAIN");
+        assert.equal(sos.kind, "MAYBE_SIGNALED_OR_STARTED");
+        assert.equal(sos.reason.retry, "SAME_CALL_AGAIN");
       } finally {
         await rt.close();
       }

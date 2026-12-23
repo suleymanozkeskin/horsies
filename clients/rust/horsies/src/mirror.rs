@@ -1715,6 +1715,9 @@ pub(crate) fn retry_condition_to_core(
         }
         RetryCondition::OnlyAsRepeat => horsies_core::catalog::RetryCondition::OnlyAsRepeat,
         RetryCondition::SameCallAgain => horsies_core::catalog::RetryCondition::SameCallAgain,
+        RetryCondition::SameCallReadsTheState => {
+            horsies_core::catalog::RetryCondition::SameCallReadsTheState
+        }
         RetryCondition::ReconcileByIds => horsies_core::catalog::RetryCondition::ReconcileByIds,
         RetryCondition::AfterCallerTransactionRestart => {
             horsies_core::catalog::RetryCondition::AfterCallerTransactionRestart
@@ -1737,6 +1740,9 @@ pub(crate) fn retry_condition_of_core(
         }
         horsies_core::catalog::RetryCondition::OnlyAsRepeat => RetryCondition::OnlyAsRepeat,
         horsies_core::catalog::RetryCondition::SameCallAgain => RetryCondition::SameCallAgain,
+        horsies_core::catalog::RetryCondition::SameCallReadsTheState => {
+            RetryCondition::SameCallReadsTheState
+        }
         horsies_core::catalog::RetryCondition::ReconcileByIds => RetryCondition::ReconcileByIds,
         horsies_core::catalog::RetryCondition::AfterCallerTransactionRestart => {
             RetryCondition::AfterCallerTransactionRestart

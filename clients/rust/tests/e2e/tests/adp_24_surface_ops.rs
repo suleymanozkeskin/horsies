@@ -7,9 +7,9 @@ use std::time::Duration;
 use horsies::{
     BatchSendOutcome, BatchStartOutcome, Client, CommandOutcome, DurableRunEndReason, FeedPosition,
     KeyedBatchSendReason, KeyedBatchStartReason, KeyedRerunOutcome, Once, Origin,
-    PublishedWaitAnswer, RunFilter, RunId, RunSummary, RunningSteps, SendOutcome, StartOutcome,
-    StateWaitAnswer, StepKind, TaskRunEndReason, Timestamp, WaitAnswer, WaitError, WorkflowRunId,
-    WorkflowRunStatus,
+    PublishedWaitAnswer, RunEndKind, RunFilter, RunId, RunSummary, RunningSteps, SendOutcome,
+    StartOutcome, StateWaitAnswer, StepKind, TaskRunEndReason, Timestamp, WaitAnswer, WaitError,
+    WorkflowRunId, WorkflowRunStatus,
 };
 use horsies_e2e::flt_helpers::start_run;
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
@@ -651,6 +651,15 @@ async fn adp_24_caller_change_and_published_waits() {
         ),
         Err(failure) => panic!("watched end: {failure}"),
     }
+    match app
+        .wait_published_after(watched, PUB, &published_two.token, BOUND)
+        .await
+    {
+        Ok(PublishedWaitAnswer::NoMoreValues {
+            end: RunEndKind::Completed,
+        }) => {}
+        other => panic!("wait_published after the end: {other:?}"),
+    }
 
     let task_run =
         match when_range_open(async || app.send(program::pub_task_call("pub-task")).await).await {
@@ -670,11 +679,14 @@ async fn adp_24_caller_change_and_published_waits() {
     };
     // guarantee: R17p
     assert_eq!(task_seen.value, "pub-task", "{task_seen:?}");
+    // The body ends after its publish, and the end answers the wait.
     match app
-        .wait_published_after(&task_run, PUB, &task_seen.token, APPEARS)
+        .wait_published_after(&task_run, PUB, &task_seen.token, BOUND)
         .await
     {
-        Ok(PublishedWaitAnswer::NoNewValueYet { .. }) => {}
+        Ok(PublishedWaitAnswer::NoMoreValues {
+            end: RunEndKind::Completed,
+        }) => {}
         other => panic!("wait_published task after: {other:?}"),
     }
     match app

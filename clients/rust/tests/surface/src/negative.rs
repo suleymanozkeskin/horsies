@@ -1746,6 +1746,20 @@ pub mod signal_or_start_reason_misses_key_kept_forever {
     }
 }
 
+#[cfg(feature = "signal_or_start_with_no_dedup_key")]
+pub mod signal_or_start_with_no_dedup_key {
+    use crate::fixtures::*;
+    use horsies::{Client, DurableFunction, Once};
+    use std::time::Duration;
+    /// The lost reply of `signal_or_start` is repaired by the same call again, so its signal needs a dedup key (E0308).
+    pub async fn case(app: &Client, order: Order, approval: Approval) {
+        let key = Once::keep("approve", Duration::from_secs(60));
+        let _ = app
+            .signal_or_start(Fulfill::call(order), key, APPROVAL.with(approval))
+            .await;
+    }
+}
+
 #[cfg(feature = "key_kept_forever_has_no_window_end")]
 pub mod key_kept_forever_has_no_window_end {
     use horsies::KeyRunEndedKeyKeptForever as K;

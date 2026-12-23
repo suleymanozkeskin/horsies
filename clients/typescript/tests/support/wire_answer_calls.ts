@@ -280,7 +280,7 @@ export const CALLS: Readonly<Record<string, Readonly<Record<string, Call>>>> = {
   },
   signal_workflow: { "app.signal": (app) => app.signal(FLOW_RUN, SampleQuestion, { n: 1 }) },
   signal_or_start_workflow: {
-    "app.signal_or_start": (app) => app.signalOrStart(SampleFlow, 1, SampleQuestion, { n: 1 }, { key: KEY }),
+    "app.signal_or_start": (app) => app.signalOrStart(SampleFlow, 1, SampleQuestion, { n: 1 }, { key: KEY, dedupKey: "sample" }),
   },
   task_run_for_key: { "app.run_for_key": (app) => app.runForKey(SampleTask, "k") },
   workflow_run_for_key: { "app.run_for_key": (app) => app.runForKey(SampleFlow, "k") },

@@ -344,8 +344,8 @@ impl DatabaseStepTask for CountSku {
 - Send: `app.signal(&run, APPROVAL.with(payload)).await`. `.match_key("k")` routes. `.dedup_key("d")` makes a repeat of the same signal write nothing (`SignalDelivery::Duplicate`). The same key with another payload gives `NotSignaled` with `SIGNAL_DEDUP_KEY_CONFLICT`.
   A buffered signal waits until a wait takes it. A signal to an ended run gives `NotSignaled` with `RunAlreadyEnded`. A payload that serde cannot encode gives an `InvalidCall` with `PAYLOAD_REFUSED`.
 - A signal with a dedup key is a keyed write: its `MaybeSignaled` is repaired by the same call again. Without a dedup key, call `app.repeat(maybe)`.
-- `app.signal_or_start(call, Once::keep(..), SIGNAL.with(payload))` signals the open run of the key, or starts it with the signal.
-  A lost reply gives `MaybeSignaledOrStarted`, and `app.repeat` does not take it. With a dedup key on the signal, the same call again is safe: after an applied first call it answers `SignaledOpenRun` with delivery `SignalDelivery::Duplicate`. Without a dedup key the lost reply cannot be repaired: the same call again can deliver the signal twice. Give the signal a dedup key.
+- `app.signal_or_start(call, Once::keep(..), SIGNAL.with(payload).dedup_key(text))` signals the open run of the key, or starts it with the signal.
+  The dedup key is required here: a signal with none does not compile. After a lost reply (`MaybeSignaledOrStarted`) make the same call again: after an applied first call it answers `SignaledOpenRun` with delivery `SignalDelivery::Duplicate`. In a caller transaction and in a durable body the dedup key is optional.
 - A reply: the body calls `ctx.reply(&received, value)` once. A second reply is a defect. The sender calls `app.wait_reply(&signaled, max_wait)`.
   A signal with a reply goes only to a durable function.
 - `match_key` routes: `APPROVAL.arrival_matching("order-1")` takes only a signal sent with that key. `APPROVAL.arrival()` takes only a signal sent with no key.

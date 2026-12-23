@@ -422,7 +422,9 @@ fn child_workflow() -> Value {
 fn signal_or_start_args() -> Value {
     let mut item = workflow_item(slot(0, 2));
     item["key"] = key("the-child");
-    json!({ "workflow": child_workflow(), "item": item, "signal": approval(&slot(2, 2)) })
+    let mut signal = approval(&slot(2, 2));
+    signal["dedup_key"] = json!("the-approval");
+    json!({ "workflow": child_workflow(), "item": item, "signal": signal })
 }
 
 fn approval(payload: &Value) -> Value {

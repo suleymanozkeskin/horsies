@@ -306,6 +306,7 @@ import type {
   DatabaseStepTaskDefinition,
   Deadline,
   DeadlineCause,
+  DedupedSignalOrStartOptions,
   Definitions,
   Duration,
   EncodedError,
@@ -377,7 +378,6 @@ import type {
   SendItem,
   SendOptions,
   SendOutcome,
-  SignalOrStartOptions,
   StartItem,
   StartOptions,
 } from "./types.ts";
@@ -3773,7 +3773,7 @@ export function createHorsiesApp(
     input: I,
     signalDef: SignalDefinition<N, P, R>,
     payload: P,
-    sosOptions: SignalOrStartOptions,
+    sosOptions: DedupedSignalOrStartOptions,
   ): Promise<object> => {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const wfDef = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
@@ -3790,7 +3790,7 @@ export function createHorsiesApp(
     const spec = specWithPlan(
       {
         kinds: { not: "NOT_SIGNALED_OR_STARTED", maybe: "MAYBE_SIGNALED_OR_STARTED" },
-        keyed: sosOptions.dedupKey !== undefined,
+        keyed: true,
         subject,
         ledger,
         maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
@@ -3857,7 +3857,7 @@ export function createHorsiesApp(
           name: signalDef.name,
           payload: payloadBytes,
           matchKey: sosOptions.matchKey ?? null,
-          dedupKey: sosOptions.dedupKey ?? null,
+          dedupKey: sosOptions.dedupKey,
         },
       }),
     );
@@ -4113,7 +4113,7 @@ export function createHorsiesApp(
       input: unknown,
       signalDef: SignalDefinition<string, unknown, unknown>,
       payload: unknown,
-      sosOptions: SignalOrStartOptions,
+      sosOptions: DedupedSignalOrStartOptions,
     ): Promise<object> => writeSignalOrStart(workflow, input, signalDef, payload, sosOptions)) as unknown as Horsies["signalOrStart"],
 
     async rerun<I, O, E>(
@@ -4387,6 +4387,10 @@ export function createHorsiesApp(
         ) as never;
       };
 
+      // SAFETY: the answer is `NO_MORE_VALUES` of the overload.
+      const noMoreValues = (end: RunEndKind): never =>
+        makeOutcome("NO_MORE_VALUES", { end }, undefined, "app.waitPublished") as never;
+
       // SAFETY: the answer is `NO_NEW_VALUE_YET` of the overload.
       const noNewValue = (state: TaskRunStateCode | WorkflowRunStateCode): never =>
         makeOutcome("NO_NEW_VALUE_YET", { state }, ledger, "app.waitPublished") as never;
@@ -4409,7 +4413,14 @@ export function createHorsiesApp(
             ? decodeWaitTaskPublishedAnswer(reply.meta, reply.values)
             : decodeWaitTaskPublishedAfterAnswer(reply.meta, reply.values);
 
-        return ans.kind === "timed_out" ? noNewValue(ans.lastState) : seen(ans.value, ans.token, ans.skipped);
+        switch (ans.kind) {
+          case "published":
+            return seen(ans.value, ans.token, ans.skipped);
+          case "no_more_values":
+            return noMoreValues(ans.end);
+          case "timed_out":
+            return noNewValue(ans.lastState);
+        }
       }
 
       const meta = getWorkflowRefMeta(run);
@@ -4426,7 +4437,14 @@ export function createHorsiesApp(
           ? decodeWaitWorkflowPublishedAnswer(reply.meta, reply.values)
           : decodeWaitWorkflowPublishedAfterAnswer(reply.meta, reply.values);
 
-      return ans.kind === "timed_out" ? noNewValue(ans.state) : seen(ans.value, ans.token, ans.skipped);
+      switch (ans.kind) {
+        case "published":
+          return seen(ans.value, ans.token, ans.skipped);
+        case "no_more_values":
+          return noMoreValues(ans.end);
+        case "timed_out":
+          return noNewValue(ans.state);
+      }
     },
 
     async waitReply<R>(sent: SignalAwaitingReply<R>, replyOptions: { readonly maxWait: Duration }): Promise<never> {

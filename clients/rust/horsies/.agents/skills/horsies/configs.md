@@ -233,7 +233,7 @@ pub async fn enable_schedule(app: &Client, host: &str) -> Result<String, String>
 }
 ```
 
-A schedule call whose reply was lost gives a `Maybe...` outcome with `OnlyAsRepeat`, and `app.repeat` does not take it. A schedule call sets a state, so the same call again is safe. A second `create` answers `ScheduleNameTaken` (so does the `create` of another caller with the same name: read the schedule with `app.schedules().state(name)`). A second `fire` answers `AlreadyFired` with the run of the first fire.
+A schedule call whose reply was lost gives a `Maybe...` outcome with `SameCallReadsTheState`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. A second `create` answers `ScheduleNameTaken` (so does the `create` of another caller with the same name: read the schedule with `app.schedules().state(name)`). A second `fire` answers `AlreadyFired` with the run of the first fire.
 
 ## Other `Config` settings
 

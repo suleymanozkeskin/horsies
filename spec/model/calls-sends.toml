@@ -383,15 +383,15 @@ inputs = [
   { name = "workflow", type = "DurableFunction[In, T, E] or Graph[In, T] (a reply signal: DurableFunction only)" },
   { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" },
   { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none" },
-  { name = "dedup_key", type = "text", default = "none" },
+  { name = "dedup_key", type = "text" },
 ]
 outcomes = [
   "SignaledOpenRun", "StartedWithSignal", "KeyConflict",
   { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeSignaledOrStarted", reasons = ["LostReply"] },
 ]
-lost_reply = { key_input = "dedup_key", with_key = "SAME_CALL_AGAIN", without_key = "ONLY_AS_REPEAT" }
-called_again = "With no dedup key a lost reply cannot be repaired: app.repeat does not take MaybeSignaledOrStarted, and after an applied first call the same call again signals the open run of the key once more (SignaledOpenRun; the run holds the signal twice). Give a dedup key: after an applied first call, the same call again answers SignaledOpenRun with delivery DUPLICATE. After a first call that wrote nothing, the same call again is a first call."
+lost_reply = "SAME_CALL_AGAIN"
+called_again = "After an applied first call: SignaledOpenRun with delivery DUPLICATE for as long as the key refuses a new start. After a first call that wrote nothing, the same call again is a first call."
 codes = ["signal_or_start"]
 
 [[call]]
@@ -406,15 +406,15 @@ inputs = [
   { name = "workflow", type = "DurableFunction[In, T, E] or Graph[In, T] (a reply signal: DurableFunction only)" },
   { name = "input", type = "In" }, { name = "payload", type = "a payload of a declared Signal" },
   { name = "key", type = "Once" }, { name = "match_key", type = "text", default = "none" },
-  { name = "dedup_key", type = "text", default = "none" },
+  { name = "dedup_key", type = "text" },
 ]
 outcomes = [
   "SignaledOpenRun", "StartedWithSignal", "KeyConflict",
   { name = "NotSignaledOrStarted", reasons = ["KeyRunEnding", "KeyRunEndedInsideWindow", "KeyRunEndedKeyKeptForever", "RunLimitFull", "SignalBufferFull", "SignalDedupKeyConflict", "AttemptLostClaim", "InvalidCall", "DeployError", "TransientError"] },
   { name = "MaybeSignaledOrStarted", reasons = ["LostReply"] },
 ]
-lost_reply = { key_input = "dedup_key", with_key = "SAME_CALL_AGAIN", without_key = "ONLY_AS_REPEAT" }
-called_again = "With no dedup key a lost reply cannot be repaired: app.repeat does not take MaybeSignaledOrStarted, and after an applied first call the same call again signals the open run of the key once more (SignaledOpenRun; the run holds the signal twice). Give a dedup key: after an applied first call, the same call again answers SignaledOpenRun with delivery DUPLICATE. After a first call that wrote nothing, the same call again is a first call."
+lost_reply = "SAME_CALL_AGAIN"
+called_again = "After an applied first call: SignaledOpenRun with delivery DUPLICATE for as long as the key refuses a new start. After a first call that wrote nothing, the same call again is a first call."
 codes = ["signal_or_start"]
 
 [[call]]

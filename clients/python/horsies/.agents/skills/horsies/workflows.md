@@ -223,7 +223,8 @@ async def record_sale(tx: AsyncCallerTransaction, input: Item) -> TaskResult[str
   List it in `signals=(...)` of each workflow that waits for it.
 - Send: `await app.signal(run, Approval(by='ann'), match_key=None, dedup_key=None)`. A buffered signal waits until a wait takes it.
   `dedup_key` makes a repeat of the same signal write nothing (`DUPLICATE`). The same key with another payload gives `NotSignaled(SignalDedupKeyConflict)`. A signal to an ended run gives `NotSignaled(RunAlreadyEnded)`. A payload that does not fit the fields of the signal gives `InvalidCall` with `PAYLOAD_REFUSED`.
-- `app.signal_or_start(workflow, input, payload, key=Once(...))` signals the open run of the key, or starts it with the signal.
+- `app.signal_or_start(workflow, input, payload, key=Once(...), dedup_key=text)` signals the open run of the key, or starts it with the signal.
+  `dedup_key` is required: after a lost reply (`MaybeSignaledOrStarted`) make the same call again. In `app.transaction` and in a durable body it is optional.
 - A reply: the body calls `ctx.reply(received, value)` once. The sender calls `app.wait_reply(signaled.sent, max_wait=...)`. A signal with a reply goes only to a durable function.
 - `match_key` routes: `Approval.arrival(match_key='order-1')` takes only a signal sent with that key. With no `match_key`, a wait takes only signals sent with no key.
 

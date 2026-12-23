@@ -125,7 +125,7 @@ describe("a key or a name text that UTF-8 cannot encode", () => {
       const sentBatch = await rt.app.sendBatchKeyed(work, [{ input: { tag: "a" }, key }]);
       const startedBatch = await rt.app.startBatchKeyed(target, [{ input: { tag: "a" }, key }]);
       const signaled = await rt.app.signal(target.ref(assertStartedRun(await rt.app.start(target, { tag: "s" }))), ping, { note: "n" }, { dedupKey: LONE });
-      const signalOrStart = await rt.app.signalOrStart(target, { tag: "a" }, ping, { note: "n" }, { key });
+      const signalOrStart = await rt.app.signalOrStart(target, { tag: "a" }, ping, { note: "n" }, { key, dedupKey: "ok" });
 
       assert.equal(refusalOf(sent), "NOT_SENT/INVALID_CALL/TEXT_NOT_UTF8/key");
       assert.equal(refusalOf(started), "NOT_STARTED/INVALID_CALL/TEXT_NOT_UTF8/key");

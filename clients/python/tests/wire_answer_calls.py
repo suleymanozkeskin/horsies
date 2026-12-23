@@ -314,7 +314,7 @@ CALLS: Final[dict[str, dict[str, Call]]] = {
     },
     'signal_workflow': {'app.signal': lambda s: s.app.signal(FLOW_RUN, SampleQuestion(1))},
     'signal_or_start_workflow': {
-        'app.signal_or_start': lambda s: s.app.signal_or_start(sample_flow, 1, SampleQuestion(1), key=_KEY)
+        'app.signal_or_start': lambda s: s.app.signal_or_start(sample_flow, 1, SampleQuestion(1), key=_KEY, dedup_key='sample')
     },
     'task_run_for_key': {'app.run_for_key': lambda s: s.app.run_for_key(sample_task, 'k')},
     'workflow_run_for_key': {'app.run_for_key': lambda s: s.app.run_for_key(sample_flow, 'k')},

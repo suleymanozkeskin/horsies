@@ -289,6 +289,7 @@ from horsies import (
     Completed,
     Database,
     Err,
+    NoMoreValues,
     NoNewValueYet,
     NotCompleted,
     NotRead,
@@ -352,7 +353,7 @@ async def main() -> None:
                     break
                 case Seen(_, new_token):
                     token = new_token
-                case NoNewValueYet() | NotRead():
+                case NoMoreValues() | NoNewValueYet() | NotRead():
                     raise SystemExit("the run did not escalate")
         match await app.signal(run, Decision(approved=True, by="dana"), match_key="e-1"):
             case Signaled():

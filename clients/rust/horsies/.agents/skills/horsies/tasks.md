@@ -310,7 +310,7 @@ impl Task for ImportRows {
 ```
 
 A task that uses a published value lists it in `.publish(VALUE)` of its spec.
-Read the latest value with `app.published(&run, PROGRESS)` or wait for a newer one with `app.wait_published(&run, PROGRESS, max_wait)`.
+Read the latest value with `app.published(&run, PROGRESS)` or wait for a newer one with `app.wait_published(&run, PROGRESS, max_wait)`: `PublishedWaitAnswer::Seen(seen)`, `NoNewValueYet { state }` (the run is open: wait again) or `NoMoreValues { end }` (the run ended: stop).
 
 ## Send a task
 
@@ -425,12 +425,13 @@ pub async fn wait_for_charge(app: &Client, run: &TaskRunRef<ChargeInput, Receipt
 ## Lost replies
 
 A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun` (a command gives `MaybeApplied`).
-`maybe.reason.retry()` says the repair. A command, a schedule write and a schedule fire have no key. Their maybe has `OnlyAsRepeat`, and `app.repeat` does not take it (it does not compile). They set a state, so make the same call again: its answer shows whether the first call was applied.
+`maybe.reason.retry()` says the repair.
 
 | `reason.retry()` | Repair |
 |---|---|
 | `RetryCondition::SameCallAgain` | The call had a key (or a signal dedup key). Call it again. |
-| `RetryCondition::OnlyAsRepeat` | The call had no key. After a send, a start, a signal or a rerun, call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `RetryCondition::OnlyAsRepeat` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `RetryCondition::SameCallReadsTheState` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found. `app.repeat` does not take it (it does not compile). |
 | `RetryCondition::ReconcileByIds` | Only `app.repeat` gives it (`OutcomeUnknowable`): no call can tell whether the first call committed. Read the runs that `reason` names by their ids. |
 
 ```rust

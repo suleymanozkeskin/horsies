@@ -304,7 +304,7 @@ describe("an argument that the wire cannot carry", () => {
       const key = Once.forever("k");
 
       const signalOrStart = (options: { readonly priority?: number; readonly retention?: Retention; readonly delay?: Date }) =>
-        app.signalOrStart(flow, { tag: "a" }, nudge, { note: "n" }, { key, ...options });
+        app.signalOrStart(flow, { tag: "a" }, nudge, { note: "n" }, { key, dedupKey: "d", ...options });
 
       await assertRefused({
         "send, priority": [() => app.send(work, { label: "a" }, { priority: 2 ** 53 }), "NOT_SENT", "COUNT_OUT_OF_RANGE", "priority"],

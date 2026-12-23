@@ -110,7 +110,7 @@ pub(crate) fn command_record(call: CallName, op: &'static str, fields: Value) ->
         Some(text) => text,
         None => named_text(op),
     };
-    LostCallRecord::new(call, no_runs(), text, LostCallKeying::Unkeyed)
+    LostCallRecord::new(call, no_runs(), text, LostCallKeying::ReadsTheState)
 }
 
 /// An object that holds `value` under `name`.

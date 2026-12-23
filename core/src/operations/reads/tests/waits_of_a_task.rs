@@ -219,8 +219,7 @@ async fn a_published_wait_wakes_at_the_run_change_notice_and_the_token_names_the
 }
 
 #[tokio::test]
-async fn a_published_wait_of_an_ended_run_with_no_newer_value_times_out_at_once_in_the_ended_state()
-{
+async fn a_published_wait_of_an_ended_run_with_no_newer_value_answers_at_once_that_none_can_come() {
     let fx = TaskSendFixture::new().await;
     let on = connect_plain(fx.pool.url()).await;
     let id = send_task_run(&fx, "plain_task").await;
@@ -235,8 +234,8 @@ async fn a_published_wait_of_an_ended_run_with_no_newer_value_times_out_at_once_
     };
     assert_eq!(
         run(&on, wait).await.expect("the wait"),
-        TaskPublishedWaitAnswer::TimedOut {
-            last_state: TaskRunStateCode::Ended
+        TaskPublishedWaitAnswer::NoMoreValues {
+            end: RunEndKind::Completed
         }
     );
 }

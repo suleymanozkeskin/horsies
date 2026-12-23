@@ -779,7 +779,7 @@ def build_signal_or_start_call(
     *,
     key: Once,
     match_key: str | None,
-    dedup_key: str | None,
+    dedup_key: str,
 ) -> tuple[bytes, bytes] | InvalidCall:
     sig_name = signal_name_of(type(payload))
     if sig_name is None:

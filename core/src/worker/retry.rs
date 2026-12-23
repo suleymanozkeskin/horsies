@@ -828,6 +828,7 @@ pub const fn retry_condition_is_transient(condition: RetryCondition) -> bool {
         condition,
         RetryCondition::Later
             | RetryCondition::SameCallAgain
+            | RetryCondition::SameCallReadsTheState
             | RetryCondition::AfterCallerTransactionRestart
     )
 }
@@ -1057,6 +1058,10 @@ mod retry_rule_eval_tests {
 
         assert!(retry_condition_is_transient(RetryCondition::Later));
         assert!(retry_condition_is_transient(RetryCondition::SameCallAgain));
+        assert!(retry_condition_is_transient(
+            RetryCondition::SameCallReadsTheState
+        ));
+        assert!(!retry_condition_is_transient(RetryCondition::OnlyAsRepeat));
         assert!(!retry_condition_is_transient(RetryCondition::Never));
     }
 }

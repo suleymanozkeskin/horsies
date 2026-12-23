@@ -1346,6 +1346,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
             call: DeferredSignal::of_text(text),
         })
     }
+    /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
+    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         call: S,
@@ -1620,6 +1622,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
             call: DeferredSignal::of_text(text),
         })
     }
+    /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
+    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         call: S,
@@ -2262,13 +2266,15 @@ impl Client {
     ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
         crate::calls::signal(&self.runner(), run, signal).await
     }
-    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup
+    /// key (`SIGNAL.with(payload).dedup_key(text)`), so the same call again is safe after a lost reply. A signal with no
+    /// dedup key does not compile here.
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
+        signal: SignalCall<P, R, RepairBySameCall>,
+    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason> {
         crate::calls::signal_or_start(&self.runner(), &self.shared.specs, call, key, signal).await
     }
     /// Starts a new run from the input of a failed, cancelled or deadline-passed run (`Origin::RerunOf`).

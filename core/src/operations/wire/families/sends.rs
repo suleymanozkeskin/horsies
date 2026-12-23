@@ -54,9 +54,9 @@ use crate::operations::{CallName, CoreOperation, NoWaitOperation};
 use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf, SubjectTarget};
 use build::CallContract;
 use requests::{
-    CallAnswerRequest, RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest,
-    SendTaskRequest, SignalOrStartWorkflowRequest, SignalWorkflowRequest,
-    StartWorkflowBatchRequest, StartWorkflowRequest,
+    CallAnswerRequest, DedupedSignalOrStartRequest, RerunTaskRunRequest, RerunWorkflowRunRequest,
+    SendTaskBatchRequest, SendTaskRequest, SignalWorkflowRequest, StartWorkflowBatchRequest,
+    StartWorkflowRequest,
 };
 
 /// The contract of the own-pool operation `O`.
@@ -240,7 +240,7 @@ impl WireOperation for SignalWorkflow {
 impl WireOperation for SignalOrStartWorkflow {
     const NAME: &'static str = "signal_or_start_workflow";
     const REACHED_FROM: ReachedFrom = ReachedFrom::AppAndAttempt;
-    type Request = SignalOrStartWorkflowRequest;
+    type Request = DedupedSignalOrStartRequest;
     const KIND: WireCallKind = WireCallKind::Write;
 
     fn target_of(request: &Self::Request) -> SubjectTarget {
@@ -248,12 +248,13 @@ impl WireOperation for SignalOrStartWorkflow {
     }
 
     fn build<'a>(
-        request: SignalOrStartWorkflowRequest,
+        request: DedupedSignalOrStartRequest,
         context: &'a BuildContext<'a>,
     ) -> BuildFuture<'a, Self> {
         Box::pin(async move {
             let form = request.workflow.form;
-            let call = build::signal_or_start(request, context, contract_of::<Self>()).await?;
+            let call =
+                build::signal_or_start(request.into(), context, contract_of::<Self>()).await?;
             SignalOrStartWorkflow::prepare(call, form).map_err(BuildFailure::Refused)
         })
     }

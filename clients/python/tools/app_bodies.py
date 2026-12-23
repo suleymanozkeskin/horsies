@@ -521,7 +521,7 @@ async def signal_or_start(
     *,
     key: Once,
     match_key: str | None = None,
-    dedup_key: str | None = None,
+    dedup_key: str,
 ) -> Any:
     return await _run(
         self._core,

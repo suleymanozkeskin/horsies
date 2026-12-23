@@ -373,7 +373,7 @@ refused: SCHEDULE_OWNED_BY_CODE
 remove: APPLIED
 ```
 
-Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost gives a `MAYBE_...` outcome with `reason.retry` set to `ONLY_AS_REPEAT`, and `app.repeat` does not take it. A schedule call sets a state, so the same call again is safe, and its answer shows whether the first call was applied. A second `create` answers `SCHEDULE_NAME_TAKEN`, and so does the `create` of another caller with the same name: read the schedule with `schedules.state`. A second `fire` answers `ALREADY_FIRED` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
+Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost gives a `MAYBE_...` outcome with `reason.retry` set to `SAME_CALL_READS_THE_STATE`: the same call again is safe, and its answer says which state it found. `app.repeat` does not take it. A second `create` answers `SCHEDULE_NAME_TAKEN`, and so does the `create` of another caller with the same name: read the schedule with `schedules.state`. A second `fire` answers `ALREADY_FIRED` with the run of the first fire. See [The Same Call Again](/horsies/tasks/errors/#the-same-call-again).
 
 | Call | Outcomes |
 |------|----------|

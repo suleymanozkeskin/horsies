@@ -604,7 +604,7 @@ async def token_form_of_wait_change(app: AsyncHorsies, run: DurableRunRef[In, Ou
 
 
 async def key_kept_forever_is_an_answer(app: AsyncHorsies, data: In) -> None:
-    match await app.signal_or_start(order, data, Ping(note="n"), key=Once("k", keep=timedelta(days=1))):  # pyright: ignore[reportMatchNotExhaustive]  # NEG P47: signal_or_start can give KeyRunEndedKeyKeptForever
+    match await app.signal_or_start(order, data, Ping(note="n"), key=Once("k", keep=timedelta(days=1)), dedup_key="n"):  # pyright: ignore[reportMatchNotExhaustive]  # NEG P47: signal_or_start can give KeyRunEndedKeyKeptForever
         case SignaledOpenRun() | StartedWithSignal() | KeyConflict() | MaybeSignaledOrStarted():
             pass
         case NotSignaledOrStarted(KeyRunEnding()) | NotSignaledOrStarted(KeyRunEndedInsideWindow()):
@@ -665,6 +665,10 @@ async def wait_on_another_run_needs_a_bound(ctx: AsyncWorkflowContext, run: Task
 
 def blocking_wait_on_another_run_needs_a_bound(ctx: horsies.WorkflowContext, run: TaskRunRef[int, int, object]) -> object:
     return ctx.wait_all(ChangeOf.end(run))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P56: a `ChangeOf` member needs `until`
+
+
+async def signal_or_start_needs_a_dedup_key(app: AsyncHorsies, data: In) -> None:
+    ignore(await app.signal_or_start(order, data, Ping(note="n"), key=Once("k", keep=timedelta(days=1))))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P57: its lost reply is repaired by the same call again
 
 
 def unused_names() -> tuple[object, ...]:

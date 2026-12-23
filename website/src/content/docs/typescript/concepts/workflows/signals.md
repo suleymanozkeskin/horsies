@@ -223,7 +223,7 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 
 ## Start or Signal
 
-`app.signalOrStart(workflow, input, signal, payload, { key, matchKey, dedupKey })` signals the open run that holds the key, or starts a new run with the key and the signal in one step.
+`app.signalOrStart(workflow, input, signal, payload, { key, matchKey, dedupKey })` signals the open run that holds the key, or starts a new run with the key and the signal in one step. `dedupKey` is required: the reply of the call can be lost, and the dedup key makes the same call again safe. In a caller transaction and in a durable body `dedupKey` is optional: there the commit, or the record of the run, decides whether the call exists.
 
 | Outcome `kind` | Meaning |
 |----------------|---------|
@@ -231,7 +231,7 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 | `SIGNALED_OPEN_RUN` | The key named an open run. The signal went to it. |
 | `KEY_CONFLICT` | The key names a run that was made from another request. |
 | `NOT_SIGNALED_OR_STARTED` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`), the limit of the run is full (`RUN_LIMIT_FULL`), the signal buffer is full (`SIGNAL_BUFFER_FULL`), the dedup key names a different payload (`SIGNAL_DEDUP_KEY_CONFLICT`), or a reason of every call. |
-| `MAYBE_SIGNALED_OR_STARTED` | The reply was lost. The outcome has no `toText()`: no call reads such a text. `reason.retry` follows `dedupKey`: `SAME_CALL_AGAIN` with a `dedupKey`, `ONLY_AS_REPEAT` without one. `app.repeat` does not take this outcome. The same call again can deliver the signal twice. Give a `dedupKey`: the same call again then answers `SIGNALED_OPEN_RUN` with delivery `DUPLICATE`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. |
+| `MAYBE_SIGNALED_OR_STARTED` | The reply was lost, and `reason.retry` is `SAME_CALL_AGAIN`. Make the same call again with the same `dedupKey`: after an applied first call it answers `SIGNALED_OPEN_RUN` with delivery `DUPLICATE`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. The outcome has no `toText()`: no call reads such a text. |
 
 ## The End Request
 

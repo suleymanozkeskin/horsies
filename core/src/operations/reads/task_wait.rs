@@ -351,6 +351,9 @@ async fn wait_task_published(
                 skipped,
             }))
         }
+        TaskPublishedWaitOutcome::NoMoreValues { end, .. } => {
+            Ok(TaskPublishedWaitAnswer::NoMoreValues { end })
+        }
         TaskPublishedWaitOutcome::TimedOut { last_state, .. } => {
             Ok(TaskPublishedWaitAnswer::TimedOut { last_state })
         }

@@ -112,7 +112,7 @@ class LostWriteWire:
 
     new_runs: tuple[TaskRunId | WorkflowRunId, ...]
     text: str
-    retry: Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT]
+    retry: Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT, RetryCondition.SAME_CALL_READS_THE_STATE]
     subject: ReasonSubject
     detail: str
     decoder: LostDecoder | None
@@ -464,19 +464,21 @@ def _parse_caller_cause(raw: object) -> TransientCode | DeployCode | CallerTrans
         return _code_of(DeployCode, text, 'CallerTransactionFailed')
 
 
-# SAFETY: `raw` is the `keying` value of a parsed JSON object; the `match` below accepts the two texts `KEYED` and `UNKEYED` and refuses every other value.
+# SAFETY: `raw` is the `keying` value of a parsed JSON object; the `match` below accepts the three texts of a keying and refuses every other value.
 def _lost_call_retry(
     raw: object,
-) -> Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT]:
+) -> Literal[RetryCondition.SAME_CALL_AGAIN, RetryCondition.ONLY_AS_REPEAT, RetryCondition.SAME_CALL_READS_THE_STATE]:
     """The retry value of a lost reply by the keying that the core gives: `KEYED` makes the same call again safe,
-    `UNKEYED` only a repeat."""
+    `UNKEYED` only a repeat, and with `READS_THE_STATE` the same call again acts on the state that it finds."""
     match raw:
         case 'KEYED':
             return RetryCondition.SAME_CALL_AGAIN
         case 'UNKEYED':
             return RetryCondition.ONLY_AS_REPEAT
+        case 'READS_THE_STATE':
+            return RetryCondition.SAME_CALL_READS_THE_STATE
         case _:
-            raise WireDecodeError(f'lost_call.keying must be KEYED or UNKEYED, got {raw!r}')
+            raise WireDecodeError(f'lost_call.keying must be KEYED, UNKEYED or READS_THE_STATE, got {raw!r}')
 
 
 # SAFETY: `raw` is a parsed JSON value of unknown shape; `_req_dict` checks that it is an object, and every field is read through `_req_*` or a `_parse_*` function.
