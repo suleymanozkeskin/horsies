@@ -16,6 +16,7 @@
 //! - Active-segment step loading queries `WHERE step_seq > $segment_first_seq`
 //!   so replay cost is strictly `O(segment)`.
 
+use crate::workflow_engine::durable::context_database::{ContextDatabase, PoolUse};
 use crate::workflow_engine::durable::invalid_call::{
     step_input_not_encoded, InvalidDurableCall, StepHandleArgument,
 };
@@ -33,7 +34,7 @@ use uuid::Uuid;
 use crate::broker::claims::{is_undefined_table, load_retention_classes_on, retention_leaf_name};
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{
-    checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in, query_on,
+    checkout_batch, column, execute_in, execute_unnamed_in, first_row, one_row, query_in,
     query_unnamed_in, roll_back, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
@@ -1270,7 +1271,7 @@ impl ContextWakeUp {
 /// Live deterministic execution context passed to a durable function body
 /// during one begun wake-up turn.
 pub struct DurableContext {
-    pub(super) pool: Arc<CorePool>,
+    pub(super) database: ContextDatabase,
     pub(super) step_pool: StepPool,
     pub(super) log: StatementLog,
     pub(super) codec: Arc<dyn ValueCodec>,
@@ -1321,14 +1322,14 @@ pub struct DurableContext {
 impl DurableContext {
     /// The connection pool of the wake-up.
     pub(crate) fn pool(&self) -> Arc<CorePool> {
-        Arc::clone(&self.pool)
+        Arc::clone(self.database.pool_for(PoolUse::RegistryRead))
     }
 
     /// The pool that a hosted database step of the wake-up takes its
     /// connection from.
     pub(crate) fn step_pool(&self) -> Arc<CorePool> {
         match &self.step_pool {
-            StepPool::SameAsWakeUp => Arc::clone(&self.pool),
+            StepPool::SameAsWakeUp => Arc::clone(self.database.pool_for(PoolUse::DatabaseStep)),
             StepPool::Separate { pool } => Arc::clone(pool),
         }
     }
@@ -1533,8 +1534,11 @@ impl DurableContext {
         let meta_bytes = meta.encode();
 
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
@@ -1952,9 +1956,9 @@ impl DurableContext {
             return Ok(DeclaredEndHooks::NoHooks);
         }
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
+        let deadline = self.database.work_deadline();
         resolve_step_end_hooks(
-            &self.pool,
+            self.database.pool_for(PoolUse::HookTargets),
             &self.hook_targets,
             self.log,
             StepCall { step_seq, call },
@@ -2119,8 +2123,11 @@ impl DurableContext {
         let child_depth = self.depth.saturating_add(1);
 
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
@@ -2772,8 +2779,11 @@ impl DurableContext {
         };
 
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
@@ -3060,8 +3070,11 @@ impl DurableContext {
         };
 
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
@@ -3468,8 +3481,8 @@ impl DurableContext {
                 }
                 if !cascades.is_empty() {
                     Box::pin(deliver_child_cascades(
-                        &self.pool,
-                        &mut conn,
+                        self.database.pool_for(PoolUse::ChildCascade),
+                        conn.after_commit_for(PoolUse::ChildCascade),
                         self.log,
                         self.leaves.parent_run(self.wake_up.begun()),
                         &cascades,
@@ -3690,22 +3703,20 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
 
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &READ_ENGINE_CLOCK, deadline).await?;
-        let rows = query_on(
-            &mut conn,
-            self.log,
-            &READ_ENGINE_CLOCK.bind().finish(),
-            deadline,
-        )
-        .await?;
+        let deadline = self.database.work_deadline();
+        let mut read = self
+            .database
+            .for_a_read(&READ_ENGINE_CLOCK, deadline)
+            .await?;
+        let clock = READ_ENGINE_CLOCK.bind().finish();
+        let rows = read.query(self.log, &clock, deadline).await?;
         // A select with no `FROM`: one row always.
         let ts: DateTime<Utc> = column(
             &one_row(rows, &READ_ENGINE_CLOCK)?,
             &READ_ENGINE_CLOCK,
             "db_now",
         )?;
-        drop(conn);
+        drop(read);
 
         let plain = encode_recorded_now(ts);
         let meta = DurableStepMetadata::for_record(NOW_NAME, DurableRecordSubtype::Now);
@@ -3791,8 +3802,11 @@ impl DurableContext {
         };
 
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
@@ -4000,7 +4014,7 @@ impl DurableContext {
             deadline: self.wake_up_deadline,
             cancel: &self.cancel,
             run_stop: RunStopWatch {
-                pool: &self.pool,
+                pool: self.database.pool_for(PoolUse::RunStopWatch),
                 log: self.log,
                 run: self.wake_up.location(),
                 wake_up_generation: claim.begun.claim_generation,
@@ -4009,7 +4023,7 @@ impl DurableContext {
             work: &self.work,
         };
         let out = execute_inline_step(
-            &self.pool,
+            self.database.pool_for(PoolUse::InlineStep),
             self.log,
             self.codec.as_ref(),
             &req,
@@ -4266,7 +4280,10 @@ impl DurableContext {
         // The step holds its connection for its whole time, and the pool of a
         // wake-up can have one only: then the watch reads beside that pool.
         let beside_the_step = match &self.step_pool {
-            StepPool::SameAsWakeUp => Some(self.pool.one_connection_beside()),
+            StepPool::SameAsWakeUp => {
+                let pool = self.database.pool_for(PoolUse::RunStopWatch);
+                Some(pool.one_connection_beside())
+            }
             StepPool::Separate { .. } => None,
         };
         let call = DatabaseStepCall {
@@ -4278,7 +4295,9 @@ impl DurableContext {
             wake_up_deadline: self.wake_up_deadline,
             cancel: &self.cancel,
             run_stop: RunStopWatch {
-                pool: beside_the_step.as_ref().unwrap_or(&self.pool),
+                pool: beside_the_step
+                    .as_ref()
+                    .unwrap_or_else(|| self.database.pool_for(PoolUse::RunStopWatch)),
                 log: self.log,
                 run: self.wake_up.location(),
                 wake_up_generation: claim.begun.claim_generation,
@@ -4640,15 +4659,18 @@ impl DurableContext {
         let Some(step_seq) = decision.starts_work_at() else {
             return Ok(decision);
         };
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &READ_STOP_ACCEPTED, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut read = self
+            .database
+            .for_a_read(&READ_STOP_ACCEPTED, deadline)
+            .await?;
         let location = self.wake_up.location();
         let statement = READ_STOP_ACCEPTED
             .bind()
             .value(&location.workflow_run_id)
             .value(&location.retention_class_id)
             .finish();
-        let rows = query_on(&mut conn, self.log, &statement, deadline).await?;
+        let rows = read.query(self.log, &statement, deadline).await?;
         let row = one_row(rows, &READ_STOP_ACCEPTED).map_err(BrokerError::from)?;
         let accepted: bool =
             column(&row, &READ_STOP_ACCEPTED, "stop_accepted").map_err(BrokerError::from)?;
@@ -4800,8 +4822,11 @@ impl DurableContext {
         &self,
         stop: StopCheck,
     ) -> Result<(), DurableBodyError> {
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
@@ -5213,8 +5238,11 @@ impl DurableContext {
         );
 
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
-        let mut conn = checkout_batch(&self.pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
+        let deadline = self.database.work_deadline();
+        let mut conn = self
+            .database
+            .for_a_transaction(&LOCK_WORKFLOW_RUN_EXCL, deadline)
+            .await?;
         let mut tx = conn
             .begin(IsolationLevel::ReadCommitted, deadline)
             .await
@@ -6103,7 +6131,7 @@ where
     cursor.set_cancelled_step_causes(cancelled_step_causes);
 
     let context = DurableContext {
-        pool: Arc::clone(&pool),
+        database: ContextDatabase::new(Arc::clone(&pool)),
         step_pool: options.step_pool.clone(),
         log,
         codec: Arc::clone(&options.codec),
@@ -6998,7 +7026,7 @@ pub(in crate::workflow_engine::durable) async fn settle_run_not_active(
     match state {
         HeldRunNotActive::Paused => {
             let released = yield_wake_up(
-                &ctx.pool,
+                ctx.database.pool_for(PoolUse::EndOfWakeUp),
                 ctx.log,
                 &YieldWakeUpRequest {
                     workflow_run_id: begun.workflow_run_id,
@@ -7024,7 +7052,7 @@ pub(in crate::workflow_engine::durable) async fn settle_run_not_active(
             }
             let steps: Vec<RecordedStepRow> = ctx.cursor.steps().cloned().collect();
             drive_ending_drain(
-                &ctx.pool,
+                ctx.database.pool_for(PoolUse::EndOfWakeUp),
                 ctx.log,
                 &ctx.leaves,
                 begun,

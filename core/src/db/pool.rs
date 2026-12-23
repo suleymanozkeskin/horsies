@@ -154,10 +154,9 @@ pub(crate) use server_planner_settings;
 ///   the next `ANALYZE` of the table. Without this setting, such a plan can be a
 ///   whole-table read that goes on after the table has grown. A table without a
 ///   useful index is still read whole, so such a table must stay small.
-///   Two statements do not keep the rule yet, with or without the setting: the
-///   timer scan of paused queues and the count of claimed entries for a new permit
-///   pool have no index condition on the wake-up queue. They walk its primary key
-///   with this setting: 22 and 14 ms at 100,000 entries, 15 and 3 ms without it.
+///   One known statement does not keep the rule, with or without the setting: the
+///   fleet read of the claimed and parked attempts, 3.6 ms at 100,000 waiting
+///   attempts.
 ///   Measured: one claim over 40 routes, plan made on a queue of one row, then
 ///   20,000 due attempts and no `ANALYZE`, PostgreSQL 18.7, median of 9 claims:
 ///   107 to 111 ms without the setting, 1.1 to 1.3 ms with it. After an `ANALYZE`:

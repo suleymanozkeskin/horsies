@@ -36,7 +36,7 @@ use super::{
     RecordedRefusalCode, RecordedStepWrite, RECORDED_CALL_CHECKOUT,
 };
 use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, roll_back};
+use crate::broker::core_rows::roll_back;
 use crate::broker::error::BrokerError;
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::DeployCode;
@@ -253,9 +253,12 @@ impl DurableContext {
         prepared: &crate::workflow_engine::signals::PreparedSignalOrStart,
     ) -> Result<RecordedSignalOrStart, DurableBodyError> {
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
-        let deadline = self.pool.worker_parent_work_deadline();
+        let deadline = self.database.work_deadline();
         for _try in 0..SIGNAL_OR_START_TRIES {
-            let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
+            let mut conn = self
+                .database
+                .for_a_transaction(&RECORDED_CALL_CHECKOUT, deadline)
+                .await?;
             let mut tx = conn
                 .begin(IsolationLevel::ReadCommitted, deadline)
                 .await
