@@ -1459,32 +1459,36 @@ mod tests {
         }
     }
 
+    fn queue_tasks() -> QueueTasksRead {
+        QueueTasksRead {
+            due: vec![
+                (
+                    class("default", ExecutionMode::Isolated),
+                    due_work(WaitingCount::Exactly(4), 90),
+                ),
+                (
+                    class("reports", ExecutionMode::Isolated),
+                    due_work(WaitingCount::PastLimit, 5),
+                ),
+            ],
+            later: vec![(
+                class("default", ExecutionMode::Isolated),
+                WaitingCount::Exactly(3),
+            )],
+            other: vec![(
+                class("default", ExecutionMode::Isolated),
+                LiveTaskStatus::Running,
+                2,
+            )],
+            ..QueueTasksRead::default()
+        }
+    }
+
     fn reading() -> FleetReading {
         FleetReading {
             queue_names: vec!["default".to_owned(), "reports".to_owned()],
             code_schedule_names: vec!["nightly".to_owned()],
-            queue_tasks: answered(QueueTasksRead {
-                due: vec![
-                    (
-                        class("default", ExecutionMode::Isolated),
-                        due_work(WaitingCount::Exactly(4), 90),
-                    ),
-                    (
-                        class("reports", ExecutionMode::Isolated),
-                        due_work(WaitingCount::PastLimit, 5),
-                    ),
-                ],
-                later: vec![(
-                    class("default", ExecutionMode::Isolated),
-                    WaitingCount::Exactly(3),
-                )],
-                other: vec![(
-                    class("default", ExecutionMode::Isolated),
-                    LiveTaskStatus::Running,
-                    2,
-                )],
-                ..QueueTasksRead::default()
-            }),
+            queue_tasks: answered(queue_tasks()),
             oldest_waiting: answered(vec![
                 due_for(90, "default", ExecutionMode::Isolated),
                 due_for(5, "reports", ExecutionMode::Isolated),
