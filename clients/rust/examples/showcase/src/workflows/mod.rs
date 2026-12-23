@@ -1,9 +1,11 @@
 //! The Acme workflow definitions.
 //!
-//! Every workflow is a graph listed in the app's `Definitions`. The three
-//! graphs with parameters (`order_fulfillment`, `shipping`, `returns_review`)
-//! take their parameters as their input; each has a check input, so
-//! `horsies::check` builds it.
+//! Ten workflows are graphs. `returns_review` and `fraud_review` are durable
+//! functions: they decide at run time whether to wait for a person. Each graph
+//! has a check input, so `horsies::check` builds it.
+
+use horsies::PublishedValue;
+use serde::{Deserialize, Serialize};
 
 pub mod catalog_import;
 pub mod customer_winback;
@@ -17,6 +19,17 @@ pub mod returns_review;
 pub mod seasonal_markdown;
 pub mod shipping;
 pub mod warehouse_transfer;
+
+/// Where a review workflow stands. A run that needs no decision publishes
+/// nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ReviewStage {
+    WaitingForPerson,
+    Decided,
+}
+
+/// The stage of a `returns_review` or a `fraud_review` run.
+pub const REVIEW_STAGE: PublishedValue<ReviewStage> = PublishedValue::new("review_stage");
 
 /// The name of every Acme workflow.
 pub const ALL_WORKFLOW_NAMES: &[&str] = &[
@@ -33,3 +46,6 @@ pub const ALL_WORKFLOW_NAMES: &[&str] = &[
     "seasonal_markdown",
     "warehouse_transfer",
 ];
+
+/// The workflows that are durable functions. The others are graphs.
+pub const DURABLE_FUNCTION_NAMES: &[&str] = &["returns_review", "fraud_review"];

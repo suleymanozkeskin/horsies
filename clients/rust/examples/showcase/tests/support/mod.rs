@@ -50,15 +50,18 @@ pub struct WorkerProcess {
 impl WorkerProcess {
     /// Starts the worker and waits until it reports its registration.
     pub async fn start(showcase: &ShowcaseApp) -> Self {
-        let child = Command::new(env!("CARGO_BIN_EXE_acme"))
-            .args(["worker"])
-            .stdin(Stdio::null())
-            .spawn()
-            .expect("the acme worker starts");
+        // From here on the drop ends the process, also when it does not register.
+        let worker = Self {
+            child: Command::new(env!("CARGO_BIN_EXE_acme"))
+                .args(["worker"])
+                .stdin(Stdio::null())
+                .spawn()
+                .expect("the acme worker starts"),
+        };
         for _ in 0..START_POLLS {
             if let Ok(report) = showcase.app.ops().health().await {
                 if !report.workers.is_empty() {
-                    return Self { child };
+                    return worker;
                 }
             }
             tokio::time::sleep(STOP_POLL).await;

@@ -1,164 +1,139 @@
 # Acme Clothing showcase
 
-The showcase is a runnable Acme Clothing application on the Rust client of
-horsies. It demonstrates typed tasks with a code enum of their own, workflows
-and a sub-workflow, queues, schedules, a worker profile with isolated and
-shared async children, deterministic business faults, and the monitoring UI.
+A runnable clothing shop on the Rust client of horsies. Orders, payments,
+stock, and returns are rows in a PostgreSQL database. The program has typed
+tasks with one error enum, graphs with a child graph, durable functions that
+wait for a person, queues, schedules, and failures that come from the data.
 
-`acme` is one binary. It is the producer of the scenarios, the worker, each
-worker child, the scheduler and the web server: `main` builds the app, serves
-child mode first (`horsies::child_mode`, `Horsies::serve_child`), then runs
-its command through the plain methods of the app (`run_worker`,
-`run_scheduler`, `check`).
+`acme` is one binary. It places the work of the scenarios, and it is the
+worker. A worker starts its child processes from the same binary. The worker
+runs the schedules too.
 
 ## Start the demo
 
-Run PostgreSQL with `docker compose -f clients/rust/examples/showcase/docker-compose.yml up -d`.
-The compose service listens on port `5433`.
+Run each command from the root of the repository. Each `acme <command>` below
+stands for:
 
-For that compose service, set
-`ACME_DATABASE_URL=postgresql://postgres:postgres@localhost:5433/acme_demo`.
+```text
+cargo run --manifest-path clients/rust/examples/showcase/Cargo.toml --bin acme -- <command>
+```
 
-Set `ACME_DATABASE_URL` to a PostgreSQL URL. The accepted forms are
-`postgresql://`, `postgres://`, and `postgresql+psycopg://`. The last form is
-accepted for Python `.env` compatibility and is normalized before horsies and
-SQLx use it.
-The resolver checks these sources in order:
+1. Start PostgreSQL. The compose service listens on port `5433`.
+
+   ```text
+   docker compose -f clients/rust/examples/showcase/docker-compose.yml up -d
+   export ACME_DATABASE_URL=postgresql://postgres:postgres@localhost:5433/acme_demo
+   ```
+
+2. `acme seed` creates the database, the Acme tables, and the catalog. It
+   prints the rule that gave the database URL.
+3. `acme worker` runs the worker and the schedules in its own terminal.
+   `SIGTERM` or `SIGINT` stops it after its running work ends.
+4. `acme steady --orders 10 --cover-errors` places ten orders and one case of
+   each failure.
+
+`acme check` checks the tasks, the workflows, and the schedules without a
+database.
+
+## The database URL
+
+The URL has the scheme `postgresql://`, `postgres://`, or
+`postgresql+psycopg://`. The first match wins:
 
 1. `ACME_DATABASE_URL` in the environment.
-2. `ACME_DATABASE_URL` in the repository `.env` file.
-3. `DATABASE_URL` in the environment, with the database name changed to
+2. `ACME_DATABASE_URL` in the `.env` file at the root of the repository.
+3. `DATABASE_URL` in the environment, with the database name set to
    `acme_demo`.
-4. `DATABASE_URL` in `.env`, with the database name changed to `acme_demo`.
+4. `DATABASE_URL` in the `.env` file, with the same change.
 5. `postgresql://postgres:postgres@localhost:5432/acme_demo`.
 
-Create the schema and the deterministic catalog:
+## The web UI
 
-```text
-cargo run -p acme-showcase --bin acme -- seed
-```
+The scenarios print links to a web UI at `http://127.0.0.1:8600`. Set
+`ACME_WEB_URL` for another address. `acme` has no command that serves the web
+UI. [Mount the Web UI](../../../../website/src/content/docs/rust/monitoring/web-ui-mount.md)
+shows how a Rust program serves it with `app.ops().web_ui(false)`.
 
-The command prints the selected resolution rule. Start the processes in
-separate terminals:
+## What the app declares
 
-```text
-cargo run -p acme-showcase --bin acme -- worker
-cargo run -p acme-showcase --bin acme -- scheduler
-cargo run -p acme-showcase --features web --bin acme -- web --authorization none
-```
+36 tasks, 10 graphs, 2 durable functions, and 29 schedules in UTC. Each task
+declares the error enum `AcmeCode`. The tasks that use the Acme tables run in
+isolated child processes, one at a time each. The other tasks share the seats of
+one child process.
 
-`worker` runs the profile `acme` of the app config (`--profile` names
-another): 6 isolated children for the tasks that read and write the Acme
-tables, and 1 shared async child of 32 seats for the other tasks. Each child
-is the `acme` binary again, in child mode. `SIGTERM` or `SIGINT` stops the
-worker after its children drain.
+The worker `acme` runs 6 isolated child processes and 1 shared async child
+process with 32 seats.
 
-`--authorization none` is valid only on a loopback host. Use `--authorization trusted-header`
-behind a reverse proxy for a non-loopback host. The proxy must replace, not
-forward, the trusted header from a client. `acme check` checks the app, its
-workflows and its schedules without a database.
-
-Place bounded orders and stop cleanly:
-
-```text
-cargo run -p acme-showcase --bin acme -- steady --orders 10 --cover-errors
-```
-
-The monitoring UI is at `http://127.0.0.1:8600`. The web command is view
-only unless `--enable-actions` is given, and it never runs schema DDL
-(`SchemaMode::ObserveOnly`). It mounts `horsies::web::router` on the app,
-so a resume of a paused workflow can build the sub-workflows it owes.
-
-## Surface and counts
-
-The Rust showcase registers 36 tasks, 12 workflows, 32 schedule entries, and
-29 enabled schedule entries. Every task returns `TaskError<AcmeCode>`, the
-showcase's code enum (`#[derive(horsies::CustomErrorCode)]`). The 15 tasks
-that use the Acme tables run in isolated children; the other 21 declare
-`execution = shared_async` with `timeout_ms = 30_000`. It serves four
-queues:
-
-| Queue | Priority | Limit |
+| Queue | Priority | Cap |
 | --- | ---: | ---: |
-| payments | 1 | 4 |
-| fulfillment | 10 | 8 |
-| notifications | 50 | 6 |
-| analytics | 90 | 4 |
+| `payments` | 1 | 4 |
+| `fulfillment` | 10 | 8 |
+| `notifications` | 50 | 6 |
+| `analytics` | 90 | 4 |
 
-Order fulfillment validates, reserves stock, authorizes and captures payment,
-picks and packs, books a courier, prints a label, seeds tracking, and sends
-the receipt. The workflow includes a courier retry path and a stock failure
-path. Schedules cover supplier feeds, regional rollups, cache warming, sales,
-retention, reconciliation, marketing, and catalog maintenance.
+## Failures
 
-## Failure table
-
-The following table is the stable error vocabulary used by the demo. Run
-`steady --cover-errors`, wait for the worker, and inspect the task details in
-the monitoring API or UI. Retryable codes remain visible in the task's
-attempts even when the final task row completes.
+A draw is a stable hash of a domain id, so the same id gives the same failure in
+each run. The rates and the durations are in `src/tuning.rs`.
 
 | Rate | Condition | Code | Result |
 | ---: | --- | --- | --- |
-| 20% | Payment provider unavailable | `PSP_UNAVAILABLE` | Payment task retries. |
-| 8% | Card declined | `CARD_DECLINED` | The order fails without a retry. |
-| 5% | Stock is unavailable | `INSUFFICIENT_STOCK` | The order fails and releases reservations. |
-| 10% | Courier booking fails | `COURIER_UNAVAILABLE` | The booking retries once. |
-| 4% | Bundle pricing divides by zero | `UNHANDLED_EXCEPTION` | The worker child records the panic as data. |
-| 4% | Invalid size code | `DATA_CORRUPTION` | The showcase mapping returns a typed task error. |
-| 2% | Loyalty engine panics | `LOYALTY_ENGINE_BUG` | The showcase catch helper returns a typed task error. |
-| 30% of returns | Item came back damaged | `DAMAGED_ITEM` | The returns workflow pauses; a resume writes the item off. |
+| 20% | The payment provider does not answer | `PSP_UNAVAILABLE` | The payment task is retried. |
+| 8% | The card is declined | `CARD_DECLINED` | The order fails with no retry. |
+| 5% | The stock is too low | `INSUFFICIENT_STOCK` | The order fails and releases its reservations. |
+| 10% | The courier refuses the booking | `COURIER_UNAVAILABLE` | The booking is retried. |
+| 4% | Bundle pricing divides by zero | `UNHANDLED_EXCEPTION` | The record has the panic. The worker goes on. |
+| 4% | A size code has no size | `DATA_CORRUPTION` | The task returns the declared error. |
+| 2% | The loyalty engine panics | `LOYALTY_ENGINE_BUG` | The task catches the panic and returns the declared error. |
+| 30% of returns | The item came back damaged | `DAMAGED_ITEM` | The return waits for a person. |
 
-A panic in a task body ends that run as `UNHANDLED_EXCEPTION`, with the panic
-text in its exception record; the worker stays up. The size-code mapper and
-the loyalty panic helper are functions of the showcase.
+## The two workflows that wait for a person
 
-The old manual-retry claim is not part of this application. Cancel a live
-operation or use the history rerun API when a retained task is eligible.
+`returns_review` and `fraud_review` are durable functions. Each one goes on by
+itself when all is well, and waits for a signal when a person must decide.
+
+- `returns_review` restocks a resellable item. For a damaged item it waits for
+  the signal `return_decision`. `WriteOff` writes the item off. `KeepOpen` ends
+  the run with `RETURN_KEPT_OPEN`.
+- `fraud_review` refunds the order after a completed reconciliation. When the
+  reconciliation reports an error, it waits for the signal `refund_decision`.
+  `Refuse` ends the run with `REFUND_REFUSED`, and no money moves.
+
+A person has 30 minutes. After that, the run ends with
+`RETURN_DECISION_EXPIRED` or `REFUND_DECISION_EXPIRED`.
+
+`acme decide-returns` gives the decisions: it writes off each damaged item and
+refuses each refund that waits. A second call writes nothing.
 
 ## Scenarios
 
-Each scenario uses the same deterministic hash over its domain identifiers.
-Rates and work envelopes live in `clients/rust/examples/showcase/src/tuning.rs`.
+| Command | What it does |
+| --- | --- |
+| `acme demo` | Starts one order and waits up to 60 s for its result. |
+| `acme steady` | Places orders until Ctrl-C. Each 6th order starts a return, and each 20th a restock. |
+| `acme rush` | Places 50 orders in 30 s. |
+| `acme problem-child` | Places declined orders and one order with too little stock, and starts returns of captured orders. |
+| `acme decide-returns` | Decides each return and each refund that waits for a person. |
+| `acme bulk-import` | Starts an import of 40 chunks. |
+| `acme flash-sale` | Starts two sales and 80 price updates that expire. |
+| `acme chaos` | Sends the export tasks of the recovery drill. |
+| `acme maintenance` | Starts five back office workflows. |
+| `acme simulate` | Prints the demand factor and the sizes of the demo. It uses no database. |
 
-`steady` places orders at the tuned demand rate. It starts a return workflow
-for every sixth order and a supplier restock workflow for every twentieth.
+`steady` takes `--orders <count>`, `--cover-errors`, and `--pace <factor>`.
+`problem-child` needs captured orders for its returns, so run `steady` first.
 
-```text
-cargo run -p acme-showcase --bin acme -- rush
-cargo run -p acme-showcase --bin acme -- problem-child
-cargo run -p acme-showcase --bin acme -- bulk-import
-cargo run -p acme-showcase --bin acme -- flash-sale
-cargo run -p acme-showcase --bin acme -- chaos
-cargo run -p acme-showcase --bin acme -- maintenance
-cargo run -p acme-showcase --bin acme -- simulate
-```
-
-`rush` submits 50 orders over the 30-second source window. `bulk-import`
-starts the 40-chunk import workflow. `flash-sale` starts two campaigns and
-sends 80 expiring price updates. `problem-child` creates declined, short-stock,
-and return cases. `chaos` submits export recovery drills. `maintenance` starts
-the five maintenance workflows.
-
-## Development
-
-The showcase is a workspace member with `publish = false`. Default builds do
-not enable the web server. Enable it with `--features web`.
+## Tests
 
 ```text
-cargo test -p acme-showcase --all-targets
-cargo test -p acme-showcase --features web --all-targets
+cargo test --manifest-path clients/rust/examples/showcase/Cargo.toml --all-targets
 ```
 
-Database tests are opt-in through `ACME_DATABASE_URL`. Use a disposable
-database and drop it after the run. The tests that need a worker start the
-`acme` binary as `acme worker` and stop it with `SIGTERM`: a Rust worker runs
-task bodies in children of its own binary, so a test process cannot run one
-itself.
+The database tests run only when `ACME_DATABASE_URL` is set. Use a database that
+you can drop. A test that needs a worker starts `acme worker` as a process of its
+own.
 
-## Deployment inputs
+## Deployment
 
-The release-build recipe, environment contract, and systemd unit content are
-in [deployment/README.md](deployment/README.md). The showcase is built from
-the repository because its package is not published. The deployment owner
-chooses the host, database, proxy, cadence, and rollback.
+[deployment/README.md](deployment/README.md) has the release build, the
+environment files, and the systemd units.
