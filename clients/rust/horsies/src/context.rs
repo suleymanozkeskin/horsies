@@ -338,7 +338,7 @@ impl StopSource {
 enum WorkOwner {
     /// The run of the attempt. The attempt holds it, so a task that the body started can start work of the run too.
     OfRun(horsies_core::host::RunHandle),
-    /// No run holds the attempt: the stand-in of a queued task in the test runtime, or the body of a thread.
+    /// The body of a thread: its attempt has no `spawn`.
     NoRun,
 }
 
@@ -360,9 +360,6 @@ pub enum SpawnRefused {
     /// The attempt has `bound` pieces of work alive already. Wait for one of them.
     #[error("the attempt has {bound} pieces of work alive already")]
     TooMuchWork { bound: usize },
-    /// No run holds the attempt, so nothing waits for its work.
-    #[error("no run holds the attempt; it takes no work")]
-    NoRun,
 }
 
 /// One attempt of a task run, as its `async fn` body sees it.
@@ -600,13 +597,21 @@ impl Attempt {
         use horsies_core::host::RunSpawnRefused;
         let run = match &self.work {
             WorkOwner::OfRun(run) => run,
-            WorkOwner::NoRun => return Err(SpawnRefused::NoRun),
+            WorkOwner::NoRun => Self::spawn_without_run(),
         };
         run.spawn(name, future).map_err(|refused| match refused {
-            RunSpawnRefused::NotInARun => SpawnRefused::NoRun,
+            RunSpawnRefused::NotInARun => Self::spawn_without_run(),
             RunSpawnRefused::RunEnded => SpawnRefused::AttemptEnded,
             RunSpawnRefused::TooMuchWork { bound } => SpawnRefused::TooMuchWork { bound },
         })
+    }
+
+    /// The attempt of an `async` body is made in the scope of its run, so a run always holds its work.
+    fn spawn_without_run() -> ! {
+        crate::link::defect(
+            "Attempt::spawn".to_owned(),
+            "no run holds the attempt of an async body".to_owned(),
+        )
     }
 
     fn from_parts(

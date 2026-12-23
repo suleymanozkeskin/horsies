@@ -17,6 +17,7 @@ import type { AskedPatch, ParseProgram } from "../check/body_scan.ts";
 import { problemsOfScan, toHostProblemDtos } from "../check/host_problems.ts";
 import type { ReadSource } from "../check/declared_names.ts";
 import { dedupe, durableStepTargets, inlineStepTasks, namedStepTargets, targetCandidates, unresolvedTargets } from "./wait_targets.ts";
+import { provenUnlistedSends } from "../check/unlisted_sends.ts";
 import type { SeenCallSites, WaitTargetDto } from "./wait_targets.ts";
 import { wrongKeyFieldDetail } from "../check/run_limit_key.ts";
 import { codeMemberDetail, declaresCodeMember, errorDataSchemaOf } from "../check/error_data.ts";
@@ -944,6 +945,21 @@ export function serializeDefinitions(
 
       const stepCalls = [...namedStepTargets(sites, candidates), ...unlistedCalls];
       const inlineTasks = inlineStepTasks(sites, candidates);
+      const bodySourceFile = impl._site === undefined ? undefined : options?.readSource?.(impl._site.file);
+
+      // The core refuses a sent call that `sent_definitions` does not have (`SENT_RUN_NOT_IN_DEFINITIONS`). Only a send that
+      // the source file proves to be of a definition that is not listed goes to it.
+      const unlistedSends =
+        bodyScan?.kind === "SCANNED" && impl._site !== undefined && bodySourceFile !== undefined
+          ? provenUnlistedSends({
+              calls: bodyScan.facts.sendCalls,
+              source: bodySourceFile,
+              site: impl._site,
+              isListed: ({ kind, name }) =>
+                (kind === "TASK" ? candidates.tasks : candidates.workflows).some((listed) => listed.name === name),
+            })
+          : [];
+
 
       bodyScansDto.push({
         workflow_name: durDef.name,
@@ -951,7 +967,7 @@ export function serializeDefinitions(
         body_kind: "ASYNC",
         step_calls: stepCalls,
         observed_calls: [],
-        sent_calls: [],
+        sent_calls: unlistedSends,
         inline_step_tasks: inlineTasks,
         step_call_sites: stepCalls.map(() => siteDto(impl._site)),
         inline_step_sites: inlineTasks.map(() => siteDto(impl._site)),

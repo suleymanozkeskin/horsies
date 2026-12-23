@@ -18,7 +18,9 @@ import {
   RECORD_IO_RULES,
   TARGET_METHODS,
   type BodyFindingCode,
+  isSendMethod,
   type PathRule,
+  type SendMethod,
   type SiteForm,
   type TargetMethod,
 } from "./body_rules.ts";
@@ -76,6 +78,12 @@ export interface ContextTargetCall {
   readonly position: SourcePosition;
 }
 
+/** A context call that names, by its first argument, a run that the body sends or starts outside itself. */
+export interface ContextSendCall {
+  readonly method: SendMethod;
+  readonly target: CallTarget;
+}
+
 /** The patch that a `ctx.patchApplies(..)` call asks about. */
 export type AskedPatch =
   /** The call makes the patch in place: `Patch("new_tax")`. */
@@ -87,6 +95,7 @@ export type AskedPatch =
 export interface BodyCallFacts {
   readonly stepCalls: readonly ContextTargetCall[];
   readonly inlineStepCalls: readonly ContextTargetCall[];
+  readonly sendCalls: readonly ContextSendCall[];
   readonly askedPatches: readonly AskedPatch[];
   /**
    * `METHOD_CALLS_ONLY`: the context name appears only as the object of a member (`ctx.runStep(..)`, `ctx.run`), so the
@@ -436,6 +445,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
   const findings: BodyFinding[] = [];
   const stepCalls: ContextTargetCall[] = [];
   const inlineStepCalls: ContextTargetCall[] = [];
+  const sendCalls: ContextSendCall[] = [];
   const askedPatches: AskedPatch[] = [];
   // The parameter that names the context is the declaration, not a use of it.
   const memberObjects = new WeakSet<AstNode>(params.slice(0, 1));
@@ -510,6 +520,8 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
           inlineStepCalls.push(fact);
           break;
       }
+    } else if (isSendMethod(method)) {
+      sendCalls.push({ method, target: callTargetOf(args[0], declared.names) });
     } else if (method === "patchApplies") {
       askedPatches.push(askedPatchOf(args[0]));
     }
@@ -585,7 +597,7 @@ export function scanBody(input: BodyScanInput, parse: ParseProgram): BodyScanOut
 
   findings.sort(comparePositions);
 
-  return { kind: "SCANNED", findings, facts: { stepCalls, inlineStepCalls, askedPatches, contextUse } };
+  return { kind: "SCANNED", findings, facts: { stepCalls, inlineStepCalls, sendCalls, askedPatches, contextUse } };
 }
 
 function comparePositions(left: BodyFinding, right: BodyFinding): number {

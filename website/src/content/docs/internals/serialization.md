@@ -309,7 +309,7 @@ The core reads and writes JSON text with these rules:
 
 A value that user code builds has two more rules:
 
-- At most 200 levels of arrays and objects, so the engine has room for the levels that it puts around a value.
+- At most 200 levels of arrays and objects, so the engine has room for the levels that it puts around a value. The data of a declared error has at most 199 levels, because the error object around it is one level.
 - No key that only the engine writes: a key that starts with `__h_` or `__horsies_`, and the key `__builtin_task_code__`.
 
 An error text never names a value of the text, because the text can be task input.
