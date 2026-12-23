@@ -428,7 +428,12 @@ async function cancelThenRerun(app: Horsies, run: RunRefOf<typeof chargeCard>): 
 ## Caller transactions
 
 `app.inTransaction(connection, body)` runs `body` in a transaction on a driver connection to the horsies database.
-horsies sends `BEGIN` and `COMMIT`. An unkeyed send is written in that transaction. The run exists if and only if the transaction commits.
+horsies sends `BEGIN` and `COMMIT`. The object of a call says when the call takes effect:
+
+- `tx.now` writes the call in that transaction: `send`, `sendBatch`, `rerun`. The run exists if and only if the transaction commits.
+- `tx.afterCommit` holds the call: `sendKeyed`, `sendBatchKeyed`, `start`, `startKeyed`, `startBatch`, `startBatchKeyed`, `signal`, `signalOrStart`, `rerunKeyed`. horsies applies it after the commit, and the apply can refuse it.
+
+`tx` has no call of its own.
 `tx.connection` runs your own SQL in the same transaction.
 
 <!-- check: run runCallerTransactionExample -->
@@ -442,7 +447,7 @@ async function sendWithTheOrder(app: Horsies, connection: Client, orderId: strin
   const done = await app.inTransaction(connection, async (tx) => {
     await tx.connection.query("INSERT INTO orders (id) VALUES ($1)", [orderId]);
 
-    return await tx.send(chargeCard, { account: orderId, cents: 500 });
+    return await tx.now.send(chargeCard, { account: orderId, cents: 500 });
   });
 
   switch (done.kind) {
@@ -484,10 +489,10 @@ export async function runCallerTransactionExample(url: string): Promise<void> {
 
 - A call in a caller transaction has no `MAYBE_...`: a failed call leaves the transaction able only to roll back, and the commit decides.
   The outcome of the whole block is `COMMITTED`, `ROLLED_BACK`, `NOT_COMMITTED` or `MAYBE_COMMITTED` (reconcile by `reason.runIds`).
-- An unkeyed send, send batch and rerun are written with the transaction (`SENT_ON_COMMIT`, `BATCH_SENT_ON_COMMIT`, `RERUN_ON_COMMIT`).
-  Every other call is held (`SEND_HELD`, `START_HELD`, `SIGNAL_HELD`, ...) and applied after the commit. Read its answer with `app.callAnswer(held.call)`.
+- A call of `tx.now` gives `SENT_ON_COMMIT`, `BATCH_SENT_ON_COMMIT` or `RERUN_ON_COMMIT`.
+  A call of `tx.afterCommit` gives a held outcome (`SEND_HELD`, `START_HELD`, `SIGNAL_HELD`, ...). Read its answer with `app.callAnswer(held.call)`.
 - `app.inTransaction(connection, { database: "name" }, body)` wraps a connection to a separate app database declared in `appDatabases`.
-  Install the outbox once with `app.ops.installOutbox("billing")` (idempotent). Each call then writes one outbox row, and a worker relays it. See `configs.md`.
+  Install the outbox once with `app.ops.installOutbox("billing")` (idempotent). It has only `tx.afterCommit`, with every call. Each call writes one outbox row, and a worker relays it. See `configs.md`.
 - An exception that the body throws rolls the transaction back and is thrown again. It is not a horsies failure.
 
 ## The client has one app type

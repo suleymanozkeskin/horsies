@@ -374,7 +374,12 @@ async def cancel_then_rerun(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Rece
 ## Caller transactions
 
 `app.transaction(connection)` wraps a driver connection that holds an open transaction on the horsies database.
-An unkeyed send is written in that transaction. The run exists if and only if the caller commits.
+The object of a call says when the call takes effect:
+
+- `tx.now` writes the call in that transaction: `send`, `send_batch`, `rerun`. The run exists if and only if the caller commits.
+- `tx.after_commit` holds the call: `send_keyed`, `send_batch_keyed`, `start`, `start_keyed`, `start_batch`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun_keyed`. horsies applies it after the commit, and the apply can refuse it.
+
+The transaction has no call of its own.
 Horsies never commits or rolls back for the caller.
 
 <!-- check: skip partial -- the block needs a psycopg connection to a live database -->
@@ -389,17 +394,17 @@ async def send_with_the_order(app: AsyncHorsies, order_id: str) -> None:
     async with await psycopg.AsyncConnection.connect(os.environ['DATABASE_URL']) as connection:
         async with connection.transaction():
             tx = app.transaction(connection)
-            match await tx.send(charge_card, ChargeInput(account=order_id, cents=500)):
+            match await tx.now.send(charge_card, ChargeInput(account=order_id, cents=500)):
                 case SentOnCommit(run):
                     print(f'will exist after the commit: {run.id.to_text()}')
                 case NotSent(reason):
                     raise RuntimeError(f'send refused: {reason.code}')
 ```
 
-- `AsyncCallerTransaction` and `CallerTransaction` (blocking) give `SentOnCommit`, `NotSent(CallerTransactionFailed)`, `NotSent(InvalidCall)` or `NotSent(DeployError)`. They give no `Maybe...`.
-- Every call except an unkeyed send, send batch and rerun is held and applied after the commit. Read its answer with `app.call_answer(call)`.
+- `tx.now.send` gives `SentOnCommit`, `NotSent(CallerTransactionFailed)`, `NotSent(InvalidCall)` or `NotSent(DeployError)`. A call in a caller transaction gives no `Maybe...`. The types are `AsyncCallerTransaction` and `CallerTransaction` (blocking).
+- A call of `tx.after_commit` gives a held outcome (`SendHeld`, `StartHeld`, `SignalHeld`, ...). Read its answer with `app.call_answer(call)`.
 - `app.transaction(connection, database='name')` wraps a connection to a separate app database declared in `AppDatabase`.
-  Each call then writes one outbox row, and a worker relays it. Install the outbox table once with `await app.ops.install_outbox('name')`. See `configs.md`.
+  It has only `tx.after_commit`, with every call. Each call writes one outbox row, and a worker relays it. Install the outbox table once with `await app.ops.install_outbox('name')`. See `configs.md`.
 
 ## The blocking client
 

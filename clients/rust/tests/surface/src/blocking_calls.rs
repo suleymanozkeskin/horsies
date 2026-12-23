@@ -7,13 +7,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
-    blocking, BatchItem, BlockingDatabaseStepTask, BlockingTask, CallAnswer, CallAnswerError,
-    CancelScope, ChildAtParentEnd, CommandApplied, CommandError, CommandNotAllowedInState, Config,
-    Database, DurableFunction, EndRequest, FeedStart, FirstOf2, InfrastructureRefusal,
-    KeyedSendError, LimitKey, Once, PageRequest, QuarantineId, ReadRefusal, RecordedCallError,
+    BatchItem, BlockingDatabaseStepTask, BlockingTask, CallAnswer, CallAnswerError, CancelScope,
+    ChildAtParentEnd, CommandApplied, CommandError, CommandNotAllowedInState, Config, Database,
+    DurableFunction, EndRequest, FeedStart, FirstOf2, InfrastructureRefusal, KeyedSendError,
+    LimitKey, Once, PageRequest, QuarantineId, ReadRefusal, RecordedCallError,
     RecordedCommandError, Retention, RunFilter, RunningSteps, SchedulePattern, SendError, Sent,
     StateWaitError, StepError, Task, TaskRunRef, TransactionCallError, ValueReadError, WorkerId,
-    WorkflowResult, WorkflowRunRef, WorkflowRunStateCode,
+    WorkflowResult, WorkflowRunRef, WorkflowRunStateCode, blocking,
 };
 
 use crate::definition_calls::registry;
@@ -72,19 +72,21 @@ pub fn blocking_client(
     {
         let mut tx = app.transaction(&mut connection);
         let _ = tx.connection();
-        let written: Result<Sent<_>, TransactionCallError> = tx.send(Charge::call(order.clone()));
+        let written: Result<Sent<_>, TransactionCallError> =
+            tx.now().send(Charge::call(order.clone()));
         let _ = (
-            tx.send_keyed(Charge::call(order.clone()), Once::new("t", Duration::ZERO)),
-            tx.start(Fulfill::call(order.clone())),
+            tx.after_commit()
+                .send_keyed(Charge::call(order.clone()), Once::new("t", Duration::ZERO)),
+            tx.after_commit().start(Fulfill::call(order.clone())),
         );
         let _ = (
-            tx.signal(
+            tx.after_commit().signal(
                 &workflow_run,
                 NUDGE.with(Nudge {
                     text: "z".to_string(),
                 }),
             ),
-            tx.signal_or_start(
+            tx.after_commit().signal_or_start(
                 Fulfill::call(order.clone()),
                 Once::new("u", Duration::ZERO),
                 NUDGE.with(Nudge {
@@ -93,23 +95,26 @@ pub fn blocking_client(
             ),
         );
         let _ = (
-            tx.rerun(&task_run, "again"),
-            tx.rerun_keyed(&workflow_run, Once::new("rk", Duration::ZERO), "keyed"),
-            tx.send_batch(vec![Charge::call(order.clone())]),
-            tx.send_batch_keyed(vec![(
+            tx.now().rerun(&task_run, "again"),
+            tx.after_commit()
+                .rerun_keyed(&workflow_run, Once::new("rk", Duration::ZERO), "keyed"),
+            tx.now().send_batch(vec![Charge::call(order.clone())]),
+            tx.after_commit().send_batch_keyed(vec![(
                 Charge::call(order.clone()),
                 Once::new("bk", Duration::ZERO),
             )]),
-            tx.start_batch(vec![BatchItem::new(Fulfill::call(order.clone()))]),
+            tx.after_commit()
+                .start_batch(vec![BatchItem::new(Fulfill::call(order.clone()))]),
         );
-        if let Ok(call) =
-            tx.start_keyed(Fulfill::call(order.clone()), Once::new("v", Duration::ZERO))
+        if let Ok(call) = tx
+            .after_commit()
+            .start_keyed(Fulfill::call(order.clone()), Once::new("v", Duration::ZERO))
         {
             let answer: Result<CallAnswer<_>, CallAnswerError> = app.call_answer(&call);
         }
     }
     let mut outbox = app.transaction_in(&mut connection, "orders");
-    let _ = outbox.send(Charge::call(order.clone()));
+    let _ = outbox.after_commit().send(Charge::call(order.clone()));
     let _ = (
         app.wait(&task_run, Duration::from_secs(1)),
         app.wait(&workflow_run, Duration::from_secs(1)),

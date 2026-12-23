@@ -391,7 +391,7 @@ pub mod t29 {
     /// `CallerTransactionFailed` with that code as its cause, never `TransientError` (E0599).
     pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
         matches!(
-            tx.send(Charge::call(order)).await,
+            tx.now().send(Charge::call(order)).await,
             Err(TransactionSendReason::TransientError(_))
         )
     }
@@ -1417,7 +1417,7 @@ pub mod transaction_start_is_held {
         order: Order,
     ) -> Option<Started<DurableRunRef<Order, Receipt, OrderError>>> {
         let mut tx = app.transaction(connection);
-        tx.start(Fulfill::call(order)).await.ok()
+        tx.after_commit().start(Fulfill::call(order)).await.ok()
     }
 }
 
@@ -1826,6 +1826,7 @@ pub mod keyed_item_in_unkeyed_transaction_batch {
     /// (E0308).
     pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) {
         let _ = tx
+            .now()
             .send_batch(vec![(Charge::call(order), Once::keep("k", Duration::ZERO))])
             .await;
     }
@@ -1878,5 +1879,45 @@ pub mod task_body_returns_another_output_type {
         async fn run(_attempt: Attempt, _input: Order) -> Result<Receipt, AttemptStop<NoError>> {
             Ok(42_u64)
         }
+    }
+}
+
+#[cfg(feature = "caller_transaction_has_no_verb")]
+pub mod caller_transaction_has_no_verb {
+    use crate::fixtures::*;
+    use horsies::{CallerTransaction, Task};
+    /// The transaction has no verb of its own: `now()` writes a send and `after_commit()` holds a keyed send (E0599).
+    pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
+        tx.send(Charge::call(order)).await.is_ok()
+    }
+}
+
+#[cfg(feature = "start_is_never_written_now")]
+pub mod start_is_never_written_now {
+    use crate::fixtures::*;
+    use horsies::{CallerTransaction, DurableFunction};
+    /// A start is held, so it is a call of `after_commit()` only (E0599).
+    pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
+        tx.now().start(Fulfill::call(order)).await.is_ok()
+    }
+}
+
+#[cfg(feature = "unkeyed_send_is_not_held_on_the_horsies_database")]
+pub mod unkeyed_send_is_not_held_on_the_horsies_database {
+    use crate::fixtures::*;
+    use horsies::{CallerTransaction, Task};
+    /// An unkeyed send is written in the transaction, so it is a call of `now()` only (E0599).
+    pub async fn case(tx: &mut CallerTransaction<'_, TestConnection>, order: Order) -> bool {
+        tx.after_commit().send(Charge::call(order)).await.is_ok()
+    }
+}
+
+#[cfg(feature = "app_database_writes_no_call_now")]
+pub mod app_database_writes_no_call_now {
+    use crate::fixtures::*;
+    use horsies::OutboxTransaction;
+    /// Every call of an app database is held: its transaction has no `now()` (E0599).
+    pub fn case(tx: &mut OutboxTransaction<'_, TestConnection>) {
+        let _ = tx.now();
     }
 }

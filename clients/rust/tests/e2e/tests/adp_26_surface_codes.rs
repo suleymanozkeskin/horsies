@@ -1110,7 +1110,11 @@ async fn assert_outbox_refusal(
     let mut pg_tx = pg_client.transaction().await.expect("begin");
     {
         let mut tx = app.transaction_in(&mut pg_tx, program::APP_DATABASE_NAME);
-        match tx.send(program::Echo::call(label(text))).await {
+        match tx
+            .after_commit()
+            .send(program::Echo::call(label(text)))
+            .await
+        {
             Err(OutboxCallReason::DeployError(reason)) => assert_code(&reason, code, what),
             other => panic!("the outbox send was not refused by the deployment: {other:?}"),
         }
@@ -1131,7 +1135,8 @@ async fn check_relayed_send(app: &Client, app_url: &str) {
     let mut pg_tx = pg_client.transaction().await.expect("begin");
     let held = {
         let mut tx = app.transaction_in(&mut pg_tx, program::APP_DATABASE_NAME);
-        tx.send(program::Echo::call(label("schema-outbox")))
+        tx.after_commit()
+            .send(program::Echo::call(label("schema-outbox")))
             .await
             .expect("the held send")
     };

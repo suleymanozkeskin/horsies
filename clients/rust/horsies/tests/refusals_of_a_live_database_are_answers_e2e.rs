@@ -287,6 +287,7 @@ async fn a_held_send_that_is_applied_after_its_deadline_answers_the_refusal_of_i
             let held = {
                 let mut caller = rt.app().transaction(&mut transaction);
                 caller
+                    .after_commit()
                     .send_keyed(
                         Echo::call("late".to_owned())
                             .deadline(Deadline::first_attempt_start_by(now + MINUTE)),
@@ -412,6 +413,7 @@ async fn a_keyed_rerun_in_a_caller_transaction_of_a_run_that_completed_is_refuse
                 let mut transaction = connection.transaction().await.expect("begin");
                 let mut caller = client.transaction(&mut transaction);
                 caller
+                    .after_commit()
                     .rerun_keyed(&run, Once::keep("again", DAY), "again")
                     .await
                     .map(|_| ())
@@ -571,7 +573,11 @@ async fn a_send_in_a_caller_transaction_of_a_client_that_is_older_than_the_schem
             let answer = answered(async move {
                 let mut transaction = connection.transaction().await.expect("begin");
                 let mut caller = client.transaction(&mut transaction);
-                let refused = caller.send(Echo::call("x".to_owned())).await.map(|_| ());
+                let refused = caller
+                    .now()
+                    .send(Echo::call("x".to_owned()))
+                    .await
+                    .map(|_| ());
                 drop(caller);
                 refused
             })
@@ -803,6 +809,7 @@ async fn the_answer_of_a_call_of_an_app_database_that_the_client_does_not_declar
             let held = {
                 let mut caller = client.transaction_in(&mut transaction, "orders");
                 caller
+                    .after_commit()
                     .send(Echo::call("x".to_owned()))
                     .await
                     .expect("the send is held")

@@ -335,7 +335,7 @@ impl DatabaseStepTask for CountSku {
 - List it with `.database_step_task::<CountSku>()`. A durable body runs it with `ctx.run_database_step(CountSku::call(item)).await`.
 - `execute(sql, params)` gives the number of changed rows. `query(sql, params)` gives the rows, each column as `Option<String>`. Every parameter goes as text: cast it in the SQL (`$1::bigint`).
 - A returned error, a panic or the timeout rolls the writes back. After a failed statement, return an error, never `Ok`: nothing of the transaction can commit. A deadlock is a failed statement too: list the code of the returned error in `.retry(..)` when the body can meet one.
-- The body can run again after a lost connection, so it does nothing but SQL and calls of `tx` (`tx.send`, `tx.start`, `tx.signal`).
+- The body can run again after a lost connection, so it does nothing but SQL and the calls of `tx.now()` and `tx.after_commit()`.
 
 ### Signals
 

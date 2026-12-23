@@ -1356,7 +1356,8 @@ async fn committed_keyed_send(
     let mut pg_tx = pg_client.transaction().await.expect("begin");
     let held = {
         let mut tx = app.transaction(&mut pg_tx);
-        tx.send_keyed(program::echo_call(label), Once::forever(key))
+        tx.after_commit()
+            .send_keyed(program::echo_call(label), Once::forever(key))
             .await
             .expect("the held keyed send")
     };
@@ -1384,12 +1385,13 @@ async fn surface_02_call_answer_reports_pending_rollback_apply_and_refusal() {
     let mut pg_tx = pg_client.transaction().await.expect("begin");
     let held = {
         let mut tx = app.transaction(&mut pg_tx);
-        tx.send_keyed(
-            program::echo_call("call-answer-rolled"),
-            Once::forever("call-answer-rolled-key"),
-        )
-        .await
-        .expect("the held keyed send")
+        tx.after_commit()
+            .send_keyed(
+                program::echo_call("call-answer-rolled"),
+                Once::forever("call-answer-rolled-key"),
+            )
+            .await
+            .expect("the held keyed send")
     };
     let answer = app.call_answer(&held.call).await;
     // guarantee: O16p
@@ -1513,12 +1515,13 @@ async fn surface_02_apply_refused_for_a_task_the_worker_does_not_register() {
     let mut pg_tx = pg_client.transaction().await.expect("begin");
     let held = {
         let mut tx = app.transaction_in(&mut pg_tx, program::OUTBOX_NAME);
-        tx.send_keyed(
-            program::SrGated::call(label_of("apply-refused")),
-            Once::forever("apply-refused-key"),
-        )
-        .await
-        .expect("the held keyed send")
+        tx.after_commit()
+            .send_keyed(
+                program::SrGated::call(label_of("apply-refused")),
+                Once::forever("apply-refused-key"),
+            )
+            .await
+            .expect("the held keyed send")
     };
     pg_tx.commit().await.expect("commit");
     drop(pg_client);
@@ -2353,10 +2356,12 @@ async fn surface_02_every_held_call_text_parses_to_its_deferred_variant() {
     let cases: Vec<(&'static str, String)> = {
         let mut tx = app.transaction_in(&mut pg_tx, program::OUTBOX_NAME);
         let send = tx
+            .after_commit()
             .send(program::echo_call("dc-send"))
             .await
             .expect("the held send");
         let send_keyed = tx
+            .after_commit()
             .send_keyed(
                 program::echo_call("dc-send-keyed"),
                 Once::forever("dc-send-key"),
@@ -2364,10 +2369,12 @@ async fn surface_02_every_held_call_text_parses_to_its_deferred_variant() {
             .await
             .expect("the held keyed send");
         let send_batch = tx
+            .after_commit()
             .send_batch(vec![program::echo_call("dc-batch")])
             .await
             .expect("the held send batch");
         let send_batch_keyed = tx
+            .after_commit()
             .send_batch_keyed(vec![(
                 program::echo_call("dc-batch-keyed"),
                 Once::forever("dc-batch-key"),
@@ -2375,10 +2382,12 @@ async fn surface_02_every_held_call_text_parses_to_its_deferred_variant() {
             .await
             .expect("the held keyed send batch");
         let start = tx
+            .after_commit()
             .start(program::SrWaitGo::call(label_of("dc-start")))
             .await
             .expect("the held start");
         let start_keyed = tx
+            .after_commit()
             .start_keyed(
                 program::SrWaitGo::call(label_of("dc-start-keyed")),
                 Once::forever("dc-start-key"),
@@ -2386,10 +2395,12 @@ async fn surface_02_every_held_call_text_parses_to_its_deferred_variant() {
             .await
             .expect("the held keyed start");
         let start_batch = tx
+            .after_commit()
             .start_batch(vec![program::SrWaitGo::call(label_of("dc-start-batch"))])
             .await
             .expect("the held start batch");
         let start_batch_keyed = tx
+            .after_commit()
             .start_batch_keyed(vec![(
                 program::SrWaitGo::call(label_of("dc-start-batch-keyed")),
                 Once::forever("dc-start-batch-key"),
@@ -2397,10 +2408,12 @@ async fn surface_02_every_held_call_text_parses_to_its_deferred_variant() {
             .await
             .expect("the held keyed start batch");
         let signal = tx
+            .after_commit()
             .signal(&open_run, go_signal("dc-signal", "dc-open"))
             .await
             .expect("the held signal");
         let signal_or_start = tx
+            .after_commit()
             .signal_or_start(
                 program::SrWaitGo::call(label_of("dc-sos")),
                 Once::forever("dc-sos-key"),
@@ -2408,8 +2421,13 @@ async fn surface_02_every_held_call_text_parses_to_its_deferred_variant() {
             )
             .await
             .expect("the held signal_or_start");
-        let rerun = tx.rerun(&source, "dc-rerun").await.expect("the held rerun");
+        let rerun = tx
+            .after_commit()
+            .rerun(&source, "dc-rerun")
+            .await
+            .expect("the held rerun");
         let rerun_keyed = tx
+            .after_commit()
             .rerun_keyed(&source, Once::forever("dc-rerun-key"), "dc-rerun-keyed")
             .await
             .expect("the held keyed rerun");
