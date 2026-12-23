@@ -256,8 +256,17 @@ def test_task_input_each_member_decodes_to_its_value(vector: Row) -> None:
         _decode_typed(parameter, members[name], f'{_text(vector, "name")}.{name}')
 
 
-WRITTEN_IN_ANOTHER_FORM: Final[dict[str, str]] = {}
-"""The vectors whose value the client writes with another text, and that text. Every client reads both as one value."""
+WRITTEN_IN_ANOTHER_FORM: Final[dict[str, str]] = {
+    'datetime_utc_microseconds': '{"value":"2026-08-12T09:10:12.654321+00:00"}',
+    'datetime_utc_whole_milliseconds': '{"value":"2026-08-12T09:10:12.500000+00:00"}',
+    'datetime_utc_whole_seconds': '{"value":"2026-08-12T09:10:12+00:00"}',
+    'datetime_offset_east': '{"value":"2026-08-12T07:10:12.654321+00:00"}',
+    'datetime_offset_west': '{"value":"2026-08-12T14:40:12.654321+00:00"}',
+    'datetime_offset_zero': '{"value":"2026-08-12T09:10:12.654321+00:00"}',
+    'datetime_offset_whole_milliseconds': '{"value":"2026-08-12T07:10:12.500000+00:00"}',
+}
+"""The vectors whose value the client writes with another text, and that text: an instant is written in UTC with its
+offset as digits. Every client reads both texts as one value."""
 
 
 @pytest.mark.parametrize('vector', _cases('task_input', _rows(_TASK_INPUT, 'vectors')))

@@ -43,6 +43,9 @@ trait Sampled: Serialize + DeserializeOwned + PartialEq + Debug {
     /// Whether a value of the type is `null` in JSON. serde reads `null` as the `None` of an `Option` around it, so no
     /// `Option` stands around such a type here.
     const HOLDS_NULL: bool = false;
+    /// Whether serde reads the type inside an enum with its tag beside the value (`#[serde(tag = "...")]`). It reads no
+    /// integer of 128 bits there.
+    const READS_BESIDE_A_TAG: bool = true;
 
     fn sample(dice: &mut Dice) -> Self;
 }
@@ -79,7 +82,6 @@ leaf! {
     bool: [true, false],
     i64: [0, 5, -7, i64::MIN, i64::MAX],
     u64: [0, u64::MAX],
-    i128: [0, i128::MIN, i128::MAX],
     f64: [0.0, 5.0, 1.5, 0.1, -2.5e-300, 1e21, f64::MAX, 123_456_789_012_345_680_000.0],
     f32: [0.0, 0.1, f32::MAX],
     char: ['a', '"', '\u{e9}'],
@@ -92,6 +94,14 @@ leaf! {
     TaskRunId: [run()],
     TaskRunRef<i64, i64, crate::NoError>: [TaskRunRef::of_parts(run(), "sample_task".to_owned())],
     Color: [Color::Red, Color::DarkBlue],
+}
+
+impl Sampled for i128 {
+    const READS_BESIDE_A_TAG: bool = false;
+
+    fn sample(dice: &mut Dice) -> Self {
+        dice.one_of(&[0, i128::MIN, i128::MAX])
+    }
 }
 
 impl Sampled for () {
@@ -240,7 +250,9 @@ impl Tried {
         self.values_of::<(T, String)>();
         self.values_of::<Page<T>>();
         self.values_of::<Choice<T>>();
-        self.values_of::<Tagged<T>>();
+        if T::READS_BESIDE_A_TAG {
+            self.values_of::<Tagged<T>>();
+        }
         if !T::HOLDS_NULL {
             self.values_of::<Option<T>>();
         }

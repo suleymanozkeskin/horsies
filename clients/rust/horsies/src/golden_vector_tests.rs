@@ -251,8 +251,23 @@ fn each_task_input_member_decodes_to_its_value() {
     }
 }
 
-/// The vectors whose value the client writes with another text, and that text. Every client reads both as one value.
-const WRITTEN_IN_ANOTHER_FORM: [(&str, &str); 0] = [];
+/// The vectors whose value the client writes with another text, and that text: chrono writes a fraction of whole
+/// milliseconds with three digits. Every client reads both texts as one value.
+const WRITTEN_IN_ANOTHER_FORM: [(&str, &str); 4] = [
+    (
+        "datetime_utc_whole_milliseconds",
+        r#""2026-08-12T09:10:12.500Z""#,
+    ),
+    (
+        "datetime_offset_whole_milliseconds",
+        r#""2026-08-12T09:10:12.500+02:00""#,
+    ),
+    (
+        "datetime_naive_whole_milliseconds",
+        r#""2026-08-12T09:10:12.500""#,
+    ),
+    ("time_whole_milliseconds", r#""09:10:12.500""#),
+];
 
 /// The text that the client writes for the value `V` of the text `raw_text`.
 fn written_again<V: serde::Serialize + serde::de::DeserializeOwned>(
