@@ -488,6 +488,19 @@ async fn held_start(
     (held.call, prepared.workflow_run_id)
 }
 
+/// Waits until no session holds a held call locked. After a cut connection the
+/// server rolls its transaction back a moment later, and a relay pass in that
+/// moment skips the locked call: the next pass applies it.
+async fn until_the_held_calls_are_free(h: &GraphTestHarness) {
+    h.db.client()
+        .query(
+            "SELECT command_id FROM horsies.horsies_caller_commands FOR UPDATE",
+            &[],
+        )
+        .await
+        .expect("lock each held call, and let it go at once");
+}
+
 #[tokio::test]
 async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_relay_apply_start_the_held_run_once() {
     let h = fixture().await;
@@ -501,7 +514,8 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_relay_apply_start_the_held_
             relay_same_db_commands(&p.pool, StatementLog::Off, None, None, RELAY_BATCH).await;
         let applied_through_fault = faulted.as_ref().map_or(0, |report| report.applied);
         assert_eq!(applied_through_fault, 0, "{fault:?}: {faulted:?}");
-        let _healthy = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
+        until_the_held_calls_are_free(&h).await;
+        let healthy = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
             .await
             .expect("the relay on a healthy connection");
         assert_eq!(
@@ -512,7 +526,7 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_relay_apply_start_the_held_
             )
             .await,
             1,
-            "{fault:?}: one run"
+            "{fault:?}: one run after the healthy pass {healthy:?}"
         );
         let answer = call_answer_horsies(&h.pool, StatementLog::Off, &database, &call)
             .await
