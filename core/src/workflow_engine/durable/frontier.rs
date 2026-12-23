@@ -4263,6 +4263,12 @@ impl DurableContext {
             end_hooks,
         };
 
+        // The step holds its connection for its whole time, and the pool of a
+        // wake-up can have one only: then the watch reads beside that pool.
+        let beside_the_step = match &self.step_pool {
+            StepPool::SameAsWakeUp => Some(self.pool.one_connection_beside()),
+            StepPool::Separate { .. } => None,
+        };
         let call = DatabaseStepCall {
             target,
             log: self.log,
@@ -4271,6 +4277,13 @@ impl DurableContext {
             phase: &self.phase,
             wake_up_deadline: self.wake_up_deadline,
             cancel: &self.cancel,
+            run_stop: RunStopWatch {
+                pool: beside_the_step.as_ref().unwrap_or(&self.pool),
+                log: self.log,
+                run: self.wake_up.location(),
+                wake_up_generation: claim.begun.claim_generation,
+                work_came: &self.work_came,
+            },
         };
         let out = execute_database_step(&call, body).await?;
         // The core committed the attempt's transaction (or rolled it back): a
@@ -4364,6 +4377,12 @@ impl DurableContext {
             }
             DatabaseStepOutcome::WakeUpTimeLimit { step_seq, .. } => {
                 Err(DurableBodyError::WakeUpTimeLimit { step_seq })
+            }
+            // The next wake-up, due at once, applies the stop of the run.
+            DatabaseStepOutcome::StoppedByRunStop { step_seq } => {
+                let signal = stop_pending_signal(step_seq, self.wake_up.generation());
+                self.cursor.arm_suspend(signal.clone());
+                Err(DurableBodyError::Suspend(signal))
             }
             DatabaseStepOutcome::RetryScheduled {
                 step_seq,

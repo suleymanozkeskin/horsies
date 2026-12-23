@@ -34,6 +34,7 @@ use crate::core::value_codec::digest_plain_bytes;
 use crate::test_support::sql::TestPool;
 use crate::test_support::task_send_fixture::TaskSendFixture;
 
+mod early_plan;
 mod left_in_routes;
 mod unreached_release;
 mod waiting_isolated_route;

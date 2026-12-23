@@ -106,6 +106,7 @@ One worker opens at most these connections to the horsies database:
 
 Example: the `Definitions` hold a workflow, and the worker has 2 shared async child processes with 50 seats each. The worker needs 10 + 1 + 1 + 2 × 2 × 5 = 32 connections.
 
+- An isolated child process opens one more connection while a database step runs in it for longer than a second, or sooner when a command comes for the run. It reads there whether the run is told to stop. The connection closes when the step ends.
 - `Database(pool_size=)` is the most connections of the pool for the calls of your own code (15 by default). It does not change the pools of the worker.
 - `horsies check --live` compares the number of one worker of the checked build with the limit of the server (`CONNECTIONS_ABOVE_SERVER_LIMIT`). It adds the `database_step_connections` of a group to each shared child process of the group. It does not add the other workers. Multiply the number by your count of workers, and add the pools of the producers.
 - With `pooler_session_url`, the worker opens a second pool of the same size as its own pool on that URL. The live check does not compare the connections of such a worker, because a pooled connection is not a connection of the server.

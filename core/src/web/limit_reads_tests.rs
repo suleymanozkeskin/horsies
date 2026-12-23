@@ -14,12 +14,13 @@ use super::StatusCode;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::ops::limit_load::{
-    read_limit_load, CoolingPlace, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan, LoadWindow,
-    SpanStanding,
+    read_limit_load, BoundChange, CoolingPlace, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan,
+    LoadWindow, SpanRun, SpanStanding,
 };
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
 };
+use crate::broker::run_limits::{set_max_open, SetMaxOpenRequest};
 use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
     WorkflowStartItem,
@@ -180,7 +181,7 @@ fn at(second: i64) -> DateTime<Utc> {
 fn span(key: u128, due: i64, claimed: Option<i64>, standing: SpanStanding) -> LimitedSpan {
     LimitedSpan {
         key_digest: Uuid::from_u128(key),
-        is_drawn: true,
+        run: SpanRun::DrawnTask,
         due_at: at(due),
         claimed_at: claimed.map(at),
         standing,
@@ -235,6 +236,7 @@ fn load_with_cooling(
             spans,
             lines,
             cooling,
+            changes: Vec::new(),
         }],
     })
 }
@@ -350,12 +352,40 @@ fn a_cooling_place_of_a_run_that_the_read_does_not_hold_counts_from_its_take() {
     assert_eq!(counts(&load, 120), (0, 3, 0, 4));
 }
 
+/// The bound went from 1 to 4 at second 30, and to 2 at second 60.
+#[test]
+fn the_ceiling_has_the_bound_of_each_time() {
+    let change = |second: i64, previous_max_open: i32| BoundChange {
+        changed_at: at(second),
+        previous_max_open,
+    };
+    let read = LimitLoadRead {
+        runs: 9,
+        oldest_sent_at: Some(at(0)),
+        as_of: at(120),
+        limits: vec![LimitSpans {
+            limit_name: "per_domain".to_owned(),
+            max_open: 2,
+            place_reuse: Duration::ZERO,
+            spans: vec![span(1, 0, Some(0), holds_from(0))],
+            lines: Vec::new(),
+            cooling: Vec::new(),
+            changes: vec![change(30, 1), change(60, 4)],
+        }],
+    };
+
+    let load = load_view(&read);
+
+    let ceilings = [0, 29, 30, 59, 60, 120].map(|second| counts(&load, second).3);
+    assert_eq!(ceilings, [1, 1, 4, 4, 2, 2]);
+}
+
 /// The older runs of the read fill the start of the chart, and no number is
 /// about them.
 #[test]
 fn a_run_before_the_drawn_time_counts_in_the_lines_only() {
     let older = LimitedSpan {
-        is_drawn: false,
+        run: SpanRun::EarlierTask,
         ..span(1, -50, Some(20), ended(30))
     };
     let load = load_of(
@@ -364,7 +394,7 @@ fn a_run_before_the_drawn_time_counts_in_the_lines_only() {
     );
     let in_line_only = load_of(vec![older.clone()], vec![line(1, 1)]);
     let gone = LimitedSpan {
-        is_drawn: false,
+        run: SpanRun::EarlierTask,
         ..span(1, -90, Some(-80), ended(-70))
     };
     let before_the_time = load_of(vec![gone], Vec::new());
@@ -396,7 +426,7 @@ fn a_run_before_the_drawn_time_counts_in_the_lines_only() {
 #[test]
 fn an_ended_workflow_run_waits_until_its_place_and_holds_it_until_its_end() {
     let of_a_workflow = |taken: Option<i64>, end: i64| LimitedSpan {
-        is_drawn: false,
+        run: SpanRun::Workflow,
         ..span(1, 10, taken, ended(end))
     };
     let load = load_of(
@@ -411,7 +441,8 @@ fn an_ended_workflow_run_waits_until_its_place_and_holds_it_until_its_end() {
     let LoadView::Newest { limits, .. } = &load else {
         panic!("the window has runs");
     };
-    assert_eq!((limits[0].runs, &limits[0].wait), (0, &WaitView::NoClaim));
+    assert_eq!((limits[0].runs, limits[0].workflow_runs), (0, 2));
+    assert_eq!(limits[0].wait, WaitView::NoClaim);
 }
 
 /// The last point of the load of `limit_name` has the counts that the list
@@ -460,6 +491,45 @@ async fn the_load_ends_at_the_counts_of_the_limit() {
         the_load_ends_as_the_list(fx.pool.url(), &fx.core, "wait_per_field").await,
         [json!(2), json!(0), json!(3)]
     );
+}
+
+/// An operator changes the bound of `wait_per_field` twice. The read gives both
+/// changes with the bound before each, and no change of another limit.
+#[tokio::test]
+async fn the_load_reads_the_changes_of_the_bound() {
+    let fx = five_runs_of_two_tenants().await;
+    for (limit_name, max_open) in [
+        ("wait_per_field", 3),
+        ("wait_whole", 9),
+        ("wait_per_field", 2),
+    ] {
+        let request = SetMaxOpenRequest {
+            limit_name: limit_name.to_owned(),
+            new_max_open: max_open,
+            command_id: fx.mint_id_at_db_now().await,
+            operator_reason: "test".to_owned(),
+        };
+        let _changed = set_max_open(&fx.core, StatementLog::Off, &request)
+            .await
+            .expect("the change");
+    }
+
+    let window = LoadWindow { drawn: 5, read: 5 };
+    let read = read_limit_load(&fx.core, StatementLog::Off, window)
+        .await
+        .expect("the load");
+
+    let limit = read
+        .limits
+        .iter()
+        .find(|limit| limit.limit_name == "wait_per_field")
+        .expect("the limit");
+    let previous: Vec<i32> = limit
+        .changes
+        .iter()
+        .map(|change| change.previous_max_open)
+        .collect();
+    assert_eq!((previous, limit.max_open), (vec![1, 3], 2));
 }
 
 /// One place cools down with its next holder, and one with no holder.
@@ -574,7 +644,10 @@ async fn the_load_counts_an_ended_workflow_run_and_ends_at_the_counts_of_now() {
         panic!("a task run gives the time");
     };
     let flows = &limits[0];
-    assert_eq!((flows.name.as_str(), flows.runs), ("flows", 0));
+    assert_eq!(
+        (flows.name.as_str(), flows.runs, flows.workflow_runs),
+        ("flows", 0, 3)
+    );
     let before_the_end = flows
         .points
         .iter()
