@@ -90,4 +90,3 @@ describe('the run detail', () => {
     expect(screen.queryByRole('button', { name: 'Back to the list' })).toBeNull();
   });
 });
-
