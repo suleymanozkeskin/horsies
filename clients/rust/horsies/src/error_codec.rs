@@ -1470,12 +1470,12 @@ where
 #[serde(tag = "kind")]
 enum StepWorkWire {
     #[serde(rename = "TASK_RUN")]
-    TaskRun {},
+    Task {},
     #[serde(rename = "CHILD_RUN")]
-    ChildRun { id: String },
+    Child { id: String },
     /// The start of the step was refused, so it has no run.
     #[serde(rename = "NO_RUN")]
-    NoRun {},
+    Nothing {},
 }
 
 #[derive(Debug, Deserialize)]
@@ -1510,7 +1510,7 @@ where
     let step = u32::try_from(header.step_seq)
         .map_err(|_| de::Error::custom(format!("invalid step_seq {}", header.step_seq)))?;
     let end = if header.step_state == "RELEASED" {
-        let StepWorkWire::ChildRun { id } = &header.work else {
+        let StepWorkWire::Child { id } = &header.work else {
             return Err(de::Error::custom(format!(
                 "a released step has the work {:?}, which is no child run",
                 header.work
@@ -2131,7 +2131,7 @@ mod tests {
             match read.end {
                 StepEnd::Ended(Err(StepError::NotCompleted(NotCompleted {
                     reason: DurableChildEndReason::SystemFailure(found),
-                }))) => assert_eq!(ReasonCode::from(found.code).as_str(), code),
+                }))) => assert_eq!(ReasonCode::from(found.code).text(), code),
                 other => panic!("{code}: another end: {other:?}"),
             }
         }

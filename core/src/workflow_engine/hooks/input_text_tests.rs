@@ -243,7 +243,9 @@ fn a_run_end_text_names_the_form_of_the_run_for_each_form() {
             ResolvedEndHookInput::Run(run) => {
                 ResolvedEndHookInput::Run(ResolvedRunEnd { form, ..run })
             }
-            step @ ResolvedEndHookInput::Step(_) => panic!("a run end was built: {step:?}"),
+            step @ (ResolvedEndHookInput::Step(_) | ResolvedEndHookInput::RefusedStep(_)) => {
+                panic!("a run end was built: {step:?}")
+            }
         };
         let parsed: serde_json::Value =
             serde_json::from_str(&text(&resolved, None)).expect("JSON text");
@@ -442,7 +444,9 @@ fn hook_run_end(end: ResolvedEndHookInput, inner: ResolvedEndHookInput) -> Resol
             input: ResolvedRunInput::EndHookInput(Box::new(inner)),
             ..run
         }),
-        step @ ResolvedEndHookInput::Step(_) => panic!("a step end has no run input: {step:?}"),
+        step @ (ResolvedEndHookInput::Step(_) | ResolvedEndHookInput::RefusedStep(_)) => {
+            panic!("a step end has no run input: {step:?}")
+        }
     }
 }
 
