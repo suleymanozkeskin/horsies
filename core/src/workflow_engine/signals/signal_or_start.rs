@@ -9,7 +9,10 @@
 //!    an end of R that lets the call start), roll back and try again, at most
 //!    `SIGNAL_OR_START_TRIES` times.
 //! 4. Act by the key's run: signal the open run, refuse an ending run or an ended
-//!    run inside its window, else start the run with the key and the signal.
+//!    run inside its window, else start the run with the key and the signal. A
+//!    refused run that holds a signal with the dedup key of the call gives the
+//!    answer of that signal: the same call again is a duplicate for as long as
+//!    the key refuses a new start.
 //!
 //! A call that is made again after a lost reply first finds what its earlier
 //! copy wrote, before the key's run decides: its signal in the new run, then its
@@ -112,7 +115,7 @@ pub enum SignalOrStartAnswer {
         sent: SentSignalRef,
     },
     /// The key's open run took the signal by the send path. With the signal
-    /// answer `AlreadyApplied` the run took it at an earlier copy of the call
+    /// answer `AlreadyApplied` or `Duplicate` the run took it at an earlier call
     /// and can have ended since; it is the new run of the call when that copy
     /// started it.
     SignaledOpenRun {
@@ -606,12 +609,13 @@ pub(crate) async fn signal_or_start_by_read_in_tx(
                 window_ends_at,
             },
             _,
-        ) => Ok(SignalOrStartTry::NothingWritten(Err(
-            SignalOrStartRefusal::KeyRunEndedInsideWindow {
+        ) => {
+            let closed = SignalOrStartRefusal::KeyRunEndedInsideWindow {
                 workflow_run_id: run,
                 window_ends_at,
-            },
-        ))),
+            };
+            answer_of_closed_run(tx, log, codec, prepared, run, closed, deadline).await
+        }
         (KeyRow::NoRow | KeyRow::EndedWindowPassed { .. }, StartLocks::Held(start)) => {
             start_with_signal(tx, log, codec, prepared, start, deadline).await
         }
@@ -698,11 +702,10 @@ async fn signal_open_run(
             })?;
     match facts.state {
         WorkflowRunState::Ending | WorkflowRunState::QuarantinedWhileEnding => {
-            return Ok(SignalOrStartTry::NothingWritten(Err(
-                SignalOrStartRefusal::KeyRunEnding {
-                    workflow_run_id: run,
-                },
-            )));
+            let closed = SignalOrStartRefusal::KeyRunEnding {
+                workflow_run_id: run,
+            };
+            return answer_of_closed_run(tx, log, codec, prepared, run, closed, deadline).await;
         }
         // An open run takes the signal; an ended run's key is in state 2, so the
         // send path's own state rule answers for the remaining states.
@@ -721,6 +724,40 @@ async fn signal_open_run(
         .await
         .map_err(SignalOrStartError::Signal)?;
     open_run_try(&signal, location, outcome)
+}
+
+/// The key's run `run` takes no new signal, and `closed` says why: the answer
+/// of the signal in it that has the dedup key of the call, or `closed` when it
+/// holds none. The caller holds X(R). Writes nothing.
+async fn answer_of_closed_run(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    codec: Option<&dyn ValueCodec>,
+    prepared: &PreparedSignalOrStart,
+    run: Uuid,
+    closed: SignalOrStartRefusal,
+    deadline: WorkDeadline,
+) -> Result<SignalOrStartTry, SignalOrStartError> {
+    let Some(location) = locate_run_in_tx(tx, log, run, deadline).await? else {
+        return Ok(SignalOrStartTry::NothingWritten(Err(closed)));
+    };
+    let mut signal = prepared.signal.clone();
+    signal.target = location;
+    // The send path looks for the dedup key before the state of the run.
+    let outcome = apply_signal_locked_in_tx(tx, log, codec, &signal, deadline)
+        .await
+        .map_err(SignalOrStartError::Signal)?;
+    match outcome {
+        SignalApplyOutcome::DedupRowFound { .. } => open_run_try(&signal, location, outcome),
+        SignalApplyOutcome::Refused(_) | SignalApplyOutcome::Absent(_) => {
+            Ok(SignalOrStartTry::NothingWritten(Err(closed)))
+        }
+        SignalApplyOutcome::Written(_) => Err(ContractBreach::impossible(
+            format!("workflow run {run}"),
+            "it took a signal after it began to end",
+        )
+        .into()),
+    }
 }
 
 /// The try of a signal to the key's open run at `location`, by the send

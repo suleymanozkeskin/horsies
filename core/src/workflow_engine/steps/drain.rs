@@ -50,7 +50,9 @@ use crate::catalog::{AttemptEndedBy, CancelCause, EndingTaskPolicy};
 use crate::core::defaults::END_BATCH_MAXIMUM;
 use crate::core::value_codec::CodecRoot;
 use crate::db::Transaction;
-use crate::workflow_engine::child_cascade::ChildCommand;
+use crate::workflow_engine::child_cascade::{
+    children_held_by_the_parent_in, ChildCommand, ParentRun,
+};
 use crate::workflow_engine::graph_runtime::ChildAtParentEnd;
 use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
 use crate::workflow_engine::step_events::{
@@ -358,7 +360,9 @@ fn open_children(
 }
 
 /// Releases the child steps whose child keeps running, in the order of the steps,
-/// as far as there is `room`: the run does not wait for them.
+/// as far as there is `room`: the run does not wait for them. While a pause of the
+/// run holds one of these children, it sends the resume to each held child and
+/// releases none: the next slice does, after the delivery.
 ///
 /// Errors: a statement failed, or as [`open_children`].
 async fn release_children_in(
@@ -370,6 +374,21 @@ async fn release_children_in(
     let (log, deadline) = (ctx.start.log, ctx.start.deadline);
     let (begun, db_now) = (ctx.start.begun, ctx.start.db_now);
     let children = open_children(ctx, state, ChildAtParentEnd::KeepRunning)?;
+    let ids: Vec<Uuid> = children.iter().map(|(_step_seq, child)| *child).collect();
+    for child in &ids {
+        state.cascades.withhold_pause(*child);
+    }
+    let parent = ParentRun {
+        run: ctx.run(),
+        run_leaf: ctx.leaves.runs,
+    };
+    let held = children_held_by_the_parent_in(tx, log, parent, &ids, deadline).await?;
+    if !held.is_empty() {
+        for child in held {
+            state.cascades.send(child, ChildCommand::Resume);
+        }
+        return Ok(DrainRest::OpenWork);
+    }
     let with_room = children
         .iter()
         .take_while(|(step_seq, _child)| {

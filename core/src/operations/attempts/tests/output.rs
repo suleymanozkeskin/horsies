@@ -27,19 +27,16 @@ use crate::catalog::{InvalidCallCode, TransientCode};
 use crate::client::{AttemptHandle, Connected, ConnectedScope, FaultSeam};
 use crate::core::value_codec::NoValueCodec;
 use crate::operations::attempts::{
-    AttemptRun, OutputChunk, OutputSeq, RetentionClassId, WriteOutput,
-    OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
+    AttemptRun, OutputChunk, RetentionClassId, WriteOutput, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
 };
 use crate::operations::{CallName, CallOrigin};
 use crate::refusal::{
-    CallField, ContractDefect, DefectCause, DefectSubject, RefusalCode, RefusalKind, SubjectTarget,
-    TaskRunId,
+    CallField, ContractDefect, DefectCause, RefusalCode, RefusalKind, SubjectTarget, TaskRunId,
 };
 
-fn write(attempt: &StartedAttempt, seq: i32, bytes: &[u8]) -> WriteOutput {
+fn write(attempt: &StartedAttempt, bytes: &[u8]) -> WriteOutput {
     WriteOutput {
         run: attempt.run,
-        seq: OutputSeq::new(seq).expect("a chunk number"),
         chunk: OutputChunk::new(bytes.to_vec()).expect("a chunk"),
     }
 }
@@ -73,13 +70,13 @@ async fn stored_chunks(attempt: &StartedAttempt) -> Vec<(i32, Vec<u8>)> {
 }
 
 #[tokio::test]
-async fn a_chunk_that_a_queued_attempt_writes_is_stored_under_its_number() {
+async fn the_chunks_of_a_queued_attempt_are_stored_with_the_numbers_1_and_2() {
     let attempt = started_attempt("out-stores", plain_codec()).await;
-    let answer = attempt.handle().run(write(&attempt, 1, b"first")).await;
+    let answer = attempt.handle().run(write(&attempt, b"first")).await;
     assert_eq!(answer, Ok(()));
     attempt
         .handle()
-        .run(write(&attempt, 2, b"second"))
+        .run(write(&attempt, b"second"))
         .await
         .expect("the second chunk");
     assert_eq!(
@@ -97,7 +94,7 @@ async fn a_chunk_of_exactly_65536_bytes_that_are_not_json_passes() {
         .collect();
     attempt
         .handle()
-        .run(write(&attempt, 1, &bytes))
+        .run(write(&attempt, &bytes))
         .await
         .expect("the largest chunk passes");
     assert_eq!(stored_chunks(&attempt).await, vec![(1, bytes)]);
@@ -133,7 +130,6 @@ async fn a_chunk_that_a_codec_stores_above_the_stored_bound_is_refused_as_a_byte
         .handle()
         .run(write(
             &attempt,
-            1,
             &vec![7; OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM / 2 + 1],
         ))
         .await
@@ -161,42 +157,77 @@ async fn the_chunks_pass_through_the_codec_of_the_app() {
     let attempt = started_attempt("out-codec", codec).await;
     attempt
         .handle()
-        .run(write(&attempt, 1, b"hello"))
+        .run(write(&attempt, b"hello"))
         .await
         .expect("the chunk");
     assert_eq!(stored_chunks(&attempt).await, vec![(1, b"hello".to_vec())]);
 }
 
-#[tokio::test]
-async fn the_same_chunk_number_again_answers_success_and_keeps_one_chunk() {
-    let attempt = started_attempt("out-repeat", plain_codec()).await;
-    for _ in 0..2 {
-        attempt
-            .handle()
-            .run(write(&attempt, 1, b"once"))
-            .await
-            .expect("the chunk");
-    }
-    assert_eq!(stored_chunks(&attempt).await, vec![(1, b"once".to_vec())]);
+/// The chunks that are stored for the first attempt, as text.
+async fn stored_texts(attempt: &StartedAttempt) -> Vec<(i32, String)> {
+    stored_chunks(attempt)
+        .await
+        .into_iter()
+        .map(|(seq, bytes)| (seq, String::from_utf8(bytes).expect("text")))
+        .collect()
 }
 
 #[tokio::test]
-async fn a_lost_reply_is_recorded_and_the_write_answers_success_and_the_same_call_again_keeps_one_chunk(
-) {
+async fn two_writes_at_once_are_both_stored() {
+    let attempt = started_attempt("out-at-once", plain_codec()).await;
+    let handle = attempt.handle();
+    let (first, second) = tokio::join!(
+        handle.run(write(&attempt, b"stdout")),
+        handle.run(write(&attempt, b"stderr"))
+    );
+    assert_eq!((first, second), (Ok(()), Ok(())));
+    let mut stored = stored_texts(&attempt).await;
+    assert_eq!((stored[0].0, stored[1].0), (1, 2));
+    stored.sort_by(|left, right| left.1.cmp(&right.1));
+    assert_eq!((&*stored[0].1, &*stored[1].1), ("stderr", "stdout"));
+}
+
+/// A drain gives a begun attempt back, and its next claim runs the body again
+/// with the same attempt number: the new chunks follow the old ones.
+#[tokio::test]
+async fn the_chunks_of_a_later_claim_of_the_attempt_follow_the_chunks_of_the_claim_before_it() {
+    let mut attempt = started_attempt("out-next-claim", plain_codec()).await;
+    attempt
+        .handle()
+        .run(write(&attempt, b"old"))
+        .await
+        .expect("the chunk of the first claim");
+    attempt.take_newer_claim().await;
+    attempt
+        .handle()
+        .run(write(&attempt, b"new"))
+        .await
+        .expect("the chunk of the second claim");
+    assert_eq!(
+        stored_texts(&attempt).await,
+        vec![(1, "old".to_owned()), (2, "new".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn a_lost_reply_is_recorded_and_answers_success_and_the_next_chunk_follows_the_stored_one() {
     let attempt = started_attempt("out-lost-reply", plain_codec()).await;
     let hooks = Arc::new(LostReplies::default());
     hooks.arm(CallName::WriteOutput);
     let handle = attempt.handle_with(&hooks);
     handle
-        .run(write(&attempt, 1, b"lost"))
+        .run(write(&attempt, b"lost"))
         .await
         .expect("a lost reply of a progress write answers success");
     assert!(hooks.fired());
     handle
-        .run(write(&attempt, 1, b"lost"))
+        .run(write(&attempt, b"next"))
         .await
-        .expect("the same call again");
-    assert_eq!(stored_chunks(&attempt).await, vec![(1, b"lost".to_vec())]);
+        .expect("the next chunk");
+    assert_eq!(
+        stored_texts(&attempt).await,
+        vec![(1, "lost".to_owned()), (2, "next".to_owned())]
+    );
 }
 
 #[tokio::test]
@@ -208,7 +239,7 @@ async fn a_write_after_a_newer_claim_is_recorded_and_answers_success_and_stores_
         let _capturing = capture.set_default();
         attempt
             .handle()
-            .run(write(&attempt, 1, b"stale"))
+            .run(write(&attempt, b"stale"))
             .await
             .expect("a failed progress write answers success");
     }
@@ -224,11 +255,11 @@ async fn a_write_after_a_newer_claim_is_recorded_and_answers_success_and_stores_
 }
 
 #[tokio::test]
-async fn a_write_after_the_end_marker_is_recorded_and_answers_success() {
+async fn a_write_after_the_end_marker_is_recorded_and_answers_success_and_stores_nothing() {
     let attempt = started_attempt("out-after-limit", plain_codec()).await;
     attempt
         .handle()
-        .run(write(&attempt, 1, b"last"))
+        .run(write(&attempt, b"last"))
         .await
         .expect("the chunk");
     write_attempt_output_end(
@@ -237,42 +268,15 @@ async fn a_write_after_the_end_marker_is_recorded_and_answers_success() {
         &AppendOutputEndRequest {
             fence: attempt.fence,
             retention_class_id: attempt.run.retention_class.get(),
-            seq: 2,
         },
     )
     .await
     .expect("the end marker");
     attempt
         .handle()
-        .run(write(&attempt, 3, b"too late"))
+        .run(write(&attempt, b"too late"))
         .await
         .expect("a write after the end marker is recorded and answers success");
-}
-
-#[tokio::test]
-async fn a_chunk_number_that_holds_the_end_marker_is_recorded_and_answers_success() {
-    let attempt = started_attempt("out-marker-slot", plain_codec()).await;
-    attempt
-        .handle()
-        .run(write(&attempt, 1, b"last"))
-        .await
-        .expect("the chunk");
-    write_attempt_output_end(
-        &attempt.fixture.core,
-        StatementLog::Off,
-        &AppendOutputEndRequest {
-            fence: attempt.fence,
-            retention_class_id: attempt.run.retention_class.get(),
-            seq: 2,
-        },
-    )
-    .await
-    .expect("the end marker");
-    attempt
-        .handle()
-        .run(write(&attempt, 2, b"in the marker slot"))
-        .await
-        .expect("a write into the marker slot is recorded and answers success");
     let kinds: Vec<OutputChunkKind> = {
         let request = ReadOutputChunksRequest::new(
             attempt.fence.task_run_id,
@@ -295,25 +299,11 @@ async fn a_chunk_number_that_holds_the_end_marker_is_recorded_and_answers_succes
 }
 
 #[tokio::test]
-async fn a_gap_in_the_chunk_numbers_raises_the_defect_of_the_gap() {
-    let attempt = started_attempt("out-gap", plain_codec()).await;
-    let handle = attempt.handle();
-    let defect = raised_defect(handle.run(write(&attempt, 3, b"skipped"))).await;
-    assert_eq!(defect.subject, DefectSubject::Call(CallName::WriteOutput));
-    assert_eq!(
-        defect.cause,
-        DefectCause::ContractBroken {
-            what: ContractDefect::OutputSequenceGap
-        }
-    );
-}
-
-#[tokio::test]
 async fn an_inline_step_that_writes_output_is_recorded_and_answers_success() {
     let attempt = started_attempt("out-inline", plain_codec()).await;
     let handle = attempt.inline_step_handle();
     handle
-        .run(write(&attempt, 1, b"no stream"))
+        .run(write(&attempt, b"no stream"))
         .await
         .expect("an inline step has no output: the write is recorded and answers success");
     assert!(stored_chunks(&attempt).await.is_empty());
@@ -323,7 +313,7 @@ async fn an_inline_step_that_writes_output_is_recorded_and_answers_success() {
 async fn the_app_cannot_write_output_because_no_attempt_makes_the_call() {
     let attempt = started_attempt("out-app", plain_codec()).await;
     let handle = attempt.app_handle();
-    let defect = raised_defect(handle.run(write(&attempt, 1, b"no attempt"))).await;
+    let defect = raised_defect(handle.run(write(&attempt, b"no attempt"))).await;
     assert_eq!(
         defect.cause,
         DefectCause::ContractBroken {
@@ -340,7 +330,6 @@ async fn a_write_that_names_another_run_than_the_run_of_the_attempt_raises_a_def
             run: TaskRunId::new(uuid::Uuid::from_u128(11)),
             retention_class: RetentionClassId::new(1).expect("a class id"),
         },
-        seq: OutputSeq::new(1).expect("one"),
         chunk: OutputChunk::new(b"x".to_vec()).expect("a chunk"),
     };
     let defect = raised_defect(attempt.handle().run(other)).await;
@@ -353,8 +342,7 @@ async fn a_write_that_names_another_run_than_the_run_of_the_attempt_raises_a_def
 }
 
 #[tokio::test]
-async fn an_unreachable_database_is_recorded_and_the_write_answers_success_and_nothing_is_written()
-{
+async fn a_write_on_an_unreachable_database_is_recorded_and_the_next_write_is_stored() {
     let attempt = started_attempt("out-unreachable", plain_codec()).await;
     let unreachable = Arc::new(Connected::new(
         ConnectedScope::WakeUpChild {
@@ -372,8 +360,18 @@ async fn an_unreachable_database_is_recorded_and_the_write_answers_success_and_n
         FaultSeam::Production,
     );
     handle
-        .run(write(&attempt, 1, b"never sent"))
+        .run(write(&attempt, b"never sent"))
         .await
         .expect("an unreachable database is recorded and the write answers success");
     assert!(stored_chunks(&attempt).await.is_empty());
+    attempt
+        .handle()
+        .run(write(&attempt, b"after the outage"))
+        .await
+        .expect("the write after a failed write");
+    assert_eq!(
+        stored_texts(&attempt).await,
+        vec![(1, "after the outage".to_owned())],
+        "a failed write leaves no gap"
+    );
 }

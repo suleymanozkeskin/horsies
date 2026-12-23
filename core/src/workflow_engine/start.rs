@@ -20,7 +20,7 @@ use crate::core::defaults::{
     BATCH_ITEM_MAXIMUM, DEFAULT_STORED_VALUE_LIMIT_BYTES, DEFINITION_NAME_MAX_BYTES,
     KEY_TEXT_PLAIN_MAXIMUM, KEY_TEXT_STORED_MAXIMUM, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
-use crate::core::history::enqueue::{DeclaredRunLimitBinding, PreparedOnceKey};
+use crate::core::history::enqueue::{DeclaredRunLimitBinding, OptionSource, PreparedOnceKey};
 use crate::core::history::identity::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
 use crate::core::history::identity::keys::workflow_key_digest;
 use crate::core::history::identity::uuid7::{
@@ -87,6 +87,7 @@ pub struct WorkflowStartItem {
     /// registered version's `wake_up_priority`.
     pub priority_override: Option<i16>,
     pub retention_class_id: i16,
+    pub retention_source: OptionSource,
     /// Plain canonical input bytes (before any [`ValueCodec`] framing).
     pub plain_input: Vec<u8>,
     pub due: WorkflowStartDue,
@@ -102,7 +103,8 @@ pub struct WorkflowStartItem {
 }
 
 impl WorkflowStartItem {
-    /// Construct a minimal immediate, unkeyed, unlimited root workflow start.
+    /// Construct a minimal immediate, unkeyed, unlimited root workflow start,
+    /// whose caller gave no option.
     pub fn new(
         workflow_name: impl Into<String>,
         version: Option<i16>,
@@ -115,6 +117,7 @@ impl WorkflowStartItem {
             version,
             priority_override: None,
             retention_class_id,
+            retention_source: OptionSource::Definition,
             plain_input,
             due: WorkflowStartDue::Immediate,
             deadline: WorkflowStartDeadline::OfVersion,

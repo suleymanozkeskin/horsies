@@ -26,6 +26,12 @@
 //!
 //! A command that the state of the child covers writes nothing for that child,
 //! so the repeated cancels of an ending add no item and no wake-up.
+//!
+//! A parent's resume ends only a pause that came from the parent
+//! ([`is_pause_of_the_parent`]): a pause of the child itself stays until its
+//! own resume. An ending lets a child go on only when no pause of the parent
+//! holds it ([`children_held_by_the_parent_in`]): it sends the resume first, and
+//! a later wake-up releases the child.
 
 #![deny(
     clippy::too_many_lines,
@@ -188,6 +194,7 @@ static ENTER_ENDING: TypedStatement = TypedStatement::new(
 
 /// The names of the statements whose text names the run leaf.
 const READ_CHILDREN: &str = "child_cascade_read_children";
+const READ_HELD_CHILDREN: &str = "child_cascade_read_held_children";
 const WAKE_RUNS: &str = "child_cascade_wake_runs";
 const WRITE_CHANGE_BY_PARENT: &str = "child_cascade_write_change_by_parent";
 
@@ -241,6 +248,14 @@ impl ChildCascades {
         self.carried_items.push(item_seq);
         for child in children {
             self.send(*child, command);
+        }
+    }
+
+    /// Takes back a pause of `child` that this wake-up did not deliver yet: the
+    /// child goes on after the end of its parent.
+    pub(crate) fn withhold_pause(&mut self, child: Uuid) {
+        if self.commands.get(&child) == Some(&ChildCommand::Pause) {
+            let _pause = self.commands.remove(&child);
         }
     }
 
@@ -893,7 +908,8 @@ async fn wake_runs_in(
                 horsies.horsies_arm_wake_up(s.id, s.retention_class_id, s.route_id, \
                     s.wake_up_priority, $3, s.run_limit_id, s.limit_key_digest) AS status \
          FROM ( \
-             SELECT w.id, w.retention_class_id, r.route_id, v.wake_up_priority, \
+             SELECT w.id, w.retention_class_id, r.route_id, \
+                    coalesce(w.start_priority, v.wake_up_priority) AS wake_up_priority, \
                     w.run_limit_id, w.limit_key_digest \
              FROM horsies.{run_leaf} w \
              JOIN horsies.horsies_workflow_versions v \
@@ -1045,6 +1061,67 @@ pub(crate) async fn enter_ending_by_waiting_cancel_in(
 }
 
 // ---------------------------------------------------------------------------
+// The children that a pause of their parent holds
+// ---------------------------------------------------------------------------
+
+/// Whether a run that is paused for `pause_reason`, the column of its row, was
+/// paused by its parent: only then its parent's resume applies. Pure.
+pub(crate) fn is_pause_of_the_parent(pause_reason: Option<i16>) -> bool {
+    pause_reason == Some(PauseReason::Parent.to_db_code())
+}
+
+/// The runs of `children` that a pause of `parent` holds, with no resume of it
+/// on its way: the last of the pauses and the resumes of the parent in the inbox
+/// of the child is a pause, or the inbox has none and the child is paused by its
+/// parent. A run that ends or ended is held by none. Reads only.
+///
+/// The answer holds for a parent in its ending: it sends no pause any more.
+pub(crate) async fn children_held_by_the_parent_in(
+    tx: &mut Transaction<'_>,
+    log: StatementLog,
+    parent: ParentRun<'_>,
+    children: &[Uuid],
+    deadline: WorkDeadline,
+) -> Result<Vec<Uuid>, BrokerError> {
+    if children.is_empty() {
+        return Ok(Vec::new());
+    }
+    let sql = format!(
+        "SELECT c.id \
+         FROM horsies.{} c \
+         LEFT JOIN LATERAL ( \
+             SELECT i.command FROM horsies.horsies_workflow_run_inbox i \
+             WHERE i.workflow_run_id = c.id AND i.kind = 4 AND i.command IN (7, 8) \
+             ORDER BY i.seq DESC LIMIT 1 \
+         ) last ON true \
+         WHERE c.id = ANY($1::uuid[]) AND c.retention_class_id = $2 \
+           AND c.state IN (1, 2, 3, 6) \
+           AND coalesce(last.command = 8, c.pause_reason = $3, false) \
+         ORDER BY c.id",
+        parent.run_leaf
+    );
+    let ids = children.to_vec();
+    let paused_by_parent = PauseReason::Parent.to_db_code();
+    let rows = query_unnamed_in(
+        tx,
+        log,
+        READ_HELD_CHILDREN,
+        &sql,
+        &[
+            ParameterType::UuidArray,
+            ParameterType::Int2,
+            ParameterType::Int2,
+        ],
+        &[&ids, &parent.run.retention_class_id, &paused_by_parent],
+        deadline,
+    )
+    .await?;
+    rows.iter()
+        .map(|row| leaf_column(row, READ_HELD_CHILDREN, "id").map_err(BrokerError::from))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
 // The pause and the resume that a child applies
 // ---------------------------------------------------------------------------
 
@@ -1061,7 +1138,7 @@ pub(crate) enum ChangeByParent {
 /// wait for the state, and `run_change`).
 ///
 /// The caller holds the run row and lock X of the run, and read the run active
-/// for a pause and paused for a resume. It pokes the notice pump after its
+/// for a pause, and paused by its parent for a resume. It pokes the notice pump after its
 /// commit.
 pub(crate) async fn write_change_by_parent_in(
     tx: &mut Transaction<'_>,

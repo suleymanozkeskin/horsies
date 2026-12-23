@@ -1442,6 +1442,7 @@ class FireRefused:
         ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
         BuiltInCode.STORED_INPUT_UNREADABLE,
         'LIMIT_KEY_INVALID',
+        'TARGET_IS_NOT_A_QUEUED_TASK',
     ]
     skipped_before: int
 

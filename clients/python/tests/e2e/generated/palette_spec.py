@@ -107,7 +107,8 @@ SIGNAL_BUFFER_LIMITS: Final[dict[SignalName, int]] = {'GenNote': 4, 'GenTight': 
 DURABLE_SIGNALS: Final[tuple[SignalName, ...]] = ('GenNote', 'GenTight', 'GenAsk')
 GRAPH_SIGNALS: Final[tuple[SignalName, ...]] = ('GenNote', 'GenTight')
 
-# The 14 crash points of the core, by their client text (core/src/test_runtime/crash.rs `wire_text`).
+# The crash points of the core that a generated case can have, by their client text (core/src/test_runtime/crash.rs
+# `wire_text`): all but `CHILD_PROCESS_DIES_IN_WAKE_UP`, whose crashes count against the crash limit of the run.
 CRASH_POINTS: Final[tuple[str, ...]] = (
     'AFTER_SEND_COMMIT',
     'AFTER_CLAIM_COMMIT',

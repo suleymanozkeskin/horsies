@@ -21,7 +21,9 @@ use super::worker_pass_tests::{
     commit_outbox_call, held_answer, hold_keyed_send, outbox_answer, outbox_ids, relay_world_with,
     OutboxCall, RelayWorld, WorldWake,
 };
-use super::{relay_app_outbox, relay_same_db_commands, CallWithoutRange, RelayPassReport};
+use super::{
+    relay_app_outbox, relay_same_db_commands, CallOfNewerVersion, CallWithoutRange, RelayPassReport,
+};
 use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendMode};
 use crate::broker::outbox::{
@@ -246,6 +248,57 @@ async fn a_call_of_a_day_that_never_got_an_id_range_is_applied_and_so_is_the_cal
     claimed.sort_unstable();
     assert_eq!(claimed, [late_send.task_run_id, fresh_send.task_run_id]);
     world.teardown().await;
+}
+
+/// In a rolling deploy, a worker of the old version reads a call that a client of
+/// the new version wrote. The call waits for a worker of the new version, which
+/// the last pass stands for, with the row as this version writes it.
+#[tokio::test]
+async fn a_call_of_a_newer_client_waits_for_a_newer_worker_and_is_never_refused() {
+    const NEWER_VERSION: u8 = 200;
+    let world = world().await;
+    let h = &world.h;
+    let of_newer = send_of(h, id_of_day(h, 0).await);
+    let of_this = send_of(h, id_of_day(h, 0).await);
+    let waiting = commit_outbox_call(&world, OutboxCall::Send(&of_newer)).await;
+    let behind = commit_outbox_call(&world, OutboxCall::Send(&of_this)).await;
+    let this_version = change_version(&world, waiting.command_id, NEWER_VERSION).await;
+
+    let pass = outbox_pass(&world).await;
+
+    assert_eq!((pass.applied, pass.refused), (1, 0), "{pass:?}");
+    let left = CallOfNewerVersion {
+        command_id: waiting.command_id,
+        payload_version: NEWER_VERSION,
+    };
+    assert_eq!(pass.waiting_for_newer_worker, [left]);
+    assert_applied(&outbox_answer(&world, &behind).await);
+    assert_eq!(outbox_ids(&world).await, [waiting.command_id]);
+
+    let _newer = change_version(&world, waiting.command_id, this_version).await;
+    let by_newer_worker = outbox_pass(&world).await;
+    assert_eq!(by_newer_worker.applied, 1, "{by_newer_worker:?}");
+    assert_applied(&outbox_answer(&world, &waiting).await);
+    world.teardown().await;
+}
+
+/// Writes the payload version `version` into the outbox row `command_id`. Gives
+/// the version that it had.
+async fn change_version(world: &RelayWorld, command_id: Uuid, version: u8) -> u8 {
+    let table = "public.horsies_app_outbox";
+    let read = format!("SELECT get_byte(payload, 0) FROM {table} WHERE command_id = $1");
+    let row = world.app_db.client().query_one(&read, &[&command_id]).await;
+    let before: i32 = row.expect("read the version of the row").get(0);
+    let write =
+        format!("UPDATE {table} SET payload = set_byte(payload, 0, $2) WHERE command_id = $1");
+    let changed = world
+        .app_db
+        .client()
+        .execute(&write, &[&command_id, &i32::from(version)])
+        .await
+        .expect("change the version of the row");
+    assert_eq!(changed, 1);
+    u8::try_from(before).expect("one byte")
 }
 
 /// The clock of the caller was ten days ahead: no range of that day exists,

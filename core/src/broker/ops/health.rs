@@ -155,7 +155,9 @@ pub struct SchemaFacts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FeedSequencerFacts {
     NothingPending,
-    /// `groups` pending groups; the oldest has waited `oldest_waited`.
+    /// `groups` pending groups. The health reads of this process have seen the
+    /// same oldest group for `oldest_waited`: the first read that sees it gives
+    /// zero.
     Pending {
         groups: u64,
         oldest_waited: Duration,
@@ -387,8 +389,11 @@ pub fn feed_sequencer_stall_limit() -> Duration {
     Duration::from_millis(FEED_SEQUENCE_INTERVAL_MS) * FEED_SEQUENCER_STALL_INTERVALS
 }
 
-/// `FeedSequencerLag` by the stall rule: fails when groups are pending and
-/// the oldest has waited [`feed_sequencer_stall_limit`].
+/// `FeedSequencerLag` by the stall rule: fails when this process has seen the
+/// same oldest pending group for [`feed_sequencer_stall_limit`]. It finds a
+/// sequencer that stopped. A sequencer that is slow but moves gives another
+/// oldest group each time, so the check passes, and the lag of the feed readers
+/// shows it.
 pub fn decide_feed_sequencer_lag(facts: &FeedSequencerFacts) -> HealthCheck {
     let limit = feed_sequencer_stall_limit();
     match facts {
@@ -404,7 +409,8 @@ pub fn decide_feed_sequencer_lag(facts: &FeedSequencerFacts) -> HealthCheck {
             *oldest_waited >= limit,
             HealthCheckName::FeedSequencerLag,
             format!(
-                "{groups} groups are pending; the oldest has waited {} ms (limit {} ms)",
+                "{groups} groups are pending; this process has seen the same oldest group for {} ms \
+                 (limit {} ms)",
                 oldest_waited.as_millis(),
                 limit.as_millis()
             ),

@@ -27,7 +27,7 @@ name = "close"
 family = "lifecycle"
 blocking = true
 inputs = []
-returns = "nothing: closes the connections of the app; a call made after it is a defect"
+returns = "nothing: closes the connections of the app; a call made after it is a defect; a worker of the app that still drains has connections of its own"
 forms = "Python: also `async with app:` (`with app:` blocking) closes at the end of the block; TypeScript: also `await using app`; Rust: `Client::close(self)` takes the client, and a drop does not close (a drop cannot wait for I/O)"
 note = "close is a model call in all three languages. Python has the method close() beside its `async with` form, as TypeScript has close() beside `await using`."
 

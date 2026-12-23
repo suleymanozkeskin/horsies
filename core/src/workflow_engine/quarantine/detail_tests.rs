@@ -46,11 +46,13 @@ pub(crate) fn sample_detail(reason: QuarantineReason) -> QuarantineDetail {
         | QuarantineReason::StepStartDeploymentProblem
         | QuarantineReason::ObservedRunNotInDefinitions
         | QuarantineReason::SentRunNotInDefinitions
-        | QuarantineReason::DatabaseStatementRefused => later_sample_detail(reason),
+        | QuarantineReason::DatabaseStatementRefused
+        | QuarantineReason::NewSegmentDropsBufferedSignal
+        | QuarantineReason::NewSegmentChangesRunLimit => later_sample_detail(reason),
     }
 }
 
-/// A detail of each of the reasons 11 to 17.
+/// A detail of each of the reasons 11 to 19.
 ///
 /// Panics (a defect of the test): a reason 1 to 10.
 fn later_sample_detail(reason: QuarantineReason) -> QuarantineDetail {
@@ -95,6 +97,17 @@ fn later_sample_detail(reason: QuarantineReason) -> QuarantineDetail {
             SqlStateCode::parse("23514").expect("a SQLSTATE"),
             "new row violates a check constraint",
         ),
+        QuarantineReason::NewSegmentDropsBufferedSignal => {
+            QuarantineDetail::NewSegmentDropsBufferedSignal {
+                requested_version: 9,
+                signal: DetailText::cut("approve"),
+            }
+        }
+        QuarantineReason::NewSegmentChangesRunLimit => {
+            QuarantineDetail::NewSegmentChangesRunLimit {
+                requested_version: 9,
+            }
+        }
         earlier @ (QuarantineReason::WorkflowCodeRaised
         | QuarantineReason::JournalMismatch
         | QuarantineReason::StepInputChanged
@@ -302,6 +315,21 @@ fn reason_17_stores_its_statement_sqlstate_and_server_text_and_its_event_holds_t
     let not_a_code =
         br#"{"reason":"DATABASE_STATEMENT_REFUSED","statement":"s","sqlstate":"x","message":"m"}"#;
     assert!(QuarantineDetail::decode(not_a_code).is_err());
+}
+
+#[test]
+fn reasons_18_and_19_store_the_requested_version_and_their_events_hold_it() {
+    assert_three_forms(
+        &sample_detail(QuarantineReason::NewSegmentDropsBufferedSignal),
+        &[0, 9],
+        "a new segment names version 9, which does not accept the signal `approve` that the run \
+         buffers",
+    );
+    assert_three_forms(
+        &sample_detail(QuarantineReason::NewSegmentChangesRunLimit),
+        &[0, 9],
+        "a new segment names version 9, which has another run limit than the version of the run",
+    );
 }
 
 #[test]

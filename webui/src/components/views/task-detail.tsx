@@ -204,8 +204,9 @@ function AttemptTable({ attempts, dueAt }: { attempts: Attempt[]; dueAt: string 
   );
 }
 
-/** Where the detail stands: a page of its own, or one column beside a list. */
-export type DetailLayout = 'page' | 'side';
+/** Where the detail stands: a page of its own, one column beside a list, or
+ * below the graph whose node it is: the node is its title there. */
+export type DetailLayout = 'page' | 'side' | 'below';
 
 export function TaskDetailPanel({
   taskRunId,
@@ -231,45 +232,52 @@ export function TaskDetailPanel({
   return <TaskDetailBody detail={query.data} layout={layout} onOpen={onOpen} />;
 }
 
-function TaskDetailBody({ detail, layout, onOpen }: { detail: TaskDetail; layout: DetailLayout; onOpen: (run: RunToOpen) => void }): ReactNode {
-  const { run, attempts, published_values } = detail;
+function TaskDetailHeader({ detail: { run }, isPage, onOpen }: { detail: TaskDetail; isPage: boolean; onOpen: (run: RunToOpen) => void }): ReactNode {
   const { meta } = useMeta();
   const canAct = meta?.actions === 'ENABLED' && meta.can_act;
   const state = run.lifecycle.kind === 'live' ? run.lifecycle.state_code : run.lifecycle.outcome;
+  return (
+    <header className="flex flex-wrap items-center gap-3">
+      <h2 className={cn('font-mono font-semibold', isPage ? 'text-xl tracking-tight' : 'text-base')}>
+        {isPage ? (
+          run.task_name
+        ) : (
+          <RunLink run={{ kind: 'TASK_RUN', runId: run.task_run_id, label: run.task_name }} onOpen={onOpen} className="underline-offset-2 hover:underline">
+            {run.task_name}
+          </RunLink>
+        )}
+      </h2>
+      <StateChip state={state} hint="Where the run stands, or how it ended." />
+      {run.lifecycle.kind === 'live' && (
+        <CommandButton
+          label="Cancel run"
+          hint="Cancel this task run. A running body is asked to stop."
+          enabled={canAct && run.workflow_run_id === null}
+          send={reason => cancelTask(run.task_run_id, reason)}
+          refreshKeys={['task', 'tasks', 'recent-tasks']}
+        />
+      )}
+    </header>
+  );
+}
+
+function TaskDetailBody({ detail, layout, onOpen }: { detail: TaskDetail; layout: DetailLayout; onOpen: (run: RunToOpen) => void }): ReactNode {
+  const { run, attempts, published_values } = detail;
   const isPage = layout === 'page';
+  const isWide = layout !== 'side';
   return (
     <section
-      className={cn('flex flex-col gap-4', !isPage && 'border-l border-hairline pl-5 max-xl:border-l-0 max-xl:pl-0')}
+      className={cn('flex flex-col gap-4', !isWide && 'border-l border-hairline pl-5 max-xl:border-l-0 max-xl:pl-0')}
       aria-label="Task run detail"
     >
-      <header className="flex flex-wrap items-center gap-3">
-        <h2 className={cn('font-mono font-semibold', isPage ? 'text-xl tracking-tight' : 'text-base')}>
-          {isPage ? (
-            run.task_name
-          ) : (
-            <RunLink run={{ kind: 'TASK_RUN', runId: run.task_run_id, label: run.task_name }} onOpen={onOpen} className="underline-offset-2 hover:underline">
-              {run.task_name}
-            </RunLink>
-          )}
-        </h2>
-        <StateChip state={state} hint="Where the run stands, or how it ended." />
-        {run.lifecycle.kind === 'live' && (
-          <CommandButton
-            label="Cancel run"
-            hint="Cancel this task run. A running body is asked to stop."
-            enabled={canAct && run.workflow_run_id === null}
-            send={reason => cancelTask(run.task_run_id, reason)}
-            refreshKeys={['task', 'tasks', 'recent-tasks']}
-          />
-        )}
-      </header>
-      <div className={cn('grid gap-6', isPage && 'lg:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]')}>
+      {layout !== 'below' && <TaskDetailHeader detail={detail} isPage={isPage} onOpen={onOpen} />}
+      <div className={cn('grid gap-6', isWide && 'lg:grid-cols-[minmax(0,2fr)_minmax(18rem,1fr)]')}>
         {attempts.length > 0 ? (
           <AttemptPanel attempts={attempts} dueAt={run.due_at} />
         ) : (
           <p className="text-sm text-muted-foreground">No worker has claimed the run yet.</p>
         )}
-        <div className={cn(isPage && 'lg:border-l lg:border-hairline lg:pl-5')}>
+        <div className={cn(isWide && 'lg:border-l lg:border-hairline lg:pl-5')}>
           <RunFacts detail={detail} onOpen={onOpen} />
         </div>
       </div>

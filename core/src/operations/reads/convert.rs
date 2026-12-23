@@ -127,7 +127,6 @@ fn output_chunk_failure(error: OutputChunkError, site: &CallSite) -> Failure {
             invalid_call(InvalidCallCode::CountOutOfRange, CallField::After, &detail)
         }
         OutputChunkError::EmptyChunk
-        | OutputChunkError::InvalidSequence { .. }
         | OutputChunkError::InvalidAttempt { .. }
         | OutputChunkError::ChunkTooLarge { .. }
         | OutputChunkError::InvalidReadBounds { .. } => read_contract_broken(),

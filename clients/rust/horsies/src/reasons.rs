@@ -204,6 +204,8 @@ pub enum DeployCode {
     AppDatabaseIsHorsiesDatabase,
     /// The outbox table of the app database is not the table of this build (pre-1.0: no migration).
     AppDatabaseOutboxSchemaOld,
+    /// The outbox table of the app database belongs to another horsies installation: a second service takes another schema.
+    AppDatabaseOutboxOfAnotherInstallation,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
     DatabaseColumnMissing,

@@ -148,6 +148,23 @@ fn a_worker_without_isolated_children_claims_no_isolated_rows() {
     assert_eq!(plan.budgets(), vec![SHARED_ASYNC]);
 }
 
+/// A worker of shared async children that starts an isolated child on demand
+/// has a budget for the `ISOLATED` rows. The shared class with no children stays
+/// not served, and nothing is claimed ahead for the isolated child.
+#[test]
+fn an_isolated_child_on_demand_takes_the_isolated_rows_only() {
+    let plan = ClaimPlan::for_children(0, 1, 0).with_isolated_on_demand();
+    assert!(plan.starts_isolated_on_demand());
+    assert_eq!(plan.budgets(), vec![ISOLATED, SHARED_ASYNC]);
+    assert_eq!(plan.served_by(ISOLATED), vec![ISOLATED]);
+    assert_eq!(plan.route(SHARED_THREAD), NOT_SERVED);
+    assert_eq!(plan.claimed_ahead_classes(), vec![SHARED_ASYNC]);
+    assert_eq!(
+        ClaimPlan::for_children(1, 1, 0).claimed_ahead_classes(),
+        ExecutionMode::ALL.to_vec()
+    );
+}
+
 /// Python `TestRoutes::test_a_worker_without_children_serves_nothing`, the
 /// routes and budgets.
 #[test]

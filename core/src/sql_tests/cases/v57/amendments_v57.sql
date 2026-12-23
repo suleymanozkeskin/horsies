@@ -400,7 +400,7 @@ SELECT z57_check('the foreign key refuses a hook target of a version that does n
 
 ------------------------------------------------------------------------------------------------------------------------
 -- R: horsies_limit_wait_cycle follows the edges of the source versions only: the
--- newest version of each workflow and every version with a row in horsies_worker_workflow_versions; an edge of kind 1
+-- versions with a row in horsies_worker_workflow_versions; an edge of kind 1
 -- to a workflow reaches the versions at or above its lowest_target_version, an edge of kind 2 every version; the
 -- edges of a target count only when the target is a source too. Each case rolls back.
 ------------------------------------------------------------------------------------------------------------------------

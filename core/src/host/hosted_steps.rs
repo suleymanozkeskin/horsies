@@ -78,7 +78,7 @@ impl HostedCode {
         HostedCode {
             code,
             database_app: database_step_app_database(),
-            app_facts: AttemptAppFacts::of_worker_parent(BuildFacts::of_test()),
+            app_facts: AttemptAppFacts::of_worker(BuildFacts::of_test()),
             faults: FaultSeam::Production,
         }
     }
@@ -347,12 +347,7 @@ fn inline_end_of(task_name: &str, raw: RawTaskResult) -> Result<Vec<u8>, InlineS
         RawTaskResult::Ok(blocks) if blocks.is_above_the_result_bound() => Err(above_the_bound()),
         RawTaskResult::Ok(blocks) => Ok(blocks.into_vec()),
         RawTaskResult::OverBound(_) => Err(above_the_bound()),
-        RawTaskResult::StopRequested => Err(InlineStepBodyError::Unhandled {
-            message: "an inline step body returned StopRequested: only the body of a task \
-                      attempt can stop at a stop request"
-                .to_owned(),
-            retryable: false,
-        }),
+        RawTaskResult::StopRequested => Err(InlineStepBodyError::StopRequested),
         RawTaskResult::Err(error) => Err(failed_end_of(error)),
     }
 }

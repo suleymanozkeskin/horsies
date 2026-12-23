@@ -285,7 +285,7 @@ explode failed: UNHANDLED_EXCEPTION
 
 ## Waiting for the End
 
-`app.wait(run, { maxWait })` waits for the end of the run for at most `maxWait`. `maxWait` is a `Duration` of 0 or more with no maximum. Zero reads the current answer once.
+`app.wait(run, { maxWait })` waits for the end of the run for at most `maxWait`. `maxWait` is a `Duration` of 0 or more with no maximum. Zero reads the current answer once. When the database fails during a wait, the wait reads again inside `maxWait`. It answers `TransientError` when no read worked for `giveUpAfter`, counted from the first failed read.
 
 The answer of a task run is one of these:
 
@@ -316,7 +316,7 @@ A task declares a value with `definePublishedValue({ name, value })`, lists it i
 
 ## Live Output
 
-`await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes (a `Uint8Array`) to the output of the attempt. Chunk numbers start at 1 in every attempt.
+`await attempt.output.write(chunk)` appends a chunk of 1 to 65,536 bytes (a `Uint8Array`) to the output of the attempt. Chunk numbers start at 1 in every attempt. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there.
 
 `app.waitOutput(run, { after, maxWait })` reads the chunks after `after`. With no position it reads from chunk 1 of the newest attempt. `OUTPUT_READ` carries the `attempt` number and up to 1,000 chunks (4 MiB). `OUTPUT_DONE` says that the run ended and every chunk was read. `NO_OUTPUT_YET` says that `maxWait` passed with no new chunk. The next position is `{ attempt, number }` of the last chunk.
 

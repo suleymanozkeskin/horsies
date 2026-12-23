@@ -17,6 +17,7 @@ import {
   FAN_WIDTH,
   Late,
   program,
+  slowGate,
   type GraphIn,
   type NodeOut,
   type Program,
@@ -222,6 +223,7 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
             !(await ledger.effects(url)).some((effect) => effect.effect === "slow"),
             "p3 ended before the skip",
           );
+          await ledger.openGate(url, slowGate(QUORUM));
           const quorumEnd = await helpers.waitForEnd(app, quorumRun, { bound: STEP_BOUND });
 
           assertEndJoinNames(quorumEnd, ["after"]);
@@ -234,15 +236,10 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
             );
           }
 
-          // The ending graph starts only after the join skipped, and stops the running parent: p3 reads cancelled by
-          // the ending workflow and applied nothing. A live open read can miss that window because the run can end
-          // before the read; the cancelled-by-ending outcome keeps the order as a durable fact.
-          const stopped = (await node(app, quorumRun, "p3", prog.slowNode)).outcome;
+          // The graph fails before its third parent ends, and lets it finish: p3 keeps its result.
+          const finished = (await node(app, quorumRun, "p3", prog.slowNode)).outcome;
 
-          assert.equal(outcomeKind(stopped), "NOT_COMPLETED", JSON.stringify(stopped));
-          assert.equal(outcomeReason(stopped)?.kind, "CANCELLED", JSON.stringify(stopped));
-          // guarantee: R32p
-          assert.equal(outcomeReason(stopped)?.code, "CANCELLED_BY_WORKFLOW_ENDING", JSON.stringify(stopped));
+          assert.equal(outcomeKind(finished), "COMPLETED", JSON.stringify(finished));
 
           // Any-of whose members all fail: the node is skipped and the graph fails.
           const anyRun = await startGraph(app, prog.anyGraph, ANY);
@@ -347,6 +344,7 @@ describe("GRF-02 join edge cases skip fail and complete as the joins say", () =>
           await invariants.checkEffectsOnce(url, {
             ok: EXPECTED_OK,
             blocker: new Set([`${LATE}:blocker`]),
+            slow: new Set([`${QUORUM}:p3`]),
           });
 
           const starts: Record<string, number> = {};

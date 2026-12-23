@@ -61,7 +61,8 @@ use crate::workflow_engine::args_merge::{
     NodeInputBinding, StepInputEncoding, UpstreamStepOutcome,
 };
 use crate::workflow_engine::child_cascade::{
-    deliver_child_cascades, write_change_by_parent_in, ChangeByParent, ChildCascades, ParentRun,
+    deliver_child_cascades, is_pause_of_the_parent, write_change_by_parent_in, ChangeByParent,
+    ChildCascades, ParentRun,
 };
 use crate::workflow_engine::durable::step_hooks::hook_detail_target;
 use crate::workflow_engine::durable::{
@@ -545,6 +546,7 @@ struct WorkflowRunLeafRow {
     failed_steps: i32,
     next_ended_rank: i32,
     state: i16,
+    pause_reason: Option<i16>,
     depth: i16,
     build_stage: Option<i16>,
     origin: i16,
@@ -1484,6 +1486,7 @@ async fn apply_stage2_commands_in(
     // Commands 1, 2 and 4 are follow-ups of a state that a command already set;
     // commands 8 and 7 are a parent's pause and resume, applied here.
     let mut state = run.state;
+    let mut paused_by_the_parent = is_pause_of_the_parent(run.pause_reason);
     let mut consumed = Vec::new();
     for item in &inbox {
         if item.kind != 4 {
@@ -1495,11 +1498,12 @@ async fn apply_stage2_commands_in(
                 consumed.push(item.seq);
                 if state == 1 {
                     state = 2;
+                    paused_by_the_parent = true;
                 }
             }
             Some(7) => {
                 consumed.push(item.seq);
-                if state == 2 {
+                if state == 2 && paused_by_the_parent {
                     state = 1;
                 }
             }
@@ -2508,6 +2512,7 @@ fn decode_run_row(row: &crate::db::Row) -> Result<WorkflowRunLeafRow, BrokerErro
             .try_get("next_ended_rank")
             .map_err(col("next_ended_rank"))?,
         state: row.try_get("state").map_err(col("state"))?,
+        pause_reason: row.try_get("pause_reason").map_err(col("pause_reason"))?,
         depth: row.try_get("depth").map_err(col("depth"))?,
         build_stage: row.try_get("build_stage").map_err(col("build_stage"))?,
         origin: row.try_get("origin").map_err(col("origin"))?,
@@ -2541,7 +2546,7 @@ fn build_run_select_sql(leaf: &str, for_update: bool) -> String {
         "SELECT \
              r.id, r.root_workflow_run_id, r.parent_workflow_run_id, r.workflow_version_id, \
              r.shape_id, r.open_steps, r.failed_steps, r.next_ended_rank, \
-             r.state, r.form, r.depth, r.build_stage, r.origin, r.wake_up_state, \
+             r.state, r.pause_reason, r.form, r.depth, r.build_stage, r.origin, r.wake_up_state, \
              r.wake_up_generation, r.wake_up_worker_id, r.intended_end, \
              r.ending_task_policy, r.ending_cause, r.input, \
              r.result_or_error, r.trace_id, r.trace_carrier, {lineage}, \

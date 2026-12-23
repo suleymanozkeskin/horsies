@@ -3,7 +3,7 @@
 
 use std::net::SocketAddr;
 use std::num::NonZeroU32;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::Duration;
 
 use axum::extract::State;
@@ -33,6 +33,9 @@ const ENDPOINT_THREAD_NAME: &str = "horsies-metrics-endpoint";
 /// The content type of a probe answer.
 const PROBE_CONTENT_TYPE: &str = "text/plain; charset=utf-8";
 
+/// The answer of `GET /metrics` before the worker is registered.
+const NO_METRICS_YET: &str = "no metrics yet: the worker starts\n";
+
 /// The longest the stop of a worker waits for its endpoint thread: the
 /// server gives its connections [`ENDPOINT_REQUEST_TIMEOUT`] to end, then
 /// the runtime of the thread ends.
@@ -43,20 +46,34 @@ const ENDPOINT_THREAD_STOP_BOUND: Duration =
 /// the state that the probes read, and the state of the endpoint.
 pub(crate) struct ListenEndpoint {
     address: ListenAddress,
-    registry: Arc<Registry>,
+    /// Set once the worker is registered: the metrics carry its id.
+    registry: OnceLock<Arc<Registry>>,
     probes: WorkerProbes,
     state: EndpointCell,
 }
 
 impl ListenEndpoint {
-    /// The endpoint of `address` that serves `registry`, before its start.
-    pub(crate) fn new(address: ListenAddress, registry: Arc<Registry>) -> Self {
+    /// The endpoint of `address`, before its start. It answers the probes; the
+    /// metrics follow with [`Self::serve_registry`].
+    pub(crate) fn new(address: ListenAddress) -> Self {
         Self {
             address,
-            registry,
+            registry: OnceLock::new(),
             probes: WorkerProbes::starting(),
             state: EndpointCell::new(),
         }
+    }
+
+    /// Serves `registry` at `GET /metrics` from now on.
+    ///
+    /// # Panics
+    ///
+    /// At a second call: one worker has one registry.
+    pub(crate) fn serve_registry(&self, registry: Arc<Registry>) {
+        assert!(
+            self.registry.set(registry).is_ok(),
+            "the metrics endpoint of a worker got a second registry"
+        );
     }
 
     pub(crate) fn probes(&self) -> &WorkerProbes {
@@ -70,7 +87,7 @@ impl ListenEndpoint {
 
     #[cfg(test)]
     pub(crate) fn registry(&self) -> &Arc<Registry> {
-        &self.registry
+        self.registry.get().expect("the endpoint has its registry")
     }
 }
 
@@ -320,7 +337,10 @@ fn worker_router(endpoint: Arc<ListenEndpoint>) -> Router {
 }
 
 async fn serve_metrics(State(endpoint): State<Arc<ListenEndpoint>>) -> Response {
-    metrics_response(render(&endpoint.registry))
+    match endpoint.registry.get() {
+        Some(registry) => metrics_response(render(registry)),
+        None => probe_response(ProbeStatus::Fail, NO_METRICS_YET.to_owned()),
+    }
 }
 
 async fn serve_livez(State(endpoint): State<Arc<ListenEndpoint>>) -> Response {

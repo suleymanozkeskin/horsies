@@ -364,7 +364,7 @@ A graph has up to 10,000 nodes. A node id is unique in the graph and has 1 to 25
 | `g.task(id, task, input, { waitsFor, deadline, publishAs, endHooks })` | Runs a task. With no `waitsFor` the node is ready at once. |
 | `g.child(id, workflow, input, { waitsFor, deadline, endHooks })` | Runs a durable function or a graph as a child run. See [Subworkflows](/horsies/typescript/concepts/workflows/subworkflows/). |
 | `g.signalWait(id, signal, { until, matchKey, waitsFor })` | Waits for a signal. If `until` passes first, the node fails with `SIGNAL_WAIT_TIMED_OUT`. |
-| `g.sleep(id, until, { waitsFor })` | Waits for a length of time from the moment it is ready, or for a `Date`. A sleep of a fixed length that is longer than the deadline of the graph is refused with `SLEEP_LONGER_THAN_DEADLINE`. |
+| `g.sleep(id, until, { waitsFor })` | Waits for a length of time from the moment it is ready, or for a `Date`. A sleep that becomes ready while the run is paused starts at the resume, so its length counts from the resume. A sleep of a fixed length that is longer than the deadline of the graph is refused with `SLEEP_LONGER_THAN_DEADLINE`. |
 | `g.join(id, join)` | Holds a join as a node, so that several later nodes can wait for it. |
 | `g.origin()`, `g.rootOrigin()` | What made this run, and the origin of the root run of its tree. A rerun starts a new tree, so its `rootOrigin()` is `RERUN_OF` with its direct source. |
 

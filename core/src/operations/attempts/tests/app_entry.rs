@@ -75,6 +75,30 @@ async fn a_direct_attempt_runs_an_app_operation_from_its_typed_request() {
     assert_eq!(fact.publish_count, 1);
 }
 
+/// The worker of a client drains on its own connections: a program that closes
+/// the client meanwhile does not break the calls of the running attempts.
+#[tokio::test]
+async fn an_attempt_of_a_worker_calls_its_app_after_the_client_was_closed() {
+    let attempt = started_attempt("app-entry-closed", codec()).await;
+    let client = client_of(&attempt);
+    let handle = attempt.handle().serving_app(client.attempt_app());
+    let _closed = client.close().await;
+    let refusal = handle
+        .run_app::<ReadTaskPublished>(read_request(&attempt, "never_declared"))
+        .await
+        .expect_err("the task declares no such value");
+    assert!(
+        matches!(
+            refusal.kind,
+            RefusalKind::InvalidCall {
+                code: InvalidCallCode::PublishedValueNotDeclared,
+                ..
+            }
+        ),
+        "{refusal:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_refusal_of_an_app_operation_on_a_direct_attempt_is_a_value() {
     let attempt = started_attempt("app-entry-refused", codec()).await;

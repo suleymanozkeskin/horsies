@@ -15,7 +15,7 @@ import { defineDurableFunction, defineError, definePublishedValue, defineTask } 
 import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
 import { ok } from "../../horsies/src/engine/results.ts";
 import { h } from "../../horsies/src/engine/schema.ts";
-import type { ValueCodec } from "../../horsies/src/engine/types.ts";
+import type { CodecContext, ValueCodec } from "../../horsies/src/engine/types.ts";
 import { Duration } from "../../horsies/src/engine/units.ts";
 import { scriptedContext, scriptedContextWith, storedPlain } from "../support/fake_durable_core.ts";
 import type { ScriptedAnswer } from "../support/fake_durable_core.ts";
@@ -58,10 +58,13 @@ function observed(fact: (slot: Slot) => WireJsonObject): ScriptedAnswer {
   return (slot) => ({ kind: "changed", member: 0, answer: { kind: "observed", fact: fact(slot) } });
 }
 
+/** The codec root of a task run that is the root of its own tree. */
+const TASK_ROOT = { kind: "task_run", id: RUN_UUID } as const;
+
 const NO_CAUSE = { cancel_cause: null, deadline_cause: null, ended_at: ENDED_AT } as const;
 
 const taskPublished = (stored: string): ScriptedAnswer =>
-  observed((slot) => ({ kind: "task_published", publish_count: 1, value_name_id: 7, stored_value: slot(stored) }));
+  observed((slot) => ({ kind: "task_published", publish_count: 1, value_name_id: 7, stored_value: slot(stored), codec_root: TASK_ROOT }));
 
 const flowPublished = (stored: string): ScriptedAnswer =>
   observed((slot) => ({
@@ -69,12 +72,13 @@ const flowPublished = (stored: string): ScriptedAnswer =>
     publish_count: 1,
     value_name_id: 7,
     step_seq: 1,
+    codec_role: "PUBLISHED_VALUE",
     codec_root: RUN_UUID,
     stored_value: slot(stored),
   }));
 
 const taskCompleted = (stored: string): ScriptedAnswer =>
-  observed((slot) => ({ kind: "task_ended", outcome: "COMPLETED", ...NO_CAUSE, failure: null, stored_result: slot(stored) }));
+  observed((slot) => ({ kind: "task_ended", outcome: "COMPLETED", ...NO_CAUSE, failure: null, stored_result: slot(stored), codec_root: TASK_ROOT }));
 
 const flowCompleted = (stored: string): ScriptedAnswer =>
   observed((slot) => ({
@@ -93,6 +97,7 @@ const taskFailed = (code: string, stored: string): ScriptedAnswer =>
     ...NO_CAUSE,
     failure: { error_code: code, message: { kind: "not_given" }, stored_error_data: slot(stored) },
     stored_result: null,
+    codec_root: TASK_ROOT,
   }));
 
 const flowFailed = (code: string, stored: string): ScriptedAnswer =>
@@ -191,11 +196,11 @@ describe("a wait of a durable function whose answer does not fit the declared ty
 
 describe("ctx.published of a value that does not fit the declared type", () => {
   for (const [name, run, answer] of [
-    ["a task run", taskRun, (slot: Slot) => ({ kind: "task_published", publish_count: 1, stored_value: slot(TEXT) })],
+    ["a task run", taskRun, (slot: Slot) => ({ kind: "task_published", publish_count: 1, stored_value: slot(TEXT), codec_root: TASK_ROOT })],
     [
       "a durable function run",
       flowRun,
-      (slot: Slot) => ({ kind: "workflow_published", step_seq: 1, codec_root: RUN_UUID, stored_value: slot(TEXT) }),
+      (slot: Slot) => ({ kind: "workflow_published", step_seq: 1, codec_role: "PUBLISHED_VALUE", codec_root: RUN_UUID, stored_value: slot(TEXT) }),
     ],
   ] as const) {
     test(`${name}: the wake-up ends as an unreadable RECORDED_CALL`, async () => {
@@ -208,6 +213,98 @@ describe("ctx.published of a value that does not fit the declared type", () => {
       ]);
     });
   }
+});
+
+describe("the codec context of a value of another run", () => {
+  const CHAIN_UUID = "01990000-0000-7000-8000-0000000000c1";
+  const TREE_UUID = "01990000-0000-7000-8000-0000000000c2";
+  const SEALED = "\u0001sealed";
+
+  /** The role and the root that the codec gets when it reads the value of `answer`. */
+  const contextOf = async (
+    answer: ScriptedAnswer,
+    call: (ctx: WorkflowContextWithLedger) => Promise<unknown>,
+  ): Promise<readonly [string, string]> => {
+    const contexts: CodecContext[] = [];
+    const codec: ValueCodec = {
+      encode: (data) => data,
+      decode(_data, context) {
+        contexts.push(context);
+
+        return new TextEncoder().encode("7");
+      },
+    };
+
+    await call(scriptedContextWith({ workflowName: "watcher", valueCodec: codec }, answer).ctx);
+    assert.equal(contexts.length, 1);
+
+    const context = contexts[0];
+
+    assert.ok(context !== undefined);
+
+    return [context.role, context.root.toText()];
+  };
+
+  const chainRoot = makeTaskRunIdFromUuid(CHAIN_UUID).toText();
+  const treeRoot = makeWorkflowRunIdFromUuid(TREE_UUID).toText();
+
+  test("a wait on a published signal payload names the role of the payload", async () => {
+    const fact = observed((slot) => ({
+      kind: "workflow_published",
+      publish_count: 1,
+      value_name_id: 7,
+      step_seq: 1,
+      codec_role: "SIGNAL_PAYLOAD",
+      codec_root: TREE_UUID,
+      stored_value: slot(SEALED),
+    }));
+
+    assert.deepEqual(await contextOf(fact, (ctx) => ctx.waitFirst([ChangeOf.published(flowRun, STAGE)], BOUND)), ["SIGNAL_PAYLOAD", treeRoot]);
+  });
+
+  test("a wait on the published value of a step names the root workflow run", async () => {
+    const fact = observed((slot) => ({
+      kind: "task_published",
+      publish_count: 1,
+      value_name_id: 7,
+      stored_value: slot(SEALED),
+      codec_root: { kind: "workflow_run", id: TREE_UUID },
+    }));
+
+    assert.deepEqual(await contextOf(fact, (ctx) => ctx.waitFirst([ChangeOf.published(taskRun, STAGE)], BOUND)), ["PUBLISHED_VALUE", treeRoot]);
+  });
+
+  test("a wait on the end of a rerun names the first run of its chain", async () => {
+    const fact = observed((slot) => ({
+      kind: "task_ended",
+      outcome: "COMPLETED",
+      ...NO_CAUSE,
+      failure: null,
+      stored_result: slot(SEALED),
+      codec_root: { kind: "task_run", id: CHAIN_UUID },
+    }));
+
+    assert.deepEqual(await contextOf(fact, (ctx) => ctx.waitFirst([ChangeOf.end(taskRun)], BOUND)), ["OUTPUT", chainRoot]);
+  });
+
+  test("ctx.published names the role of the step that published and the root of the task run", async () => {
+    const ofFlow: ScriptedAnswer = (slot) => ({
+      kind: "workflow_published",
+      step_seq: 1,
+      codec_role: "OUTPUT",
+      codec_root: TREE_UUID,
+      stored_value: slot(SEALED),
+    });
+    const ofTask: ScriptedAnswer = (slot) => ({
+      kind: "task_published",
+      publish_count: 1,
+      stored_value: slot(SEALED),
+      codec_root: { kind: "task_run", id: CHAIN_UUID },
+    });
+
+    assert.deepEqual(await contextOf(ofFlow, (ctx) => ctx.published(flowRun, STAGE)), ["OUTPUT", treeRoot]);
+    assert.deepEqual(await contextOf(ofTask, (ctx) => ctx.published(taskRun, STAGE)), ["PUBLISHED_VALUE", chainRoot]);
+  });
 });
 
 describe("a value of another run that the value codec refuses", () => {
@@ -237,6 +334,7 @@ describe("a value of another run that the value codec refuses", () => {
       kind: "task_published",
       publish_count: 1,
       stored_value: slot(ENCODED),
+      codec_root: TASK_ROOT,
     }));
 
     assert.deepEqual(await unreadableRecordOf(ctx.ledger, ctx.published(taskRun, STAGE)), [
@@ -306,7 +404,7 @@ describe("a body that catches the signal of an unreadable record", () => {
 
   for (const [way, after] of Object.entries(WAYS)) {
     test(`ends the wake-up with that record, and the core gets no later call: it ${way}`, async () => {
-      const { ctx, calls } = scriptedContext("settle", (slot) => ({ kind: "task_published", publish_count: 1, stored_value: slot(TEXT) }));
+      const { ctx, calls } = scriptedContext("settle", (slot) => ({ kind: "task_published", publish_count: 1, stored_value: slot(TEXT), codec_root: TASK_ROOT }));
 
       const answer = await durableBodyAnswer(ctx.ledger, async () => {
         const read = await ctx.published(taskRun, STAGE).then(

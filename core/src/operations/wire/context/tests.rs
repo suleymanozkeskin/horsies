@@ -276,6 +276,25 @@ fn a_value_refused_in_a_member_that_states_an_argument_names_that_argument() {
     );
 }
 
+/// The reason of a command that a durable function gives is checked as the one
+/// of an app call: a NUL never reaches a statement of the wake-up.
+#[test]
+fn a_recorded_task_cancel_with_a_nul_in_its_reason_is_refused_on_the_reason() {
+    let out = WireOut::new();
+    let members = json!({
+        "target": {
+            "task_run_id": uuid::Uuid::from_u128(1).to_string(),
+            "retention": {"kind": "days", "days": 14},
+        },
+        "scope": "ONLY_IF_NOT_RUNNING",
+        "reason": "import failed: \u{0}",
+    });
+    assert_eq!(
+        refused_field::<super::requests::CancelTaskCall>(&members, &out.into_values()),
+        Some(CallField::Reason)
+    );
+}
+
 #[test]
 fn a_value_refused_in_a_member_that_the_engine_writes_names_no_argument() {
     let out = WireOut::new();
@@ -283,7 +302,7 @@ fn a_value_refused_in_a_member_that_the_engine_writes_names_no_argument() {
         "task_run_id": null,
         "task_name": "t",
         "queue_override": null,
-        "priority": 50,
+        "queue_priority": 50,
         "max_attempts": 32_768,
     });
     assert_eq!(
@@ -620,6 +639,7 @@ fn a_published_fact_and_a_refused_read_or_signal_carry_what_a_client_needs_for_i
     use super::answers::SignalRefusalWire;
     use super::members::ReadRefusalWire;
     use super::wait_answers::ObservedFactWire;
+    use crate::core::value_codec::{CodecRole, CodecRoot};
     use crate::operations::wire::write::WriteWire;
     use crate::refusal::RegisteredName;
     use crate::workflow_engine::change_waiters::ObservedFact;
@@ -632,18 +652,22 @@ fn a_published_fact_and_a_refused_read_or_signal_carry_what_a_client_needs_for_i
         publish_count: 2,
         value_name_id: 41,
         stored_value: b"w".to_vec(),
+        codec_role: CodecRole::SignalPayload,
         codec_root: Uuid::from_u128(1),
     })
     .write(&mut out);
     assert_eq!(workflow["kind"], "workflow_published");
     assert_eq!(workflow["value_name_id"], 41);
+    assert_eq!(workflow["codec_role"], "SIGNAL_PAYLOAD");
     let task = ObservedFactWire::from(ObservedFact::TaskPublished {
         publish_count: 5,
         value_name_id: 42,
         stored_value: b"t".to_vec(),
+        codec_root: CodecRoot::workflow_run(Uuid::from_u128(2)),
     })
     .write(&mut out);
     assert_eq!(task["value_name_id"], 42);
+    assert_eq!(task["codec_root"]["kind"], "workflow_run");
 
     let found = || RegisteredName::new("wf.other".to_owned()).expect("a name");
     let read =
@@ -717,6 +741,7 @@ fn observed_ended_fact_and_step_outcome_wire_emit_ended_at_and_causes() {
         deadline_cause: Some(DeadlineCause::DeadlinePassedBeforeAttempt),
         failure: None,
         stored_result: None,
+        codec_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(12)),
     })
     .write(&mut out);
     assert_eq!(obs_task_end["ended_at"], ts.timestamp_micros());
@@ -792,8 +817,10 @@ fn an_ended_fact_with_a_failure_writes_its_code_and_its_message_state() {
             stored_error_data: Some(vec![0, 1, 2]),
         }),
         stored_result: None,
+        codec_root: crate::core::value_codec::CodecRoot::task_run(Uuid::from_u128(12)),
     })
     .write(&mut out);
+    assert_eq!(task["codec_root"]["kind"], "task_run");
     assert_eq!(task["failure"]["error_code"], "TASK_TIMEOUT");
     assert_eq!(task["failure"]["message"]["kind"], "not_given");
     assert_eq!(task["failure"]["stored_error_data"]["length"], 3);
@@ -809,7 +836,7 @@ fn recorded_send(run_limit: impl FnOnce(&mut WireOut) -> Value) -> (Value, WireO
         "task_run_id": null,
         "task_name": "t",
         "queue_override": null,
-        "priority": 50,
+        "queue_priority": 50,
         "max_attempts": 1,
         "retention": {"kind": "days", "days": 14},
         "plain_input": input,
@@ -863,6 +890,32 @@ fn a_recorded_send_takes_the_key_of_a_send_with_the_recording_run_as_its_creatin
     }
 }
 
+/// The options that a recorded send leaves out come from the definition: its run
+/// has the priority of its queue, and its request does not name one.
+#[test]
+fn a_recorded_send_tells_the_options_that_its_call_names_from_the_ones_of_the_definition() {
+    use crate::core::history::enqueue::OptionSource;
+
+    let recording_run = uuid::Uuid::from_u128(0x0193_0000_0000_7000_8000_0000_0000_00aa);
+    let options_of = |change: fn(&mut Value)| {
+        let (mut members, out) = recorded_send(|_| Value::Null);
+        change(&mut members);
+        let values = out.into_values();
+        let item = SendCall::read_arguments(&Reader::root(&members, ValueArea::new(&values)))
+            .expect("a recorded send")
+            .into_item(1, recording_run);
+        (item.priority, item.priority_source, item.retention_source)
+    };
+    assert_eq!(
+        options_of(|members| members["retention"] = Value::Null),
+        (50, OptionSource::Definition, OptionSource::Definition)
+    );
+    assert_eq!(
+        options_of(|members| members["priority_override"] = json!(5)),
+        (5, OptionSource::Caller, OptionSource::Caller)
+    );
+}
+
 #[test]
 fn a_recorded_send_start_and_signal_or_start_accept_null_retention() {
     use super::requests::StartCall;
@@ -876,7 +929,7 @@ fn a_recorded_send_start_and_signal_or_start_accept_null_retention() {
         "task_run_id": null,
         "task_name": "t",
         "queue_override": null,
-        "priority": 50,
+        "queue_priority": 50,
         "max_attempts": 1,
         "retention": null,
         "plain_input": input,

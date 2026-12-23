@@ -9,7 +9,9 @@
 //! 3. The inline and database steps between two attempts end.
 //! 4. The end hooks of the steps that ended start.
 //!
-//! The other child runs get the cancel after the commit.
+//! The other child runs get the cancel after the commit. A child that goes on, and that
+//! a pause of this run holds, gets the resume first: this drain releases no child and
+//! sends the resume, and the next one, due at once, goes on.
 //!
 //! # The bound of a drain
 //!
@@ -35,6 +37,7 @@ use super::task_stops::{
     BegunAttempts, StartedTaskStep, StopBound, StopRest, TaskStop, TaskStopper,
 };
 use super::*;
+use crate::workflow_engine::child_cascade::children_held_by_the_parent_in;
 use crate::workflow_engine::slice_work::{PhaseRoom, SlicePiece};
 use crate::workflow_engine::step_events::record_released_children_in;
 
@@ -276,7 +279,18 @@ async fn drain_locked_run_in(
         hooks: &hooks,
     };
     let stopped = Box::pin(stop.stop_in(tx, &open.tasks, &hook_keys, bound)).await?;
-    let rest = open.keep_what_has_room(stopped.rest, &mut room, &hooks);
+    let parent = wake_up.leaves.parent_run(wake_up.begun);
+    let going_on: Vec<Uuid> = open
+        .released_children
+        .iter()
+        .map(|(_, child)| *child)
+        .collect();
+    let held = children_held_by_the_parent_in(tx, log, parent, &going_on, deadline).await?;
+    let before = match held.is_empty() {
+        true => stopped.rest,
+        false => StopRest::Steps,
+    };
+    let rest = open.keep_what_has_room(before, &mut room, &hooks);
     let end = end_steps_in(tx, wake_up, at, &mut run, &open, &stopped.cancelled);
     let ended = Box::pin(end).await?;
     write_drained_counters_in(tx, wake_up, &run).await?;
@@ -287,7 +301,7 @@ async fn drain_locked_run_in(
         open_steps: run.open_steps,
         ending,
         result_or_error: run.result_or_error,
-        cascades: open.cancel_of_children(rest, ending.task_policy()),
+        cascades: open.commands_of_children(rest, ending.task_policy(), &held),
         owes_notices: stopped.owes_notices || !open.between_attempts.is_empty(),
     })
 }
@@ -373,10 +387,19 @@ impl OpenSteps {
         Ok(())
     }
 
-    /// The cancel of the child runs that end with the run, from the drain that leaves no
-    /// step; none from a drain that leaves some. Pure.
-    fn cancel_of_children(&self, rest: DrainRest, policy: EndingTaskPolicy) -> ChildCascades {
+    /// The resume of the child runs `held`, which a pause of the run holds and which go
+    /// on after it; and the cancel of the child runs that end with the run, from the drain
+    /// that leaves no step (none from a drain that leaves some). Pure.
+    fn commands_of_children(
+        &self,
+        rest: DrainRest,
+        policy: EndingTaskPolicy,
+        held: &[Uuid],
+    ) -> ChildCascades {
         let mut cascades = ChildCascades::default();
+        for child in held {
+            cascades.send(*child, ChildCommand::Resume);
+        }
         match rest {
             DrainRest::Steps => {}
             DrainRest::Nothing => {
@@ -390,11 +413,12 @@ impl OpenSteps {
 
     /// Keeps the released children and then the steps between two attempts that the slice
     /// has `room` for, and answers whether the drain leaves a step. It keeps none of them
-    /// when the stop of the task steps left some (`task_steps`): the steps get their end
-    /// places in one order, however many drains end them. Reads the monotonic clock.
+    /// when steps before them stay (`before`: the stop of the task steps left some, or a
+    /// child waits for its resume): the steps get their end places in one order, however
+    /// many drains end them. Reads the monotonic clock.
     fn keep_what_has_room(
         &mut self,
-        task_steps: StopRest,
+        before: StopRest,
         room: &mut PhaseRoom,
         hooks: &StepHookPlan,
     ) -> DrainRest {
@@ -406,7 +430,7 @@ impl OpenSteps {
             .between_attempts
             .iter()
             .map(|step| SlicePiece::with_statements(hooks.hook_count_of(step.step_seq)));
-        let kept = match task_steps {
+        let kept = match before {
             StopRest::Steps => 0,
             StopRest::Nothing => children
                 .chain(steps)
@@ -417,7 +441,7 @@ impl OpenSteps {
         self.released_children.truncate(kept);
         self.between_attempts
             .truncate(kept.saturating_sub(children));
-        match (task_steps, kept == children + steps) {
+        match (before, kept == children + steps) {
             (StopRest::Nothing, true) => DrainRest::Nothing,
             (StopRest::Steps, _) | (StopRest::Nothing, false) => DrainRest::Steps,
         }

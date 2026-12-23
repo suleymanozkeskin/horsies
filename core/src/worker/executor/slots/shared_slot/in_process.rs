@@ -176,6 +176,7 @@ impl OneSeat {
             | ChildFrame::AttemptCall(_)
             | ChildFrame::WakeUpEnded(_)
             | ChildFrame::WakeUpEndNotWritten(_)
+            | ChildFrame::WakeUpCodeMissing(_)
             | ChildFrame::WakeUpStuck(_) => return Step::Discard,
         };
         match read {

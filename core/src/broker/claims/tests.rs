@@ -35,6 +35,7 @@ use crate::test_support::task_send_fixture::TaskSendFixture;
 
 mod left_in_routes;
 mod unreached_release;
+mod waiting_isolated_route;
 
 fn mint_id_at(ts: DateTime<Utc>, tag: &[u8]) -> Uuid {
     mint_engine_v8_id(ts.timestamp_millis(), b"horsies.claims_test", &[tag])

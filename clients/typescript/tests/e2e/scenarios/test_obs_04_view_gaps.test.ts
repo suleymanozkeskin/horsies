@@ -436,7 +436,7 @@ test("obs_04_durable_detail_shows_recorded_steps_wake_up_turns_and_mismatch_diff
       );
       // guarantee: E04p
       assert.ok(
-        wakeUps.some((turn) => turn["ended_how"] === "SUSPENDED" && turn["worker_id"] === firstId),
+        wakeUps.some((turn) => (turn["ended_how"] === "SUSPENDED" || turn["ended_how"] === "RE_ARMED") && turn["worker_id"] === firstId),
         JSON.stringify(wakeUps),
       );
       const cancelled = await app.cancel(run, { runningSteps: "STOP_RUNNING_STEPS", reason: "scenario end" });

@@ -28,11 +28,11 @@ use super::cancel_causes::causes_of_cancelled_steps_in;
 use super::inbox_slice::{InboxRest, InboxSlice, WaitInbox};
 use super::kept_front::{ended_through, KeptFront};
 use super::*;
-use crate::catalog::{CancelCause, DeadlineCause};
+use crate::catalog::{CancelCause, DeadlineCause, PauseReason};
 use crate::db::Row;
 use crate::workflow_engine::args_merge::encode_plain_null_bytes;
 use crate::workflow_engine::child_cascade::{
-    keep_carried_items_in, write_change_by_parent_in, ChangeByParent,
+    is_pause_of_the_parent, keep_carried_items_in, write_change_by_parent_in, ChangeByParent,
 };
 use crate::workflow_engine::child_failure::{
     child_ended_with_its_parent, child_run_failure_in, ChildRunFailure, EndedChild,
@@ -99,6 +99,8 @@ pub(super) struct Phase1Input<'a> {
     pub(super) begun: &'a BegunWakeUp,
     /// What the wake-up read for the open wait before this transaction.
     pub(super) look: &'a EarlyLook,
+    /// The step limit of a segment that this build declares.
+    pub(super) declared_step_limit: i16,
     /// The ended steps that an earlier turn of the wake-up read.
     pub(super) kept_front: &'a KeptFront,
     pub(super) deadline: WorkDeadline,
@@ -111,6 +113,7 @@ struct Phase1Context<'a> {
     leaves: &'a LeafNames,
     begun: &'a BegunWakeUp,
     look: &'a EarlyLook,
+    declared_step_limit: i16,
     kept_front: &'a KeptFront,
     deadline: WorkDeadline,
     db_now: DateTime<Utc>,
@@ -195,6 +198,7 @@ pub(super) async fn phase1_reconcile_in_tx(
         leaves: input.leaves,
         begun: input.begun,
         look: input.look,
+        declared_step_limit: input.declared_step_limit,
         kept_front: input.kept_front,
         deadline: input.deadline,
         db_now: loaded.db_now,
@@ -218,7 +222,7 @@ pub(super) async fn phase1_reconcile_in_tx(
     write_run_counters(tx, &cx, &loaded.state).await?;
     let after = match end_with_no_body(&cx, &loaded.state, &inbox, not_storable)? {
         Some(end) => AfterPhase1::Ends(end),
-        None => AfterPhase1::RunsTheBody(read_body_journal_in(tx, &cx, &loaded.state).await?),
+        None => AfterPhase1::RunsTheBody(read_body_journal_in(tx, &cx, &mut loaded.state).await?),
     };
     Ok(output_of(&cx, *loaded, after))
 }
@@ -511,14 +515,26 @@ async fn recover_lost_inline_steps(
         .map(|wake_up_generation| QuarantineDetail::WakeUpEndNotRecorded { wake_up_generation }))
 }
 
-/// Reads the stored facts that the replay of the body needs beside the steps.
+/// Reads the stored facts that the replay of the body needs beside the steps. An
+/// empty segment has none; the first body of a segment stores the step limit of
+/// the segment in their place.
 ///
 /// Errors: a statement failed, or a cancelled step has no cause.
 async fn read_body_journal_in(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
-    state: &Phase1State,
+    state: &mut Phase1State,
 ) -> Result<BodyJournal, BrokerError> {
+    if state.steps.is_empty() {
+        if state.run.segment_step_limit.is_none() {
+            store_segment_step_limit_in(tx, cx).await?;
+            state.run.segment_step_limit = Some(cx.declared_step_limit);
+        }
+        return Ok(BodyJournal {
+            outcomes: Vec::new(),
+            cancelled_step_causes: HashMap::new(),
+        });
+    }
     let run = WorkflowRunLocation {
         workflow_run_id: cx.begun.workflow_run_id,
         retention_class_id: cx.begun.retention_class_id,
@@ -541,6 +557,38 @@ async fn read_body_journal_in(
         outcomes,
         cancelled_step_causes,
     })
+}
+
+/// Stores the declared step limit as the one of the active segment. The caller
+/// holds the row of the run.
+async fn store_segment_step_limit_in(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+) -> Result<(), BrokerError> {
+    let sql = format!(
+        "UPDATE horsies.{} SET segment_step_limit = $3 \
+         WHERE id = $1 AND retention_class_id = $2",
+        cx.leaves.run_leaf
+    );
+    execute_unnamed_in(
+        tx,
+        cx.log,
+        "durable_phase1_store_segment_step_limit",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int2,
+        ],
+        &[
+            &cx.begun.workflow_run_id,
+            &cx.begun.retention_class_id,
+            &cx.declared_step_limit,
+        ],
+        cx.deadline,
+    )
+    .await?;
+    Ok(())
 }
 
 /// The output of phase 1, after which the wake-up goes on as `after` says. Pure.
@@ -1094,13 +1142,13 @@ async fn apply_command(
             pause_run_by_parent(tx, cx, state).await?;
             pass_on_to_started_children(cx, state, item, ChildCommand::Pause)?;
         }
-        Some(7) if state.run.state == 2 => {
+        Some(7) if state.run.state == 2 && is_pause_of_the_parent(state.run.pause_reason) => {
             resume_run_by_parent(tx, cx, state).await?;
             pass_on_to_started_children(cx, state, item, ChildCommand::Resume)?;
         }
         Some(3) | Some(5) => enter_ending_by_command(tx, cx, state, item).await?,
         // A pause, a resume, an unblock or a parent's cascade that the run's
-        // state does not take, and a pending version move (6), change nothing
+        // state does not take, a parent's resume of a run that another command paused, and a pending version move (6), change nothing
         // here.
         Some(1 | 2 | 4 | 6 | 7 | 8) => {}
         Some(_) | None => return Err(inbox_shape_defect(cx, item, "has no command 1 to 8")),
@@ -1218,6 +1266,7 @@ async fn pause_run_by_parent(
 ) -> Result<(), BrokerError> {
     change_state_by_parent(tx, cx, state, ChangeByParent::Pause).await?;
     state.run.state = 2;
+    state.run.pause_reason = Some(PauseReason::Parent.to_db_code());
     park_waiting_step_tasks(tx, cx).await
 }
 
@@ -1230,6 +1279,7 @@ async fn resume_run_by_parent(
 ) -> Result<(), BrokerError> {
     change_state_by_parent(tx, cx, state, ChangeByParent::Resume).await?;
     state.run.state = 1;
+    state.run.pause_reason = None;
     unpark_waiting_step_tasks(tx, cx, state).await
 }
 

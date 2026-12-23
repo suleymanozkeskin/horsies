@@ -397,6 +397,19 @@ pub(crate) enum ValueCodecRefusalClass {
 }
 
 impl ValueCodecError {
+    /// Whether the codec of the app failed or is not configured, and not the
+    /// value: the same value can pass when the codec works again. Pure.
+    pub(crate) const fn is_failure_of_the_codec(&self) -> bool {
+        match self {
+            Self::CodecPanicked { .. } | Self::CodecMissingForEncodedValue { .. } => true,
+            Self::StoredSizeExceeded { .. }
+            | Self::KeyTextTooLong { .. }
+            | Self::RecordedValueTooLarge { .. }
+            | Self::MalformedHeader { .. }
+            | Self::Erased(_) => false,
+        }
+    }
+
     /// The class of this refusal. Pure.
     pub(crate) const fn refusal_class(&self) -> ValueCodecRefusalClass {
         match self {

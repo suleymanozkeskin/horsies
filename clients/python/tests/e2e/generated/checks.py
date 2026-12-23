@@ -95,14 +95,15 @@ CANCELLED_END_TEXT: Final[str] = 'cancelled'
 CRASH_AT_BODY_POINT: Final[str] = 'CHILD_PROCESS_DIES_IN_BODY'
 """The point whose firing the driver cannot see; the attempts show it."""
 
-EXTRA_START_POINT: Final[str] = 'BEFORE_END_COMMIT'
-"""Design 3.5: a fired fault at this point allows one extra body start of its step."""
+EXTRA_START_POINTS: Final[tuple[str, ...]] = ('BEFORE_END_COMMIT', CRASH_AT_BODY_POINT)
+"""A fired fault at one of these points loses an attempt whose body ran to its end, so it allows one extra body start of its
+step. A live worker kills the child of `CHILD_PROCESS_DIES_IN_BODY` before the effect; the allowance is a bound there."""
 
 EXTRA_DATABASE_START_POINT: Final[str] = 'BEFORE_DATABASE_STEP_COMMIT'
 """Design 3.5: a fired fault at this point allows one extra database-step start."""
 
 UNSTARTED_ATTEMPT_POINT: Final[str] = 'AFTER_BEGIN_COMMIT'
-"""Design 3.5: a fired fault at this point loses one attempt whose body never ran. `CHILD_PROCESS_DIES_IN_BODY` does the same."""
+"""Design 3.5: a fired fault at this point loses one attempt whose body never ran. A live child that dies can do the same."""
 
 WAKE_UP_FACTOR: Final[int] = 2
 """Design 4 `wake_ups_bounded`: wake-ups of a run are at most twice the model's wake causes."""
@@ -467,9 +468,10 @@ def _repeats(expectation: Expectation, observation: JsonObject, effects: list[Js
             found.append(
                 Finding('effects_once', f'{key[0]} {key[1]}', f'repeat with operation {original.get(key)}', repeat['operation'], _window_of(expectation, key[1]))
             )
-    allowed = sum(1 for f in fired_faults(observation) if f['point'] == EXTRA_START_POINT)
+    allowed = _fired_at(_fired_count(observation), EXTRA_START_POINTS)
     if len(repeats) > allowed:
-        found.append(Finding('effects_once', 'repeated effects', f'at most {allowed} (fired {EXTRA_START_POINT})', len(repeats), None))
+        points = ' or '.join(EXTRA_START_POINTS)
+        found.append(Finding('effects_once', 'repeated effects', f'at most {allowed} (fired {points})', len(repeats), None))
     return found
 
 
@@ -478,10 +480,15 @@ def _fired_count(observation: JsonObject) -> Counter[str]:
     return Counter(str(f['point']) for f in fired_faults(observation))
 
 
+def _fired_at(fired: Counter[str], points: tuple[str, ...]) -> int:
+    """How many of the faults `fired` have one of `points`."""
+    return sum(fired[point] for point in points)
+
+
 def bodies_bounded(expectation: Expectation, observation: JsonObject) -> list[Finding]:
     """Attempts of each task run are within the model's range. Body starts equal the attempts that ran a body, with the
     allowance of the fired faults (design 3.5), counted once over the whole case and per step kind: an extra start of a queued
-    or inline step needs a fired `BEFORE_END_COMMIT`; an extra start of a database step needs a fired
+    or inline step needs a fired `EXTRA_START_POINTS`; an extra start of a database step needs a fired
     `BEFORE_DATABASE_STEP_COMMIT`; an attempt with no start needs a lost attempt (a fired `AFTER_BEGIN_COMMIT` or a child
     death) or a stop request."""
     works = _works(observation)
@@ -503,9 +510,12 @@ def bodies_bounded(expectation: Expectation, observation: JsonObject) -> list[Fi
             found.append(Finding('bodies_bounded', path, f'at least {len(attempts) - unstarted} body starts', starts[path], work.start_window))
         extra['database' if work.effect_key[0] == 'database' else 'body'] += max(0, starts[path] - len(attempts))
         attempts_without_start += max(0, len(attempts) - starts[path] - work.stopped_attempts)
-    for kind, point in (('body', EXTRA_START_POINT), ('database', EXTRA_DATABASE_START_POINT)):
-        if extra[kind] > fired[point]:
-            found.append(Finding('bodies_bounded', f'extra {kind} starts', f'at most {fired[point]} (fired {point})', extra[kind], None))
+    for kind, points in (('body', EXTRA_START_POINTS), ('database', (EXTRA_DATABASE_START_POINT,))):
+        allowed = _fired_at(fired, points)
+        if extra[kind] > allowed:
+            found.append(
+                Finding('bodies_bounded', f'extra {kind} starts', f'at most {allowed} (fired {" or ".join(points)})', extra[kind], None)
+            )
     allowed_unstarted = fired[UNSTARTED_ATTEMPT_POINT] + sum(
         1 for f in fired_faults(observation) if f['point'] == CRASH_AT_BODY_POINT
     )
@@ -520,7 +530,7 @@ def history_matches_effects(expectation: Expectation, observation: JsonObject) -
     """Each effect has an attempt of its step that ran the body to its end: a completed one, or, for a step that the model says
     was cancelled with the effect possible, one that the stop reached after the body applied its effect (the stop is
     cooperative: the engine cannot undo a body's effect). A step whose only evidence is a lost attempt needs a fired fault
-    that loses an attempt after its body: `BEFORE_END_COMMIT` for a queued step, a wake-up loss for an inline step, at
+    that loses an attempt after its body: one of `EXTRA_START_POINTS` for a queued step, a wake-up loss for an inline step, at
     most one step for each fired fault (design 3.5). Each attempt that the engine ended carries its code."""
     works = _works(observation)
     ledger = _object(observation['ledger'])
@@ -528,8 +538,8 @@ def history_matches_effects(expectation: Expectation, observation: JsonObject) -
     kinds.update({path: 'database' for path in _object(ledger['db_rows'])})
     fired = _fired_count(observation)
     loss_budget = {
-        'queued': fired[EXTRA_START_POINT],
-        'hook': fired[EXTRA_START_POINT],
+        'queued': _fired_at(fired, EXTRA_START_POINTS),
+        'hook': _fired_at(fired, EXTRA_START_POINTS),
         'inline': sum(fired[point] for point in WAKE_UP_LOSS_POINTS),
         'database': 0,
     }

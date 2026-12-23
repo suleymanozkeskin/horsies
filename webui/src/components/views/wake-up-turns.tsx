@@ -77,6 +77,13 @@ export function turnOutcome(end: WakeUpEnd): TurnOutcome {
   }
 }
 
+/** Whether the turn ended with no end of its own: with its worker, its child
+ * process or its seat. */
+export function isLostTurn(turn: WakeUpTurn): boolean {
+  const outcome = turnOutcome(turn.ended_how);
+  return outcome === 'lost' || outcome === 'blamed';
+}
+
 /** The key of the outcomes that `turns` have, in the order of the outcomes. */
 export function turnKey(turns: WakeUpTurn[]): KeyItem[] {
   const present = new Set(turns.map(turn => turnOutcome(turn.ended_how)));

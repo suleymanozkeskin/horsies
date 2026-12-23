@@ -68,7 +68,7 @@ impl StatementLog {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ReadUnit {
     /// A caller of the handle: a batch checkout ([`CheckoutClass::Batch`]),
-    /// within `pool_timeout_seconds` ([`CorePool::caller_work_deadline`]).
+    /// within the caller bound ([`CorePool::caller_work_deadline`]).
     Caller,
     /// The reaper of a worker: a reserved checkout
     /// ([`CheckoutClass::Reserved`]), within one unit of the worker parent

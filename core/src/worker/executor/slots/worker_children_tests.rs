@@ -4,6 +4,7 @@
 //! route of each claimed attempt to the pool of its kind (Python
 //! `clients/python/tests/unit/test_claim_plan.py::TestClaimPassWithClasses::test_the_pass_sends_the_budgets_and_the_routes`).
 
+use super::on_demand::WaitingWork;
 use super::scripted::{
     act_on_runs, boot_any_kind, ended, idle_child_of_any_kind, process_ended, read_frame, reported,
     result_frame, run_ref, send, serving, shared_result, shell, task, until, Shown, TestDir,
@@ -66,6 +67,9 @@ fn facts() -> PoolFacts {
         notices: crate::worker::executor::supervisor::notice_route::NoticeRoute::Dropped,
         attempts: crate::worker::executor::supervisor::AttemptRoute::NotServed,
         seat_lease_bound: SeatLeaseBound::of(
+            &crate::worker::liveness::WorkerLivenessTiming::default(),
+        ),
+        wait_without_child: WaitWithoutChild::of(
             &crate::worker::liveness::WorkerLivenessTiming::default(),
         ),
     }
@@ -246,7 +250,7 @@ async fn each_route_goes_to_the_pool_of_its_kind() {
 }
 
 /// An attempt of a class that the worker does not serve never reaches a
-/// child: a worker of shared async children only takes no `ISOLATED`
+/// child: a worker of shared async children only takes no `SHARED_THREAD`
 /// attempt.
 #[tokio::test]
 async fn an_attempt_of_an_unserved_class_never_reaches_a_child() {
@@ -256,7 +260,7 @@ async fn an_attempt_of_an_unserved_class_never_reaches_a_child() {
     }));
     let children = start(&profile, idle_child_of_any_kind(), &spawner);
 
-    let end = attempt_end(submit(&children, &task(4, ExecutionMode::Isolated))).await;
+    let end = attempt_end(submit(&children, &task(4, ExecutionMode::SharedThread))).await;
 
     assert_eq!(
         end,
@@ -264,6 +268,90 @@ async fn an_attempt_of_an_unserved_class_never_reaches_a_child() {
     );
     assert_eq!(
         stop(children, spawner, SHORT_DRAIN).await.report,
+        PoolStopReport::Drained
+    );
+}
+
+/// A worker of shared children only has no process for isolated work until work
+/// waits for one: one isolated child then starts in the place of one shared
+/// seat, runs the attempt, and ends when no work waits any more. The board
+/// declares no isolated seat for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn one_isolated_child_starts_on_demand_in_the_place_of_a_shared_seat_and_ends_when_no_work_waits(
+) {
+    let spawner = Spawner::start().unwrap();
+    let dir = TestDir::new();
+    let pids = dir.file("pids");
+    let profile = profile(serde_json::json!({
+        "shared_async": {"kind": "shared_async_children", "max_drain_time_micros": 15_000_000, "count": 1, "seats": 2}
+    }));
+    let isolated = task(1, ExecutionMode::Isolated);
+    let script = format!(
+        "echo $$ >> '{pids}'; {}{}",
+        boot_any_kind(),
+        act_on_runs(&[(&isolated, send(&[result_frame(&isolated, 1)]))], 1),
+    );
+    let children = start(&profile, shell(&script), &spawner);
+    let free = |isolated, shared_async| FreeCapacity {
+        isolated,
+        shared_async,
+        shared_thread: 0,
+    };
+    let shown = [Shown::Board(children.board())];
+    until("the shared child serves", STATE_WAIT, &shown, || {
+        children.free_capacity() == free(0, 2)
+    })
+    .await;
+    assert_eq!(
+        dir.lines("pids").len(),
+        1,
+        "no isolated process at the start"
+    );
+    let on_demand = children
+        .on_demand()
+        .expect("a worker with no isolated child");
+
+    assert_eq!(on_demand.work_waits(), WaitingWork::New);
+    children.start_on_demand_child_in_a_free_seat();
+    until(
+        "the isolated child waits for work",
+        STATE_WAIT,
+        &shown,
+        || children.free_capacity() == free(1, 1),
+    )
+    .await;
+    let end = tokio::time::timeout(ANSWER_WAIT, attempt_end(submit(&children, &isolated)))
+        .await
+        .expect("the end of the task comes within the bound");
+    assert_eq!(end, reported(1));
+    assert_eq!(
+        children
+            .view()
+            .board_facts()
+            .seats
+            .of(ExecutionMode::Isolated),
+        0
+    );
+    let isolated_pid: libc::pid_t = dir.lines("pids")[1].parse().expect("a pid line");
+    on_demand.seat().offered();
+    until("the child holds no attempt", STATE_WAIT, &shown, || {
+        children.free_capacity() == free(1, 2)
+    })
+    .await;
+    on_demand.no_work_waits();
+
+    ended(isolated_pid).await;
+    until("the slot has no child", STATE_WAIT, &shown, || {
+        children.free_capacity() == free(0, 2)
+    })
+    .await;
+    assert_eq!(
+        dir.lines("pids").len(),
+        2,
+        "one child on demand, and no replacement"
+    );
+    assert_eq!(
+        stop(children.clone(), spawner, SHORT_DRAIN).await.report,
         PoolStopReport::Drained
     );
 }

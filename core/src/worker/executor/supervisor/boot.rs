@@ -62,6 +62,9 @@ pub enum BootFailureCause {
     /// Repeats: the child ended before its ready frame and sent no boot
     /// failure frame.
     LostBeforeReady { loss: LossCause, exit: ChildExit },
+    /// Repeats: a child was ready and ended by itself before it took any work,
+    /// as the child before it on the slot did.
+    DiedAgainWhileIdle { exit: ChildExit },
     /// Repeats: no frame within the ready bound of the child
     /// ([`CHILD_READY_TIMEOUT`] for a slot's child). Can clear after the
     /// first start while another child of its execution class serves
@@ -92,6 +95,7 @@ impl BootFailureCause {
             | Self::TaskLoopCreateFailed
             | Self::SpawnFailed
             | Self::LostBeforeReady { .. }
+            | Self::DiedAgainWhileIdle { .. }
             | Self::NotReadyInTime
             | Self::ProtocolMismatch(_) => CauseKind::Repeats,
             Self::ResourceShortage(_) | Self::ThreadStartRefused => CauseKind::CanClear,
@@ -113,6 +117,9 @@ impl fmt::Display for BootFailureCause {
             // The cause names no loss: the detail of the boot failure carries
             // the loss and the exit.
             Self::LostBeforeReady { .. } => f.write_str("the child ended before it was ready"),
+            Self::DiedAgainWhileIdle { .. } => {
+                f.write_str("the child died before it took any work, as the child before it did")
+            }
             Self::NotReadyInTime => f.write_str("the child was not ready in time"),
             Self::ProtocolMismatch(MismatchSeen::ReadyNamed(received)) => write!(
                 f,
@@ -432,6 +439,7 @@ fn kind_at_failure(cause: BootFailureCause, pool: PoolAtFailure) -> CauseKind {
         | BootFailureCause::TaskLoopCreateFailed
         | BootFailureCause::SpawnFailed
         | BootFailureCause::LostBeforeReady { .. }
+        | BootFailureCause::DiedAgainWhileIdle { .. }
         | BootFailureCause::ProtocolMismatch(_)
         | BootFailureCause::ResourceShortage(_)
         | BootFailureCause::ThreadStartRefused => cause.kind(),
@@ -450,6 +458,9 @@ fn outside_kill_spares(cause: BootFailureCause, pool: PoolAtFailure) -> bool {
         BootFailureCause::LostBeforeReady {
             loss: LossCause::ChildDied,
             exit: ChildExit::Reaped(exit),
+        }
+        | BootFailureCause::DiedAgainWhileIdle {
+            exit: ChildExit::Reaped(exit),
         } => exit.is_sigkill() && pool.first_generation_in && pool.another_child_serves,
         BootFailureCause::LostBeforeReady {
             loss:
@@ -464,6 +475,9 @@ fn outside_kill_spares(cause: BootFailureCause, pool: PoolAtFailure) -> bool {
         | BootFailureCause::LostBeforeReady {
             exit: ChildExit::ReapedElsewhere | ChildExit::ExitUnknown,
             ..
+        }
+        | BootFailureCause::DiedAgainWhileIdle {
+            exit: ChildExit::ReapedElsewhere | ChildExit::ExitUnknown,
         }
         | BootFailureCause::AppLoadFailed
         | BootFailureCause::ChildPoolSetupFailed

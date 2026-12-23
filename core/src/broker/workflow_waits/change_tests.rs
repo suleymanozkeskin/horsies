@@ -142,6 +142,7 @@ fn state_request(run: Uuid, after: ChangeAfter, max_wait: Duration) -> ChangeWai
         after,
         max_wait: Some(max_wait),
         repoll_slice: SLICE_BEYOND_THE_TEST,
+        good_reads: NotedReads::NotNoted,
     }
 }
 
@@ -154,6 +155,7 @@ fn status_request(run: Uuid, after: ChangeAfter, max_wait: Duration) -> ChangeWa
         after,
         max_wait: Some(max_wait),
         repoll_slice: SLICE_BEYOND_THE_TEST,
+        good_reads: NotedReads::NotNoted,
     }
 }
 
@@ -928,6 +930,7 @@ async fn a_published_value_wait_refuses_a_name_that_the_workflow_does_not_declar
         after: ChangeAfter::NotSeenYet,
         max_wait: Some(LONG_WAIT),
         repoll_slice: SLICE_BEYOND_THE_TEST,
+        good_reads: NotedReads::NotNoted,
     };
     let refused = wait_now(&h, request).await;
     assert!(matches!(

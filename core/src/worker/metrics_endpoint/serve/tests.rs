@@ -28,7 +28,9 @@ const STATE_POLL: Duration = Duration::from_millis(10);
 /// An endpoint of `127.0.0.1:port` that serves a worker registry.
 fn loopback_endpoint(port: u16) -> Arc<ListenEndpoint> {
     let address = ListenAddress::parse(&format!("127.0.0.1:{port}")).expect("a valid address");
-    Arc::new(ListenEndpoint::new(address, worker_registry()))
+    let endpoint = ListenEndpoint::new(address);
+    endpoint.serve_registry(worker_registry());
+    Arc::new(endpoint)
 }
 
 /// Start the thread of `endpoint`.
@@ -126,7 +128,7 @@ async fn the_endpoint_serves_the_registry_and_the_probes_of_each_phase() {
         head.contains(&format!("\r\ncontent-type: {PROMETHEUS_TEXT_CONTENT_TYPE}")),
         "{head}"
     );
-    assert_eq!(body, render(&endpoint.registry));
+    assert_eq!(body, render(endpoint.registry()));
     assert!(body.contains("\nhorsies_worker_info{"), "{body}");
 
     // The start: live, not ready.

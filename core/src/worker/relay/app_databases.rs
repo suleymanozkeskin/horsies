@@ -37,8 +37,8 @@ use tokio_util::sync::CancellationToken;
 
 use super::wake::{set_up_wake, AppOutboxRelayRefusal, RelayWakeSource, WaitEnd};
 use super::{
-    relay_outbox, CallWithoutRange, PassLimits, RelayError, RelayFailure, RelayInputs,
-    RelayPassReport, RelayWalk, WaitingSignal,
+    relay_outbox, CallOfNewerVersion, CallWithoutRange, PassLimits, RelayError, RelayFailure,
+    RelayInputs, RelayPassReport, RelayWalk, WaitingSignal,
 };
 use crate::broker::core_rows::StatementLog;
 use crate::broker::outbox::AppOutbox;
@@ -406,7 +406,7 @@ pub struct AppDatabaseRelayReport {
 pub enum AppDatabaseRelayOutcome {
     /// The pass read its pages and relayed their rows: the counts, and the
     /// commands that failed (each stays in the outbox).
-    Relayed(RelayPassReport),
+    Relayed(Box<RelayPassReport>),
     /// A read of an outbox page failed (the database is unreachable, the
     /// outbox table is missing, the pool is closed): every row not answered
     /// stays in the outbox for the next pass.
@@ -429,7 +429,7 @@ async fn relay_pass(
     let outcome = match relayed {
         Ok(report) => {
             log_relay_failures(source, &report);
-            AppDatabaseRelayOutcome::Relayed(report)
+            AppDatabaseRelayOutcome::Relayed(Box::new(report))
         }
         Err(error) => {
             log_batch_read_failure(source, &error);
@@ -462,6 +462,7 @@ impl fmt::Display for RelaySource<'_> {
 /// failed at the value codec, a warning for each command that ran out of its
 /// own time, an info line for each signal that waits for the start of its run,
 /// a warning for each retention class with commands that wait for an id range,
+/// one warning for all commands of a newer client,
 /// and a warning for the retryable failure that stopped the pass.
 pub(crate) fn log_relay_failures(source: RelaySource<'_>, report: &RelayPassReport) {
     let (at_the_codec, others): (Vec<&RelayFailure>, Vec<&RelayFailure>) = report
@@ -482,6 +483,9 @@ pub(crate) fn log_relay_failures(source: RelaySource<'_>, report: &RelayPassRepo
     }
     for class in by_retention_class(&report.waiting_for_range) {
         log_commands_without_range(source, class);
+    }
+    if let Some(first) = report.waiting_for_newer_worker.first() {
+        log_commands_of_newer_version(source, report.waiting_for_newer_worker.len(), *first);
     }
     if let Some(failure) = &report.stopped_by_retryable_failure {
         let RelayFailure {
@@ -614,6 +618,28 @@ fn log_commands_without_range(source: RelaySource<'_>, class: CommandsWithoutRan
          class {retention_class_id} holds the time of their run. The first is caller command \
          {command_id}, whose run {run_id} has the time {run_time}. When this time is ahead of \
          the clock of the database, the clock of the caller was ahead"
+    );
+}
+
+/// One line for the `commands` commands of a pass that a newer client wrote;
+/// `first` is the first of them.
+fn log_commands_of_newer_version(
+    source: RelaySource<'_>,
+    commands: usize,
+    first: CallOfNewerVersion,
+) {
+    let CallOfNewerVersion {
+        command_id,
+        payload_version,
+    } = first;
+    tracing::warn!(
+        %source,
+        commands,
+        %command_id,
+        payload_version,
+        "{commands} caller commands from {source} stay queued: a newer version of horsies wrote \
+         them, and this worker cannot read them. The first is caller command {command_id} with \
+         the payload version {payload_version}. A worker of the newer version applies them"
     );
 }
 

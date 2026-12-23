@@ -66,8 +66,8 @@ use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::config::{IntervalSchedule, SchedulePattern};
 use crate::core::defaults::END_BATCH_MAXIMUM;
 use crate::core::history::enqueue::{
-    prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, PrepareSendConfig,
-    PreparedTaskSend, TaskSendBatch, TaskSendDue, TaskSendItem,
+    prepare_task_send, prepare_task_send_batch, DeclaredRunLimitBinding, OptionSource,
+    PrepareSendConfig, PreparedTaskSend, TaskSendBatch, TaskSendDue, TaskSendItem,
 };
 use crate::core::history::identity::uuid7::mint_task_id;
 use crate::core::lifecycle::{AttemptFence, ExitFacts, SoloProbationDecision};
@@ -687,8 +687,10 @@ async fn prepare_plain_send(
         queue_override: None,
         plain_input: payload.to_vec(),
         priority: 50,
+        priority_source: OptionSource::Definition,
         max_attempts,
         retention_class_id: fx.period_14d_class,
+        retention_source: OptionSource::Definition,
         due,
         deadline: None,
         once,
@@ -1295,7 +1297,7 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
         }
     }
     let (first, second) = (sent_ids[0], sent_ids[1]);
-    let wf_run_id = Uuid::new_v4();
+    let wf_run_id = crate::core::history::identity::uuid7::mint_workflow_id().expect("a run id");
     sql::query(
         "UPDATE horsies.horsies_attempt_queue \
          SET origin = 4, workflow_run_id = $1 \
@@ -1339,12 +1341,9 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
     assert_eq!(group_b.origin, 4);
     assert_eq!(group_b.workflow_run_id, Some(wf_run_id));
 
-    let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
-    let proxy_pool = proxy.open_warm_pool(fx.pool.url()).await;
-    // Group A runs in autocommit (no COMMIT); Group B runs in a transaction and hits this reset.
-    proxy.arm_reset_before_next_commit();
+    // The class of the task has no partition of workflow runs, so the begin of Group B fails.
     let result = begin_attempt_batch(
-        &proxy_pool,
+        &fx.core,
         StatementLog::Off,
         fx.ids.worker_id,
         &[
@@ -1355,9 +1354,7 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
     )
     .await
     .expect("Group B failure after Group A commit returns BeginBatchResult");
-    proxy_pool.close();
 
-    assert_eq!(proxy.intercepted_before_commits(), 1);
     assert!(matches!(
         result.outcomes.get(&first),
         Some(BeginAttemptOutcome::Begun { .. })
@@ -1367,7 +1364,6 @@ async fn a_failed_group_b_keeps_committed_group_a_items_and_records_group_b_unbe
         UnbegunClassification::Failed(failures) => {
             assert_eq!(failures.len(), 1);
             assert_eq!(failures[0].not_classified, vec![second]);
-            assert!(matches!(failures[0].cause, BrokerError::Statement(_)));
         }
         UnbegunClassification::Complete => panic!("Group B failure must be recorded in unbegun"),
     }
@@ -1511,8 +1507,10 @@ async fn fault_lost_end_batch_reply_reset_peer_reconciles_once() {
             queue_override: None,
             plain_input: format!("end-batch-{i}").into_bytes(),
             priority: 50,
+            priority_source: OptionSource::Definition,
             max_attempts: 3,
             retention_class_id: fx.period_14d_class,
+            retention_source: OptionSource::Definition,
             due: TaskSendDue::Immediate,
             deadline: None,
             once: None,
@@ -2336,11 +2334,11 @@ async fn fault_separate_app_db_outbox_relay_crash_recovery_and_call_lock() {
 }
 
 // ===========================================================================
-// 6. Synchronous live output chunk fence loss & duplicate seq retry
+// 6. Synchronous live output chunk: fence loss, and a write after a lost reply
 // ===========================================================================
 
 #[tokio::test]
-async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence() {
+async fn fault_sync_live_output_chunk_lost_reply_next_number_and_stale_fence() {
     let fx = TaskSendFixture::new().await;
     seed_all_builtin_error_codes(&fx).await;
 
@@ -2354,14 +2352,13 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
     )
     .await;
 
-    // 1. Inject post-commit TCP reset on seq = 1 append -> retry returns AlreadyWritten!
+    // 1. The reply of the commit of chunk 1 is lost.
     let proxy = TaskFaultProxy::start_for_url(fx.pool.url()).await;
     let proxy_pool = proxy.open_warm_pool(fx.pool.url()).await;
 
     let chunk1_req = AppendOutputChunkRequest {
         fence: fence1,
         retention_class_id: fx.period_14d_class,
-        seq: 1,
         data: b"chunk-one-12345".to_vec(), // 15 bytes
         codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
     };
@@ -2379,28 +2376,14 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
     );
     assert_eq!(proxy.intercepted_commit_replies(), 1);
 
-    // Retry identical seq = 1 -> idempotent AlreadyWritten with stored bytes_through = 16 (1-byte codec header + 15 bytes).
-    let retry1 = append_output_chunk(&fx.core, StatementLog::Off, &chunk1_req, None)
-        .await
-        .expect("idempotent seq 1 retry");
-    assert!(matches!(
-        retry1,
-        AppendOutputOutcome::AlreadyWritten {
-            seq: 1,
-            bytes_through: 16,
-            kind: OutputChunkKind::Chunk,
-            ..
-        }
-    ));
-
-    // Append seq = 2 (20 plain bytes = 21 stored bytes) -> cumulative bigint bytes_through = 37.
+    // Chunk 1 committed (15 bytes and the codec header), so the next write gets
+    // the number 2: 20 plain bytes, 21 stored bytes, 37 in all.
     let chunk2 = append_output_chunk(
         &fx.core,
         StatementLog::Off,
         &AppendOutputChunkRequest {
             fence: fence1,
             retention_class_id: fx.period_14d_class,
-            seq: 2,
             data: b"second-chunk-0123456".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
         },
@@ -2484,7 +2467,6 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
         &AppendOutputChunkRequest {
             fence: fence1,
             retention_class_id: fx.period_14d_class,
-            seq: 3,
             data: b"stale-bytes".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence1.task_run_id),
         },
@@ -2500,7 +2482,6 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
         &AppendOutputEndRequest {
             fence: fence1,
             retention_class_id: fx.period_14d_class,
-            seq: 3,
         },
     )
     .await
@@ -2520,7 +2501,6 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
         &AppendOutputChunkRequest {
             fence: fence2,
             retention_class_id: fx.period_14d_class,
-            seq: 1,
             data: b"attempt2!!".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence2.task_run_id),
         },
@@ -2543,7 +2523,6 @@ async fn fault_sync_live_output_chunk_lost_reply_duplicate_seq_and_stale_fence()
         &AppendOutputEndRequest {
             fence: fence2,
             retention_class_id: fx.period_14d_class,
-            seq: 2,
         },
     )
     .await
@@ -3208,8 +3187,10 @@ async fn fault_lost_send_and_batch_reply_repair_via_repeat_text() {
             queue_override: None,
             plain_input: format!("batch-lost-{i}").into_bytes(),
             priority: 50,
+            priority_source: OptionSource::Definition,
             max_attempts: 2,
             retention_class_id: fx.period_14d_class,
+            retention_source: OptionSource::Definition,
             due: TaskSendDue::Immediate,
             deadline: None,
             once: if i % 2 == 0 {

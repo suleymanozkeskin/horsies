@@ -81,7 +81,7 @@ async fn mod_05_every_wake_up_runs_in_a_child_of_the_mode_that_its_function_decl
         let _generations = invariants::check_wake_ups_serial(&rows, &run);
         assert_eq!(
             wake_up_codes_of(&rows),
-            [WakeUpEndCode::Suspended, WakeUpEndCode::WorkflowRunEnded],
+            [WakeUpEndCode::ReArmed, WakeUpEndCode::WorkflowRunEnded],
             "{}",
             mode.name()
         );

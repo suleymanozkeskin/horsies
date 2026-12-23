@@ -1684,10 +1684,11 @@ async fn surface_02_feed_outcomes_replay_test_and_live_check() {
     // check_live: a known installation, with problems or none; refused on an unreachable database.
     let live = app.ops().check_live().await.expect("the live check");
     let installation = match &live {
-        LiveCheckAnswer::LiveCheckPassed { installation } => installation,
+        LiveCheckAnswer::LiveCheckPassed { installation, .. } => installation,
         LiveCheckAnswer::LiveCheckFoundProblems {
             problems,
             installation,
+            ..
         } => {
             assert!(!problems.is_empty(), "{live:?}");
             installation

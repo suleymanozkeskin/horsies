@@ -3,8 +3,8 @@
 import type { ReactNode } from 'react';
 
 import { Hint } from '@/components/ui/hint';
-import { signalLabel } from '@/components/views/signals';
 import { formatRelative, formatTime } from '@/lib/format-duration';
+import { signalLabel } from '@/lib/signal-label';
 import { instantMs } from '@/lib/time-text';
 import type { OpenWait } from '@/types/api';
 

@@ -192,7 +192,7 @@ impl FireRefusal {
         }
     }
 
-    /// The refusal that ‹fire_slot› returns for `name` at `fire_time`. A full
+    /// The refusal that ‹fire_slot› returns for `def` at `fire_time`. A full
     /// run limit reads its live bound in the command's transaction.
     ///
     /// Errors: the failed read of the bound of a full run limit.
@@ -200,13 +200,17 @@ impl FireRefusal {
         self,
         tx: &mut Transaction<'_>,
         log: StatementLog,
-        name: &str,
+        def: &StoredScheduleDefRow,
         fire_time: DateTime<Utc>,
         deadline: WorkDeadline,
     ) -> ScheduleError {
-        let name = name.to_owned();
+        let name = def.name.clone();
         match self {
-            Self::IdRangeClosed => ScheduleError::IdRangeClosed { name, fire_time },
+            Self::IdRangeClosed => ScheduleError::IdRangeClosed {
+                name,
+                fire_time,
+                retention_class_id: def.retention_class_id,
+            },
             Self::IdRangeNotOpen => ScheduleError::IdRangeNotOpen { name, fire_time },
             Self::RunLimitFull { limit_name } => {
                 match read_run_limit_max_open_in_tx(tx, log, &limit_name, deadline).await {
@@ -388,8 +392,8 @@ async fn load_probe_scope_in_tx(
 /// Reads what a fire of `def` makes runs of: the task's fire metadata, or
 /// the workflow's declared version with its run limit.
 ///
-/// Errors: `ScheduleTargetNotRegistered` (no queued task of the id, no
-/// version of the workflow); `InputFieldRunLimitNotSupported` (the target's
+/// Errors: `ScheduleTargetNotQueued` (the task is a database step task now);
+/// `ScheduleTargetNotRegistered` (no version of the workflow); `InputFieldRunLimitNotSupported` (the target's
 /// run limit keys on an input field, which the scheduler cannot read); a
 /// failed statement; a definition whose target id does not match its kind (its
 /// CHECK pairs them).
@@ -976,7 +980,7 @@ pub(super) async fn fire_slot_of_command_in_tx(
             poke_notices: written.poke_notices,
         }),
         Err(FireFailure::Refused(refusal)) => Err(refusal
-            .into_error(tx, log, &def.name, slot.fire_time, deadline)
+            .into_error(tx, log, def, slot.fire_time, deadline)
             .await),
         Err(FireFailure::RunIdTaken) => Err(held(run)),
         Err(FireFailure::Error(error)) => Err(error),

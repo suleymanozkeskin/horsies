@@ -24,7 +24,6 @@ use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::registries::{
     RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
 };
-use crate::catalog::QuarantineReason;
 use crate::core::history::enqueue::DeclaredRunLimitBinding;
 use crate::core::history::identity::keys::workflow_key_digest;
 use crate::core::history::identity::uuid7::mint_workflow_id;
@@ -282,13 +281,15 @@ where
     .await
 }
 
-fn assert_deployment_quarantine(report: &Result<DurableWakeUpReport, BrokerError>) {
+/// Asserts that the wake-up released its run with a due time and no
+/// quarantine: the codec can encode the payload at the next try.
+fn assert_due_again(report: &Result<DurableWakeUpReport, BrokerError>) {
     assert!(
         matches!(
             report,
             Ok(DurableWakeUpReport {
-                outcome: DurableTurnOutcome::Quarantined {
-                    reason: QuarantineReason::StepStartDeploymentProblem,
+                outcome: DurableTurnOutcome::Suspend {
+                    next_due_at: Some(_),
                     ..
                 },
                 ..
@@ -299,7 +300,7 @@ fn assert_deployment_quarantine(report: &Result<DurableWakeUpReport, BrokerError
 }
 
 #[tokio::test]
-async fn a_recorded_signal_whose_payload_the_codec_does_not_encode_quarantines_the_run() {
+async fn a_recorded_signal_whose_payload_the_codec_does_not_encode_is_made_again_later() {
     let h = fixture().await;
     let caller = h.start_graph(CALLER, 1, b"{}").await;
     let peer = h.start_graph(PEER, 1, b"{}").await;
@@ -319,14 +320,14 @@ async fn a_recorded_signal_whose_payload_the_codec_does_not_encode_quarantines_t
         })
     })
     .await;
-    assert_deployment_quarantine(&report);
+    assert_due_again(&report);
     assert_eq!(count(&h, STEP_ROWS, caller).await, 0);
     assert_eq!(count(&h, SIGNALS, peer).await, 0);
     h.teardown().await;
 }
 
 #[tokio::test]
-async fn a_recorded_signal_or_start_whose_payload_the_codec_does_not_encode_quarantines_the_run_and_starts_none(
+async fn a_recorded_signal_or_start_whose_payload_the_codec_does_not_encode_is_made_again_later_and_starts_none(
 ) {
     let h = fixture().await;
     let caller = h.start_graph(CALLER, 1, b"{}").await;
@@ -338,14 +339,14 @@ async fn a_recorded_signal_or_start_whose_payload_the_codec_does_not_encode_quar
         })
     })
     .await;
-    assert_deployment_quarantine(&report);
+    assert_due_again(&report);
     assert_eq!(count(&h, STEP_ROWS, caller).await, 0);
     assert_eq!(count(&h, RUNS_OF_THE_CALLER, caller).await, 0);
     h.teardown().await;
 }
 
 #[tokio::test]
-async fn a_recorded_end_request_whose_payload_the_codec_does_not_encode_quarantines_the_run() {
+async fn a_recorded_end_request_whose_payload_the_codec_does_not_encode_is_made_again_later() {
     let h = fixture().await;
     let caller = h.start_graph(CALLER, 1, b"{}").await;
     let peer = h.start_graph(PEER, 1, b"{}").await;
@@ -358,7 +359,7 @@ async fn a_recorded_end_request_whose_payload_the_codec_does_not_encode_quaranti
         })
     })
     .await;
-    assert_deployment_quarantine(&report);
+    assert_due_again(&report);
     assert_eq!(count(&h, STEP_ROWS, caller).await, 0);
     assert_eq!(count(&h, SIGNALS, peer).await, 0);
     h.teardown().await;

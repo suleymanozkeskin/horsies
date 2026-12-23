@@ -192,7 +192,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
           const lastAWakeUp = aWakeUps[aWakeUps.length - 1];
 
           assert.ok(
-            aWakeUps.length > 0 && lastAWakeUp !== undefined && lastAWakeUp.endedHow === "SUSPENDED",
+            aWakeUps.length > 0 && lastAWakeUp !== undefined && lastAWakeUp.endedHow === "RE_ARMED",
             JSON.stringify(aWakeUps),
           );
 
@@ -401,7 +401,7 @@ describe("DUR-01 orders pay, cool off and ship through a kill with compensation"
           assert.equal(
             lostWakeUps.get("A"),
             0,
-            `A's wake-up ended SUSPENDED before the kill (no seat held), so no wake-up of A reads WORKER_LOST: ${JSON.stringify(lostWakeUps)}`,
+            `A's wake-up ended RE_ARMED before the kill (no seat held), so no wake-up of A reads WORKER_LOST: ${JSON.stringify(lostWakeUps)}`,
           );
 
           // A: reserve attempt 1 ended by the declared error INVENTORY_BUSY, attempt 2 completed.

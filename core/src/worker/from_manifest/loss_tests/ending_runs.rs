@@ -14,9 +14,8 @@ use uuid::Uuid;
 
 use super::{
     assert_nothing_left, assert_stopped_clean, confirmation_worker, ended_workflow_run,
-    entry_and_records, json, session_core_pool_for_test_url, start_when_open, until,
-    use_a_child_once, workflow_class, Children, CorePool, ExecutionMode, SeatEndCode, StatementLog,
-    TestDatabase, TestDir, WorkflowRunState, CRASH_ONCE_FLOW, END_WAIT,
+    lose_a_wake_up, lose_a_wake_up_in_a_reused_child, session_core_pool_for_test_url, Children,
+    CorePool, StatementLog, TestDatabase, TestDir, UseBeforeTheLoss, WorkflowRunState,
 };
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::EndingTaskPolicy;
@@ -32,27 +31,6 @@ const ONE_SHARED_CHILD: Children = Children {
     shared_async: 1,
     shared_thread: 0,
 };
-
-/// Starts a run whose first wake-up kills its child process, and returns it
-/// when it waits on its `ISOLATED` route with the wake-up record `loss`.
-async fn run_waiting_for_an_isolated_child(
-    database: &TestDatabase,
-    pool: &CorePool,
-    class: i16,
-    loss: SeatEndCode,
-) -> Uuid {
-    let flags = TestDir::new();
-    let flag = flags.file("crash-once");
-    std::fs::write(&flag, b"").expect("write the crash flag");
-    let input = json!({ "crash_flag": flag }).to_string();
-    let run = start_when_open(pool, CRASH_ONCE_FLOW, class, input.as_bytes()).await;
-    let waiting = (Some((1, ExecutionMode::Isolated.to_db_code())), vec![loss]);
-    until("the run waits on its ISOLATED route", END_WAIT, || async {
-        entry_and_records(database, run).await == waiting
-    })
-    .await;
-    run
-}
 
 /// Cancels `run`, as an operator does.
 async fn cancel(pool: &CorePool, class: i16, run: Uuid) {
@@ -76,26 +54,48 @@ async fn cancel(pool: &CorePool, class: i16, run: Uuid) {
 }
 
 /// A wake-up lost in a reused child asks for a fresh isolated child for the
-/// next one. A cancel ends the run on a worker with no isolated child: the
-/// ending runs none of the run's code.
+/// next one. A cancel ends the run on the shared child of a worker with no
+/// isolated child: the ending runs none of the run's code, so the worker starts
+/// no isolated child for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_cancel_ends_a_run_that_waits_for_an_isolated_child_on_a_worker_with_none() {
     let database = TestDatabase::create_empty().await;
-    let pids = TestDir::new();
-    let worker = confirmation_worker(&database, &pids, &ONE_SHARED_CHILD);
-    let class = workflow_class(&database).await;
     let pool = session_core_pool_for_test_url(database.url(), 2);
-    use_a_child_once(&pool, class).await;
-    let loss = SeatEndCode::LostInReusedChildProcess;
-    let run = run_waiting_for_an_isolated_child(&database, &pool, class, loss).await;
-
+    let (run, class) = lose_a_wake_up_in_a_reused_child(&database, &pool).await;
     cancel(&pool, class, run).await;
+    let pids = TestDir::new();
+
+    let worker = confirmation_worker(&database, &pids, &ONE_SHARED_CHILD);
 
     let detail = ended_workflow_run(&pool, run).await;
     assert_eq!(detail.run.state, WorkflowRunState::Cancelled);
     pool.close();
     let stopped = worker.stop().await;
     assert_stopped_clean(&stopped);
-    let _children = assert_nothing_left(pids.path(), &database).await;
+    let children = assert_nothing_left(pids.path(), &database).await;
+    assert_eq!(children, 1, "the shared child ended the run");
+    database.drop().await;
+}
+
+/// A wake-up that crashed alone in a fresh child sends every later wake-up that
+/// runs code of its run to an isolated child. A cancel ends such a run too on a
+/// worker with no isolated child.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_ends_a_run_that_crashed_a_fresh_child_on_a_worker_with_no_isolated_child() {
+    let database = TestDatabase::create_empty().await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+    let (run, class) = lose_a_wake_up(&database, &pool, UseBeforeTheLoss::Nothing).await;
+    cancel(&pool, class, run).await;
+    let pids = TestDir::new();
+
+    let worker = confirmation_worker(&database, &pids, &ONE_SHARED_CHILD);
+
+    let detail = ended_workflow_run(&pool, run).await;
+    assert_eq!(detail.run.state, WorkflowRunState::Cancelled);
+    pool.close();
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    let children = assert_nothing_left(pids.path(), &database).await;
+    assert_eq!(children, 1, "the shared child ended the run");
     database.drop().await;
 }

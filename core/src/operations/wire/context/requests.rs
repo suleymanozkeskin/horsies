@@ -23,12 +23,13 @@ use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::defaults::{
     HOOKS_PER_SUBJECT_MAXIMUM, QUEUE_NAME_MAX_BYTES, STOP_STEPS_MAXIMUM, WAIT_MEMBER_MAXIMUM,
 };
-use crate::core::history::enqueue::TaskSendItem;
+use crate::core::history::enqueue::{OptionSource, TaskSendItem};
 use crate::host::hosted_steps::{DatabaseStepCall, InlineStepCall, StepTxToken};
 use crate::host::step_statements::StepStatement;
+use crate::operations::commands::OperatorReason;
 use crate::operations::wire::context::members::{
-    CancelScopeWire, ChildAtParentEndWire, HandleWire, MatchKeyWire, NameText, ReasonText,
-    ReceivedSignalWire, RunLocationWire, TaskLocationWire, TimerWire,
+    CancelScopeWire, ChildAtParentEndWire, HandleWire, MatchKeyWire, NameText, ReceivedSignalWire,
+    RunLocationWire, TaskLocationWire, TimerWire,
 };
 use crate::operations::wire::context::request_members::{
     CommandActionWire, ComputedWire, DedupWire, DueWire, DurationMicros, HookTargetWire, OnceWire,
@@ -292,7 +293,11 @@ context_record! {
         task_run_id: Option<Uuid>,
         task_name: NameText => Task,
         queue_override: Option<QueueText>,
-        priority: Small => Priority,
+        /// The priority that the call names.
+        priority_override: Option<StepPriority> => Priority,
+        /// The priority of the queue that the run goes to: the priority of a
+        /// run whose call names none.
+        queue_priority: Small => Priority,
         max_attempts: Small,
         retention: Option<RetentionWire> => Retention,
         plain_input: UserJson => Input,
@@ -317,9 +322,13 @@ impl SendCall {
             task_run_id: self.task_run_id,
             task_name: self.task_name.0,
             queue_override: self.queue_override.map(String::from),
-            priority: self.priority.0,
+            priority: self
+                .priority_override
+                .map_or(self.queue_priority.0, |priority| priority.0),
+            priority_source: OptionSource::of(self.priority_override.is_some()),
             max_attempts: self.max_attempts.0,
             retention_class_id,
+            retention_source: OptionSource::of(self.retention.is_some()),
             plain_input: self.plain_input.0,
             due: self.due.into(),
             deadline: self.deadline.map(Into::into),
@@ -365,6 +374,7 @@ impl StartCall {
             version: self.version.map(|version| version.0),
             priority_override: self.priority_override.map(|priority| priority.0),
             retention_class_id,
+            retention_source: OptionSource::of(self.retention.is_some()),
             plain_input: self.plain_input.0,
             due: self.due.into(),
             deadline: self.deadline.into(),
@@ -470,7 +480,7 @@ context_record! {
     pub struct RequestEndCall {
         target: RunLocationWire => Run,
         window: DurationMicros => Window,
-        reason: ReasonText => Reason,
+        reason: OperatorReason => Reason,
     }
 }
 
@@ -479,7 +489,7 @@ context_record! {
     pub struct CommandCall {
         target: RunLocationWire => Run,
         action: CommandActionWire,
-        reason: ReasonText => Reason,
+        reason: OperatorReason => Reason,
     }
 }
 
@@ -488,7 +498,7 @@ context_record! {
     pub struct CancelTaskCall {
         target: TaskLocationWire => Run,
         scope: CancelScopeWire => Scope,
-        reason: ReasonText => Reason,
+        reason: OperatorReason => Reason,
     }
 }
 

@@ -17,7 +17,7 @@ from tests.e2e.scenarios import invariants as inv
 from tests.e2e.scenarios import ledger
 from tests.e2e.scenarios.conftest import Scenario
 from tests.e2e.scenarios.harness import open_app, serving_worker_id, wait_for_workers, wait_until, when_range_open
-from tests.e2e.scenarios.helpers_a import check_fresh_app_reads, wait_for_end
+from tests.e2e.scenarios.helpers_a import WAITING_WAKE_UP_ENDS, check_fresh_app_reads, wait_for_end
 from tests.e2e.scenarios.helpers_obs import (
     CollectedSpan,
     check_no_payload_attributes,
@@ -178,14 +178,14 @@ async def steps_of_runs(app: horsies.AsyncHorsies, root: horsies.AnyWorkflowRunR
 
 
 async def suspended_generation(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef, what: str) -> int:
-    """The generation of the last wake-up of `run`, once it ended SUSPENDED."""
+    """The generation of the last wake-up of `run`, once it left the run waiting."""
 
     async def read() -> int | None:
         wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
         if not wake_ups:
             return None
         last = max(wake_ups, key=lambda event: event.generation)
-        return last.generation if last.ended_how is horsies.WakeUpEndCode.SUSPENDED else None
+        return last.generation if last.ended_how in WAITING_WAKE_UP_ENDS else None
 
     return await wait_until(read, bound=STEP_BOUND, what=what)
 

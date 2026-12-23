@@ -2,7 +2,7 @@
 //! program is also the worker and its children: it serves when `HORSIES_ATTEMPT_LIVE_URL` is set.
 //!
 //! - A body that bounds its own calls to horsies by a timer goes on, and the other runs of its process go on.
-//! - A chunk that the body writes after a write that it dropped is kept beside the dropped one.
+//! - A chunk that the body writes after a write that it dropped is stored.
 //! - The work that a body starts sees the stop request of its attempt.
 //! - The timeout of a run does not count the encode of its output: a body that returned in time completes its run.
 
@@ -317,10 +317,9 @@ fn main() {
                     "a_body_that_bounds_its_calls_by_a_timer_goes_on_and_so_do_its_neighbours",
                     || runtime().block_on(bounded_calls()),
                 ),
-                (
-                    "a_chunk_after_a_dropped_write_is_kept_beside_the_dropped_one",
-                    || runtime().block_on(chunk_after_a_dropped_write()),
-                ),
+                ("a_chunk_after_a_dropped_write_is_stored", || {
+                    runtime().block_on(chunk_after_a_dropped_write())
+                }),
                 (
                     "a_task_and_a_thread_that_a_body_started_see_the_stop_request",
                     || runtime().block_on(stop_in_started_work()),
@@ -496,7 +495,11 @@ async fn chunk_after_a_dropped_write() -> Result<(), String> {
     };
     client.close().await;
     match (end.as_str(), chunks.as_str()) {
-        ("Ok(Completed(\"dropped: true\"))", "1:dropped 2:last") => Ok(()),
+        // The dropped write may be stored or not, and the lock lets it end after the next one. The next one is stored.
+        (
+            "Ok(Completed(\"dropped: true\"))",
+            "1:last" | "1:dropped 2:last" | "1:last 2:dropped",
+        ) => Ok(()),
         (end, chunks) => Err(format!("the run: {end}, its chunks: {chunks}")),
     }
 }

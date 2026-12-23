@@ -7,8 +7,9 @@
 //!
 //! The payload version changes when the layout changes. Pre-1.0 app outboxes
 //! have no migration: drain the outbox rows before you upgrade the workers and
-//! producers that write and relay them. A row of an unknown version is refused
-//! with [`OutboxError::UnsupportedPayloadVersion`].
+//! producers that write and relay them. A reader of this build refuses another
+//! version with [`OutboxError::UnsupportedPayloadVersion`]; the relay leaves a
+//! row of a newer version queued for a newer worker.
 
 #![deny(
     clippy::too_many_lines,

@@ -7,7 +7,8 @@
 //! claim loop is one branch, and the snapshot shows the endpoint `off`.
 //!
 //! With an address (`WorkerEndpoint::Listen`, `serve`): the run starts one
-//! OS thread with its own current-thread runtime. The thread binds the
+//! OS thread with its own current-thread runtime before the boot of the worker,
+//! so the probes answer while the worker starts. The thread binds the
 //! address and serves `GET /metrics` (the registry of the worker),
 //! `GET /livez` and `GET /readyz` (`crate::worker::probes`). A bind that
 //! fails does not stop the worker: the worker starts and claims, the thread
@@ -42,6 +43,36 @@ pub(crate) enum WorkerEndpoint {
 }
 
 impl WorkerEndpoint {
+    /// The endpoint of the setting `setting`, before its start. A build without
+    /// the `metrics-endpoint` feature has no endpoint.
+    pub(crate) fn of_setting(setting: &crate::worker_manifest::MetricsEndpoint) -> Self {
+        match setting {
+            crate::worker_manifest::MetricsEndpoint::NoMetricsEndpoint => Self::NoMetricsEndpoint,
+            #[cfg(feature = "metrics-endpoint")]
+            crate::worker_manifest::MetricsEndpoint::ListenAddress { host, port } => {
+                let address = crate::telemetry::listen::ListenAddress::new(host.clone(), *port);
+                Self::Listen(Arc::new(ListenEndpoint::new(address)))
+            }
+            #[cfg(not(feature = "metrics-endpoint"))]
+            crate::worker_manifest::MetricsEndpoint::ListenAddress { .. } => {
+                Self::NoMetricsEndpoint
+            }
+        }
+    }
+
+    /// Serves `registry` at `GET /metrics` from now on. Call it once.
+    pub(crate) fn serve_registry(
+        &self,
+        #[cfg_attr(not(feature = "metrics-endpoint"), allow(unused_variables))]
+        registry: &std::sync::Arc<crate::telemetry::registry::Registry>,
+    ) {
+        match self {
+            Self::NoMetricsEndpoint => {}
+            #[cfg(feature = "metrics-endpoint")]
+            Self::Listen(endpoint) => endpoint.serve_registry(Arc::clone(registry)),
+        }
+    }
+
     /// The claim loop turns again within `wait` plus the probe allowance.
     /// One branch with no endpoint.
     pub(crate) fn claim_turn_within(

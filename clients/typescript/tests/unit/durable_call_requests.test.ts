@@ -147,12 +147,16 @@ const SENDS: Readonly<Record<string, PlacedSend>> = {
 
 describe("the priority of a send", () => {
   for (const [form, send] of Object.entries(SENDS)) {
-    test(`${form}: the given one, else the one of the queue that the call names, else the one of the queue of the task`, async () => {
-      const priorityWith = async (options: Parameters<PlacedSend>[1]) => (await lastCallOf((ctx) => send(ctx, options)))["priority"];
+    test(`${form}: the given one apart from the one of the queue that the call names, else of the queue of the task`, async () => {
+      const priorityWith = async (options: Parameters<PlacedSend>[1]) => {
+        const call = await lastCallOf((ctx) => send(ctx, options));
+
+        return [call["priority_override"], call["queue_priority"]];
+      };
 
       assert.deepEqual(
         [await priorityWith({ queue: BULK, priority: 5 }), await priorityWith({ queue: BULK }), await priorityWith({})],
-        [5, 90, 10],
+        [[5, 90], [undefined, 90], [undefined, 10]],
       );
     });
   }

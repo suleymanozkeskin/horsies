@@ -13,7 +13,9 @@
     clippy::unused_result_ok
 )]
 
-use super::{LiveFinding, RegistryConflict, SynchronousReplicationGap, TaskReference};
+use super::{
+    LiveFinding, RegistryConflict, StoredValueReader, SynchronousReplicationGap, TaskReference,
+};
 use crate::check::declared::{DeclaredDefinitions, DeclaredNumber};
 use crate::check::{
     CheckProblem, CheckProblemCode, CheckSeverity, LiveCheckProblems, NoSourceCause, ProblemList,
@@ -214,7 +216,7 @@ fn conflict_problem(conflict: &RegistryConflict, sites: &LiveSites<'_>) -> Check
             stored,
             declared,
         } => problem(
-            CheckProblemCode::VersionDefinitionConflict,
+            CheckProblemCode::WorkflowFormConflict,
             &format!("workflow {workflow}"),
             &format!(
                 "`form`: stored {stored:?}, declared {declared:?}; every version keeps the stored \
@@ -484,16 +486,31 @@ pub fn live_problems_of(finding: &LiveFinding, sites: &LiveSites<'_>) -> CheckPr
             detail,
             sites.app_database(database.as_str()),
         ),
+        LiveFinding::AppOutboxOfAnotherInstallation { database, detail } => problem(
+            CheckProblemCode::AppDatabaseOutboxOfAnotherInstallation,
+            database.as_str(),
+            detail,
+            sites.app_database(database.as_str()),
+        ),
         LiveFinding::StoredOutcomeTypeChanged {
             owner,
             run_id,
+            reader,
             detail,
-        } => problem(
-            CheckProblemCode::StoredOutcomeTypeChanged,
-            &owner_subject(owner),
-            &format!("run {run_id}: {}", detail.as_str()),
-            owner_location(owner, sites),
-        ),
+        } => {
+            // A run that is open is quarantined on the value. When no run reads
+            // it any more, the deploy stops nothing.
+            let of_severity = match reader {
+                StoredValueReader::OpenRun => problem,
+                StoredValueReader::NoOpenRun => advice,
+            };
+            of_severity(
+                CheckProblemCode::StoredOutcomeTypeChanged,
+                &owner_subject(owner),
+                &format!("run {run_id}: {}", detail.as_str()),
+                owner_location(owner, sites),
+            )
+        }
         LiveFinding::ScheduleStoredInputDoesNotFit { schedule, detail } => problem(
             CheckProblemCode::ScheduleStoredInputDoesNotFit,
             schedule,

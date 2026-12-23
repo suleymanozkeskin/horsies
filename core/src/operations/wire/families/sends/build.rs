@@ -21,7 +21,7 @@ use uuid::Uuid;
 use crate::broker::outbox::WorkflowDefinition;
 use crate::broker::registries::{RetentionFamily, WorkflowForm};
 use crate::broker::workflow_reads::WorkflowRunLocation;
-use crate::core::history::enqueue::{TaskSendBatch, TaskSendItem, TaskSendTrace};
+use crate::core::history::enqueue::{OptionSource, TaskSendBatch, TaskSendItem, TaskSendTrace};
 use crate::core::history::rerun::{RerunKey, TaskRerunRequest, WorkflowRerunRequest};
 use crate::operations::prepare::refusal_at_prepare;
 use crate::operations::reads::{ExpectedDefinition, ExpectedForm, ExpectedWorkflow};
@@ -100,6 +100,7 @@ pub(crate) fn task_send_item(
     task_run_id: Option<Uuid>,
 ) -> TaskSendItem {
     let queue_override = item.queue.map(String::from);
+    let priority_source = OptionSource::of(item.priority.is_some());
     let priority = defaults.priority_of(
         queue_override.as_deref(),
         item.priority.map(|priority| narrow(priority.0)),
@@ -109,8 +110,10 @@ pub(crate) fn task_send_item(
         task_name: task.name.as_str().to_owned(),
         queue_override,
         priority,
+        priority_source,
         max_attempts: defaults.max_attempts,
         retention_class_id,
+        retention_source: OptionSource::of(item.retention.is_some()),
         plain_input: item.input.0,
         due: item.due.0,
         deadline: item.deadline.map(|deadline| deadline.0),
@@ -136,6 +139,7 @@ pub(crate) fn workflow_start_item(
         version: Some(narrow(workflow.version.0)),
         priority_override: item.priority.map(|priority| narrow(priority.0)),
         retention_class_id,
+        retention_source: OptionSource::of(item.retention.is_some()),
         plain_input: item.input.0,
         due: item.due.of_workflow(),
         deadline: item.deadline.0,
@@ -378,11 +382,10 @@ pub(crate) async fn task_rerun(
     let mut rerun = TaskRerunRequest::new(
         request.source.uuid(),
         source.retention_class_id,
-        request.reason.0,
+        request.reason.into_string(),
     );
     rerun.command_id = item_id(ids, request.run.map(|run| run.uuid()), call)?;
     rerun.once = request.key.map(|key| key.0);
-    rerun.declared_run_limit = source.run_limit;
     rerun.trace = request.trace.as_ref().map(task_trace);
     RerunTaskRun::prepare(rerun, source.task_name).map_err(BuildFailure::Refused)
 }
@@ -425,7 +428,7 @@ pub(crate) async fn workflow_rerun(
     let rerun = WorkflowRerunRequest {
         command_id,
         source,
-        operator_reason: request.reason.0,
+        operator_reason: request.reason.into_string(),
         key,
         trace: request.trace.as_ref().map(workflow_trace),
     };
