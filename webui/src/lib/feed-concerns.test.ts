@@ -24,7 +24,7 @@ function topicsOf(kind: FeedEventKind): QueryTopic[] {
     'health',
     'limit-runs',
     'meta',
-    'paused-queues',
+    'fleet',
     'quarantines',
     'recent-tasks',
     'run-limits',

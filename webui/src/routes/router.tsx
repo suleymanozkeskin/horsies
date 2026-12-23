@@ -18,6 +18,7 @@ import { HealthView } from '@/components/views/health-view';
 import { RunLimitsView } from '@/components/views/run-limits-view';
 import { SchedulesView } from '@/components/views/schedules-view';
 import { TasksView } from '@/components/views/tasks-view';
+import { WorkerView } from '@/components/views/worker-view';
 import { WorkersView } from '@/components/views/workers-view';
 import { WorkflowsView } from '@/components/views/workflows-view';
 import { uiConfig } from '@/lib/config';
@@ -68,6 +69,7 @@ export function createPageRouter({ shell, history }: { shell: RouteComponent; hi
       runPage('/schedules', SchedulesView),
       anyRun,
       page('/workers', WorkersView),
+      page('/workers/$workerId', WorkerView),
       page('/health', HealthView),
     ]),
     basepath: uiConfig.basePath,

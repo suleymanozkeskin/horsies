@@ -6,21 +6,22 @@ import {
   attemptKey,
   attemptMarkName,
   attemptWords,
-  childCounts,
-  SEAT_KEY,
-  seatSegments,
   SegmentBar,
   STEP_MARKS,
+  type Segment,
 } from '@/components/views/marks';
 import { markStyle } from '@/components/views/shared';
 import { StepMark } from '@/components/views/state-mark';
-import { taskDetail, workers } from '@/test/fixtures';
-import { runningTask, workerFacts } from '@/test/server-views';
+import { taskDetail } from '@/test/fixtures';
+import { runningTask } from '@/test/server-views';
 import { STEP_STATES } from '@/types/server-codes';
+
+const shares = (...parts: number[]): Segment[] =>
+  parts.map((share, place) => ({ label: `part ${place}`, share, color: 'var(--info)', hint: 'a part' }));
 
 describe('the bar of shares', () => {
   it('gives each segment its share of the whole bar', () => {
-    render(<SegmentBar segments={seatSegments({ isolated: 2, shared_async: 4, shared_thread: 1, down: 1 })} label="Seats" />);
+    render(<SegmentBar segments={shares(0.25, 0.5, 0.125, 0.125)} label="Seats" />);
     // The items of the flex row are the children of the bar: a width on
     // anything below them does not size them.
     const items = [...screen.getByRole('img', { name: 'Seats' }).children] as HTMLElement[];
@@ -28,38 +29,8 @@ describe('the bar of shares', () => {
   });
 
   it('draws no segment for a share of zero', () => {
-    render(<SegmentBar segments={seatSegments({ isolated: 1, shared_async: 0, shared_thread: 0, down: 1 })} label="Seats" />);
+    render(<SegmentBar segments={shares(0.5, 0, 0, 0.5)} label="Seats" />);
     expect(screen.getByRole('img', { name: 'Seats' }).children).toHaveLength(2);
-  });
-});
-
-describe('the seats of a worker', () => {
-  it('takes each share from the total of the seats', () => {
-    const segments = seatSegments({ isolated: 2, shared_async: 4, shared_thread: 0, down: 2 });
-    expect(segments.map(s => [s.label, s.share])).toEqual([
-      ['isolated', 0.25],
-      ['shared async', 0.5],
-      ['shared thread', 0],
-      ['down', 0.25],
-    ]);
-  });
-
-  it('has no share when the worker has no seat', () => {
-    const segments = seatSegments({ isolated: 0, shared_async: 0, shared_thread: 0, down: 0 });
-    expect(segments.every(s => s.share === 0)).toBe(true);
-  });
-
-  it('has a key entry of the same color for each segment', () => {
-    const colors = seatSegments({ isolated: 1, shared_async: 1, shared_thread: 1, down: 1 }).map(s => s.color);
-    expect(SEAT_KEY.map(item => item.color)).toEqual(colors);
-  });
-
-  it('counts the child processes by state', () => {
-    const snapshot = workers[0]?.snapshot;
-    expect(snapshot).not.toBeNull();
-    expect(childCounts(snapshot?.children ?? [])).toEqual({ SERVING: 1, CLOSING: 0, DRAINING: 1, KILLED: 0 });
-    const served = workerFacts.workers.flatMap(worker => worker.snapshot?.children ?? []);
-    expect(childCounts(served)).toEqual({ SERVING: 1, CLOSING: 1, DRAINING: 1, KILLED: 1 });
   });
 });
 

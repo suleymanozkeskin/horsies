@@ -5,11 +5,11 @@ import type { FeedEvent } from '@/types/api';
 
 /** What a kept answer is about: the first part of its query key. */
 export type QueryTopic =
+  | 'fleet'
   | 'health'
   | 'limit-runs'
   | 'meta'
   | 'names'
-  | 'paused-queues'
   | 'quarantines'
   | 'recent-tasks'
   | 'run-limits'
@@ -84,9 +84,9 @@ export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
     case 'workers':
     case 'worker-history':
       return event.kind === 'CHILD_PROCESS_INCIDENT';
-    // The feed has no event for a pause of a queue; the command that pauses it
-    // reads the pauses again.
-    case 'paused-queues':
+    // One reading for all viewers, which the server keeps for some seconds: each
+    // event would read the same answer again.
+    case 'fleet':
     // A name is registered when a worker starts with it, which is no event.
     case 'names':
     case 'meta':

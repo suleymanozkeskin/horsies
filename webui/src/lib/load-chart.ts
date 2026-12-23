@@ -12,6 +12,13 @@ export interface ChartPoint {
   value: number;
 }
 
+/** `load` with a window that starts no earlier than the worker did, so a young
+ * worker fills its chart. `startedAt`: `null` when its start is not known. */
+export function sinceStart(load: WorkerLoad, startedAt: string | null): WorkerLoad {
+  const isYounger = startedAt !== null && instantMs(startedAt) > instantMs(load.from) && instantMs(startedAt) < instantMs(load.until);
+  return isYounger ? { ...load, from: startedAt } : load;
+}
+
 /** The place of a time in the window of `load`, 0 to 100. */
 export function xOf(load: WorkerLoad, epochMs: number): number {
   const fromMs = instantMs(load.from);

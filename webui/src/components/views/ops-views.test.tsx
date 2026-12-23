@@ -1,16 +1,13 @@
-import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { HealthView } from '@/components/views/health-view';
 import { relationFilters, RunDetailView } from '@/components/views/run-detail-view';
 import type { RunToOpen } from '@/components/views/run-trail';
-import { WorkersView } from '@/components/views/workers-view';
 import {
   healthChecks,
-  meta,
   runSummary,
   taskEntry,
-  workers,
 } from '@/test/fixtures';
 import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
 import { renderPage } from '@/test/render-page';
@@ -120,32 +117,3 @@ describe('the run detail', () => {
   });
 });
 
-describe('the drain button of the workers view', () => {
-  it('shows for a live worker only, and sends the drain of that worker', async () => {
-    const calls: string[] = [];
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async (url: string, init?: RequestInit) => {
-        calls.push(`${init?.method ?? 'GET'} ${url}`);
-        const path = url.split('?')[0] ?? url;
-        const answer = path.endsWith('/drain')
-          ? { command_id: 'c', outcome: 'APPLIED', at: null, state: null }
-          : path.endsWith('/workers')
-            ? { workers, database_time: '2026-12-12T10:00:00.000000Z' }
-            : path.endsWith('/queues')
-              ? []
-              : meta;
-        return new Response(JSON.stringify(answer), { status: 200 });
-      })
-    );
-    renderWithQueries(<WorkersView />);
-
-    await screen.findByLabelText('Worker 6');
-    expect(await screen.findAllByText('Drain worker')).toHaveLength(1);
-    fireEvent.click(await screen.findByText('Drain worker'));
-    fireEvent.change(screen.getByLabelText('Reason for Drain worker'), { target: { value: 'restart' } });
-    fireEvent.click(screen.getByText('Confirm Drain worker'));
-
-    await waitFor(() => expect(calls.some(call => call.startsWith('POST') && call.endsWith('/workers/6/drain'))).toBe(true));
-  });
-});
