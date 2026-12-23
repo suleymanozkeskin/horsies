@@ -366,6 +366,37 @@ describe("calls on a run that retention dropped and on a graph run", () => {
     });
   });
 
+  test("each command by a ref of the other form answers the workflow of the run and changes nothing", { timeout: TEST_TIMEOUT_MS }, async () => {
+    await withRuntime("command_form", async (rt) => {
+      const receiver = assertKind(await rt.app.start(RECEIVER, { label: "x" }), "STARTED").run;
+      const graph = assertKind(await rt.app.start(GRAPH, { label: "x" }), "STARTED").run;
+      const asGraph = GraphRunRef.ofId(receiver.id);
+      const asDurable = DurableRunRef.ofId(graph.id);
+      const reason = "by another form";
+      const ending = { runningSteps: "STOP_RUNNING_STEPS", reason } as const;
+
+      const ofTheReceiver = [
+        await rt.app.pause(asGraph, { reason }),
+        await rt.app.resume(asGraph, { reason }),
+        await rt.app.fail(asGraph, ending),
+        await rt.app.cancel(asGraph, ending),
+      ].map(foundBy);
+
+      const ofTheGraph = [
+        await rt.app.pause(asDurable, { reason }),
+        await rt.app.requestEnd(asDurable, { window: Duration.minutes(1), reason }),
+        await rt.app.moveToVersion(asDurable, { version: 2, reason }),
+        await rt.app.cancel(asDurable, ending),
+      ].map(foundBy);
+
+      const found = (name: string): readonly string[] => Array.from({ length: 4 }, () => JSON.stringify({ kind: "WORKFLOW", name }));
+
+      assert.deepEqual(ofTheReceiver, found(RECEIVER_NAME));
+      assert.deepEqual(ofTheGraph, found(GRAPH_NAME));
+      ignore(assertKind(await rt.app.pause(DurableRunRef.ofId(receiver.id), { reason }), "APPLIED"));
+    });
+  });
+
   test("a rerun by a ref of another definition answers the definition of the run", { timeout: TEST_TIMEOUT_MS }, async () => {
     await withRuntime("other_source", async (rt, databaseUrl) => {
       const sent = assertKind(await rt.app.send(ECHO, { label: "x" }), "SENT").run;

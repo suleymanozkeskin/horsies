@@ -36,7 +36,7 @@ use crate::operations::commands::support::{command_record, command_site, issuer_
 use crate::operations::commands::types::{
     CommandApplied, CommandEffect, CommandId, OperatorReason,
 };
-use crate::operations::reads::{check_task_run_target, ExpectedDefinition};
+use crate::operations::reads::{check_task_run_target, ExpectedDefinition, ExpectedForm};
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, NoWaitOperation, OperationFuture,
 };
@@ -56,6 +56,9 @@ pub struct WorkflowCommandFacts {
     /// The definition that the ref of the call names for the run. The
     /// command refuses `RunOfAnotherDefinition` for a run of another one.
     pub expected: ExpectedDefinition,
+    /// The form that the ref names. A run of the other form is a run of another
+    /// definition too, also for a ref made from an id alone.
+    pub form: ExpectedForm,
     pub command_id: CommandId,
     pub reason: OperatorReason,
 }

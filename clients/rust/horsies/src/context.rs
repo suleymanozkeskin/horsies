@@ -225,15 +225,14 @@ impl NoWaitApp {
         run: &W,
         reason: &str,
     ) -> CommandOutcome<NoWaitWorkflowCommandReason> {
-        crate::commands::pause_workflow(&self.runner, run.id(), run.definition_name(), reason).await
+        crate::commands::pause_workflow(&self.runner, run.id(), run.named_workflow(), reason).await
     }
     pub async fn resume<W: WorkflowRef>(
         &self,
         run: &W,
         reason: &str,
     ) -> CommandOutcome<NoWaitWorkflowCommandReason> {
-        crate::commands::resume_workflow(&self.runner, run.id(), run.definition_name(), reason)
-            .await
+        crate::commands::resume_workflow(&self.runner, run.id(), run.named_workflow(), reason).await
     }
     pub async fn unblock<W: WorkflowRef>(
         &self,
@@ -244,7 +243,7 @@ impl NoWaitApp {
         crate::commands::unblock_workflow(
             &self.runner,
             run.id(),
-            run.definition_name(),
+            run.named_workflow(),
             quarantine,
             reason,
         )
@@ -260,7 +259,7 @@ impl NoWaitApp {
         crate::commands::fail_workflow(
             &self.runner,
             run.id(),
-            run.definition_name(),
+            run.named_workflow(),
             running_steps,
             reason,
         )
@@ -273,14 +272,8 @@ impl NoWaitApp {
         window: Duration,
         reason: &str,
     ) -> EndRequestOutcome<NoWaitRequestEndReason> {
-        crate::commands::request_end(
-            &self.runner,
-            run.id(),
-            run.workflow_name_str(),
-            window,
-            reason,
-        )
-        .await
+        crate::commands::request_end(&self.runner, run.id(), run.named_workflow(), window, reason)
+            .await
     }
     pub async fn move_to_version<In, T, E>(
         &self,
@@ -291,7 +284,7 @@ impl NoWaitApp {
         crate::commands::move_to_version(
             &self.runner,
             run.id(),
-            run.workflow_name_str(),
+            run.named_workflow(),
             version,
             reason,
         )

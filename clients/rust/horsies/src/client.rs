@@ -32,7 +32,7 @@ use crate::outcomes::{
     StateWaitAnswer, UnregisterOutcome, VersionMoveOutcome, WaitAnswer, WaitError, WorkerStopped,
 };
 use crate::reasons::*;
-use crate::run_ops::IntoStepAddress;
+use crate::run_ops::{IntoStepAddress, WorkflowOps as _};
 use crate::runs::{
     AttemptFacts, ChangeToken, DurableRunRef, FeedEvent, FeedPosition, FeedStart, Fire,
     HealthReport, HistoryRow, LimitRole, OutputPosition, Page, PageCursor, QuarantineId,
@@ -2494,7 +2494,7 @@ impl Client {
         run: &W,
         reason: &str,
     ) -> CommandOutcome<WorkflowCommandReason> {
-        crate::commands::pause_workflow(&self.runner(), run.id(), run.definition_name(), reason)
+        crate::commands::pause_workflow(&self.runner(), run.id(), run.named_workflow(), reason)
             .await
     }
     pub async fn resume<W: WorkflowRef>(
@@ -2502,7 +2502,7 @@ impl Client {
         run: &W,
         reason: &str,
     ) -> CommandOutcome<WorkflowCommandReason> {
-        crate::commands::resume_workflow(&self.runner(), run.id(), run.definition_name(), reason)
+        crate::commands::resume_workflow(&self.runner(), run.id(), run.named_workflow(), reason)
             .await
     }
     /// Lets a quarantined run go on after its cause is fixed; `quarantine` names the quarantine that the fix answers.
@@ -2515,7 +2515,7 @@ impl Client {
         crate::commands::unblock_workflow(
             &self.runner(),
             run.id(),
-            run.definition_name(),
+            run.named_workflow(),
             quarantine,
             reason,
         )
@@ -2531,7 +2531,7 @@ impl Client {
         crate::commands::fail_workflow(
             &self.runner(),
             run.id(),
-            run.definition_name(),
+            run.named_workflow(),
             running_steps,
             reason,
         )
@@ -2548,7 +2548,7 @@ impl Client {
         crate::commands::request_end(
             &self.runner(),
             run.id(),
-            run.workflow_name_str(),
+            run.named_workflow(),
             window,
             reason,
         )
@@ -2564,7 +2564,7 @@ impl Client {
         crate::commands::move_to_version(
             &self.runner(),
             run.id(),
-            run.workflow_name_str(),
+            run.named_workflow(),
             version,
             reason,
         )
