@@ -14,7 +14,9 @@ use chrono::{DateTime, Utc};
 
 use super::convert::{absence_failure, locate_failure, OnRun};
 use super::WorkflowCommandFacts;
-use crate::broker::workflow_reads::{locate_workflow_run, WorkflowReadOutcome};
+use crate::broker::workflow_reads::{
+    locate_workflow_run, WorkflowReadOutcome, WorkflowRunLocation,
+};
 use crate::client::Connected;
 use crate::operations::commands::support::{issuer_of, no_op_time, open_pools};
 use crate::operations::commands::types::{CommandApplied, CommandEffect};
@@ -35,6 +37,29 @@ pub(super) struct LifecycleRequest<'a> {
     pub action: WorkflowRunCommandAction,
 }
 
+/// The location of the run of a command, which is a run of the definition that the
+/// ref of the call names. One look for the run finds both; the command reads the row
+/// again under its locks.
+///
+/// Errors: the absence of the run, `RunOfAnotherDefinition`, or the failure of the
+/// read. The read writes nothing.
+pub(super) async fn target_of_command(
+    on: &Connected,
+    site: &CallSite,
+    facts: &WorkflowCommandFacts,
+) -> Result<WorkflowRunLocation, Failure> {
+    let checked = check_workflow_run_target(on, site.call, facts.run, &facts.expected).await?;
+    if let Some(location) = checked {
+        return Ok(location);
+    }
+    let pools = open_pools(on, site)?;
+    match locate_workflow_run(pools.main(), on.statement_log(), facts.run.uuid()).await {
+        Ok(WorkflowReadOutcome::Found(location)) => Ok(location),
+        Ok(WorkflowReadOutcome::Absent(reason)) => Err(absence_failure(reason)),
+        Err(error) => Err(locate_failure(error, site)),
+    }
+}
+
 /// Runs the command of `request` and gives its answer.
 ///
 /// The run is found first (a run that is absent is a refusal); the command
@@ -50,14 +75,9 @@ pub(super) async fn run_lifecycle(request: LifecycleRequest<'_>) -> Result<Comma
         facts,
         action,
     } = request;
-    check_workflow_run_target(on, site.call, facts.run, &facts.expected).await?;
+    let target = target_of_command(on, site, facts).await?;
     let pools = open_pools(on, site)?;
     let log = on.statement_log();
-    let target = match locate_workflow_run(pools.main(), log, facts.run.uuid()).await {
-        Ok(WorkflowReadOutcome::Found(location)) => location,
-        Ok(WorkflowReadOutcome::Absent(reason)) => return Err(absence_failure(reason)),
-        Err(error) => return Err(locate_failure(error, site)),
-    };
     let command = WorkflowRunCommand {
         target,
         command_id: facts.command_id.uuid(),

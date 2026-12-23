@@ -97,13 +97,14 @@ async fn read_steps(on: &Connected, op: ReadSteps) -> Result<StepsPage, Failure>
         definition: &op.expected,
         form: op.form,
     };
-    check_workflow_definition(&ctx, call, op.run, expected).await?;
+    let located = check_workflow_definition(&ctx, call, op.run, expected).await?;
+    let class = located.map(|location| location.retention_class_id);
     let range = StepRange::After {
         after: window.after().unwrap_or(0),
         at_most: window.items_to_read(),
     };
     let (pool, log, run) = (ctx.pool(), ctx.log(), op.run.uuid());
-    let read = read_workflow_steps_in_range(pool, log, run, None, range, codec_of(on))
+    let read = read_workflow_steps_in_range(pool, log, run, class, range, codec_of(on))
         .await
         .map_err(|error| read_failure(call, error))?;
     match read {
@@ -230,13 +231,13 @@ async fn read_step(on: &Connected, op: ReadStep) -> Result<PublicWorkflowStep, F
         definition: &op.expected,
         form: op.form,
     };
-    check_workflow_definition(&ctx, call, op.run, expected).await?;
+    let located = check_workflow_definition(&ctx, call, op.run, expected).await?;
     let read = read_workflow_step(
         ctx.pool(),
         ctx.log(),
         op.run.uuid(),
         op.step.selector(),
-        None,
+        located.map(|location| location.retention_class_id),
         codec_of(on),
     )
     .await

@@ -14,7 +14,6 @@ use crate::broker::published_values::read_workflow_published_value;
 use crate::broker::published_values::{
     resolve_task_value_name_id, ReadWorkflowPublishedValueOutcome,
 };
-use crate::broker::workflow_reads::{locate_workflow_run, WorkflowReadOutcome};
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
 use crate::core::history::reads::{TaskPublishedValueRead, TaskReadOutcome};
@@ -23,11 +22,11 @@ use crate::operations::reads::context::{
     codec_of, invalid_call, read_failure, read_site, until_closed, ReadContext,
 };
 use crate::operations::reads::convert::{
-    plain_of_published, published_value_failure, task_absent_failure, workflow_absent_failure,
+    plain_of_published, published_value_failure, task_absent_failure,
 };
 use crate::operations::reads::refusals::{refusal_set, READ_REFUSAL_CODES};
 use crate::operations::reads::target::{
-    check_workflow_definition, task_detail, ExpectedDefinition, ExpectedForm, ExpectedWorkflow,
+    locate_workflow_of_definition, task_detail, ExpectedDefinition, ExpectedForm, ExpectedWorkflow,
 };
 use crate::operations::{
     sealed, CallMode, CallName, CoreOperation, LostReplyRepair, NoWaitOperation, OperationFuture,
@@ -129,15 +128,8 @@ async fn read_workflow_published(
         definition: &op.expected,
         form: op.form,
     };
-    check_workflow_definition(&ctx, call, op.run, expected).await?;
+    let location = locate_workflow_of_definition(&ctx, call, op.run, expected).await?;
     let id = op.run.uuid().to_string();
-    let located = locate_workflow_run(ctx.pool(), ctx.log(), op.run.uuid())
-        .await
-        .map_err(|error| read_failure(call, error))?;
-    let location = match located {
-        WorkflowReadOutcome::Found(location) => location,
-        WorkflowReadOutcome::Absent(reason) => return Err(workflow_absent_failure(reason, &id)),
-    };
     let read = read_workflow_published_value(
         ctx.pool(),
         ctx.log(),
