@@ -1134,7 +1134,8 @@ async fn assert_the_ends_are_events_with_their_causes(
             FeedEvent::WorkflowRun(_)
             | FeedEvent::TaskRun(_)
             | FeedEvent::ChildProcessIncident(_)
-            | FeedEvent::ScheduleFireRefused(_) => None,
+            | FeedEvent::ScheduleFireRefused(_)
+            | FeedEvent::HeldCallRefused(_) => None,
         })
     };
     assert_eq!(
