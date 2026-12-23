@@ -82,7 +82,7 @@ A worker is a `WorkerFacts` or a `WorkerWithoutSnapshot`. A worker that has regi
 | `id`, `profile`, `hostname`, `pid` | Who the worker is. `profile` is the name of the `Worker`. |
 | `state` | `LIVE`, `DRAIN_REQUESTED`, `STOPPED` or `DECLARED_DEAD`. A cleanly stopped worker reads `STOPPED` at once. |
 | `started_at`, `snapshot_at`, `last_beat_at` | The start, the snapshot and the last heartbeat. |
-| `memory_bytes`, `children_memory_bytes`, `cpu_millicores` | Resource use of the process and of its children. `None` where the host gives no value. |
+| `memory_bytes`, `children_memory_bytes`, `cpu_millicores`, `children_cpu_millicores` | Resource use of the process and of its children. `None` where the host gives no value. |
 | `attempts_running`, `attempts_claimed`, `wake_ups_running` | Work that the worker holds. |
 | `seats_total`, `seats_busy`, `seats_down` | All seats, seats with a run, and seats out of service. |
 | `seats_isolated`, `seats_shared_async`, `seats_shared_thread` | The seats by mode. |

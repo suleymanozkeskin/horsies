@@ -109,6 +109,7 @@ pub struct SnapshotFacts {
     pub memory_bytes: Option<i64>,
     pub children_memory_bytes: Option<i64>,
     pub cpu_millicores: Option<i32>,
+    pub children_cpu_millicores: Option<i32>,
     pub attempts_running: u32,
     pub attempts_claimed: u32,
     pub wake_ups_running: u32,
@@ -214,7 +215,7 @@ static READ_WORKER_FACTS: TypedStatement = TypedStatement::new(
     "SELECT \
          w.worker_id, w.booted_at, w.alive_at, w.dead_at, w.stopped_at, w.drain_requested_at, \
          s.snapshot_at, s.worker_started_at, s.memory_bytes, s.children_memory_bytes, s.pid, \
-         s.cpu_millicores, s.attempts_running, s.attempts_claimed, s.wake_ups_running, \
+         s.cpu_millicores, s.children_cpu_millicores, s.attempts_running, s.attempts_claimed, s.wake_ups_running, \
          s.seats_isolated, s.seats_shared_async, s.seats_shared_thread, s.seats_down, \
          s.child_process_count, s.tasks_without_body_count, s.telemetry_state, s.handler_child_state, \
          s.child_pids, s.child_modes, s.child_states, s.child_occupants, s.child_stuck, \
@@ -345,6 +346,8 @@ fn decode_snapshot(
         children_memory_bytes: column(row, statement, "children_memory_bytes")
             .map_err(BrokerError::from)?,
         cpu_millicores: column(row, statement, "cpu_millicores").map_err(BrokerError::from)?,
+        children_cpu_millicores: column(row, statement, "children_cpu_millicores")
+            .map_err(BrokerError::from)?,
         attempts_running: count(row, "attempts_running").map_err(BrokerError::from)?,
         attempts_claimed: count(row, "attempts_claimed").map_err(BrokerError::from)?,
         wake_ups_running: count(row, "wake_ups_running").map_err(BrokerError::from)?,

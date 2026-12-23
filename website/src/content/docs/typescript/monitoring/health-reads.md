@@ -242,7 +242,7 @@ The report has `workers` and `checks`. A worker is `WORKER_FACTS` (a snapshot) o
 | `attemptsRunning`, `attemptsClaimed`, `wakeUpsRunning` | The work of the worker now. |
 | `seatsBusy`, `seatsTotal`, `seatsDown`, `seatsIsolated`, `seatsSharedAsync`, `seatsSharedThread` | The seats of the worker. |
 | `telemetryState` | `OFF`, `BINDING`, `SERVING` or `DOWN`: the state of the metrics endpoint. |
-| `memoryBytes`, `childrenMemoryBytes`, `cpuMillicores` | The memory of the worker process, the memory of its children and its CPU use. Each can be absent. |
+| `memoryBytes`, `childrenMemoryBytes`, `cpuMillicores`, `childrenCpuMillicores` | The memory and the CPU use of the worker process and of its children. Each can be absent. |
 | `queues` | The queues that the worker claims from. |
 | `tasksWithoutBody`, `tasksWithoutBodyCount` | Tasks that the worker released because it holds no body for them, and their count. |
 | `childProcesses`, `childProcessCount` | One entry per child process: `pid`, `mode`, `state` (`SERVING`, `CLOSING`, `DRAINING` or `KILLED_EXIT_NOT_SEEN`), `occupants`, `stuck`, `drain`. `drain` is `NO_DRAIN_CLOCK` or `RUNNING` with `startedAt` and `deadline`: the time at which the worker kills the draining child at the latest. |

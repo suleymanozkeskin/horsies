@@ -15,6 +15,7 @@ struct Snapshot {
     wake_ups_running: i32,
     attempts_claimed: i32,
     memory_bytes: Option<i64>,
+    children_cpu_millicores: Option<i32>,
 }
 
 const IDLE: Snapshot = Snapshot {
@@ -23,6 +24,7 @@ const IDLE: Snapshot = Snapshot {
     wake_ups_running: 0,
     attempts_claimed: 0,
     memory_bytes: None,
+    children_cpu_millicores: None,
 };
 
 /// Writes `snapshots` for the worker `worker_id`, which declares 2 isolated, 8
@@ -33,7 +35,7 @@ async fn insert_snapshots(client: &tokio_postgres::Client, worker_id: i32, snaps
             .execute(
                 "INSERT INTO horsies.horsies_worker_states ( \
                      worker_id, snapshot_at, worker_started_at, memory_bytes, children_memory_bytes, \
-                     pid, cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, \
+                     pid, cpu_millicores, children_cpu_millicores, attempts_running, attempts_claimed, wake_ups_running, \
                      seats_isolated, seats_shared_async, seats_shared_thread, seats_down, \
                      child_process_count, tasks_without_body_count, telemetry_state, \
                      handler_child_state, queue_ids, child_pids, child_modes, child_states, \
@@ -42,7 +44,7 @@ async fn insert_snapshots(client: &tokio_postgres::Client, worker_id: i32, snaps
                  ) VALUES ( \
                      $1, horsies.horsies_now() - make_interval(secs => $2), \
                      horsies.horsies_now() - interval '30 days', $6, NULL, \
-                     9001, NULL, $3, $5, $4, 2, 8, 4, 1, 0, 0, 1, 1, '{}', '{}', '{}', '{}', \
+                     9001, NULL, $7, $3, $5, $4, 2, 8, 4, 1, 0, 0, 1, 1, '{}', '{}', '{}', '{}', \
                      '{}', '{}', '{}', '{}', '{}', 'test-worker-host', NULL \
                  )",
                 &[
@@ -52,6 +54,7 @@ async fn insert_snapshots(client: &tokio_postgres::Client, worker_id: i32, snaps
                     &snapshot.wake_ups_running,
                     &snapshot.attempts_claimed,
                     &snapshot.memory_bytes,
+                    &snapshot.children_cpu_millicores,
                 ],
             )
             .await
@@ -75,12 +78,14 @@ async fn a_bucket_gives_the_most_of_each_number_and_the_mean_of_the_busy_seats()
                 wake_ups_running: 2,
                 attempts_claimed: 1,
                 memory_bytes: Some(700),
+                children_cpu_millicores: Some(1_200),
             },
             Snapshot {
                 age_seconds: 16.0,
                 attempts_running: 1,
                 wake_ups_running: 1,
                 attempts_claimed: 4,
+                children_cpu_millicores: Some(1_900),
                 ..IDLE
             },
             Snapshot {
@@ -108,7 +113,10 @@ async fn a_bucket_gives_the_most_of_each_number_and_the_mean_of_the_busy_seats()
     assert_eq!((busy.seats, busy.seats_down), (14, 1));
     assert_eq!((busy.seats_busy, busy.seats_busy_mean), (5, 3.5));
     assert_eq!((busy.attempts_claimed, busy.memory_bytes), (4, Some(700)));
-    assert_eq!(busy.cpu_millicores, None);
+    assert_eq!(
+        (busy.cpu_millicores, busy.children_cpu_millicores),
+        (None, Some(1_900))
+    );
     let age = load.until - busy.from;
     assert!(
         age > TimeDelta::seconds(15) && age <= TimeDelta::seconds(31),

@@ -1,9 +1,10 @@
-import { screen } from '@testing-library/react';
+import { screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { AppShell } from '@/components/app-shell';
+import { AppShell, UnservedCount } from '@/components/app-shell';
 import { meta } from '@/test/fixtures';
-import { renderWithQueries, stubServer } from '@/test/render';
+import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
+import { fleetNow } from '@/test/server-views';
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -47,5 +48,20 @@ describe('the boot gates of the shell', () => {
     );
     renderWithQueries(<AppShell />);
     expect(await screen.findByText('Not authorized')).toBeTruthy();
+  });
+});
+
+describe('the count on the tab of the workers', () => {
+  it('counts the queues that no worker takes work from', async () => {
+    stubServer({ '/fleet': fleetNow });
+    renderWithQueries(<UnservedCount />);
+    expect((await screen.findByTitle(/^No worker takes the work of/)).textContent).toMatch(/^2unserved queues$/);
+  });
+
+  it('shows nothing while each queue has a worker', async () => {
+    const server = stubServer({ '/fleet': { ...fleetNow, coverage: { kind: 'READ', value: { ...fleetNow.coverage.value, classes: [] } } } });
+    renderWithQueries(<UnservedCount />);
+    await waitFor(() => expect(calledUrls(server)).toHaveLength(1));
+    expect(screen.queryByTitle(/No worker/)).toBeNull();
   });
 });
