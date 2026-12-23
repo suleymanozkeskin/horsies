@@ -418,7 +418,7 @@ horsies holds each input to the declared input type of the task when the node st
 
 ## What a Failing Node Does
 
-A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. A node that waits for `node.ended()` runs only while `completesWhen` can still hold. When a failure makes `completesWhen` impossible, the run enters its ending: no new node starts, horsies asks each running attempt to stop, cancels each waiting step and each open child workflow, and skips every node that has not started. The run then ends `END_JOIN_NOT_MET`. The end rule decides the result of the run.
+A node that ends with a declared error, a failure, a cancel or a deadline does not end the run by itself. It ends. The nodes that wait for it through a join that needs it to complete are skipped. A node that waits for `node.ended()` runs only while `completesWhen` can still hold. When a failure makes `completesWhen` impossible, the run enters its ending: no new node starts, each running attempt finishes and keeps its result, and horsies cancels each waiting step and each open child workflow, and skips every node that has not started. The run then ends `END_JOIN_NOT_MET`. The end rule decides the result of the run.
 
 ## Reading a Run
 

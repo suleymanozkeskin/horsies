@@ -110,7 +110,7 @@ impl Graph for BasketTotals {
 
 - Node methods: `g.task(id, call)`, `g.task_after(id, call, join)`, `g.task_with_end_hooks(id, call, hooks)`, `g.child(id, call)`, `g.child_after(id, call, join)`, `g.child_with_end_hooks(id, call, hooks)`, `g.signal_wait(id, signal.arrival(), until)`, `g.sleep(id, until)`, `g.join(id, join)` and `g.publish_as(&node, VALUE)`. Each `_after` form takes a `waits_for` join. `until` is a `Duration` or an instant.
 - A node without a join runs at once. A node whose join can never hold is skipped. A node deadline is the deadline of its call (`TaskCall::deadline`).
-- `g.end(&node, join)` returns `GraphEnd<Output>`. Every sink node must be in the join (`SINK_NODE_NOT_IN_END_JOIN`). If the join cannot hold, horsies asks each running attempt to stop, cancels each waiting step and each open child workflow, skips every node that has not started, and the run ends `NotCompleted` with `EndJoinNotMet`.
+- `g.end(&node, join)` returns `GraphEnd<Output>`. Every sink node must be in the join (`SINK_NODE_NOT_IN_END_JOIN`). If the join cannot hold, each running attempt finishes and keeps its result, horsies cancels each waiting step and each open child workflow and skips every node that has not started, and the run ends `NotCompleted` with `EndJoinNotMet`.
 
 ## Take a Dependency's Result
 
