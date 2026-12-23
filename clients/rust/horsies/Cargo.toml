@@ -86,7 +86,7 @@ sqlx = { version = "0.9", default-features = false, features = [
 ], optional = true }
 tempfile = { version = "3", optional = true }
 # The same pin as the core's statement layer.
-tokio-postgres = { version = "=0.7.18", features = [
+tokio-postgres = { version = "=0.7.19", features = [
     "with-uuid-1",
     "with-chrono-0_4",
 ], optional = true }
