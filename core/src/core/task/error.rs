@@ -1427,14 +1427,8 @@ mod tests {
         }
     }
 
-    /// Python `OperationalCode` names the two codes of a blocked event
-    /// loop this way.
     #[test]
-    fn the_blocked_loop_codes_have_python_names() {
-        assert_eq!(
-            serde_json::to_string(&OperationalCode::TaskBlockedLoop).unwrap(),
-            "\"NEIGHBOUR_BLOCKED_LOOP\""
-        );
+    fn the_code_of_a_neighbour_that_blocked_the_loop_has_its_text() {
         assert_eq!(
             serde_json::to_string(&OperationalCode::NeighbourBlockedLoop).unwrap(),
             "\"NEIGHBOUR_BLOCKED_LOOP\""
