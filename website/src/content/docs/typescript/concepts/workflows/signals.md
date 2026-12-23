@@ -219,7 +219,7 @@ The sender reads the answer with `app.waitReply(sent, { maxWait })`:
 | `STILL_OPEN` | `maxWait` passed. |
 | `NOT_READ` | The wait could not read. |
 
-A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as a member of `waitFirst` or `waitAll`. List the receiving durable function in `waitsOn`: the body scan does not name it, and `horsies check` does not report a missing entry. A run that waits on a run whose definition is not listed is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+A durable body can wait for the reply of a signal that it sent with `ChangeOf.reply(sent)` as a member of `waitFirst` or `waitAll`. List the receiving durable function in `waitsOn`: `horsies check` refuses the body when the list is empty (`WAIT_TARGETS_NOT_DECLARED`). A run that waits on a run whose definition is not listed is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 
 ## Start or Signal
 

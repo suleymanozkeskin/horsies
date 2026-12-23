@@ -203,7 +203,7 @@ Rules of a durable function:
 
 Wait members: `Signal.arrival({ matchKey })`, `EndRequest.arrival()`, `ChangeOf.end(run)`, `ChangeOf.state(run)`,
 `ChangeOf.published(run, value)`, `ChangeOf.reply(sent)`, and a `Pending` of a started step or a `ChildPending` of a child.
-List in `waitsOn` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` does not report a missing entry: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
+List in `waitsOn` the definition of each run that the body reads (`ctx.state`, `ctx.published`) or watches with `ChangeOf`. `check` refuses a body that does so with an empty `waitsOn` (`WAIT_TARGETS_NOT_DECLARED`). An entry that is missing in a list that is not empty is found at run time: the run is quarantined with `OBSERVED_RUN_NOT_IN_DEFINITIONS`.
 Every `ctx` call that makes a run or sends a signal (`ctx.send`, `ctx.start`, `ctx.signal`, ...) is recorded and returns the same outcome kinds as the app, without the `MAYBE_...` kinds.
 
 ```ts
