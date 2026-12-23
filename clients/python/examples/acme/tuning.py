@@ -120,7 +120,7 @@ CRASH_RETRY_INTERVALS_SECONDS: Final[list[int]] = [3, 10]
 (`PROCESS_LOSS_CODES`). Each task that writes is safe to run again."""
 
 # --- Work envelopes -----------------------------------------------------
-# 2-6 s per node: long enough that RUNNING is catchable in the dashboard.
+# 2-6 s per node: long enough that a run is visible while it is RUNNING.
 
 VALIDATE_ORDER_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=2_000, high_ms=3_500)
 RESERVE_STOCK_WORK: Final[WorkEnvelope] = WorkEnvelope(low_ms=2_000, high_ms=4_000)
