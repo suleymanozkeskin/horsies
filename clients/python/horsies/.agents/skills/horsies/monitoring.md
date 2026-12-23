@@ -89,6 +89,7 @@ def run_text(summary: RunSummary) -> str:
   `quarantined(workflow=, reasons=, before=)`, `not_completed_task_runs(...)`, `not_completed_workflow_runs(...)`,
   `live_task_runs(...)` (claimed, running and cancelling), `children_of(run)`, `steps_of(run)`, `reruns_of(run)`.
 - A `str` name matches every registered version of a definition.
+- A workflow row holds the id of its run and its `form`. Act on it with no read for each run: `DurableRunRef.of_id(row.run)` for `RunForm.DURABLE_FUNCTION`, `GraphRunRef.of_id(row.run)` for `RunForm.GRAPH`, `TaskRunRef.of_id(row.run)` for a task row. These refs leave the values encoded; `definition.ref(row.run)` gives a typed ref.
 - `page_size` is 1 to 1,000. Page with `after=page.next_page` until it is `None`. A bounded scan can give a short or empty page while `next_page` is set: keep paging.
 - Completed task runs are not in the list: read them from the event feed.
 - Pass `before=` from `app.ops.database_time()` to pin a snapshot while you page.

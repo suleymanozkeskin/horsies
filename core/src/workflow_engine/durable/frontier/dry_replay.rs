@@ -284,7 +284,7 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
     };
     let work = WakeUpBodyScope::new(inputs.run.workflow_run_id, no_time, cancel.clone());
     DurableContext {
-        database: ContextDatabase::new(Arc::clone(inputs.pool)),
+        database: ContextDatabase::new(Arc::clone(inputs.pool), None),
         step_pool: super::StepPool::SameAsWakeUp,
         log: inputs.log,
         // No worker rings it: a dry replay has no command.

@@ -247,10 +247,7 @@ impl DurableContext {
             .database
             .for_a_transaction(&WAIT_CHECKOUT, deadline)
             .await?;
-        let mut tx = conn
-            .begin(IsolationLevel::ReadCommitted, deadline)
-            .await
-            .map_err(BrokerError::from)?;
+        let mut tx = conn.begin(IsolationLevel::ReadCommitted, deadline).await?;
         let recorded = self
             .record_new_wait_in_tx(&mut tx, plan, step_seq, deadline)
             .await?;

@@ -249,7 +249,7 @@ impl Task for SyncAccount {
 - A `RunLimit` bounds the open runs under one name. `WhenFull::Wait` queues the run in arrival order (bounded by its deadline).
   `WhenFull::Refuse` gives `NotSent(RunLimitFull)` and writes nothing.
   `per_key(field, key_fn)` limits per text key of the input (`per_key_int` for an integer key). `field` names the input field that the function reads. `per_creating_run()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
-  `.place_reuse_delay(..)` keeps a place taken for at least that time after it was taken. It is not a pause between two runs: for a pause, the body waits at its end.
+  `.place_reuse_delay(..)` is the least time from the start of one run to the start of the next in the same place. It counts from the take of the place, so it is no pause after the end: a run that takes longer than the delay (a batch of variable length) is followed at once. For a gap from end to start, the body sleeps at its end.
 - Change the live bound with `app.limits().set_max_open(name, n, reason)`. See `monitoring.md`.
 
 ## The attempt
