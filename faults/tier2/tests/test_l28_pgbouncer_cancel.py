@@ -54,6 +54,7 @@ from faults.tier2.harness.pgbouncer import (
     wait_pgbouncer_ready,
 )
 from faults.tier2.harness.verdicts import (
+    L28_ACQUIRE_TIMEOUT_S,
     L28PeeredObservation,
     L28SendErrorKind,
     L28UnpeeredObservation,
@@ -325,7 +326,7 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
     """L28-peered: cross-peer PgBouncer cancel -> 57014, 0 rows committed, connection discarded."""
     started = time.monotonic()
     timing = tier2_env.timing
-    bounds = derive_l28_cancel_bounds(timing)
+    bounds = derive_l28_cancel_bounds()
     run_id = tier2_env.new_run_id('l28_peered')
 
     tier2_env.reset_fault_state()
@@ -404,7 +405,7 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
             probe_app = _build_pgbouncer_probe_app(
                 router_port=router_port,
                 session_db_url=tier2_env.producer_proxy_db_url,
-                pool_timeout_seconds=bounds.send_deadline_s,
+                pool_timeout_seconds=L28_ACQUIRE_TIMEOUT_S,
                 application_name=PEERED_PROBE_APP_NAME,
             )
 
@@ -567,7 +568,7 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
 
     duration_s = round(time.monotonic() - started, 2)
     summary = (
-        f'{decision.verdict.value} ({decision.reason}): P={bounds.send_deadline_s}s '
+        f'{decision.verdict.value} ({decision.reason}): P={bounds.send_deadline_s:g}s '
         f'reused={blocked_send_new_connections == 0} cancel_peer2={cancel_packets_routed} '
         f'cleared={lock_waiter_cleared_while_locked} hung={send_timed_out_past_safety} '
         f'elapsed={elapsed_s}s kind={send_error_kind.value} sqlstate={cause_sqlstate} '
@@ -590,7 +591,7 @@ async def test_l28_pgbouncer_cancel_peered(tier2_env: Tier2FaultEnv) -> None:
         precondition=(
             f'Linux Docker host (Docker socket); PgBouncer v1.24.1 transaction mode with [peers] '
             f'(peer_id=1/2, peers=(1,2)), split URLs, deterministic CancelRequest router; '
-            f'profile={timing.name} (P={bounds.send_deadline_s}s)'
+            f'profile={timing.name} (P={bounds.send_deadline_s:g}s)'
         ),
         verdict=decision.verdict,
         calibrated=(timing.name == 'default-bounds'),
@@ -667,7 +668,7 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
     """L28-unpeered: unpeered PgBouncer cancel drop -> OutcomeUnknown within P + E and discard."""
     started = time.monotonic()
     timing = tier2_env.timing
-    bounds = derive_l28_cancel_bounds(timing)
+    bounds = derive_l28_cancel_bounds()
     run_id = tier2_env.new_run_id('l28_unpeered')
 
     tier2_env.reset_fault_state()
@@ -746,7 +747,7 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
             probe_app = _build_pgbouncer_probe_app(
                 router_port=router_port,
                 session_db_url=tier2_env.producer_proxy_db_url,
-                pool_timeout_seconds=bounds.send_deadline_s,
+                pool_timeout_seconds=L28_ACQUIRE_TIMEOUT_S,
                 application_name=UNPEERED_PROBE_APP_NAME,
             )
 
@@ -919,7 +920,7 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
 
     duration_s = round(time.monotonic() - started, 2)
     summary = (
-        f'{decision.verdict.value} ({decision.reason}): P={bounds.send_deadline_s}s '
+        f'{decision.verdict.value} ({decision.reason}): P={bounds.send_deadline_s:g}s '
         f'reused={blocked_send_new_connections == 0} cancel_peer2={cancel_packets_routed} '
         f'persisted={lock_waiter_persisted_after_cancel} hung={send_timed_out_past_safety} '
         f'elapsed={elapsed_s}s kind={send_error_kind.value} cause={cause_class} '
@@ -942,7 +943,7 @@ async def test_l28_pgbouncer_cancel_unpeered(tier2_env: Tier2FaultEnv) -> None:
         precondition=(
             f'Linux Docker host (Docker socket); PgBouncer v1.24.1 transaction mode without peering '
             f'(peer_id=0, peers=()), split URLs, deterministic CancelRequest router; '
-            f'profile={timing.name} (P={bounds.send_deadline_s}s)'
+            f'profile={timing.name} (P={bounds.send_deadline_s:g}s)'
         ),
         verdict=decision.verdict,
         calibrated=(timing.name == 'default-bounds'),

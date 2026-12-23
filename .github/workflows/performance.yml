@@ -21,9 +21,9 @@ env:
 
 jobs:
   harness:
-    # Deferred until crossclient/perf is ported to the v10 Python client: the
-    # harness imports modules of the 0.8 client (horsies.core.models,
-    # horsies.core.app) that no longer exist.
+    # Off until crossclient/perf is ported to the Python client of this
+    # checkout: the harness is written for horsies 0.8.2, its telemetry levels
+    # and its seeded rows included, and the steps below install the checkout.
     if: false
     runs-on: ubuntu-latest
     permissions:

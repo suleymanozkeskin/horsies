@@ -308,7 +308,7 @@ describe("DUR-06 every built-in end of a step body reaches the durable body type
             return;
           }
 
-          runtime.loseNextReply("SEND");
+          runtime.loseReplyUntilGiveUp("SEND");
           const idle = await runtime.runUntilIdle({ maxSteps: 500 });
 
           assert.equal(idle.kind, "OK", JSON.stringify(idle));

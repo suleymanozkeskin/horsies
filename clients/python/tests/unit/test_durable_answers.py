@@ -228,6 +228,7 @@ def test_a_step_that_runs_inside_the_wake_up_names_the_stored_value_limit_that_t
     by_caller = {'kind': 'SENT_BY_CALLER'}
     context = SimpleNamespace(
         workflow_run_id=str(RUN),
+        is_replay_test=False,
         origin=by_caller,
         root_origin=by_caller,
         input_bytes=json.dumps(how).encode(),

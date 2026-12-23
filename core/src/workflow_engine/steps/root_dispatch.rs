@@ -54,7 +54,7 @@ use crate::core::history::identity::key_text::{canonical_key_text, CanonicalKeyT
 use crate::core::history::identity::keys::input_field_limit_key_digest;
 use crate::core::value_codec::{
     decode_stored_bytes, encode_stored_bytes, CodecContext, CodecRole, CodecRoot, ValueCodec,
-    ValueCodecError, ValueCodecRefusalClass,
+    ValueCodecError,
 };
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{
@@ -75,6 +75,7 @@ use crate::workflow_engine::limit_keying::{LimitKeying, TargetRunLimit};
 use crate::workflow_engine::quarantine::{
     DetailProblem, QuarantineDetail, StepCallKind, UnreadableRecord,
 };
+use crate::workflow_engine::value_refusal::ValueRefusal;
 use crate::workflow_engine::wake_up::BegunWakeUp;
 
 /// The payload of the notice that a start owes on a route. No reader uses
@@ -688,31 +689,39 @@ async fn load_bound_cancelled_causes_in(
 enum RootInputRefusal {
     /// The input is above the stored value limit: the step fails.
     TooLarge { actual: usize, limit: usize },
-    /// A stored part of the input does not read, or the codec does not encode
-    /// the input: the run quarantines.
-    Unreadable(QuarantineDetail),
+    /// A stored part of the input, or the input itself, cannot be used.
+    Refused(ValueRefusal),
 }
 
 impl RootInputRefusal {
     /// The refusal that `cause` makes of the input of the step `step_seq`,
     /// which `what` names. Pure.
     fn of(cause: &ArgsMergeError, what: &str, step_seq: i32) -> Self {
+        let input = format!("input for {what} {step_seq}");
+        let unreadable = |cause: &dyn std::fmt::Display| {
+            QuarantineDetail::record_unreadable(
+                UnreadableRecord::StepInput,
+                &format!("failed to assemble {input}: {cause}"),
+            )
+        };
         match cause {
             ArgsMergeError::InputTooLarge { actual, limit } => Self::TooLarge {
                 actual: *actual,
                 limit: *limit,
             },
+            ArgsMergeError::Codec(codec) => {
+                let what = format!("the {input}");
+                Self::Refused(ValueRefusal::of_codec(codec.clone(), what, |_| {
+                    unreadable(cause)
+                }))
+            }
             ArgsMergeError::InvalidCodecHeader { .. }
             | ArgsMergeError::InvalidPlainJson { .. }
             | ArgsMergeError::DuplicateField { .. }
             | ArgsMergeError::ValueBindingNotSucceeded { .. }
             | ArgsMergeError::MissingOutcome { .. }
-            | ArgsMergeError::Codec(_)
             | ArgsMergeError::MalformedEnvelope { .. } => {
-                Self::Unreadable(QuarantineDetail::record_unreadable(
-                    UnreadableRecord::StepInput,
-                    &format!("failed to assemble input for {what} {step_seq}: {cause}"),
-                ))
+                Self::Refused(ValueRefusal::Quarantine(unreadable(cause)))
             }
         }
     }
@@ -747,7 +756,11 @@ async fn assemble_root_input_in(
     );
     let upstream = match upstream {
         Ok(upstream) => upstream,
-        Err(detail) => return Ok(Err(RootInputRefusal::Unreadable(detail))),
+        Err(detail) => {
+            return Ok(Err(RootInputRefusal::Refused(ValueRefusal::Quarantine(
+                detail,
+            ))))
+        }
     };
     let static_input = steps
         .get(&spec.step_seq)
@@ -803,9 +816,7 @@ async fn root_input_in(
     let rank_bound = run.next_ended_rank;
     match assemble_root_input_in(tx, ctx, steps, outcomes, rank_bound, spec).await? {
         Ok(assembled) => Ok(Ok(assembled)),
-        Err(RootInputRefusal::Unreadable(detail)) => {
-            Ok(Err(DispatchStepResult::Quarantine(detail)))
-        }
+        Err(RootInputRefusal::Refused(refusal)) => Ok(Err(DispatchStepResult::Refused(refusal))),
         Err(RootInputRefusal::TooLarge { actual, limit }) => {
             hold_for_its_hooks(ctx, outcomes, step_seq, RefusedStepInput::NotStored);
             let code = BuiltInCode::StepInputRefused;
@@ -824,14 +835,14 @@ async fn root_input_in(
 /// reader of a result decodes it. `None` when the row of the signal is gone.
 ///
 /// Errors: a statement failure returns `Err(BrokerError)`; a payload that does
-/// not decode, or that does not encode as an output, returns the quarantine
-/// `Ok(Err(QuarantineDetail))`.
+/// not decode, or that does not encode as an output, returns its refusal
+/// `Ok(Err(ValueRefusal))`.
 pub(super) async fn signal_output_in(
     tx: &mut Transaction<'_>,
     ctx: &RootStartContext<'_>,
     output_step_seq: i32,
     signal_seq: i64,
-) -> Result<Result<Option<Vec<u8>>, QuarantineDetail>, BrokerError> {
+) -> Result<Result<Option<Vec<u8>>, ValueRefusal>, BrokerError> {
     let payload = load_signal_payload_in(
         tx,
         ctx.log,
@@ -856,15 +867,16 @@ pub(super) async fn signal_output_in(
 /// The output has no other bound than its column: the payload was inside the
 /// stored value limit when its signal was accepted.
 ///
-/// Errors: the quarantine of a payload that does not decode, or of a value
-/// that the codec does not encode for storage. Pure but for the codec.
+/// Errors: the refusal of a payload that does not decode, or of a value that the
+/// codec does not encode for storage. Pure but for the codec.
 fn output_of_payload(
     codec: Option<&dyn ValueCodec>,
     output_step_seq: i32,
     payload: &[u8],
     tree_root: CodecRoot,
-) -> Result<Vec<u8>, QuarantineDetail> {
+) -> Result<Vec<u8>, ValueRefusal> {
     let as_payload = CodecContext::new(CodecRole::SignalPayload, tree_root);
+    let what = || format!("the output of step {output_step_seq}, a signal payload,");
     let plain = match decode_stored_bytes(codec, payload, &as_payload) {
         Ok(plain) => plain,
         Err(ValueCodecError::Erased(_)) => return Ok(payload.to_vec()),
@@ -876,29 +888,22 @@ fn output_of_payload(
             | ValueCodecError::CodecMissingForEncodedValue { .. }
             | ValueCodecError::MalformedHeader { .. }),
         ) => {
-            return Err(QuarantineDetail::record_unreadable(
-                UnreadableRecord::StepOutcome,
-                &format!("the signal payload that is the output of the run: {cause}"),
-            ))
+            return Err(ValueRefusal::of_codec(cause, what(), |cause| {
+                QuarantineDetail::record_unreadable(
+                    UnreadableRecord::StepOutcome,
+                    &format!("the signal payload that is the output of the run: {cause}"),
+                )
+            }))
         }
     };
     let as_output = CodecContext::new(CodecRole::Output, tree_root);
     encode_stored_bytes(codec, &plain, &as_output, None).map_err(|cause| {
-        match cause.refusal_class() {
-            ValueCodecRefusalClass::Deploy(DeployCode::ValueCodecRefused) => {
-                QuarantineDetail::value_refused_by_codec(
-                    output_step_seq,
-                    StepCallKind::GraphNode,
-                    &cause,
-                )
-            }
-            ValueCodecRefusalClass::Deploy(_)
-            | ValueCodecRefusalClass::Erased
-            | ValueCodecRefusalClass::BoundExceeded => QuarantineDetail::record_unreadable(
+        ValueRefusal::of_codec(cause, what(), |cause| {
+            QuarantineDetail::record_unreadable(
                 UnreadableRecord::ValueToStore,
                 &format!("the signal payload as the output of the run: {cause}"),
-            ),
-        }
+            )
+        })
     })
 }
 
@@ -1381,11 +1386,13 @@ async fn fail_deadline_passed_in(
 /// The quarantine of the step `step_seq`, whose start meets the deployment cause
 /// `deploy_code`. Pure.
 fn deployment_problem(step_seq: i32, deploy_code: DeployCode) -> DispatchStepResult {
-    DispatchStepResult::Quarantine(QuarantineDetail::StepStartDeploymentProblem {
-        step_seq,
-        call: StepCallKind::GraphNode,
-        deploy_code,
-    })
+    DispatchStepResult::Refused(ValueRefusal::Quarantine(
+        QuarantineDetail::StepStartDeploymentProblem {
+            step_seq,
+            call: StepCallKind::GraphNode,
+            deploy_code,
+        },
+    ))
 }
 
 /// The limit of a task root, when its task declares one, with the key that
@@ -1469,7 +1476,9 @@ pub(super) async fn prepare_task_root_in(
     match whole_value_task_key(step, step_seq, spec, meta, plain_input.as_deref())? {
         WholeValueKey::Settled => {}
         WholeValueKey::NotLocked => return Ok(DispatchStepResult::StaysReady),
-        WholeValueKey::Refused(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+        WholeValueKey::Refused(detail) => {
+            return Ok(DispatchStepResult::quarantine(detail));
+        }
     }
     let limited = limited_task(meta, spec, steps.get(&step_seq), task_run_id)?;
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
@@ -1479,7 +1488,9 @@ pub(super) async fn prepare_task_root_in(
             let (code, message) = (BuiltInCode::RunLimitFull, "run limit is full (REFUSE)");
             return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, message).await;
         }
-        Arrival::KeyNotStored(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+        Arrival::KeyNotStored(detail) => {
+            return Ok(DispatchStepResult::quarantine(detail));
+        }
     };
     let (run_due_at, resolved_deadline) = step_timing(
         spec.deadline,
@@ -1663,7 +1674,9 @@ pub(super) async fn prepare_child_root_in(
     match whole_value_child_key(step, step_seq, spec, meta, plain_input.as_deref())? {
         WholeValueKey::Settled => {}
         WholeValueKey::NotLocked => return Ok(DispatchStepResult::StaysReady),
-        WholeValueKey::Refused(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+        WholeValueKey::Refused(detail) => {
+            return Ok(DispatchStepResult::quarantine(detail));
+        }
     }
     let limited = limited_child(meta, spec, steps.get(&step_seq), child_run_id)?;
     let placement = match arrive_in(tx, ctx, run, step_seq, limited).await? {
@@ -1674,7 +1687,9 @@ pub(super) async fn prepare_child_root_in(
             let message = "child workflow run limit is full (REFUSE)";
             return refuse_root_in(tx, ctx, run, steps, outcomes, step_seq, code, message).await;
         }
-        Arrival::KeyNotStored(detail) => return Ok(DispatchStepResult::Quarantine(detail)),
+        Arrival::KeyNotStored(detail) => {
+            return Ok(DispatchStepResult::quarantine(detail));
+        }
     };
     let timing = child_timing(
         spec.deadline,
@@ -2082,7 +2097,7 @@ mod tests {
         bytes
     }
 
-    fn output_of(payload: &[u8]) -> Result<Vec<u8>, QuarantineDetail> {
+    fn output_of(payload: &[u8]) -> Result<Vec<u8>, ValueRefusal> {
         let tree_root = CodecRoot::workflow_run(Uuid::from_u128(7));
         output_of_payload(Some(&RoleCodec), 2, payload, tree_root)
     }
@@ -2104,20 +2119,24 @@ mod tests {
     }
 
     #[test]
-    fn a_payload_that_does_not_read_and_an_output_that_the_codec_refuses_are_two_reasons() {
-        match output_of(&stored("OUTPUT:1")) {
-            Err(QuarantineDetail::RecordUnreadable { record, .. }) => {
-                assert_eq!(record, UnreadableRecord::StepOutcome);
+    fn a_codec_that_fails_on_the_payload_or_on_the_output_makes_the_run_due_again() {
+        for payload in ["OUTPUT:1", "SIGNAL_PAYLOAD:\"refused\""] {
+            match output_of(&stored(payload)) {
+                Err(ValueRefusal::CodecFailed(failure)) => {
+                    assert!(failure.what.contains("step 2"), "{failure:?}");
+                }
+                other => panic!("expected a failure of the codec, got {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn a_payload_with_an_unknown_header_quarantines_the_run() {
+        match output_of(b"\x09{}") {
+            Err(ValueRefusal::Quarantine(QuarantineDetail::RecordUnreadable {
+                record, ..
+            })) => assert_eq!(record, UnreadableRecord::StepOutcome),
             other => panic!("expected an unreadable record, got {other:?}"),
         }
-        assert_eq!(
-            output_of(&stored("SIGNAL_PAYLOAD:\"refused\"")),
-            Err(QuarantineDetail::StepStartDeploymentProblem {
-                step_seq: 2,
-                call: StepCallKind::GraphNode,
-                deploy_code: DeployCode::ValueCodecRefused,
-            })
-        );
     }
 }

@@ -147,6 +147,7 @@ class Recorder:
         self.sequence: int = 0
         self.next_call_id: int = 1
         self.definitions: RawValue | None = None
+        self.value_codec: RawValue | None = None
 
     @contextmanager
     def wrap(self) -> Iterator[None]:
@@ -157,6 +158,7 @@ class Recorder:
             async def wrapped(self_app: RawValue, *args: RawValue, **kwargs: RawValue) -> RawValue:
                 if isinstance(self_app, _app_calls.AsyncHorsies):
                     recorder.definitions = getattr(self_app, '_definitions', None)
+                    recorder.value_codec = getattr(self_app, '_value_codec', None)
                 call_id = recorder.next_call_id
                 recorder.next_call_id += 1
                 recorder.sequence += 1
@@ -415,18 +417,28 @@ def _read_ledger(url: str) -> RawRecord:
     }
 
 
-async def _capture_async(scenario_url: str, definitions: RawValue | None, calls: list[RawRecord]) -> RawRecord:
+async def _capture_async(
+    scenario_url: str, definitions: RawValue | None, value_codec: RawValue | None, calls: list[RawRecord],
+) -> RawRecord:
     created = horsies.AsyncHorsies.create(
         definitions if isinstance(definitions, horsies.Definitions) else horsies.Definitions(),
         database=horsies.Database(url=scenario_url),
+        value_codec=value_codec,
     )
     if not isinstance(created, horsies.Ok):
         raise RuntimeError(f'capture app: {created}')
     app = created.value
     try:
         with psycopg.connect(scenario_url, autocommit=True) as connection:
-            workflow_rows = connection.execute('SELECT id, form FROM horsies.horsies_workflow_runs ORDER BY id').fetchall()
-            task_rows = connection.execute('SELECT id FROM horsies.horsies_task_runs ORDER BY id').fetchall()
+            deployed = connection.execute("SELECT to_regclass('horsies.horsies_workflow_runs') IS NOT NULL").fetchone()
+            # A test that deploys nothing leaves a database with no horsies tables, so there are no runs to read.
+            if deployed is not None and deployed[0]:
+                workflow_rows = connection.execute(
+                    'SELECT id, form FROM horsies.horsies_workflow_runs ORDER BY id',
+                ).fetchall()
+                task_rows = connection.execute('SELECT id FROM horsies.horsies_task_runs ORDER BY id').fetchall()
+            else:
+                workflow_rows, task_rows = [], []
         workflow_runs: RawRecord = {}
         for row in workflow_rows:
             run_id = horsies.WorkflowRunId(uuid.UUID(str(row[0])))
@@ -476,7 +488,7 @@ def _capture(nodeid: str, scenario_url: str, recorder: Recorder) -> None:
     target = environment.history_capture_file()
     if not target:
         return
-    raw = asyncio.run(_capture_async(scenario_url, recorder.definitions, recorder.calls))
+    raw = asyncio.run(_capture_async(scenario_url, recorder.definitions, recorder.value_codec, recorder.calls))
     raw['scenario'] = nodeid
     path = Path(target)
     path.parent.mkdir(parents=True, exist_ok=True)

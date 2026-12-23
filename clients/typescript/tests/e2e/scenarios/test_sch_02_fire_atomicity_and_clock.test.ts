@@ -48,6 +48,8 @@ describe("SCH-02 fire atomicity and database-clock due detection", () => {
 
         try {
           await blocker.query("BEGIN");
+          // The holder waits for the next fire for longer than a scenario database lets a transaction stand idle.
+          await blocker.query("SET LOCAL idle_in_transaction_session_timeout = '0'");
           await blocker.query("LOCK TABLE horsies.horsies_schedule_state IN SHARE MODE");
           await harness.waitUntil(
             async () => {

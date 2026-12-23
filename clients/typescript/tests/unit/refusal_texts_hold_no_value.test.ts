@@ -3,7 +3,7 @@
 // the names of the schema and by positions.
 
 import assert from "node:assert/strict";
-import { describe, test } from "bun:test";
+import { describe, test } from "node:test";
 
 import { h } from "../../horsies/src/index.ts";
 import type { Schema } from "../../horsies/src/index.ts";

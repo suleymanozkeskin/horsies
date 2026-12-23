@@ -12,7 +12,9 @@ use horsies::{
     WorkflowRunStatus,
 };
 
-const PSQL: &str = "/Applications/Postgres.app/Contents/Versions/18/bin/psql";
+#[path = "support/psql.rs"]
+mod psql;
+
 const Q: Queue = Queue::new("pause_call_q", 1);
 const DAY: Duration = Duration::from_secs(86_400);
 
@@ -44,7 +46,7 @@ impl ScratchDatabase {
     }
 
     fn statement(&self, sql: &str) {
-        let status = std::process::Command::new(PSQL)
+        let status = psql::psql()
             .args([self.admin_url.as_str(), "-v", "ON_ERROR_STOP=1", "-qc", sql])
             .status()
             .expect("psql starts");

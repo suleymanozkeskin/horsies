@@ -37,6 +37,7 @@ use crate::workflow_engine::graph_runtime::DecodedGraphShape;
 use crate::workflow_engine::join_tree::{collect_unsatisfied_leaf_steps, GraphJoinTree, JoinEval};
 use crate::workflow_engine::quarantine::QuarantineDetail;
 use crate::workflow_engine::run_ending::EnterEndingAnswer;
+use crate::workflow_engine::value_refusal::{CodecFailure, ValueRefusal};
 
 /// The cause code that the end function takes for a run whose own steps ended it: a
 /// run that went through an ending keeps the cause of that ending, and any other
@@ -54,6 +55,9 @@ pub(super) enum SliceDecision {
     /// A node cannot start, or the output does not read: the slice quarantines the
     /// run.
     Quarantine(QuarantineDetail),
+    /// The value codec failed on a value that the slice needs: the run goes on
+    /// after a delay, or when an item reaches its inbox.
+    WaitForCodec(CodecFailure),
     /// The run goes on at once: inbox items, ready nodes or open work of an ending
     /// are left for the next slice.
     GoOn,
@@ -62,6 +66,16 @@ pub(super) enum SliceDecision {
     GoOnAt(DateTime<Utc>),
     /// The run goes on when an item reaches its inbox.
     WaitForInbox,
+}
+
+impl SliceDecision {
+    /// The decision of a slice that met the refused value `refusal`. Pure.
+    pub(super) fn of_refusal(refusal: ValueRefusal) -> Self {
+        match refusal {
+            ValueRefusal::Quarantine(detail) => Self::Quarantine(detail),
+            ValueRefusal::CodecFailed(failure) => Self::WaitForCodec(failure),
+        }
+    }
 }
 
 /// An ending that a slice moves its run to.
@@ -208,7 +222,7 @@ async fn end_of_ended_graph_in(
     let (end, result_or_error) = match evaluate_end_join(ctx.start.shape, &state.steps.rows) {
         JoinEval::Met => match Box::pin(output_of_run_in(tx, ctx, state)).await? {
             Ok(output) => (WorkflowRunState::Completed, output),
-            Err(detail) => return Ok(SliceDecision::Quarantine(detail)),
+            Err(refusal) => return Ok(SliceDecision::of_refusal(refusal)),
         },
         JoinEval::Impossible | JoinEval::Pending => {
             let error = Box::pin(end_rule_failure_in(tx, ctx, state)).await?;
@@ -230,12 +244,12 @@ async fn end_of_ended_graph_in(
 /// and is encoded as an output.
 ///
 /// Errors: a statement failed (outer); a payload that does not read, or does not
-/// encode as an output, answers the quarantine (inner).
+/// encode as an output, answers its refusal (inner).
 async fn output_of_run_in(
     tx: &mut Transaction<'_>,
     ctx: &SliceContext<'_>,
     state: &mut SliceState,
-) -> Result<Result<Option<Vec<u8>>, QuarantineDetail>, BrokerError> {
+) -> Result<Result<Option<Vec<u8>>, ValueRefusal>, BrokerError> {
     let Some(output_node) = ctx.start.shape.policy.output_step_seq else {
         return Ok(Ok(None));
     };

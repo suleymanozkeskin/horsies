@@ -1375,7 +1375,9 @@ CREATE FUNCTION horsies_release_wake_up(
     p_next_due_at timestamptz DEFAULT NULL,
     p_next_route_id integer DEFAULT NULL,
     p_crash_limit smallint DEFAULT NULL,
-    p_keep_crash_count boolean DEFAULT false  -- a clean end that did not reach the code that crashed before
+    p_keep_crash_count boolean DEFAULT false, -- a clean end that did not reach the code that crashed before
+    p_owed_work_waits boolean DEFAULT false   -- what stopped this wake-up stops the work that it left too: a ready step
+                                              -- or an inbox item does not make the run due before p_next_due_at
 ) RETURNS text
 LANGUAGE plpgsql
 SET search_path = horsies, pg_temp
@@ -1756,8 +1758,9 @@ BEGIN
         FROM horsies_claim_routes r
         WHERE r.route_id = v_entry.route_id;
     END IF;
-    -- Work that this wake-up did not do: the next wake-up is due now, whatever timer the caller names.
-    v_owes_wake_up := v_has_inbox OR v_has_ready OR v_has_move;
+    -- Work that this wake-up did not do: the next wake-up is due now, whatever timer the caller names. With
+    -- p_owed_work_waits it waits for that timer: due now, the run would meet the same failure again and again.
+    v_owes_wake_up := (v_has_inbox OR v_has_ready OR v_has_move) AND NOT p_owed_work_waits;
 
     -- A run that is ending (4, or 5 quarantined while ending) has acted on its deadline and end window: a timer
     -- in the past would make its next wake-up due at once, again and again, while its children end.

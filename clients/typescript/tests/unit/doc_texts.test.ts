@@ -6,7 +6,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
-import ts from "../../../../spec/typescript/node_modules/typescript/lib/typescript.js";
+import ts from "@typescript/typescript6";
 import { compareDocTexts, type Difference, docTexts } from "../support/doc_texts.ts";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));

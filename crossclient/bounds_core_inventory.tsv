@@ -88,6 +88,7 @@ clients/typescript/bridge/src/process_core/runtime.rs	RUNTIME_WORKER_THREADS	Non
 clients/typescript/bridge/src/run_work.rs	NEXT_RUN_TOKEN	AtomicU64	AtomicU64::new(1)	no
 clients/typescript/bridge/src/values/boundary.rs	I64_RULE	&str	"an integer from -9223372036854775808 to 9223372036854775807"	no
 clients/typescript/bridge/src/values/boundary.rs	U64_RULE	&str	"an integer from 0 to 18446744073709551615"	no
+core/src/broker/claims/failed_begin.rs	DATA_CORRUPTED	&str	"XX001"	no
 core/src/broker/claims/fresh_rule_walk.rs	FRESH_RULE_PROBE_DEPTH	i16	8	no
 core/src/broker/class_coverage_reads.rs	LIVE_SNAPSHOT_READ_LIMIT	i64	LIVE_SNAPSHOT_ROW_LIMIT as i64 + 1	no
 core/src/broker/class_coverage_reads.rs	LIVE_SNAPSHOT_ROW_LIMIT	usize	20_000	no
@@ -877,12 +878,13 @@ core/src/worker/from_manifest/boot.rs	SPAWNER_STOP_BOUND	Duration	Duration::from
 core/src/worker/from_manifest/feed_sequencer.rs	PASSES_PER_TURN	u32	32	no
 core/src/worker/from_manifest/feed_sequencer.rs	PENDING_READ_INTERVAL	Duration	Duration::from_secs(1)	no
 core/src/worker/from_manifest/seat_notify_probe.rs	WAKES_BUFFERED	usize	64	no
-core/src/worker/from_manifest/site_walk.rs	END_BOUND	Duration	Duration::from_secs(40)	no
+core/src/worker/from_manifest/site_walk.rs	END_BOUND	Duration	Duration::from_secs(60)	no
 core/src/worker/from_manifest/site_walk.rs	HOLD	Duration	Duration::from_millis(700)	no
 core/src/worker/from_manifest/site_walk.rs	RUNS_AT_ONCE	usize	6	no
 core/src/worker/from_manifest/site_walk.rs	SLOW_BY	Duration	Duration::from_secs(3)	no
 core/src/worker/from_manifest/site_walk/refusals.rs	PAUSE_BESIDE_THE_RUN	&[u8]	br#"{"micros":5000000}"#	no
 core/src/worker/from_manifest/site_walk/run.rs	BEGUN	i16	3	no
+core/src/worker/from_manifest/site_walk/run.rs	CLAIM_LEASE	Duration	Duration::from_secs(20)	no
 core/src/worker/from_manifest/site_walk/run.rs	IDLE_WINDOW	Duration	Duration::from_millis(1_500)	no
 core/src/worker/from_manifest/site_walk/run.rs	SETTLE_BOUND	Duration	Duration::from_secs(10)	no
 core/src/worker/from_manifest/site_walk/scenarios.rs	CANCELLED	i16	3	no
@@ -905,7 +907,6 @@ core/src/worker/from_manifest/test_child/parity_app.rs	LEFT_WORK	Duration	Durati
 core/src/worker/from_manifest/test_child/parity_app.rs	ONE_SECOND	Duration	Duration::from_secs(1)	no
 core/src/worker/from_manifest/test_child/parity_app.rs	SIGNAL_WAIT	Duration	Duration::from_secs(3_600)	no
 core/src/worker/from_manifest/test_child/walk_bodies.rs	ONE_HOUR	Duration	Duration::from_secs(3_600)	no
-core/src/worker/from_manifest/test_child/walk_bodies.rs	PAUSE_PAST_THE_STOP	&[u8]	br#"{"micros":60000000}"#	no
 core/src/worker/from_manifest/test_child/walk_bodies.rs	SHORT_SLEEP	Duration	Duration::from_millis(300)	no
 core/src/worker/locked_runs.rs	FIRST_DELAY	Duration	Duration::from_secs(1)	no
 core/src/worker/locked_runs.rs	LONGEST_DELAY	Duration	Duration::from_secs(30)	no

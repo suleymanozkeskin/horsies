@@ -1546,7 +1546,10 @@ async def test_l49_above_budget(tier2_env: Tier2FaultEnv) -> None:
         )
         proxies_repointed_verified = prod_rep and work_rep
 
-        rec_timeout_s = max(TASK_COMPLETE_TIMEOUT_S, timing.death_span_s + timing.check_interval_s + RECOVERY_WAIT_EXTRA_S)
+        rec_timeout_s = max(
+            TASK_COMPLETE_TIMEOUT_S,
+            timing.lost_attempt_end_span_s + timing.check_interval_s + RECOVERY_WAIT_EXTRA_S,
+        )
         for tid, _, _ in staged:
             detail = await wait_task_detail(prod_app, tid, timeout_s=rec_timeout_s)
             if len(detail.attempts) == 1:
@@ -1881,7 +1884,7 @@ async def test_l49_past_span(tier2_env: Tier2FaultEnv) -> None:
 
         rec_timeout_s = max(
             TASK_COMPLETE_TIMEOUT_S,
-            timing.death_span_s + timing.check_interval_s + RECOVERY_WAIT_EXTRA_S,
+            timing.lost_attempt_end_span_s + timing.check_interval_s + RECOVERY_WAIT_EXTRA_S,
         )
         for tid, _, _ in cut_targets:
             detail = await wait_task_detail(prod_app, tid, timeout_s=rec_timeout_s)
