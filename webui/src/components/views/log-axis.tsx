@@ -11,11 +11,12 @@ import { formatAxisTick } from '@/lib/format-duration';
 export const TRACK = 'relative mr-16 block';
 
 /** The axis of the bars under it. `what`: what a bar is, for its tooltip. A
- * `narrow` axis labels every second line, so that the labels do not touch. */
-export function LogAxis({ domain, what, narrow = false }: { domain: LogDomain; what: string; narrow?: boolean }): ReactNode {
+ * `narrow` axis labels every second line, so that the labels do not touch. A
+ * `flush` axis fills its place: its bars have no time after them. */
+export function LogAxis({ domain, what, narrow = false, flush = false }: { domain: LogDomain; what: string; narrow?: boolean; flush?: boolean }): ReactNode {
   return (
     <Hint text={`${what} The axis is a log scale: each labeled line is far more than one step from the line before it.`}>
-      <span className={`${TRACK} h-6`} data-axis="duration">
+      <span className={`${flush ? 'relative block' : TRACK} h-6`} data-axis="duration">
         {logMinorTicks(domain).map(ms => (
           <span
             key={ms}

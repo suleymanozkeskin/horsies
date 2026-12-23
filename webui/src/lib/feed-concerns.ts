@@ -8,6 +8,7 @@ export type QueryTopic =
   | 'health'
   | 'limit-runs'
   | 'meta'
+  | 'names'
   | 'paused-queues'
   | 'quarantines'
   | 'recent-tasks'
@@ -20,6 +21,7 @@ export type QueryTopic =
   | 'worker-history'
   | 'workers'
   | 'workflow'
+  | 'workflow-timing'
   | 'workflows';
 
 /** The key of a kept answer: its topic, then its run id or its filters. */
@@ -44,6 +46,7 @@ export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
   switch (topic) {
     case 'task':
     case 'workflow':
+    case 'workflow-timing':
     case 'run-related':
       return names(event, detail);
     case 'tasks':
@@ -79,6 +82,8 @@ export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
     // The feed has no event for a pause of a queue; the command that pauses it
     // reads the pauses again.
     case 'paused-queues':
+    // A name is registered when a worker starts with it, which is no event.
+    case 'names':
     case 'meta':
       return false;
   }
