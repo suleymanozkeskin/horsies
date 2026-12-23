@@ -38,8 +38,13 @@ SELECT r.state, r.intended_end, r.ending_task_policy, \
                  AND c.workflow_version_id = \
                      coalesce(r.pending_version_id, r.workflow_version_id) \
                  AND c.queue_id = v.wake_up_queue_id \
-                 AND c.execution_mode = CASE WHEN r.wake_up_placement = 2 THEN 1 \
-                                             ELSE v.execution_mode END) AS on_its_route, \
+                 AND c.execution_mode = \
+                     CASE WHEN r.state IN (3, 4, 5, 6) \
+                               OR EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox i \
+                                          WHERE i.workflow_run_id = r.id AND i.kind = 4 \
+                                            AND i.command IN (3, 5)) THEN v.execution_mode \
+                          WHEN r.wake_up_placement = 2 THEN 1 \
+                          ELSE v.execution_mode END) AS on_its_route, \
        s.kind AS step_kind, a.state AS attempt_state, \
        a.due_at <= horsies.horsies_now() AS attempt_is_due, \
        s.due_at <= horsies.horsies_now() AS its_time_has_come, \
