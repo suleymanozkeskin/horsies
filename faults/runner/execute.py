@@ -41,6 +41,12 @@ TS_BUN_TEST_TIMEOUT_MS: Final = 600_000
 """The time that `bun test` gives one test (its default is 5 s: a test of a call that waits for `give_up_after` needs more). Below
 the 1800 s of a whole entry."""
 HARNESS_EXEC_TIMEOUT_S: Final = 2400
+PYTEST_EXIT_TESTS_FAILED: Final = 1
+"""The exit code of a pytest run that ran its tests and had at least one failure (2 to 5 name other ends)."""
+PASSING_VERDICTS: Final = frozenset({Verdict.GREEN, Verdict.AMBER})
+
+type RowOutcome = tuple[Verdict, float, str, str | None]
+"""The verdict, the duration in seconds, the summary and the documentation reference of one row."""
 
 _CARGO_RESULT_RE: Final = re.compile(
     r'test result:\s+(ok|FAILED)\.\s+(\d+)\s+passed;\s+(\d+)\s+failed;\s+(\d+)\s+ignored',
@@ -522,6 +528,52 @@ def parse_harness_report_rows(
     return parsed
 
 
+def parse_failed_row_tests(payload: Mapping[str, object]) -> dict[str, str]:
+    """``row_id -> "phase: reason"`` of each row whose own test failed in pytest. Pure."""
+    failed: dict[str, str] = {}
+    entries = payload.get('failed_tests')
+    if not isinstance(entries, list):
+        return failed
+    for entry in entries:
+        if not isinstance(entry, Mapping):
+            continue
+        cause = f'{entry.get("phase")}: {entry.get("reason")}'
+        row = str(entry.get('row', ''))
+        failed[row] = f'{failed[row]}; {cause}' if row in failed else cause
+    return failed
+
+
+def rows_after_exit(
+    outcomes: Mapping[str, RowOutcome],
+    failed_tests: Mapping[str, str],
+    *,
+    exit_code: int,
+    exit_note: str,
+) -> dict[str, RowOutcome]:
+    """Take a passing verdict away from each row that the exit code of the test run puts in doubt. Pure.
+
+    - Exit 0: no row is in doubt.
+    - Exit 1 (tests failed) with failed tests named in the report: the rows of those tests are in doubt.
+    - Any other exit code, or exit 1 that no named test explains: every row is in doubt.
+
+    A row in doubt with a passing verdict becomes ``INCONCLUSIVE``. A row that did not pass keeps its verdict.
+    """
+    if exit_code == 0:
+        return dict(outcomes)
+    doubts: Mapping[str, str] = (
+        {row: f'its test failed in {cause}' for row, cause in failed_tests.items()}
+        if exit_code == PYTEST_EXIT_TESTS_FAILED and failed_tests
+        else dict.fromkeys(outcomes, exit_note)
+    )
+    settled: dict[str, RowOutcome] = {}
+    for row, (verdict, duration_s, summary, doc_ref) in outcomes.items():
+        if row in doubts and verdict in PASSING_VERDICTS:
+            settled[row] = (Verdict.INCONCLUSIVE, duration_s, f'{summary} | {doubts[row]}', doc_ref)
+        else:
+            settled[row] = (verdict, duration_s, summary, doc_ref)
+    return settled
+
+
 def _harness_row_pytest_targets(
     row_markers: Mapping[str, set[str]],
     unique_rows: Sequence[str],
@@ -668,7 +720,17 @@ def _run_harness_rows_batch(
             if report_json.is_file():
                 data = json.loads(report_json.read_text(encoding='utf-8'))
                 if isinstance(data, dict):
-                    outcomes.update(parse_harness_report_rows(data))
+                    outcomes.update(
+                        rows_after_exit(
+                            parse_harness_report_rows(data),
+                            parse_failed_row_tests(data),
+                            exit_code=run_proc.returncode,
+                            exit_note=(
+                                f'harness runner exited {run_proc.returncode}: '
+                                f'{_tail(run_proc.stdout + run_proc.stderr)}'
+                            ),
+                        ),
+                    )
             elif run_proc.returncode != 0:
                 setup_error = f'harness runner exited {run_proc.returncode} with no report.json: {_tail(run_proc.stdout + run_proc.stderr)}'
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError) as exc:
@@ -892,12 +954,19 @@ def _run_tier2_harness_rows_batch(
             report_json = host_out_dir / 'report.json'
             if report_json.is_file():
                 data = json.loads(report_json.read_text(encoding='utf-8'))
-                if isinstance(data, dict):
-                    outcomes.update(parse_harness_report_rows(data))
                 if run_proc.returncode != 0:
                     runner_error = (
                         f'tier2 harness runner exited {run_proc.returncode}: '
                         f'{_tail(run_proc.stdout + run_proc.stderr)}'
+                    )
+                if isinstance(data, dict):
+                    outcomes.update(
+                        rows_after_exit(
+                            parse_harness_report_rows(data),
+                            parse_failed_row_tests(data),
+                            exit_code=run_proc.returncode,
+                            exit_note=runner_error or '',
+                        ),
                     )
             elif run_proc.returncode != 0:
                 setup_error = (
@@ -930,18 +999,9 @@ def _run_tier2_harness_rows_batch(
         if row_id not in outcomes:
             reason = setup_error or runner_error or 'row produced no record in tier2 harness report.json'
             outcomes[row_id] = (Verdict.SETUP_FAILED, elapsed, reason, None)
-        else:
+        elif teardown_error is not None:
             verdict, dur, summary, doc_ref = outcomes[row_id]
-            extra_notes = [msg for msg in (runner_error, teardown_error) if msg]
-            if extra_notes:
-                combined = f'{summary} | {"; ".join(extra_notes)}'
-                # Do not silently pass a GREEN row when pytest/teardown exited non-zero.
-                next_verdict = (
-                    Verdict.INCONCLUSIVE
-                    if (verdict is Verdict.GREEN and runner_error is not None)
-                    else verdict
-                )
-                outcomes[row_id] = (next_verdict, dur, combined, doc_ref)
+            outcomes[row_id] = (verdict, dur, f'{summary} | {teardown_error}', doc_ref)
     return outcomes
 
 
