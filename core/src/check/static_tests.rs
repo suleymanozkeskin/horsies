@@ -3574,8 +3574,8 @@ fn refused_queues_or_database_settings_do_not_hide_a_worker_problem() {
     );
 }
 
-/// A worker name is a free text that the state of the worker can store: 1 to 255
-/// bytes with no U+0000. The check refuses each other one, as the start does.
+/// A worker name is a free text of 1 to 255 bytes with no control character: it
+/// goes into log lines, pages and metric labels. The check refuses each other one, as the start does.
 #[test]
 fn a_worker_name_that_the_worker_start_refuses_is_a_problem_of_the_worker() {
     let longest = "w".repeat(255);
@@ -3584,6 +3584,10 @@ fn a_worker_name_that_the_worker_start_refuses_is_a_problem_of_the_worker() {
         ("", CheckProblemCode::NameInvalid),
         (too_long.as_str(), CheckProblemCode::NameInvalid),
         ("a\0b", CheckProblemCode::NameTextInvalid),
+        ("a\nb", CheckProblemCode::NameTextInvalid),
+        ("a\u{1b}[31mb", CheckProblemCode::NameTextInvalid),
+        ("a\u{7f}b", CheckProblemCode::NameTextInvalid),
+        ("a\u{85}b", CheckProblemCode::NameTextInvalid),
     ] {
         let mut fixture = Fixture::clean();
         fixture.worker.name = name.to_owned();
@@ -3617,7 +3621,7 @@ fn a_refused_worker_name_is_at_the_site_of_the_worker_beside_its_other_problems(
         panic!("two problems: {:?}", invalid.problems);
     };
     assert_eq!(buffer.code, CheckProblemCode::ValueOutOfBound);
-    assert_eq!(name.code, CheckProblemCode::NameTextInvalid);
+    assert_eq!(name.code, CheckProblemCode::NameInvalid);
     assert_eq!(name.location, site.location());
     assert!(
         name.detail.as_str().ends_with("the name is \"\""),

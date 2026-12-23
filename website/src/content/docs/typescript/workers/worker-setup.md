@@ -147,7 +147,7 @@ FROM A WORKFLOW
 
 | Field | Meaning |
 |-------|---------|
-| `name` | The name of the worker. Required. It is a free text of 1 to 255 bytes. `Horsies.create` refuses another length with `NAME_INVALID` and another character with `NAME_TEXT_INVALID`. |
+| `name` | The name of the worker. Required. It is a free text of 1 to 255 bytes with no control character, such as a line feed. `Horsies.create` refuses another length with `NAME_INVALID` and a control character with `NAME_TEXT_INVALID`. |
 | `sharedAsync` | A group of shared child processes with async seats. |
 | `sharedThread` | A group of shared child processes with thread seats. It serves `execution: "SHARED_THREAD"` tasks. See [Execution Modes](/horsies/typescript/workers/thread-seats/). |
 | `isolated` | A group of isolated child processes. |

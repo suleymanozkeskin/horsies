@@ -380,13 +380,13 @@ async fn a_wire_rerun_with_a_reason_above_its_bound_is_refused_on_the_reason() {
 /// PostgreSQL stores no U+0000 in a text, so the call is refused before a
 /// statement meets it.
 #[tokio::test]
-async fn a_wire_rerun_with_a_nul_in_its_reason_is_refused_as_a_malformed_reason() {
+async fn a_wire_rerun_with_a_nul_in_its_reason_is_refused_on_the_reason() {
     let fixture = TaskSendFixture::new().await;
     let client = client_on(fixture.pool.url());
     let mut args = rerun_args(failed_task_run(&fixture).await);
     args["reason"] = json!("import failed: \u{0}");
     let record = refused(call(&client, "rerun_task_run", args, &[]).await);
-    assert_refused(&record, "InvalidCall", "TEXT_FORM_MALFORMED", "reason");
+    assert_refused(&record, "InvalidCall", "TEXT_HAS_NUL", "reason");
 }
 
 #[tokio::test]

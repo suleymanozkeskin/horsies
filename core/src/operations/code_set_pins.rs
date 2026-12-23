@@ -652,7 +652,9 @@ fn a_refusal_list_has_every_transient_and_every_deployment_code_or_none() {
 
 /// A repeat applies the lost call now when its first copy did not commit, so
 /// it can answer each refusal of the call. A rerun is the one call whose
-/// arguments the core checks in its first copy only.
+/// arguments the core checks in its first copy only. A passing fault is no
+/// refusal of a repeat: its first copy can have written, so it answers its Maybe
+/// outcome.
 #[test]
 fn a_repeat_lists_the_reasons_of_the_call_that_it_repeats() {
     let repeated = [
@@ -669,6 +671,7 @@ fn a_repeat_lists_the_reasons_of_the_call_that_it_repeats() {
         if call.starts_with("app.rerun") {
             let _ = expected.remove("INVALID_CALL");
         }
+        let _ = expected.remove("TRANSIENT_ERROR");
         let _ = expected.insert("REPEAT_REFUSED_FIRST_CALL_NOT_COMMITTED");
         let _ = expected.insert("OUTCOME_UNKNOWABLE");
         assert_eq!(

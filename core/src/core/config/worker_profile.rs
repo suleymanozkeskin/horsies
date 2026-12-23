@@ -1066,11 +1066,11 @@ fn profile_error(message: String, notes: &[String], help: String) -> HorsiesErro
 }
 
 /// Whether `name` names a worker profile: a free text of 1 to
-/// [`PROFILE_NAME_MAX_BYTES`] bytes with no character U+0000, which no
-/// PostgreSQL text holds. The CHECK `horsies_worker_states_names` holds the
-/// same rule. Pure.
+/// [`PROFILE_NAME_MAX_BYTES`] bytes with no control character (the Unicode
+/// category Cc, which has U+0000). The name goes into log lines, pages and metric
+/// labels as it is. The CHECK `horsies_worker_states_names` holds the length. Pure.
 pub fn is_valid_profile_name(name: &str) -> bool {
-    (1..=PROFILE_NAME_MAX_BYTES).contains(&name.len()) && !name.contains('\0')
+    (1..=PROFILE_NAME_MAX_BYTES).contains(&name.len()) && !name.chars().any(char::is_control)
 }
 
 /// Refuses a name that is no profile name ([`is_valid_profile_name`]).
@@ -1080,7 +1080,7 @@ fn profile_name_error(name: &str) -> Option<HorsiesError> {
         false => Some(profile_error(
             format!("{}: the profile name is not valid", profile_path(name)),
             &[format!(
-                "a name has 1 to {PROFILE_NAME_MAX_BYTES} bytes and no character U+0000"
+                "a name has 1 to {PROFILE_NAME_MAX_BYTES} bytes and no control character"
             )],
             "rename the profile, for example to \"default\" or \"batch-high-memory\"".to_owned(),
         )),
@@ -2122,7 +2122,7 @@ mod tests {
     #[test]
     fn a_name_that_the_worker_state_cannot_store_is_refused_and_every_other_text_is_a_name() {
         let too_long = "x".repeat(PROFILE_NAME_MAX_BYTES + 1);
-        for name in ["", "a\0b", too_long.as_str()] {
+        for name in ["", "a\0b", "a\nb", "a\u{85}b", too_long.as_str()] {
             let refusal = only_refusal(profile_set_shape_errors(&named(&[(
                 name,
                 isolated_profile(1),
