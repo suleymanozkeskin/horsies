@@ -5264,7 +5264,10 @@ export type CheckProblemCode =
   | "SCHEDULE_LIMIT_KEY_INVALID"
   | "WAIT_TARGETS_NOT_DECLARED"
   | "NAME_TEXT_INVALID"
-  | "ERROR_DATA_MEMBER_RESERVED";
+  | "ERROR_DATA_MEMBER_RESERVED"
+  | "ENDED_NODE_REQUIRED_BY_END_JOIN"
+  | "WAIT_TARGET_NOT_NAMED"
+  | "STOP_REQUEST_NOT_READ";
 
 /** What a problem or a finding of `Horsies.create`, `check` or `ops.checkLive` is about (a task, a workflow version, a
  * schedule, a queue, a run limit, a setting), as the core writes it: `task charge`, `workflow order version 2`,

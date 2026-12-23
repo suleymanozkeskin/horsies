@@ -30,7 +30,7 @@ const fn rule(
 }
 
 /// The rules, grouped by kind of mistake.
-pub const RULES: [Rule; 37] = [
+pub const RULES: [Rule; 39] = [
     rule(
         "NODE_VALUE_USED_OUTSIDE_INPUT",
         "The builder of a graph uses the value of a node as a plain value instead of placing it in the input of a node.",
@@ -278,8 +278,8 @@ pub const RULES: [Rule; 37] = [
     ),
     rule(
         "WAIT_TARGETS_NOT_DECLARED",
-        "A durable body has an unnameable step or child call, an unreadable body, or passes its context on, without declaring its possible targets in waits_on.",
-        Replace("name every step or child target directly at the call site, or declare the possible targets in waits_on"),
+        "A durable body or a graph builder has an unnameable step, child or node target, an unreadable body, or passes its context or its builder on, without declaring its possible targets in waits_on.",
+        Replace("name every step, child or node target directly at the call site, or declare the possible targets in waits_on"),
         NoFloorList,
         Clients::All,
     ),
@@ -289,5 +289,19 @@ pub const RULES: [Rule; 37] = [
         Replace("rename the member: `kind` holds the code of the error"),
         NoFloorList,
         Clients::Only(&[Language::TypeScript]),
+    ),
+    rule(
+        "WAIT_TARGET_NOT_NAMED",
+        "A durable body or a graph builder declares waits_on and has a call whose step, child or node target the scan cannot name. `check` names each such call, and this finding does not refuse the app.",
+        Replace("name the target directly at the call site, or make sure that waits_on lists every target that the call can have"),
+        NoFloorList,
+        Clients::All,
+    ),
+    rule(
+        "STOP_REQUEST_NOT_READ",
+        "A task leaves a stop request to its body, and the scan finds no call of the stop request in the body. The body can give its attempt to code that the scan does not read, so this finding does not refuse the app.",
+        Replace("ask the attempt for its stop request in the loop of the body, and end when it gives one"),
+        NoFloorList,
+        Clients::All,
     ),
 ];

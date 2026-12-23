@@ -2135,6 +2135,15 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::OnStopRequestOnSharedTask => {
             horsies_core::check::CheckProblemCode::OnStopRequestOnSharedTask
         }
+        CheckProblemCode::EndedNodeRequiredByEndJoin => {
+            horsies_core::check::CheckProblemCode::EndedNodeRequiredByEndJoin
+        }
+        CheckProblemCode::WaitTargetNotNamed => {
+            horsies_core::check::CheckProblemCode::WaitTargetNotNamed
+        }
+        CheckProblemCode::StopRequestNotRead => {
+            horsies_core::check::CheckProblemCode::StopRequestNotRead
+        }
     }
 }
 
@@ -2551,6 +2560,15 @@ pub(crate) fn check_problem_code_of_core(
             Some(CheckProblemCode::OnStopRequestOnSharedTask)
         }
         horsies_core::check::CheckProblemCode::ErrorDataMemberReserved => None,
+        horsies_core::check::CheckProblemCode::EndedNodeRequiredByEndJoin => {
+            Some(CheckProblemCode::EndedNodeRequiredByEndJoin)
+        }
+        horsies_core::check::CheckProblemCode::WaitTargetNotNamed => {
+            Some(CheckProblemCode::WaitTargetNotNamed)
+        }
+        horsies_core::check::CheckProblemCode::StopRequestNotRead => {
+            Some(CheckProblemCode::StopRequestNotRead)
+        }
     }
 }
 

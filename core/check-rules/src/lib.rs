@@ -159,7 +159,7 @@ mod tests {
         let before = codes.len();
         codes.dedup();
         assert_eq!(codes.len(), before);
-        assert_eq!(before, 35);
+        assert_eq!(before, 39);
     }
 
     #[test]
