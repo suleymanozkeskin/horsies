@@ -238,6 +238,9 @@ def _build(
         workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
         shutdown_wait_limit=timedelta(seconds=10),
     )
+    if not with_scheduler:
+        # A worker of definitions with a schedule runs the scheduler.
+        definitions = horsies.Definitions(tasks=definitions._tasks, workflows=definitions._workflows)
     created = horsies.AsyncHorsies.create(
         definitions,
         database=horsies.Database(url=environment.app_database_url()),
