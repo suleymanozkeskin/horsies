@@ -395,18 +395,18 @@ async fn a_wire_signal_or_start_with_no_dedup_key_is_a_defect_and_writes_nothing
     let h = harness().await;
     let mut item = workflow_item(slot(0, 2));
     item["key"] = key("order-78");
-    for dedup_key in [Value::Null, json!({})] {
-        let mut signal = signal(slot(2, 4));
-        if dedup_key.is_null() {
-            signal["dedup_key"] = Value::Null;
-        }
+    let absent = signal(slot(2, 4));
+    let mut null = absent.clone();
+    null["dedup_key"] = Value::Null;
+    for signal in [absent, null] {
+        let case = signal.to_string();
         let args = json!({ "workflow": workflow(DURABLE), "item": item, "signal": signal });
         let client = client_on(h.db.url());
         let refused = tokio::spawn(async move {
             call(&client, "signal_or_start_workflow", args, b"{}\"go\"").await
         })
         .await;
-        assert!(refused.is_err_and(|error| error.is_panic()), "{dedup_key}");
+        assert!(refused.is_err_and(|error| error.is_panic()), "{case}");
     }
     let runs: i64 = crate::test_support::connect(h.db.url())
         .await
