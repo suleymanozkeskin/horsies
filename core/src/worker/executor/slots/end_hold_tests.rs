@@ -26,15 +26,16 @@ use crate::worker::executor::protocol::ProcessId;
 use crate::worker::finalize_batch::{
     EndBatch, EndBatchWriteError, EndBatchWriter, FinalizeBatcher,
 };
-use crate::worker::held_ends::{held_bytes_of, test_held_ends_on, HeldEnds};
+use crate::worker::held_ends::{held_bytes_of, test_held_ends_on, EndSubject, HeldEnds};
 use crate::worker::liveness::{EndPathStopSeen, LivenessState};
 use crate::worker::reconnect_flush::LockRegains;
 
-/// The counts of the store at one step: attempts handed over, ends held,
-/// bytes held.
+/// The counts of the store at one step: attempts handed over, ends in transit to
+/// their writer, ends held, bytes held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Step {
     handed_over: usize,
+    in_transit: usize,
     held: usize,
     held_bytes: u64,
 }
@@ -43,6 +44,7 @@ fn step_of(ends: &HeldEnds) -> Step {
     let (held, held_bytes) = ends.held();
     Step {
         handed_over: ends.handed_over(),
+        in_transit: ends.in_transit(),
         held,
         held_bytes: held_bytes.size_bytes(),
     }
@@ -165,6 +167,7 @@ async fn the_write_of_an_end_holds_it_with_the_bytes_of_its_item_until_the_write
         write.steps(),
         vec![Step {
             handed_over: 0,
+            in_transit: 0,
             held: 1,
             held_bytes: needed.size_bytes(),
         }]
@@ -216,9 +219,9 @@ async fn an_end_that_writes_nothing_is_not_held() {
 
 /// The order of the hand-over: the attempt takes its hand-over when its
 /// child takes the run; the slot sends the end and the end is in transit;
-/// the writer holds the end while the hand-over still counts; the hold ends
-/// with the write; the hand-over drops after it. At no step after the child
-/// took the run is the attempt out of the store.
+/// the writer holds the end, so it is in transit no more, while the hand-over
+/// still counts; the hold ends with the write; the hand-over drops after it. At
+/// no step after the child took the run is the attempt out of the store.
 #[tokio::test]
 async fn an_attempt_counts_in_flight_from_its_dispatch_to_the_end_of_its_write() {
     let write = NotingWrite::new();
@@ -226,7 +229,9 @@ async fn an_attempt_counts_in_flight_from_its_dispatch_to_the_end_of_its_write()
     let state = liveness();
     let ends = store_on(&state, &batcher);
     write.watch(&ends);
-    let (watch, receipt) = watched_placement(&ends);
+    let item = completed_item(b"3");
+    let subject = EndSubject::TaskRun(item.task_run_id);
+    let (watch, receipt) = watched_placement(&ends, subject);
     let (sender, receiver) = tokio::sync::oneshot::channel();
     let mut answer = Answer::watched(sender, watch, ExecutionMode::Isolated);
     assert_eq!(ends.ends_in_flight(), 0);
@@ -248,7 +253,6 @@ async fn an_attempt_counts_in_flight_from_its_dispatch_to_the_end_of_its_write()
     assert!(matches!(placement, ReceivedPlacement::Placed { .. }));
     let end = receiver.await.expect("the slot sent the end");
     assert!(matches!(end, AttemptEnd::Result { .. }));
-    let item = completed_item(b"3");
     let needed = held_bytes_of(&item).size_bytes();
     let written = write_held_end(&batcher, &ends, item).await;
     assert!(matches!(written, HeldEndWrite::Written(_)), "{written:?}");
@@ -263,6 +267,7 @@ async fn an_attempt_counts_in_flight_from_its_dispatch_to_the_end_of_its_write()
         write.steps(),
         vec![Step {
             handed_over: 1,
+            in_transit: 0,
             held: 1,
             held_bytes: needed,
         }]
