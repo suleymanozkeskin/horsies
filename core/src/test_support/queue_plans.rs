@@ -12,10 +12,14 @@ const WAITING_WAKE_UPS: i32 = 5_000;
 /// Fills the wake-up queue with due waiting entries on ten routes, the first of
 /// them on a paused queue, and reads the statistics of the tables. The rows name
 /// runs and queues that do not exist, so the session switches the foreign keys off.
+/// The workflow runs get a partition: a join with a table that has none is planned as
+/// no work at all.
 pub(crate) async fn fill_wake_up_queue(client: &Client) {
     client
         .batch_execute(&format!(
             "SET session_replication_role = replica; \
+             CREATE TABLE horsies.queue_plan_runs \
+                 PARTITION OF horsies.horsies_workflow_runs DEFAULT; \
              INSERT INTO horsies.horsies_claim_routes (route_id, queue_id, kind, execution_mode) \
              SELECT 9000 + g, 9000 + g, 1, 1 FROM generate_series(1, 10) g; \
              INSERT INTO horsies.horsies_queue_pauses (command_id, paused_at, queue_id) \

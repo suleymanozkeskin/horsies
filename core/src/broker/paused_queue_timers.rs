@@ -44,26 +44,37 @@ use crate::workflow_engine::run_ending::EnterEndingAnswer;
 const LOCK_RUN_LEAF_STATEMENT: &str = "paused_queue_timers_lock_run_leaf";
 
 /// The due waiting wake-ups on paused queues whose run has a timer that passed.
-/// A wake-up in state 1 is neither claimed nor parked (CHECKs of the table); the
-/// statement says both, because that is the predicate of the claim index.
+///
+/// The statement has one way to read: the paused queues, their routes, the due
+/// entries of each route, and the run of each entry. `OFFSET 0` keeps the planner
+/// on that way; a plan that starts from the runs would read every run that is
+/// kept, also the ended ones. A wake-up in state 1 is neither claimed nor parked
+/// (CHECKs of the table); the statement says both, because that is the predicate
+/// of the claim index.
 static SCAN_PAUSED_QUEUE_TIMERS: TypedStatement = TypedStatement::new(
     "paused_queue_timers_scan",
     "SELECT e.workflow_run_id, e.retention_class_id \
-     FROM horsies.horsies_wake_up_queue e \
-     JOIN horsies.horsies_workflow_runs r \
-       ON r.id = e.workflow_run_id AND r.retention_class_id = e.retention_class_id \
-     WHERE e.state = 1 \
-       AND e.claimed_at IS NULL \
-       AND e.parked_at IS NULL \
-       AND e.due_at <= horsies.horsies_now() \
-       AND r.state IN (1, 2, 3, 6) \
-       AND least(r.deadline, r.end_window_ends_at) <= horsies.horsies_now() \
-       AND EXISTS ( \
-             SELECT 1 \
-             FROM horsies.horsies_queue_pauses qp \
-             JOIN horsies.horsies_claim_routes cr ON cr.queue_id = qp.queue_id \
-             WHERE cr.route_id = e.route_id \
-       ) \
+     FROM horsies.horsies_queue_pauses qp \
+     JOIN horsies.horsies_claim_routes cr ON cr.queue_id = qp.queue_id \
+     CROSS JOIN LATERAL ( \
+         SELECT q.workflow_run_id, q.retention_class_id, q.due_at \
+         FROM horsies.horsies_wake_up_queue q \
+         WHERE q.route_id = cr.route_id \
+           AND q.claimed_at IS NULL \
+           AND q.parked_at IS NULL \
+           AND q.state = 1 \
+           AND q.due_at <= horsies.horsies_now() \
+         OFFSET 0 \
+     ) e \
+     CROSS JOIN LATERAL ( \
+         SELECT 1 \
+         FROM horsies.horsies_workflow_runs r \
+         WHERE r.id = e.workflow_run_id \
+           AND r.retention_class_id = e.retention_class_id \
+           AND r.state IN (1, 2, 3, 6) \
+           AND least(r.deadline, r.end_window_ends_at) <= horsies.horsies_now() \
+         OFFSET 0 \
+     ) passed \
      ORDER BY e.due_at, e.workflow_run_id \
      LIMIT $1",
     &[ParameterType::Int4],
@@ -372,8 +383,9 @@ mod tests {
     };
     use crate::test_support::task_send_fixture::TaskSendFixture;
 
-    /// The scan reads the entries of the paused queues by the claim index, not the
-    /// whole wake-up queue.
+    /// The scan reads the entries of the paused queues by the claim index and the run
+    /// of each entry by its id: neither the whole wake-up queue nor every kept run,
+    /// also when the plan is made while the tables of the runs are empty.
     #[tokio::test]
     async fn the_timer_scan_reads_the_paused_queues_by_the_claim_index() {
         let fx = TaskSendFixture::new().await;
@@ -388,6 +400,11 @@ mod tests {
         );
         assert!(
             !reads_index(&plan, "horsies_wake_up_queue_pkey"),
+            "{plan:#?}"
+        );
+        assert!(
+            plan.iter()
+                .any(|line| line.contains("Index Cond: ((id = q.workflow_run_id)")),
             "{plan:#?}"
         );
     }
