@@ -1754,8 +1754,8 @@ pub enum WakeUpEndCode {
     KilledAsNeighbourOfStuckOccupant,
     SeatOccupantLeaseExpired,
     SeatDefect,
-    /// A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody
-    /// is blamed.
+    /// A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay
+    /// that grows with each failure in a row, and nobody is blamed.
     DatabaseCallFailed,
 }
 

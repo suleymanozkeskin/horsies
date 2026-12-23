@@ -1929,7 +1929,8 @@ pub enum SeatEndCode {
     SeatOccupantLeaseExpired,
     SeatDefect,
     /// A database call of the wake-up failed for a cause that can clear. The
-    /// wake-up is due again at once, and nobody is blamed.
+    /// wake-up is due again after a delay that grows with each failure in a row,
+    /// and nobody is blamed.
     DatabaseCallFailed,
     /// The end of an inline step was not written, because a database call of
     /// its wake-up failed.
@@ -2298,7 +2299,8 @@ pub enum WakeUpEndCode {
     SeatOccupantLeaseExpired,
     SeatDefect,
     /// A database call of the wake-up failed for a cause that can clear. The
-    /// wake-up is due again at once, and nobody is blamed.
+    /// wake-up is due again after a delay that grows with each failure in a row,
+    /// and nobody is blamed.
     DatabaseCallFailed,
 }
 

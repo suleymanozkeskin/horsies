@@ -870,7 +870,8 @@ class Horsies(NoWaitApp):
     @overload
     def rerun[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str) -> TaskRerunOutcome[TaskRunRef[In, T, E]]:
         """A new run from a failed, cancelled or deadline-passed run (`Origin`: `RerunOf`; `reason` 1 to 1,024
-        bytes). A rerun keeps the run limit of its definition.
+        bytes). A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit
+        that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.
         """
 
     @overload
@@ -881,7 +882,8 @@ class Horsies(NoWaitApp):
 
     def rerun(self, source: Any, *, reason: str) -> Any:
         """A new run from a failed, cancelled or deadline-passed run (`Origin`: `RerunOf`; `reason` 1 to 1,024
-        bytes). A rerun keeps the run limit of its definition.
+        bytes). A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit
+        that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.
         """
         built = build_rerun_call(source, reason=reason, key=None)
         if isinstance(built, InvalidCall):

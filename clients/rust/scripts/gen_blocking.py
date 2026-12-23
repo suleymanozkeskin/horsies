@@ -468,6 +468,8 @@ def body_is_expression(body: str) -> bool:
 def to_blocking(block: str, owner: str, unwritten: list[str]) -> str:
     # The blocking WorkflowContext rolls over into a blocking durable function.
     block = block.replace("pub fn new_segment<D: DurableFunction>", "pub fn new_segment<D: BlockingDurableFunction>")
+    # A blocking call has no future that its caller can drop.
+    block = re.sub(r" Keep the future until it ends: [^\n]*\n\s*/// gives the worker no drain\. [^\n]*", "", block)
     out: list[str] = []
     cursor = 0
     for match in HEAD.finditer(block):

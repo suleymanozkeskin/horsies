@@ -1849,10 +1849,10 @@ class WakeUpEndCode(Enum):
     """How a workflow wake-up ended (22 codes)."""
 
     SUSPENDED = 'SUSPENDED'
-    """The body waited; the run suspends until its next wake-up."""
+    """The run waits, and only an event starts its next wake-up. Its deadline can still end it."""
 
     RE_ARMED = 'RE_ARMED'
-    """The wake-up ended and the run is due again at once."""
+    """The run waits, and its next wake-up is due at a time: the end of a sleep, of a wait or of a retry delay."""
 
     YIELDED = 'YIELDED'
     """The wake-up reached its slice and gave its seat to other work."""
@@ -1912,7 +1912,7 @@ class WakeUpEndCode(Enum):
     """The seat failed with a defect."""
 
     DATABASE_CALL_FAILED = 'DATABASE_CALL_FAILED'
-    """A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody is blamed."""
+    """A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that grows with each failure in a row, and nobody is blamed."""
 
 
 class StateChangeCause(Enum):
@@ -2018,6 +2018,7 @@ class CrashPoint(Enum):
     AFTER_BEGIN_COMMIT = 'AFTER_BEGIN_COMMIT'
 
     CHILD_PROCESS_DIES_IN_BODY = 'CHILD_PROCESS_DIES_IN_BODY'
+    """The body of an attempt runs to its end, then its child process dies: the attempt is lost, and its effects stay."""
 
     BEFORE_END_COMMIT = 'BEFORE_END_COMMIT'
 
@@ -2028,6 +2029,7 @@ class CrashPoint(Enum):
     AFTER_WAKE_UP_BEGIN_COMMIT = 'AFTER_WAKE_UP_BEGIN_COMMIT'
 
     CHILD_PROCESS_DIES_IN_WAKE_UP = 'CHILD_PROCESS_DIES_IN_WAKE_UP'
+    """The child process of a wake-up dies before the wake-up commits its end: it counts as a crash of the run, up to the crash limit, and the worker lives on."""
 
     BEFORE_WAKE_UP_SLICE_COMMIT = 'BEFORE_WAKE_UP_SLICE_COMMIT'
 

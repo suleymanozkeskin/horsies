@@ -264,8 +264,8 @@ class SharedAsyncProcesses:
     """Shared child processes running `async def` bodies on async seats. `count`, `seats_per_process`, and
     `max_drain_time` are required. If a shared child process dies without a known culprit, each attempt that was running
     in it ends `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (in `PROCESS_LOSS_CODES`). It runs again only if its retry policy
-    lists that code; the retry runs alone in an isolated child process, so a worker with `IsolatedProcesses` must serve
-    its queue. Bounds: `count` 1 to 1,024; `seats_per_process` 1 to 1,000.
+    lists that code; the retry runs alone in an isolated child process. A worker with no `IsolatedProcesses` starts one
+    for it, in the place of one shared seat. Bounds: `count` 1 to 1,024; `seats_per_process` 1 to 1,000.
     """
 
     __slots__ = (
@@ -293,7 +293,9 @@ class SharedAsyncProcesses:
         recycle_after_count: int | None = None,
         recycle_above_memory_bytes: int | None = None,
     ) -> None:
-        """`database_step_connections`: connections per child for database steps (0 disables). `recycle_*`: recycle child after count or memory threshold.
+        """`database_step_connections`: connections per child for database steps. Not set: as many as the pool of the
+        wake-ups has, when a workflow of the mode of the group runs a database step. 0 disables database steps: the
+        check refuses such a workflow. `recycle_*`: recycle child after count or memory threshold.
         """
         self._count = count
         self._seats_per_process = seats_per_process

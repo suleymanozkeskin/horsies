@@ -1790,8 +1790,8 @@ export type WakeUpEndCode =
   | "SEAT_OCCUPANT_LEASE_EXPIRED"
   /** The seat failed with a defect. */
   | "SEAT_DEFECT"
-  /** A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody is
-   * blamed. */
+  /** A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that
+   * grows with each failure in a row, and nobody is blamed. */
   | "DATABASE_CALL_FAILED";
 export interface WakeUpEndedEvent {
   readonly kind: "WAKE_UP_ENDED_EVENT";

@@ -1091,7 +1091,7 @@ class WakeUpEndCode(Enum):
     SEAT_DEFECT = "SEAT_DEFECT"
     """The seat failed with a defect."""
     DATABASE_CALL_FAILED = "DATABASE_CALL_FAILED"
-    """A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody is blamed."""
+    """A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that grows with each failure in a row, and nobody is blamed."""
 
 @final
 @dataclass(frozen=True)
