@@ -19,7 +19,7 @@ use crate::broker::claims::{
     BeginAttemptOutcome, ClaimAttemptsRequest, ClaimRouteInput, ClaimWakeUpsRequest,
     ClaimedAttempt, SkippedTaskNameIds, TaskRunInputKey, WakeUpClaimRouteInput,
 };
-use crate::broker::core_rows::StatementLog;
+use crate::broker::core_rows::{checkout_batch, StatementLog};
 use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::partition_maintenance::ensure_partition_coverage;
 use crate::broker::pools::core_pool_for_test_url;
@@ -37,7 +37,8 @@ use crate::broker::terminalization::{
 use crate::broker::workflow_reads::{
     read_graph_shape, read_workflow_run, read_workflow_run_events, read_workflow_step,
     read_workflow_steps, GraphShapeReadOutcome, StepSelector, WorkflowReadOutcome,
-    WorkflowRunDetail, WorkflowRunEventRecord, WorkflowStepReadOutcome, WorkflowStepsReadOutcome,
+    WorkflowRunDetail, WorkflowRunEventRecord, WorkflowRunLocation, WorkflowStepReadOutcome,
+    WorkflowStepsReadOutcome,
 };
 use crate::broker::workflow_start::{
     prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -52,10 +53,14 @@ use crate::core::value_codec::{
 };
 use crate::db::CorePool;
 use crate::test_support::TestDatabase;
+use crate::workflow_engine::child_cascade::{
+    deliver_child_cascades, ChildCascades, ChildCommand, ParentRun,
+};
 use crate::workflow_engine::durable::{
     run_durable_wake_up, DurableBodyError, DurableBodyResult, DurableContext, DurableRunOptions,
     DurableWakeUpReport,
 };
+use crate::workflow_engine::engine_clock::READ_ENGINE_CLOCK;
 use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFuture, GraphBuildUserError, GraphBuilder,
     GraphBuilderRegistry,
@@ -729,6 +734,44 @@ fn registration_request(
 }
 
 impl GraphTestHarness {
+    /// Delivers `command` to the run `run` as a wake-up of its parent does. The
+    /// delivery takes one fact from the parent: the leaf, which holds a whole tree of
+    /// runs.
+    pub(crate) async fn deliver_from_a_parent(&self, run: Uuid, command: ChildCommand) {
+        let mut cascades = ChildCascades::default();
+        cascades.send(run, command);
+        let run_leaf: String = self
+            .db
+            .client()
+            .query_one(
+                "SELECT horsies.horsies_workflow_fact_leaf_name('horsies_workflow_runs', $1, $2)",
+                &[&self.workflow_class_id, &run],
+            )
+            .await
+            .expect("the leaf of the run")
+            .get(0);
+        let deadline = self.pool.worker_parent_work_deadline();
+        let mut connection = checkout_batch(&self.pool, &READ_ENGINE_CLOCK, deadline)
+            .await
+            .expect("a connection");
+        let parent = ParentRun {
+            run: WorkflowRunLocation {
+                workflow_run_id: run,
+                retention_class_id: self.workflow_class_id,
+            },
+            run_leaf: &run_leaf,
+        };
+        deliver_child_cascades(
+            &self.pool,
+            &mut connection,
+            StatementLog::Off,
+            parent,
+            &cascades,
+        )
+        .await
+        .expect("the delivery");
+    }
+
     pub(crate) async fn new(cfg: HarnessConfig) -> Self {
         let db = TestDatabase::create().await;
         let mut reg_client = crate::test_support::connect(db.url()).await;
