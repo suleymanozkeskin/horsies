@@ -256,7 +256,7 @@ The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, 
 | `attempt.number()`, `attempt.run()`, `attempt.worker()` | The 1-based attempt number, the run id and the worker id. |
 | `attempt.origin()` | What made this run (`Origin::SentByCaller`, `ScheduledFire`, `SentByRun`, `RerunOf`, `EndHookOf`). |
 | `attempt.root_origin()` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree, so every attempt in that tree reads `RerunOf` with the direct source of the rerun. |
-| `attempt.app()` | The calls that a body may make (`NoWaitApp`). They never wait for another run. |
+| `attempt.app()` | The calls that a body may make (`NoWaitApp`). They never wait for another run. A call that writes commits only while the attempt holds its claim: after that it gives `AttemptLostClaim`, and nothing was written. |
 | `attempt.output().write(chunk).await` | Live output chunks. A chunk is 1 to 65,536 bytes. It gives no outcome. When a worker gives a running attempt back at its drain, the attempt runs again, and its new chunks follow the chunks that are there. |
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see. It gives no outcome. |
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
@@ -308,7 +308,7 @@ An attempt ends after its body returned and the work that it started ended. Star
 - After the return of the body, the work has the `cancel_grace` of the task. Work that still runs then is dropped at its next `await`.
 - A cancel and a timeout stop the work together with the body. The work reads `attempt.stop_request()` too.
 - No later attempt and no successor of the run starts beside the work. Work that does not stop is reported by its name, and the worker replaces the child process.
-- The answer is `Err(SpawnRefused)` when the attempt ended (`AttemptEnded`), when it has 10,000 pieces of work alive (`TooMuchWork`), and when no run holds the attempt (`NoRun`).
+- The answer is `Err(SpawnRefused)` when the attempt ended (`AttemptEnded`), and when it has 10,000 pieces of work alive (`TooMuchWork`).
 - The test runtime follows the same rules, also for the stand-in of a task.
 
 A plain `tokio::spawn` starts work that belongs to no attempt. horsies does not wait for it and does not stop it.

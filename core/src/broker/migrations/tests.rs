@@ -44,6 +44,8 @@ fn each_own_sqlstate_that_a_function_raises_has_its_typed_error() {
         BTreeSet::from([
             crate::workflow_engine::hooks::run_end::ENDING_CAUSE_MISSING_SQLSTATE,
             crate::broker::terminalization::ERROR_CODE_NOT_REGISTERED_SQLSTATE,
+            crate::db::claim_of_call::CLAIM_OF_CALL_LOST_SQLSTATE,
+            crate::db::claim_of_call::CLAIM_OF_CALL_LOCKED_SQLSTATE,
         ])
     );
 }
@@ -1415,7 +1417,7 @@ async fn every_function_binds_its_search_path_or_names_the_schema_in_its_body() 
         )
         .await
         .expect("read the functions of the schema");
-    assert_eq!(functions.len(), 63);
+    assert_eq!(functions.len(), 65);
     for function in &functions {
         let name: String = function.get(0);
         let config: Vec<String> = function.get(1);
@@ -1509,6 +1511,8 @@ async fn task_functions_install_on_both_compact_and_readable_forms() {
         "horsies_end_workflow_run",
         "horsies_enter_workflow_ending",
         "horsies_failed_wake_ups_in_a_row",
+        "horsies_hold_claim_of_attempt",
+        "horsies_hold_claim_of_inline_step",
         "horsies_insert_version_move_refused_at_ending",
         "horsies_keep_wake_up_for_fresh_confirmation",
         "horsies_lease_expiry_pass",

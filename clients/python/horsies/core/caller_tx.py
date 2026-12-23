@@ -424,7 +424,7 @@ async def _run_async_statement(conn: object, kind: DriverKind, statement: _State
             # SAFETY: `kind` is `sqlalchemy_async`: `_driver_kind` read the sqlalchemy module and an `Async` class name from `conn`.
             return await _exec_sqlalchemy_async(cast('_SqlAlchemyAsyncDriver', conn), statement)
         case 'psycopg_sync' | 'sqlalchemy_sync' | 'generic':
-            # SAFETY: the runner is for an async caller; a connection without a known async family has an `execute(sql, *params)` that is awaited, as the generic path always did.
+            # SAFETY: the runner is for an async caller; a connection without a known async family has the public form `AsyncDbConnection`: an `execute(query, params)` that is awaited.
             return await _exec_generic_async(cast('_GenericAsyncDriver', conn), statement)
 
 
@@ -456,7 +456,7 @@ def _run_blocking_statement(conn: object, kind: DriverKind, statement: _Statemen
             # SAFETY: `kind` is `sqlalchemy_sync`: `_driver_kind` read the sqlalchemy module and a class name without `Async` from `conn`.
             return _exec_sqlalchemy_sync(cast('_SqlAlchemySyncDriver', conn), statement)
         case 'asyncpg' | 'psycopg_async' | 'sqlalchemy_async' | 'generic':
-            # SAFETY: the runner is for a blocking caller; any other connection has a blocking `execute(sql, *params)`, as the generic path always did.
+            # SAFETY: the runner is for a blocking caller; any other connection has the public form `DbConnection`: a blocking `execute(query, params)`.
             return _exec_generic_sync(cast('_GenericSyncDriver', conn), statement)
 
 
@@ -523,7 +523,7 @@ def _generic_rowcount(res: object) -> int:
 
 
 async def _exec_generic_async(conn: _GenericAsyncDriver, statement: _Statement) -> _StatementOutcome:
-    res = await conn.execute(statement.sql, *statement.params)
+    res = await conn.execute(statement.sql, statement.params)
     if statement.shape == 'NO_ROWS':
         if isinstance(res, str):
             return _AffectedRows(_extract_affected_from_status(res))
@@ -540,7 +540,7 @@ async def _exec_generic_async(conn: _GenericAsyncDriver, statement: _Statement) 
 
 
 def _exec_generic_sync(conn: _GenericSyncDriver, statement: _Statement) -> _StatementOutcome:
-    res = conn.execute(statement.sql, *statement.params)
+    res = conn.execute(statement.sql, statement.params)
     if statement.shape == 'NO_ROWS':
         if isinstance(res, str):
             return _AffectedRows(_extract_affected_from_status(res))

@@ -26,6 +26,7 @@ use std::sync::Arc;
 use tokio_postgres::Row;
 use uuid::Uuid;
 
+use super::claim_of_call::{is_claim_of_call_locked, HeldByAnother};
 use super::ddl::PartitionDdl;
 use super::deadline::WorkDeadline;
 use super::failure::{AbortedBy, NotSentCause, StatementFailure};
@@ -435,6 +436,10 @@ impl Transaction<'_> {
     /// cancel grace is `OutcomeUnknown`. The failure of the read of a feed tap
     /// is the failure of the commit: nothing committed, and the cause of the
     /// read says whether it may clear.
+    ///
+    /// In a call of an attempt, `COMMIT` is sent only while the attempt holds
+    /// its claim ([`super::claim_of_call`]). A claim that is gone is a refused
+    /// statement: nothing committed.
     pub async fn commit(mut self, deadline: WorkDeadline) -> Result<(), StatementFailure> {
         let name = TransactionCommand::Commit.name();
         let tapped = match self.read_feed_groups(deadline).await {
@@ -447,6 +452,7 @@ impl Transaction<'_> {
             }
         };
         let span_rows = self.read_span_rows(deadline).await;
+        self.hold_claim_of_call(deadline).await?;
         match self.state {
             TransactionState::Open => {
                 let result = self
@@ -493,6 +499,53 @@ impl Transaction<'_> {
                     cause: NotSentCause::ConnectionDiscarded,
                 })
             }
+        }
+    }
+
+    /// In a call of an attempt, holds the claim of the attempt up to the end
+    /// of the transaction. It is the last lock of the transaction and only
+    /// `COMMIT` follows it, so nothing that waits for the claim waits for a
+    /// lock of another transaction. Outside such a call, and in a transaction
+    /// that is not open, it does nothing.
+    ///
+    /// When another transaction holds the claim, this one rolls back, and then
+    /// waits with no lock held: most often that transaction ends the attempt.
+    ///
+    /// Errors: the transaction is rolled back. The claim is gone; or it is
+    /// still held after the other transaction, which changed nothing of it (the
+    /// same call again can pass); or the statement failed.
+    async fn hold_claim_of_call(&mut self, deadline: WorkDeadline) -> Result<(), StatementFailure> {
+        let Some(claim) = self.connection.claim_of_call else {
+            return Ok(());
+        };
+        let TransactionState::Open = self.state else {
+            return Ok(());
+        };
+        let tried = claim
+            .hold_on(self.connection, HeldByAnother::Fail, deadline)
+            .await;
+        self.observe(claim.statement_name(), &tried);
+        let Err(refused) = tried else {
+            return Ok(());
+        };
+        match self.state {
+            // A failed ROLLBACK discards the connection, and the server ends
+            // the transaction when the socket closes.
+            TransactionState::Aborted { .. } => {
+                let _rollback = self.finish_with_rollback(deadline).await;
+            }
+            // The connection was discarded: there is nothing to roll back on it.
+            TransactionState::Open | TransactionState::Broken | TransactionState::Ended => {}
+        }
+        if !is_claim_of_call_locked(&refused) {
+            return Err(refused);
+        }
+        match claim
+            .hold_on(self.connection, HeldByAnother::Wait, deadline)
+            .await
+        {
+            Ok(()) => Err(refused),
+            Err(ended) => Err(ended),
         }
     }
 

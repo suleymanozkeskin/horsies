@@ -61,8 +61,8 @@ from ._codes import (
 from ._context import EndRunCancelled, NewSegment
 from ._definitions import Error
 from ._reasons import (
-    ApplyRefused, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull, CallerTransactionFailed,
-    CancelRefusedTaskRunning, Cancelled, CommandIdReused, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError,
+    ApplyRefused, AttemptLostClaim, BatchItemKeyConflict, BatchItemRefused, BatchItemRunLimitFull,
+    CallerTransactionFailed, CancelRefusedTaskRunning, Cancelled, CommandIdReused, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError,
     EndJoinNotMet, FailedOutcomeReturned, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun,
     GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding,
     LostReply, LostReplyCallAgain, LostReplyCallingAgain, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable,
@@ -1002,7 +1002,8 @@ type _RerunSource = (
 
 # send, send_keyed, send_batch, send_batch_keyed
 type SendOutcome[R] = (
-    Sent[R] | NotSent[InvalidCall[SendInvalid]] | NotSent[RunLimitFull] | NotSent[DeployError[SendDeploy]]
+    Sent[R] | NotSent[InvalidCall[SendInvalid]] | NotSent[RunLimitFull]
+    | NotSent[DeployError[SendDeploy]]
     | NotSent[TransientError[SendTransient]] | MaybeSent[R, LostReplyOnlyAsRepeat]
 )
 type KeyedSendOutcome[R] = (
@@ -1017,38 +1018,45 @@ type BatchSendOutcome[R] = (
 )
 type KeyedBatchSendOutcome[R] = (
     BatchSent[R] | NotSent[BatchItemRefused] | NotSent[BatchItemKeyConflict] | NotSent[BatchItemRunLimitFull]
-    | NotSent[InvalidCall[SendBatchKeyedInvalid]] | NotSent[DeployError[SendBatchKeyedDeploy]]
+    | NotSent[InvalidCall[SendBatchKeyedInvalid]]
+    | NotSent[DeployError[SendBatchKeyedDeploy]]
     | NotSent[TransientError[SendBatchKeyedTransient]] | MaybeBatchSent[R, LostReplyCallAgain]
 )
 
 # start, start_keyed, start_batch, start_batch_keyed
 type StartOutcome[R] = (
-    Started[R] | NotStarted[InvalidCall[StartInvalid]] | NotStarted[RunLimitFull] | NotStarted[DeployError[StartDeploy]]
+    Started[R] | NotStarted[InvalidCall[StartInvalid]] | NotStarted[RunLimitFull]
+    | NotStarted[DeployError[StartDeploy]]
     | NotStarted[TransientError[StartTransient]] | MaybeStarted[R, LostReplyOnlyAsRepeat]
 )
 type KeyedStartOutcome[R] = (
     Started[R] | KeyConflict[R] | NotStarted[InvalidCall[StartKeyedInvalid]] | NotStarted[RunLimitFull]
-    | NotStarted[DeployError[StartKeyedDeploy]] | NotStarted[TransientError[StartKeyedTransient]]
+    | NotStarted[DeployError[StartKeyedDeploy]]
+    | NotStarted[TransientError[StartKeyedTransient]]
     | MaybeStarted[R, LostReplyCallAgain]
 )
 type BatchStartOutcome[R] = (
     BatchStarted[R] | NotStarted[BatchItemRefused] | NotStarted[BatchItemRunLimitFull]
-    | NotStarted[InvalidCall[StartBatchInvalid]] | NotStarted[DeployError[StartBatchDeploy]]
+    | NotStarted[InvalidCall[StartBatchInvalid]]
+    | NotStarted[DeployError[StartBatchDeploy]]
     | NotStarted[TransientError[StartBatchTransient]] | MaybeBatchStarted[R, LostReplyOnlyAsRepeat]
 )
 type KeyedBatchStartOutcome[R] = (
     BatchStarted[R] | NotStarted[BatchItemRefused] | NotStarted[BatchItemKeyConflict] | NotStarted[BatchItemRunLimitFull]
-    | NotStarted[InvalidCall[StartBatchKeyedInvalid]] | NotStarted[DeployError[StartBatchKeyedDeploy]]
+    | NotStarted[InvalidCall[StartBatchKeyedInvalid]]
+    | NotStarted[DeployError[StartBatchKeyedDeploy]]
     | NotStarted[TransientError[StartBatchKeyedTransient]] | MaybeBatchStarted[R, LostReplyCallAgain]
 )
 
 # signal (the lost reply follows the dedup key), signal_or_start (always keyed)
 type SignalOutcome[S] = (
-    Signaled[S] | _SignalTarget | NotSignaled[InvalidCall[SignalInvalid]] | NotSignaled[DeployError[SignalDeploy]]
+    Signaled[S] | _SignalTarget | NotSignaled[InvalidCall[SignalInvalid]]
+    | NotSignaled[DeployError[SignalDeploy]]
     | NotSignaled[TransientError[SignalTransient]] | MaybeSignaled[S, LostReplyOnlyAsRepeat]
 )
 type DedupSignalOutcome[S] = (
-    Signaled[S] | _SignalTarget | NotSignaled[InvalidCall[SignalInvalid]] | NotSignaled[DeployError[SignalDeploy]]
+    Signaled[S] | _SignalTarget | NotSignaled[InvalidCall[SignalInvalid]]
+    | NotSignaled[DeployError[SignalDeploy]]
     | NotSignaled[TransientError[SignalTransient]] | MaybeSignaled[S, LostReplyCallAgain]
 )
 type SignalOrStartOutcome[R, S] = (
@@ -1056,7 +1064,8 @@ type SignalOrStartOutcome[R, S] = (
     | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
     | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
     | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[SignalOrStartInvalid]]
-    | NotSignaledOrStarted[DeployError[SignalOrStartDeploy]] | NotSignaledOrStarted[TransientError[SignalOrStartTransient]]
+    | NotSignaledOrStarted[DeployError[SignalOrStartDeploy]]
+    | NotSignaledOrStarted[TransientError[SignalOrStartTransient]]
     | MaybeSignaledOrStarted[R, S, LostReplyOnlyAsRepeat]
 )
 type DedupSignalOrStartOutcome[R, S] = (
@@ -1064,9 +1073,29 @@ type DedupSignalOrStartOutcome[R, S] = (
     | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
     | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
     | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[SignalOrStartInvalid]]
-    | NotSignaledOrStarted[DeployError[SignalOrStartDeploy]] | NotSignaledOrStarted[TransientError[SignalOrStartTransient]]
+    | NotSignaledOrStarted[DeployError[SignalOrStartDeploy]]
+    | NotSignaledOrStarted[TransientError[SignalOrStartTransient]]
     | MaybeSignaledOrStarted[R, S, LostReplyCallAgain]
 )
+
+# The writes of the no-wait app (attempt.app) add AttemptLostClaim: they commit only while the attempt holds its claim.
+type NoWaitSendOutcome[R] = SendOutcome[R] | NotSent[AttemptLostClaim]
+type NoWaitKeyedSendOutcome[R] = KeyedSendOutcome[R] | NotSent[AttemptLostClaim]
+type NoWaitBatchSendOutcome[R] = BatchSendOutcome[R] | NotSent[AttemptLostClaim]
+type NoWaitKeyedBatchSendOutcome[R] = KeyedBatchSendOutcome[R] | NotSent[AttemptLostClaim]
+type NoWaitStartOutcome[R] = StartOutcome[R] | NotStarted[AttemptLostClaim]
+type NoWaitKeyedStartOutcome[R] = KeyedStartOutcome[R] | NotStarted[AttemptLostClaim]
+type NoWaitBatchStartOutcome[R] = BatchStartOutcome[R] | NotStarted[AttemptLostClaim]
+type NoWaitKeyedBatchStartOutcome[R] = KeyedBatchStartOutcome[R] | NotStarted[AttemptLostClaim]
+type NoWaitSignalOutcome[S] = SignalOutcome[S] | NotSignaled[AttemptLostClaim]
+type NoWaitDedupSignalOutcome[S] = DedupSignalOutcome[S] | NotSignaled[AttemptLostClaim]
+type NoWaitSignalOrStartOutcome[R, S] = SignalOrStartOutcome[R, S] | NotSignaledOrStarted[AttemptLostClaim]
+type NoWaitDedupSignalOrStartOutcome[R, S] = DedupSignalOrStartOutcome[R, S] | NotSignaledOrStarted[AttemptLostClaim]
+type NoWaitRepeatSendOutcome[R] = RepeatSendOutcome[R] | NotSent[AttemptLostClaim]
+type NoWaitRepeatBatchSendOutcome[R] = RepeatBatchSendOutcome[R] | NotSent[AttemptLostClaim]
+type NoWaitRepeatStartOutcome[R] = RepeatStartOutcome[R] | NotStarted[AttemptLostClaim]
+type NoWaitRepeatBatchStartOutcome[R] = RepeatBatchStartOutcome[R] | NotStarted[AttemptLostClaim]
+type NoWaitRepeatSignalOutcome[S] = RepeatSignalOutcome[S] | NotSignaled[AttemptLostClaim]
 
 # rerun, rerun_keyed
 type TaskRerunOutcome[R] = (
@@ -1456,12 +1485,12 @@ type MoveToVersionOutcome = (
     | NotApplied[InvalidCall[CommandMoveVersionInvalid]] | NotApplied[DeployError[CommandMoveVersionDeploy]]
     | NotApplied[TransientError[CommandMoveVersionTransient]] | MaybeApplied
 )
-# The no-wait app (attempt.app) adds CommandOnOwnRun.
-type NoWaitTaskCancelOutcome = TaskCancelOutcome | NotApplied[CommandOnOwnRun]
-type NoWaitWorkflowCommandOutcome = WorkflowCommandOutcome | NotApplied[CommandOnOwnRun]
-type NoWaitUnblockOutcome = UnblockOutcome | NotApplied[CommandOnOwnRun]
-type NoWaitRequestEndOutcome = RequestEndOutcome | NotApplied[CommandOnOwnRun]
-type NoWaitMoveToVersionOutcome = MoveToVersionOutcome | NotApplied[CommandOnOwnRun]
+# The no-wait app (attempt.app) adds CommandOnOwnRun and AttemptLostClaim.
+type NoWaitTaskCancelOutcome = TaskCancelOutcome | NotApplied[CommandOnOwnRun] | NotApplied[AttemptLostClaim]
+type NoWaitWorkflowCommandOutcome = WorkflowCommandOutcome | NotApplied[CommandOnOwnRun] | NotApplied[AttemptLostClaim]
+type NoWaitUnblockOutcome = UnblockOutcome | NotApplied[CommandOnOwnRun] | NotApplied[AttemptLostClaim]
+type NoWaitRequestEndOutcome = RequestEndOutcome | NotApplied[CommandOnOwnRun] | NotApplied[AttemptLostClaim]
+type NoWaitMoveToVersionOutcome = MoveToVersionOutcome | NotApplied[CommandOnOwnRun] | NotApplied[AttemptLostClaim]
 # A durable body's commands are recorded: no transient or deployment fault, no Maybe.
 type RecordedTaskCancelOutcome = (
     Applied | AlreadyInTargetState | NotApplied[CancelRefusedTaskRunning] | NotApplied[TaskRunIsStepOfWorkflowRun]

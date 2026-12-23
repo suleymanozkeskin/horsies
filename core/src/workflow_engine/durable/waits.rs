@@ -852,6 +852,8 @@ fn raise_wait_state_not_writable() -> ! {
 }
 
 #[cfg(test)]
+mod entry_order_tests;
+#[cfg(test)]
 mod last_look_tests;
 #[cfg(test)]
 mod many_replies_tests;

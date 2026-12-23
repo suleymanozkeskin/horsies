@@ -22,7 +22,9 @@
 //!    to its end, and the reply goes to the child also when the run ended before:
 //!    a thread that outlives its attempt can wait for it, and the child drops a
 //!    reply that nobody waits for. A reply for a child that exited is dropped and
-//!    logged. A write call commits or not as one transaction.
+//!    logged. A write call commits or not as one transaction, and it commits only
+//!    while the attempt holds its claim ([`crate::db::claim_of_call`]): after the
+//!    end of the attempt it answers `ATTEMPT_LOST_CLAIM`.
 //! 5. The socket: a reply waits for the writers before it, and it is written
 //!    or its child ends. A child that does not take the frame within the write
 //!    bound is killed ([`ReplyNotSent::Stalled`]).

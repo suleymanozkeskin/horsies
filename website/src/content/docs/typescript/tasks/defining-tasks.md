@@ -251,7 +251,7 @@ The attempt gives the facts of this try:
 | `attempt.operationKey` | The same text in every attempt of the run. Pass it to an outside system as its equality key. |
 | `attempt.fencingToken` | Grows with every attempt. Pass it to a store that refuses a write with a lower token. See [Fencing Token](/horsies/concepts/fencing-token/). |
 | `attempt.run` | The id of the task run. |
-| `attempt.app` | The calls that a body may make without waiting: `send`, `start`, `signal`, reads and commands. |
+| `attempt.app` | The calls that a body may make without waiting: `send`, `start`, `signal`, reads and commands. A call that writes commits only while the attempt holds its claim: after that it gives `ATTEMPT_LOST_CLAIM`, and nothing was written. |
 | `attempt.origin` | What made this run, as an `Origin` value. |
 | `attempt.rootOrigin` | The origin of the root run of the run tree of this attempt. A rerun starts a new tree, so every attempt in that tree reads `RERUN_OF` with the direct source of the rerun. |
 | `attempt.worker` | The id of the worker. On the test runtime, an object of the kind `RAN_ON_TEST_RUNTIME`. |
@@ -261,7 +261,7 @@ The attempt gives the facts of this try:
 
 ## Definitions
 
-`Definitions({ tasks, workflows, schedules, defaultRetention })` is a pure value. `horsies check` reads it with no database. Each list holds up to 10,000 entries. A queue, a run limit, a signal or a published value comes from the definitions that name it, so it needs no list of its own. A task that another definition uses must be in the list: otherwise `Horsies.create` refuses with `STEP_CALL_NOT_IN_DEFINITIONS` (a step or child call of a durable body), `NODE_DEFINITION_NOT_IN_DEFINITIONS` (a graph node) or `DEFINITION_REFERENCED_NOT_LISTED` (an end hook, a schedule target, `waitsOn`).
+`Definitions({ tasks, workflows, schedules, defaultRetention })` is a pure value. `horsies check` reads it with no database. Each list holds up to 10,000 entries. A queue, a run limit, a signal or a published value comes from the definitions that name it, so it needs no list of its own. A task that another definition uses must be in the list: otherwise `Horsies.create` refuses with `STEP_CALL_NOT_IN_DEFINITIONS` (a step or child call of a durable body), `NODE_DEFINITION_NOT_IN_DEFINITIONS` (a graph node) or `DEFINITION_REFERENCED_NOT_LISTED` (an end hook, a schedule target, `waitsOn`). A send or a start of a durable body is refused with `SENT_RUN_NOT_IN_DEFINITIONS` when its source file shows the unlisted definition: the file declares it at module level and implements the body there. For another send of an unlisted definition (an import, an alias), the run is quarantined at the call with the same code.
 
 ## Queues
 

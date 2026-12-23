@@ -125,7 +125,7 @@ class _InterruptedConnection:
     def __init__(self) -> None:
         self.statements = 0
 
-    def execute(self, query: str, *params: object) -> object:
+    def execute(self, query: str, params: Sequence[object], /) -> object:
         _ = (query, params)
         self.statements += 1
         raise KeyboardInterrupt('the operator interrupts the statement')

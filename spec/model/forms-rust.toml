@@ -423,42 +423,56 @@ source = "`run()` returns a RunId made from the row's id (the doc of the method 
 # (`LostReply<RepairBySameCall>`), never from the Maybe of an unkeyed call (model definitions.toml, `result_rule`).
 [[outcome_enum]]
 enum = "SendOutcome"
-calls = ["app.send", "app.repeat.send"]
+calls = ["app.send", "app.repeat.send", "no_wait_app.send", "no_wait_app.repeat.send"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
 enum = "KeyedSendOutcome"
-calls = ["app.send_keyed"]
+calls = ["app.send_keyed", "no_wait_app.send_keyed"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
 enum = "BatchSendOutcome"
-calls = ["app.send_batch", "app.send_batch_keyed", "app.repeat.send_batch"]
+calls = [
+  "app.send_batch",
+  "app.send_batch_keyed",
+  "app.repeat.send_batch",
+  "no_wait_app.send_batch",
+  "no_wait_app.send_batch_keyed",
+  "no_wait_app.repeat.send_batch",
+]
 source = "a write that can end in a Maybe gives one flat outcome enum; one enum for the unkeyed and the keyed batch (`N` and `M` differ)"
 
 [[outcome_enum]]
 enum = "StartOutcome"
-calls = ["app.start", "app.repeat.start"]
+calls = ["app.start", "app.repeat.start", "no_wait_app.start", "no_wait_app.repeat.start"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
 enum = "KeyedStartOutcome"
-calls = ["app.start_keyed"]
+calls = ["app.start_keyed", "no_wait_app.start_keyed"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
 enum = "BatchStartOutcome"
-calls = ["app.start_batch", "app.start_batch_keyed", "app.repeat.start_batch"]
+calls = [
+  "app.start_batch",
+  "app.start_batch_keyed",
+  "app.repeat.start_batch",
+  "no_wait_app.start_batch",
+  "no_wait_app.start_batch_keyed",
+  "no_wait_app.repeat.start_batch",
+]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
 enum = "SignalOutcome"
-calls = ["app.signal", "app.repeat.signal"]
+calls = ["app.signal", "app.repeat.signal", "no_wait_app.signal", "no_wait_app.repeat.signal"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]
 enum = "SignalOrStartOutcome"
-calls = ["app.signal_or_start"]
+calls = ["app.signal_or_start", "no_wait_app.signal_or_start"]
 source = "a write that can end in a Maybe gives one flat outcome enum"
 
 [[outcome_enum]]

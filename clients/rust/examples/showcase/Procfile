@@ -1,3 +1,2 @@
-worker: cargo run -p acme-showcase --features web --bin acme -- worker
-scheduler: cargo run -p acme-showcase --features web --bin acme -- scheduler
-web: cargo run -p acme-showcase --features web --bin acme -- web --authorization none
+worker: cargo run --manifest-path clients/rust/examples/showcase/Cargo.toml --bin acme -- worker
+steady: cargo run --manifest-path clients/rust/examples/showcase/Cargo.toml --bin acme -- steady
