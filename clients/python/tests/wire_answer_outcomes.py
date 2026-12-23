@@ -57,6 +57,16 @@ def _family_of(event: Json) -> str:
     return text_of(list_of(notice)[0])
 
 
+_HISTORY_EVENTS: Final[tuple[str, ...]] = tuple(
+    name
+    for name, event in _EVENTS.items()
+    if _family_of(event) == 'WorkflowRun' and not name.startswith(('form_', 'code_'))
+)
+"""The events that the record holds in the history of a run. The same decoder reads the events of the feed, and the
+record holds each vector there: also the ones that the core makes for one form (`form_...`) or for one code
+(`code_...`)."""
+
+
 _OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = {
     'send_task_in_caller': {'verb': ('task_send', 'task_send_keyed'), 'definition': ('task',)},
     'send_task_batch_in_caller': {'verb': ('task_send_batch', 'task_send_batch_keyed'), 'definition': ('task',)},
@@ -72,7 +82,7 @@ _OPTIONS: Final[Mapping[str, Mapping[str, tuple[str, ...]]]] = {
     },
     'signal_workflow_in_caller': {'verb': ('signal',), 'definition': ('signal_target',)},
     'signal_or_start_workflow_in_caller': {'verb': ('signal_or_start',), 'definition': ('workflow',)},
-    'read_history': {'notice': tuple(name for name, event in _EVENTS.items() if _family_of(event) == 'WorkflowRun')},
+    'read_history': {'notice': _HISTORY_EVENTS},
     'repeat': {
         'repaired': (
             'send_task',

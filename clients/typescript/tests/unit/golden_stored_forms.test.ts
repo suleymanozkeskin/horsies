@@ -10,6 +10,8 @@
 // - a feed event wire value: `decodeFeedEventRaw`;
 // - the stored code names: the client's catalog.
 //
+// The other direction has the same vectors: the client writes the value of a stored value text with that text.
+//
 // A vector that the client decodes to another value is a client bug. Each one is listed in `KNOWN_DRIFT` with its
 // reason. A listed vector must fail: when the client is fixed, the vector decodes, the entry is stale, and the test
 // fails until the entry is removed.
@@ -28,6 +30,8 @@ import { defineError } from "../../horsies/src/index.ts";
 import { makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
 import { keysInTextOrder, parseJsonText } from "../../horsies/src/engine/json_text.ts";
 import {
+  decodeSchemaBytes,
+  encodeSchemaBytes,
   fromWireJsonValue,
   h,
   reviveDeclaredOrSystemError,
@@ -354,6 +358,40 @@ function hasBeyondInt64(notation: unknown): boolean {
   });
 }
 
+/** The vectors whose value the client writes with another text, and that text. Every client reads both texts as one value:
+ * a JavaScript number has one text for `123.0` and `123`, an `Instant` has no offset, and an optional member with no value
+ * is absent. */
+const WRITTEN_IN_ANOTHER_FORM: ReadonlyMap<string, string> = new Map([
+  ["f64_integral", '{"value":123}'],
+  ["f64_exponent_minus_5", '{"value":0.00001}'],
+  ["f64_exponent_minus_7", '{"value":1.5e-7}'],
+  ["f64_largest_fixed", '{"value":1000000000000000}'],
+  ["f64_exponent_plus_16", '{"value":10000000000000000}'],
+  ["datetime_offset_east", '{"value":"2026-08-12T07:10:12.654321Z"}'],
+  ["datetime_offset_west", '{"value":"2026-08-12T14:40:12.654321Z"}'],
+  ["datetime_offset_whole_milliseconds", '{"value":"2026-08-12T07:10:12.500000Z"}'],
+  ["optional_none", "{}"],
+  ["json_float_exponent", '{"value":{"f":0.00001,"g":10000000000000000}}'],
+]);
+
+/** The vector whose value the client does not give back: the text has no sign, so `-0` reads as `0`. */
+const WRITTEN_WITH_A_LOSS: ReadonlyMap<string, string> = new Map([["f64_negative_zero", '{"value":0}']]);
+
+/** The text that the client writes for the values of `vector`: one object, one member for each parameter. */
+function writtenAgain(vector: Row): string {
+  const fields = rows(vector, "parameters").map((parameter) => [text(parameter, "name"), schemaOf(text(parameter, "type"))] as const);
+  const schema = h.object(Object.fromEntries(fields));
+  const read = decodeSchemaBytes(schema, new TextEncoder().encode(text(vector, "text")));
+
+  assert.ok(read.ok, "the client reads the text");
+
+  const written = encodeSchemaBytes(schema, read.value);
+
+  assert.ok(written.ok, "the client writes the value");
+
+  return new TextDecoder().decode(written.value);
+}
+
 describe("golden stored forms: task input", () => {
   const vectors = rows(TASK_INPUT, "vectors");
   const drift = driftOfTypedVector("task_input", vectors, (vector) => rows(vector, "parameters"));
@@ -370,6 +408,18 @@ describe("golden stored forms: task input", () => {
         decodeTyped(parameter, members[text(parameter, "name")], `${name}.${text(parameter, "name")}`, text(vector, "text"));
       }
     });
+  }
+
+  for (const vector of vectors) {
+    const name = text(vector, "name");
+
+    if (!drift.has(`task_input::${name}`)) {
+      it(`task_input: ${name} is written with the text of its vector`, () => {
+        const expected = WRITTEN_IN_ANOTHER_FORM.get(name) ?? WRITTEN_WITH_A_LOSS.get(name) ?? text(vector, "text");
+
+        assert.equal(writtenAgain(vector), expected);
+      });
+    }
   }
 
   for (const refused of rows(TASK_INPUT, "typed_refused_texts")) {
