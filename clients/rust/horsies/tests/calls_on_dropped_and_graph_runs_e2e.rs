@@ -469,8 +469,8 @@ async fn each_command_by_a_ref_of_the_other_form_answers_the_workflow_of_the_run
         let client = client_of(rt);
         let receiver = started(rt.app().start(Receiver::call("x".to_owned())).await);
         let graph = started(rt.app().start(OneNode::call("x".to_owned())).await);
-        let as_graph = GraphRunRef::<String, String>::of_id(receiver.id().clone());
-        let as_durable = DurableRunRef::<String, String, NoError>::of_id(graph.id().clone());
+        let as_graph = GraphRunRef::of_id(receiver.id().clone());
+        let as_durable = DurableRunRef::of_id(graph.id().clone());
         let stop = RunningSteps::StopRunningSteps;
         let why = "by another form";
         for (command, answer) in [
@@ -517,9 +517,12 @@ async fn each_command_by_a_ref_of_the_other_form_answers_the_workflow_of_the_run
                 "{command} of a graph run by a durable ref: {answer}"
             );
         }
-        let own = DurableRunRef::<String, String, NoError>::of_id(receiver.id().clone());
+        let own = DurableRunRef::of_id(receiver.id().clone());
         let paused = client.pause(&own, why).await;
-        assert!(matches!(paused, CommandOutcome::Applied(_)), "{paused:?}");
+        assert!(
+            matches!(paused, CommandOutcome::Applied { .. }),
+            "{paused:?}"
+        );
     })
     .await;
 }
