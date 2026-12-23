@@ -1830,6 +1830,12 @@ export const fleetNow = {
       {
         "queue": "default",
         "execution": "ISOLATED",
+        "state": "WAITS_FOR_LIMIT_PLACE",
+        "count": 3
+      },
+      {
+        "queue": "default",
+        "execution": "ISOLATED",
         "state": "WAITS_FOR_WORKFLOW_RUN",
         "count": 3
       },
@@ -1873,8 +1879,50 @@ export const fleetNow = {
           "execution": "SHARED_ASYNC",
           "age_ms": 4200
         }
+      ],
+      "held": [
+        {
+          "queue": "default",
+          "execution": "SHARED_ASYNC",
+          "count": 1
+        }
+      ],
+      "waits_for_limit_place": [
+        {
+          "queue": "default",
+          "execution": "SHARED_ASYNC",
+          "count": 3
+        }
       ]
     }
+  },
+  "caps": {
+    "kind": "READ",
+    "value": {
+      "queues": [
+        {
+          "queue": "default",
+          "cap": {
+            "limit": 12,
+            "in_use": 11
+          }
+        }
+      ],
+      "cluster": {
+        "limit": 40,
+        "in_use": 14
+      }
+    }
+  },
+  "busy_seats": {
+    "kind": "READ",
+    "value": [
+      {
+        "worker_id": 7,
+        "execution": "SHARED_ASYNC",
+        "busy": 2
+      }
+    ]
   },
   "open_workflow_runs": {
     "kind": "READ",
