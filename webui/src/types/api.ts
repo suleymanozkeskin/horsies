@@ -430,6 +430,9 @@ export interface WorkflowRun {
   quarantine_detail: string | null;
   /** The step that the quarantine names, when its reason is about one. */
   quarantine_step_seq: number | null;
+  /** What the code does now at that step, for `JOURNAL_MISMATCH` and
+   * `STEP_INPUT_CHANGED`. `steps` has what the record holds there. */
+  quarantine_code_now: CodeAtStep | null;
   /** The id of the current quarantine, which an unblock names. */
   quarantine_id: number | null;
   quarantined_at: Instant | null;
@@ -459,6 +462,24 @@ export interface WorkflowRun {
   result: ValueView | null;
   failure: { code: string; message: string | null; data: ValueView | null } | null;
 }
+
+/** What the code of a run does now at the step where its record differs. */
+export type CodeAtStep =
+  | {
+      does: 'MAKES_CALL';
+      kind: StepKind;
+      /** As `Step.name`: the task, the workflow, the value or the patch. */
+      name: string | null;
+      /** The version of a child run that the code asks for. */
+      version: number | null;
+      /** The first steps that a stop names, and how many it names. */
+      stopped_steps: number[];
+      stopped_step_count: number;
+    }
+  /** The code returned before the step. */
+  | { does: 'RETURNED' }
+  /** The context call `call` took the step and left no record. */
+  | { does: 'LEFT_NO_RECORD'; call: string };
 
 /** The turn of the run that recorded a step. */
 export type StepTurn =
