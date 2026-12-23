@@ -131,6 +131,23 @@ export const TARGET_METHODS: Readonly<
   startChild: { form: "STEP_CALL", target: "WORKFLOW" },
 };
 
+/** The context methods whose first argument names a run that the body sends or starts outside itself. */
+export type SendMethod = "send" | "sendKeyed" | "start" | "startKeyed" | "signalOrStart";
+
+/** For each of these methods, what its first argument names. */
+export const SEND_METHODS: Readonly<Record<SendMethod, "TASK" | "WORKFLOW">> = {
+  send: "TASK",
+  sendKeyed: "TASK",
+  start: "WORKFLOW",
+  startKeyed: "WORKFLOW",
+  signalOrStart: "WORKFLOW",
+};
+
+/** Whether the context method `name` sends or starts a run outside the body. Pure. */
+export function isSendMethod(name: string): name is SendMethod {
+  return Object.hasOwn(SEND_METHODS, name);
+}
+
 /** Whether the context method `name` takes the target of a step. Pure. */
 export function isTargetMethod(name: string): name is TargetMethod {
   return Object.hasOwn(TARGET_METHODS, name);
