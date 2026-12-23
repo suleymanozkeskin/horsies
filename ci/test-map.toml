@@ -851,8 +851,9 @@ runner = "cargo"
 lane = "live"
 targets = ["feed::"]
 
+# The walks of `sql_tests::state_events` have a group of their own, and the filter matches their path too.
 [groups.core-events]
-command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib events:: -- --test-threads 4"
+command = "cargo test --offline -p horsies-core --features web,metrics-endpoint --lib events:: -- --skip sql_tests:: --test-threads 4"
 timeout_seconds = 300
 runner = "cargo"
 lane = "live"
