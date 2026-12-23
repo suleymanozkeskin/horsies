@@ -254,7 +254,7 @@ impl TestRuntime {
         )
         .with_give_up_after(settings.give_up_after);
         let registry = Arc::new(definitions.into_registry());
-        let specs = registry.call_specs(crate::compile::stored_value_limit_of(&cluster));
+        let specs = registry.call_specs(crate::compile::stored_value_limit_of(&registry.cluster));
         let app = Client::over_test_runtime(link, registry, Arc::clone(&specs));
         Ok(TestRuntime {
             app,
