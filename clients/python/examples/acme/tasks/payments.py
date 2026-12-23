@@ -1,60 +1,70 @@
 # clients/python/examples/acme/tasks/payments.py
-"""Card authorization, capture, and refund against the simulated provider.
+"""Card authorization, capture, refund and reconciliation.
 
-Two very different failures live here. `PSP_UNAVAILABLE` is operational: the
-provider is unreachable, the retry policy backs off exponentially, and the
-attempt history in the dashboard shows the outage clearing. `CARD_DECLINED`
-is domain: no retry, and because the draw is a stable hash of the order id, a
-dashboard retry of a declined payment declines again.
+`PspUnavailable` is operational: the provider is unreachable, and the retry
+policy waits longer before each new attempt. `CardDeclined` is domain: no
+retry. The draw is a stable hash of the order id, so a declined payment
+declines again.
 """
 
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 
+import horsies
 from horsies import (
+    Attempt,
+    Completed,
     Err,
-    Failed,
+    Error,
+    Execution,
+    NodeNotEnded,
+    NodeOutcome,
+    NotCompleted,
     Ok,
-    OperationalCode,
-    Result,
-    RetryPolicy,
-    Succeeded,
-    TaskError,
-    TaskOutcome,
+    TaskResult,
 )
 
 from .. import simulate, store, tuning
-from ..app import QUEUE_PAYMENTS, app
 from ..domain import (
-    CARD_DECLINED,
-    ORDER_NOT_FOUND,
-    PAYMENT_ALREADY_CAPTURED,
-    PSP_UNAVAILABLE,
-    STORE_UNAVAILABLE,
+    AuthorizeError,
+    CaptureError,
+    CardDeclined,
+    DependencyNotCompleted,
+    OrderNotFound,
+    PaymentAlreadyCaptured,
     PaymentAuthorization,
     PaymentCapture,
     PaymentIntent,
     PaymentRefund,
-    PaymentRetryCode,
+    PspUnavailable,
     ReconciliationReport,
+    StoreUnavailable,
 )
-from . import store_failure
+from ..queues import QUEUE_PAYMENTS
+from . import (
+    CRASH_RETRY,
+    ISOLATED_TASK_TIMEOUT,
+    SHARED_TASK_TIMEOUT,
+    compensate_failed_order,
+    doubling_retry_on,
+    store_failure,
+)
 
 
 def _stored_authorization(
     order_id: str,
-    attempt: int,
-) -> Result[PaymentAuthorization, TaskError] | None:
-    """The hold this order already carries, as a replay result. None when absent.
+    attempt_number: int,
+) -> TaskResult[PaymentAuthorization, AuthorizeError] | None:
+    """The hold that this order already has, as a replay. None when absent.
 
-    A task can run twice: a child can die after its work and before its result,
-    and the task comes back through its retry policy. Reporting the recorded
-    hold keeps that replay from charging the card a second time.
+    A task can run twice: a child can die after its work and before its
+    result. The recorded hold keeps the second run from a second charge.
     """
     match store.find_payment(order_id, 'authorization'):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(payment):
             if payment is None:
                 return None
@@ -64,127 +74,128 @@ def _stored_authorization(
                     authorization_id=payment.payment_id,
                     amount_cents=payment.amount_cents,
                     psp_reference=payment.psp_reference,
-                    attempt=attempt,
+                    attempt=attempt_number,
                     replayed=True,
                 ),
             )
 
 
-@app.task(
+@dataclass(frozen=True)
+class PaymentInput:
+    order_id: str
+    amount_cents: int
+
+
+@horsies.task(
     'authorize_payment',
+    execution=Execution.ISOLATED,
+    timeout=ISOLATED_TASK_TIMEOUT,
     queue=QUEUE_PAYMENTS,
-    error_codes=PaymentRetryCode,
-    retry_policy=RetryPolicy.exponential(
-        base_seconds=tuning.PSP_RETRY_BASE_SECONDS,
-        max_retries=tuning.PSP_MAX_RETRIES,
-        retry_for=[PaymentRetryCode.PSP_UNAVAILABLE, OperationalCode.WORKER_CRASHED],
+    retry=doubling_retry_on(
+        tuning.PSP_RETRY_BASE_SECONDS,
+        tuning.PSP_MAX_RETRIES,
+        PspUnavailable,
     ),
 )
 def authorize_payment(
-    *,
-    order_id: str,
-    amount_cents: int,
-) -> Result[PaymentAuthorization, TaskError]:
+    attempt: Attempt,
+    input: PaymentInput,
+) -> TaskResult[PaymentAuthorization, AuthorizeError]:
     """Place a hold on the customer's card."""
+    order_id = input.order_id
     match store.count_authorization_attempt(order_id):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(counted):
             if counted is None:
-                return Err(
-                    TaskError(
-                        code=ORDER_NOT_FOUND,
-                        message=f'no order {order_id} to authorize',
-                        data={'order_id': order_id},
-                    ),
-                )
-            attempt = counted
+                return Err(OrderNotFound(order_id=order_id))
+            number = counted
 
-    replay = _stored_authorization(order_id, attempt)
+    replay = _stored_authorization(order_id, number)
     if replay is not None:
         return replay
 
     simulate.perform(tuning.AUTHORIZE_PAYMENT_WORK, order_id, 'authorize')
 
     if simulate.draw(tuning.CARD_DECLINE_RATE, order_id, 'card'):
+        compensate_failed_order(order_id)
         return Err(
-            TaskError(
-                code=CARD_DECLINED,
-                message=f'issuer declined the card for order {order_id}',
-                data={
-                    'order_id': order_id,
-                    'amount_cents': amount_cents,
-                    'attempt': attempt,
-                },
+            CardDeclined(
+                order_id=order_id,
+                amount_cents=input.amount_cents,
+                attempt=number,
             ),
         )
 
     provider_down = simulate.draw(tuning.PSP_UNAVAILABLE_RATE, order_id, 'psp')
-    if provider_down and attempt <= tuning.PSP_FAILING_ATTEMPTS:
-        return Err(
-            TaskError(
-                code=PSP_UNAVAILABLE,
-                message=f'payment provider unreachable on attempt {attempt}',
-                data={
-                    'order_id': order_id,
-                    'attempt': attempt,
-                    'clears_after_attempts': tuning.PSP_FAILING_ATTEMPTS,
-                },
-            ),
-        )
+    if provider_down and number <= tuning.PSP_FAILING_ATTEMPTS:
+        return Err(PspUnavailable(order_id=order_id, attempt=number))
 
     psp_reference = f'psp_{uuid.uuid4().hex[:12]}'
-    match store.record_payment(order_id, 'authorization', amount_cents, psp_reference):
+    match store.record_payment(
+        order_id, 'authorization', input.amount_cents, psp_reference,
+    ):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(payment):
             if payment is not None:
                 return Ok(
                     PaymentAuthorization(
                         order_id=order_id,
                         authorization_id=payment.payment_id,
-                        amount_cents=amount_cents,
+                        amount_cents=input.amount_cents,
                         psp_reference=psp_reference,
-                        attempt=attempt,
+                        attempt=number,
                         replayed=False,
                     ),
                 )
 
-    concurrent = _stored_authorization(order_id, attempt)
+    concurrent = _stored_authorization(order_id, number)
     if concurrent is not None:
         return concurrent
     return Err(
-        TaskError(
-            code=STORE_UNAVAILABLE,
-            message='authorization conflicted on insert but no row was found',
-            data={'order_id': order_id},
+        StoreUnavailable(
+            operation='record_payment',
+            detail='the insert conflicted and no authorization row was found',
         ),
     )
 
 
-@app.task(
+@dataclass(frozen=True)
+class CapturePaymentInput:
+    order_id: str
+    authorization: NodeOutcome[PaymentAuthorization, AuthorizeError]
+
+
+@horsies.task(
     'capture_payment',
+    execution=Execution.ISOLATED,
+    timeout=ISOLATED_TASK_TIMEOUT,
     queue=QUEUE_PAYMENTS,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+    retry=CRASH_RETRY,
 )
 def capture_payment(
-    *,
-    order_id: str,
-    authorization: TaskOutcome[PaymentAuthorization, TaskError],
-) -> Result[PaymentCapture, TaskError]:
-    """Settle the held funds, using the hold the authorization node produced."""
-    match authorization:
-        case Failed(upstream_error):
-            return Err(upstream_error)
-        case Succeeded(authorized):
-            hold = authorized
+    attempt: Attempt,
+    input: CapturePaymentInput,
+) -> TaskResult[PaymentCapture, CaptureError]:
+    """Settle the hold that the authorization node produced."""
+    match input.authorization:
+        case Completed(hold):
+            return _capture_hold(input.order_id, hold)
+        case NotCompleted() | NodeNotEnded():
+            return Err(DependencyNotCompleted(node='authorize_payment'))
+        case Error() as declared:
+            return Err(declared)
 
+
+def _capture_hold(
+    order_id: str,
+    hold: PaymentAuthorization,
+) -> TaskResult[PaymentCapture, CaptureError]:
+    """Record the capture of `hold` and mark the order captured."""
     match store.find_payment(order_id, 'capture'):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(existing):
             if existing is not None:
                 return _capture_of(existing, hold)
@@ -193,21 +204,15 @@ def capture_payment(
 
     match store.record_payment(order_id, 'capture', hold.amount_cents, hold.psp_reference):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(payment):
             if payment is None:
-                return Err(
-                    TaskError(
-                        code=PAYMENT_ALREADY_CAPTURED,
-                        message=f'order {order_id} was captured by another attempt',
-                        data={'order_id': order_id},
-                    ),
-                )
+                return Err(PaymentAlreadyCaptured(order_id=order_id))
             capture = payment
 
     match store.set_order_status(order_id, 'captured'):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(_):
             return Ok(
                 PaymentCapture(
@@ -223,28 +228,15 @@ def capture_payment(
 def _capture_of(
     existing: PaymentIntent,
     hold: PaymentAuthorization,
-) -> Result[PaymentCapture, TaskError]:
-    """Read a recorded capture as a replay, or refuse a second, different one.
+) -> TaskResult[PaymentCapture, CaptureError]:
+    """A recorded capture as a replay, or a refusal of a different one.
 
-    The unique constraint on (order_id, kind) is what makes a double capture
-    impossible; this decides whether the row that blocked the insert is this
-    task's own earlier run or a genuinely different settlement.
+    The unique constraint on (order_id, kind) stops a double capture. This
+    decides whether the row that blocked the insert is an earlier run of this
+    task or another settlement.
     """
     if existing.psp_reference != hold.psp_reference:
-        return Err(
-            TaskError(
-                code=PAYMENT_ALREADY_CAPTURED,
-                message=(
-                    f'order {existing.order_id} is already captured under a '
-                    f'different authorization'
-                ),
-                data={
-                    'order_id': existing.order_id,
-                    'captured_reference': existing.psp_reference,
-                    'presented_reference': hold.psp_reference,
-                },
-            ),
-        )
+        return Err(PaymentAlreadyCaptured(order_id=existing.order_id))
     return Ok(
         PaymentCapture(
             order_id=existing.order_id,
@@ -256,41 +248,59 @@ def _capture_of(
     )
 
 
-@app.task(
+@horsies.task(
     'refund_payment',
+    execution=Execution.SHARED,
+    timeout=SHARED_TASK_TIMEOUT,
     queue=QUEUE_PAYMENTS,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
+    retry=CRASH_RETRY,
 )
 def refund_payment(
-    *,
-    order_id: str,
-    amount_cents: int,
-) -> Result[PaymentRefund, TaskError]:
-    """Return money for an accepted return."""
-    match store.find_payment(order_id, 'capture'):
+    attempt: Attempt,
+    input: PaymentInput,
+) -> TaskResult[PaymentRefund, OrderNotFound | StoreUnavailable]:
+    """Return money for a disputed order."""
+    match store.find_payment(input.order_id, 'capture'):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(capture):
             if capture is None:
-                return Err(
-                    TaskError(
-                        code=ORDER_NOT_FOUND,
-                        message=f'order {order_id} has no capture to refund',
-                        data={'order_id': order_id},
-                    ),
-                )
+                return Err(OrderNotFound(order_id=input.order_id))
 
-    simulate.perform(tuning.REFUND_PAYMENT_WORK, order_id, 'refund')
+    simulate.perform(tuning.REFUND_PAYMENT_WORK, input.order_id, 'refund')
 
-    match store.record_payment(order_id, 'refund', amount_cents, capture.psp_reference):
+    match store.record_payment(
+        input.order_id, 'refund', input.amount_cents, capture.psp_reference,
+    ):
         case Err(error):
-            return Err(store_failure(error))
+            return store_failure(error)
         case Ok(refund):
             if refund is None:
-                return _stored_refund(order_id)
+                return _stored_refund(input.order_id)
+            return Ok(
+                PaymentRefund(
+                    order_id=input.order_id,
+                    refund_id=refund.payment_id,
+                    amount_cents=refund.amount_cents,
+                ),
+            )
+
+
+def _stored_refund(
+    order_id: str,
+) -> TaskResult[PaymentRefund, OrderNotFound | StoreUnavailable]:
+    """The refund that an earlier run of this task recorded."""
+    match store.find_payment(order_id, 'refund'):
+        case Err(error):
+            return store_failure(error)
+        case Ok(refund):
+            if refund is None:
+                return Err(
+                    StoreUnavailable(
+                        operation='record_payment',
+                        detail='the insert conflicted and no refund row was found',
+                    ),
+                )
             return Ok(
                 PaymentRefund(
                     order_id=order_id,
@@ -300,54 +310,33 @@ def refund_payment(
             )
 
 
-@app.task(
-    'reconcile_payments',
-    queue=QUEUE_PAYMENTS,
-    retry_policy=RetryPolicy.fixed(
-        tuning.CRASH_RETRY_INTERVALS_SECONDS,
-        retry_for=[OperationalCode.WORKER_CRASHED],
-    ),
-)
-def reconcile_payments(*, window: str) -> Result[ReconciliationReport, TaskError]:
-    """Check authorizations against captures.
+@dataclass(frozen=True)
+class ReconcilePaymentsInput:
+    window: str
 
-    Runs on a `CronSchedule` — every 4 hours at :15, written as typed cron
-    terms rather than a cron string.
-    """
-    simulate.perform(tuning.RECONCILE_PAYMENTS_WORK, window, 'reconcile')
+
+@horsies.task(
+    'reconcile_payments',
+    execution=Execution.SHARED,
+    timeout=SHARED_TASK_TIMEOUT,
+    queue=QUEUE_PAYMENTS,
+    retry=CRASH_RETRY,
+)
+def reconcile_payments(
+    attempt: Attempt,
+    input: ReconcilePaymentsInput,
+) -> TaskResult[ReconciliationReport, StoreUnavailable]:
+    """Compare authorizations with captures."""
+    simulate.perform(tuning.RECONCILE_PAYMENTS_WORK, input.window, 'reconcile')
 
     match store.payment_reconciliation():
         case Err(error):
-            return Err(store_failure(error))
-        case Ok(counts):
-            authorizations, captures, unmatched = counts
+            return store_failure(error)
+        case Ok((authorizations, captures, unmatched)):
             return Ok(
                 ReconciliationReport(
                     authorizations=authorizations,
                     captures=captures,
                     unmatched=unmatched,
-                ),
-            )
-
-
-def _stored_refund(order_id: str) -> Result[PaymentRefund, TaskError]:
-    """Report the refund an earlier run of this task already recorded."""
-    match store.find_payment(order_id, 'refund'):
-        case Err(error):
-            return Err(store_failure(error))
-        case Ok(refund):
-            if refund is None:
-                return Err(
-                    TaskError(
-                        code=STORE_UNAVAILABLE,
-                        message='refund conflicted on insert but no row was found',
-                        data={'order_id': order_id},
-                    ),
-                )
-            return Ok(
-                PaymentRefund(
-                    order_id=order_id,
-                    refund_id=refund.payment_id,
-                    amount_cents=refund.amount_cents,
                 ),
             )

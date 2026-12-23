@@ -1,141 +1,48 @@
 # clients/python/examples/acme/workflows/order_fulfillment.py
-"""The flagship DAG: one order, validated, reserved, paid, packed, and shipped.
+"""The order graph: one order is validated, reserved, paid, packed, and shipped.
 
     validate_order
-      |- reserve_stock[line 1..n]        (one node per line, parallel)
-      \\-> authorize_payment              (waits for every reservation)
+      |- reserve_stock_1..n            (one node per line, in parallel)
+      `- authorize_payment             (waits for every reservation)
              |- pick_pack
              |- generate_invoice
-             \\-> SubWorkflow: shipping(courier, express)
-                    \\-> capture_payment  (args_from = authorize_payment)
-                          \\-> send_order_email  (allow_failed_dependencies=True)
+             `- child graph: shipping
+                    `- capture_payment     (reads the authorization outcome)
+                           `- send_order_email  (waits for the capture to end)
 
-The shape changes per order: an order with three lines fans out three
-reservations, and the courier and express flag come from the order id. That is
-why the DAG is built in `build_with` rather than declared as class attributes —
-every call returns a fresh spec.
+An order with three lines has three reservations, and the order id decides the
+courier and the express flag.
 
-Failure semantics, all visible in the graph view:
+Failures:
 
-  * a line that cannot be reserved fails under `join='all'`, so everything
-    downstream is SKIPPED;
-  * `generate_invoice` running past its deadline fails the shipping join the
-    same way;
-  * `send_order_email` sets `allow_failed_dependencies=True`, so it runs anyway,
-    receives the upstream error, and completes — a COMPLETED node underneath a
-    FAILED one. The workflow still fails: `OnError.FAIL` accounts for the
-    failure regardless of the handler.
+  * a line that cannot be reserved, a declined card, or an invoice that runs
+    past its timeout skips the nodes that need that node to complete;
+  * `send_order_email` waits for `capture_payment` to end in any state, so it
+    runs and sends the apology. The run still ends without success, because
+    the end needs `capture_payment` to complete.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Any, Final
+from typing import Final
 
-from horsies import (
-    Horsies,
-    OnError,
-    SubWorkflowNode,
-    TaskNode,
-    WorkflowDefinition,
-    WorkflowSpec,
-)
+import horsies
+from horsies import AllOf, Execution, GraphBuilder, GraphEnd
 
 from .. import simulate, tuning
-from ..app import app
 from ..domain import Order, OrderLine, PaymentCapture
-from ..tasks.inventory import reserve_stock
-from ..tasks.notify import send_order_email
-from ..tasks.orders import generate_invoice, pick_pack, validate_order
-from ..tasks.payments import authorize_payment, capture_payment
-from .shipping import ShippingWorkflow
-
-
-class OrderFulfillment(WorkflowDefinition[PaymentCapture]):
-    """Fulfillment for one order. Output is the settled capture."""
-
-    name = 'order_fulfillment'
-    definition_key = 'acme.order_fulfillment.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        order: Order,
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec[PaymentCapture]:
-        """Build a fresh spec shaped by this order's lines."""
-        order_id = order.order_id
-        validate = TaskNode(
-            function=validate_order,
-            kwargs={'order_id': order_id},
-            node_id='validate_order',
-        )
-        reservations = [
-            TaskNode(
-                function=reserve_stock,
-                kwargs={
-                    'order_id': order_id,
-                    'line_no': line.line_no,
-                    'sku': line.sku,
-                    'quantity': line.quantity,
-                },
-                waits_for=[validate],
-                node_id=f'reserve_stock_{line.line_no}',
-            )
-            for line in order.lines
-        ]
-        authorize = TaskNode(
-            function=authorize_payment,
-            kwargs={'order_id': order_id, 'amount_cents': order.total_cents},
-            waits_for=reservations,
-            node_id='authorize_payment',
-        )
-        pick = TaskNode(
-            function=pick_pack,
-            kwargs={'order_id': order_id},
-            waits_for=[authorize],
-            node_id='pick_pack',
-        )
-        invoice = TaskNode(
-            function=generate_invoice,
-            kwargs={'order_id': order_id},
-            waits_for=[authorize],
-            node_id='generate_invoice',
-        )
-        shipping = SubWorkflowNode(
-            workflow_definition=ShippingWorkflow,
-            kwargs={
-                'order_id': order_id,
-                'courier': simulate.choice(tuning.COURIERS, order_id, 'courier'),
-                'express': simulate.draw(tuning.EXPRESS_RATE, order_id, 'express'),
-            },
-            waits_for=[pick, invoice],
-            node_id='shipping',
-        )
-        capture = TaskNode(
-            function=capture_payment,
-            kwargs={'order_id': order_id},
-            waits_for=[shipping, authorize],
-            args_from={'authorization': authorize},
-            node_id='capture_payment',
-        )
-        email = TaskNode(
-            function=send_order_email,
-            kwargs={'order_id': order_id},
-            waits_for=[capture],
-            args_from={'capture': capture},
-            allow_failed_dependencies=True,
-            node_id='send_order_email',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[validate, *reservations, authorize, pick, invoice, shipping, capture, email],
-            on_error=OnError.FAIL,
-            output=capture,
-        )
-
+from ..tasks.inventory import ReserveStockInput, reserve_stock
+from ..tasks.notify import OrderEmailInput, send_order_email
+from ..tasks.orders import OrderInput, generate_invoice, pick_pack, validate_order
+from ..tasks.payments import (
+    CapturePaymentInput,
+    PaymentInput,
+    authorize_payment,
+    capture_payment,
+)
+from . import WORKFLOW_DEADLINE
+from .shipping import ShippingParams, shipping
 
 _CHECK_ORDER: Final[Order] = Order(
     order_id='ACME-CHECK-0001',
@@ -154,15 +61,72 @@ _CHECK_ORDER: Final[Order] = Order(
     ],
     created_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
 )
-"""Widest shape the builder can produce, used by `horsies check`."""
+"""An order with the most lines, for `horsies check`."""
 
 
-@app.check_workflow_builder(cases=[{'order': _CHECK_ORDER}])
-def build_order_fulfillment(*, order: Order) -> WorkflowSpec[PaymentCapture]:
-    """Build the fulfillment DAG for one order.
-
-    Registered as a workflow builder so `horsies check` executes it and
-    validates the whole graph — including the shipping child — without a
-    database or a worker.
-    """
-    return OrderFulfillment.build_with(app, order=order)
+@horsies.graph(
+    'order_fulfillment',
+    version=1,
+    execution=Execution.SHARED,
+    deadline=WORKFLOW_DEADLINE,
+    check_inputs=(_CHECK_ORDER,),
+)
+def order_fulfillment(g: GraphBuilder, order: Order) -> GraphEnd[PaymentCapture]:
+    """Fulfil one order. The output is the capture."""
+    order_id = order.order_id
+    validate = g.task('validate_order', validate_order, OrderInput(order_id=order_id))
+    reservations = [
+        g.task(
+            f'reserve_stock_{line.line_no}',
+            reserve_stock,
+            ReserveStockInput(
+                order_id=order_id,
+                line_no=line.line_no,
+                sku=line.sku,
+                quantity=line.quantity,
+            ),
+            waits_for=AllOf(validate),
+        )
+        for line in order.lines
+    ]
+    authorize = g.task(
+        'authorize_payment',
+        authorize_payment,
+        PaymentInput(order_id=order_id, amount_cents=order.total_cents),
+        waits_for=AllOf(*reservations) if reservations else AllOf(validate),
+    )
+    pick = g.task(
+        'pick_pack',
+        pick_pack,
+        OrderInput(order_id=order_id),
+        waits_for=AllOf(authorize),
+    )
+    invoice = g.task(
+        'generate_invoice',
+        generate_invoice,
+        OrderInput(order_id=order_id),
+        waits_for=AllOf(authorize),
+    )
+    shipment = g.child(
+        'shipping',
+        shipping,
+        ShippingParams(
+            order_id=order_id,
+            courier=simulate.choice(tuning.COURIERS, order_id, 'courier'),
+            express=simulate.draw(tuning.EXPRESS_RATE, order_id, 'express'),
+        ),
+        waits_for=AllOf(pick, invoice),
+    )
+    capture = g.task(
+        'capture_payment',
+        capture_payment,
+        CapturePaymentInput(order_id=order_id, authorization=authorize.outcome()),
+        waits_for=AllOf(authorize.ended(), shipment),
+    )
+    email = g.task(
+        'send_order_email',
+        send_order_email,
+        OrderEmailInput(order_id=order_id, capture=capture.outcome()),
+        waits_for=AllOf(capture.ended()),
+    )
+    return g.end(output=capture, completes_when=AllOf(capture, email))

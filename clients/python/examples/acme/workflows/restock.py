@@ -1,101 +1,68 @@
 # clients/python/examples/acme/workflows/restock.py
-"""Three supplier feeds, two of which are enough.
+"""Three supplier feeds, of which two are enough.
 
-    sync_supplier_feed[atlas]     \\
-    sync_supplier_feed[brera]      >-- update_stock_levels   (quorum, min_success=2)
-    sync_supplier_feed[coastline] /
+    sync_supplier_feed[atlas]     --+
+    sync_supplier_feed[brera]     --+-- update_stock_levels   (quorum of 2)
+    sync_supplier_feed[coastline] --+
 
-The aggregate declares `join='quorum'` with `min_success=2`, so it fires as
-soon as two feeds land rather than waiting for all three, and the workflow
-COMPLETES with a failed branch still showing in the graph.
-
-It reads the feeds through `workflow_context_from` rather than `args_from`. Under a
-quorum join an `args_from` source may not be terminal when the node fires, and
-its kwarg is then simply not injected; `WorkflowContext` makes the same
-uncertainty explicit — the aggregate asks `has_result` before reading, and
-reports which suppliers were missing.
+`update_stock_levels` starts when two feeds completed and does not wait for the
+third. It reads the outcome of each feed node. A feed that failed, or had not
+ended, is listed as missing. The run completes when the update completed, also
+when one feed failed.
 """
 
 from __future__ import annotations
 
-from typing import Any, Final
+from dataclasses import dataclass
+from typing import Final
 
-from horsies import (
-    Horsies,
-    OnError,
-    SuccessCase,
-    SuccessPolicy,
-    TaskNode,
-    WorkflowDefinition,
-    WorkflowSpec,
-)
+import horsies
+from horsies import AllOf, Execution, GraphBuilder, GraphEnd, QuorumOf, outcomes_of
 
 from .. import tuning
-from ..app import app
 from ..domain import RestockPlan
-from ..tasks.inventory import sync_supplier_feed, update_stock_levels
+from ..tasks.inventory import (
+    SupplierFeedInput,
+    UpdateStockLevelsInput,
+    sync_supplier_feed,
+    update_stock_levels,
+)
+from . import WORKFLOW_DEADLINE
+
+
+@dataclass(frozen=True)
+class RestockParams:
+    suppliers: tuple[str, ...]
+    """At least one supplier."""
+
+
+_CHECK_PARAMS: Final[RestockParams] = RestockParams(suppliers=tuple(tuning.SUPPLIERS))
 
 
 def _feed_node_id(supplier: str) -> str:
-    """Stable node id for one supplier's feed node."""
+    """Stable node id of the feed of one supplier."""
     return f'feed_{supplier.replace("-", "_")}'
 
 
-class Restock(WorkflowDefinition[RestockPlan]):
-    """Pull every supplier feed and apply whichever ones answered."""
-
-    name = 'restock'
-    definition_key = 'acme.restock.v1'
-
-    @classmethod
-    def build_with(
-        cls,
-        app: Horsies,
-        suppliers: list[str],
-        *_args: Any,
-        **_kwargs: Any,
-    ) -> WorkflowSpec[RestockPlan]:
-        """Build a fresh spec with one feed node per supplier."""
-        feeds = [
-            TaskNode(
-                function=sync_supplier_feed,
-                kwargs={'supplier': supplier},
-                node_id=_feed_node_id(supplier),
-            )
-            for supplier in suppliers
-        ]
-        aggregate = TaskNode(
-            function=update_stock_levels,
-            kwargs={'feed_node_ids': [_feed_node_id(s) for s in suppliers]},
-            waits_for=feeds,
-            workflow_context_from=feeds,
-            join='quorum',
-            min_success=min(tuning.RESTOCK_MIN_SUCCESSFUL_FEEDS, len(feeds)),
-            node_id='update_stock_levels',
-        )
-        return app.workflow(
-            name=cls.name,
-            nodes=[*feeds, aggregate],
-            on_error=OnError.FAIL,
-            output=aggregate,
-            # The quorum join decides when the aggregate *runs*; it does not
-            # change what counts as failure. Without a policy, one timed-out
-            # feed fails the workflow even though the aggregate completed on
-            # the other two — which is the opposite of what "two of three is
-            # enough" means. Success is the aggregate landing: no case requires
-            # the feeds, so a failed feed does not change the result. `optional`
-            # records that intent; it has no runtime effect.
-            success_policy=SuccessPolicy(
-                cases=[SuccessCase(required=[aggregate])],
-                optional=list(feeds),
-            ),
-        )
-
-
-_CHECK_SUPPLIERS: Final[list[str]] = list(tuning.SUPPLIERS)
-
-
-@app.check_workflow_builder(cases=[{'suppliers': _CHECK_SUPPLIERS}])
-def build_restock(*, suppliers: list[str]) -> WorkflowSpec[RestockPlan]:
-    """Build the restock DAG for a set of suppliers."""
-    return Restock.build_with(app, suppliers=suppliers)
+@horsies.graph(
+    'restock',
+    version=1,
+    execution=Execution.SHARED,
+    deadline=WORKFLOW_DEADLINE,
+    check_inputs=(_CHECK_PARAMS,),
+)
+def restock(g: GraphBuilder, params: RestockParams) -> GraphEnd[RestockPlan]:
+    """Pull every supplier feed and apply the ones that answered."""
+    feed_ids = tuple(_feed_node_id(supplier) for supplier in params.suppliers)
+    feeds = [
+        g.task(node_id, sync_supplier_feed, SupplierFeedInput(supplier=supplier))
+        for node_id, supplier in zip(feed_ids, params.suppliers, strict=True)
+    ]
+    quorum = min(tuning.RESTOCK_MIN_SUCCESSFUL_FEEDS, len(feeds))
+    update = g.task(
+        'update_stock_levels',
+        update_stock_levels,
+        UpdateStockLevelsInput(feed_node_ids=feed_ids, feeds=outcomes_of(feeds)),
+        waits_for=QuorumOf(quorum, *feeds),
+    )
+    return g.end(output=update, completes_when=AllOf(update))
