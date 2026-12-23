@@ -113,6 +113,33 @@ pub const IDLE_PING_BOUND: Duration = Duration::from_secs(5);
 /// open count with [`KeptOpen`].
 pub const KEPT_OPEN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 
+/// The planner settings of the core, each set by `$set` (`SET`, `SET LOCAL`).
+/// The reasons are at [`KEPT_SESSION_SETUP_SQL`].
+macro_rules! core_planner_settings {
+    ($set:literal) => {
+        concat!(
+            $set,
+            " jit = off; ",
+            $set,
+            " plan_cache_mode = force_generic_plan; ",
+            $set,
+            " enable_seqscan = off"
+        )
+    };
+}
+pub(crate) use core_planner_settings;
+
+/// The settings of [`core_planner_settings`] with the values of the server up
+/// to the end of the transaction: of its configuration, the database, the role
+/// and the connection URL. For statements that are not the core's.
+macro_rules! server_planner_settings {
+    () => {
+        "SET LOCAL jit TO DEFAULT; SET LOCAL plan_cache_mode TO DEFAULT; \
+         SET LOCAL enable_seqscan TO DEFAULT"
+    };
+}
+pub(crate) use server_planner_settings;
+
 /// The session settings of every connection that keeps its session (direct
 /// and PgBouncer session pooling):
 /// - `jit = off`: the core's statements are short; PostgreSQL's JIT compiles a
@@ -137,8 +164,7 @@ pub const KEPT_OPEN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 ///
 /// A PgBouncer transaction-mode connection does not run it: its server
 /// sessions are shared, so a session `SET` would reach other clients.
-pub const KEPT_SESSION_SETUP_SQL: &str =
-    "SET jit = off; SET plan_cache_mode = force_generic_plan; SET enable_seqscan = off";
+pub const KEPT_SESSION_SETUP_SQL: &str = core_planner_settings!("SET");
 
 const PING_SQL: &str = "SELECT 1";
 
