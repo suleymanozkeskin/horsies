@@ -5,7 +5,8 @@ count is the difference between a run with 11 units and a run with 1 unit, divid
 the run are not in it. No case uses a time.
 
 A claim takes every due entry that a seat is free for, so entries that become due together share one claim. The budget
-of a claim round is therefore the most that a unit makes, and the count of every other kind is exact.
+of a claim round is therefore the most that a unit makes, and the count of every other kind is exact. The claim loop
+also asks for everything once in each poll interval, by the clock: the budget of a window has room for these rounds.
 
 A case with a `gap` is a known cost above its budget: a strict expected failure. The change that removes the cost makes
 the case pass, the strict mark then fails the run, and the change removes the mark.
@@ -90,13 +91,17 @@ class Case:
 CLAIM_GAP: Final = (
     'the loop claims again for a run that it forgot, for each seat budget, and for a doorbell that rang during its claim'
 )
+CLAIM_POLL_SECONDS: Final = 5.0
+"""The interval at which the claim loop runs every claim turn (`CLAIM_POLL_INTERVAL` of the core)."""
+CLAIMS_OF_A_FULL_ROUND: Final = 4
+"""The attempts and the wake-ups, for each of the two seat budgets of the measured worker."""
 READ_GAP: Final = 'the inbox and the registry facts of the task are read in transactions of their own at each call'
 
 CASES: Final = (
     Case('tasks', Kind.CLAIM_ROUND, 1, 'one task becomes due once'),
     Case('tasks', Kind.ATTEMPT_BEGIN, 1, 'an attempt begins before its body runs'),
     Case('tasks', Kind.ATTEMPT_END, 1, 'an attempt ends once'),
-    Case('queued_steps', Kind.CLAIM_ROUND, 1, 'the step becomes due once, and its run keeps its claim', CLAIM_GAP),
+    Case('queued_steps', Kind.CLAIM_ROUND, 1, 'the step becomes due once, and its run keeps its claim'),
     Case('queued_steps', Kind.ATTEMPT_BEGIN, 1, 'an attempt begins before its body runs'),
     Case('queued_steps', Kind.ATTEMPT_END, 1, 'an attempt ends once'),
     Case(
@@ -144,13 +149,21 @@ def reports(tmp_path_factory: pytest.TempPathFactory) -> Iterator[pathlib.Path]:
     yield folder
 
 
+def report_of(reports: pathlib.Path, operation: str, units: int) -> dict[str, Any]:  # SAFETY: a JSON report
+    """The report that `Measure.window` wrote for `units` units of `operation`."""
+    return json.loads((reports / f'{operation}-{units}.json').read_text(encoding='utf-8'))
+
+
 def transactions(reports: pathlib.Path, operation: str, units: int, kind: Kind) -> int:
     """How many transactions of `kind` the worker made in one window."""
-    # SAFETY: the report is the JSON object that `Measure.window` wrote
-    report: dict[str, Any] = json.loads((reports / f'{operation}-{units}.json').read_text(encoding='utf-8'))
-    return sum(
-        shape['count'] for shape in report['worker']['shapes'] if kind.matches(shape['process'], shape['statements'])
-    )
+    shapes = report_of(reports, operation, units)['worker']['shapes']
+    return sum(shape['count'] for shape in shapes if kind.matches(shape['process'], shape['statements']))
+
+
+def claims_by_the_clock(reports: pathlib.Path, operation: str, units: int) -> int:
+    """The most claims that full rounds of the claim loop made in one window."""
+    rounds = int(report_of(reports, operation, units)['window_seconds'] // CLAIM_POLL_SECONDS) + 1
+    return rounds * CLAIMS_OF_A_FULL_ROUND
 
 
 def _marked(case: Case) -> ParameterSet:
@@ -167,7 +180,11 @@ def test_a_call_makes_no_more_transactions_than_its_promises_need(reports: pathl
         # No AssertionError: a marked case must not take a changed statement text for its known gap.
         pytest.fail(f'no transaction of {case.operation} is recognised as {case.kind.value}: did its statement change?')
     counted, allowed = many - few, case.budget * (MANY - FEW)
-    within = counted <= allowed if case.kind is Kind.CLAIM_ROUND else counted == allowed
+    match case.kind:
+        case Kind.CLAIM_ROUND:
+            within = counted <= allowed + claims_by_the_clock(reports, case.operation, MANY)
+        case _:
+            within = counted == allowed
     assert within, (
         f'{case.kind.value}: {counted / (MANY - FEW)} for each unit of {case.operation}; '
         f'the budget is {case.budget}, because {case.reason}'
