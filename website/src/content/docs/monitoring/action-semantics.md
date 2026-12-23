@@ -46,7 +46,7 @@ A command that was applied or found already applied answers 200:
 | `ALREADY_APPLIED` | This `command_id` was applied before. Nothing was written. `at` is the commit time of the first send. |
 | `ALREADY_IN_TARGET_STATE` | The target was in the state that the command asks for. Nothing was written. `at` is `null`. |
 
-A move to a version records no time, so its `at` is `null`.
+A move to a version records no time, so its `at` is `null`. The next wake-up of the run makes the move. A quarantined run has no wake-up until you unblock it, so move it first and then unblock it.
 
 ## Refusals
 
