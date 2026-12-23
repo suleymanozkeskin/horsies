@@ -7,13 +7,14 @@ import { useQuery } from '@tanstack/react-query';
 
 import { Hint } from '@/components/ui/hint';
 import { NoteLine } from '@/components/ui/note-line';
-import { CommandButton } from '@/components/views/command-button';
 import { EndHooks } from '@/components/views/end-hooks';
 import { ErrorState } from '@/components/views/error-state';
 import { Drawing, SegmentBar, type Segment } from '@/components/views/marks';
 import { OpenWaits } from '@/components/views/open-waits';
 import { PublishedValues } from '@/components/views/published-values';
 import { RunButton, type RunToOpen } from '@/components/views/run-trail';
+import { QuarantinePanel } from '@/components/views/quarantine-panel';
+import { RunCommands } from '@/components/views/run-commands';
 import { GraphPart } from '@/components/views/graph-part';
 import { RunTimeline } from '@/components/views/run-timeline';
 import { errorText, shortIdText, StateChip, type KeyItem } from '@/components/views/shared';
@@ -22,7 +23,6 @@ import { Signals } from '@/components/views/signals';
 import { nodeNames, StepTable } from '@/components/views/step-table';
 import { Starter, TraceId, valueText } from '@/components/views/task-detail';
 import { isLostTurn, WakeUpTurns } from '@/components/views/wake-up-turns';
-import { useMeta } from '@/hooks/use-meta';
 import { useNow } from '@/hooks/use-now';
 import { clockSecondTextFrom, dateLineText } from '@/lib/clock-text';
 import { formatMilliseconds, formatRelative, formatTime } from '@/lib/format-duration';
@@ -30,11 +30,10 @@ import { LIVE_DETAIL_REFRESH_MS, whileLive } from '@/lib/refresh-timers';
 import { drawingNow, segmentSpans, spansMs, turnSpans, type SegmentSpan } from '@/lib/run-timeline';
 import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
-import { commandWorkflow, getStepTiming, getWorkflow } from '@/services/api';
+import { getStepTiming, getWorkflow } from '@/services/api';
 import type {
   SegmentFillWarning,
   WakeUpTurn,
-  WorkflowCommand,
   WorkflowDetail,
   WorkflowForm,
   WorkflowRun,
@@ -61,15 +60,19 @@ const CODE_STAGE_HINTS: Record<CodeStage, string> = {
  * moves a graph on. */
 const TURN_SUBJECT: Record<WorkflowForm, string> = { DURABLE_FUNCTION: 'code', GRAPH: 'engine' };
 
-/** Where the code of `run` stands at `nowMs`. `null`: the run ended, or a
- * quarantine or a pause holds it and no turn is queued. A wake-up that is due
- * later is a timer: the code waits until then. */
+/** Where the code of `run` stands at `nowMs`. `null`: the run ended, a
+ * quarantine holds it and no turn runs, or a pause holds it and no turn is
+ * queued. A wake-up that is due later is a timer: the code waits until then.
+ * The timer of a quarantined run is its deadline, which moves no code. */
 export function codeStage(run: WorkflowRun, nowMs: number): CodeStage | null {
   if (run.ended_at !== null) {
     return null;
   }
+  if (run.quarantine_reason !== null && run.wake_up?.queue_state !== 'CLAIMED') {
+    return null;
+  }
   if (run.wake_up === null) {
-    return run.quarantine_reason === null && run.pause_reason === null ? 'waiting' : null;
+    return run.pause_reason === null ? 'waiting' : null;
   }
   switch (run.wake_up.queue_state) {
     case 'CLAIMED':
@@ -134,13 +137,6 @@ function CodeLine({ run }: { run: WorkflowRun }): ReactNode {
 
 // ---- what holds the run ----
 
-/** The line of the quarantine that holds the run; `null` when none does. */
-export function quarantineLine(run: WorkflowRun): string | null {
-  return run.quarantine_reason === null
-    ? null
-    : `Quarantined: ${statusLabel(run.quarantine_reason)}. An operator unblocks it after the cause is fixed.`;
-}
-
 /** The lines that say what else holds the run, or what it holds. A run that moves has none. */
 export function holdLines(run: WorkflowRun): string[] {
   const lines: string[] = [];
@@ -160,22 +156,9 @@ export function holdLines(run: WorkflowRun): string[] {
 }
 
 function Holds({ run }: { run: WorkflowRun }): ReactNode {
-  const quarantine = quarantineLine(run);
   const lines = holdLines(run);
-  if (quarantine === null && lines.length === 0) {
-    return null;
-  }
-  return (
+  return lines.length === 0 ? null : (
     <div className="flex flex-col gap-1.5">
-      {quarantine !== null && <NoteLine view={{ tone: 'warning', text: quarantine }} />}
-      {run.quarantine_detail !== null && (
-        <pre
-          className="overflow-x-auto rounded-md bg-glass-inset px-3 py-2 font-mono text-xs whitespace-pre-wrap"
-          aria-label="Quarantine detail"
-        >
-          {run.quarantine_detail}
-        </pre>
-      )}
       {lines.map(line => (
         <NoteLine key={line} view={{ tone: 'warning', text: line }} />
       ))}
@@ -327,58 +310,7 @@ function Part({ title, children }: { title: string; children: ReactNode }): Reac
   );
 }
 
-const REFRESH_KEYS = ['workflow', 'workflows', 'quarantines'] as const;
 
-function Commands({ run }: { run: WorkflowRun }): ReactNode {
-  const { meta } = useMeta();
-  const canAct = meta?.actions === 'ENABLED' && meta.can_act;
-  const allowed = (command: WorkflowCommand): boolean => canAct && run.allowed_commands.includes(command);
-  const id = run.workflow_run_id;
-  return (
-    <>
-      <CommandButton
-        label="Pause"
-        hint="Nothing new starts; running work finishes."
-        enabled={allowed('PAUSE')}
-        send={reason => commandWorkflow(id, 'pause', reason, null)}
-        refreshKeys={REFRESH_KEYS}
-      />
-      <CommandButton
-        label="Resume"
-        hint="Resume a paused or quarantined run."
-        enabled={allowed('RESUME')}
-        send={reason => commandWorkflow(id, 'resume', reason, null)}
-        refreshKeys={REFRESH_KEYS}
-      />
-      <CommandButton
-        label="Unblock"
-        hint="Lift this quarantine after its cause is fixed. The run goes on where it stood."
-        enabled={allowed('UNBLOCK') && run.quarantine_id !== null}
-        send={reason => commandWorkflow(id, 'unblock', reason, run.quarantine_id)}
-        refreshKeys={REFRESH_KEYS}
-      />
-      <CommandButton
-        label="Cancel"
-        hint="End the run as cancelled. Steps that wait are stopped; running steps finish."
-        enabled={allowed('CANCEL')}
-        send={reason => commandWorkflow(id, 'cancel', reason, null)}
-        refreshKeys={REFRESH_KEYS}
-      />
-      <CommandButton
-        label="Fail"
-        hint="End the run as failed. Steps that wait are stopped; running steps finish."
-        enabled={allowed('FAIL')}
-        send={reason => commandWorkflow(id, 'fail', reason, null)}
-        refreshKeys={REFRESH_KEYS}
-      />
-    </>
-  );
-}
-
-/** The drawing library loads with the first graph, not with the page. */
-
-/** The steps of a run as a drawing: the graph of its nodes, or the strip of
- * its steps in the order of the record. */
 /** How long the run took, or how long it goes on, and how much of that time
  * its code held a seat. */
 function RunTimes({ run, turns, turnsTruncated, nowMs }: { run: WorkflowRun; turns: WakeUpTurn[]; turnsTruncated: boolean; nowMs: number }): ReactNode {
@@ -464,8 +396,13 @@ function RunHead({ detail, nowMs }: { detail: WorkflowDetail; nowMs: number }): 
         <h2 className="font-mono text-xl font-semibold tracking-tight">{run.workflow_name}</h2>
         <span className="text-sm text-muted-foreground">v{run.version}</span>
         <StateChip state={run.state} hint="The state of the run." />
+        {run.quarantined_at !== null && (
+          <Hint text={`Since ${formatTime(run.quarantined_at)}.`} className="text-sm text-muted-foreground">
+            for {formatMilliseconds(Math.max(nowMs - instantMs(run.quarantined_at), 0))}
+          </Hint>
+        )}
         <span className="ml-auto flex flex-wrap gap-2">
-          <Commands run={run} />
+          <RunCommands run={run} />
         </span>
       </header>
       <RunTimes run={run} turns={detail.wake_ups} turnsTruncated={detail.wake_ups_truncated} nowMs={nowMs} />
@@ -501,6 +438,7 @@ export function WorkflowDetailBody({
       <RunHead detail={detail} nowMs={nowMs} />
       {open_waits.length > 0 && <OpenWaits waits={open_waits} names={nodeNames(graph ?? [])} />}
       <Holds run={run} />
+      {run.quarantine_reason !== null && <QuarantinePanel detail={detail} reason={run.quarantine_reason} />}
       {published_values.length > 0 && <PublishedValues values={published_values} />}
       {run.segment_fill_warning !== null && <SegmentFill warning={run.segment_fill_warning} />}
       {run.segment !== null && run.segment > 1 && <SegmentPart run={run} segments={segments} segment={run.segment} steps={steps.length} />}

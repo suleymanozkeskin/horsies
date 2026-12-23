@@ -86,19 +86,19 @@ export const cancelTask = (id: string, reason: string): Promise<CommandAnswer> =
     scope: 'STOP_IF_RUNNING',
   });
 
-export type WorkflowCommandName = 'pause' | 'resume' | 'cancel' | 'fail' | 'unblock';
+/** One operator command on a workflow run, with the fields that it needs. */
+export type WorkflowCommandRequest =
+  | { name: 'pause' | 'resume' }
+  /** Running steps finish; steps that wait are stopped. */
+  | { name: 'cancel' | 'fail'; running_steps: 'WAITING_OR_CLAIMED_ONLY' }
+  | { name: 'unblock'; quarantine_id: number }
+  | { name: 'move_to_version'; version: number };
 
 export const commandWorkflow = (
   id: string,
-  name: WorkflowCommandName,
-  reason: string,
-  quarantineId: number | null
-): Promise<CommandAnswer> =>
-  apiPost<CommandAnswer>(`/workflows/${encodeURIComponent(id)}/commands/${name}`, {
-    reason,
-    ...(name === 'cancel' || name === 'fail' ? { running_steps: 'WAITING_OR_CLAIMED_ONLY' } : {}),
-    ...(name === 'unblock' && quarantineId !== null ? { quarantine_id: quarantineId } : {}),
-  });
+  { name, ...fields }: WorkflowCommandRequest,
+  reason: string
+): Promise<CommandAnswer> => apiPost<CommandAnswer>(`/workflows/${encodeURIComponent(id)}/commands/${name}`, { reason, ...fields });
 
 export const commandSchedule = (
   name: string,
