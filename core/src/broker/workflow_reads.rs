@@ -4379,6 +4379,7 @@ mod tests {
         RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
         SignalDeclaration, WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
         WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
+        TEST_SETTLE_SPAN,
     };
     use crate::broker::workflow_start::{
         prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
@@ -4459,6 +4460,7 @@ mod tests {
                 process_name: "wf-reads-worker".to_owned(),
                 capabilities: vec![1],
                 death_span: TEST_DEATH_SPAN,
+                settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,

@@ -24,11 +24,11 @@ async fn seed_task_fixtures(database: &TestDatabase) -> CoveredTaskRange {
             INSERT INTO horsies.horsies_workers (
                 worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at,
                 drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities,
-                schema_version, death_span, claim_lease
+                schema_version, death_span, settle_span, claim_lease
             )
             VALUES (
                 1, 0, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL,
-                NULL, NULL, 1001, 'test-host', 'test-worker', '\\x00', 1, interval '185 seconds', interval '60 seconds'
+                NULL, NULL, 1001, 'test-host', 'test-worker', '\\x00', 1, interval '185 seconds', interval '35 seconds', interval '60 seconds'
             );
 
             INSERT INTO horsies.horsies_retention_classes (retention_class_id, family, kind, period_days, leaf_days)

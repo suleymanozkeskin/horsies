@@ -93,7 +93,7 @@ export const WAKE_UP_CRASH_LIMIT = 3;
 // The core's death span is self_stop_after + beat_interval + child_kill_wait + liveness_margin
 // (core/src/worker/liveness.rs WorkerLivenessTiming::death_span). The profile sets self_stop_after 3 s,
 // beat_interval 1 s and liveness_margin 1 s; the core's CHILD_KILL_WAIT is 5 s. The death span is 10 s
-// (FLT-09 measured 9.7 to 11.0 s from kill to attempt end).
+// from the last beat to the declaration.
 export const CLAIM_LEASE_SECONDS = 3;
 export const BEAT_INTERVAL_SECONDS = 1;
 export const SELF_STOP_AFTER_SECONDS = 3;
@@ -106,6 +106,11 @@ export const LIVENESS_MARGIN = Duration.seconds(LIVENESS_MARGIN_SECONDS);
 
 export const DEATH_SPAN_MS =
   (SELF_STOP_AFTER_SECONDS + BEAT_INTERVAL_SECONDS + CHILD_KILL_WAIT_SECONDS + LIVENESS_MARGIN_SECONDS) * 1_000;
+
+/** The span between the declaration of the death of a worker and the end of its attempts
+ * (WorkerLivenessTiming::settle_span, 6 s): a worker that still runs has it to learn of its death and to end its child
+ * processes. */
+export const SETTLE_SPAN_MS = (BEAT_INTERVAL_SECONDS + CHILD_KILL_WAIT_SECONDS) * 1_000;
 
 export const SHUTDOWN_WAIT_LIMIT = Duration.seconds(10);
 

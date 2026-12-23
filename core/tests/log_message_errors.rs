@@ -649,7 +649,11 @@ const NAMES_ITS_TASK_RUN_ALONE: [(&str, &str); 5] = [
 /// The events that name a workflow run and are about no wake-up of it: a wait
 /// of a client, a background pass over runs, a caller command, a replay test, and the
 /// spans of a run and of a step.
-const NAMES_NO_WAKE_UP: [(&str, &str); 7] = [
+const NAMES_NO_WAKE_UP: [(&str, &str); 8] = [
+    (
+        "operations/ops/replay_test.rs",
+        "the replay test changed nothing and found: the run",
+    ),
     (
         "operations/ops/replay_test.rs",
         "the replay test could not read the run",

@@ -1051,10 +1051,10 @@ async fn release_unstarted_writes_no_attempt_and_fences_reclaimed_generation() {
     let worker2_id: i32 = sql::query_scalar(
         "INSERT INTO horsies.horsies_workers ( \
              worker_id, pid, hostname, process_name, booted_at, alive_at, beat_count, capabilities, \
-             schema_version, death_span, claim_lease \
+             schema_version, death_span, settle_span, claim_lease \
          ) VALUES ( \
              (SELECT coalesce(max(worker_id), 0) + 1 FROM horsies.horsies_workers), \
-             9002, 'peer-host', 'peer-worker', horsies.horsies_now(), horsies.horsies_now(), 1, '\\x01'::bytea, 1, interval '185 seconds', interval '60 seconds' \
+             9002, 'peer-host', 'peer-worker', horsies.horsies_now(), horsies.horsies_now(), 1, '\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
          ) \
          RETURNING worker_id",
     )

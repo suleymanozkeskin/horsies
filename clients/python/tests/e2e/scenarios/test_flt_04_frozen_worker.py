@@ -64,13 +64,16 @@ REAPER_PASS_INTERVAL: Final = timedelta(seconds=30)
 """The default `check_interval` of a worker's recovery pass (`core/src/core/config/recovery.rs`, 30 s)."""
 DEATH_SPAN: Final = SELF_STOP_AFTER + BEAT_INTERVAL + CHILD_KILL_WAIT + LIVENESS_MARGIN
 """`WorkerLivenessTiming::death_span` of `core/src/worker/liveness.rs`: 3 + 1 + 5 + 1 = 10 s."""
+RECOVERY_SPAN: Final = DEATH_SPAN + BEAT_INTERVAL + CHILD_KILL_WAIT
+"""From the last beat of a worker to the first retry of its attempts at the earliest: the death span, and the settle span
+in which a worker that still runs learns of its death (`WorkerLivenessTiming::settle_span`: 1 + 5 = 6 s)."""
 IDLE_IN_TRANSACTION_TIMEOUT: Final = timedelta(seconds=IDLE_IN_TRANSACTION_SESSION_TIMEOUT_SECONDS)
 """The `idle_in_transaction_session_timeout` of the scenario database (`harness.py`), 2 s."""
 RECOVERY_BOOT_ALLOWANCE: Final = timedelta(seconds=30)
 """The boot allowance of `helpers_a.RECOVERY_BOUND`: 30 s for the replacement worker to start."""
-RECOVERY_BOUND: Final = IDLE_IN_TRANSACTION_TIMEOUT + DEATH_SPAN + 3 * REAPER_PASS_INTERVAL + RECOVERY_BOOT_ALLOWANCE
-"""From SIGSTOP to the recovered attempts: the server idle-transaction timeout, the death span, three recovery
-passes, and the boot allowance of W2."""
+RECOVERY_BOUND: Final = IDLE_IN_TRANSACTION_TIMEOUT + RECOVERY_SPAN + 3 * REAPER_PASS_INTERVAL + RECOVERY_BOOT_ALLOWANCE
+"""From SIGSTOP to the recovered attempts: the server idle-transaction timeout, the death and settle spans, three
+recovery passes, and the boot allowance of W2."""
 LOCK_NS_WORKFLOW_RUN: Final = 1_213_354_823
 """`LOCK_NS_WORKFLOW_RUN` of `core/src/core/defaults.rs`: the advisory lock namespace of workflow run serialization."""
 RELEASE_WAKE_UP_QUERY: Final = "SELECT a.pid, a.state FROM pg_locks l JOIN pg_stat_activity a ON a.pid = l.pid \
@@ -309,7 +312,7 @@ async def test_flt_04_frozen_worker_declared_dead_recovers_and_writes_nothing_on
         starts_both = await wait_starts(
             scenario.url, prior=len(KEYS), worker=w2, what='six retried import bodies of W2 at the gate'
         )
-        assert time.monotonic() - stopped_at >= DEATH_SPAN.total_seconds(), 'W1 was declared dead before its death span'
+        assert time.monotonic() - stopped_at >= RECOVERY_SPAN.total_seconds(), 'an attempt of W1 was retried before the settle span'
         assert psutil.Process(w1.pid).status() == psutil.STATUS_STOPPED, 'W1 was not frozen at the recovery'
         assert Counter(start.key for start in starts_both[: len(KEYS)]) == Counter(KEYS), starts_both
         assert Counter(start.key for start in starts_both[len(KEYS) :]) == Counter(KEYS), starts_both
@@ -410,7 +413,7 @@ async def test_flt_04_frozen_worker_inside_release_wake_up_recovers_after_server
             scenario.url, worker=w2, what='six retried import bodies of W2 at the gate', bound=remaining
         )
         elapsed = time.monotonic() - stopped_at
-        assert elapsed >= DEATH_SPAN.total_seconds(), f'W1 was declared dead before its death span: {elapsed:.1f} s'
+        assert elapsed >= RECOVERY_SPAN.total_seconds(), f'an attempt of W1 was retried before the settle span: {elapsed:.1f} s'
         assert elapsed <= RECOVERY_BOUND.total_seconds(), f'recovery took {elapsed:.1f} s, bound {RECOVERY_BOUND.total_seconds():.1f} s'
         assert psutil.Process(w1.pid).status() == psutil.STATUS_STOPPED, 'W1 was not frozen at the recovery'
         w2_pids = worker_tree_pids(w2)
@@ -508,7 +511,7 @@ async def test_flt_04_frozen_wake_up_inside_inline_step_is_replaced_and_late_wri
             replaced_stamp, bound=RECOVERY_BOUND, what='the retried stamp body of W2 at its gate'
         )
         elapsed = time.monotonic() - stopped_at
-        assert elapsed >= DEATH_SPAN.total_seconds(), f'W1 was declared dead before its death span: {elapsed:.1f} s'
+        assert elapsed >= RECOVERY_SPAN.total_seconds(), f'an attempt of W1 was retried before the settle span: {elapsed:.1f} s'
         assert psutil.Process(w1.pid).status() == psutil.STATUS_STOPPED, 'W1 was not frozen at the recovery'
         # The late writes of the frozen wake-up, while W2 holds the wake-up claim inside the retried step: the end of its
         # inline attempt, then the end of the wake-up itself.
@@ -650,7 +653,7 @@ async def test_flt_04_frozen_worker_holding_database_step_transaction_recovers_a
         )
         assert starts_count == 2, starts_count
         elapsed = time.monotonic() - stopped_at
-        assert elapsed >= DEATH_SPAN.total_seconds(), f'W1 was declared dead before its death span: {elapsed:.1f} s'
+        assert elapsed >= RECOVERY_SPAN.total_seconds(), f'an attempt of W1 was retried before the settle span: {elapsed:.1f} s'
         assert psutil.Process(w1.pid).status() == psutil.STATUS_STOPPED, 'W1 was not frozen at the recovery'
         assert lp.ledger_rows(scenario.url) == [], 'a database step row committed while its gate stayed closed'
         w2_id = await live_worker_id(app, w2.pid)

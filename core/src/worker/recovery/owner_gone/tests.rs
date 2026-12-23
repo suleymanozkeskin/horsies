@@ -15,7 +15,7 @@ use crate::broker::registries::{
     RegistrationRequest, RetentionClassDeclaration, RetentionFamily, RetentionKind,
     TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WorkerIdentity, WorkflowDeclaration,
     WorkflowForm, WorkflowVersionBody, WorkflowVersionDeclaration, TEST_CLAIM_LEASE,
-    TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
+    TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS, TEST_SETTLE_SPAN,
 };
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
@@ -62,6 +62,7 @@ fn minimal_worker_request(name: &str) -> RegistrationRequest {
             process_name: name.to_owned(),
             capabilities: vec![1],
             death_span: TEST_DEATH_SPAN,
+            settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
@@ -93,6 +94,7 @@ fn full_worker_request(name: &str) -> RegistrationRequest {
             process_name: name.to_owned(),
             capabilities: vec![1, 2],
             death_span: TEST_DEATH_SPAN,
+            settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
@@ -1374,20 +1376,20 @@ async fn the_worker_stop_cuts_a_reap_that_waits_for_a_held_entry() {
     let stop = CancellationToken::new();
     let mut memory = ReaperPassMemory::new();
     let options = ReaperPassOptions::default();
-    let pass = run_worker_steps_alone(
-        ReaperPassContext {
-            main_pool: &pool,
-            session_pool: &pool,
-            log: StatementLog::Off,
-            self_worker_id: None,
-            release_hook: &releaser,
-            relay_inputs: ReaperRelayInputs { codec: None },
-            stop: &stop,
-        },
-        &mut memory,
-        Instant::now(),
-        &options,
-    );
+    let context = ReaperPassContext {
+        main_pool: &pool,
+        session_pool: &pool,
+        log: StatementLog::Off,
+        self_worker_id: None,
+        release_hook: &releaser,
+        relay_inputs: ReaperRelayInputs { codec: None },
+        stop: &stop,
+    };
+    // The pass that finds the worker dead leaves its wake-up; the pass after the
+    // settle span releases it.
+    let _first = run_worker_steps_alone(context, &mut memory, Instant::now(), &options).await;
+    let after_the_settle_span = Instant::now() + TEST_SETTLE_SPAN + Duration::from_secs(1);
+    let pass = run_worker_steps_alone(context, &mut memory, after_the_settle_span, &options);
 
     let (report, ()) = tokio::join!(tokio::time::timeout(CUT_PASS_LIMIT, pass), async {
         until_a_session_waits_for_a_lock(&client).await;
@@ -1813,4 +1815,110 @@ fn owner_death_tracker_clears_observations_past_max_tracked_workers_and_delays_j
         tracker.observe_live_workers(&[with_30_s(1)], t0 + Duration::from_secs(75), None),
         vec![(1, 10)]
     );
+}
+
+fn dead(worker_id: i32, settle_span: Duration) -> UnreapedWorker {
+    UnreapedWorker {
+        worker_id,
+        settle_span,
+    }
+}
+
+#[test]
+fn begun_work_waits_for_the_settle_span_of_its_worker_from_the_first_read() {
+    let mut clock = DeadWorkerClock::new();
+    let first = Instant::now();
+    let second = Duration::from_secs(1);
+    let slow = dead(1, second * 35);
+    let quick = dead(2, second * 6);
+    assert_eq!(
+        clock.begun_work_at(slow, first),
+        BegunWork::WaitsForTheSettleSpan
+    );
+    assert_eq!(
+        clock.begun_work_at(quick, first + second),
+        BegunWork::WaitsForTheSettleSpan
+    );
+    assert_eq!(
+        clock.begun_work_at(quick, first + second * 6),
+        BegunWork::WaitsForTheSettleSpan,
+        "each worker has its own first read"
+    );
+    assert_eq!(
+        clock.begun_work_at(quick, first + second * 7),
+        BegunWork::Settled
+    );
+    assert_eq!(
+        clock.begun_work_at(slow, first + second * 34),
+        BegunWork::WaitsForTheSettleSpan
+    );
+    assert_eq!(
+        clock.begun_work_at(slow, first + second * 35),
+        BegunWork::Settled
+    );
+}
+
+#[test]
+fn the_clock_forgets_a_worker_that_a_whole_pass_did_not_find() {
+    let mut clock = DeadWorkerClock::new();
+    let first = Instant::now();
+    let _waits = clock.begun_work_at(dead(1, Duration::from_secs(5)), first);
+    let _waits = clock.begun_work_at(dead(2, Duration::from_secs(5)), first);
+    clock.keep_only(&HashSet::from([2]));
+    let known: Vec<i32> = clock.first_read_dead_at.keys().copied().collect();
+    assert_eq!(known, [2]);
+}
+
+/// The clock starts after the declaration also when the pass that declares the
+/// death takes long: the time that the pass ran before its read counts.
+#[test]
+fn the_settle_span_counts_from_the_read_and_not_from_the_start_of_the_pass() {
+    let mut clock = DeadWorkerClock::new();
+    let pass_start = Instant::now();
+    let worker = dead(1, Duration::from_secs(6));
+    let read_after = Duration::from_secs(4);
+    let mut settle = SettleRule::AfterTheSettleSpan {
+        clock: &mut clock,
+        now: pass_start,
+    };
+    let _waits = settle.begun_work_of(worker, read_after);
+    let mut next_pass = SettleRule::AfterTheSettleSpan {
+        clock: &mut clock,
+        now: pass_start + Duration::from_secs(6),
+    };
+    assert_eq!(
+        next_pass.begun_work_of(worker, Duration::ZERO),
+        BegunWork::WaitsForTheSettleSpan
+    );
+}
+
+/// The declaration tells the dead worker at once, on its own channel.
+#[tokio::test]
+async fn a_declaration_owes_the_notice_to_the_dead_worker() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let pool = core_pool_for(db.url());
+    let ids = register_worker(&mut client, &minimal_worker_request("told-worker"))
+        .await
+        .expect("register the worker");
+    let declared = declare_dead(&pool, StatementLog::Off, ids.worker_id, 0)
+        .await
+        .expect("the declaration");
+    assert!(declared.is_some());
+    let owed: Vec<(String, String)> = client
+        .query(
+            "SELECT channel, payload FROM horsies.horsies_notice_outbox",
+            &[],
+        )
+        .await
+        .expect("read the owed notices")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect();
+    let channel = format!("horsies_worker_{}", ids.worker_id);
+    assert_eq!(owed, [(channel, "declared_dead".to_owned())]);
+    let again = declare_dead(&pool, StatementLog::Off, ids.worker_id, 0)
+        .await
+        .expect("a second declaration");
+    assert_eq!(again, None, "a dead worker is not declared again");
 }
