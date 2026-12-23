@@ -40,6 +40,7 @@ pub enum ReasonCode {
     CancelRefusedTaskRunning,
     TaskRunIsStepOfWorkflowRun,
     CommandOnOwnRun,
+    AttemptLostClaim,
     NotQuarantined,
     QuarantineNotCurrent,
     VersionMoveChangesRunLimit,
@@ -331,6 +332,7 @@ impl ReasonCode {
         ReasonCode::CancelRefusedTaskRunning,
         ReasonCode::TaskRunIsStepOfWorkflowRun,
         ReasonCode::CommandOnOwnRun,
+        ReasonCode::AttemptLostClaim,
         ReasonCode::NotQuarantined,
         ReasonCode::QuarantineNotCurrent,
         ReasonCode::VersionMoveChangesRunLimit,
@@ -622,6 +624,7 @@ impl ReasonCode {
             ReasonCode::CancelRefusedTaskRunning => "CANCEL_REFUSED_TASK_RUNNING",
             ReasonCode::TaskRunIsStepOfWorkflowRun => "TASK_RUN_IS_STEP_OF_WORKFLOW_RUN",
             ReasonCode::CommandOnOwnRun => "COMMAND_ON_OWN_RUN",
+            ReasonCode::AttemptLostClaim => "ATTEMPT_LOST_CLAIM",
             ReasonCode::NotQuarantined => "NOT_QUARANTINED",
             ReasonCode::QuarantineNotCurrent => "QUARANTINE_NOT_CURRENT",
             ReasonCode::VersionMoveChangesRunLimit => "VERSION_MOVE_CHANGES_RUN_LIMIT",
@@ -9992,6 +9995,98 @@ impl FromAnyRefusal for SendReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.send:NotSent`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitSendReason {
+    InvalidCall(InvalidCall<SendInvalid>),
+    RunLimitFull(RunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    DeployError(DeployError<SendDeploy>),
+    TransientError(TransientError<SendTransient>),
+}
+
+reason_set!(NoWaitSendReason {
+    InvalidCall,
+    RunLimitFull,
+    AttemptLostClaim,
+    DeployError,
+    TransientError
+});
+
+impl FromAnyRefusal for NoWaitSendReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitSendReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::RunLimitFull(found) => Ok(NoWaitSendReason::RunLimitFull(found)),
+            AnyRefusal::AttemptLostClaim(found) => Ok(NoWaitSendReason::AttemptLostClaim(found)),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitSendReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            AnyRefusal::TransientError(found) => found
+                .narrow()
+                .map(NoWaitSendReason::TransientError)
+                .map_err(AnyRefusal::TransientError),
+            other @ (AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -10066,6 +10161,100 @@ impl FromAnyRefusal for KeyedSendReason {
             AnyRefusal::TransientError(found) => found
                 .narrow()
                 .map(KeyedSendReason::TransientError)
+                .map_err(AnyRefusal::TransientError),
+            other @ (AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.send_keyed:NotSent`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitKeyedSendReason {
+    InvalidCall(InvalidCall<SendKeyedInvalid>),
+    RunLimitFull(RunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    DeployError(DeployError<SendKeyedDeploy>),
+    TransientError(TransientError<SendKeyedTransient>),
+}
+
+reason_set!(NoWaitKeyedSendReason {
+    InvalidCall,
+    RunLimitFull,
+    AttemptLostClaim,
+    DeployError,
+    TransientError
+});
+
+impl FromAnyRefusal for NoWaitKeyedSendReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitKeyedSendReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::RunLimitFull(found) => Ok(NoWaitKeyedSendReason::RunLimitFull(found)),
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitKeyedSendReason::AttemptLostClaim(found))
+            }
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitKeyedSendReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            AnyRefusal::TransientError(found) => found
+                .narrow()
+                .map(NoWaitKeyedSendReason::TransientError)
                 .map_err(AnyRefusal::TransientError),
             other @ (AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
@@ -10159,6 +10348,106 @@ impl FromAnyRefusal for BatchSendReason {
             AnyRefusal::TransientError(found) => found
                 .narrow()
                 .map(BatchSendReason::TransientError)
+                .map_err(AnyRefusal::TransientError),
+            other @ (AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunLimitFull(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.send_batch:NotSent`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitBatchSendReason {
+    BatchItemRefused(BatchItemRefused),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<SendBatchInvalid>),
+    DeployError(DeployError<SendBatchDeploy>),
+    TransientError(TransientError<SendBatchTransient>),
+}
+
+reason_set!(NoWaitBatchSendReason {
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+impl FromAnyRefusal for NoWaitBatchSendReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::BatchItemRefused(found) => {
+                Ok(NoWaitBatchSendReason::BatchItemRefused(found))
+            }
+            AnyRefusal::BatchItemRunLimitFull(found) => {
+                Ok(NoWaitBatchSendReason::BatchItemRunLimitFull(found))
+            }
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitBatchSendReason::AttemptLostClaim(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitBatchSendReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitBatchSendReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            AnyRefusal::TransientError(found) => found
+                .narrow()
+                .map(NoWaitBatchSendReason::TransientError)
                 .map_err(AnyRefusal::TransientError),
             other @ (AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
@@ -10272,6 +10561,110 @@ impl FromAnyRefusal for KeyedBatchSendReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunLimitFull(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.send_batch_keyed:NotSent`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitKeyedBatchSendReason {
+    BatchItemRefused(BatchItemRefused),
+    BatchItemKeyConflict(BatchItemKeyConflict),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<SendBatchKeyedInvalid>),
+    DeployError(DeployError<SendBatchKeyedDeploy>),
+    TransientError(TransientError<SendBatchKeyedTransient>),
+}
+
+reason_set!(NoWaitKeyedBatchSendReason {
+    BatchItemRefused,
+    BatchItemKeyConflict,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+impl FromAnyRefusal for NoWaitKeyedBatchSendReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::BatchItemRefused(found) => {
+                Ok(NoWaitKeyedBatchSendReason::BatchItemRefused(found))
+            }
+            AnyRefusal::BatchItemKeyConflict(found) => {
+                Ok(NoWaitKeyedBatchSendReason::BatchItemKeyConflict(found))
+            }
+            AnyRefusal::BatchItemRunLimitFull(found) => {
+                Ok(NoWaitKeyedBatchSendReason::BatchItemRunLimitFull(found))
+            }
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitKeyedBatchSendReason::AttemptLostClaim(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitKeyedBatchSendReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitKeyedBatchSendReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            AnyRefusal::TransientError(found) => found
+                .narrow()
+                .map(NoWaitKeyedBatchSendReason::TransientError)
+                .map_err(AnyRefusal::TransientError),
+            other @ (AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -10344,6 +10737,98 @@ impl FromAnyRefusal for StartReason {
             AnyRefusal::TransientError(found) => found
                 .narrow()
                 .map(StartReason::TransientError)
+                .map_err(AnyRefusal::TransientError),
+            other @ (AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.start:NotStarted`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitStartReason {
+    InvalidCall(InvalidCall<StartInvalid>),
+    RunLimitFull(RunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    DeployError(DeployError<StartDeploy>),
+    TransientError(TransientError<StartTransient>),
+}
+
+reason_set!(NoWaitStartReason {
+    InvalidCall,
+    RunLimitFull,
+    AttemptLostClaim,
+    DeployError,
+    TransientError
+});
+
+impl FromAnyRefusal for NoWaitStartReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitStartReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::RunLimitFull(found) => Ok(NoWaitStartReason::RunLimitFull(found)),
+            AnyRefusal::AttemptLostClaim(found) => Ok(NoWaitStartReason::AttemptLostClaim(found)),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitStartReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            AnyRefusal::TransientError(found) => found
+                .narrow()
+                .map(NoWaitStartReason::TransientError)
                 .map_err(AnyRefusal::TransientError),
             other @ (AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
@@ -10432,6 +10917,100 @@ impl FromAnyRefusal for KeyedStartReason {
             AnyRefusal::TransientError(found) => found
                 .narrow()
                 .map(KeyedStartReason::TransientError)
+                .map_err(AnyRefusal::TransientError),
+            other @ (AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.start_keyed:NotStarted`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitKeyedStartReason {
+    InvalidCall(InvalidCall<StartKeyedInvalid>),
+    RunLimitFull(RunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    DeployError(DeployError<StartKeyedDeploy>),
+    TransientError(TransientError<StartKeyedTransient>),
+}
+
+reason_set!(NoWaitKeyedStartReason {
+    InvalidCall,
+    RunLimitFull,
+    AttemptLostClaim,
+    DeployError,
+    TransientError
+});
+
+impl FromAnyRefusal for NoWaitKeyedStartReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitKeyedStartReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::RunLimitFull(found) => Ok(NoWaitKeyedStartReason::RunLimitFull(found)),
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitKeyedStartReason::AttemptLostClaim(found))
+            }
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitKeyedStartReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            AnyRefusal::TransientError(found) => found
+                .narrow()
+                .map(NoWaitKeyedStartReason::TransientError)
                 .map_err(AnyRefusal::TransientError),
             other @ (AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
@@ -10539,6 +11118,106 @@ impl FromAnyRefusal for BatchStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunLimitFull(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.start_batch:NotStarted`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitBatchStartReason {
+    BatchItemRefused(BatchItemRefused),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<StartBatchInvalid>),
+    DeployError(DeployError<StartBatchDeploy>),
+    TransientError(TransientError<StartBatchTransient>),
+}
+
+reason_set!(NoWaitBatchStartReason {
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+impl FromAnyRefusal for NoWaitBatchStartReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::BatchItemRefused(found) => {
+                Ok(NoWaitBatchStartReason::BatchItemRefused(found))
+            }
+            AnyRefusal::BatchItemRunLimitFull(found) => {
+                Ok(NoWaitBatchStartReason::BatchItemRunLimitFull(found))
+            }
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitBatchStartReason::AttemptLostClaim(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitBatchStartReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitBatchStartReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            AnyRefusal::TransientError(found) => found
+                .narrow()
+                .map(NoWaitBatchStartReason::TransientError)
+                .map_err(AnyRefusal::TransientError),
+            other @ (AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -10624,6 +11303,110 @@ impl FromAnyRefusal for KeyedBatchStartReason {
             AnyRefusal::TransientError(found) => found
                 .narrow()
                 .map(KeyedBatchStartReason::TransientError)
+                .map_err(AnyRefusal::TransientError),
+            other @ (AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunLimitFull(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.start_batch_keyed:NotStarted`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitKeyedBatchStartReason {
+    BatchItemRefused(BatchItemRefused),
+    BatchItemKeyConflict(BatchItemKeyConflict),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<StartBatchKeyedInvalid>),
+    DeployError(DeployError<StartBatchKeyedDeploy>),
+    TransientError(TransientError<StartBatchKeyedTransient>),
+}
+
+reason_set!(NoWaitKeyedBatchStartReason {
+    BatchItemRefused,
+    BatchItemKeyConflict,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+impl FromAnyRefusal for NoWaitKeyedBatchStartReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::BatchItemRefused(found) => {
+                Ok(NoWaitKeyedBatchStartReason::BatchItemRefused(found))
+            }
+            AnyRefusal::BatchItemKeyConflict(found) => {
+                Ok(NoWaitKeyedBatchStartReason::BatchItemKeyConflict(found))
+            }
+            AnyRefusal::BatchItemRunLimitFull(found) => {
+                Ok(NoWaitKeyedBatchStartReason::BatchItemRunLimitFull(found))
+            }
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitKeyedBatchStartReason::AttemptLostClaim(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitKeyedBatchStartReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitKeyedBatchStartReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            AnyRefusal::TransientError(found) => found
+                .narrow()
+                .map(NoWaitKeyedBatchStartReason::TransientError)
                 .map_err(AnyRefusal::TransientError),
             other @ (AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
@@ -10753,6 +11536,122 @@ impl FromAnyRefusal for SignalReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunLimitFull(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.signal:NotSignaled`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitSignalReason {
+    RunNotFound(RunNotFound),
+    RunDroppedByRetention(RunDroppedByRetention),
+    RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
+    RunOfAnotherDefinition(RunOfAnotherDefinition),
+    RunAlreadyEnded(RunAlreadyEnded),
+    SignalRefusedWorkflowRunEnding(SignalRefusedWorkflowRunEnding),
+    SignalBufferFull(SignalBufferFull),
+    SignalDedupKeyConflict(SignalDedupKeyConflict),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<SignalInvalid>),
+    DeployError(DeployError<SignalDeploy>),
+    TransientError(TransientError<SignalTransient>),
+}
+
+reason_set!(NoWaitSignalReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+impl FromAnyRefusal for NoWaitSignalReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::RunNotFound(found) => Ok(NoWaitSignalReason::RunNotFound(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(NoWaitSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(NoWaitSignalReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(NoWaitSignalReason::RunOfAnotherDefinition(found))
+            }
+            AnyRefusal::RunAlreadyEnded(found) => Ok(NoWaitSignalReason::RunAlreadyEnded(found)),
+            AnyRefusal::SignalRefusedWorkflowRunEnding(found) => {
+                Ok(NoWaitSignalReason::SignalRefusedWorkflowRunEnding(found))
+            }
+            AnyRefusal::SignalBufferFull(found) => Ok(NoWaitSignalReason::SignalBufferFull(found)),
+            AnyRefusal::SignalDedupKeyConflict(found) => {
+                Ok(NoWaitSignalReason::SignalDedupKeyConflict(found))
+            }
+            AnyRefusal::AttemptLostClaim(found) => Ok(NoWaitSignalReason::AttemptLostClaim(found)),
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitSignalReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitSignalReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            AnyRefusal::TransientError(found) => found
+                .narrow()
+                .map(NoWaitSignalReason::TransientError)
+                .map_err(AnyRefusal::TransientError),
+            other @ (AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -10843,6 +11742,118 @@ impl FromAnyRefusal for SignalOrStartReason {
             AnyRefusal::TransientError(found) => found
                 .narrow()
                 .map(SignalOrStartReason::TransientError)
+                .map_err(AnyRefusal::TransientError),
+            other @ (AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::RepeatRefusedFirstCallNotCommitted(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.signal_or_start:NotSignaledOrStarted`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitSignalOrStartReason {
+    KeyRunEnding(KeyRunEnding),
+    KeyRunEndedInsideWindow(KeyRunEndedInsideWindow),
+    KeyRunEndedKeyKeptForever(KeyRunEndedKeyKeptForever),
+    RunLimitFull(RunLimitFull),
+    SignalBufferFull(SignalBufferFull),
+    SignalDedupKeyConflict(SignalDedupKeyConflict),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<SignalOrStartInvalid>),
+    DeployError(DeployError<SignalOrStartDeploy>),
+    TransientError(TransientError<SignalOrStartTransient>),
+}
+
+reason_set!(NoWaitSignalOrStartReason {
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+impl FromAnyRefusal for NoWaitSignalOrStartReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::KeyRunEnding(found) => Ok(NoWaitSignalOrStartReason::KeyRunEnding(found)),
+            AnyRefusal::KeyRunEndedInsideWindow(found) => {
+                Ok(NoWaitSignalOrStartReason::KeyRunEndedInsideWindow(found))
+            }
+            AnyRefusal::KeyRunEndedKeyKeptForever(found) => {
+                Ok(NoWaitSignalOrStartReason::KeyRunEndedKeyKeptForever(found))
+            }
+            AnyRefusal::RunLimitFull(found) => Ok(NoWaitSignalOrStartReason::RunLimitFull(found)),
+            AnyRefusal::SignalBufferFull(found) => {
+                Ok(NoWaitSignalOrStartReason::SignalBufferFull(found))
+            }
+            AnyRefusal::SignalDedupKeyConflict(found) => {
+                Ok(NoWaitSignalOrStartReason::SignalDedupKeyConflict(found))
+            }
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitSignalOrStartReason::AttemptLostClaim(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitSignalOrStartReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitSignalOrStartReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            AnyRefusal::TransientError(found) => found
+                .narrow()
+                .map(NoWaitSignalOrStartReason::TransientError)
                 .map_err(AnyRefusal::TransientError),
             other @ (AnyRefusal::KeyConflict { .. }
             | AnyRefusal::ScheduleNameTaken
@@ -10967,6 +11978,7 @@ impl FromAnyRefusal for TaskRerunReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -11081,6 +12093,7 @@ impl FromAnyRefusal for WorkflowRerunReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -11191,6 +12204,7 @@ impl FromAnyRefusal for KeyedTaskRerunReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -11305,6 +12319,7 @@ impl FromAnyRefusal for KeyedWorkflowRerunReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -11388,6 +12403,7 @@ impl FromAnyRefusal for RepeatSendReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -11430,7 +12446,7 @@ impl FromAnyRefusal for RepeatSendReason {
     }
 }
 
-/// The reasons of `app.repeat.send:MaybeSent`, `app.repeat.send_batch:MaybeBatchSent`, `app.repeat.start:MaybeStarted`, `app.repeat.start_batch:MaybeBatchStarted`, `app.repeat.signal:MaybeSignaled`, `app.repeat.rerun_task:MaybeRerun`, `app.repeat.rerun_workflow:MaybeRerun`.
+/// The reasons of `app.repeat.send:MaybeSent`, `no_wait_app.repeat.send:MaybeSent`, `app.repeat.send_batch:MaybeBatchSent`, `no_wait_app.repeat.send_batch:MaybeBatchSent`, `app.repeat.start:MaybeStarted`, `no_wait_app.repeat.start:MaybeStarted`, `app.repeat.start_batch:MaybeBatchStarted`, `no_wait_app.repeat.start_batch:MaybeBatchStarted`, `app.repeat.signal:MaybeSignaled`, `no_wait_app.repeat.signal:MaybeSignaled`, `app.repeat.rerun_task:MaybeRerun`, `app.repeat.rerun_workflow:MaybeRerun`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MaybeReason {
     LostReply(LostReply),
@@ -11462,6 +12478,7 @@ impl FromAnyRefusal for MaybeReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -11505,6 +12522,98 @@ impl FromAnyRefusal for MaybeReason {
     }
 }
 
+/// The reasons of `no_wait_app.repeat.send:NotSent`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitRepeatSendReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    RunLimitFull(RunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatSendInvalid>),
+    DeployError(DeployError<RepeatSendDeploy>),
+}
+
+reason_set!(NoWaitRepeatSendReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
+});
+
+impl FromAnyRefusal for NoWaitRepeatSendReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => Ok(
+                NoWaitRepeatSendReason::RepeatRefusedFirstCallNotCommitted(found),
+            ),
+            AnyRefusal::RunLimitFull(found) => Ok(NoWaitRepeatSendReason::RunLimitFull(found)),
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitRepeatSendReason::AttemptLostClaim(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitRepeatSendReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitRepeatSendReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            other @ (AnyRefusal::TransientError(_)
+            | AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
 /// The reasons of `app.repeat.send_batch:NotSent`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RepeatBatchSendReason {
@@ -11542,6 +12651,105 @@ impl FromAnyRefusal for RepeatBatchSendReason {
             AnyRefusal::DeployError(found) => found
                 .narrow()
                 .map(RepeatBatchSendReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            other @ (AnyRefusal::TransientError(_)
+            | AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunLimitFull(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.repeat.send_batch:NotSent`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitRepeatBatchSendReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    BatchItemRefused(BatchItemRefused),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatSendBatchInvalid>),
+    DeployError(DeployError<RepeatSendBatchDeploy>),
+}
+
+reason_set!(NoWaitRepeatBatchSendReason {
+    RepeatRefusedFirstCallNotCommitted,
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
+});
+
+impl FromAnyRefusal for NoWaitRepeatBatchSendReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => {
+                Ok(NoWaitRepeatBatchSendReason::RepeatRefusedFirstCallNotCommitted(found))
+            }
+            AnyRefusal::BatchItemRefused(found) => {
+                Ok(NoWaitRepeatBatchSendReason::BatchItemRefused(found))
+            }
+            AnyRefusal::BatchItemRunLimitFull(found) => {
+                Ok(NoWaitRepeatBatchSendReason::BatchItemRunLimitFull(found))
+            }
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitRepeatBatchSendReason::AttemptLostClaim(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitRepeatBatchSendReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitRepeatBatchSendReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -11643,6 +12851,99 @@ impl FromAnyRefusal for RepeatStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.repeat.start:NotStarted`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitRepeatStartReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    RunLimitFull(RunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatStartInvalid>),
+    DeployError(DeployError<RepeatStartDeploy>),
+}
+
+reason_set!(NoWaitRepeatStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
+});
+
+impl FromAnyRefusal for NoWaitRepeatStartReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => Ok(
+                NoWaitRepeatStartReason::RepeatRefusedFirstCallNotCommitted(found),
+            ),
+            AnyRefusal::RunLimitFull(found) => Ok(NoWaitRepeatStartReason::RunLimitFull(found)),
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitRepeatStartReason::AttemptLostClaim(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitRepeatStartReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitRepeatStartReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            other @ (AnyRefusal::TransientError(_)
+            | AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -11722,6 +13023,105 @@ impl FromAnyRefusal for RepeatBatchStartReason {
             AnyRefusal::DeployError(found) => found
                 .narrow()
                 .map(RepeatBatchStartReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            other @ (AnyRefusal::TransientError(_)
+            | AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::RunOfAnotherDefinition(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::SignalDedupKeyConflict(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::RunNotFound(_)
+            | AnyRefusal::RunDroppedByRetention(_)
+            | AnyRefusal::RunAlreadyEnded(_)
+            | AnyRefusal::SignalRefusedWorkflowRunEnding(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunLimitFull(_)
+            | AnyRefusal::RunNotFoundMayStillCommit(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::SignalBufferFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.repeat.start_batch:NotStarted`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitRepeatBatchStartReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    BatchItemRefused(BatchItemRefused),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatStartBatchInvalid>),
+    DeployError(DeployError<RepeatStartBatchDeploy>),
+}
+
+reason_set!(NoWaitRepeatBatchStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
+});
+
+impl FromAnyRefusal for NoWaitRepeatBatchStartReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => {
+                Ok(NoWaitRepeatBatchStartReason::RepeatRefusedFirstCallNotCommitted(found))
+            }
+            AnyRefusal::BatchItemRefused(found) => {
+                Ok(NoWaitRepeatBatchStartReason::BatchItemRefused(found))
+            }
+            AnyRefusal::BatchItemRunLimitFull(found) => {
+                Ok(NoWaitRepeatBatchStartReason::BatchItemRunLimitFull(found))
+            }
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitRepeatBatchStartReason::AttemptLostClaim(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitRepeatBatchStartReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitRepeatBatchStartReason::DeployError)
                 .map_err(AnyRefusal::DeployError),
             other @ (AnyRefusal::TransientError(_)
             | AnyRefusal::KeyConflict { .. }
@@ -11852,6 +13252,127 @@ impl FromAnyRefusal for RepeatSignalReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
+            | AnyRefusal::CommandIdReused(_)
+            | AnyRefusal::NewSegmentWithOpenSteps(_)
+            | AnyRefusal::VersionMoveChangesRunLimit(_)
+            | AnyRefusal::VersionMoveDropsBufferedSignal(_)
+            | AnyRefusal::FireTimeTakenByAnotherRun(_)
+            | AnyRefusal::FeedPositionAheadOfReader(_)
+            | AnyRefusal::ScheduleOwnedByCode(_)
+            | AnyRefusal::BatchItemRefused(_)
+            | AnyRefusal::BatchItemKeyConflict(_)
+            | AnyRefusal::ScheduleWasRemoved(_)
+            | AnyRefusal::NotQuarantined(_)
+            | AnyRefusal::QuarantineNotCurrent(_)
+            | AnyRefusal::RerunRefusedSourceCompleted(_)
+            | AnyRefusal::StepNotInGraph(_)
+            | AnyRefusal::FeedGap(_)
+            | AnyRefusal::IdRangeClosed(_)
+            | AnyRefusal::WorkerNotFound(_)
+            | AnyRefusal::WorkerAlreadyDeclaredDead(_)
+            | AnyRefusal::ValueErased(_)
+            | AnyRefusal::RunLimitFull(_)
+            | AnyRefusal::CommandNotAllowedInState(_)
+            | AnyRefusal::CancelRefusedTaskRunning(_)
+            | AnyRefusal::BatchItemRunLimitFull(_)
+            | AnyRefusal::RerunRefusedSourceNotEnded(_)
+            | AnyRefusal::KeyRunEnding(_)
+            | AnyRefusal::KeyRunEndedInsideWindow(_)
+            | AnyRefusal::KeyRunEndedKeyKeptForever(_)
+            | AnyRefusal::StepNotRecordedYet(_)
+            | AnyRefusal::GraphNotBuiltYet(_)
+            | AnyRefusal::FeedReaderNotRegistered(_)
+            | AnyRefusal::ApplyRefused(_)
+            | AnyRefusal::OutcomeUnknowable(_)
+            | AnyRefusal::CallerTransactionFailed(_)) => Err(other),
+        }
+    }
+}
+
+/// The reasons of `no_wait_app.repeat.signal:NotSignaled`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoWaitRepeatSignalReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    RunNotFound(RunNotFound),
+    RunDroppedByRetention(RunDroppedByRetention),
+    RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
+    RunOfAnotherDefinition(RunOfAnotherDefinition),
+    RunAlreadyEnded(RunAlreadyEnded),
+    SignalRefusedWorkflowRunEnding(SignalRefusedWorkflowRunEnding),
+    SignalBufferFull(SignalBufferFull),
+    SignalDedupKeyConflict(SignalDedupKeyConflict),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatSignalInvalid>),
+    DeployError(DeployError<RepeatSignalDeploy>),
+}
+
+reason_set!(NoWaitRepeatSignalReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
+});
+
+impl FromAnyRefusal for NoWaitRepeatSignalReason {
+    fn from_any(any: AnyRefusal) -> Result<Self, AnyRefusal> {
+        match any {
+            AnyRefusal::RepeatRefusedFirstCallNotCommitted(found) => {
+                Ok(NoWaitRepeatSignalReason::RepeatRefusedFirstCallNotCommitted(found))
+            }
+            AnyRefusal::RunNotFound(found) => Ok(NoWaitRepeatSignalReason::RunNotFound(found)),
+            AnyRefusal::RunDroppedByRetention(found) => {
+                Ok(NoWaitRepeatSignalReason::RunDroppedByRetention(found))
+            }
+            AnyRefusal::RunNotFoundMayStillCommit(found) => {
+                Ok(NoWaitRepeatSignalReason::RunNotFoundMayStillCommit(found))
+            }
+            AnyRefusal::RunOfAnotherDefinition(found) => {
+                Ok(NoWaitRepeatSignalReason::RunOfAnotherDefinition(found))
+            }
+            AnyRefusal::RunAlreadyEnded(found) => {
+                Ok(NoWaitRepeatSignalReason::RunAlreadyEnded(found))
+            }
+            AnyRefusal::SignalRefusedWorkflowRunEnding(found) => Ok(
+                NoWaitRepeatSignalReason::SignalRefusedWorkflowRunEnding(found),
+            ),
+            AnyRefusal::SignalBufferFull(found) => {
+                Ok(NoWaitRepeatSignalReason::SignalBufferFull(found))
+            }
+            AnyRefusal::SignalDedupKeyConflict(found) => {
+                Ok(NoWaitRepeatSignalReason::SignalDedupKeyConflict(found))
+            }
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitRepeatSignalReason::AttemptLostClaim(found))
+            }
+            AnyRefusal::InvalidCall(found) => found
+                .narrow()
+                .map(NoWaitRepeatSignalReason::InvalidCall)
+                .map_err(AnyRefusal::InvalidCall),
+            AnyRefusal::DeployError(found) => found
+                .narrow()
+                .map(NoWaitRepeatSignalReason::DeployError)
+                .map_err(AnyRefusal::DeployError),
+            other @ (AnyRefusal::TransientError(_)
+            | AnyRefusal::KeyConflict { .. }
+            | AnyRefusal::ScheduleNameTaken
+            | AnyRefusal::LostReplyRepeatable { .. }
+            | AnyRefusal::LostReplySameCall(_)
+            | AnyRefusal::CoreOnly(_)
+            | AnyRefusal::TaskRunIsStepOfWorkflowRun(_)
+            | AnyRefusal::StepLimitReached(_)
+            | AnyRefusal::RerunSourceIsChild(_)
+            | AnyRefusal::TokenOfAnotherRun(_)
+            | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::CommandOnOwnRun(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -11956,6 +13477,7 @@ impl FromAnyRefusal for RepeatTaskRerunReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -12064,6 +13586,7 @@ impl FromAnyRefusal for RepeatWorkflowRerunReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -12143,6 +13666,7 @@ impl FromAnyRefusal for RunForKeyReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -12230,6 +13754,7 @@ impl FromAnyRefusal for TransactionSendReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -12316,6 +13841,7 @@ impl FromAnyRefusal for TransactionKeyedSendReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -12407,6 +13933,7 @@ impl FromAnyRefusal for TransactionBatchSendReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -12497,6 +14024,7 @@ impl FromAnyRefusal for TransactionKeyedBatchSendReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -12582,6 +14110,7 @@ impl FromAnyRefusal for TransactionStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -12668,6 +14197,7 @@ impl FromAnyRefusal for TransactionKeyedStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -12759,6 +14289,7 @@ impl FromAnyRefusal for TransactionBatchStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -12844,6 +14375,7 @@ impl FromAnyRefusal for TransactionSignalReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -12930,6 +14462,7 @@ impl FromAnyRefusal for TransactionSignalOrStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -13043,6 +14576,7 @@ impl FromAnyRefusal for TransactionTaskRerunReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -13157,6 +14691,7 @@ impl FromAnyRefusal for TransactionWorkflowRerunReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -13269,6 +14804,7 @@ impl FromAnyRefusal for TransactionKeyedRerunReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -13350,6 +14886,7 @@ impl FromAnyRefusal for OutboxCallReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -13439,6 +14976,7 @@ impl FromAnyRefusal for OutboxBatchReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -13523,6 +15061,7 @@ impl FromAnyRefusal for CallAnswerReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -13626,6 +15165,7 @@ impl FromAnyRefusal for ReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -13717,6 +15257,7 @@ impl FromAnyRefusal for WorkflowRunReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -13820,6 +15361,7 @@ impl FromAnyRefusal for ValueReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -13922,6 +15464,7 @@ impl FromAnyRefusal for PublishedReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -14021,6 +15564,7 @@ impl FromAnyRefusal for PageReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -14126,6 +15670,7 @@ impl FromAnyRefusal for GraphStepsReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -14233,6 +15778,7 @@ impl FromAnyRefusal for DurableStepReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -14340,6 +15886,7 @@ impl FromAnyRefusal for GraphStepReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -14442,6 +15989,7 @@ impl FromAnyRefusal for DurableStepEndHooksReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -14551,6 +16099,7 @@ impl FromAnyRefusal for GraphStepEndHooksReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -14632,6 +16181,7 @@ impl FromAnyRefusal for ListRunsReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -14756,6 +16306,7 @@ impl FromAnyRefusal for WaitReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -14893,6 +16444,7 @@ impl FromAnyRefusal for StateWaitReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -14997,6 +16549,7 @@ impl FromAnyRefusal for StateWaitAfterReason {
             | AnyRefusal::RerunSourceIsChild(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -15088,6 +16641,7 @@ impl FromAnyRefusal for ReplyWaitReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -15192,6 +16746,7 @@ impl FromAnyRefusal for PublishedWaitReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -15298,6 +16853,7 @@ impl FromAnyRefusal for PublishedWaitAfterReason {
             | AnyRefusal::RerunSourceIsChild(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -15400,6 +16956,7 @@ impl FromAnyRefusal for OutputWaitReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -15514,6 +17071,7 @@ impl FromAnyRefusal for TaskCancelReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -15559,6 +17117,7 @@ pub enum NoWaitTaskCancelReason {
     CancelRefusedTaskRunning(CancelRefusedTaskRunning),
     TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun),
     CommandOnOwnRun(CommandOnOwnRun),
+    AttemptLostClaim(AttemptLostClaim),
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -15574,6 +17133,7 @@ reason_set!(NoWaitTaskCancelReason {
     CancelRefusedTaskRunning,
     TaskRunIsStepOfWorkflowRun,
     CommandOnOwnRun,
+    AttemptLostClaim,
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
@@ -15598,6 +17158,9 @@ impl FromAnyRefusal for NoWaitTaskCancelReason {
             }
             AnyRefusal::CommandOnOwnRun(found) => {
                 Ok(NoWaitTaskCancelReason::CommandOnOwnRun(found))
+            }
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitTaskCancelReason::AttemptLostClaim(found))
             }
             AnyRefusal::RunAlreadyEnded(found) => {
                 Ok(NoWaitTaskCancelReason::RunAlreadyEnded(found))
@@ -15739,6 +17302,7 @@ impl FromAnyRefusal for RecordedTaskCancelReason {
             | AnyRefusal::RerunSourceIsChild(_)
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -15848,6 +17412,7 @@ impl FromAnyRefusal for WorkflowCommandReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -15892,6 +17457,7 @@ pub enum NoWaitWorkflowCommandReason {
     CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     CommandOnOwnRun(CommandOnOwnRun),
+    AttemptLostClaim(AttemptLostClaim),
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -15906,6 +17472,7 @@ reason_set!(NoWaitWorkflowCommandReason {
     CommandIdReused,
     CommandNotAllowedInState,
     CommandOnOwnRun,
+    AttemptLostClaim,
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
@@ -15927,6 +17494,9 @@ impl FromAnyRefusal for NoWaitWorkflowCommandReason {
             }
             AnyRefusal::CommandOnOwnRun(found) => {
                 Ok(NoWaitWorkflowCommandReason::CommandOnOwnRun(found))
+            }
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitWorkflowCommandReason::AttemptLostClaim(found))
             }
             AnyRefusal::RunAlreadyEnded(found) => {
                 Ok(NoWaitWorkflowCommandReason::RunAlreadyEnded(found))
@@ -16065,6 +17635,7 @@ impl FromAnyRefusal for RecordedWorkflowCommandReason {
             | AnyRefusal::RerunSourceIsChild(_)
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -16182,6 +17753,7 @@ impl FromAnyRefusal for UnblockReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -16226,6 +17798,7 @@ pub enum NoWaitUnblockReason {
     NotQuarantined(NotQuarantined),
     QuarantineNotCurrent(QuarantineNotCurrent),
     CommandOnOwnRun(CommandOnOwnRun),
+    AttemptLostClaim(AttemptLostClaim),
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -16242,6 +17815,7 @@ reason_set!(NoWaitUnblockReason {
     NotQuarantined,
     QuarantineNotCurrent,
     CommandOnOwnRun,
+    AttemptLostClaim,
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
@@ -16264,6 +17838,7 @@ impl FromAnyRefusal for NoWaitUnblockReason {
                 Ok(NoWaitUnblockReason::QuarantineNotCurrent(found))
             }
             AnyRefusal::CommandOnOwnRun(found) => Ok(NoWaitUnblockReason::CommandOnOwnRun(found)),
+            AnyRefusal::AttemptLostClaim(found) => Ok(NoWaitUnblockReason::AttemptLostClaim(found)),
             AnyRefusal::RunAlreadyEnded(found) => Ok(NoWaitUnblockReason::RunAlreadyEnded(found)),
             AnyRefusal::RunNotFound(found) => Ok(NoWaitUnblockReason::RunNotFound(found)),
             AnyRefusal::RunDroppedByRetention(found) => {
@@ -16401,6 +17976,7 @@ impl FromAnyRefusal for RecordedUnblockReason {
             | AnyRefusal::RerunSourceIsChild(_)
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -16508,6 +18084,7 @@ impl FromAnyRefusal for RequestEndReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -16552,6 +18129,7 @@ pub enum NoWaitRequestEndReason {
     CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     CommandOnOwnRun(CommandOnOwnRun),
+    AttemptLostClaim(AttemptLostClaim),
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -16566,6 +18144,7 @@ reason_set!(NoWaitRequestEndReason {
     CommandIdReused,
     CommandNotAllowedInState,
     CommandOnOwnRun,
+    AttemptLostClaim,
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
@@ -16587,6 +18166,9 @@ impl FromAnyRefusal for NoWaitRequestEndReason {
             }
             AnyRefusal::CommandOnOwnRun(found) => {
                 Ok(NoWaitRequestEndReason::CommandOnOwnRun(found))
+            }
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitRequestEndReason::AttemptLostClaim(found))
             }
             AnyRefusal::RunAlreadyEnded(found) => {
                 Ok(NoWaitRequestEndReason::RunAlreadyEnded(found))
@@ -16725,6 +18307,7 @@ impl FromAnyRefusal for RecordedRequestEndReason {
             | AnyRefusal::RerunSourceIsChild(_)
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -16844,6 +18427,7 @@ impl FromAnyRefusal for VersionMoveReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::FireTimeTakenByAnotherRun(_)
             | AnyRefusal::FeedPositionAheadOfReader(_)
@@ -16888,6 +18472,7 @@ pub enum NoWaitVersionMoveReason {
     VersionMoveChangesRunLimit(VersionMoveChangesRunLimit),
     VersionMoveDropsBufferedSignal(VersionMoveDropsBufferedSignal),
     CommandOnOwnRun(CommandOnOwnRun),
+    AttemptLostClaim(AttemptLostClaim),
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -16904,6 +18489,7 @@ reason_set!(NoWaitVersionMoveReason {
     VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal,
     CommandOnOwnRun,
+    AttemptLostClaim,
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
@@ -16931,6 +18517,9 @@ impl FromAnyRefusal for NoWaitVersionMoveReason {
             ),
             AnyRefusal::CommandOnOwnRun(found) => {
                 Ok(NoWaitVersionMoveReason::CommandOnOwnRun(found))
+            }
+            AnyRefusal::AttemptLostClaim(found) => {
+                Ok(NoWaitVersionMoveReason::AttemptLostClaim(found))
             }
             AnyRefusal::RunAlreadyEnded(found) => {
                 Ok(NoWaitVersionMoveReason::RunAlreadyEnded(found))
@@ -17077,6 +18666,7 @@ impl FromAnyRefusal for RecordedVersionMoveReason {
             | AnyRefusal::RerunSourceIsChild(_)
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::FireTimeTakenByAnotherRun(_)
@@ -17159,6 +18749,7 @@ impl FromAnyRefusal for ScheduleCreateReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -17257,6 +18848,7 @@ impl FromAnyRefusal for ScheduleChangeReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -17353,6 +18945,7 @@ impl FromAnyRefusal for ScheduleRemoveReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -17444,6 +19037,7 @@ impl FromAnyRefusal for SchedulePauseReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -17547,6 +19141,7 @@ impl FromAnyRefusal for ScheduleFireReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -17633,6 +19228,7 @@ impl FromAnyRefusal for ScheduleReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -17723,6 +19319,7 @@ impl FromAnyRefusal for ScheduleFiresReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -17808,6 +19405,7 @@ impl FromAnyRefusal for QueueReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -17897,6 +19495,7 @@ impl FromAnyRefusal for QueueCommandReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -17985,6 +19584,7 @@ impl FromAnyRefusal for LimitCommandReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -18070,6 +19670,7 @@ impl FromAnyRefusal for LimitReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -18156,6 +19757,7 @@ impl FromAnyRefusal for LimitRunsReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -18242,6 +19844,7 @@ impl FromAnyRefusal for FeedRegisterReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -18328,6 +19931,7 @@ impl FromAnyRefusal for FeedUnregisterReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -18427,6 +20031,7 @@ impl FromAnyRefusal for FeedReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -18505,6 +20110,7 @@ impl FromAnyRefusal for OpsReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -18602,6 +20208,7 @@ impl FromAnyRefusal for DrainReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
             | AnyRefusal::VersionMoveDropsBufferedSignal(_)
@@ -18685,6 +20292,7 @@ impl FromAnyRefusal for RegisteredWorkflowReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -18771,6 +20379,7 @@ impl FromAnyRefusal for OutboxInstallReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -18857,6 +20466,7 @@ impl FromAnyRefusal for ReplayTestReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -18946,6 +20556,7 @@ impl FromAnyRefusal for AttemptReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -19080,6 +20691,7 @@ impl FromAnyRefusal for RecordedNewRunReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -19158,6 +20770,7 @@ impl FromAnyRefusal for RecordedKeyedNewRunReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -19267,6 +20880,7 @@ impl FromAnyRefusal for RecordedSignalReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -19362,6 +20976,7 @@ impl FromAnyRefusal for RecordedSignalOrStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -19450,6 +21065,7 @@ impl FromAnyRefusal for RecordedReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -19543,6 +21159,7 @@ impl FromAnyRefusal for RecordedValueReadReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -19639,6 +21256,7 @@ impl FromAnyRefusal for ChangeOfTaskEndReason {
             | AnyRefusal::RerunSourceIsChild(_)
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -19731,6 +21349,7 @@ impl FromAnyRefusal for ChangeOfWorkflowEndReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -19824,6 +21443,7 @@ impl FromAnyRefusal for ChangeOfStateAfterReason {
             | AnyRefusal::RerunSourceIsChild(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -19925,6 +21545,7 @@ impl FromAnyRefusal for ChangeOfPublishedAfterReason {
             | AnyRefusal::StepLimitReached(_)
             | AnyRefusal::RerunSourceIsChild(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -20021,6 +21642,7 @@ impl FromAnyRefusal for ChangeOfPublishedReason {
             | AnyRefusal::RerunSourceIsChild(_)
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -20096,6 +21718,7 @@ impl FromAnyRefusal for ChangeOfReplyReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -20222,6 +21845,7 @@ impl FromAnyRefusal for ServeReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -20310,6 +21934,7 @@ impl FromAnyRefusal for TestRuntimeReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -20396,6 +22021,7 @@ impl FromAnyRefusal for ClockAdvanceReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -20477,6 +22103,7 @@ impl FromAnyRefusal for ClockNowReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -20565,6 +22192,7 @@ impl FromAnyRefusal for RunUntilIdleReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -20646,6 +22274,7 @@ impl FromAnyRefusal for TestServiceReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -20729,6 +22358,7 @@ impl FromAnyRefusal for HeldNewRunReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -20810,6 +22440,7 @@ impl FromAnyRefusal for HeldBatchReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -20896,6 +22527,7 @@ impl FromAnyRefusal for HeldKeyedBatchReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -21000,6 +22632,7 @@ impl FromAnyRefusal for HeldSignalReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -21097,6 +22730,7 @@ impl FromAnyRefusal for HeldSignalOrStartReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -21193,6 +22827,7 @@ impl FromAnyRefusal for HeldRerunReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -21295,6 +22930,7 @@ impl FromAnyRefusal for HeldKeyedRerunReason {
             | AnyRefusal::TokenOfAnotherRun(_)
             | AnyRefusal::WaitTargetRunsInsideWakeUp(_)
             | AnyRefusal::CommandOnOwnRun(_)
+            | AnyRefusal::AttemptLostClaim(_)
             | AnyRefusal::CommandIdReused(_)
             | AnyRefusal::NewSegmentWithOpenSteps(_)
             | AnyRefusal::VersionMoveChangesRunLimit(_)
@@ -21396,20 +23032,45 @@ end_reason_wire! { SignalWaitEndReason { SystemFailure, Cancelled, NodeSkipped }
 /// The reason set of each failure fact of the model, by name, with the keys of the calls that give it.
 pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
     ("SendReason", &["app.send:NotSent"]),
+    ("NoWaitSendReason", &["no_wait_app.send:NotSent"]),
     ("KeyedSendReason", &["app.send_keyed:NotSent"]),
+    ("NoWaitKeyedSendReason", &["no_wait_app.send_keyed:NotSent"]),
     ("BatchSendReason", &["app.send_batch:NotSent"]),
+    ("NoWaitBatchSendReason", &["no_wait_app.send_batch:NotSent"]),
     ("KeyedBatchSendReason", &["app.send_batch_keyed:NotSent"]),
+    (
+        "NoWaitKeyedBatchSendReason",
+        &["no_wait_app.send_batch_keyed:NotSent"],
+    ),
     ("StartReason", &["app.start:NotStarted"]),
+    ("NoWaitStartReason", &["no_wait_app.start:NotStarted"]),
     ("KeyedStartReason", &["app.start_keyed:NotStarted"]),
+    (
+        "NoWaitKeyedStartReason",
+        &["no_wait_app.start_keyed:NotStarted"],
+    ),
     ("BatchStartReason", &["app.start_batch:NotStarted"]),
+    (
+        "NoWaitBatchStartReason",
+        &["no_wait_app.start_batch:NotStarted"],
+    ),
     (
         "KeyedBatchStartReason",
         &["app.start_batch_keyed:NotStarted"],
     ),
+    (
+        "NoWaitKeyedBatchStartReason",
+        &["no_wait_app.start_batch_keyed:NotStarted"],
+    ),
     ("SignalReason", &["app.signal:NotSignaled"]),
+    ("NoWaitSignalReason", &["no_wait_app.signal:NotSignaled"]),
     (
         "SignalOrStartReason",
         &["app.signal_or_start:NotSignaledOrStarted"],
+    ),
+    (
+        "NoWaitSignalOrStartReason",
+        &["no_wait_app.signal_or_start:NotSignaledOrStarted"],
     ),
     ("TaskRerunReason", &["app.rerun.task:NotRerun"]),
     ("WorkflowRerunReason", &["app.rerun.workflow:NotRerun"]),
@@ -21423,21 +23084,46 @@ pub(crate) const REASON_SET_USES: &[(&str, &[&str])] = &[
         "MaybeReason",
         &[
             "app.repeat.send:MaybeSent",
+            "no_wait_app.repeat.send:MaybeSent",
             "app.repeat.send_batch:MaybeBatchSent",
+            "no_wait_app.repeat.send_batch:MaybeBatchSent",
             "app.repeat.start:MaybeStarted",
+            "no_wait_app.repeat.start:MaybeStarted",
             "app.repeat.start_batch:MaybeBatchStarted",
+            "no_wait_app.repeat.start_batch:MaybeBatchStarted",
             "app.repeat.signal:MaybeSignaled",
+            "no_wait_app.repeat.signal:MaybeSignaled",
             "app.repeat.rerun_task:MaybeRerun",
             "app.repeat.rerun_workflow:MaybeRerun",
         ],
     ),
+    (
+        "NoWaitRepeatSendReason",
+        &["no_wait_app.repeat.send:NotSent"],
+    ),
     ("RepeatBatchSendReason", &["app.repeat.send_batch:NotSent"]),
+    (
+        "NoWaitRepeatBatchSendReason",
+        &["no_wait_app.repeat.send_batch:NotSent"],
+    ),
     ("RepeatStartReason", &["app.repeat.start:NotStarted"]),
+    (
+        "NoWaitRepeatStartReason",
+        &["no_wait_app.repeat.start:NotStarted"],
+    ),
     (
         "RepeatBatchStartReason",
         &["app.repeat.start_batch:NotStarted"],
     ),
+    (
+        "NoWaitRepeatBatchStartReason",
+        &["no_wait_app.repeat.start_batch:NotStarted"],
+    ),
     ("RepeatSignalReason", &["app.repeat.signal:NotSignaled"]),
+    (
+        "NoWaitRepeatSignalReason",
+        &["no_wait_app.repeat.signal:NotSignaled"],
+    ),
     ("RepeatTaskRerunReason", &["app.repeat.rerun_task:NotRerun"]),
     (
         "RepeatWorkflowRerunReason",

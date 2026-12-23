@@ -1118,6 +1118,19 @@ pub mod workflow_registered_as_task {
     }
 }
 
+#[cfg(feature = "repeat_of_a_rerun_by_a_body")]
+pub mod repeat_of_a_rerun_by_a_body {
+    use crate::fixtures::*;
+    use horsies::{Attempt, MaybeRerun, TaskRunRef};
+    /// A rerun is no call of `attempt.app()`, so its `repeat` does not take a lost one (E0277).
+    pub async fn case(
+        attempt: &Attempt,
+        maybe: MaybeRerun<TaskRunRef<Order, Receipt, ChargeError>>,
+    ) {
+        let _ = attempt.app().repeat(maybe).await;
+    }
+}
+
 #[cfg(feature = "repeat_of_an_answer")]
 pub mod repeat_of_an_answer {
     use crate::fixtures::*;

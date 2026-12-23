@@ -69,6 +69,14 @@ export async function repeatTakesOnlyAnUnkeyedLostWrite(app: Horsies): Promise<v
   }
 }
 
+export async function aBodyRepeatsNoRerun(app: Horsies, run: RunRefOf<typeof notify>, attempt: Attempt): Promise<void> {
+  const rerun = await app.rerun(run, { reason: "again" });
+  if (rerun.kind === "MAYBE_RERUN") {
+    // @ts-expect-error NEG v10-2b: a rerun is no call of `attempt.app`, so its `repeat` does not take a lost one.
+    void (await attempt.app.repeat(rerun));
+  }
+}
+
 // @ts-expect-error NEG v10-3: a thread seat cannot be cancelled, so it takes no cancel grace.
 export const threadTaskWithGrace = defineTask({
   name: "v10_1",

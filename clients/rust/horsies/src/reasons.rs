@@ -852,6 +852,9 @@ domain_reasons! {
     WaitTargetRunsInsideWakeUp {} => AfterCallChange;
     /// Code commanded its own run; return from the code instead.
     CommandOnOwnRun {} => AfterCallChange;
+    /// Only from `attempt.app`: the attempt that made the call ended or lost its claim before the call committed. Nothing
+    /// was written.
+    AttemptLostClaim {} => Never;
     /// The command id was used for another command. A command id belongs to one command.
     CommandIdReused {} => AfterCallChange;
     /// (`new_segment`) Steps of this segment are still open.

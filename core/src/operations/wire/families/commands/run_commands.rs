@@ -184,7 +184,7 @@ impl WireOperation for CancelTaskRun {
     where
         Self: 'a,
     {
-        Box::pin(handle.run_here(NoWait(self)))
+        Box::pin(handle.run_writing_call(NoWait(self)))
     }
 
     fn build<'a>(
@@ -219,7 +219,7 @@ impl WireOperation for CancelWorkflowRun {
     where
         Self: 'a,
     {
-        Box::pin(handle.run_here(NoWait(self)))
+        Box::pin(handle.run_writing_call(NoWait(self)))
     }
 
     fn build<'a>(request: EndingArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
@@ -252,7 +252,7 @@ impl WireOperation for PauseWorkflowRun {
     where
         Self: 'a,
     {
-        Box::pin(handle.run_here(NoWait(self)))
+        Box::pin(handle.run_writing_call(NoWait(self)))
     }
 
     fn build<'a>(request: WorkflowRunArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
@@ -284,7 +284,7 @@ impl WireOperation for ResumeWorkflowRun {
     where
         Self: 'a,
     {
-        Box::pin(handle.run_here(NoWait(self)))
+        Box::pin(handle.run_writing_call(NoWait(self)))
     }
 
     fn build<'a>(request: WorkflowRunArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
@@ -316,7 +316,7 @@ impl WireOperation for UnblockWorkflowRun {
     where
         Self: 'a,
     {
-        Box::pin(handle.run_here(NoWait(self)))
+        Box::pin(handle.run_writing_call(NoWait(self)))
     }
 
     fn build<'a>(request: UnblockArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
@@ -349,7 +349,7 @@ impl WireOperation for FailWorkflowRun {
     where
         Self: 'a,
     {
-        Box::pin(handle.run_here(NoWait(self)))
+        Box::pin(handle.run_writing_call(NoWait(self)))
     }
 
     fn build<'a>(request: EndingArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
@@ -382,7 +382,7 @@ impl WireOperation for RequestWorkflowEnd {
     where
         Self: 'a,
     {
-        Box::pin(handle.run_here(NoWait(self)))
+        Box::pin(handle.run_writing_call(NoWait(self)))
     }
 
     fn build<'a>(request: RequestEndArgs, context: &'a BuildContext<'a>) -> BuildFuture<'a, Self> {
@@ -415,7 +415,7 @@ impl WireOperation for MoveWorkflowToVersion {
     where
         Self: 'a,
     {
-        Box::pin(handle.run_here(NoWait(self)))
+        Box::pin(handle.run_writing_call(NoWait(self)))
     }
 
     fn build<'a>(
