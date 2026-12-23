@@ -158,7 +158,7 @@ export function RunDetailView({
         <Trail trail={trail} onTrail={onTrail} />
       </div>
       {run.kind === 'TASK_RUN' ? (
-        <TaskDetailPanel taskRunId={run.runId} />
+        <TaskDetailPanel taskRunId={run.runId} layout="page" onOpen={open} />
       ) : (
         <WorkflowDetailPanel runId={run.runId} onOpen={open} />
       )}

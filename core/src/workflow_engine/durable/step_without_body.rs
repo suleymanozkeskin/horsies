@@ -33,7 +33,7 @@ use crate::workflow_engine::durable::frontier::DurableContext;
 use crate::workflow_engine::durable::replay::{
     compute_durable_input_digest, DurableReplayOp, ReplayDecision,
 };
-use crate::workflow_engine::durable::step_definitions::{listed_task_on, STEP_TASK};
+use crate::workflow_engine::durable::step_definitions::{listed_task_on, ListedTask, STEP_TASK};
 use crate::workflow_engine::durable::{DurableBodyError, DurableStepKind, DurableStepOutcome};
 use crate::workflow_engine::quarantine::QuarantineDetail;
 
@@ -114,7 +114,7 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         self.fence_new_work_before_side_effects().await?;
-        self.require_listed_task(step_seq, step.task_name).await?;
+        let _listed = self.listed_task(step_seq, step.task_name).await?;
         match step.not_run {
             BodyNotRun::Missing(missing) => Err(DurableBodyError::Quarantine(missing)),
             BodyNotRun::InReplayTest => panic!(
@@ -151,19 +151,23 @@ impl DurableContext {
         }
     }
 
-    /// Checks that the definitions of the version list the task `task_name` of
-    /// the step `step_seq`.
+    /// The registry facts of the task `task_name` of the step `step_seq`, which
+    /// the definitions of the version must list. The first call of a wake-up
+    /// for a task reads them; the next ones make no statement.
     ///
     /// Errors: the quarantine `STEP_NOT_IN_DEFINITIONS`; a failed statement.
-    async fn require_listed_task(
-        &self,
+    pub(super) async fn listed_task(
+        &mut self,
         step_seq: i32,
         task_name: &str,
-    ) -> Result<(), DurableBodyError> {
+    ) -> Result<ListedTask, DurableBodyError> {
+        if let Some(listed) = self.listed_tasks.get(task_name) {
+            return Ok(listed.clone());
+        }
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &STEP_TASK, deadline).await?;
-        let _listed = listed_task_on(
+        let listed = listed_task_on(
             &mut conn,
             self.log,
             self.version_meta.workflow_version_id,
@@ -172,6 +176,9 @@ impl DurableContext {
             deadline,
         )
         .await?;
-        Ok(())
+        drop(conn);
+        self.listed_tasks
+            .insert(task_name.to_owned(), listed.clone());
+        Ok(listed)
     }
 }

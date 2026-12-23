@@ -102,6 +102,8 @@ mod killed_span_tests;
 #[cfg(test)]
 mod left_call_tests;
 #[cfg(test)]
+mod lingering_wait_tests;
+#[cfg(test)]
 mod locked_run_tests;
 #[cfg(test)]
 pub(crate) mod loop_tasks;

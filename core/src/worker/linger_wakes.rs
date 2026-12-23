@@ -15,7 +15,8 @@
 //!   loops: they are counted and wake no seat.
 //! - A reconnect of the listener, an overflow of a payload queue, or an empty
 //!   payload (the database dropped owed notices of the channel) may have lost
-//!   notices: every held wake-up is woken, and each reads its inbox again. A lost notice costs at most the linger time in any case:
+//!   notices: every held wake-up is woken, and each reads its inbox again. A
+//!   lost notice costs at most the linger time in any case:
 //!   the suspend at the end of a linger tests the inbox.
 //! - A listener that stopped ends the router; lingering wake-ups then
 //!   suspend at the end of their linger time.

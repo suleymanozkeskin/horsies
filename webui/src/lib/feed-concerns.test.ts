@@ -26,6 +26,7 @@ function topicsOf(kind: FeedEventKind): QueryTopic[] {
     'meta',
     'paused-queues',
     'quarantines',
+    'recent-tasks',
     'run-limits',
     'runs',
     'schedules',
@@ -39,9 +40,16 @@ function topicsOf(kind: FeedEventKind): QueryTopic[] {
 
 describe('the answers that an event concerns', () => {
   it('names each list that the event can change', () => {
-    expect(topicsOf('TASK_RUN_SENT')).toEqual(['limit-runs', 'run-limits', 'runs', 'schedules', 'tasks']);
-    expect(topicsOf('TASK_RUN_ENDED')).toEqual(['limit-runs', 'run-limits', 'runs', 'tasks']);
-    expect(topicsOf('ATTEMPT_SUPERSEDED')).toEqual(['tasks']);
+    expect(topicsOf('TASK_RUN_SENT')).toEqual([
+      'limit-runs',
+      'recent-tasks',
+      'run-limits',
+      'runs',
+      'schedules',
+      'tasks',
+    ]);
+    expect(topicsOf('TASK_RUN_ENDED')).toEqual(['limit-runs', 'recent-tasks', 'run-limits', 'runs', 'tasks']);
+    expect(topicsOf('ATTEMPT_SUPERSEDED')).toEqual(['recent-tasks', 'tasks']);
     expect(topicsOf('WORKFLOW_RUN_STARTED')).toEqual([
       'limit-runs',
       'quarantines',

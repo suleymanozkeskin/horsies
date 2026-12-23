@@ -1,8 +1,13 @@
-//! What the claim turns of one claim step left in the routes of the worker
-//! ([`StepRest`]): whether more due entries can wait, which another step at
-//! once claims, and the first later due times, until which the claim loop
-//! waits. No notice comes at a due time: the notice of a retry, of a delayed
-//! send or of a sleeping run goes out when its entry is written.
+//! What the last run of each claim turn left in the routes of the worker
+//! ([`StepRest`]). It tells the claim loop which turns the next step runs, if
+//! that step comes at once, and until when the loop waits. No notice comes at a
+//! due time: the notice of a retry, of a delayed send or of a sleeping run goes
+//! out when its entry is written.
+//!
+//! A turn that no doorbell named, and that left nothing due, does not run. A
+//! notice can be lost, so a step at least every [`CLAIM_POLL_INTERVAL`] runs
+//! every turn. The interval counts from the last such step and not from the last
+//! wake: the doorbells of a busy route do not delay it.
 
 #![deny(
     clippy::too_many_lines,
@@ -13,73 +18,118 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use tokio::time::Instant;
 
 use crate::broker::claims::{LeftInRoutes, NextDue};
-use crate::worker::doorbells::RungBudgets;
+use crate::worker::config::CLAIM_POLL_INTERVAL;
+use crate::worker::doorbells::RungTurns;
 use crate::worker::executor::slots::ExecutionMode;
 
-/// What one claim step left in the routes of the worker.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// One claim turn of a claim step.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum ClaimTurn {
+    /// The wake-ups that the budget serves.
+    WakeUpsOf(ExecutionMode),
+    /// The attempts that the budget serves, into its free seats.
+    AttemptsOf(ExecutionMode),
+    /// The attempts of every served mode, ahead of the free seats.
+    AttemptsAhead,
+}
+
+/// The claim turns that one claim step runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ChosenTurns(BTreeSet<ClaimTurn>);
+
+impl ChosenTurns {
+    /// Whether the step runs `turn`. Pure.
+    pub(super) fn has(&self, turn: ClaimTurn) -> bool {
+        self.0.contains(&turn)
+    }
+}
+
+/// What the last run of each claim turn left in the routes of the worker. A
+/// turn without an entry never ran.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct StepRest {
-    due_now: DueNow,
-    unread: UnreadRoutes,
-    /// The first later due time of all routes that the step read.
-    first_later: Option<Instant>,
-    /// The first later due time of the attempts that each budget serves.
-    later_attempts: BTreeMap<ExecutionMode, Instant>,
-}
-
-/// Whether due entries can wait in the routes after a claim step.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum DueNow {
-    /// Each turn claimed every due entry that it could lock.
-    #[default]
-    NoneLeft,
-    /// A turn ended before it saw the end of the due entries.
-    MoreCanWait,
-}
-
-/// Whether the step left routes that it did not read: the budget had no free
-/// seat, no permit was free, a turn failed, or the claim gate was closed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum UnreadRoutes {
-    #[default]
-    None,
-    Some,
+    left: BTreeMap<ClaimTurn, LeftInRoutes>,
+    /// When a step runs every turn, whatever the doorbells told.
+    every_turn_at: Instant,
 }
 
 /// What the claim loop does after a claim step.
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum AfterStep {
     /// Claim again at once: the step claimed, and more due entries can wait.
-    ClaimAgain,
+    ClaimAgain(StepRest),
     /// Wait for work, no longer than until the first later due time.
     WaitForWork(StepRest),
 }
 
 impl StepRest {
-    /// The rest of a step that ran no claim turn, because the claim gate was
-    /// closed.
-    pub(super) fn of_closed_gate() -> Self {
-        let mut rest = Self::default();
-        rest.note(LeftInRoutes::NotRead);
-        rest
-    }
-
-    /// Notes what a claim turn over wake-up routes left, or a claim turn of
-    /// attempts ahead of the free seats, which serves every budget.
-    pub(super) fn note(&mut self, left: LeftInRoutes) {
-        let _later: Option<Instant> = self.note_left(left);
-    }
-
-    /// Notes what a claim turn over the task routes of `budget` left.
-    pub(super) fn note_attempts_of(&mut self, budget: ExecutionMode, left: LeftInRoutes) {
-        if let Some(due_at) = self.note_left(left) {
-            let _earlier_turn: Option<Instant> = self.later_attempts.insert(budget, due_at);
+    /// The rest before the first step, at `now`: that step runs every turn.
+    pub(super) const fn before_the_first_step(now: Instant) -> Self {
+        Self {
+            left: BTreeMap::new(),
+            every_turn_at: now,
         }
+    }
+
+    /// The turns that a step at `now` runs for a worker of `budgets`: each turn
+    /// that `rung` names, that left more due entries or read none, or whose
+    /// later due time came. The turn ahead of the free seats runs also with any
+    /// turn of attempts. When every turn is asked, or the time for it came, all
+    /// run, and the next time is one interval later.
+    pub(super) fn choose(
+        &mut self,
+        budgets: &[ExecutionMode],
+        rung: &RungTurns,
+        now: Instant,
+    ) -> ChosenTurns {
+        let every = rung.asks_every_turn() || self.every_turn_at <= now;
+        if every {
+            self.every_turn_at = now + CLAIM_POLL_INTERVAL;
+        }
+        let mut chosen = BTreeSet::new();
+        for &budget in budgets {
+            let wake_ups = ClaimTurn::WakeUpsOf(budget);
+            if every || rung.wake_up_rang(budget) || self.can_find_work(wake_ups, now) {
+                let _new: bool = chosen.insert(wake_ups);
+            }
+            let attempts = ClaimTurn::AttemptsOf(budget);
+            if every || rung.attempt_rang(budget) || self.can_find_work(attempts, now) {
+                let _new: bool = chosen.insert(attempts);
+                let _with_it: bool = chosen.insert(ClaimTurn::AttemptsAhead);
+            }
+        }
+        if self.can_find_work(ClaimTurn::AttemptsAhead, now) {
+            let _new: bool = chosen.insert(ClaimTurn::AttemptsAhead);
+        }
+        ChosenTurns(chosen)
+    }
+
+    /// The rest of a step at `now` that ran no claim turn, because the claim
+    /// gate was closed: every turn has still to read its routes, also for the
+    /// doorbells that this step took. The next step runs every turn, so the time
+    /// for that starts again: the loop waits and does not try at once.
+    pub(super) fn of_closed_gate(mut self, now: Instant) -> Self {
+        for left in self.left.values_mut() {
+            *left = LeftInRoutes::NotRead;
+        }
+        self.every_turn_at = now + CLAIM_POLL_INTERVAL;
+        self
+    }
+
+    /// Notes what a run of `turn` left, in place of what its run before left.
+    pub(super) fn note(&mut self, turn: ClaimTurn, left: LeftInRoutes) {
+        let _before: Option<LeftInRoutes> = self.left.insert(turn, left);
+    }
+
+    /// Forgets what `turn` left, because it had no room to run: a later step
+    /// runs it again, and an earlier due time of it ends no wait.
+    pub(super) fn forget(&mut self, turn: ClaimTurn) {
+        let _before: Option<LeftInRoutes> = self.left.remove(&turn);
     }
 
     /// What the claim loop does after the step, which took `claimed` entries
@@ -87,54 +137,73 @@ impl StepRest {
     /// waits, also when more due entries can wait: each claim that it gave back
     /// comes back with a notice or at a later due time.
     pub(super) fn after_claiming(self, claimed: usize) -> AfterStep {
-        match (claimed, self.due_now) {
-            (1.., DueNow::MoreCanWait) => AfterStep::ClaimAgain,
-            (0, DueNow::MoreCanWait) | (_, DueNow::NoneLeft) => AfterStep::WaitForWork(self),
+        let more_can_wait = self
+            .left
+            .values()
+            .any(|left| matches!(left, LeftInRoutes::MoreCanBeDue));
+        match (claimed, more_can_wait) {
+            (1.., true) => AfterStep::ClaimAgain(self),
+            (0, true) | (_, false) => AfterStep::WaitForWork(self),
         }
     }
 
     /// Whether due entries can wait for a seat: a turn saw no end of them, or a
-    /// budget read none. Every entry that became due after the step rang, or its
+    /// turn read none. Every entry that became due after the step rang, or its
     /// due time is known. Pure.
-    pub(super) const fn needs_a_seat(&self) -> bool {
-        matches!(self.due_now, DueNow::MoreCanWait) || matches!(self.unread, UnreadRoutes::Some)
+    pub(super) fn needs_a_seat(&self) -> bool {
+        self.left.values().any(|left| match left {
+            LeftInRoutes::MoreCanBeDue | LeftInRoutes::NotRead => true,
+            LeftInRoutes::NoneDue(_) => false,
+        })
     }
 
-    /// The end of a wait for work that takes no longer than `poll_at`: the
-    /// first later due time, when it comes before. Pure.
-    pub(super) fn wait_end(&self, poll_at: Instant) -> Instant {
-        self.first_later
-            .map_or(poll_at, |due_at| due_at.min(poll_at))
+    /// The end of a wait for work: the first later due time of any turn, or the
+    /// time at which every turn runs, when that comes before. Pure.
+    pub(super) fn wait_end(&self) -> Instant {
+        self.left
+            .values()
+            .filter_map(|left| later_due_time(*left))
+            .fold(self.every_turn_at, Instant::min)
     }
 
-    /// Notes in `rung` each budget whose attempts have a due time that came by
-    /// `now`: an attempt of that budget waits to be claimed, as at a doorbell.
-    pub(super) fn ring_those_due_by(&self, now: Instant, rung: &mut RungBudgets) {
-        for (&budget, &due_at) in &self.later_attempts {
-            if due_at <= now {
-                rung.note_attempt_of(budget);
+    /// Notes in `rung` each budget whose attempts or wake-ups have a due time that
+    /// came by `now`: an entry of that budget waits to be claimed, as at a doorbell.
+    pub(super) fn ring_those_due_by(&self, now: Instant, rung: &mut RungTurns) {
+        for (&turn, &left) in &self.left {
+            match (turn, later_due_time(left)) {
+                (ClaimTurn::AttemptsOf(budget), Some(due_at)) if due_at <= now => {
+                    rung.note_attempt_of(budget);
+                }
+                (ClaimTurn::WakeUpsOf(budget), Some(due_at)) if due_at <= now => {
+                    rung.note_wake_up_of(budget);
+                }
+                (
+                    ClaimTurn::AttemptsOf(_) | ClaimTurn::WakeUpsOf(_) | ClaimTurn::AttemptsAhead,
+                    _,
+                ) => {}
             }
         }
     }
 
-    /// Notes `left` and gives its later due time.
-    fn note_left(&mut self, left: LeftInRoutes) -> Option<Instant> {
-        match left {
-            LeftInRoutes::MoreCanBeDue => {
-                self.due_now = DueNow::MoreCanWait;
-                None
-            }
-            LeftInRoutes::NoneDue(NextDue::At(due_at)) => {
-                let first = self.first_later.map_or(due_at, |first| first.min(due_at));
-                self.first_later = Some(first);
-                Some(due_at)
-            }
-            LeftInRoutes::NoneDue(NextDue::NoneWaits) => None,
-            LeftInRoutes::NotRead => {
-                self.unread = UnreadRoutes::Some;
-                None
-            }
+    /// Whether a run of `turn` at `now` can find work that no doorbell tells:
+    /// it never ran, its last run left more due entries or read none, or its
+    /// later due time came. Pure.
+    fn can_find_work(&self, turn: ClaimTurn, now: Instant) -> bool {
+        match self.left.get(&turn) {
+            None | Some(LeftInRoutes::MoreCanBeDue | LeftInRoutes::NotRead) => true,
+            Some(LeftInRoutes::NoneDue(NextDue::At(due_at))) => *due_at <= now,
+            Some(LeftInRoutes::NoneDue(NextDue::NoneWaits)) => false,
         }
+    }
+}
+
+/// The later due time that a turn left, if it knows one. Pure.
+const fn later_due_time(left: LeftInRoutes) -> Option<Instant> {
+    match left {
+        LeftInRoutes::NoneDue(NextDue::At(due_at)) => Some(due_at),
+        LeftInRoutes::NoneDue(NextDue::NoneWaits)
+        | LeftInRoutes::MoreCanBeDue
+        | LeftInRoutes::NotRead => None,
     }
 }
 
@@ -144,90 +213,194 @@ mod tests {
 
     use super::*;
 
-    const POLL: Duration = Duration::from_secs(5);
+    const ISOLATED: ExecutionMode = ExecutionMode::Isolated;
+    const ASYNC: ExecutionMode = ExecutionMode::SharedAsync;
+    const BUDGETS: [ExecutionMode; 2] = [ISOLATED, ASYNC];
+    const NONE_WAITS: LeftInRoutes = LeftInRoutes::NoneDue(NextDue::NoneWaits);
 
     fn due_in(base: Instant, seconds: u64) -> LeftInRoutes {
         LeftInRoutes::NoneDue(NextDue::At(base + Duration::from_secs(seconds)))
     }
 
-    #[test]
-    fn the_wait_ends_at_the_first_later_due_time_of_the_step() {
-        let base = Instant::now();
-        let mut rest = StepRest::default();
-        rest.note(due_in(base, 3));
-        rest.note_attempts_of(ExecutionMode::Isolated, due_in(base, 1));
-        rest.note_attempts_of(ExecutionMode::SharedAsync, due_in(base, 2));
+    /// The rest at `base` of a first step whose every turn left nothing.
+    fn drained(base: Instant) -> StepRest {
+        let mut rest = StepRest::before_the_first_step(base);
+        let _every: ChosenTurns = rest.choose(&BUDGETS, &RungTurns::default(), base);
+        for budget in BUDGETS {
+            rest.note(ClaimTurn::WakeUpsOf(budget), NONE_WAITS);
+            rest.note(ClaimTurn::AttemptsOf(budget), NONE_WAITS);
+        }
+        rest.note(ClaimTurn::AttemptsAhead, NONE_WAITS);
+        rest
+    }
 
-        assert_eq!(rest.wait_end(base + POLL), base + Duration::from_secs(1));
+    fn every_turn() -> ChosenTurns {
+        ChosenTurns(BTreeSet::from([
+            ClaimTurn::WakeUpsOf(ISOLATED),
+            ClaimTurn::WakeUpsOf(ASYNC),
+            ClaimTurn::AttemptsOf(ISOLATED),
+            ClaimTurn::AttemptsOf(ASYNC),
+            ClaimTurn::AttemptsAhead,
+        ]))
+    }
+
+    fn turns<const N: usize>(turns: [ClaimTurn; N]) -> ChosenTurns {
+        ChosenTurns(BTreeSet::from(turns))
     }
 
     #[test]
-    fn the_wait_ends_at_the_poll_when_no_due_time_comes_before_it() {
+    fn the_first_step_and_a_step_that_is_asked_for_every_turn_run_every_turn() {
         let base = Instant::now();
-        let mut rest = StepRest::default();
-        rest.note(LeftInRoutes::MoreCanBeDue);
-        rest.note(LeftInRoutes::NotRead);
-        rest.note(LeftInRoutes::NoneDue(NextDue::NoneWaits));
-        assert_eq!(rest.wait_end(base + POLL), base + POLL);
+        let mut first = StepRest::before_the_first_step(base);
+        assert_eq!(
+            first.choose(&BUDGETS, &RungTurns::default(), base),
+            every_turn()
+        );
 
-        rest.note(due_in(base, 60));
-        assert_eq!(rest.wait_end(base + POLL), base + POLL);
+        let mut asked = RungTurns::default();
+        asked.note_every_turn();
+        assert_eq!(drained(base).choose(&BUDGETS, &asked, base), every_turn());
     }
 
     #[test]
-    fn a_due_time_that_came_rings_for_the_attempts_of_its_budget_alone() {
+    fn a_step_runs_only_the_turns_that_rang_or_that_left_work() {
         let base = Instant::now();
-        let mut rest = StepRest::default();
-        rest.note(due_in(base, 1));
-        rest.note_attempts_of(ExecutionMode::Isolated, due_in(base, 1));
-        rest.note_attempts_of(ExecutionMode::SharedAsync, due_in(base, 2));
+        let quiet = RungTurns::default();
+        assert_eq!(drained(base).choose(&BUDGETS, &quiet, base), turns([]));
 
-        let mut rung = RungBudgets::default();
+        let mut rung = RungTurns::default();
+        rung.note_attempt_of(ASYNC);
+        assert_eq!(
+            drained(base).choose(&BUDGETS, &rung, base),
+            turns([ClaimTurn::AttemptsOf(ASYNC), ClaimTurn::AttemptsAhead]),
+        );
+        for left in [
+            LeftInRoutes::MoreCanBeDue,
+            LeftInRoutes::NotRead,
+            due_in(base, 0),
+        ] {
+            let mut rest = drained(base);
+            rest.note(ClaimTurn::WakeUpsOf(ISOLATED), left);
+            assert_eq!(
+                rest.choose(&BUDGETS, &quiet, base),
+                turns([ClaimTurn::WakeUpsOf(ISOLATED)]),
+                "{left:?}"
+            );
+        }
+    }
+
+    /// The doorbells of a busy route wake the loop all the time. A lost notice of
+    /// another route is found by the step that runs every turn.
+    #[test]
+    fn rings_of_one_route_do_not_delay_the_step_that_runs_every_turn() {
+        let base = Instant::now();
+        let mut rest = drained(base);
+        let mut rung = RungTurns::default();
+        rung.note_attempt_of(ISOLATED);
+        let busy = turns([ClaimTurn::AttemptsOf(ISOLATED), ClaimTurn::AttemptsAhead]);
+        for seconds in 1..CLAIM_POLL_INTERVAL.as_secs() {
+            let now = base + Duration::from_secs(seconds);
+            assert_eq!(rest.choose(&BUDGETS, &rung, now), busy);
+            assert_eq!(rest.wait_end(), base + CLAIM_POLL_INTERVAL);
+        }
+        let end = base + CLAIM_POLL_INTERVAL;
+        assert_eq!(rest.choose(&BUDGETS, &rung, end), every_turn());
+        assert_eq!(
+            rest.choose(&BUDGETS, &rung, end),
+            busy,
+            "once in an interval"
+        );
+    }
+
+    #[test]
+    fn a_closed_gate_keeps_each_turn_for_the_next_step() {
+        let base = Instant::now();
+        let late = base + CLAIM_POLL_INTERVAL * 2;
+        let mut rest = drained(base).of_closed_gate(late);
+        assert!(rest.needs_a_seat());
+        assert_eq!(rest.wait_end(), late + CLAIM_POLL_INTERVAL, "no spin");
+        assert_eq!(
+            rest.choose(&BUDGETS, &RungTurns::default(), base),
+            every_turn()
+        );
+    }
+
+    #[test]
+    fn the_wait_ends_at_the_first_later_due_time_and_at_the_latest_at_the_next_full_step() {
+        let base = Instant::now();
+        let mut rest = drained(base);
+        assert_eq!(rest.wait_end(), base + CLAIM_POLL_INTERVAL);
+        rest.note(ClaimTurn::AttemptsOf(ASYNC), due_in(base, 60));
+        assert_eq!(rest.wait_end(), base + CLAIM_POLL_INTERVAL);
+        rest.note(ClaimTurn::WakeUpsOf(ISOLATED), due_in(base, 3));
+        rest.note(ClaimTurn::AttemptsOf(ISOLATED), due_in(base, 1));
+        assert_eq!(rest.wait_end(), base + Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_turn_without_room_ends_no_wait_and_runs_in_a_later_step() {
+        let base = Instant::now();
+        let mut rest = drained(base);
+        rest.note(ClaimTurn::AttemptsAhead, due_in(base, 0));
+        rest.forget(ClaimTurn::AttemptsAhead);
+        assert_eq!(rest.wait_end(), base + CLAIM_POLL_INTERVAL);
+        assert!(!rest.needs_a_seat());
+        assert_eq!(
+            rest.choose(&BUDGETS, &RungTurns::default(), base),
+            turns([ClaimTurn::AttemptsAhead])
+        );
+    }
+
+    #[test]
+    fn a_due_time_that_came_rings_for_its_kind_and_its_budget_alone() {
+        let base = Instant::now();
+        let mut rest = drained(base);
+        rest.note(ClaimTurn::WakeUpsOf(ASYNC), due_in(base, 1));
+        rest.note(ClaimTurn::AttemptsOf(ISOLATED), due_in(base, 1));
+        rest.note(ClaimTurn::AttemptsOf(ASYNC), due_in(base, 2));
+
+        let mut rung = RungTurns::default();
         rest.ring_those_due_by(base + Duration::from_secs(1), &mut rung);
 
-        assert!(rung.rang(ExecutionMode::Isolated));
-        assert!(!rung.rang(ExecutionMode::SharedAsync));
-        assert!(!rung.rang(ExecutionMode::SharedThread));
+        assert!(rung.attempt_rang(ISOLATED));
+        assert!(!rung.attempt_rang(ASYNC));
+        assert!(rung.wake_up_rang(ASYNC));
+        assert!(!rung.wake_up_rang(ISOLATED));
     }
 
     #[test]
-    fn a_freed_seat_has_work_only_when_the_step_did_not_see_the_end_of_the_due_entries() {
+    fn a_freed_seat_has_work_only_when_a_turn_did_not_see_the_end_of_the_due_entries() {
         let base = Instant::now();
-        let needs_a_seat = |turns: &[LeftInRoutes]| {
-            let mut rest = StepRest::default();
-            for left in turns {
-                rest.note(*left);
-            }
+        let needs_a_seat = |left: LeftInRoutes| {
+            let mut rest = drained(base);
+            rest.note(ClaimTurn::AttemptsOf(ISOLATED), left);
             rest.needs_a_seat()
         };
-        let no_later = LeftInRoutes::NoneDue(NextDue::NoneWaits);
-        assert!(!needs_a_seat(&[no_later, due_in(base, 1)]));
-        assert!(needs_a_seat(&[no_later, LeftInRoutes::MoreCanBeDue]));
-        assert!(needs_a_seat(&[no_later, LeftInRoutes::NotRead]));
-        assert!(StepRest::of_closed_gate().needs_a_seat());
+        assert!(!needs_a_seat(NONE_WAITS));
+        assert!(!needs_a_seat(due_in(base, 1)));
+        assert!(needs_a_seat(LeftInRoutes::MoreCanBeDue));
+        assert!(needs_a_seat(LeftInRoutes::NotRead));
     }
 
     #[test]
     fn a_step_is_followed_at_once_only_when_it_claimed_and_a_turn_saw_no_end_of_the_due_entries() {
         let base = Instant::now();
-        let rest_of = |turns: &[LeftInRoutes]| {
-            let mut rest = StepRest::default();
-            for left in turns {
-                rest.note(*left);
-            }
-            rest
-        };
-        let full = [LeftInRoutes::MoreCanBeDue, due_in(base, 1)];
-        assert_eq!(rest_of(&full).after_claiming(3), AfterStep::ClaimAgain);
+        let mut full = drained(base);
+        full.note(ClaimTurn::AttemptsOf(ISOLATED), LeftInRoutes::MoreCanBeDue);
         assert_eq!(
-            rest_of(&full).after_claiming(0),
-            AfterStep::WaitForWork(rest_of(&full)),
+            full.clone().after_claiming(3),
+            AfterStep::ClaimAgain(full.clone())
+        );
+        assert_eq!(
+            full.clone().after_claiming(0),
+            AfterStep::WaitForWork(full),
             "every claim of the turn was dropped"
         );
-        let drained = [LeftInRoutes::NotRead, due_in(base, 1)];
+        let mut unread = drained(base);
+        unread.note(ClaimTurn::AttemptsOf(ISOLATED), LeftInRoutes::NotRead);
         assert_eq!(
-            rest_of(&drained).after_claiming(3),
-            AfterStep::WaitForWork(rest_of(&drained)),
+            unread.clone().after_claiming(3),
+            AfterStep::WaitForWork(unread),
             "no due entry was left"
         );
     }
