@@ -18,6 +18,7 @@ use AsyncTaskFn
 use AttemptLineage
 use AttemptOrigin
 use AttemptPlace
+use BATCH_ITEM_MAXIMUM
 use BlockingTaskFn
 use BodyCarrier
 use BodyFacts

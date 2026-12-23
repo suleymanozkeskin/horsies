@@ -158,6 +158,7 @@ Rules of a durable function:
 |---|---|
 | `await ctx.run_step(task, input)` | Run a queued task, wait for its end. Returns `StepOutcome`: `Completed`, a declared error, or `NotCompleted(...)`. |
 | `await ctx.start_step(task, input)` | Start a step with no wait. Returns `Pending`. |
+| `await ctx.start_steps(task, [StepItem(input, ...), ...])` | Start one step for each item (1 to 10,000). Returns their `Pending` in item order: pass them to `wait_all_list`. A refused item is a failed step; the others start. Above 1,000 steps in a segment, raise `max_steps_per_segment`. |
 | `await ctx.run_inline_step(task, input)` | Run a short task in the seat of the wake-up. No queue, no deadline. It follows the retry policy of the task. `check` refuses a task with a run limit (`INLINE_STEP_OF_LIMITED_TASK`), a task that publishes a value (`INLINE_STEP_TASK_PUBLISHES_VALUE`), a task whose mode the seat of the wake-up cannot run (`INLINE_STEP_ISOLATION_REFUSED`), and a task whose timeout is not below `wake_up_time_limit` (`INLINE_STEP_TIMEOUT_NOT_BELOW_WAKE_UP_TIME_LIMIT`). |
 | `await ctx.run_database_step(db_task, input)` | Run a `@horsies.database_step_task` inside the step transaction. Its writes commit once, together with the record of the step. It follows the retry policy of the task. A shared group with `database_step_connections=0` runs none; with no setting the group has the connections that it needs. |
 | `await ctx.run_child(workflow, input)` | Start a child workflow (graph or durable) and wait. Nesting depth is at most 32. |

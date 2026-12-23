@@ -7,13 +7,13 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
-    blocking, BatchItem, BlockingDatabaseStepTask, BlockingTask, CallAnswer, CallAnswerError,
-    CancelScope, ChildAtParentEnd, CommandApplied, CommandError, CommandNotAllowedInState, Config,
-    Database, DurableFunction, EndRequest, FeedStart, FirstOf2, InfrastructureRefusal,
-    KeyedSendError, LimitKey, Once, PageRequest, QuarantineId, ReadRefusal, RecordedCallError,
+    BatchItem, BlockingDatabaseStepTask, BlockingTask, CallAnswer, CallAnswerError, CancelScope,
+    ChildAtParentEnd, CommandApplied, CommandError, CommandNotAllowedInState, Config, Database,
+    DurableFunction, EndRequest, FeedStart, FirstOf2, InfrastructureRefusal, KeyedSendError,
+    LimitKey, Once, PageRequest, QuarantineId, ReadRefusal, RecordedCallError,
     RecordedCommandError, Retention, RunFilter, RunningSteps, SchedulePattern, SendError, Sent,
     StateWaitError, StepError, Task, TaskRunRef, TransactionCallError, ValueReadError, WorkerId,
-    WorkflowResult, WorkflowRunRef, WorkflowRunStateCode,
+    WorkflowResult, WorkflowRunRef, WorkflowRunStateCode, blocking,
 };
 
 use crate::definition_calls::registry;
@@ -286,6 +286,8 @@ pub fn blocking_workflow(
         )],
     );
     let pending = ctx.start_step(Resize::call(order.clone()));
+    let many = ctx.start_steps(vec![Resize::call(order.clone())]);
+    ctx.stop_steps_list(many);
     let _ = (
         ctx.run_inline_step(Charge::inline_call(order.clone())),
         ctx.run_child(Fulfill::call(order.clone())),

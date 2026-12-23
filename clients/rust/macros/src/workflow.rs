@@ -257,6 +257,36 @@ const SEND_METHODS: &[(&str, SentTarget)] = &[
     ("signal_or_start", SentTarget::Workflow),
 ];
 
+/// The methods of the context that take a list of calls of one task as their first argument.
+const STEP_LIST_METHODS: [&str; 2] = ["start_steps", "start_steps_with_end_hooks"];
+
+/// The type path `X` of the first `X::call` in `tokens`, at any depth: a list of calls writes it as an element
+/// (`vec![X::call(1)]`) or as the function of an iterator (`.map(X::call)`). Every call of the list is of one task, so one
+/// name is enough.
+fn call_type_path_in_list(tokens: &[TokenTree]) -> Option<TokenStream> {
+    let mut pending = vec![tokens.to_vec()];
+    while let Some(level) = pending.pop() {
+        let mut at = 0;
+        while at < level.len() {
+            if let TokenTree::Group(group) = &level[at] {
+                pending.push(group.stream().into_iter().collect());
+            }
+            let Some((segments, end)) = read_path(&level, at) else {
+                at += 1;
+                continue;
+            };
+            let names_a_call = segments.last().is_some_and(|last| last == "call")
+                && segments.len() >= 2
+                && starts_uppercase(&segments[segments.len() - 2]);
+            if names_a_call {
+                return Some(level[at..end - 3].iter().cloned().collect());
+            }
+            at = end;
+        }
+    }
+    None
+}
+
 /// The type path `X` of `X::call(..)` or `X::inline_call(..)` at the start of `tokens`. Options of the call can follow
 /// (`X::call(..).deadline(..)`): the call keeps its definition.
 fn call_type_path(tokens: &[TokenTree]) -> Option<TokenStream> {
@@ -722,6 +752,12 @@ impl Scanner<'_> {
                 name_of_value(&argument_tokens)
                     .is_some_and(|name| self.held_calls.contains_key(&name)),
             );
+        }
+        if STEP_LIST_METHODS.contains(&name.as_str()) {
+            match call_type_path_in_list(&argument_tokens) {
+                Some(type_path) => self.scan.task_targets.push(type_path),
+                None => self.scan.unresolved_task_sites += 1,
+            }
         }
         if is_context_call
             && let Some((_method, target)) = SEND_METHODS.iter().find(|(method, _)| *method == name)
@@ -1390,6 +1426,37 @@ mod tests {
         assert_eq!(children, ["Settle"]);
         assert_eq!(found.unresolved_task_sites, 1);
         assert_eq!(found.unresolved_child_sites, 0);
+    }
+
+    #[test]
+    fn a_list_of_calls_names_the_task_of_its_calls() {
+        for (body, tasks, unresolved) in [
+            (
+                "{ let p = ctx.start_steps(vec![Charge::call(1), Charge::call(2)]).await; }",
+                vec!["Charge"],
+                0,
+            ),
+            (
+                "{ let p = ctx.start_steps(ids.into_iter().map(Charge::call).collect()).await; }",
+                vec!["Charge"],
+                0,
+            ),
+            (
+                "{ let p = ctx.start_steps(ids.iter().map(|id| steps::Charge::call(*id).priority(3)).collect()).await; }",
+                vec!["steps :: Charge"],
+                0,
+            ),
+            (
+                "{ let p = ctx.start_steps_with_end_hooks(vec![(Charge::call(1), vec![hook])]).await; }",
+                vec!["Charge"],
+                0,
+            ),
+            ("{ let p = ctx.start_steps(calls).await; }", vec![], 1),
+        ] {
+            let (found, children, sites) = targets(body);
+            assert_eq!(found, tasks, "{body}");
+            assert_eq!((children.len(), sites), (0, unresolved), "{body}");
+        }
     }
 
     /// The task targets, the child targets and the count of the unresolved sites of a durable body.

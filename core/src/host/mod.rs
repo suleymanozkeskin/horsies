@@ -29,6 +29,7 @@ pub mod task_body_built_in_end;
 pub mod unhandled_failed_outcome;
 pub mod unhandled_maybe_outcome;
 
+pub use crate::core::defaults::BATCH_ITEM_MAXIMUM;
 pub use crate::workflow_engine::graph_runtime::{
     GraphBlueprint, GraphBuildContext, GraphBuildFailure, GraphBuildFuture, GraphBuildUserError,
     GraphBuilder, GraphInputUnreadable,

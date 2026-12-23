@@ -139,7 +139,7 @@ UNREADABLE_BODY: Final[str] = 'ALL'
 """An entry of `unresolved_calls`: a body that the scan cannot read, or a context that goes to code that the scan cannot
 follow."""
 
-_STEP_METHODS: Final[frozenset[str]] = frozenset({'run_step', 'start_step', 'run_inline_step', 'run_database_step'})
+_STEP_METHODS: Final[frozenset[str]] = frozenset({'run_step', 'start_step', 'start_steps', 'run_inline_step', 'run_database_step'})
 _CHILD_METHODS: Final[frozenset[str]] = frozenset({'run_child', 'start_child'})
 
 _FIRST_PARAMETER: Final[Mapping[str, str]] = {

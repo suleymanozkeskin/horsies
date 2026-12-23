@@ -132,6 +132,15 @@ class Pending[A](WaitAllMember[A]):
     """A started step that is not waited for yet; pass it to `wait_first`, `wait_all`, `wait_all_list` or `stop_steps`."""
 
 @final
+class StepItem[In]:
+    """One item of `ctx.start_steps`: an input with the options of `ctx.start_step` (`end_hooks` 0 to 8)."""
+    def __init__(
+        self, input: In, *, deadline: Deadline | None = None, priority: int | None = None,
+        end_hooks: Sequence[EndHook] = (),
+    ) -> None: ...
+    def _input(self) -> In: ...
+
+@final
 class ChildPending[A, R](Pending[A]):
     """A started child workflow run that is not waited for yet; `run` is the child's typed run ref. Pass it to
     `wait_first`, `wait_all`, `wait_all_list` or `stop_steps`."""
@@ -183,6 +192,12 @@ class AsyncWorkflowContext:
         end_hooks: Sequence[EndHook] = (),
     ) -> Pending[StepOutcome[T, E]]:
         """Starts a queued task step with no wait (`end_hooks` 0 to 8)."""
+    async def start_steps[In, T, E](
+        self, task: Task[In, T, E], items: Sequence[StepItem[In]]
+    ) -> tuple[Pending[StepOutcome[T, E]], ...]:
+        """Starts one queued step of `task` for each item (1 to 10,000) with no wait, and gives their `Pending` in item
+        order: pass them to `wait_all_list`. An item that a full run limit or a passed deadline refuses is a step that
+        failed; the other items start."""
     async def run_inline_step[In, T, E](
         self, task: Task[In, T, E], input: In, *, end_hooks: Sequence[EndHook] = ()
     ) -> StepOutcome[T, E]:
