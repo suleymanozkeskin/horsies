@@ -889,6 +889,8 @@ pub(crate) use engine::{
 };
 #[cfg(test)]
 pub(crate) use insert::caller_statements_for_column_check as insert_statements_for_column_check;
+#[cfg(test)]
+pub(crate) use insert::OWE_START_NOTICES;
 pub(crate) use resolve::check_start_items;
 
 #[cfg(test)]
