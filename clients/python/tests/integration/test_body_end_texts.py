@@ -114,7 +114,7 @@ async def test_the_end_of_a_task_body_that_raises_names_the_class_and_the_text_o
         assert part in (ended.reason.detail or ''), ended
 
 
-async def test_the_end_of_a_body_with_an_error_over_the_stored_value_limit_is_not_read_with_the_defaults_of_its_class(
+async def test_the_end_of_a_body_with_an_error_over_the_stored_value_limit_names_the_error_and_the_limit(
     db_url: str,
 ) -> None:
     runtime = await open_runtime(DEFINITIONS, db_url)
@@ -123,7 +123,8 @@ async def test_the_end_of_a_body_with_an_error_over_the_stored_value_limit_is_no
         assert isinstance(sent, horsies.Sent), sent
         await run_idle(runtime)
         ended = await runtime.app.wait(sent.run, max_wait=timedelta(seconds=5))
-    assert isinstance(ended, horsies.NotRead), ended
-    assert isinstance(ended.reason, horsies.DeployError), ended
-    assert ended.reason.code is horsies.DeployCode.RUN_VALUE_UNREADABLE, ended
-    assert 'END_TEXTS_TOO_MUCH' in (ended.reason.detail or ''), ended
+    assert isinstance(ended, horsies.NotCompleted), ended
+    assert isinstance(ended.reason, horsies.SystemFailure), ended
+    assert ended.reason.code is horsies.BuiltInCode.RESULT_TOO_LARGE, ended
+    for part in ('END_TEXTS_TOO_MUCH', f'stored value limit of {8 * 1024 * 1024} bytes'):
+        assert part in (ended.reason.detail or ''), ended
