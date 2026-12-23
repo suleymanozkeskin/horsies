@@ -285,16 +285,15 @@ async fn a_call_of_a_newer_client_waits_for_a_newer_worker_and_is_never_refused(
 /// Writes the payload version `version` into the outbox row `command_id`. Gives
 /// the version that it had.
 async fn change_version(world: &RelayWorld, command_id: Uuid, version: u8) -> u8 {
-    let table = "public.horsies_app_outbox";
-    let read = format!("SELECT get_byte(payload, 0) FROM {table} WHERE command_id = $1");
-    let row = world.app_db.client().query_one(&read, &[&command_id]).await;
+    let read = "SELECT get_byte(payload, 0) FROM public.horsies_app_outbox WHERE command_id = $1";
+    let row = world.app_db.client().query_one(read, &[&command_id]).await;
     let before: i32 = row.expect("read the version of the row").get(0);
-    let write =
-        format!("UPDATE {table} SET payload = set_byte(payload, 0, $2) WHERE command_id = $1");
+    let write = "UPDATE public.horsies_app_outbox SET payload = set_byte(payload, 0, $2) \
+                 WHERE command_id = $1";
     let changed = world
         .app_db
         .client()
-        .execute(&write, &[&command_id, &i32::from(version)])
+        .execute(write, &[&command_id, &i32::from(version)])
         .await
         .expect("change the version of the row");
     assert_eq!(changed, 1);

@@ -32,7 +32,7 @@ const DEFINITIONS = Definitions({ tasks: [pingBody], defaultRetention: Retention
 ```
 
 - `tasks`, `workflows`, `schedules` each hold up to 10,000 items (`DEFINITION_LIST_ABOVE_MAXIMUM`). Queues, run limits, signals and published values come from the definitions that name them.
-- A definition that another definition uses must be listed. The refusals by case: `STEP_CALL_NOT_IN_DEFINITIONS` for a step or child call of a durable body, `NODE_DEFINITION_NOT_IN_DEFINITIONS` for a graph node, and `DEFINITION_REFERENCED_NOT_LISTED` for an end hook, a schedule target and `waitsOn`.
+- A definition that another definition uses must be listed. The refusals by case: `STEP_CALL_NOT_IN_DEFINITIONS` for a step or child call of a durable body, `NODE_DEFINITION_NOT_IN_DEFINITIONS` for a graph node, and `DEFINITION_REFERENCED_NOT_LISTED` for an end hook, a schedule target and `waitsOn`. `SENT_RUN_NOT_IN_DEFINITIONS` is for a send or a start of a durable body: `check` finds it when the file of the body declares the definition at module level; else the run is quarantined at the call.
 - Two versions of one workflow are two entries with the same name and different `version`.
 
 ## Create the app
