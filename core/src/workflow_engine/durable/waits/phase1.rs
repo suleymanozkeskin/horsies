@@ -66,8 +66,8 @@ use crate::workflow_engine::durable::waits::confirmed::{read_change_items_in, Ea
 use crate::workflow_engine::durable::waits::frontier_record::registration_of;
 use crate::workflow_engine::durable::waits::reply_members::ReplyMembers;
 use crate::workflow_engine::durable::waits::store::{
-    answer_not_storable, open_signal_wait, read_change_member_in_tx, write_wait_answer_in_tx,
-    ChangeMemberRead, ReplyMemberRead, WaitAnswerWrite, WaitOutcomeValue,
+    answer_not_storable, hold_task_runs_of_members_in, open_signal_wait, read_change_member_in_tx,
+    write_wait_answer_in_tx, ChangeMemberRead, ReplyMemberRead, WaitAnswerWrite, WaitOutcomeValue,
 };
 use crate::workflow_engine::durable::waits::{
     OtherRunReads, RecordedWaitAnswer, StoredMember, StoredMembers, StoredWaitKind, WaitAnswerDraft,
@@ -580,6 +580,10 @@ async fn first_from_items(
     steps: &[RecordedStepRow],
     deadline: WorkDeadline,
 ) -> Result<InboxAnswer, BrokerError> {
+    let changed = changed_runs_of(wait);
+    let members = open.stored.members.iter();
+    let read = members.filter(|member| is_on_one_of(member, &changed));
+    hold_task_runs_of_members_in(tx, log, read, deadline).await?;
     let mut read_runs: BTreeSet<Uuid> = BTreeSet::new();
     for item in wait.items {
         let answer = match *item {
@@ -690,6 +694,8 @@ async fn store_arrived_answers(
     deadline: WorkDeadline,
 ) -> Result<(), BrokerError> {
     let arrived = arrived_members(wait, open, answered);
+    let members = arrived.iter().map(|(_, member)| *member);
+    hold_task_runs_of_members_in(tx, log, members, deadline).await?;
     let step = AnsweredWait {
         workflow_run_id: wait.run.workflow_run_id,
         step_seq: open.step_seq,
@@ -735,8 +741,17 @@ fn arrived_members<'open>(
     open: &'open OpenWait,
     answered: &AnswerSizes,
 ) -> Vec<(usize, &'open StoredMember)> {
-    let changed_runs: BTreeSet<Uuid> = wait
-        .items
+    let changed_runs = changed_runs_of(wait);
+    change_members(open)
+        .filter(|index| !answered.contains(*index))
+        .map(|index| (index, &open.stored.members[index]))
+        .filter(|(_, member)| is_on_one_of(member, &changed_runs))
+        .collect()
+}
+
+/// The other runs that have a change item in `wait`. Pure.
+fn changed_runs_of(wait: &Phase1Wait<'_>) -> BTreeSet<Uuid> {
+    wait.items
         .iter()
         .filter_map(|item| match *item {
             WaitInboxItem::RunChanged { other_run_id } => Some(other_run_id),
@@ -744,15 +759,12 @@ fn arrived_members<'open>(
             | WaitInboxItem::SignalArrived { .. }
             | WaitInboxItem::Command => None,
         })
-        .collect();
-    change_members(open)
-        .filter(|index| !answered.contains(*index))
-        .map(|index| (index, &open.stored.members[index]))
-        .filter(|(_, member)| {
-            let run = member.other_run_id();
-            run.is_some_and(|run| changed_runs.contains(&run))
-        })
         .collect()
+}
+
+/// Whether `member` waits for one of the other runs `runs`. Pure.
+fn is_on_one_of(member: &StoredMember, runs: &BTreeSet<Uuid>) -> bool {
+    member.other_run_id().is_some_and(|run| runs.contains(&run))
 }
 
 /// What the reads of the arrived members of one wait for all gave.
