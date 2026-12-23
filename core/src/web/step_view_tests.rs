@@ -42,7 +42,7 @@ fn starts_two_and_waits(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
 
 fn publishes_and_sleeps(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
     Box::pin(async move {
-        let _published = ctx.publish("stage", b"1").await?;
+        ctx.publish("stage", b"1").await?;
         ctx.sleep(DurableSleepRequest::after(Duration::from_secs(3_600)))
             .await?;
         Ok(DurableBodyResult::Completed(b"null".to_vec()))
