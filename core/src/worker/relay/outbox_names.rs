@@ -779,6 +779,7 @@ mod pure_tests {
             role: CodecRole::Input,
             root: CodecRoot::HeldCall(Uuid::from_u128(1)),
             operation: CodecOperation::Decode,
+            crash: crate::core::value_codec::CodecCrash::Panicked,
         }
     }
 

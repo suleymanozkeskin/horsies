@@ -305,24 +305,11 @@ mod tests {
                 "the claim of the in-process worker failed: a row does not read",
             ),
             (
-                StepError::NoTaskBody {
-                    task_name: "pay".to_owned(),
-                },
-                "the begun task `pay` has no body",
-            ),
-            (
                 StepError::NoWorkflowCode {
                     name: "order".to_owned(),
                     version: 2,
                 },
                 "the durable function `order` version 2 has no body",
-            ),
-            (
-                StepError::EndNotWritten {
-                    task_run_id: run,
-                    settlement: "not settled",
-                },
-                "was not written (not settled)",
             ),
             (
                 StepError::WakeUpOverranTimeLimit {

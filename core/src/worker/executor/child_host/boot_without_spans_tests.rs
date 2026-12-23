@@ -69,6 +69,7 @@ fn init_of(child_kind: ChildKind, endpoint: &str) -> InitFrame {
         ended_spans: WorkerEndedSpans::MakeSpans {
             endpoint: OtlpEndpointText::new(endpoint.to_owned()).expect("a text in the bounds"),
         },
+        served_app: crate::worker::served_app::ServedApp::NoClient,
     }
 }
 

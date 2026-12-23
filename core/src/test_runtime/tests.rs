@@ -139,7 +139,7 @@ fn version(name: &str, form_steps: Vec<WaitTarget>) -> WorkflowVersionDeclaratio
     }
 }
 
-const DURABLE_FLOWS: [&str; 14] = [
+const DURABLE_FLOWS: [&str; 15] = [
     PARENT_FLOW,
     FAIL_FLOW,
     SEGMENT_FLOW,

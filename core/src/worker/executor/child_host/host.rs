@@ -1914,6 +1914,7 @@ mod tests {
             sends_and_starts: crate::client::SendsAndStarts::Allowed,
             notice_forwarding: crate::worker::executor::protocol::NoticeForwarding::NotForwarded,
             ended_spans: WorkerEndedSpans::NoSpans,
+            served_app: ServedApp::NoClient,
         }
     }
 
