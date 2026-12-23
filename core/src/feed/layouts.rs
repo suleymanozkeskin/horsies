@@ -13,6 +13,7 @@
 //! | 8 workflow run event | the body of its event kind (the stored event data), then the trailer of 6 bytes that every writer adds: step present u8, step i32, state after u8 (the stored workflow state of a state change event, 0: none) |
 //! | 9 child process incident | worker i32, exit value i32, suspect count i16 |
 //! | 10 schedule fire refused | refused_at i64, skipped_before i32 |
+//! | 11 held call refused | the definition of the call, then the text of its code (the `held_call_refused` module) |
 //!
 //! The body of a kind 8 event of the event kind 3 (a step change): the
 //! generation of the wake-up that wrote it i64, then the stored kind of the

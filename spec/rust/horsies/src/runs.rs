@@ -1899,7 +1899,79 @@ pub enum IncidentSuspects {
     DroppedByRetention,
 }
 
-/// An event of the feed: a run event, a child process incident, or a refused schedule fire.
+/// The run of a refused held call.
+#[derive(Debug, Clone)]
+pub enum HeldCallRun {
+    /// The run that a send or a rerun of a task would have made.
+    TaskRun(TaskRunId),
+    /// The run that a start or a rerun would have made, or the run that a signal was sent to.
+    WorkflowRun(WorkflowRunId),
+    /// The call is a batch: its runs are in the outcome that held it.
+    RunsOfBatch,
+    /// The stored signal does not read.
+    CallNotReadable,
+}
+
+/// The definition that a refused held call names.
+#[derive(Debug, Clone)]
+pub enum HeldCallDefinition {
+    Task {
+        name: String,
+    },
+    Workflow {
+        name: String,
+        version: u16,
+    },
+    /// The workflow of a signal: its run ref does not name the version.
+    WorkflowOfAnyVersion {
+        name: String,
+    },
+    /// No registered definition has this name (and version).
+    NotRegistered {
+        name: String,
+    },
+    /// The call holds a run ref made from an id.
+    NotNamed,
+    /// The stored call does not read.
+    CallNotReadable,
+}
+
+/// Why the apply refused a held call: the code of the reason that `call_answer` gives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldCallReason {
+    KeyConflict,
+    RunLimitFull,
+    IdRangeClosed,
+    ValueErased,
+    RerunRefusedSourceCompleted,
+    RerunRefusedSourceNotEnded,
+    RerunSourceIsChild,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    /// Another run has the pre-assigned run id: a defect of the stored call.
+    RunIdTaken,
+    /// The stored call does not read: a defect of the stored call.
+    CallNotReadable,
+}
+
+/// The code of the refusal of a held call. `Deploy` and `InvalidCall` are the causes of `ApplyRefused`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HeldCallRefusalCode {
+    Reason(HeldCallReason),
+    Deploy(DeployCode),
+    InvalidCall(InvalidCallCode),
+}
+
+/// An event of the feed: a run event, a child process incident, a refused schedule fire, or a refused held call.
 #[derive(Debug, Clone)]
 pub enum FeedEvent {
     TaskRun(TaskRunEvent),
@@ -1919,6 +1991,18 @@ pub enum FeedEvent {
     ScheduleFireRefused {
         schedule: String,
         fire: FireRefused,
+    },
+    /// A call held by `tx.after_commit()` was refused at its apply. The caller's transaction committed, and nothing of
+    /// the call was written.
+    HeldCallRefused {
+        call_id: uuid::Uuid,
+        verb: CallName,
+        run: HeldCallRun,
+        definition: HeldCallDefinition,
+        /// The refused item of a batch, from 0. `None`: the whole call.
+        item: Option<u32>,
+        code: HeldCallRefusalCode,
+        refused_at: Timestamp,
     },
 }
 

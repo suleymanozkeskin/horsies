@@ -88,10 +88,10 @@ use crate::broker::enqueue_task::{
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::retention_family_of_task_run_id;
 use crate::broker::outbox::{
-    decode_caller_command_payload, encode_applied_answer, encode_refused_answer,
-    encode_task_rerun_applied_answer, AppOutbox, CallRefusedAtApply, CallerCommandAnswerCode,
-    CallerCommandKind, DecodedCallerCommand, HeldCallOrigin, HeldSignalKind, HeldWorkflowKind,
-    OutboxError, TaskRerunCommandPayload,
+    decode_caller_command_payload, encode_applied_answer, encode_task_rerun_applied_answer,
+    AppOutbox, CallRefusedAtApply, CallerCommandAnswerCode, CallerCommandKind,
+    DecodedCallerCommand, HeldCallOrigin, HeldSignalKind, HeldWorkflowKind, OutboxError,
+    TaskRerunCommandPayload,
 };
 #[cfg(test)]
 use crate::core::defaults::RELAY_BATCH;
@@ -117,6 +117,9 @@ mod outbox_names_tests;
 mod pass;
 #[cfg(test)]
 mod pass_bound_tests;
+mod refused_call;
+#[cfg(test)]
+mod refused_call_tests;
 mod registered_names;
 #[cfg(test)]
 mod relay_lock_tests;
@@ -520,10 +523,8 @@ enum InnerTxApplyResult {
         answer_detail: Vec<u8>,
         poke_notices: bool,
     },
-    Refused {
-        answer_code: CallerCommandAnswerCode,
-        answer_detail: Vec<u8>,
-    },
+    /// Nothing of the call was written. The refusal is its final answer.
+    Refused(CallRefusedAtApply),
     /// Nothing to commit and no failure: the command stays queued for a later
     /// pass (a key moved in every try).
     Transient,
@@ -589,14 +590,6 @@ const fn apply_path_of(kind: CallerCommandKind) -> ApplyPath {
     }
 }
 
-async fn refused_result(refusal: &CallRefusedAtApply) -> Result<InnerTxApplyResult, RelayError> {
-    let (answer_code, answer_detail) = encode_refused_answer(refusal)?;
-    Ok(InnerTxApplyResult::Refused {
-        answer_code,
-        answer_detail,
-    })
-}
-
 async fn apply_outbox_names_command(
     tx: &mut Transaction<'_>,
     pool: &CorePool,
@@ -614,7 +607,9 @@ async fn apply_outbox_names_command(
     .await
     {
         Ok(resolved) => resolved,
-        Err(outbox_names::ResolveError::Refused(refusal)) => return refused_result(&refusal).await,
+        Err(outbox_names::ResolveError::Refused(refusal)) => {
+            return Ok(InnerTxApplyResult::Refused(refusal))
+        }
         Err(outbox_names::ResolveError::Database(error)) => return Err(RelayError::Broker(error)),
         Err(outbox_names::ResolveError::StaysQueued(failure)) => return Err(failure),
     };
@@ -764,7 +759,9 @@ async fn apply_command_inside_locked_tx(
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
     let Some(payload_bytes) = payload else {
-        return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
+        return Ok(InnerTxApplyResult::Refused(
+            CallRefusedAtApply::PayloadMalformed,
+        ));
     };
     let form = match payload_form_of(payload_bytes) {
         PayloadForm::Known(form) => form,
@@ -773,11 +770,15 @@ async fn apply_command_inside_locked_tx(
             return Ok(InnerTxApplyResult::OfNewerVersion { payload_version })
         }
         PayloadForm::Malformed => {
-            return refused_result(&CallRefusedAtApply::PayloadMalformed).await
+            return Ok(InnerTxApplyResult::Refused(
+                CallRefusedAtApply::PayloadMalformed,
+            ))
         }
     };
     let Some(kind) = CallerCommandKind::from_db_code(kind_raw) else {
-        return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
+        return Ok(InnerTxApplyResult::Refused(
+            CallRefusedAtApply::PayloadMalformed,
+        ));
     };
     if form == KnownPayload::Names {
         return apply_outbox_names_command(
@@ -823,7 +824,9 @@ async fn apply_command_inside_locked_tx(
     }
 
     let Ok((decoded, origin)) = decode_caller_command_payload(kind, payload_bytes) else {
-        return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
+        return Ok(InnerTxApplyResult::Refused(
+            CallRefusedAtApply::PayloadMalformed,
+        ));
     };
     apply_task_command_decoded(tx, log, kind, decoded, origin, deadline).await
 }
@@ -865,11 +868,7 @@ async fn apply_task_command_decoded(
                 tx.run_script(&RELEASE_SAVEPOINT_RELAY_APPLY, deadline)
                     .await
                     .map_err(BrokerError::from)?;
-                let (answer_code, answer_detail) = encode_refused_answer(&refusal)?;
-                return Ok(InnerTxApplyResult::Refused {
-                    answer_code,
-                    answer_detail,
-                });
+                return Ok(InnerTxApplyResult::Refused(refusal));
             }
             let lineage = RerunLineage {
                 rerun_of_task_run_id: rerun_cmd.source_task_run_id,
@@ -940,11 +939,7 @@ async fn apply_task_command_decoded(
                 tx.run_script(&RELEASE_SAVEPOINT_RELAY_APPLY, deadline)
                     .await
                     .map_err(BrokerError::from)?;
-                let (answer_code, answer_detail) = encode_refused_answer(&refusal)?;
-                Ok(InnerTxApplyResult::Refused {
-                    answer_code,
-                    answer_detail,
-                })
+                Ok(InnerTxApplyResult::Refused(refusal))
             }
             RelayApplyDisposition::RangeNotOpen(refused) => {
                 take_back_apply(tx, log, deadline).await?;

@@ -15,9 +15,9 @@ use uuid::Uuid;
 
 use super::*;
 use crate::catalog::{
-    BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, QuarantineReason, RunEndKind,
-    SeatEndCode, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause, WorkflowRunStateCode,
-    WorkflowStateChangeCause,
+    BuiltInCode, CancelCause, ChildProcessExitKind, DeadlineCause, DeployCode, QuarantineReason,
+    RunEndKind, SeatEndCode, WakeUpEndCode, WorkflowCommand, WorkflowFailureCause,
+    WorkflowRunStateCode, WorkflowStateChangeCause,
 };
 use crate::core::boot_failure::ShortageErrno;
 use crate::core::config::bounded::BoundedU32;
@@ -639,6 +639,41 @@ fn other_vectors() -> Vec<(&'static str, AnyEvent)> {
                 code: FireRefusalNotice::RunLimitFull,
                 refused_at: time(VECTOR_AT + 1),
                 skipped_before: number(2),
+            }),
+        ),
+        (
+            "held_call_refused",
+            notice(FeedEventNotice::HeldCallRefused {
+                call: vector_run(),
+                verb: HeldCallVerbNotice::Start,
+                run: HeldCallRunNotice::Run {
+                    run: RunRefNotice::Workflow { id: vector_run() },
+                },
+                definition: HeldCallDefinitionNotice::Workflow {
+                    name: text("billing.monthly"),
+                    version: number(2),
+                },
+                item: OptionalItem::Absent,
+                refusal: HeldCallRefusalNotice::Reason {
+                    code: HeldCallReasonNotice::KeyConflict,
+                },
+                refused_at: time(VECTOR_AT),
+            }),
+        ),
+        (
+            "held_batch_refused",
+            notice(FeedEventNotice::HeldCallRefused {
+                call: vector_run(),
+                verb: HeldCallVerbNotice::SendBatch,
+                run: HeldCallRunNotice::RunsOfBatch,
+                definition: HeldCallDefinitionNotice::NotRegistered {
+                    name: text("jobs.gone"),
+                },
+                item: OptionalItem::Present { value: number(3) },
+                refusal: HeldCallRefusalNotice::Deploy {
+                    code: DeployCode::TaskNotRegistered,
+                },
+                refused_at: time(VECTOR_AT),
             }),
         ),
     ]
@@ -1481,8 +1516,8 @@ fn the_contract_is_the_snapshot_of_its_version() {
 }
 
 #[test]
-fn the_contract_version_of_the_feed_notice_is_twenty_five() {
-    assert_eq!(EVENT_CONTRACT_VERSION, 25);
+fn the_contract_version_of_the_feed_notice_is_twenty_six() {
+    assert_eq!(EVENT_CONTRACT_VERSION, 26);
 }
 
 fn is_of<E: UnionEvent>(event: &AnyEvent) -> bool {
