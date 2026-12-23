@@ -21,6 +21,7 @@ import horsies._core as _core
 from horsies._catalog import wire_context as wc
 from horsies._outcome_support import track_if_failed
 from horsies._outcomes import Err, NotApplied, NotRead, NotSent, NotSignaled, NotSignaledOrStarted, NotStarted, Ok
+from horsies._other_members import OtherMembers
 from horsies._reasons import CallName, HorsiesDefect, InvalidCall
 from horsies._outcomes import NoStopRequest, StopRequested
 from horsies._runs import CancelScope, RunningSteps, StopCause, TaskRunId, TaskRunRef, WorkerId, RanOnTestRuntime, WorkflowRunId, workflow_form_of
@@ -38,6 +39,7 @@ from horsies.core.durable import (
     encode_wait_first_member,
     encoded_or_defect,
     forget_refused_start,
+    forget_refused_starts,
     list_refused_start,
 )
 from horsies.core.events_conv import decode_origin_dict
@@ -123,6 +125,16 @@ def _encode_until_first(until: timedelta | datetime) -> wc.CtxWaitFirstReqUntil:
             target=wc.CtxWaitFirstReqUntilBoundTargetAfterDuration(duration_micros=_td_us_ctx(until))
         )
     return wc.CtxWaitFirstReqUntilBound(target=wc.CtxWaitFirstReqUntilBoundTargetUntil(instant=_instant_ctx(until)))
+
+
+def _encode_others(others: OtherMembers) -> Literal['LET_RUN', 'STOP']:
+    match others:
+        case OtherMembers.LET_RUN:
+            return 'LET_RUN'
+        case OtherMembers.STOP:
+            return 'STOP'
+        case _:
+            assert_never(others)
 
 
 def _encode_until_all(until: timedelta | datetime | None) -> wc.CtxWaitAllReqUntil:
@@ -829,44 +841,56 @@ class AsyncWorkflowContext:
         await self._eng._call_async(meta, values, decode_reply_answer, call=CallName.REPLY)
 
     @overload
-    async def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime) -> First[A] | TimeReached:
+    async def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | TimeReached:
         """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...); it stops no other member.
+        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
+        they are stopped before the answer.
         """
 
     @overload
-    async def wait_first[A, B](self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime) -> First[A] | Second[B] | TimeReached: ...
+    async def wait_first[A, B](self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | TimeReached: ...
 
     @overload
-    async def wait_first[A, B, C](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | TimeReached: ...
+    async def wait_first[A, B, C](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | TimeReached: ...
 
     @overload
-    async def wait_first[A, B, C, D](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
+    async def wait_first[A, B, C, D](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
 
     @overload
-    async def wait_first[A, B, C, D, E](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
+    async def wait_first[A, B, C, D, E](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
 
     @overload
-    async def wait_first[A, B, C, D, E, F](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
+    async def wait_first[A, B, C, D, E, F](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
 
     @overload
-    async def wait_first[A, B, C, D, E, F, G](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
+    async def wait_first[A, B, C, D, E, F, G](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
 
     @overload
-    async def wait_first[A, B, C, D, E, F, G, H](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
+    async def wait_first[A, B, C, D, E, F, G, H](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
 
-    async def wait_first(self, *members: WaitMember[Any], until: timedelta | datetime) -> Any:
+    async def wait_first(
+        self,
+        *members: WaitMember[Any],
+        until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
+    ) -> Any:
         """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...); it stops no other member.
+        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
+        they are stopped before the answer.
         """
         wire_members = [encode_wait_first_member(m) for m in members]
-        meta, values = wc.encode_ctx_wait_first(wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until)))
-        return await self._eng._call_async(
+        meta, values = wc.encode_ctx_wait_first(
+            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_others(others))
+        )
+        answer = await self._eng._call_async(
             meta,
             values,
             lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), members),
             call=CallName.WAIT,
         )
+        if others is OtherMembers.STOP:
+            forget_refused_starts(members)
+        return answer
 
     @overload
     async def wait_all[A](self, a: Pending[A], /) -> tuple[A]:
@@ -1714,44 +1738,56 @@ class WorkflowContext:
         self._eng._call_blocking(meta, values, decode_reply_answer, call=CallName.REPLY)
 
     @overload
-    def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime) -> First[A] | TimeReached:
+    def wait_first[A](self, a: WaitMember[A], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | TimeReached:
         """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...); it stops no other member.
+        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
+        they are stopped before the answer.
         """
 
     @overload
-    def wait_first[A, B](self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime) -> First[A] | Second[B] | TimeReached: ...
+    def wait_first[A, B](self, a: WaitMember[A], b: WaitMember[B], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | TimeReached: ...
 
     @overload
-    def wait_first[A, B, C](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | TimeReached: ...
+    def wait_first[A, B, C](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | TimeReached: ...
 
     @overload
-    def wait_first[A, B, C, D](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
+    def wait_first[A, B, C, D](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | TimeReached: ...
 
     @overload
-    def wait_first[A, B, C, D, E](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
+    def wait_first[A, B, C, D, E](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | TimeReached: ...
 
     @overload
-    def wait_first[A, B, C, D, E, F](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
+    def wait_first[A, B, C, D, E, F](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | TimeReached: ...
 
     @overload
-    def wait_first[A, B, C, D, E, F, G](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
+    def wait_first[A, B, C, D, E, F, G](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | TimeReached: ...
 
     @overload
-    def wait_first[A, B, C, D, E, F, G, H](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
+    def wait_first[A, B, C, D, E, F, G, H](self, a: WaitMember[A], b: WaitMember[B], c: WaitMember[C], d: WaitMember[D], e: WaitMember[E], f: WaitMember[F], g: WaitMember[G], h: WaitMember[H], /, *, until: timedelta | datetime, others: OtherMembers=OtherMembers.LET_RUN) -> First[A] | Second[B] | Third[C] | Fourth[D] | Fifth[E] | Sixth[F] | Seventh[G] | Eighth[H] | TimeReached: ...
 
-    def wait_first(self, *members: WaitMember[Any], until: timedelta | datetime) -> Any:
+    def wait_first(
+        self,
+        *members: WaitMember[Any],
+        until: timedelta | datetime,
+        others: OtherMembers = OtherMembers.LET_RUN,
+    ) -> Any:
         """Waits for the first of 1 to 8 members, or `until` (> 0, no maximum). The answer names the member that came
-        first (`First(value)`, `Second(value)`, ...); it stops no other member.
+        first (`First(value)`, `Second(value)`, ...). `others` says what happens to the other members: they go on, or
+        they are stopped before the answer.
         """
         wire_members = [encode_wait_first_member(m) for m in members]
-        meta, values = wc.encode_ctx_wait_first(wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until)))
-        return self._eng._call_blocking(
+        meta, values = wc.encode_ctx_wait_first(
+            wc.CtxWaitFirstReq(members=wire_members, until=_encode_until_first(until), others=_encode_others(others))
+        )
+        answer = self._eng._call_blocking(
             meta,
             values,
             lambda m, v: self._eng.decode_wait_first_answer(wc.decode_ctx_wait_first_answer(m, v), members),
             call=CallName.WAIT,
         )
+        if others is OtherMembers.STOP:
+            forget_refused_starts(members)
+        return answer
 
     @overload
     def wait_all[A](self, a: Pending[A], /) -> tuple[A]:

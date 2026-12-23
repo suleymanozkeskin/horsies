@@ -20,7 +20,7 @@ use horsies_core::host::{
     InlineStepCall as CoreInlineStepCall, InlineStepConfig, InvalidDurableCall, NewSegmentError,
     QuarantineDetail, RecordBegun, RecordComputed, UnreadableRecord, render_quarantine_detail,
 };
-use horsies_core::host::{WaitAllAnswer, WaitFirstAnswer};
+use horsies_core::host::{OtherMembers, WaitAllAnswer, WaitFirstAnswer};
 use horsies_core::operations::wire::context::calls::WireContextCall;
 use horsies_core::operations::wire::context::members::HandleWire;
 use horsies_core::operations::wire::context::members::TimerWire;
@@ -1178,6 +1178,7 @@ pub(crate) async fn run_wait_first(
     inner: &DurableInner,
     members: Vec<WaitMemberWire>,
     until: Bound,
+    others: OtherMembers,
 ) -> WaitFirstAnswer {
     let call = CallName::Wait;
     let wire = WaitFirstCall {
@@ -1185,6 +1186,7 @@ pub(crate) async fn run_wait_first(
         until: WaitUntilWire::Bound {
             target: timer_wire(timer_of(call, until)),
         },
+        others: others.into(),
     };
     let answer = match inner
         .dispatch_named(call, WireContextCall::WaitFirst(wire))

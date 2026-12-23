@@ -333,6 +333,7 @@ fn a_signal_or_a_wait_of_the_wrong_match_key_form_is_refused_with_the_code_of_it
         let wait_first = json!({
             "members": [{"kind": "signal", "arrival": arrival}],
             "until": until,
+            "others": "LET_RUN",
         });
         assert_eq!(
             refused_value::<WaitFirstCall>(&wait_first, &[]),

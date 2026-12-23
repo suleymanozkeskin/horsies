@@ -1667,16 +1667,29 @@ impl WorkflowContext {
         self.runtime
             .run("WorkflowContext::reply", self.inner.reply(received, value));
     }
-    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). A wait never
-    /// stops work: the other members stay as they are.
+    /// Waits for the first member that comes, or for `until` (a `Duration` from now, or an instant). The other members go
+    /// on: `wait_first_and_stop_others` stops them.
     pub fn wait_first<M: WaitFirstMembers>(&self, members: M, until: impl TimeBound) -> M::Answer {
         self.runtime.run(
             "WorkflowContext::wait_first",
             self.inner.wait_first(members, until),
         )
     }
+    /// As `wait_first`, and stops the open steps and child runs among the members that did not come first (every one
+    /// when `until` passed), as `stop_steps` does. The answer comes when they have ended, so the body never goes on
+    /// beside one.
+    pub fn wait_first_and_stop_others<M: WaitFirstMembers>(
+        &self,
+        members: M,
+        until: impl TimeBound,
+    ) -> M::Answer {
+        self.runtime.run(
+            "WorkflowContext::wait_first_and_stop_others",
+            self.inner.wait_first_and_stop_others(members, until),
+        )
+    }
     /// Waits for the first member of a runtime-length list that comes, or for `until` (a `Duration` from now, or an
-    /// instant). A wait never stops work: the other members stay as they are.
+    /// instant). The other members go on: `wait_first_list_and_stop_others` stops them.
     pub fn wait_first_list<M: AnyWaitMember>(
         &self,
         members: Vec<M>,
@@ -1685,6 +1698,18 @@ impl WorkflowContext {
         self.runtime.run(
             "WorkflowContext::wait_first_list",
             self.inner.wait_first_list(members, until),
+        )
+    }
+    /// As `wait_first_list`, and stops the open steps and child runs among the members that did not come first, as
+    /// `wait_first_and_stop_others` does. At most 1,000 members are steps or child runs.
+    pub fn wait_first_list_and_stop_others<M: AnyWaitMember>(
+        &self,
+        members: Vec<M>,
+        until: impl TimeBound,
+    ) -> FirstOfList<M::Answer> {
+        self.runtime.run(
+            "WorkflowContext::wait_first_list_and_stop_others",
+            self.inner.wait_first_list_and_stop_others(members, until),
         )
     }
     /// Waits for every pending member (1 to 8); answers their ends in order.

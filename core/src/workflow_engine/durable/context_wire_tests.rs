@@ -293,6 +293,7 @@ fn wait_for_call(handle: &Value) -> WireCall {
             "kind": "bound",
             "target": {"kind": "after_duration", "duration_micros": WAIT_UNTIL_MICROS},
         },
+        "others": "LET_RUN",
     }))
 }
 

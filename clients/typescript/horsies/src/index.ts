@@ -423,6 +423,7 @@ export type {
   OpsRegisteredWorkflowInvalid,
   OpsRegisteredWorkflowTransient,
   Origin,
+  OtherMembers,
   OutboxCallCallerCause,
   OutboxCallDeploy,
   OutboxCallFaults,

@@ -200,6 +200,7 @@ import type {
   SentAnswer,
   Seventh,
   MatchKey,
+  OtherMembers,
   SignalArguments,
   SignalOptions,
   SignalOrStartOptions,
@@ -3259,9 +3260,21 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     const call = encodeCtxWaitFirst({
       members: members.map(encodeWaitFirstMember),
       until: { kind: "bound", target: encodeWaitUntil(options.until) },
+      others: options.others ?? "LET_RUN",
     });
 
     const ans: CtxWaitFirstAns = await this.#dispatch(call, decodeCtxWaitFirstAnswer, "WAIT");
+
+    if (options.others === "STOP") {
+      for (const member of members) {
+        // SAFETY: a wait member is one of the internal members of this package, told apart by `_waitKind`.
+        const raw = member as unknown as PendingInternal<unknown> | SignalArrivalInternal | ChangeMemberInternal<unknown>;
+
+        if (raw._waitKind === "PENDING") {
+          this.#forgetRefusedStart(raw);
+        }
+      }
+    }
 
     if (ans.kind === "time_reached") {
       return makeOutcome("TIME_REACHED", { reachedAt: microsToDate(ans.reachedAt) }, undefined, "ctx.waitFirst");
@@ -4032,9 +4045,11 @@ function runLimitFull(call: CallName, runLimit: RunLimitInternal | undefined, ma
   };
 }
 
-/** The options of `waitFirst`: the bound of the wait (a length of time > 0, or a time). */
+/** The options of `waitFirst`: the bound of the wait (a length of time > 0, or a time), and what happens to the members
+ * that did not come first. */
 interface WaitFirstOptions {
   readonly until: Duration | Date;
+  readonly others?: OtherMembers | undefined;
 }
 
 /** Build a `WorkflowContext` backed by a native `CoreDurableContext`. It carries the ledger of its body. */

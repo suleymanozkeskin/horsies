@@ -273,6 +273,22 @@ names = ["start_child_with_end_hooks"]
 source = "the Rust projection form of this call, as its kind and names state"
 
 [[form]]
+call = "workflow_context.wait_first"
+kind = "input_method"
+input = "others"
+names = ["wait_first_and_stop_others"]
+text = "OtherMembers.STOP; wait_first is OtherMembers.LET_RUN"
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
+call = "workflow_context.wait_first_list"
+kind = "input_method"
+input = "others"
+names = ["wait_first_list_and_stop_others"]
+text = "OtherMembers.STOP; wait_first_list is OtherMembers.LET_RUN"
+source = "the Rust projection form of this call, as its kind and names state"
+
+[[form]]
 call = "workflow_context.wait_all"
 kind = "input_method"
 input = "until"

@@ -4080,6 +4080,10 @@ export interface NewSegment {
   readonly kind: "NEW_SEGMENT";
   readonly [brand]: "NewSegment";
 }
+/** What `ctx.waitFirst` does with the members that did not come first (each member, when `until` passed). `LET_RUN`: they
+ * go on; a step or a child that the body does not stop runs to its end. `STOP`: the open steps and children among them
+ * are stopped, as `ctx.stopSteps` does. The answer comes when they have ended, so the body never goes on beside one. */
+export type OtherMembers = "LET_RUN" | "STOP";
 /** A started step that the code has not waited for: a member of `waitFirst`, `waitAll`, `stopSteps`. */
 export interface Pending<A> extends WaitMember<A, "Pending"> {
   readonly [brand]: "Pending";
@@ -4636,44 +4640,45 @@ export interface WorkflowContext extends RunCommands<"RECORDED"> {
   reply<R>(received: SignalReceived<string, unknown, R> & TakesReply<R>, value: NoInfer<R>): Promise<void>;
   /** Waits for the first member, or for `until` (> 0 or a future time). 1 to 8 members, one form per count. The answer
    * names the member that came first by its position (`FIRST`, `SECOND`, ...; `value` is its answer), so two members
-   * with the same answer type stay apart. A wait never stops the other members. */
+   * with the same answer type stay apart. `others` (absent: `"LET_RUN"`): what happens to the members that did not come
+   * first. */
   waitFirst<A>(
     members: readonly [WaitMember<A>],
-    options: { readonly until: Duration | Date },
+    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | TimeReached>;
   waitFirst<A, B>(
     members: readonly [WaitMember<A>, WaitMember<B>],
-    options: { readonly until: Duration | Date },
+    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | Second<B> | TimeReached>;
   waitFirst<A, B, C>(
     members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>],
-    options: { readonly until: Duration | Date },
+    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | Second<B> | Third<C> | TimeReached>;
   waitFirst<A, B, C, D>(
     members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>],
-    options: { readonly until: Duration | Date },
+    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | TimeReached>;
   waitFirst<A, B, C, D, E>(
     members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>, WaitMember<E>],
-    options: { readonly until: Duration | Date },
+    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | TimeReached>;
   waitFirst<A, B, C, D, E, F>(
     members: readonly [WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>, WaitMember<E>, WaitMember<F>],
-    options: { readonly until: Duration | Date },
+    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | TimeReached>;
   waitFirst<A, B, C, D, E, F, G>(
     members: readonly [
       WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>,
       WaitMember<E>, WaitMember<F>, WaitMember<G>,
     ],
-    options: { readonly until: Duration | Date },
+    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | Seventh<G> | TimeReached>;
   waitFirst<A, B, C, D, E, F, G, H>(
     members: readonly [
       WaitMember<A>, WaitMember<B>, WaitMember<C>, WaitMember<D>,
       WaitMember<E>, WaitMember<F>, WaitMember<G>, WaitMember<H>,
     ],
-    options: { readonly until: Duration | Date },
+    options: { readonly until: Duration | Date; readonly others?: OtherMembers | undefined },
   ): Promise<First<A> | Second<B> | Third<C> | Fourth<D> | Fifth<E> | Sixth<F> | Seventh<G> | Eighth<H> | TimeReached>;
   /** Waits for every pending step and child (1 to 8 members); the answers keep their order. */
   waitAll<const M extends readonly Pending<unknown>[]>(

@@ -33,7 +33,7 @@ pub use crate::operations::wire::match_key::{MatchKeyText, MatchKeyWire};
 use crate::operations::wire::scalars::{Decimal, RawBytes, Text, UserJson};
 use crate::workflow_engine::change_waiters::{ChangeMemberRefusal, TaskEndOutcome, TokenMismatch};
 use crate::workflow_engine::durable::recorded_calls::RecordedReadRefusal;
-use crate::workflow_engine::durable::waits::ReceivedSignal;
+use crate::workflow_engine::durable::waits::{OtherMembers, ReceivedSignal};
 use crate::workflow_engine::durable::{
     ChildStart, DurableHandle, DurableStepKind, DurableStepOutcome, DurableSuspendReason,
     HeldRunNotActive, StartedChild,
@@ -150,6 +150,14 @@ context_choice! {
     pub enum ChildAtParentEndWire mirrors ChildAtParentEnd {
         Cancel = "CANCEL",
         KeepRunning = "KEEP_RUNNING",
+    }
+}
+
+context_choice! {
+    /// What the end of a wait for first does with its other members.
+    pub enum OtherMembersWire mirrors OtherMembers {
+        LetRun = "LET_RUN",
+        Stop = "STOP",
     }
 }
 

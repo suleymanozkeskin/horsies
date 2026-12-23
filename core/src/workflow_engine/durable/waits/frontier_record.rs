@@ -49,13 +49,13 @@ use crate::workflow_engine::durable::waits::store::{
 };
 use crate::workflow_engine::durable::waits::target_runs::{read_other_runs_in, OtherRuns};
 use crate::workflow_engine::durable::waits::{
-    ChangeOfMember, OtherRunReads, ReceivedSignal, RecordedWaitAnswer, SignalArrival, StoredMember,
-    StoredMembers, StoredWaitKind, WaitAllAnswer, WaitAllMemberAnswer, WaitAnswerDraft,
-    WaitFirstAnswer, WaitMember, WaitPlan, WaitUntil,
+    ChangeOfMember, OtherMembers, OtherRunReads, ReceivedSignal, RecordedWaitAnswer, SignalArrival,
+    StoredMember, StoredMembers, StoredWaitKind, WaitAllAnswer, WaitAllMemberAnswer,
+    WaitAnswerDraft, WaitFirstAnswer, WaitMember, WaitPlan, WaitUntil,
 };
 use crate::workflow_engine::durable::{
-    DurableBodyError, DurableReplayOp, DurableStepKind, DurableStepOutcome, DurableStepState,
-    DurableSuspendReason, DurableSuspendSignal, HeldRunNotActive,
+    DurableBodyError, DurableHandle, DurableReplayOp, DurableStepKind, DurableStepOutcome,
+    DurableStepState, DurableSuspendReason, DurableSuspendSignal, HeldRunNotActive,
 };
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::quarantine::{QuarantineDetail, UnreadableRecord};
@@ -132,7 +132,7 @@ impl OtherRunsAtCall {
 }
 
 impl DurableContext {
-    /// Waits for the first member that comes, or for `until`. A wait stops nothing.
+    /// Waits for the first member that comes, or for `until`. It stops nothing.
     pub async fn wait_first(
         &mut self,
         members: &[WaitMember],
@@ -140,21 +140,42 @@ impl DurableContext {
     ) -> Result<WaitFirstAnswer, DurableBodyError> {
         let requests: Vec<super::WaitMemberRequest> =
             members.iter().cloned().map(Into::into).collect();
-        self.wait_first_at_target(&requests, until).await
+        self.wait_first_at_target(&requests, until, OtherMembers::LetRun)
+            .await
     }
 
-    /// Waits for the first member whose target retention classes may be `not_known`.
+    /// Waits for the first member whose target retention classes may be `not_known`,
+    /// and does `others` with the members that did not come first.
+    ///
+    /// [`OtherMembers::Stop`] records a `stop_steps` call of its own after the end of
+    /// the wait: the wait can end in phase 1 of a wake-up, which has written before the
+    /// answer is known, and a stop locks the limit keys of its task runs before its
+    /// first write. The wait answers when the stop has its record and each stopped
+    /// member has ended, so the body never goes on beside one. A wake-up that ends
+    /// between the two records leaves the other members open and the body before the
+    /// wait: the next wake-up replays the end of the wait and records the stop then.
     pub async fn wait_first_at_target(
         &mut self,
         members: &[super::WaitMemberRequest],
         until: WaitUntil,
+        others: OtherMembers,
     ) -> Result<WaitFirstAnswer, DurableBodyError> {
-        let plan = WaitPlan::new(StoredWaitKind::First, members, &[], until)?;
+        let plan = WaitPlan::first(members, until, others)?;
         let row = self.wait_step_row(&plan).await?;
-        match self.ended_wait(&plan, &row).await? {
-            Some(ended) => self.first_answer(&plan, ended),
-            None => Err(self.suspend_on_wait(&row)),
+        let answer = match self.ended_wait(&plan, &row).await? {
+            Some(ended) => self.first_answer(&plan, ended)?,
+            None => return Err(self.suspend_on_wait(&row)),
+        };
+        match others {
+            OtherMembers::LetRun => {}
+            OtherMembers::Stop => {
+                let handles = other_steps(members, &answer);
+                if !handles.is_empty() {
+                    Box::pin(self.stop_steps(&handles)).await?;
+                }
+            }
         }
+        Ok(answer)
     }
 
     /// Waits for every member, or for an early signal member, or for `until`.
@@ -835,6 +856,36 @@ impl DurableContext {
         .map_err(BrokerError::from)?;
         Ok(())
     }
+}
+
+/// The step members of a wait for first that did not come first: every step
+/// member when the time or a member with no step came. It reads the call and its
+/// recorded answer only, so a replay names the same steps. Pure.
+fn other_steps(
+    members: &[super::WaitMemberRequest],
+    answer: &WaitFirstAnswer,
+) -> Vec<DurableHandle> {
+    let first = match answer {
+        WaitFirstAnswer::StepEnded { member, .. } => members.get(*member),
+        WaitFirstAnswer::SignalReceived { .. }
+        | WaitFirstAnswer::EndRequested { .. }
+        | WaitFirstAnswer::Changed { .. }
+        | WaitFirstAnswer::TimeReached { .. } => None,
+    };
+    let first_step = match first {
+        Some(super::WaitMemberRequest::Step(handle)) => Some(handle.step_seq),
+        Some(super::WaitMemberRequest::Signal(_) | super::WaitMemberRequest::Change(_)) | None => {
+            None
+        }
+    };
+    members
+        .iter()
+        .filter_map(|member| match member {
+            super::WaitMemberRequest::Step(handle) => Some(*handle),
+            super::WaitMemberRequest::Signal(_) | super::WaitMemberRequest::Change(_) => None,
+        })
+        .filter(|handle| Some(handle.step_seq) != first_step)
+        .collect()
 }
 
 /// The waiter rows of the members of `open` that wait with the token of their

@@ -135,7 +135,7 @@ pub use crate::workflow_engine::durable::recorded_calls::{
     RecordedStart, RecordedTaskRunCancel, RecordedWorkflowCommand, ReplayedRunState,
 };
 pub use crate::workflow_engine::durable::waits::{
-    ChangeAnswer, ChangeOfMember, ReceivedSignal, SignalArrival, WaitAllAnswer,
+    ChangeAnswer, ChangeOfMember, OtherMembers, ReceivedSignal, SignalArrival, WaitAllAnswer,
     WaitAllMemberAnswer, WaitFirstAnswer, WaitMember, WaitUntil,
 };
 pub use crate::workflow_engine::durable::{

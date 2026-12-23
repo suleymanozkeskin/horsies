@@ -456,7 +456,7 @@ id = "D14p"
 area = "Durable functions"
 status = "retired"
 promise = "`open_members` is required on the first-success, k-successes and first-end waits. The values are `CANCEL` and `LET_FINISH`. There is no default."
-reason = "The open_members parameter on group waits was removed; explicit ctx.stop_steps(*steps) is the single mechanism."
+reason = "The open_members parameter on group waits was removed; ctx.stop_steps(*steps) stops named steps, and wait_first has the option others (LET_RUN, the default, or STOP)."
 
 [[promises]]
 id = "D15p"

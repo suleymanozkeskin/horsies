@@ -1182,6 +1182,16 @@ def forget_refused_start(pending: Pending[Any]) -> None:
         record_looked_at(pending._refused_start)
 
 
+def forget_refused_starts(members: Sequence[WaitMember[Any]]) -> None:
+    """As `forget_refused_start`, for each step handle among the members of a wait that stopped the ones that did not come
+    first."""
+    from horsies._context import Pending
+
+    for member in members:
+        if isinstance(member, Pending):
+            forget_refused_start(member)
+
+
 def _pending_member(member: WaitMember[Any]) -> Pending[Any]:
     """The step handle that a step-ended answer of the core names. An answer for another member kind is a defect."""
     from horsies._context import Pending
