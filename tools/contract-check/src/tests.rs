@@ -12,10 +12,6 @@ function horsies_claim(p_queue text) -> SETOF horsies_tasks
 protocol input_envelope version 1
 ";
 
-fn line(value: u16) -> ReleaseLine {
-    ReleaseLine::parse(&value.to_string()).expect("a valid line")
-}
-
 /// The files of the embedded baseline chain of this build, with its version.
 fn migration_sql_file_texts() -> Vec<(i64, &'static str, &'static str)> {
     horsies_core::BASELINE_SQL_FILE_TEXTS
@@ -53,16 +49,19 @@ fn base_without(prefix: &str) -> Snapshot {
     Snapshot::new(items).expect("a valid fixture")
 }
 
-fn input(computed: Snapshot, line: ReleaseLine, base_line: u16) -> ContractCheckInput {
+fn input(computed: Snapshot, scope: CheckScope) -> ContractCheckInput {
     ContractCheckInput {
         committed: computed.clone(),
         computed,
-        line,
-        base: MergeBase::Committed {
-            snapshot: snapshot(BASE_TEXT),
-            line: self::line(base_line),
-        },
-        scope: CheckScope::Branch,
+        scope,
+    }
+}
+
+/// The scope of the patch release 0.9.1 after a release with the base fixture.
+fn patch_release() -> CheckScope {
+    CheckScope::PatchRelease {
+        version: ReleaseVersion::parse("0.9.1").expect("a version"),
+        previous: snapshot(BASE_TEXT),
     }
 }
 
@@ -74,19 +73,6 @@ fn violations(result: Result<(), ContractViolations>) -> Vec<ContractViolation> 
 }
 
 // ---- release line and version ----
-
-#[test]
-fn a_release_line_is_one_integer_of_one_to_65535() {
-    assert_eq!(ReleaseLine::parse("1\n").expect("1").get(), 1);
-    assert_eq!(ReleaseLine::parse("65535").expect("max").get(), 65_535);
-    for refused in [
-        "", "\n", "0", "65536", "-1", "+1", " 1", "1 ", "1\n\n", "1.0", "one",
-    ] {
-        assert!(ReleaseLine::parse(refused).is_err(), "{refused:?}");
-    }
-    assert_eq!(line(65_535).successor(), None);
-    assert_eq!(line(1).successor(), Some(line(2)));
-}
 
 #[test]
 fn a_release_version_is_minor_or_patch_by_its_last_number() {
@@ -127,39 +113,6 @@ fn a_snapshot_text_without_a_final_newline_is_not_canonical() {
 }
 
 #[test]
-fn a_base_snapshot_reads_an_exclusive_migration_line_as_an_advance() {
-    let base = "column t.a text NULL NO DEFAULT\nmigration 1001 EXCLUSIVE\n";
-    let parsed = Snapshot::parse_base(base).expect("a base in the earlier item form");
-    assert!(parsed
-        .items()
-        .contains(&ContractItem::AdvanceMigration { version: 1001 }));
-    assert_eq!(
-        parsed.render(),
-        "column t.a text NULL NO DEFAULT\nmigration 1001 ADVANCE\n"
-    );
-}
-
-#[test]
-fn the_snapshot_under_check_refuses_the_earlier_migration_form() {
-    let text = "migration 1001 EXCLUSIVE\n";
-    assert_eq!(
-        Snapshot::parse(text),
-        Err(SnapshotError::LineNotAnItem {
-            line_number: 1,
-            text: "migration 1001 EXCLUSIVE".to_owned(),
-        })
-    );
-}
-
-#[test]
-fn a_base_snapshot_without_a_final_newline_is_still_not_canonical() {
-    assert_eq!(
-        Snapshot::parse_base("migration 1001 EXCLUSIVE"),
-        Err(SnapshotError::NotCanonical)
-    );
-}
-
-#[test]
 fn a_line_that_is_no_item_is_refused_with_its_number() {
     let text = "column t.a text NULL NO DEFAULT\nnonsense\n";
     assert_eq!(
@@ -190,7 +143,6 @@ fn each_kind_of_item_parses_from_its_line() {
         "constraint t.u UNIQUE (a, b)",
         "constraint t.p PRIMARY KEY (a)",
         "constraint t.f FOREIGN KEY (a) REFERENCES u(id)",
-        "migration 1010 ADVANCE",
         "protocol notify x payload task_id",
         "unique_index t.t_a_key CREATE UNIQUE INDEX t_a_key ON public.t USING btree (a)",
         "trigger t.t_notify CREATE TRIGGER t_notify AFTER INSERT ON public.t FOR EACH ROW EXECUTE FUNCTION f()",
@@ -206,7 +158,7 @@ fn each_kind_of_item_parses_from_its_line() {
 
 #[test]
 fn rule_1_a_stale_snapshot_fails_with_the_difference() {
-    let mut check = input(snapshot(BASE_TEXT), line(1), 1);
+    let mut check = input(snapshot(BASE_TEXT), CheckScope::Branch);
     check.committed = base_without("protocol");
     let failed = violations(check_contract(&check));
     assert_eq!(failed.len(), 1);
@@ -225,12 +177,12 @@ fn rule_1_a_stale_snapshot_fails_with_the_difference() {
 #[test]
 fn rule_1_a_fresh_snapshot_passes() {
     assert_eq!(
-        check_contract(&input(snapshot(BASE_TEXT), line(1), 1)),
+        check_contract(&input(snapshot(BASE_TEXT), CheckScope::Branch)),
         Ok(())
     );
 }
 
-// ---- rules 2 and 3 ----
+// ---- rule 2 ----
 
 #[test]
 fn each_change_of_the_contract_is_found() {
@@ -238,7 +190,7 @@ fn each_change_of_the_contract_is_found() {
     let table_constraint =
         "constraint horsies_tasks.horsies_tasks_note_check CHECK ((note <> ''::text))";
     let required_column = "column horsies_tasks.owner text NOT NULL NO DEFAULT";
-    let cases: [(Snapshot, ChangeMatcher); 10] = [
+    let cases: [(Snapshot, ChangeMatcher); 9] = [
         (base_without("function"), |change| {
             matches!(
                 change,
@@ -252,12 +204,6 @@ fn each_change_of_the_contract_is_found() {
             matches!(
                 change,
                 ContractChange::RequiredColumnAddedToExistingTable(_)
-            )
-        }),
-        (base_with(&["migration 1010 ADVANCE"]), |change| {
-            matches!(
-                change,
-                ContractChange::AdvanceMigrationAdded { version: 1010 }
             )
         }),
         (
@@ -321,149 +267,48 @@ fn a_change_that_older_builds_do_not_read_is_no_contract_change() {
     assert_eq!(contract_changes(&base, &computed), Vec::new());
 }
 
-/// The `Online` migration of the fault harness build variant of the same
-/// line (`FAULT_HARNESS_ONLINE_SQL` in `core/src/broker/migrations.rs`)
-/// adds one nullable column with no default to `horsies_tasks`: no contract
-/// change against the committed snapshot, so a release with it keeps the
-/// line. A CHECK added to the table, the form the variant had before, is a
-/// contract change.
 #[test]
-fn the_online_migration_of_the_same_line_fault_harness_variant_changes_no_contract() {
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let migrations = std::fs::read_to_string(root.join("core/src/broker/migrations.rs"))
-        .expect("core/src/broker/migrations.rs");
-    assert!(
-        migrations.contains(
-            "\"ALTER TABLE horsies_tasks ADD COLUMN horsies_fault_harness_note text;\\n\""
-        ),
-        "FAULT_HARNESS_ONLINE_SQL is not the column of this test"
+fn a_patch_release_keeps_the_contract_of_the_previous_release() {
+    assert_eq!(
+        check_contract(&input(snapshot(BASE_TEXT), patch_release())),
+        Ok(())
     );
-    let text = std::fs::read_to_string(root.join("core/contract/contract.snapshot"))
-        .expect("core/contract/contract.snapshot");
-    let base = Snapshot::parse(&text).expect("a canonical snapshot");
-    assert!(base.table_names().contains("horsies_tasks"));
-    let with_item = |line: &str| {
-        let mut items = base.items().to_vec();
-        items.push(ContractItem::parse(line).expect("a contract item line"));
-        Snapshot::new(items).expect("a valid snapshot")
-    };
-    let column = with_item("column horsies_tasks.horsies_fault_harness_note text NULL NO DEFAULT");
-    assert_eq!(contract_changes(&base, &column), Vec::new());
-    let check = with_item(
-        "constraint horsies_tasks.horsies_fault_harness_online CHECK ((id IS NOT NULL)) NOT VALID",
-    );
+    let harmless = base_with(&["column horsies_tasks.extra text NULL NO DEFAULT"]);
+    assert_eq!(check_contract(&input(harmless, patch_release())), Ok(()));
+    let changed = base_with(&["protocol notify x payload task_id"]);
+    let failed = violations(check_contract(&input(changed, patch_release())));
     assert!(matches!(
-        contract_changes(&base, &check).as_slice(),
-        [ContractChange::ConstraintAddedToExistingTable(_)]
+        failed.as_slice(),
+        [ContractViolation::PatchReleaseChangedContract { changes, .. }] if changes.len() == 1
     ));
 }
 
 #[test]
-fn rule_2_a_contract_change_needs_the_next_line() {
-    let computed = base_with(&["protocol notify x payload task_id"]);
-    assert_eq!(check_contract(&input(computed.clone(), line(2), 1)), Ok(()));
-    for wrong in [1, 3] {
-        let failed = violations(check_contract(&input(computed.clone(), line(wrong), 1)));
-        assert!(matches!(
-            failed.as_slice(),
-            [ContractViolation::ContractChangedWithoutNextLine { .. }]
-        ));
+fn a_branch_and_a_minor_release_may_change_the_contract() {
+    let changed = base_with(&["protocol notify x payload task_id"]);
+    for scope in [CheckScope::Branch, CheckScope::MinorRelease] {
+        assert_eq!(check_contract(&input(changed.clone(), scope)), Ok(()));
     }
 }
 
 #[test]
-fn rule_2_at_the_last_line_has_no_next_line() {
-    let computed = base_with(&["protocol notify x payload task_id"]);
-    let failed = violations(check_contract(&input(computed, line(65_535), 65_535)));
-    assert!(matches!(
-        failed.as_slice(),
-        [ContractViolation::ReleaseLineExhausted { .. }]
-    ));
-}
-
-#[test]
-fn rule_3_no_contract_change_keeps_the_line() {
-    assert_eq!(
-        check_contract(&input(snapshot(BASE_TEXT), line(4), 4)),
-        Ok(())
-    );
-    let failed = violations(check_contract(&input(snapshot(BASE_TEXT), line(5), 4)));
-    assert!(matches!(
-        failed.as_slice(),
-        [ContractViolation::LineChangedWithoutContractChange { .. }]
-    ));
-}
-
-#[test]
-fn a_base_without_contract_files_requires_the_first_line() {
-    let mut check = input(snapshot(BASE_TEXT), FIRST_RELEASE_LINE, 1);
-    check.base = MergeBase::NotCommittedYet;
-    assert_eq!(check_contract(&check), Ok(()));
-    check.line = line(2);
-    let failed = violations(check_contract(&check));
-    assert!(matches!(
-        failed.as_slice(),
-        [ContractViolation::FirstLineExpected { .. }]
-    ));
-}
-
-// ---- rule 4 ----
-
-fn release(version: &str, previous: PreviousReleaseLine) -> CheckScope {
-    CheckScope::Release(ReleaseUnderCheck {
-        version: ReleaseVersion::parse(version).expect("a version"),
-        previous,
-    })
-}
-
-#[test]
-fn rule_4_a_patch_release_keeps_the_line_of_the_previous_tag() {
-    let mut check = input(snapshot(BASE_TEXT), line(3), 3);
-    check.scope = release("0.9.1", PreviousReleaseLine::Recorded(line(3)));
-    assert_eq!(check_contract(&check), Ok(()));
-    check.scope = release("0.9.1", PreviousReleaseLine::Recorded(line(2)));
-    let failed = violations(check_contract(&check));
-    assert!(matches!(
-        failed.as_slice(),
-        [ContractViolation::PatchReleaseChangedLine { .. }]
-    ));
-}
-
-#[test]
-fn rule_4_a_minor_release_may_change_the_line() {
-    let mut check = input(snapshot(BASE_TEXT), line(3), 3);
-    check.scope = release("0.10.0", PreviousReleaseLine::Recorded(line(2)));
-    assert_eq!(check_contract(&check), Ok(()));
-}
-
-#[test]
-fn rule_4_a_patch_after_a_release_before_the_check_passes() {
-    let mut check = input(snapshot(BASE_TEXT), line(1), 1);
-    check.scope = release("0.8.3", PreviousReleaseLine::BeforeContractCheck);
-    assert_eq!(check_contract(&check), Ok(()));
-}
-
-#[test]
 fn every_failed_rule_is_reported() {
-    let mut check = input(snapshot(BASE_TEXT), line(9), 1);
+    let changed = base_with(&["protocol notify x payload task_id"]);
+    let mut check = input(changed, patch_release());
     check.committed = base_without("protocol");
-    check.scope = release("0.9.1", PreviousReleaseLine::Recorded(line(1)));
-    assert_eq!(violations(check_contract(&check)).len(), 3);
+    assert_eq!(violations(check_contract(&check)).len(), 2);
 }
 
 // ---- the cross-build protocol ----
 
 /// The calls that name a notification channel: `pg_notify` sends the notice
-/// at the commit of its transaction, and `horsies_owe_notice` (migration
-/// 1034) owes it to the drain, which sends it after the commit.
+/// at the commit of its transaction, and `horsies_owe_notice` owes it to the drain, which sends it after the commit.
 const NOTICE_CALLS: [&str; 2] = ["pg_notify(", "horsies_owe_notice("];
 
-/// The `pg_notify` call of the drain `horsies_send_owed_notices` (migration
-/// 1034) that sends the gap notice of each overflowed channel.
+/// The `pg_notify` call of the drain `horsies_send_owed_notices` that sends the gap notice of each overflowed channel.
 const DRAIN_GAP_SEND: &str = "pg_notify(v_gap.channel,";
 
-/// The `pg_notify` calls of the drain `horsies_send_owed_notices` (migration
-/// 1034). They send again the channels of the owed rows and of the
+/// The `pg_notify` calls of the drain `horsies_send_owed_notices`. They send again the channels of the owed rows and of the
 /// overflowed channels, so they name no channel of their own.
 const DRAIN_SENDS: [&str; 2] = ["pg_notify(v_notice.channel,", DRAIN_GAP_SEND];
 
@@ -504,7 +349,7 @@ fn notify_channels(sql: &str) -> Vec<NotifyChannel> {
         let name = &literal_body[..end];
         let after = literal_body[end + 1..].trim_start();
         let channel = match after.starts_with("||") {
-            true => NotifyChannel::QueuePrefix(Box::leak(name.to_owned().into_boxed_str())),
+            true => NotifyChannel::RoutePrefix(Box::leak(name.to_owned().into_boxed_str())),
             false => NotifyChannel::Exact(Box::leak(name.to_owned().into_boxed_str())),
         };
         channels.push(channel);
@@ -890,10 +735,59 @@ fn the_function_scan_keys_each_overload_by_its_argument_types() {
     );
 }
 
-/// The channels that the functions in force send equal the declared list: a
-/// channel that only a replaced or renamed function text sent is not listed.
+/// The files of the core without its tests.
+fn core_sources() -> Vec<(String, String)> {
+    let mut found = Vec::new();
+    let mut folders = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/src")];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).expect("a folder of the core") {
+            let path = entry.expect("an entry of the folder").path();
+            let name = path.display().to_string();
+            let is_test = ["test_support", "sql_tests", "tests.rs", "_tests", "/tests"];
+            if is_test.iter().any(|part| name.contains(part)) {
+                continue;
+            }
+            if path.is_dir() {
+                folders.push(path);
+            } else if name.ends_with(".rs") {
+                let text = std::fs::read_to_string(&path).expect("a source file of the core");
+                found.push((name, text));
+            }
+        }
+    }
+    found
+}
+
+/// The constants of the core whose name ends with `ending`: the name and the text
+/// of the value.
+fn constants_of_the_core(ending: &str) -> Vec<(String, String)> {
+    let mut found: Vec<(String, String)> = core_sources()
+        .iter()
+        .flat_map(|(_, text)| text.lines())
+        .filter_map(|line| {
+            let (_, declared) = line.split_once("const ")?;
+            let (name, rest) = declared.split_once(':')?;
+            let (_, value) = rest.split_once('=')?;
+            let value = value.trim().strip_suffix(';')?;
+            name.ends_with(ending)
+                .then(|| (name.to_owned(), value.trim_matches('"').to_owned()))
+        })
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+/// The channels on which a build notifies only itself.
+const CHANNELS_OF_ONE_PROCESS: [(&str, &str); 1] = [(
+    "horsies_check_",
+    "the session check of a worker boot listens to its own notice",
+)];
+
+/// The declared list holds the channels that the functions of the schema send,
+/// and the channels that the core names.
 #[test]
-fn every_pg_notify_channel_of_the_chain_is_listed() {
+fn every_notice_channel_of_the_schema_and_of_the_core_is_listed() {
     let files = migration_sql_file_texts();
     for send in DRAIN_SENDS {
         assert_eq!(
@@ -902,21 +796,113 @@ fn every_pg_notify_channel_of_the_chain_is_listed() {
                 .map(|(_, _, text)| text.matches(send).count())
                 .sum::<usize>(),
             1,
-            "the chain has one drain send {send}"
+            "the schema has one drain send {send}"
         );
     }
-    let mut found: Vec<NotifyChannel> = live_function_texts(&files)
+    let mut found: Vec<String> = live_function_texts(&files)
         .values()
         .flat_map(|text| notify_channels(text))
+        .map(|channel| match channel {
+            NotifyChannel::Exact(name) | NotifyChannel::RoutePrefix(name) => name.to_owned(),
+        })
         .collect();
-    found.sort_by_key(|channel| format!("{channel:?}"));
+    for ending in ["CHANNEL", "CHANNEL_PREFIX", "DOORBELL_PREFIX"] {
+        found.extend(
+            constants_of_the_core(ending)
+                .into_iter()
+                .map(|(_, value)| value),
+        );
+    }
+    found.retain(|channel| {
+        !CHANNELS_OF_ONE_PROCESS
+            .iter()
+            .any(|(own, _)| own == channel)
+    });
+    found.sort();
     found.dedup();
-    let mut listed: Vec<NotifyChannel> = NOTIFY_DECLARATIONS
+    let mut listed: Vec<String> = NOTIFY_DECLARATIONS
         .iter()
-        .map(|declaration| declaration.channel)
+        .map(|declaration| match declaration.channel {
+            NotifyChannel::Exact(name) | NotifyChannel::RoutePrefix(name) => name.to_owned(),
+        })
         .collect();
-    listed.sort_by_key(|channel| format!("{channel:?}"));
+    listed.sort();
     assert_eq!(found, listed);
+}
+
+/// The version constants of the core that name no stored form of the database,
+/// each with its reason.
+const VERSIONS_OF_NO_STORED_FORM: [(&str, &str); 14] = [
+    (
+        "PRODUCER_MANIFEST_VERSION",
+        "a client and the core of one build",
+    ),
+    (
+        "SCHEDULER_MANIFEST_VERSION",
+        "a client and the core of one build",
+    ),
+    (
+        "WORKER_MANIFEST_VERSION",
+        "a client and the core of one build",
+    ),
+    (
+        "PROTOCOL_VERSION",
+        "a worker and its child processes, of one build",
+    ),
+    (
+        "EVENT_CONTRACT_VERSION",
+        "a client and the core of one build",
+    ),
+    ("BASELINE_MIGRATION_VERSION", "the number of a migration"),
+    (
+        "BASELINE_MIN_COMPATIBLE_VERSION",
+        "the number of a migration",
+    ),
+    ("MIN_WORKFLOW_VERSION", "the lowest version of a workflow"),
+    (
+        "WORKFLOW_LIST_CURSOR_VERSION",
+        "a page cursor, which a reader holds",
+    ),
+    (
+        "SCHEDULE_CURSOR_VERSION",
+        "a page cursor, which a reader holds",
+    ),
+    (
+        "LIMIT_RUNS_CURSOR_VERSION",
+        "a page cursor, which a reader holds",
+    ),
+    (
+        "RUN_LIST_CURSOR_VERSION",
+        "a page cursor, which a reader holds",
+    ),
+    (
+        "TASK_LIST_CURSOR_VERSION",
+        "a page cursor, which a reader holds",
+    ),
+    (
+        "QUARANTINED_LIST_CURSOR_VERSION",
+        "a page cursor, which a reader holds",
+    ),
+];
+
+/// `stored_forms.txt` holds each version constant of the core that names a stored
+/// form, with its value. A new constant is a stored form until the list above gives
+/// a reason against it.
+#[test]
+fn the_stored_forms_are_the_version_constants_of_the_core() {
+    let expected: Vec<String> = constants_of_the_core("_VERSION")
+        .into_iter()
+        .filter(|(_, value)| value.parse::<u32>().is_ok())
+        .filter(|(name, _)| name != "CURSOR_VERSION")
+        .filter(|(name, _)| {
+            !VERSIONS_OF_NO_STORED_FORM
+                .iter()
+                .any(|(other, _)| other == name)
+        })
+        .map(|(name, value)| format!("{name} {value}"))
+        .collect();
+    let committed: Vec<String> = STORED_FORMS.lines().map(str::to_owned).collect();
+    assert_eq!(committed, expected);
 }
 
 #[test]
@@ -928,7 +914,7 @@ fn the_scanner_reads_a_channel_on_the_next_line_and_a_prefixed_channel() {
         notify_channels(sql),
         vec![
             NotifyChannel::Exact("a_channel"),
-            NotifyChannel::QueuePrefix("q_")
+            NotifyChannel::RoutePrefix("q_")
         ]
     );
 }
@@ -944,7 +930,7 @@ fn the_scanner_reads_an_owed_notice_and_skips_the_definition_and_the_drain() {
         notify_channels(sql),
         vec![
             NotifyChannel::Exact("b_channel"),
-            NotifyChannel::QueuePrefix("r_")
+            NotifyChannel::RoutePrefix("r_")
         ]
     );
 }
@@ -979,24 +965,22 @@ fn the_gap_notice_item_is_the_gap_payload_of_the_listener_and_of_the_drain() {
 }
 
 #[test]
-fn the_protocol_items_hold_every_channel_and_envelope() {
+fn the_protocol_items_hold_every_channel_and_stored_form() {
     let rendered: Vec<String> = protocol_items().iter().map(ContractItem::render).collect();
-    // The channels, the gap notice of every channel, and the five envelopes.
-    assert_eq!(rendered.len(), NOTIFY_DECLARATIONS.len() + 1 + 5);
-    assert!(rendered.contains(
-        &"protocol notify task_queue_<queue_name> payload one of capacity,class,new".to_owned()
-    ));
-    assert!(rendered.contains(&"protocol stored_envelope attempts versions 1,2".to_owned()));
-    assert!(rendered.contains(&"protocol stored_envelope input_envelope versions 1".to_owned()));
+    // The channels, the gap notice of every channel, and the stored forms.
+    assert_eq!(
+        rendered.len(),
+        NOTIFY_DECLARATIONS.len() + 1 + STORED_FORMS.lines().count()
+    );
+    assert!(rendered.contains(&"protocol notify task_done payload task_run_id".to_owned()));
+    assert!(rendered.contains(&"protocol stored_form INPUT_ENVELOPE_VERSION 1".to_owned()));
 }
 
 // ---- the committed files ----
 
 #[test]
-fn the_committed_contract_files_are_readable() {
+fn the_committed_snapshot_is_readable() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/contract");
-    let line_text = std::fs::read_to_string(directory.join("release_line")).expect("release_line");
-    ReleaseLine::parse(&line_text).expect("a valid release line");
     let snapshot_text =
         std::fs::read_to_string(directory.join("contract.snapshot")).expect("contract.snapshot");
     Snapshot::parse(&snapshot_text).expect("a canonical snapshot");
@@ -1010,23 +994,4 @@ fn the_committed_snapshot_holds_this_builds_protocol_items() {
     for item in protocol_items() {
         assert!(committed.items().contains(&item), "{}", item.render());
     }
-}
-
-/// The committed snapshot lists exactly the migrations of this build's chain
-/// that run only in an advance, one `migration <version> ADVANCE` line each.
-#[test]
-fn the_committed_snapshot_holds_exactly_this_builds_advance_migrations() {
-    let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../core/contract");
-    let text = std::fs::read_to_string(directory.join("contract.snapshot")).expect("snapshot");
-    let committed = Snapshot::parse(&text).expect("a canonical snapshot");
-    let mut listed: Vec<ContractItem> = committed
-        .items()
-        .iter()
-        .filter(|item| matches!(item, ContractItem::AdvanceMigration { .. }))
-        .cloned()
-        .collect();
-    listed.sort_by_key(ContractItem::render);
-    let mut expected = advance_migration_items();
-    expected.sort_by_key(ContractItem::render);
-    assert_eq!(listed, expected);
 }
