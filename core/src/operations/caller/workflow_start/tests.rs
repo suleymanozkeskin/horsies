@@ -56,6 +56,7 @@ use crate::workflow_engine::start::{
     prepare_workflow_start_batch, PrepareWorkflowStartConfig, PreparedWorkflowStartBatch,
     WorkflowStartBatch, WorkflowStartItem,
 };
+use crate::workflow_engine::start_statement::OWE_START_NOTICES;
 
 static CHECKOUT: TypedStatement =
     TypedStatement::new("workflow_start_in_caller_test_checkout", "SELECT 1", &[]);
@@ -428,7 +429,7 @@ async fn a_statement_that_conflicts_answers_the_transaction_failure_and_the_core
     let (op, run) = rerun_op(&h, source, RerunKey::Unkeyed);
     let mut driver = ConflictingDriver {
         inner: TestCallerTransaction::begin(h.db.url()).await,
-        failing: "wf_start_owe_route_notices",
+        failing: OWE_START_NOTICES.name(),
     };
     let refusal = dispatch_caller(&on, op, &mut driver, &FaultSeam::Production)
         .await
