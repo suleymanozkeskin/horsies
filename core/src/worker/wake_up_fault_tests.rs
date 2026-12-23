@@ -515,7 +515,7 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_relay_apply_start_the_held_
         let applied_through_fault = faulted.as_ref().map_or(0, |report| report.applied);
         assert_eq!(applied_through_fault, 0, "{fault:?}: {faulted:?}");
         until_the_held_calls_are_free(&h).await;
-        let _healthy = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
+        let healthy = relay_same_db_commands(&h.pool, StatementLog::Off, None, None, RELAY_BATCH)
             .await
             .expect("the relay on a healthy connection");
         assert_eq!(
@@ -526,7 +526,7 @@ async fn a_lost_reply_a_cut_and_a_silent_peer_at_the_relay_apply_start_the_held_
             )
             .await,
             1,
-            "{fault:?}: one run"
+            "{fault:?}: one run after the healthy pass {healthy:?}"
         );
         let answer = call_answer_horsies(&h.pool, StatementLog::Off, &database, &call)
             .await
