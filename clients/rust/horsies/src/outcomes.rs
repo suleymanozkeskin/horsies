@@ -383,25 +383,49 @@ pub trait Repeatable: Sealed + crate::run_ops::RepeatOps<<Self as Repeatable>::O
     type Outcome;
 }
 
+/// A [`Repeatable`] that `attempt.app().repeat(maybe)` takes: the maybe of a write that a body can make. A rerun is no
+/// call of `attempt.app()`, so a [`MaybeRerun`] is not one.
+pub trait NoWaitRepeatable:
+    Repeatable + crate::run_ops::RepeatOps<<Self as NoWaitRepeatable>::NoWaitOutcome>
+{
+    /// The outcome of the repair: `AttemptLostClaim` is one more reason of a write.
+    type NoWaitOutcome;
+}
+
 impl<R, M> Sealed for MaybeSent<R, M> {}
 impl<R: RunRef> Repeatable for MaybeSent<R, LostReply> {
     type Outcome = SendOutcome<R, RepeatSendReason, MaybeReason>;
+}
+impl<R: RunRef> NoWaitRepeatable for MaybeSent<R, LostReply> {
+    type NoWaitOutcome = SendOutcome<R, NoWaitRepeatSendReason, MaybeReason>;
 }
 impl<R, M> Sealed for MaybeBatchSent<R, M> {}
 impl<R: RunRef> Repeatable for MaybeBatchSent<R, LostReply> {
     type Outcome = BatchSendOutcome<R, RepeatBatchSendReason, MaybeReason>;
 }
+impl<R: RunRef> NoWaitRepeatable for MaybeBatchSent<R, LostReply> {
+    type NoWaitOutcome = BatchSendOutcome<R, NoWaitRepeatBatchSendReason, MaybeReason>;
+}
 impl<R, M> Sealed for MaybeStarted<R, M> {}
 impl<R: RunRef> Repeatable for MaybeStarted<R, LostReply> {
     type Outcome = StartOutcome<R, RepeatStartReason, MaybeReason>;
+}
+impl<R: RunRef> NoWaitRepeatable for MaybeStarted<R, LostReply> {
+    type NoWaitOutcome = StartOutcome<R, NoWaitRepeatStartReason, MaybeReason>;
 }
 impl<R, M> Sealed for MaybeBatchStarted<R, M> {}
 impl<R: RunRef> Repeatable for MaybeBatchStarted<R, LostReply> {
     type Outcome = BatchStartOutcome<R, RepeatBatchStartReason, MaybeReason>;
 }
+impl<R: RunRef> NoWaitRepeatable for MaybeBatchStarted<R, LostReply> {
+    type NoWaitOutcome = BatchStartOutcome<R, NoWaitRepeatBatchStartReason, MaybeReason>;
+}
 impl<R, M> Sealed for MaybeSignaled<R, M> {}
 impl<R: Send + 'static> Repeatable for MaybeSignaled<R, LostReply> {
     type Outcome = SignalOutcome<R, RepeatSignalReason, MaybeReason>;
+}
+impl<R: Send + 'static> NoWaitRepeatable for MaybeSignaled<R, LostReply> {
+    type NoWaitOutcome = SignalOutcome<R, NoWaitRepeatSignalReason, MaybeReason>;
 }
 impl<R, M> Sealed for MaybeRerun<R, M> {}
 impl<R: RunRef> Repeatable for MaybeRerun<R, LostReply> {

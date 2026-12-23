@@ -735,7 +735,13 @@ function domainRefusalOf(record: DomainRefusalRecord, subject: ReasonSubject): W
         detail,
       };
     case "ATTEMPT_LOST_CLAIM":
-      return { kind: "DEFECT", wireCode: "ATTEMPT_LOST_CLAIM", subject, detail };
+      return {
+        kind: "ATTEMPT_LOST_CLAIM",
+        code: "ATTEMPT_LOST_CLAIM",
+        retry: "NEVER",
+        subject,
+        detail,
+      };
     case "OUTPUT_AFTER_LIMIT":
       return { kind: "DEFECT", wireCode: "OUTPUT_AFTER_LIMIT", subject, detail };
     case "INLINE_STEP_HAS_NO_OUTPUT":

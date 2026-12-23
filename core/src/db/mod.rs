@@ -34,6 +34,7 @@
 //! URL for every LISTEN of the process. A lock session ([`LockSession`])
 //! holds one dedicated connection with a session advisory lock.
 
+pub(crate) mod claim_of_call;
 mod connect;
 #[cfg(test)]
 pub(crate) use connect::connections_opened_in_this_process;

@@ -180,7 +180,7 @@ describe("reasons of the wire", () => {
   });
 
   it("a refusal that v10 handles as a defect decodes to the wire defect fact", () => {
-    const fact = refusalFromRecord(record({ code: "ATTEMPT_LOST_CLAIM" }));
+    const fact = refusalFromRecord(record({ code: "OUTPUT_AFTER_LIMIT" }));
 
     assert.equal(fact.kind, "DEFECT");
   });
