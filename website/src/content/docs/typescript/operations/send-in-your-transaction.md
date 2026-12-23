@@ -178,6 +178,8 @@ A held call waits in `CALL_NOT_YET_APPLIED` until a worker applies it. The wait 
 
 A delay and a relative deadline of a held call count from the time of the call. A call whose delay passed while it waited is due at once. A call whose deadline passed while it waited is refused with `DeadlineNotAfterDueTime`, or its run ends by the deadline.
 
+When the apply refuses a held call, horsies writes a `HELD_CALL_REFUSED_EVENT` in the transaction that writes the answer. The [feed](/horsies/typescript/monitoring/event-handlers/) holds it, and an `onNotice` handler of the worker that applied the call gets it. Use it to learn of a refusal when no code reads the answer.
+
 Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `ID_RANGE_CLOSED`, and the run is not made.
 
 ## A Separate Application Database

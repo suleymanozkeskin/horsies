@@ -225,6 +225,8 @@ A held call waits in `CallNotYetApplied` until a worker applies it. The wait can
 
 A delay and a relative deadline of a held call count from the time of the call. A call whose delay passed while it waited is due at once. A call whose deadline passed while it waited is refused with `DeadlineNotAfterDueTime`, or its run ends by the deadline.
 
+When the apply refuses a held call, horsies writes a `HeldCallRefusedEvent` in the transaction that writes the answer. The [feed](/horsies/observability/events/) holds it, and an `on_notice` handler of the worker that applied the call gets it. Use it to learn of a refusal when no code reads the answer.
+
 Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `IdRangeClosed`, for example `NotSent(IdRangeClosed)`, and the run is not made.
 
 ## The Outbox on a Separate App Database
