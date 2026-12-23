@@ -72,6 +72,7 @@ mod take;
 mod take_sql;
 #[cfg(test)]
 mod tests;
+mod waiting_isolated;
 
 pub use fresh_rule_walk::FRESH_RULE_PROBE_DEPTH;
 use fresh_rule_walk::{walk_back, FreshRuleWalk, OlderRows};
@@ -81,7 +82,8 @@ pub(crate) use replaced_wake_ups::tests::{break_the_wake_up_record, run_lost_in_
 pub use replaced_wake_ups::{read_replaced_wake_ups, ReplacedWakeUpKey, ReplacedWakeUpRead};
 pub(crate) use take::claim_attempts;
 pub use take::claim_wake_ups;
-pub(crate) use take::has_due_unclaimed_attempt;
+pub(crate) use take::{has_due_unclaimed_attempt, has_due_unclaimed_wake_up};
+pub(crate) use waiting_isolated::{waiting_isolated_route, IsolatedRoutes};
 
 /// Maximum skipped task name ids forwarded in one claim statement.
 pub const MAX_SKIPPED_TASK_NAME_IDS: usize = MONITORING_LIST_CAP;

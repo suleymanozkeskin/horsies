@@ -16,6 +16,8 @@ use crate::core::config::{
 use crate::core::defaults::{DEFINITION_NAME_MAX_BYTES, FIRE_TIMES_READ_MAXIMUM};
 use crate::manifest_schema::IntBound;
 
+use super::crontab_text::crontab_text;
+
 /// Maximum UTF-8 byte length of stored `horsies_schedule_definitions.pattern`.
 pub const SCHEDULE_PATTERN_MAX_BYTES: usize = DEFINITION_NAME_MAX_BYTES;
 
@@ -169,17 +171,31 @@ pub fn parse_timezone(timezone: &str) -> Result<Tz, InvalidTimezone> {
     })
 }
 
-/// Serialize a validated [`SchedulePattern`] to its compact canonical JSON text
-/// (`1..=255` UTF-8 bytes) for `horsies_schedule_definitions.pattern`.
+/// The stored text of a validated [`SchedulePattern`] (`1..=255` UTF-8 bytes)
+/// for `horsies_schedule_definitions.pattern`: the five fields of a cron
+/// pattern, and the compact canonical JSON of every other pattern.
 pub fn canonical_pattern_text(
     pattern: &SchedulePattern,
 ) -> Result<String, SchedulePatternTextError> {
     pattern
         .validate()
         .map_err(|reason| broken_rule_of(pattern, reason))?;
-    let text = serde_json::to_string(pattern).map_err(|err| SchedulePatternTextError::Invalid {
-        reason: err.to_string(),
-    })?;
+    let fields = match pattern {
+        SchedulePattern::Cron(cron) => crontab_text(cron),
+        SchedulePattern::Interval(_)
+        | SchedulePattern::Hourly(_)
+        | SchedulePattern::Daily(_)
+        | SchedulePattern::Weekly(_)
+        | SchedulePattern::Monthly(_) => None,
+    };
+    let text = match fields {
+        Some(fields) => fields,
+        None => {
+            serde_json::to_string(pattern).map_err(|err| SchedulePatternTextError::Invalid {
+                reason: err.to_string(),
+            })?
+        }
+    };
     if text.is_empty() || text.len() > SCHEDULE_PATTERN_MAX_BYTES {
         return Err(SchedulePatternTextError::LengthOutOfRange {
             actual_bytes: text.len(),

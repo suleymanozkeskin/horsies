@@ -14,6 +14,8 @@
 //!   and the worker snapshot.
 //! - [`WorkerChildren::submit_watched`]: the route of a claimed attempt to
 //!   the pool of its kind.
+//! - [`OnDemandIsolated`]: the isolated child that a worker with shared
+//!   children only starts while work waits for one.
 //! - [`WorkerChildren::stop`]: every pool stops with the drain timeout.
 //!
 //! The pools never run user code in the worker process: every task runs in
@@ -41,8 +43,9 @@ use uuid::Uuid;
 
 use crate::client::SendsAndStarts;
 use crate::core::config::worker_profile::{
-    ChildPreload, IsolatedSetting, MemoryLimitSetting, ParentCpu, PoolMinAboveMax, ResolvedPool,
-    SharedAsyncSetting, SharedThreadSetting, TaskLimitSetting, WorkerProfile,
+    ChildPreload, IsolatedPool as IsolatedPoolSetting, IsolatedSetting, MemoryLimitSetting,
+    ParentCpu, PoolMinAboveMax, ResolvedPool, SharedAsyncSetting, SharedThreadSetting,
+    TaskLimitSetting, WorkerProfile,
 };
 use crate::telemetry::worker::WorkerTelemetry;
 use crate::worker::cancel_router::{LiveDispatches, LiveWakeUps};
@@ -57,8 +60,12 @@ use crate::worker::executor::protocol::{
     NoticeForwarding, PoolMaxSize, PoolMinSize, ProcessId, SharedAsyncChild, SharedThreadChild,
     StartHookLimit, StoredValueLimitBytes, ThreadSeats, WakeUpFrame,
 };
-use crate::worker::executor::slots::board::{DrainClockRun, DrainingChild, SlotChildren};
+use crate::worker::executor::slots::board::{
+    DrainClockRun, DrainingChild, OnDemandSlot, SlotChildren,
+};
+use crate::worker::executor::slots::on_demand::{OnDemandSeat, WaitingWork};
 use crate::worker::executor::slots::pool::IsolatedWakeUpSeats;
+use crate::worker::executor::slots::route::ClaimPlan;
 use crate::worker::executor::slots::shared::SharedWakeUpSeats;
 #[cfg(test)]
 use crate::worker::executor::slots::ChildRss;
@@ -71,7 +78,7 @@ use crate::worker::executor::slots::{
     ChildrenStart, ChildrenStartFailed, Claimed, DispatchRoute, ExecutionMode, FreeCapacity,
     IsolatedPool, IsolatedPoolConfig, IsolatedRunPlan, MemoryLimit, NotRunCause, PlacementWatch,
     PoolBoard, PoolService, PoolStopReport, SeatLeaseBound, SharedPool, SharedPoolConfig,
-    SharedSlotService, SlotPhase, Submitted, TaskLimit,
+    SharedSlotService, SlotPhase, Submitted, TaskLimit, WaitWithoutChild,
 };
 use crate::worker::executor::supervisor::notice_route::NoticeRoute;
 use crate::worker::executor::supervisor::AttemptRoute;
@@ -279,6 +286,42 @@ pub fn baseline_limits(profile: &WorkerProfile) -> BaselineLimits {
     }
 }
 
+/// Whether a worker of `layout` starts an isolated child on demand: it has
+/// children, and none of them is isolated. Pure.
+fn on_demand_slot_of(layout: ChildLayout) -> OnDemandSlot {
+    match (layout.isolated, layout.shared_async + layout.shared_thread) {
+        (0, 1..) => OnDemandSlot::LastSlot,
+        (1.., _) | (0, 0) => OnDemandSlot::NoSlot,
+    }
+}
+
+/// The claim plan of a worker of `profile`: a budget for each kind of child of
+/// the profile, and for the isolated child that a worker with shared children
+/// only starts on demand. Pure.
+pub fn claim_plan_of(profile: &WorkerProfile) -> ClaimPlan {
+    let layout = child_layout(profile);
+    let plan = ClaimPlan::for_children(layout.isolated, layout.shared_async, layout.shared_thread);
+    match on_demand_slot_of(layout) {
+        OnDemandSlot::NoSlot => plan,
+        OnDemandSlot::LastSlot => plan.with_isolated_on_demand(),
+    }
+}
+
+/// The board of the slots of `layout`, with the slot of the on-demand child
+/// when the worker has one, and the routes of `facts`.
+fn board_of(layout: ChildLayout, facts: &PoolFacts) -> Arc<PoolBoard> {
+    let board = PoolBoard::new(layout)
+        .with_telemetry(facts.telemetry.clone())
+        .with_notice_route(facts.notices.clone())
+        .with_attempt_route(facts.attempts.clone())
+        .with_seat_lease_bound(facts.seat_lease_bound)
+        .with_wait_without_child(facts.wait_without_child);
+    Arc::new(match on_demand_slot_of(layout) {
+        OnDemandSlot::NoSlot => board,
+        OnDemandSlot::LastSlot => board.with_on_demand_slot(),
+    })
+}
+
 /// The CPUs of the worker and its children. `OWN_CORE` that the machine
 /// cannot give fails the start before any child starts.
 ///
@@ -436,6 +479,8 @@ pub struct PoolFacts {
     pub attempts: AttemptRoute,
     /// How long a lost child whose exit is not seen holds its occupants.
     pub seat_lease_bound: SeatLeaseBound,
+    /// How long begun work waits in a pool with no serving child.
+    pub wait_without_child: WaitWithoutChild,
 }
 
 /// The config of the isolated pool of the profile, when it has isolated
@@ -460,6 +505,25 @@ fn isolated_pool_config(
         child_cpus: facts.placement.child_cpus(),
         kill_wait: CHILD_KILL_WAIT,
     })
+}
+
+/// The config of the pool of the one isolated child that a worker with shared
+/// children only starts on demand: the default pool of an isolated child, and
+/// no recycle limit, because the child ends when no work waits for it. Pure.
+fn on_demand_pool_config(launch: &ChildLaunch, facts: &PoolFacts) -> IsolatedPoolConfig {
+    let kind = ChildKind::Isolated(IsolatedChild {
+        pool: child_pool(IsolatedPoolSetting::default().resolved()),
+    });
+    IsolatedPoolConfig {
+        command: launch.command.clone(),
+        init: init_frame(launch, kind, facts),
+        worker_id: facts.worker_id,
+        pending_limit: facts.pending_limit,
+        tasks_per_child: TaskLimit::Off,
+        memory_per_child: MemoryLimit::Off,
+        child_cpus: facts.placement.child_cpus(),
+        kill_wait: CHILD_KILL_WAIT,
+    }
 }
 
 /// The config of a shared pool of children of `kind` with the recycle
@@ -552,6 +616,8 @@ impl ChildrenView {
     /// shared slot counts its seats while it boots, serves or retires, the
     /// runs of a closing child, nothing when down, and the runs of the child
     /// that drains beside its child.
+    ///
+    /// The slot of an on-demand child is no declared slot: it is not in it.
     pub fn service(&self) -> PoolService {
         let shared = |class: ExecutionMode, seats: u32| -> Vec<SharedSlotService> {
             self.board
@@ -565,14 +631,27 @@ impl ChildrenView {
                 .collect()
         };
         PoolService {
-            isolated: self
-                .board
-                .phases_of(ExecutionMode::Isolated)
-                .iter()
-                .map(SlotPhase::service)
-                .collect(),
+            isolated: match self.board.on_demand_slot() {
+                OnDemandSlot::LastSlot => Vec::new(),
+                OnDemandSlot::NoSlot => self
+                    .board
+                    .phases_of(ExecutionMode::Isolated)
+                    .iter()
+                    .map(SlotPhase::service)
+                    .collect(),
+            },
             shared_async: shared(ExecutionMode::SharedAsync, self.seats.shared_async),
             shared_thread: shared(ExecutionMode::SharedThread, self.seats.shared_thread),
+        }
+    }
+
+    /// The claim plan of the worker: a budget for each kind of its declared
+    /// slots, and for its on-demand child.
+    pub fn plan(&self) -> ClaimPlan {
+        let declared = self.service().plan();
+        match self.board.on_demand_slot() {
+            OnDemandSlot::NoSlot => declared,
+            OnDemandSlot::LastSlot => declared.with_isolated_on_demand(),
         }
     }
 
@@ -600,13 +679,17 @@ impl ChildrenView {
     /// and those out of service, the down slots, and the child processes,
     /// each with its occupants. A slot with no child (booting, retiring or
     /// down) has no child fact of its own; a killed child whose exit is not
-    /// seen keeps one.
+    /// seen keeps one. An on-demand child takes the place of a shared seat, so
+    /// its slot declares no seat.
     pub fn board_facts(&self) -> BoardFacts {
         let now = SnapshotClock::now();
         let mut facts = BoardFacts::default();
         for mode in ExecutionMode::ALL {
             let seats_per_child = match mode {
-                ExecutionMode::Isolated => 1,
+                ExecutionMode::Isolated => match self.board.on_demand_slot() {
+                    OnDemandSlot::NoSlot => 1,
+                    OnDemandSlot::LastSlot => 0,
+                },
                 ExecutionMode::SharedAsync => self.seats.shared_async,
                 ExecutionMode::SharedThread => self.seats.shared_thread,
             };
@@ -617,7 +700,7 @@ impl ChildrenView {
                 }
                 match slot.phase {
                     SlotPhase::Down(_) => facts.slots_down = facts.slots_down.plus(mode, 1),
-                    SlotPhase::Booting | SlotPhase::Retiring => {}
+                    SlotPhase::NoChildNeeded | SlotPhase::Booting | SlotPhase::Retiring => {}
                     SlotPhase::Serving { pid, runs } => {
                         facts.push_child(pid, mode, SnapshotChild::Serving { runs });
                     }
@@ -669,7 +752,7 @@ fn is_out_of_service(slot: &SlotChildren) -> bool {
         SlotPhase::Booting | SlotPhase::Retiring => {
             !(slot.draining.is_empty() && slot.killed.is_empty())
         }
-        SlotPhase::Serving { .. } | SlotPhase::Closing { .. } => false,
+        SlotPhase::NoChildNeeded | SlotPhase::Serving { .. } | SlotPhase::Closing { .. } => false,
     }
 }
 
@@ -860,6 +943,52 @@ impl WakeUpSeats {
     }
 }
 
+/// The isolated child that a worker with shared children only starts on demand:
+/// its pool of one slot and its seat.
+#[derive(Clone)]
+pub struct OnDemandIsolated {
+    pool: IsolatedPool,
+    seat: Arc<OnDemandSeat>,
+}
+
+impl OnDemandIsolated {
+    /// Starts the slot of the child on `board`, with no process: the child
+    /// starts when work waits for it. A child that holds a dispatch or a wake-up
+    /// registers it in `registries`.
+    fn start(
+        config: IsolatedPoolConfig,
+        board: &Arc<PoolBoard>,
+        spawner: &SpawnerHandle,
+        registries: (LiveDispatches, LiveWakeUps),
+    ) -> Self {
+        let seat = Arc::new(OnDemandSeat::default());
+        let pool = IsolatedPool::start_on_demand(
+            config,
+            Arc::clone(board),
+            spawner.clone(),
+            registries,
+            Arc::clone(&seat),
+        );
+        Self { pool, seat }
+    }
+
+    /// When the claim loop looks at the isolated routes, and what the seat
+    /// keeps.
+    pub fn seat(&self) -> &OnDemandSeat {
+        &self.seat
+    }
+
+    /// A look found work on an isolated route.
+    pub fn work_waits(&self) -> WaitingWork {
+        self.seat.work_waits()
+    }
+
+    /// A look found no work on an isolated route: the idle child ends.
+    pub fn no_work_waits(&self) {
+        self.seat.no_work_waits(self.pool.on_demand_child());
+    }
+}
+
 /// The pools of a worker on one board, and the registry of the dispatches
 /// that their children hold. Clones share the pools; the worker stops them
 /// once every loop that dispatches through them ended.
@@ -872,6 +1001,8 @@ pub struct WorkerChildren {
     isolated: Option<IsolatedPool>,
     shared_async: Option<SharedPool>,
     shared_thread: Option<SharedPool>,
+    /// The seat of the on-demand child, whose pool is then `isolated`.
+    on_demand: Option<OnDemandIsolated>,
 }
 
 impl WorkerChildren {
@@ -889,13 +1020,8 @@ impl WorkerChildren {
         live: &LiveDispatches,
         wake_ups: &LiveWakeUps,
     ) -> Self {
-        let board = Arc::new(
-            PoolBoard::new(child_layout(profile))
-                .with_telemetry(facts.telemetry.clone())
-                .with_notice_route(facts.notices.clone())
-                .with_attempt_route(facts.attempts.clone())
-                .with_seat_lease_bound(facts.seat_lease_bound),
-        );
+        let layout = child_layout(profile);
+        let board = board_of(layout, facts);
         let isolated = isolated_pool_config(profile, launch, facts).map(|config| {
             IsolatedPool::start_with_wake_ups(
                 config,
@@ -905,6 +1031,16 @@ impl WorkerChildren {
                 wake_ups.clone(),
             )
         });
+        let on_demand = match board.on_demand_slot() {
+            OnDemandSlot::NoSlot => None,
+            OnDemandSlot::LastSlot => Some(OnDemandIsolated::start(
+                on_demand_pool_config(launch, facts),
+                &board,
+                spawner,
+                (live.clone(), wake_ups.clone()),
+            )),
+        };
+        let isolated = isolated.or_else(|| on_demand.as_ref().map(|child| child.pool.clone()));
         let shared_async = shared_async_pool_config(profile, launch, facts).map(|config| {
             SharedPool::start_with_wake_ups(
                 config,
@@ -934,7 +1070,14 @@ impl WorkerChildren {
             isolated,
             shared_async,
             shared_thread,
+            on_demand,
         }
+    }
+
+    /// The isolated child that the worker starts on demand; none for a worker
+    /// with isolated children.
+    pub fn on_demand(&self) -> Option<&OnDemandIsolated> {
+        self.on_demand.as_ref()
     }
 
     /// Waits for the first child of every slot, places the threads of the
@@ -977,10 +1120,33 @@ impl WorkerChildren {
 
     /// The children or seats of each kind that take a task at once (Python
     /// `Worker._free_children`): the isolated children that wait for a task
-    /// and the free seats of the open shared children, less the tasks that
-    /// wait for one. A kind with no pool has 0. Each pool is read under its
-    /// own lock.
+    /// and the free seats of the open shared children, less the runs of the
+    /// closed shared children and the tasks that wait for one. A kind with no pool has 0. Each pool is read under its
+    /// own lock. A worker with an on-demand child gives the isolated place and
+    /// the shared seats that its seat leaves ([`OnDemandSeat::capacity`]).
     pub fn free_capacity(&self) -> FreeCapacity {
+        let free = self.free_of_pools();
+        match &self.on_demand {
+            None => free,
+            Some(on_demand) => on_demand
+                .seat
+                .capacity(free, on_demand.pool.on_demand_child()),
+        }
+    }
+
+    /// Starts the on-demand child when work waits for it and a shared seat is
+    /// free: the child takes the place of that seat. Nothing for a worker with
+    /// isolated children.
+    pub fn start_on_demand_child_in_a_free_seat(&self) {
+        if let Some(on_demand) = &self.on_demand {
+            on_demand
+                .seat
+                .start_in_place_of_a_seat(self.free_of_pools());
+        }
+    }
+
+    /// The free places of each pool, each read under its own lock.
+    fn free_of_pools(&self) -> FreeCapacity {
         FreeCapacity {
             isolated: self.isolated.as_ref().map_or(0, IsolatedPool::free_slots),
             shared_async: self.shared_async.as_ref().map_or(0, SharedPool::free_seats),
@@ -1046,7 +1212,7 @@ impl WorkerChildren {
             ChildOfRun::AnyChild => task.execution,
             ChildOfRun::FreshChild => ExecutionMode::Isolated,
         };
-        let route = match dispatch_route(class, self.view.service().plan(), &task.options) {
+        let route = match dispatch_route(class, self.view.plan(), &task.options) {
             Ok(route) => route,
             Err(unserved) => {
                 let log = task.log();
@@ -1115,11 +1281,7 @@ impl WorkerChildren {
         run: AttemptConfirmationRun,
         watch: PlacementWatch,
     ) -> Submitted {
-        let route = dispatch_route(
-            ExecutionMode::Isolated,
-            self.view.service().plan(),
-            &run.options,
-        );
+        let route = dispatch_route(ExecutionMode::Isolated, self.view.plan(), &run.options);
         match (route, &self.isolated) {
             (
                 Ok(DispatchRoute::Isolated {

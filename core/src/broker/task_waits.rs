@@ -22,6 +22,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
+use crate::broker::good_reads::GoodReads;
 use crate::broker::history_reads::{
     read_task_run_end, read_task_run_end_checked, read_task_run_output_chunks,
     read_task_run_published_value, CheckedEndRead, ExpectedTaskName, TaskReadError,
@@ -65,6 +66,8 @@ pub struct TaskWaitOptions {
     /// The name of the task that the run must be a run of; `None` accepts any
     /// task. A run of another task ends the wait at its first read.
     pub expected_task_name: Option<String>,
+    /// Where the wait notes each read that answered.
+    pub good_reads: GoodReads,
 }
 
 impl Default for TaskWaitOptions {
@@ -76,6 +79,7 @@ impl Default for TaskWaitOptions {
             repoll_slice: DEFAULT_TASK_WAIT_REPOLL_SLICE,
             wait_while_may_still_commit: false,
             expected_task_name: None,
+            good_reads: GoodReads::default(),
         }
     }
 }
@@ -103,6 +107,11 @@ impl TaskWaitOptions {
 
     pub fn with_expected_task_name(mut self, name: impl Into<String>) -> Self {
         self.expected_task_name = Some(name.into());
+        self
+    }
+
+    pub fn with_good_reads(mut self, good_reads: GoodReads) -> Self {
+        self.good_reads = good_reads;
         self
     }
 
@@ -261,6 +270,7 @@ pub async fn wait_task_run_end(
     // Each read checks a connection out and returns it before the next wait.
     loop {
         let probe = probe_end(pool, log, task_run_id, run.known_class, options, codec).await?;
+        options.good_reads.note();
         if let Some(outcome) = run.after(probe) {
             return Ok(outcome);
         }
@@ -465,6 +475,7 @@ pub async fn wait_task_run_published(
             &mut last_state,
         )
         .await?;
+        options.good_reads.note();
         if let Some(outcome) = answer {
             return Ok(outcome);
         }
@@ -586,6 +597,7 @@ pub async fn wait_task_run_output(
     let mut last_state = TaskRunStateCode::Waiting;
     loop {
         let answer = probe_output_once(pool, log, request, options, codec, &mut last_state).await?;
+        options.good_reads.note();
         if let Some(outcome) = answer {
             return Ok(outcome);
         }

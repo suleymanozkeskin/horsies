@@ -79,7 +79,7 @@ A worker profile has up to three groups of child processes. A task needs the gro
 
 | Group | Runs | Settings |
 |---|---|---|
-| `sharedAsync` | `execution: "SHARED_ASYNC"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 1,000, `maxDrainTime`, `databaseStepConnections` (default 0, at most `database.poolSize`: a number that `horsies check --live` adds to the connections of each child) |
+| `sharedAsync` | `execution: "SHARED_ASYNC"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 1,000, `maxDrainTime`, `databaseStepConnections` (absent: from the definitions; 0: a durable function on this group runs no database step) |
 | `isolated` | `execution: "ISOLATED"` | `count` 1 to 1,024 |
 | `sharedThread` | `execution: "SHARED_THREAD"` | `count` 1 to 1,024, `seatsPerProcess` 1 to 256, `maxDrainTime` |
 
@@ -99,11 +99,12 @@ const FULL_WORKER: Worker = {
 
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`).
   It needs `workflows` when `Definitions` lists a workflow (`WORKFLOW_POLICY_MISSING`).
-  A `runDatabaseStep` uses the `databaseStepConnections` of its child process and holds none of the wake-ups. With 0 it uses the pool of the child process.
+  A worker with `databaseStepConnections: 0` refuses a workflow that calls `runDatabaseStep` (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`). With no setting the worker runs the step.
 - Worker timing, all with defaults: `claimLease` 60 s, `beatInterval` 30 s, `selfStopAfter` 120 s, `livenessMargin` 30 s, `shutdownWaitLimit` 300 s, `prefetchBuffer` absent.
   `prefetchBuffer` is not compatible with `cluster: { clusterCap }` (`CLUSTER_CAP_WITH_PREFETCH`).
-- `workflows`: `wakeUpCrashLimit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine), `wakeUpTimeLimit` 60 s,
+- `workflows`: `wakeUpCrashLimit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine; also the wake-ups in a row of a run whose statement the database refuses), `wakeUpTimeLimit` 60 s,
   `wakeUpTimeSlice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
+  `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
 - `cluster` holds the settings that all workers must agree on: `storedValueLimitBytes` (8 MiB), `repeatRecords` 1 day, `workerSnapshots` 7 days,
   `incidentRecords` 30 days, `batchesAtOnce` 4, `clusterCap`. Workers that disagree are a finding of the live check.
 - `await app.serve()` runs the worker until a stop signal or a drain. It gives `OK` with `{ cause, stoppedAt }`, or `ERR`.
@@ -128,7 +129,7 @@ const WITH_SCHEDULE = Definitions({ tasks: [pingBody], schedules: [NIGHTLY_PING]
 
 - A pattern is `interval(every)`, `hourly({ minute, second })`, `daily({ hour, minute })`, `weekly({ days: ["MONDAY"], hour, minute })`,
   `monthly({ day, hour, minute })` or `cron("5-field expression")`. It fires in the IANA zone that you give.
-- `catchUp` (1 to 2,147,483,647): after downtime, the newest `catchUp` missed fires run once each, oldest first. Older ones are skipped and counted.
+- `catchUp` (1 to 2,147,483,647): after downtime, the newest `catchUp` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph. A task target may take `priority` and `deadlineAfter`. A workflow target starts the version that the schedule names.
 - Run schedules by giving the app `scheduler: {}` (or `{ checkInterval }`). Several schedulers never fire one slot twice.
 - Give every worker of one database the same code schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list, with its pause.

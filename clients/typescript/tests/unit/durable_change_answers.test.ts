@@ -73,6 +73,7 @@ function taskFailed(code: string, data: WireJson | undefined): ScriptedAnswer {
       stored_error_data: data === undefined ? null : slot(storedPlain(data)),
     },
     stored_result: null,
+    codec_root: { kind: "task_run", id: RUN_UUID },
   }));
 }
 
@@ -168,7 +169,7 @@ function publishedFact(kind: "workflow_published" | "task_published", publishCou
     publish_count: publishCount,
     value_name_id: VALUE_NAME_ID,
     stored_value: slot(storedPlain(41)),
-    ...(kind === "workflow_published" ? { step_seq: 3, codec_root: RUN_UUID } : {}),
+    ...(kind === "workflow_published" ? { step_seq: 3, codec_role: "PUBLISHED_VALUE", codec_root: RUN_UUID } : { codec_root: { kind: "task_run", id: RUN_UUID } }),
   }));
 }
 

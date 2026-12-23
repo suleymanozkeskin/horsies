@@ -147,7 +147,7 @@ FROM A WORKFLOW
 
 | Field | Meaning |
 |-------|---------|
-| `name` | The name of the worker. Required. It is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`. `Horsies.create` refuses another name with `NAME_INVALID`. |
+| `name` | The name of the worker. Required. It is a free text of 1 to 255 bytes. `Horsies.create` refuses another name with `NAME_INVALID`. |
 | `sharedAsync` | A group of shared child processes with async seats. |
 | `sharedThread` | A group of shared child processes with thread seats. It serves `execution: "SHARED_THREAD"` tasks. See [Execution Modes](/horsies/typescript/workers/thread-seats/). |
 | `isolated` | A group of isolated child processes. |
@@ -175,10 +175,10 @@ A worker needs at least one group. `Horsies.create` refuses a worker with none: 
 - `count`, `seatsPerProcess` and `maxDrainTime` are required for a shared group. The capacity of a worker is always explicit.
 - `maxDrainTime` bounds a child with a stuck run (a body that did not stop after its timeout). The child takes no new run, and the worker kills it this time later at the latest. The stuck run ends `TASK_STUCK`, and the other runs of the child end `NEIGHBOUR_STUCK`. At a stop of the worker, `shutdownWaitLimit` counts, not this time.
 - The retry of a stuck attempt, and of an attempt that was lost with its shared child process, runs in an isolated child process. It waits until a worker with an `isolated` group serves its queue.
-- `databaseStepConnections` (default 0, at most `poolSize`) is a number that `horsies check --live` adds to the connections of each child. A [database step](/horsies/typescript/concepts/workflows/durable-functions/#database-steps) uses these connections and holds none of the wake-ups. With 0 it uses the pool of its child.
+- `databaseStepConnections` gives each child that many pooled connections for database steps. Not set: as many as the pool for wake-ups of the child has, when a workflow of the kind of the group runs a database step. 0 disables database steps, and `Horsies.create` refuses a workflow that runs one on the group with `WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`.
 - `recycleAfterCount` and `recycleAboveMemoryBytes` retire a child after that many attempts, or above that resident memory. Absent: no recycle for that reason.
 
-The seats of a worker are `count * seatsPerProcess` for a shared group, and `count` for the isolated group.
+The seats of a worker are `count * seatsPerProcess` for a shared group, and `count` for the isolated group. A worker with no isolated group can start one isolated child for work that must run alone (the retry of an attempt, or the next wake-up of a workflow run, that killed its child process). That child takes the place of one shared seat.
 
 ## `workflows`
 
@@ -189,7 +189,7 @@ The seats of a worker are `count * seatsPerProcess` for a shared group, and `cou
 | `wakeUpCrashLimit` | Required. How many wake-ups of one run may crash in a row (1 to 1,000). At the limit the run is quarantined. |
 | `wakeUpTimeLimit` | The longest wall time of one wake-up (1 second to 1 hour, default 60 seconds). |
 | `wakeUpTimeSlice` | The longest slice of work before a wake-up saves its state (1 second to 10 minutes, default 10 seconds). |
-| `linger` | How long a wake-up of a durable function keeps its seat while the task steps that it waits for run or are ready to run (0 to 60 seconds, default 2 seconds). A wait for a signal, a child run, another run or a time gives the seat back at once. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. |
+| `linger` | How long a wake-up of a durable function keeps its seat while all that it waits for can answer now: a task step or a child run that runs or is ready to run, or a signal (0 to 60 seconds, default 2 seconds). A wait for a time or for a change of another run gives the seat back at once, and so does a wake-up whose seat another due run or task needs. It ends sooner when the run is due: at the bound of its wait, at its deadline or at the end of its end window. |
 
 A worker without `workflows` that serves definitions with a workflow is refused with `WORKFLOW_POLICY_MISSING`.
 
@@ -248,6 +248,8 @@ horsies worker app.ts
 | 5 | The worker stopped itself because its liveness check failed (`SELF_STOPPED_BY_LIVENESS`). |
 | 6 | Importing the module raised (`MODULE_IMPORT_FAILED`). |
 | 64 | The command line is wrong (`USAGE_INVALID`). |
+
+After the exit code 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment. Child processes that cannot start any more can have a cause that passes, such as a short outage of a service that the start of a child needs: a restart then helps. Use a supervisor that starts the worker again with a growing pause.
 
 | `horsies check` exit code | Meaning |
 |---------------------------|---------|

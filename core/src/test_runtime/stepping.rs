@@ -32,6 +32,7 @@ use std::time::Instant;
 
 use uuid::Uuid;
 
+use super::crash::{until_the_child_dies, WakeUpChildDied};
 use super::faults::RuntimeShared;
 use super::Worker;
 use crate::broker::core_rows::StatementLog;
@@ -45,6 +46,10 @@ use crate::refusal::RegisteredName;
 use crate::worker::claim_pass::{
     BeginRoom, ClaimPassEnd, PreparedBegunAttempt, PreparedBegunWakeUp, UnbegunClaim,
 };
+use crate::worker::executor::slots::child_exit::{trigger_of_loss, WakeUpSlotOccupant};
+use crate::worker::executor::slots::in_process::child_ended_by_signal;
+use crate::worker::executor::slots::ChildExitReport;
+use crate::worker::from_manifest::child_exits::{settle_wake_up_exit_share, Dispatched};
 use crate::worker::scheduler::service::{SchedulerConfig, SchedulerService, SchedulerStop};
 use crate::worker::worker::{ConfirmationBeginError, WorkerClaimTurn, WorkerCoordinatorError};
 use crate::workflow_engine::durable::{
@@ -339,14 +344,53 @@ impl Stepper<'_> {
     }
 
     async fn run_wake_up(&self, wake_up: PreparedBegunWakeUp) -> Result<(), StepError> {
-        let begun = begun_of(&wake_up);
+        let ran = until_the_child_dies(self.run_engine_of(&wake_up)).await;
+        match ran {
+            Ok(ended) => ended,
+            Err(WakeUpChildDied) => {
+                self.settle_dead_child_of(wake_up).await;
+                Ok(())
+            }
+        }
+    }
+
+    async fn run_engine_of(&self, wake_up: &PreparedBegunWakeUp) -> Result<(), StepError> {
+        let begun = begun_of(wake_up);
         match wake_up.form {
             WorkflowForm::Graph => {
                 self.run_graph_wake_up(&begun).await;
                 Ok(())
             }
-            WorkflowForm::DurableFunction => self.run_durable_wake_up(&wake_up, &begun).await,
+            WorkflowForm::DurableFunction => self.run_durable_wake_up(wake_up, &begun).await,
         }
+    }
+
+    /// Settles the exit of the child process that died with `wake_up`, as a worker
+    /// does: the wake-up was alone in a fresh child, so it counts as a crash of its
+    /// run, and the run is quarantined at the crash limit. An end that is not
+    /// written is logged by the settlement, and the next step releases the wake-up.
+    async fn settle_dead_child_of(&self, wake_up: PreparedBegunWakeUp) {
+        let run = wake_up.workflow_run_id;
+        let generation = wake_up.claim_generation;
+        let lost = child_ended_by_signal();
+        let exit = ChildExitReport::new(
+            wake_up.execution_mode,
+            0,
+            trigger_of_loss(&lost),
+            Vec::new(),
+            vec![WakeUpSlotOccupant {
+                workflow_run_id: run,
+                is_stuck: false,
+                own_time_limit_passed: false,
+            }],
+            &lost,
+        );
+        let dispatched = Dispatched::default();
+        dispatched.wake_ups.keep(wake_up);
+        let share = ChildExitReport::wake_up_share_of(&exit, run);
+        let settlement =
+            settle_wake_up_exit_share(&self.worker.coordinator, &dispatched, &share).await;
+        tracing::debug!(workflow_run_id = %run, wake_up_generation = generation, ?settlement, "the child of a wake-up died");
     }
 
     /// Runs the graph engine for the wake-up `begun`, which writes its end.
@@ -485,6 +529,7 @@ impl Stepper<'_> {
             linger: crate::workflow_engine::durable::LingerWindow::Closed,
             steps_recorded_before: 0,
             run_end: RunEndNote::default(),
+            kept_front: crate::workflow_engine::durable::KeptFront::default(),
         }
     }
 

@@ -357,10 +357,10 @@ pub(crate) fn exclusive_lock_wait(caller_work_bound: Duration) -> MigrationLockW
 }
 
 /// Lock wait of a handle that waits for the install lock in share mode
-/// before it reads the family: one unit of caller work
-/// (`caller_work_bound`).
-pub(crate) fn shared_install_lock_wait(caller_work_bound: Duration) -> MigrationLockWait {
-    MigrationLockWait::within_bounds(caller_work_bound)
+/// before it reads the family. The wait is a part of its first wait for a
+/// connection, so it has the bound of a checkout (`checkout_wait_bound`).
+pub(crate) fn shared_install_lock_wait(checkout_wait_bound: Duration) -> MigrationLockWait {
+    MigrationLockWait::within_bounds(checkout_wait_bound)
 }
 
 // ---- Install lock ----

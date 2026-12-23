@@ -44,11 +44,15 @@ pub enum CrashPoint {
     AfterSendCommit,
     AfterClaimCommit,
     AfterBeginCommit,
+    /// The body of an attempt runs to its end, then its child process dies: the attempt is lost, and its effects stay.
     ChildProcessDiesInBody,
     BeforeEndCommit,
     AfterEndCommit,
     AfterWakeUpClaimCommit,
     AfterWakeUpBeginCommit,
+    /// The child process of a wake-up dies before the wake-up commits its end: it counts as a crash of the run, up to the
+    /// crash limit, and the worker lives on.
+    ChildProcessDiesInWakeUp,
     BeforeWakeUpSliceCommit,
     AfterWakeUpSliceCommit,
     /// After the step frontier of a workflow run commits.
@@ -552,6 +556,7 @@ fn crash_point_to_core(point: CrashPoint) -> horsies_core::testing::CrashPoint {
         CrashPoint::AfterEndCommit => Core::AfterEndCommit,
         CrashPoint::AfterWakeUpClaimCommit => Core::AfterWakeUpClaimCommit,
         CrashPoint::AfterWakeUpBeginCommit => Core::AfterWakeUpBeginCommit,
+        CrashPoint::ChildProcessDiesInWakeUp => Core::ChildProcessDiesInWakeUp,
         CrashPoint::BeforeWakeUpSliceCommit => Core::BeforeWakeUpSliceCommit,
         CrashPoint::AfterWakeUpSliceCommit => Core::AfterWakeUpSliceCommit,
         CrashPoint::AfterFrontierCommit => Core::AfterFrontierCommit,

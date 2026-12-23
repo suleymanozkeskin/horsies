@@ -227,27 +227,22 @@ _CTX = 'AsyncWorkflowContext'
 
 EXTRAS: dict[str, str] = {
     _OUT: '''\
-__slots__ = ('_core', '_next_seq', '_turn')
+__slots__ = ('_core', '_turn')
 _core: _core.CoreAttempt
-_next_seq: int
 _turn: asyncio.Lock
 
 def __init__(self, core_attempt: _core.CoreAttempt) -> None:
     self._core = core_attempt
-    self._next_seq = 1
     self._turn = asyncio.Lock()
 
 async def _write_in_turn(self, chunk: bytes) -> None:
-    """Write `chunk` with the next chunk number, when no other write of the attempt runs.
-
-    The core takes the numbers of an attempt in order and each one once, so the writes of an attempt run one at a
-    time: a number is used again only when the core refused the write that had it."""
+    """Write `chunk` when no other write of the attempt runs: the database numbers the chunks of an attempt in the
+    order in which it stores them, so one write at a time keeps the order of the calls."""
     async with self._turn:
         retention_class = _attempt_retention_class(self._core, 'attempt.output.write')
-        meta, values = build_write_output_call(_attempt_task_uuid(self._core), retention_class, self._next_seq, chunk)
+        meta, values = build_write_output_call(_attempt_task_uuid(self._core), retention_class, chunk)
         answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
         _raise_refused_progress(decode_write_output_reply(answered, ans_meta, ans_values), 'attempt.output.write')
-        self._next_seq += 1
 ''',
     _ATT: '''\
 __slots__ = ('_core', '_output', '_app', '_run', '_worker', '_origin', '_root_origin')
@@ -282,7 +277,7 @@ def __init__(self, engine: DurableContextEngine) -> None:
 
 # ---- output writer
 BODIES[(_OUT, 'write')] = '''\
-# A caller that is cancelled leaves its write to end: the core runs it to its end, so its number is used.
+# A caller that is cancelled leaves its write to end, and the next write waits for it: the chunks keep their order.
 await asyncio.shield(self._write_in_turn(chunk))
 '''
 

@@ -86,6 +86,19 @@ pub enum SharedProcessesSettings {
     Processes(SharedProcessSettings),
 }
 
+/// The connections that each shared child process of a mode opens for its
+/// database steps, beside the pool of its wake-ups.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseStepConnectionsSetting {
+    /// As many as the pool of the wake-ups of the child process when a workflow
+    /// version of the mode lists a database step task, and none otherwise.
+    FromDefinitions,
+    /// This many. 0 disables database steps: the check refuses it when a
+    /// workflow version of the mode lists a database step task
+    /// (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
+    PerProcess(u32),
+}
+
 /// The shared child processes of one mode: v9 `SharedProcessSpec` and the
 /// settings of `SharedAsyncProcesses` (`SharedThreadProcesses`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -95,8 +108,7 @@ pub struct SharedProcessSettings {
     /// The longest time a draining child process runs before the worker
     /// kills it: whole microseconds.
     pub max_drain_time: Duration,
-    /// Connections of each child process for database steps (0: none).
-    pub database_step_connections: u32,
+    pub database_step_connections: DatabaseStepConnectionsSetting,
     /// The v9 count is of the child process. The worker counts the attempts
     /// of each seat, so the count is divided by `seats_per_process` and
     /// rounded up: the child process is replaced after at least this many.
@@ -104,14 +116,14 @@ pub struct SharedProcessSettings {
 }
 
 impl SharedProcessSettings {
-    /// The settings of v9 `SharedProcessSpec`: no database step connection
-    /// and no recycle, the v9 defaults.
+    /// The settings of v9 `SharedProcessSpec`: database step connections from
+    /// the definitions and no recycle, the v9 defaults.
     pub const fn of_spec(count: u32, seats_per_process: u32, max_drain_time: Duration) -> Self {
         Self {
             count,
             seats_per_process,
             max_drain_time,
-            database_step_connections: 0,
+            database_step_connections: DatabaseStepConnectionsSetting::FromDefinitions,
             recycle: RecycleSettings::NO_RECYCLE,
         }
     }
@@ -219,9 +231,8 @@ pub struct ChildLaunchSettings {
 /// Each length of time is whole microseconds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerSettings {
-    /// The name of the worker profile (v9 `Worker(name)`), of any text. The
-    /// check refuses a text that is not a profile name: 1 to 64 ASCII letters,
-    /// digits, `_`, `.` or `-`, the first not `.` or `-`.
+    /// The name of the worker profile (v9 `Worker(name)`): a free text. The
+    /// check refuses a text that is not 1 to 255 bytes, or that holds U+0000.
     pub name: String,
     pub isolated: IsolatedProcessesSettings,
     pub shared_async: SharedProcessesSettings,

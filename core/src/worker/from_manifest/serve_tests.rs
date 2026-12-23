@@ -368,6 +368,45 @@ async fn installed_outbox(app_pool: &CorePool, app: &TestDatabase, wake: RelayWa
     outbox
 }
 
+/// A worker does not start on the outbox of another horsies installation: its
+/// relay would refuse and delete the calls of the owner.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_worker_does_not_start_on_the_outbox_of_another_installation() {
+    let database = TestDatabase::create().await;
+    let app = TestDatabase::create_empty().await;
+    let app_pool = session_core_pool_for_test_url(app.url(), 1);
+    let every = RelayPollEvery::parse(Duration::from_secs(1)).expect("an interval");
+    let _outbox = installed_outbox(&app_pool, &app, RelayWake::Poll { every }).await;
+    app_pool.close();
+    let _owned = app
+        .client()
+        .execute(
+            "INSERT INTO public.horsies_app_outbox_owner (installation_id) \
+             VALUES (gen_random_uuid())",
+            &[],
+        )
+        .await
+        .expect("another installation owns the outbox");
+    let dir = TestDir::new();
+    let command = idle_child_recording_pid(Path::new(&dir.file("child.pid")));
+    let mut document = worker_document_on(database.url(), &command);
+    document["app_databases"] =
+        app_database_entry(&app, &json!({"kind": "POLL", "every_micros": 1_000_000}));
+    let start = start_of(parsed(&document), &Arc::new(AtomicBool::new(false)));
+
+    let ended = run_worker(start, CancellationToken::new()).await;
+
+    assert!(
+        matches!(
+            ended,
+            Err(WorkerStartRefused::AppOutboxOfAnotherInstallation { .. })
+        ),
+        "{ended:?}"
+    );
+    app.drop().await;
+    database.drop().await;
+}
+
 /// Commits one send of [`TASK_NAME`] into `outbox` in a caller's
 /// transaction on the app database; returns its record and its task run.
 async fn commit_held_send(

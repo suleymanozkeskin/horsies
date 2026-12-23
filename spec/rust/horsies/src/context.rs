@@ -36,7 +36,7 @@ use crate::sealed::Sealed;
 /// the output bound, an inline step), and the attempt goes on.
 ///
 /// Writes that run at once are stored one after the other, in the order in which they started. A write that the body
-/// drops before it ends may be stored or not; the next write stores it first.
+/// drops before it ends may be stored or not.
 #[derive(Debug)]
 pub struct OutputWriter {
     attempt: u32,

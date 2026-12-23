@@ -103,12 +103,16 @@ async def wait_for_open_step(app: horsies.AsyncHorsies, run: horsies.AnyWorkflow
     await wait_until(read, bound=STEP_BOUND, what=what)
 
 
+WAITING_WAKE_UP_ENDS: Final = frozenset({horsies.WakeUpEndCode.SUSPENDED, horsies.WakeUpEndCode.RE_ARMED})
+"""The ends of a wake-up whose run waits: for an event only, or also for a time."""
+
+
 async def last_wake_up_suspended(app: horsies.AsyncHorsies, run: horsies.AnyWorkflowRunRef) -> bool:
-    """The last wake-up of the run ended SUSPENDED and no live worker runs a wake-up now: the run holds no seat."""
+    """The last wake-up of the run left it waiting and no live worker runs a wake-up now: the run holds no seat."""
     wake_ups = inv.events_of(await inv.history(app, run), horsies.WakeUpEndedEvent)
     return (
         bool(wake_ups)
-        and wake_ups[-1].ended_how is horsies.WakeUpEndCode.SUSPENDED
+        and wake_ups[-1].ended_how in WAITING_WAKE_UP_ENDS
         and await inv.open_wake_up_count(app) == 0
     )
 

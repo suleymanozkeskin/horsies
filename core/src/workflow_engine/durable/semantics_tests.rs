@@ -934,29 +934,29 @@ async fn a_result_and_a_published_value_over_the_limit_are_refused() {
 const DATA_OVER_THE_LIMIT_BYTES: usize = 9_000_000;
 
 /// Checks the two outcomes of a failed step that the body saw, in its first run
-/// and in a replay: they are one, with the message cut to its bound and with no
-/// data, because the record holds none over the limit.
+/// and in a replay: they are one, `RESULT_TOO_LARGE` with a message that names
+/// the error of the body, whose data the record cannot hold.
 fn assert_first_run_equals_replay(seen: &Mutex<Vec<DurableStepOutcome>>) {
     let seen = seen.lock().expect("seen");
     assert_eq!(seen.len(), 2, "one outcome for each wake-up");
-    let sizes: Vec<(Option<usize>, Option<usize>)> = seen
-        .iter()
-        .map(|outcome| match outcome {
-            DurableStepOutcome::Failed {
-                error_message,
-                error_data,
-                ..
-            } => (
-                error_message.as_ref().map(String::len),
-                error_data.as_ref().map(Vec::len),
-            ),
-            other @ (DurableStepOutcome::Succeeded(_)
-            | DurableStepOutcome::Cancelled { .. }
-            | DurableStepOutcome::Released { .. }) => panic!("expected a failure, got {other:?}"),
-        })
-        .collect();
-    let of_the_record = (Some(ERROR_MESSAGE_MAXIMUM), None);
-    assert_eq!(sizes, vec![of_the_record, of_the_record]);
+    for outcome in seen.iter() {
+        let DurableStepOutcome::Failed {
+            error_code,
+            error_message,
+            error_data,
+            ..
+        } = outcome
+        else {
+            panic!("expected a failure, got {outcome:?}");
+        };
+        assert_eq!(error_code, "RESULT_TOO_LARGE");
+        assert_eq!(*error_data, None);
+        let message = error_message.as_deref().expect("a message");
+        assert!(
+            message.starts_with("the data of the error CARD_DECLINED (9000001 bytes)"),
+            "{message}"
+        );
+    }
     assert!(seen[0] == seen[1], "the replay gives another failure");
 }
 

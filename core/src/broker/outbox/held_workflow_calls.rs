@@ -150,10 +150,10 @@ pub(crate) enum HeldWorkflowCommand {
 
 impl HeldWorkflowCommand {
     /// The starts of the command, in item order.
-    pub(crate) fn items(&self) -> &[PreparedWorkflowStart] {
+    pub(crate) fn items_mut(&mut self) -> &mut [PreparedWorkflowStart] {
         match self {
-            Self::Start(item) => std::slice::from_ref(item.as_ref()),
-            Self::StartBatch(batch) => &batch.items,
+            Self::Start(item) => std::slice::from_mut(item.as_mut()),
+            Self::StartBatch(batch) => &mut batch.items,
         }
     }
 }
@@ -1248,9 +1248,9 @@ mod pure_tests {
         };
         let bytes =
             encode_start_batch_payload(&batch, HeldCallOrigin::Caller).expect("encode batch");
-        let decoded =
+        let mut decoded =
             decode_held_workflow_payload(HeldWorkflowKind::StartBatch, &bytes).expect("decode");
-        assert_eq!(decoded.0.items(), batch.items.as_slice());
+        assert_eq!(decoded.0.items_mut(), batch.items.as_slice());
     }
 
     #[test]

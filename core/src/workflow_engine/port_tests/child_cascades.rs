@@ -1038,3 +1038,117 @@ async fn an_ending_graph_records_the_child_that_it_leaves_running() {
     );
     h.teardown().await;
 }
+
+fn lets_its_child_go_on(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let mut request = DurableChildRequest::new("dur.child", b"{}".to_vec());
+        request.when_parent_ends = ChildAtParentEnd::KeepRunning;
+        let child = ctx.start_child(request).await?;
+        ctx.await_step(child)?;
+        Ok(DurableBodyResult::Completed(b"null".to_vec()))
+    })
+}
+
+/// A parent whose one child sleeps for an hour and goes on after its parent.
+const GRAPHS_THAT_LET_GO: Family =
+    graphs(br#"{"child":"wf.child","count":1,"keep":true}"#, "wf.child");
+const DURABLES_THAT_LET_GO: Family = durables(lets_its_child_go_on, "dur.child", sleeps_an_hour);
+
+/// Who paused the child of a parent that is paused and then cancelled.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ChildPause {
+    /// The child applied the pause of its parent.
+    ParentPauseApplied,
+    /// The pause of the parent waits in the inbox of the child.
+    ParentPauseInItsInbox,
+    /// An operator paused the child itself, before its parent.
+    OperatorPause,
+}
+
+/// Pauses the parent of `family` and cancels it. Its child goes on after it: the
+/// child runs again when its parent paused it, and stays paused when an
+/// operator did.
+async fn a_child_that_goes_on_is_held_by_no_pause_of_its_parent(family: Family, pause: ChildPause) {
+    let h = harness().await;
+    let (parent, child) = family.start(&h).await;
+    if pause == ChildPause::OperatorPause {
+        h.command_applies(child, WorkflowRunCommandAction::Pause)
+            .await;
+    }
+    h.command_applies(parent, WorkflowRunCommandAction::Pause)
+        .await;
+    family.parent.run_due(&h).await;
+    if pause != ChildPause::ParentPauseInItsInbox {
+        family.child.run_due(&h).await;
+        assert_eq!(state_of(&h, child).await, WorkflowRunState::Paused);
+    }
+
+    h.command_applies(parent, CANCEL).await;
+    family.parent.run_due(&h).await;
+    family.child.run_due(&h).await;
+
+    assert_eq!(state_of(&h, parent).await, WorkflowRunState::Cancelled);
+    let goes_on = match pause {
+        ChildPause::ParentPauseApplied | ChildPause::ParentPauseInItsInbox => {
+            WorkflowRunState::Active
+        }
+        ChildPause::OperatorPause => WorkflowRunState::Paused,
+    };
+    assert_eq!(state_of(&h, child).await, goes_on, "{pause:?}");
+    assert_eq!(inbox_size(&h, child).await, 0, "{pause:?}");
+    h.teardown().await;
+}
+
+const CHILD_PAUSES: [ChildPause; 3] = [
+    ChildPause::ParentPauseApplied,
+    ChildPause::ParentPauseInItsInbox,
+    ChildPause::OperatorPause,
+];
+
+#[tokio::test]
+async fn a_cancelled_paused_graph_resumes_the_child_that_goes_on() {
+    for pause in CHILD_PAUSES {
+        a_child_that_goes_on_is_held_by_no_pause_of_its_parent(GRAPHS_THAT_LET_GO, pause).await;
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_paused_durable_run_resumes_the_child_that_goes_on() {
+    for pause in CHILD_PAUSES {
+        a_child_that_goes_on_is_held_by_no_pause_of_its_parent(DURABLES_THAT_LET_GO, pause).await;
+    }
+}
+
+/// Pauses the child of `family`, and then pauses and resumes the parent. The
+/// resume of the parent leaves the operator's own pause of the child; the
+/// operator's resume ends it.
+async fn a_resume_of_the_parent_leaves_the_own_pause_of_its_child(family: Family) {
+    let h = harness().await;
+    let (parent, child) = family.start(&h).await;
+    h.command_applies(child, WorkflowRunCommandAction::Pause)
+        .await;
+    for (action, reached) in [
+        (WorkflowRunCommandAction::Pause, WorkflowRunState::Paused),
+        (WorkflowRunCommandAction::Resume, WorkflowRunState::Active),
+    ] {
+        h.command_applies(parent, action).await;
+        family.parent.run_due(&h).await;
+        family.child.run_due(&h).await;
+        assert_eq!(state_of(&h, parent).await, reached);
+        assert_eq!(state_of(&h, child).await, WorkflowRunState::Paused);
+    }
+    h.command_applies(child, WorkflowRunCommandAction::Resume)
+        .await;
+    assert_eq!(state_of(&h, child).await, WorkflowRunState::Active);
+    h.teardown().await;
+}
+
+#[tokio::test]
+async fn a_resume_of_a_graph_leaves_the_own_pause_of_its_child() {
+    a_resume_of_the_parent_leaves_the_own_pause_of_its_child(GRAPHS).await;
+}
+
+#[tokio::test]
+async fn a_resume_of_a_durable_run_leaves_the_own_pause_of_its_child() {
+    a_resume_of_the_parent_leaves_the_own_pause_of_its_child(DURABLES).await;
+}

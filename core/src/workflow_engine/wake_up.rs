@@ -14,7 +14,8 @@
 //!   latch `wake_up_placement = 2`, and quarantine the run with
 //!   `QuarantineReason::WakeUpCrashLimitReached` once the configured
 //!   `wake_up_crash_limit` is reached (preserving any run deadline/end-window
-//!   timer on the isolated route for states `3` and `6`).
+//!   timer on the declared route for states `3` and `6`). A wake-up that runs
+//!   no code of its run takes the declared route, whatever the placement is.
 //! - Transient database, connection, lock, and statement-timeout errors NEVER
 //!   increment `wake_up_crash_count`.
 
@@ -115,6 +116,19 @@ static CALL_RELEASE_UNREACHED_WAKE_UP: TypedStatement = TypedStatement::new(
         ParameterType::Int4,
         ParameterType::Int8,
         ParameterType::Bool,
+    ],
+);
+
+static CALL_GIVE_BACK_UNBEGUN_WAKE_UP: TypedStatement = TypedStatement::new(
+    "wake_up_call_give_back_unbegun_wake_up",
+    "SELECT horsies.horsies_give_back_unbegun_wake_up( \
+         $1, $2, $3, $4::bigint * interval '1 microsecond' \
+     ) AS status",
+    &[
+        ParameterType::Uuid,
+        ParameterType::Int4,
+        ParameterType::Int8,
+        ParameterType::Int8,
     ],
 );
 
@@ -532,8 +546,9 @@ pub struct SuspendWakeUpRequest {
     pub worker_id: i32,
     pub claim_generation: i64,
     pub steps_recorded: i32,
-    /// Optional future timer (e.g., sleep / wait / run deadline). When `None`
-    /// and no inbox or ready steps exist, the entry is deleted.
+    /// The time at which the run is due again by itself: the end of a sleep, of a
+    /// wait or of a retry delay, or its end window. When `None` and no inbox or ready
+    /// steps exist, the entry is deleted.
     pub next_due_at: Option<DateTime<Utc>>,
     pub next_route_id: Option<i32>,
 }
@@ -821,6 +836,7 @@ async fn invoke_release_wake_up(
         ))
         .await?;
     }
+    crash_site(CrashPoint::ChildProcessDiesInWakeUp);
     crash_site(CrashPoint::BeforeWakeUpSliceCommit);
     tx.commit(deadline).await?;
     crash_site(CrashPoint::AfterWakeUpSliceCommit);
@@ -992,7 +1008,17 @@ pub async fn begin_wake_up(
     }
 }
 
-/// Cleanly suspends a begun wake-up (`ended_how = 1`).
+/// How a wake-up ends that leaves its run waiting, in both forms of a workflow: it
+/// is re-armed when it gives the due time of the next one, and suspended when only an
+/// event starts the next one. The deadline of the run is no such due time. Pure.
+pub(crate) const fn end_of_waiting_wake_up(next_due_at: Option<DateTime<Utc>>) -> SeatEndCode {
+    match next_due_at {
+        Some(_) => SeatEndCode::ReArmed,
+        None => SeatEndCode::Suspended,
+    }
+}
+
+/// Cleanly ends a begun wake-up whose run waits ([`end_of_waiting_wake_up`]).
 ///
 /// Resets `wake_up_crash_count = 0` while preserving `wake_up_suspect_count`
 /// and `wake_up_placement`. If an inbox item or ready step (in active state)
@@ -1011,7 +1037,7 @@ pub async fn suspend_wake_up(
         request.retention_class_id,
         request.worker_id,
         request.claim_generation,
-        SeatEndCode::Suspended,
+        end_of_waiting_wake_up(request.next_due_at),
         None,
         StepsRecorded::Known(request.steps_recorded),
         request.next_due_at,
@@ -1037,7 +1063,7 @@ pub(crate) async fn suspend_before_inline_retry(
         request.retention_class_id,
         request.worker_id,
         request.claim_generation,
-        SeatEndCode::Suspended,
+        end_of_waiting_wake_up(request.next_due_at),
         None,
         StepsRecorded::Known(request.steps_recorded),
         request.next_due_at,
@@ -1133,7 +1159,8 @@ pub async fn release_wake_up_unhosted(
 /// begun generation of the run goes back to the generation of its last record
 /// (the code-16 record of the loss), so the next begin of the run is again a
 /// fresh-process confirmation; the entry waits on the `ISOLATED` route of the
-/// run's effective version, due at once, with its permits returned.
+/// run's effective version (on the declared one when the wake-up runs no code of
+/// the run), due at once, with its permits returned.
 ///
 /// Outcomes: `Released`; `AlreadyEnded` (the entry was deleted);
 /// `LostClaim`, `WakeUpAbsent`, `RunAbsent` (nothing changed).
@@ -1181,6 +1208,40 @@ pub async fn release_unreached_wake_up(
         claim_generation,
     };
     release_with_no_record(pool, log, &claim, UnreachedKind::AnyOther).await
+}
+
+/// Gives the claim `claim_generation` of `workflow_run_id` back, whose begin did
+/// not get the lock of its run (`horsies_give_back_unbegun_wake_up`): the entry
+/// waits on its route, due `due_after` from now, with its permits returned. One
+/// statement in autocommit; it takes no lock of the run.
+///
+/// Outcomes: `Released`; `LostClaim` (nothing changed).
+///
+/// Errors: the checkout or the statement failed ([`BrokerError`]). A statement
+/// whose outcome is unknown can have given the claim back; else the entry stays
+/// claimed until the claim lease of the worker ends.
+pub async fn give_back_unbegun_wake_up(
+    pool: &CorePool,
+    log: StatementLog,
+    workflow_run_id: Uuid,
+    worker_id: i32,
+    claim_generation: i64,
+    due_after: Duration,
+) -> Result<WakeUpReleaseOutcome, BrokerError> {
+    let statement = &CALL_GIVE_BACK_UNBEGUN_WAKE_UP;
+    let due_after_micros = i64::try_from(due_after.as_micros()).unwrap_or(i64::MAX);
+    let deadline = pool.worker_parent_work_deadline();
+    let mut conn = checkout_batch(pool, statement, deadline).await?;
+    let stmt = statement
+        .bind()
+        .value(&workflow_run_id)
+        .value(&worker_id)
+        .value(&claim_generation)
+        .value(&due_after_micros)
+        .finish();
+    let row = one_row(query_on(&mut conn, log, &stmt, deadline).await?, statement)?;
+    let status: String = column(&row, statement, "status")?;
+    decode_release_outcome(statement.name(), &status)
 }
 
 /// The claim of a wake-up that no child process took.
@@ -1697,6 +1758,8 @@ pub async fn reconcile_worker_claimed_wake_ups(
         }
     }
 
+    // The first release that waited for the lock of its run: the others go on.
+    let mut behind_a_lock: Option<BrokerError> = None;
     for (workflow_run_id, retention_class_id, gen_id) in to_release {
         let outcome = invoke_release_wake_up(
             pool,
@@ -1712,7 +1775,15 @@ pub async fn reconcile_worker_claimed_wake_ups(
             None,
             CrashCountRule::ByTheEnd,
         )
-        .await?;
+        .await;
+        let outcome = match outcome {
+            Ok(outcome) => outcome,
+            Err(error) if error.waited_in_the_server() => {
+                let _first = behind_a_lock.get_or_insert(error);
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
 
         match outcome {
             WakeUpReleaseOutcome::Released
@@ -1737,7 +1808,10 @@ pub async fn reconcile_worker_claimed_wake_ups(
         }
     }
 
-    Ok(summary)
+    match behind_a_lock {
+        None => Ok(summary),
+        Some(error) => Err(error),
+    }
 }
 
 #[cfg(test)]
@@ -3058,7 +3132,8 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(timer_row.get::<_, i16>(0), 1);
-        assert_eq!(timer_row.get::<_, i32>(1), fx.route_capped_isolated);
+        // The wake-up of the timer only moves the run to its ending.
+        assert_eq!(timer_row.get::<_, i32>(1), fx.route_capped_shared);
         assert_eq!(timer_row.get::<_, DateTime<Utc>>(2), run_deadline);
 
         fx.pool.close();

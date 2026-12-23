@@ -2096,7 +2096,12 @@ export function createOps(
       const ans = decodeCheckLiveAnswer(reply.meta, reply.values);
 
       if (ans.kind === "passed") {
-        return makeOutcome("LIVE_CHECK_PASSED", { installation: ans.installation }, ledger, "ops.checkLive");
+        return makeOutcome(
+          "LIVE_CHECK_PASSED",
+          { installation: ans.installation, shortSamples: ans.shortSamples },
+          ledger,
+          "ops.checkLive",
+        );
       }
 
       const problems: ConfigProblem[] = ans.problems.map((p) => ({
@@ -2118,7 +2123,11 @@ export function createOps(
 
       return makeOutcome(
         "LIVE_CHECK_FOUND_PROBLEMS",
-        { problems: [first, ...problems.slice(1)] as const, installation: ans.installation },
+        {
+          problems: [first, ...problems.slice(1)] as const,
+          installation: ans.installation,
+          shortSamples: ans.shortSamples,
+        },
         ledger,
         "ops.checkLive",
       );

@@ -66,6 +66,74 @@ export interface Page<T> {
 
 export type ValueView = { kind: 'stored'; bytes: number } | { kind: 'erased' };
 
+/** Where a task run is, or how it ended. */
+export type RunStatus =
+  | 'WAITING'
+  | 'WAITS_FOR_PLACE'
+  | 'WAITS_FOR_WORKFLOW_RUN'
+  | 'CLAIMED'
+  | 'RUNNING'
+  | 'CANCELLING'
+  | 'COMPLETED'
+  | 'FAILED'
+  | 'CANCELLED'
+  | 'DEADLINE_PASSED';
+
+/** `DECLARED`: a code of the app. The others are codes of horsies. */
+export type ErrorFamily =
+  | 'DECLARED'
+  | 'OPERATIONAL'
+  | 'CONTRACT'
+  | 'RETRIEVAL'
+  | 'OUTCOME'
+  | 'OTHER';
+
+export interface StatusCount {
+  status: RunStatus;
+  count: number;
+}
+
+/** The counts of the runs that share a task, a queue or a worker. */
+export interface RunGroup {
+  name: string;
+  counts: StatusCount[];
+}
+
+/** The ends in one part of the time of the window. */
+export interface EndsPart {
+  from: Instant;
+  completed: number;
+  failed: number;
+  cancelled: number;
+  deadline_passed: number;
+}
+
+/** The runs that a summary is about. */
+export type RecentWindow =
+  | { kind: 'EMPTY' }
+  | {
+      kind: 'NEWEST';
+      runs: number;
+      /** The window holds as many runs as it can: older runs can exist. */
+      full: boolean;
+      oldest_sent_at: Instant;
+      as_of: Instant;
+    };
+
+/** The newest task runs. Each group of counts leaves its own filter out. */
+export interface RecentTasks {
+  window: RecentWindow;
+  statuses: StatusCount[];
+  errors: { code: string; family: ErrorFamily; count: number }[];
+  tasks: RunGroup[];
+  queues: RunGroup[];
+  workers: RunGroup[];
+  ends: EndsPart[];
+  /** The runs that every filter takes. */
+  matching: number;
+  entries: TaskEntry[];
+}
+
 /** One part of the fleet reading. A part that fails fails alone. */
 export type Part<T> = { kind: 'READ'; value: T } | { kind: 'FAILED' };
 
@@ -413,6 +481,8 @@ export interface Step {
   /** The task of its task run, or the workflow of the run that it started or
    *  signalled. */
   name: string | null;
+  /** The name of the value that a publish step published. */
+  published_name: string | null;
   /** The segment of a durable function that recorded it. */
   segment: number | null;
   turn: StepTurn;
@@ -555,10 +625,68 @@ export interface RunLimit {
   max_open: number;
   when_full: 'WAIT' | 'REFUSE';
   place_reuse_after_seconds: number | null;
-  holders: number;
-  waiters: number;
-  active_keys: number;
+  /** The input field that keys the limit; `null`: no field keys it. */
+  key_field: string | null;
+  /** The keys that hold, cool or wait. */
+  keys_in_use: number;
+  /** The keys whose places are all held or cooling. */
+  full_keys: number;
+  /** The places whose holder may run. */
+  held: number;
+  /** The places that no run may use yet. */
+  cooling: number;
+  waiting: number;
+  /** Whether the counts stopped before the last key in use. */
+  capped: boolean;
 }
+
+/** What a key of a run limit is. */
+export type LimitKeyText =
+  | { kind: 'WHOLE_LIMIT' }
+  | { kind: 'SHOWN'; value: string | number }
+  /** The key is the run that created the limited runs. */
+  | { kind: 'CREATING_RUN' }
+  | {
+      kind: 'NOT_SHOWN';
+      reason: 'NO_RUN_OF_THE_KEY' | 'INPUT_TOO_LARGE' | 'INPUT_NOT_READABLE' | 'VALUE_NOT_IN_INPUT';
+    };
+
+export interface BusyKey {
+  key_digest: string;
+  key: LimitKeyText;
+  held: number;
+  cooling: number;
+  waiting: number;
+  waits_since: Instant | null;
+}
+
+/** The busiest keys of a limit, the longest wait first. */
+export type BusiestKeys =
+  | { kind: 'NO_KEY_IN_USE' }
+  | { kind: 'KEYS'; max_open: number; as_of: Instant; keys: BusyKey[]; more: boolean };
+
+export interface LimitLoadPoint {
+  at: Instant;
+  held: number;
+  cooling: number;
+  waiting: number;
+  /** The most places of the keys that held, cooled or waited. */
+  ceiling: number;
+}
+
+export interface LimitLoad {
+  name: string;
+  runs: number;
+  /** From the due time of a run to its latest claim. */
+  wait: { kind: 'NO_CLAIM' } | { kind: 'MEASURED'; p50_ms: number; p99_ms: number };
+  points: LimitLoadPoint[];
+}
+
+/** The load of every limit over the newest task runs. Workflow runs are not
+ *  in it: they keep no time of their place. */
+export type LimitLoadAnswer =
+  | { kind: 'EMPTY' }
+  | { kind: 'NEWEST'; runs: number; oldest_sent_at: Instant; as_of: Instant; limits: LimitLoad[] };
 
 export interface DataSchedule {
   name: string;

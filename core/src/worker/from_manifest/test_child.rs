@@ -51,6 +51,7 @@ use std::collections::BTreeMap;
 
 pub(super) mod app_relay_bodies;
 pub(super) mod left_call_bodies;
+pub(super) mod lingering_wait_bodies;
 pub(super) mod loss_bodies;
 pub(crate) mod parity_app;
 pub(super) mod relay_bodies;
@@ -165,6 +166,30 @@ pub(super) fn next_boot_still_fails(pid_directory: &Path) -> bool {
     pid_directory.join(BOOT_FAILURE_FLAG).exists()
 }
 
+/// The name of the flag in the pid directory of a core test child that keeps
+/// each later child in its boot.
+const HELD_BOOT_FLAG: &str = "hold-boots";
+
+/// The longest that a held child waits for the end of its worker or of the
+/// hold: longer than each test that holds a boot.
+const HELD_BOOT_BOUND: Duration = Duration::from_secs(120);
+
+/// Keeps each core test child of `pid_directory` that starts from now on in its
+/// boot: it sends no ready frame until the worker ends it.
+pub(super) fn hold_the_later_boots(pid_directory: &Path) {
+    std::fs::write(pid_directory.join(HELD_BOOT_FLAG), b"").expect("write the held boot flag");
+}
+
+/// Waits in the boot of this child while its pid directory holds the flag of
+/// [`hold_the_later_boots`].
+fn wait_while_boots_are_held(arguments: &[OsString]) {
+    let flag = pid_directory_of(arguments).join(HELD_BOOT_FLAG);
+    let started = std::time::Instant::now();
+    while flag.exists() && started.elapsed() < HELD_BOOT_BOUND {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// The name of the flag in the pid directory of a core test child that stops
 /// the host core of the child.
 const HOST_CORE_STOP_FLAG: &str = "host-core-stopped";
@@ -210,6 +235,7 @@ fn the_core_test_child_serves_its_worker_in_child_mode() {
     };
     record_pid(&arguments);
     fail_boot_when_flagged(&arguments);
+    wait_while_boots_are_held(&arguments);
     let _sites = crate::db::statement_sites::watch_in_child(&pid_directory_of(&arguments));
     let program = arguments[0].clone();
     let child_arguments = std::iter::once(program).chain(arguments[at..].iter().cloned());
@@ -278,6 +304,7 @@ fn test_app() -> ChildApp {
     step_bodies::register(&mut database_steps, &mut workflows);
     parity_app::register(&mut registry, &mut database_steps, &mut workflows);
     walk_bodies::register(&mut workflows);
+    lingering_wait_bodies::register(&mut workflows);
     let code = AppCode::new(AppCodeParts {
         tasks: registry,
         database_steps,

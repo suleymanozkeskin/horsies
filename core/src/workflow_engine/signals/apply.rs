@@ -49,9 +49,20 @@ const NEW_SIGNAL_SEQ: i64 = i64::MAX;
 
 static LOOKUP_SIGNAL_NAME: TypedStatement = TypedStatement::new(
     "signals_lookup_signal_name",
-    "SELECT signal_name_id, buffer_limit FROM horsies.horsies_signal_names \
-     WHERE workflow_id = $1 AND name = $2",
-    &[ParameterType::Int4, ParameterType::Text],
+    "SELECT n.signal_name_id, n.buffer_limit, \
+            EXISTS ( \
+                SELECT 1 FROM horsies.horsies_workflow_versions v \
+                WHERE v.workflow_version_id IN ($3, $4) \
+                  AND n.signal_name_id = ANY (v.signal_name_ids) \
+            ) AS is_accepted \
+     FROM horsies.horsies_signal_names n \
+     WHERE n.workflow_id = $1 AND n.name = $2",
+    &[
+        ParameterType::Int4,
+        ParameterType::Text,
+        ParameterType::Int4,
+        ParameterType::Int4,
+    ],
 );
 
 static INSERT_SIGNAL_INBOX_ITEM: TypedStatement = TypedStatement::new(
@@ -111,6 +122,10 @@ pub(crate) enum SignalApplyOutcome {
 struct DeclaredSignalName {
     signal_name_id: i32,
     buffer_limit: u32,
+    /// Whether the version of the run, or the version that a pending move
+    /// names, accepts the signal. Another version of the workflow can declare a
+    /// name that no wait of the run takes.
+    is_accepted: bool,
 }
 
 /// The stored forms of a signal's values and its arrival time.
@@ -169,8 +184,7 @@ pub(crate) async fn apply_signal_locked_in_tx(
             ));
         }
     }
-    let name =
-        lookup_signal_name(tx, log, target.facts.workflow_id, &prepared.name, deadline).await?;
+    let name = lookup_signal_name(tx, log, &target.facts, &prepared.name, deadline).await?;
     if let Some(stored) = probe_dedup_row(tx, log, &target.leaves, prepared, deadline).await? {
         return Ok(SignalApplyOutcome::DedupRowFound {
             stored,
@@ -181,7 +195,7 @@ pub(crate) async fn apply_signal_locked_in_tx(
     if let Some(refusal) = refusal_by_state(run, target.facts.state, target.facts.ended_at)? {
         return Ok(SignalApplyOutcome::Refused(refusal));
     }
-    let Some(name) = name else {
+    let Some(name) = name.filter(|declared| declared.is_accepted) else {
         return Ok(SignalApplyOutcome::Refused(SignalRefusal::NotDeclared));
     };
     let encoded = match encode_signal(tx, log, codec, prepared, &target.facts, deadline).await? {
@@ -280,7 +294,7 @@ fn refusal_by_state(
 async fn lookup_signal_name(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    workflow_id: i32,
+    run: &TargetRunFacts,
     name: &SignalNameKind,
     deadline: WorkDeadline,
 ) -> Result<Option<DeclaredSignalName>, SignalSendError> {
@@ -290,8 +304,10 @@ async fn lookup_signal_name(
     };
     let statement = LOOKUP_SIGNAL_NAME
         .bind()
-        .value(&workflow_id)
+        .value(&run.workflow_id)
         .value(&text)
+        .value(&run.workflow_version_id)
+        .value(&run.wake_version_id)
         .finish();
     let rows = query_in(tx, log, &statement, deadline).await?;
     let Some(row) = first_row(rows) else {
@@ -304,6 +320,7 @@ async fn lookup_signal_name(
             "buffer_limit",
             column::<i32>(&row, &LOOKUP_SIGNAL_NAME, "buffer_limit")?,
         )?,
+        is_accepted: column(&row, &LOOKUP_SIGNAL_NAME, "is_accepted")?,
     }))
 }
 

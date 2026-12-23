@@ -5,6 +5,7 @@
 // an error of the type check in this file.
 
 import type {
+  BusiestKeys,
   ChildExits,
   CommandAnswer,
   DataSchedule,
@@ -13,12 +14,14 @@ import type {
   Fleet,
   Health,
   HistoryEvent,
+  LimitLoadAnswer,
   LimitRunsPage,
   Meta,
   NameList,
   Page,
   PausedQueue,
   Quarantine,
+  RecentTasks,
   RunLimit,
   RunPage,
   ScheduleFire,
@@ -450,23 +453,177 @@ export const runLimitPage = {
       "max_open": 4,
       "when_full": "WAIT",
       "place_reuse_after_seconds": null,
-      "holders": 4,
-      "waiters": 6,
-      "active_keys": 12
+      "key_field": "customer",
+      "keys_in_use": 12,
+      "full_keys": 1,
+      "held": 4,
+      "cooling": 0,
+      "waiting": 6,
+      "capped": false
     },
     {
       "name": "burst",
       "max_open": 10,
       "when_full": "REFUSE",
       "place_reuse_after_seconds": 60.0,
-      "holders": 2,
-      "waiters": 0,
-      "active_keys": 1
+      "key_field": null,
+      "keys_in_use": 1,
+      "full_keys": 0,
+      "held": 1,
+      "cooling": 1,
+      "waiting": 0,
+      "capped": false
     }
   ],
   "next_cursor": "next",
   "has_more": true
 } satisfies Page<RunLimit>;
+
+export const limitKeys = {
+  "kind": "KEYS",
+  "max_open": 2,
+  "as_of": "2026-12-23T04:27:40Z",
+  "keys": [
+    {
+      "key_digest": "0190a3c0-0000-7000-8000-000000000001",
+      "key": {
+        "kind": "SHOWN",
+        "value": "acme"
+      },
+      "held": 1,
+      "cooling": 1,
+      "waiting": 6,
+      "waits_since": "2026-12-23T04:27:10Z"
+    },
+    {
+      "key_digest": "0190a3c0-0000-7000-8000-000000000001",
+      "key": {
+        "kind": "SHOWN",
+        "value": 42
+      },
+      "held": 1,
+      "cooling": 1,
+      "waiting": 6,
+      "waits_since": "2026-12-23T04:27:10Z"
+    },
+    {
+      "key_digest": "0190a3c0-0000-7000-8000-000000000001",
+      "key": {
+        "kind": "WHOLE_LIMIT"
+      },
+      "held": 1,
+      "cooling": 1,
+      "waiting": 0,
+      "waits_since": null
+    },
+    {
+      "key_digest": "0190a3c0-0000-7000-8000-000000000001",
+      "key": {
+        "kind": "CREATING_RUN"
+      },
+      "held": 1,
+      "cooling": 1,
+      "waiting": 0,
+      "waits_since": null
+    },
+    {
+      "key_digest": "0190a3c0-0000-7000-8000-000000000001",
+      "key": {
+        "kind": "NOT_SHOWN",
+        "reason": "NO_RUN_OF_THE_KEY"
+      },
+      "held": 1,
+      "cooling": 1,
+      "waiting": 0,
+      "waits_since": null
+    },
+    {
+      "key_digest": "0190a3c0-0000-7000-8000-000000000001",
+      "key": {
+        "kind": "NOT_SHOWN",
+        "reason": "INPUT_TOO_LARGE"
+      },
+      "held": 1,
+      "cooling": 1,
+      "waiting": 0,
+      "waits_since": null
+    },
+    {
+      "key_digest": "0190a3c0-0000-7000-8000-000000000001",
+      "key": {
+        "kind": "NOT_SHOWN",
+        "reason": "INPUT_NOT_READABLE"
+      },
+      "held": 1,
+      "cooling": 1,
+      "waiting": 0,
+      "waits_since": null
+    },
+    {
+      "key_digest": "0190a3c0-0000-7000-8000-000000000001",
+      "key": {
+        "kind": "NOT_SHOWN",
+        "reason": "VALUE_NOT_IN_INPUT"
+      },
+      "held": 1,
+      "cooling": 1,
+      "waiting": 0,
+      "waits_since": null
+    }
+  ],
+  "more": true
+} satisfies BusiestKeys;
+
+export const noLimitKeys = {
+  "kind": "NO_KEY_IN_USE"
+} satisfies BusiestKeys;
+
+export const limitLoad = {
+  "kind": "NEWEST",
+  "runs": 5000,
+  "oldest_sent_at": "2026-12-23T04:26:40Z",
+  "as_of": "2026-12-23T04:28:40Z",
+  "limits": [
+    {
+      "name": "per_customer",
+      "runs": 40,
+      "wait": {
+        "kind": "MEASURED",
+        "p50_ms": 86,
+        "p99_ms": 31400
+      },
+      "points": [
+        {
+          "at": "2026-12-23T04:26:40Z",
+          "held": 3,
+          "cooling": 1,
+          "waiting": 6,
+          "ceiling": 8
+        }
+      ]
+    },
+    {
+      "name": "burst",
+      "runs": 40,
+      "wait": {
+        "kind": "NO_CLAIM"
+      },
+      "points": [
+        {
+          "at": "2026-12-23T04:26:40Z",
+          "held": 3,
+          "cooling": 1,
+          "waiting": 6,
+          "ceiling": 8
+        }
+      ]
+    }
+  ]
+} satisfies LimitLoadAnswer;
+
+export const noLimitLoad = {
+  "kind": "EMPTY"
+} satisfies LimitLoadAnswer;
 
 export const schedulePage = {
   "entries": [
@@ -509,6 +666,125 @@ export const schedulePage = {
   "next_cursor": "next",
   "has_more": true
 } satisfies Page<DataSchedule>;
+
+export const recentTasks = {
+  "window": {
+    "kind": "NEWEST",
+    "runs": 5000,
+    "full": true,
+    "oldest_sent_at": "2026-12-23T04:26:40Z",
+    "as_of": "2026-12-23T04:28:40Z"
+  },
+  "statuses": [
+    {
+      "status": "WAITS_FOR_PLACE",
+      "count": 2
+    },
+    {
+      "status": "COMPLETED",
+      "count": 8
+    }
+  ],
+  "errors": [
+    {
+      "code": "CARD_DECLINED",
+      "family": "DECLARED",
+      "count": 1
+    }
+  ],
+  "tasks": [
+    {
+      "name": "send_invoice",
+      "counts": [
+        {
+          "status": "COMPLETED",
+          "count": 8
+        },
+        {
+          "status": "FAILED",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "queues": [
+    {
+      "name": "default",
+      "counts": [
+        {
+          "status": "COMPLETED",
+          "count": 8
+        },
+        {
+          "status": "FAILED",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "workers": [
+    {
+      "name": "7",
+      "counts": [
+        {
+          "status": "COMPLETED",
+          "count": 8
+        },
+        {
+          "status": "FAILED",
+          "count": 1
+        }
+      ]
+    }
+  ],
+  "ends": [
+    {
+      "from": "2026-12-23T04:26:40Z",
+      "completed": 8,
+      "failed": 1,
+      "cancelled": 0,
+      "deadline_passed": 0
+    }
+  ],
+  "matching": 11,
+  "entries": [
+    {
+      "task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAACtz-2VA",
+      "retention_class_id": 1,
+      "task_name": "send_invoice",
+      "queue_name": "default",
+      "attempt": 3,
+      "worker_id": 7,
+      "claimed_at": "2026-12-23T04:28:00Z",
+      "began_at": "2026-12-23T04:28:01Z",
+      "error_code": "CARD_DECLINED",
+      "origin": "RERUN",
+      "priority": 50,
+      "max_attempts": 3,
+      "sent_at": "2026-12-23T04:26:40Z",
+      "due_at": "2026-12-23T04:26:40Z",
+      "deadline": null,
+      "state": "ENDED",
+      "end_outcome": "FAILED",
+      "ended_at": "2026-12-23T04:28:10Z",
+      "rerun_of_task_run_id": "tr_AQEBkKPAAABwAIAAAAAAAAAB2c0lIQ"
+    }
+  ]
+} satisfies RecentTasks;
+
+export const noRecentTasks = {
+  "window": {
+    "kind": "EMPTY"
+  },
+  "statuses": [],
+  "errors": [],
+  "tasks": [],
+  "queues": [],
+  "workers": [],
+  "ends": [],
+  "matching": 0,
+  "entries": []
+} satisfies RecentTasks;
 
 export const scheduleFires = {
   "entries": [
@@ -662,6 +938,7 @@ export const quarantinedDurableRun = {
       "kind": "QUEUED_TASK",
       "state": "SUCCEEDED",
       "name": null,
+      "published_name": null,
       "segment": 1,
       "turn": {
         "kind": "ENDED",
@@ -684,6 +961,7 @@ export const quarantinedDurableRun = {
       "kind": "QUEUED_TASK",
       "state": "FAILED",
       "name": null,
+      "published_name": null,
       "segment": 1,
       "turn": {
         "kind": "ENDED",
@@ -706,6 +984,7 @@ export const quarantinedDurableRun = {
       "kind": "SLEEP",
       "state": "SUCCEEDED",
       "name": null,
+      "published_name": null,
       "segment": 1,
       "turn": {
         "kind": "ENDED",
@@ -728,6 +1007,7 @@ export const quarantinedDurableRun = {
       "kind": "CHILD_WORKFLOW",
       "state": "CANCELLED",
       "name": "ship_order",
+      "published_name": null,
       "segment": 1,
       "turn": {
         "kind": "OLDER_THAN_LISTED"
@@ -754,6 +1034,7 @@ export const quarantinedDurableRun = {
       "kind": "WAIT_FOR_FIRST",
       "state": "STARTED",
       "name": null,
+      "published_name": null,
       "segment": 1,
       "turn": {
         "kind": "RUNNING"
@@ -769,6 +1050,29 @@ export const quarantinedDurableRun = {
       "started_at": "2026-12-23T04:26:45Z",
       "ended_at": null,
       "recorded_at": "2026-12-23T04:26:45Z",
+      "remaining_dependencies": null,
+      "error_code": null
+    },
+    {
+      "step_seq": 6,
+      "node_id": null,
+      "kind": "PUBLISHED_VALUE",
+      "state": "SUCCEEDED",
+      "name": null,
+      "published_name": "stage",
+      "segment": 1,
+      "turn": {
+        "kind": "ENDED",
+        "generation": 1
+      },
+      "wait_members": [],
+      "child": null,
+      "task_run_id": null,
+      "child_workflow_run_id": null,
+      "due_at": null,
+      "started_at": "2026-12-23T04:26:46Z",
+      "ended_at": "2026-12-23T04:26:47Z",
+      "recorded_at": "2026-12-23T04:26:46Z",
       "remaining_dependencies": null,
       "error_code": null
     }
@@ -960,6 +1264,7 @@ export const waitingGraphRun = {
       "kind": "SIGNAL_WAIT",
       "state": "STARTED",
       "name": null,
+      "published_name": null,
       "segment": null,
       "turn": {
         "kind": "ENDED",
@@ -982,6 +1287,7 @@ export const waitingGraphRun = {
       "kind": "SLEEP",
       "state": "SUCCEEDED",
       "name": null,
+      "published_name": null,
       "segment": null,
       "turn": {
         "kind": "ENDED",
@@ -1004,6 +1310,7 @@ export const waitingGraphRun = {
       "kind": "QUEUED_TASK",
       "state": "PENDING",
       "name": null,
+      "published_name": null,
       "segment": null,
       "turn": {
         "kind": "ENDED",
@@ -1026,6 +1333,7 @@ export const waitingGraphRun = {
       "kind": "CHILD_WORKFLOW",
       "state": "STARTED",
       "name": null,
+      "published_name": null,
       "segment": null,
       "turn": {
         "kind": "ENDED",
@@ -1048,6 +1356,7 @@ export const waitingGraphRun = {
       "kind": "JOIN",
       "state": "PENDING",
       "name": null,
+      "published_name": null,
       "segment": null,
       "turn": {
         "kind": "ENDED",
@@ -1219,6 +1528,7 @@ export const failedRun = {
       "kind": "WAIT_FOR_FIRST",
       "state": "SUCCEEDED",
       "name": null,
+      "published_name": null,
       "segment": 1,
       "turn": {
         "kind": "ENDED",
@@ -1241,6 +1551,7 @@ export const failedRun = {
       "kind": "QUEUED_TASK",
       "state": "FAILED",
       "name": null,
+      "published_name": null,
       "segment": 1,
       "turn": {
         "kind": "ENDED",

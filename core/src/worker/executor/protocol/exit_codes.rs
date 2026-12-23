@@ -6,8 +6,10 @@
 //! them. Code 82 is kept for the worker process too.
 
 /// The parent is gone: the socket reached EOF, or the parent-death check
-/// found another parent. A live parent observing exit 71 treats it as a
-/// critical protocol/OS defect.
+/// found another parent. A parent that lives can see this code too: a body that
+/// closes every descriptor of its process closes the socket of the child. The
+/// slot then treats the exit as any other death of the child, and boots a new
+/// one; it is no reason to stop the worker.
 pub const PARENT_GONE_EXIT_CODE: i32 = 71;
 /// The parent sent a frame over the bounds, or a malformed frame.
 pub const BAD_PARENT_FRAME_EXIT_CODE: i32 = 72;

@@ -808,7 +808,7 @@ meta, values = wo.encode_read_history(
 answered, ans_meta, ans_values = await self._core.run_wire_async(meta, values)
 return decode_history_reply(answered, ans_meta, ans_values)'''
 APP_BODIES[(_H, 'serve')] = '''\
-from horsies._app import decode_serve_outcome
+from horsies._app import decode_serve_outcome, end_of_serve
 from horsies._outcomes import Err as _Err
 from horsies.core.worker.child_entry import enter_serve_async, the_one_serve_of_this_process
 
@@ -827,7 +827,7 @@ with the_one_serve_of_this_process():
         except (NotImplementedError, ValueError, RuntimeError):
             pass
     try:
-        raw = await self._core.serve_async(stop_signal)
+        raw = await end_of_serve(self._core.serve_async(stop_signal), stop_signal)
     finally:
         for sig in installed:
             try:

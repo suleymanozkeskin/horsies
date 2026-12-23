@@ -9,8 +9,8 @@
 //! on the declared one when the run is about to end.
 //!
 //! The code-16 record stays the run's last record, so any worker that claims
-//! the run next starts it alone in a fresh isolated child. A setup with no
-//! isolated capacity leaves the run waiting on its `ISOLATED` route:
+//! the run next starts it alone in a fresh isolated child, which a worker with
+//! shared children only starts on demand:
 //! isolation is never traded for progress.
 
 #![deny(
@@ -30,7 +30,7 @@ use super::child_exits::Dispatched;
 use super::freed_seats::LeftOfRun;
 use super::wake_ups::{
     after_settled, count_release, count_steps_of_end, forget_settled, log_left_to_the_reaper,
-    record_of, settle_end, WakeUpDispatch,
+    record_of, settle_end, withdraw_version_of, WakeUpDispatch,
 };
 use crate::broker::claims::ClaimedWakeUp;
 use crate::worker::cancel_router::WakeUpFenceKey;
@@ -200,11 +200,17 @@ async fn settle_confirmation(
     let begun = cell.lock().unwrap_or_else(PoisonError::into_inner).take();
     match (end, begun) {
         (WakeUpEnd::NotBegun, _) => {
-            forget_settled(&dispatch, run, LeftOfRun::MaybeADueEntry);
+            forget_settled(&dispatch, run, LeftOfRun::MaybeADueWakeUp);
         }
         (WakeUpEnd::NotDispatched(cause), _begun_or_not) => {
             release_unreached(&dispatch, &confirmation, cause).await;
-            forget_settled(&dispatch, run, LeftOfRun::MaybeADueEntry);
+            forget_settled(&dispatch, run, LeftOfRun::MaybeADueWakeUp);
+        }
+        (WakeUpEnd::CodeMissing, Some(begun)) => {
+            withdraw_version_of(&dispatch, &begun);
+            let cause = NotRunCause::NoChildOfItsKind;
+            release_unreached(&dispatch, &confirmation, cause).await;
+            forget_settled(&dispatch, run, LeftOfRun::MaybeADueWakeUp);
         }
         (end, Some(begun)) => {
             dispatch
@@ -226,6 +232,7 @@ async fn settle_confirmation(
         (
             end @ (WakeUpEnd::Ended(_)
             | WakeUpEnd::EndNotWritten(_)
+            | WakeUpEnd::CodeMissing
             | WakeUpEnd::LostWithChild(_)
             | WakeUpEnd::EndUnknown { .. }),
             None,

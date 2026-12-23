@@ -146,7 +146,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
 
         await wait_until(cooling_off, bound=STEP_BOUND, what='A and B asleep in their cool-off')
         a_wake_ups = inv.events_of(await inv.history(app, runs['A']), horsies.WakeUpEndedEvent)
-        assert a_wake_ups and a_wake_ups[-1].ended_how is horsies.WakeUpEndCode.SUSPENDED, a_wake_ups
+        assert a_wake_ups and a_wake_ups[-1].ended_how is horsies.WakeUpEndCode.RE_ARMED, a_wake_ups
         assert a_wake_ups[-1].ended_at <= datetime.now(timezone.utc), a_wake_ups[-1]
         killed_pids = {p.pid for p in first.descendants()} | {first.pid}
         kill_time = datetime.now(timezone.utc)
@@ -226,7 +226,7 @@ async def test_dur_01_orders_pay_cool_off_and_ship_through_a_kill_with_compensat
         assert cause.reason.code is horsies.BuiltInCode.ATTEMPT_LOST_WITH_WORKER, cause
         lost_wake_ups = {order_id: await inv.check_lost_wake_ups(app, run, killed_worker, require_loss=False) for order_id, run in runs.items()}
         assert lost_wake_ups['A'] == 0, (
-            f"A's wake-up ended SUSPENDED before the kill (no seat held), so no wake-up of A reads WORKER_LOST: {lost_wake_ups}"
+            f"A's wake-up ended RE_ARMED before the kill (no seat held), so no wake-up of A reads WORKER_LOST: {lost_wake_ups}"
         )
 
         # A: reserve attempt 1 ended by the declared error INVENTORY_BUSY, attempt 2 completed.

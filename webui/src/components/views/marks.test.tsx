@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -6,26 +6,22 @@ import {
   attemptKey,
   attemptMarkName,
   attemptWords,
-  childCounts,
-  OCCUPANCY_KEY,
-  Occupancy,
-  occupancyModel,
-  SEAT_KEY,
-  seatSegments,
   SegmentBar,
   STEP_MARKS,
-  stepKey,
-  StepStrip,
+  type Segment,
 } from '@/components/views/marks';
-import type { RunToOpen } from '@/components/views/run-trail';
 import { markStyle } from '@/components/views/shared';
-import { taskDetail, workers, workflowDetail } from '@/test/fixtures';
-import { quarantinedDurableRun, runningTask, waitingGraphRun, workerFacts } from '@/test/server-views';
+import { StepMark } from '@/components/views/state-mark';
+import { taskDetail } from '@/test/fixtures';
+import { runningTask } from '@/test/server-views';
 import { STEP_STATES } from '@/types/server-codes';
+
+const shares = (...parts: number[]): Segment[] =>
+  parts.map((share, place) => ({ label: `part ${place}`, share, color: 'var(--info)', hint: 'a part' }));
 
 describe('the bar of shares', () => {
   it('gives each segment its share of the whole bar', () => {
-    render(<SegmentBar segments={seatSegments({ isolated: 2, shared_async: 4, shared_thread: 1, down: 1 })} label="Seats" />);
+    render(<SegmentBar segments={shares(0.25, 0.5, 0.125, 0.125)} label="Seats" />);
     // The items of the flex row are the children of the bar: a width on
     // anything below them does not size them.
     const items = [...screen.getByRole('img', { name: 'Seats' }).children] as HTMLElement[];
@@ -33,69 +29,8 @@ describe('the bar of shares', () => {
   });
 
   it('draws no segment for a share of zero', () => {
-    render(<SegmentBar segments={seatSegments({ isolated: 1, shared_async: 0, shared_thread: 0, down: 1 })} label="Seats" />);
+    render(<SegmentBar segments={shares(0.5, 0, 0, 0.5)} label="Seats" />);
     expect(screen.getByRole('img', { name: 'Seats' }).children).toHaveLength(2);
-  });
-});
-
-describe('the occupancy of a run limit', () => {
-  it('splits the places into held and free', () => {
-    const model = occupancyModel(10, 4, 0);
-    expect(model.segments.map(s => [s.label, s.share])).toEqual([
-      ['held', 0.4],
-      ['free', 0.6],
-    ]);
-    expect(model.full).toBe(false);
-  });
-
-  it('is full when every place is held, and never draws more than its places', () => {
-    const model = occupancyModel(4, 9, 3);
-    expect(model.full).toBe(true);
-    expect(model.segments[0]?.share).toBe(1);
-    expect(model.segments[1]?.share).toBe(0);
-    expect(model.waiters).toBe(3);
-  });
-
-  it('draws the waiters as a count with its own hint', () => {
-    render(<Occupancy maxOpen={4} holders={4} waiters={6} />);
-    expect(screen.getByText('4/4')).toBeTruthy();
-    expect(screen.getByText('6 waiting')).toBeTruthy();
-    expect(screen.getByRole('img', { name: '4 of 4 places held, 6 waiting' })).toBeTruthy();
-  });
-
-  it('has a key entry for each mark that it draws', () => {
-    const labels = OCCUPANCY_KEY.map(item => item.label);
-    expect(labels).toEqual(['held place', 'free place', 'waiting']);
-  });
-});
-
-describe('the seats of a worker', () => {
-  it('takes each share from the total of the seats', () => {
-    const segments = seatSegments({ isolated: 2, shared_async: 4, shared_thread: 0, down: 2 });
-    expect(segments.map(s => [s.label, s.share])).toEqual([
-      ['isolated', 0.25],
-      ['shared async', 0.5],
-      ['shared thread', 0],
-      ['down', 0.25],
-    ]);
-  });
-
-  it('has no share when the worker has no seat', () => {
-    const segments = seatSegments({ isolated: 0, shared_async: 0, shared_thread: 0, down: 0 });
-    expect(segments.every(s => s.share === 0)).toBe(true);
-  });
-
-  it('has a key entry of the same color for each segment', () => {
-    const colors = seatSegments({ isolated: 1, shared_async: 1, shared_thread: 1, down: 1 }).map(s => s.color);
-    expect(SEAT_KEY.map(item => item.color)).toEqual(colors);
-  });
-
-  it('counts the child processes by state', () => {
-    const snapshot = workers[0]?.snapshot;
-    expect(snapshot).not.toBeNull();
-    expect(childCounts(snapshot?.children ?? [])).toEqual({ SERVING: 1, CLOSING: 0, DRAINING: 1, KILLED: 0 });
-    const served = workerFacts.workers.flatMap(worker => worker.snapshot?.children ?? []);
-    expect(childCounts(served)).toEqual({ SERVING: 1, CLOSING: 1, DRAINING: 1, KILLED: 1 });
   });
 });
 
@@ -105,31 +40,10 @@ describe('the steps of a run', () => {
     expect(new Set(looks).size).toBe(STEP_STATES.length);
   });
 
-  it('draws one cell per step, with its state', () => {
-    render(<StepStrip steps={workflowDetail.steps} onOpen={() => undefined} />);
-    const strip = screen.getByRole('list', { name: '2 steps' });
-    const cells = within(strip).getAllByRole('listitem');
-    expect(cells.map(cell => cell.dataset['state'])).toEqual(['SUCCEEDED', 'STARTED']);
-  });
-
-  it('opens the run of a step that works through one, and only of such a step', () => {
-    const opened: RunToOpen[] = [];
-    render(<StepStrip steps={quarantinedDurableRun.steps} onOpen={run => opened.push(run)} />);
-    const links = screen.getAllByRole('link');
-    expect(links.map(link => link.getAttribute('aria-label'))).toEqual([
-      'step 1: queued task, succeeded, open its run',
-      'step 2: queued task, failed, error CLAIM_REJECTED, open its run',
-      'step 4: child workflow, cancelled, open its run',
-    ]);
-    fireEvent.click(links[1]!);
-    expect(opened).toEqual([
-      { kind: 'TASK_RUN', runId: quarantinedDurableRun.steps[1]?.task_run_id, label: 'step 2' },
-    ]);
-  });
-
-  it('has a key entry for each state that the steps have, and for no other', () => {
-    expect(stepKey(workflowDetail.steps).map(item => item.label)).toEqual(['started', 'succeeded']);
-    expect(stepKey(waitingGraphRun.steps).map(item => item.label)).toEqual(['pending', 'started', 'succeeded']);
+  it('gives each state a sign of its own, so that no state is a colour alone', () => {
+    render(STEP_STATES.map(state => <StepMark key={state} state={state} />));
+    const signs = STEP_STATES.map(state => screen.getByRole('img', { name: STEP_MARKS[state].label }));
+    expect(new Set(signs.map(sign => sign.innerHTML)).size).toBe(STEP_STATES.length);
   });
 });
 

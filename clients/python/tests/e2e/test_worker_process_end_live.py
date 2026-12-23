@@ -95,10 +95,6 @@ async def test_the_output_and_the_atexit_handler_that_a_body_leaves_are_not_lost
 
 @pytest.mark.e2e
 @pytest.mark.asyncio
-@pytest.mark.xfail(
-    strict=True,
-    reason='a cancelled `await app.serve()` raises at once, so the program ends while the worker still drains and the running attempt is cut',
-)
 async def test_a_cancelled_serve_ends_only_after_the_running_attempt_ended_and_the_worker_stopped(
     db_url: str, tmp_path: pathlib.Path
 ) -> None:

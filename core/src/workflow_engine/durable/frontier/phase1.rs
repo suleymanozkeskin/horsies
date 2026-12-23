@@ -26,12 +26,13 @@
 use super::after_phase1::EndAfterPhase1;
 use super::cancel_causes::causes_of_cancelled_steps_in;
 use super::inbox_slice::{InboxRest, InboxSlice, WaitInbox};
+use super::kept_front::{ended_through, KeptFront};
 use super::*;
-use crate::catalog::{CancelCause, DeadlineCause};
+use crate::catalog::{CancelCause, DeadlineCause, PauseReason};
 use crate::db::Row;
 use crate::workflow_engine::args_merge::encode_plain_null_bytes;
 use crate::workflow_engine::child_cascade::{
-    keep_carried_items_in, write_change_by_parent_in, ChangeByParent,
+    is_pause_of_the_parent, keep_carried_items_in, write_change_by_parent_in, ChangeByParent,
 };
 use crate::workflow_engine::child_failure::{
     child_ended_with_its_parent, child_run_failure_in, ChildRunFailure, EndedChild,
@@ -82,6 +83,8 @@ pub(super) struct Phase1Output {
     /// hooks; the hooks of those that phase 1 ended start before its commit.
     pub(super) step_hooks: StepHookPlan,
     pub(super) open_with_work: BTreeSet<i32>,
+    /// The last step before the first one that was open when phase 1 read the steps.
+    pub(super) ended_through: i32,
     /// The time that phase 1 read under the run lock: the time of every row of
     /// its transaction, the started hooks too.
     pub(super) reconciled_at: DateTime<Utc>,
@@ -96,6 +99,10 @@ pub(super) struct Phase1Input<'a> {
     pub(super) begun: &'a BegunWakeUp,
     /// What the wake-up read for the open wait before this transaction.
     pub(super) look: &'a EarlyLook,
+    /// The step limit of a segment that this build declares.
+    pub(super) declared_step_limit: i16,
+    /// The ended steps that an earlier turn of the wake-up read.
+    pub(super) kept_front: &'a KeptFront,
     pub(super) deadline: WorkDeadline,
 }
 
@@ -106,6 +113,8 @@ struct Phase1Context<'a> {
     leaves: &'a LeafNames,
     begun: &'a BegunWakeUp,
     look: &'a EarlyLook,
+    declared_step_limit: i16,
+    kept_front: &'a KeptFront,
     deadline: WorkDeadline,
     db_now: DateTime<Utc>,
 }
@@ -142,6 +151,7 @@ struct Phase1Loaded {
     db_now: DateTime<Utc>,
     step_hooks: StepHookPlan,
     open_with_work: BTreeSet<i32>,
+    ended_through: i32,
 }
 
 /// The load of phase 1: its facts, or the end of phase 1.
@@ -188,6 +198,8 @@ pub(super) async fn phase1_reconcile_in_tx(
         leaves: input.leaves,
         begun: input.begun,
         look: input.look,
+        declared_step_limit: input.declared_step_limit,
+        kept_front: input.kept_front,
         deadline: input.deadline,
         db_now: loaded.db_now,
     };
@@ -210,7 +222,7 @@ pub(super) async fn phase1_reconcile_in_tx(
     write_run_counters(tx, &cx, &loaded.state).await?;
     let after = match end_with_no_body(&cx, &loaded.state, &inbox, not_storable)? {
         Some(end) => AfterPhase1::Ends(end),
-        None => AfterPhase1::RunsTheBody(read_body_journal_in(tx, &cx, &loaded.state).await?),
+        None => AfterPhase1::RunsTheBody(read_body_journal_in(tx, &cx, &mut loaded.state).await?),
     };
     Ok(output_of(&cx, *loaded, after))
 }
@@ -360,6 +372,7 @@ async fn load_phase1(
     };
     let (steps, open_with_work, step_hooks) =
         load_steps_and_hook_plan(tx, input, &run, own_location).await?;
+    let ended_through = ended_through(run.segment_first_seq, &steps);
     Ok(Phase1Load::Loaded(Box::new(Phase1Loaded {
         state: Phase1State {
             run,
@@ -377,6 +390,7 @@ async fn load_phase1(
         db_now,
         step_hooks,
         open_with_work,
+        ended_through,
     })))
 }
 
@@ -393,20 +407,23 @@ async fn load_steps_and_hook_plan(
         log,
         leaves,
         begun,
+        kept_front,
         deadline,
         ..
     } = *input;
-    // Load ONLY active-segment steps (`step_seq > segment_first_seq`) -> O(segment)!
-    let steps = load_active_segment_steps_in(
+    // Only the steps of the active segment, and of these only the ones after the ended
+    // front that an earlier turn of this wake-up read.
+    let later = load_active_segment_steps_in(
         tx,
         log,
         &leaves.steps_leaf,
         begun.workflow_run_id,
         begun.retention_class_id,
-        run.segment_first_seq,
+        kept_front.through(run.segment_first_seq),
         deadline,
     )
     .await?;
+    let steps = kept_front.steps_with(run.segment_first_seq, later);
     let open_with_work = open_steps_with_work(&steps);
     let step_hooks = read_step_hook_plan_in(
         tx,
@@ -498,34 +515,80 @@ async fn recover_lost_inline_steps(
         .map(|wake_up_generation| QuarantineDetail::WakeUpEndNotRecorded { wake_up_generation }))
 }
 
-/// Reads the stored facts that the replay of the body needs beside the steps.
+/// Reads the stored facts that the replay of the body needs beside the steps. An
+/// empty segment has none; the first body of a segment stores the step limit of
+/// the segment in their place.
 ///
 /// Errors: a statement failed, or a cancelled step has no cause.
 async fn read_body_journal_in(
     tx: &mut Transaction<'_>,
     cx: &Phase1Context<'_>,
-    state: &Phase1State,
+    state: &mut Phase1State,
 ) -> Result<BodyJournal, BrokerError> {
+    if state.steps.is_empty() {
+        if state.run.segment_step_limit.is_none() {
+            store_segment_step_limit_in(tx, cx).await?;
+            state.run.segment_step_limit = Some(cx.declared_step_limit);
+        }
+        return Ok(BodyJournal {
+            outcomes: Vec::new(),
+            cancelled_step_causes: HashMap::new(),
+        });
+    }
     let run = WorkflowRunLocation {
         workflow_run_id: cx.begun.workflow_run_id,
         retention_class_id: cx.begun.retention_class_id,
     };
-    let outcomes = load_active_segment_outcomes_in(
+    let first_seq = state.run.segment_first_seq;
+    let later = load_active_segment_outcomes_in(
         tx,
         cx.log,
-        &cx.leaves.outcomes_leaf,
+        cx.leaves,
         run.workflow_run_id,
         run.retention_class_id,
-        state.run.segment_first_seq,
+        cx.kept_front.through(first_seq),
         cx.deadline,
     )
     .await?;
+    let outcomes = cx.kept_front.outcomes_with(first_seq, later);
     let cancelled_step_causes =
         causes_of_cancelled_steps_in(tx, cx.log, run, &state.steps, cx.deadline).await?;
     Ok(BodyJournal {
         outcomes,
         cancelled_step_causes,
     })
+}
+
+/// Stores the declared step limit as the one of the active segment. The caller
+/// holds the row of the run.
+async fn store_segment_step_limit_in(
+    tx: &mut Transaction<'_>,
+    cx: &Phase1Context<'_>,
+) -> Result<(), BrokerError> {
+    let sql = format!(
+        "UPDATE horsies.{} SET segment_step_limit = $3 \
+         WHERE id = $1 AND retention_class_id = $2",
+        cx.leaves.run_leaf
+    );
+    execute_unnamed_in(
+        tx,
+        cx.log,
+        "durable_phase1_store_segment_step_limit",
+        &sql,
+        &[
+            ParameterType::Uuid,
+            ParameterType::Int2,
+            ParameterType::Int2,
+        ],
+        &[
+            &cx.begun.workflow_run_id,
+            &cx.begun.retention_class_id,
+            &cx.declared_step_limit,
+        ],
+        cx.deadline,
+    )
+    .await?;
+    Ok(())
 }
 
 /// The output of phase 1, after which the wake-up goes on as `after` says. Pure.
@@ -536,6 +599,7 @@ fn output_of(cx: &Phase1Context<'_>, loaded: Phase1Loaded, after: AfterPhase1) -
         stored_value_limit,
         step_hooks,
         open_with_work,
+        ended_through,
         ..
     } = loaded;
     Phase1Result::Ready(Box::new(Phase1Output {
@@ -549,6 +613,7 @@ fn output_of(cx: &Phase1Context<'_>, loaded: Phase1Loaded, after: AfterPhase1) -
         phase1_steps_recorded: state.phase1_steps_recorded,
         step_hooks,
         open_with_work,
+        ended_through,
         reconciled_at: cx.db_now,
     }))
 }
@@ -1077,13 +1142,13 @@ async fn apply_command(
             pause_run_by_parent(tx, cx, state).await?;
             pass_on_to_started_children(cx, state, item, ChildCommand::Pause)?;
         }
-        Some(7) if state.run.state == 2 => {
+        Some(7) if state.run.state == 2 && is_pause_of_the_parent(state.run.pause_reason) => {
             resume_run_by_parent(tx, cx, state).await?;
             pass_on_to_started_children(cx, state, item, ChildCommand::Resume)?;
         }
         Some(3) | Some(5) => enter_ending_by_command(tx, cx, state, item).await?,
         // A pause, a resume, an unblock or a parent's cascade that the run's
-        // state does not take, and a pending version move (6), change nothing
+        // state does not take, a parent's resume of a run that another command paused, and a pending version move (6), change nothing
         // here.
         Some(1 | 2 | 4 | 6 | 7 | 8) => {}
         Some(_) | None => return Err(inbox_shape_defect(cx, item, "has no command 1 to 8")),
@@ -1201,6 +1266,7 @@ async fn pause_run_by_parent(
 ) -> Result<(), BrokerError> {
     change_state_by_parent(tx, cx, state, ChangeByParent::Pause).await?;
     state.run.state = 2;
+    state.run.pause_reason = Some(PauseReason::Parent.to_db_code());
     park_waiting_step_tasks(tx, cx).await
 }
 
@@ -1213,6 +1279,7 @@ async fn resume_run_by_parent(
 ) -> Result<(), BrokerError> {
     change_state_by_parent(tx, cx, state, ChangeByParent::Resume).await?;
     state.run.state = 1;
+    state.run.pause_reason = None;
     unpark_waiting_step_tasks(tx, cx, state).await
 }
 

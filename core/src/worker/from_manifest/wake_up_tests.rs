@@ -362,6 +362,61 @@ async fn a_child_that_dies_during_a_wake_up_is_settled_once_and_the_next_wake_up
     database.drop().await;
 }
 
+/// The durable function that the definitions of the worker have and that the
+/// core test child has no body of: what a child sees that starts after a deploy
+/// in place took a version away.
+const FLOW_WITH_NO_CODE: &str = "app.flows.not_in_the_child";
+
+/// A wake-up of a version whose code the child does not have goes back one time
+/// and blames nobody: the worker takes no more wake-ups of the version, writes no
+/// record, keeps the child, and runs its other workflows.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_wake_up_of_a_version_with_no_code_in_the_child_goes_back_and_blames_nobody() {
+    let database = TestDatabase::create_empty().await;
+    let pid_directory = TestDir::new();
+    let command = core_test_child_command(pid_directory.path());
+    let manifest = parsed(&worker_document_on(database.url(), &command));
+    let mut definitions = durable_definitions();
+    definitions.workflows.push(WorkflowDeclaration {
+        name: FLOW_WITH_NO_CODE.to_owned(),
+        form: WorkflowForm::DurableFunction,
+        signals: Vec::new(),
+        published_value_names: Vec::new(),
+    });
+    definitions
+        .workflow_versions
+        .push(durable_version(FLOW_WITH_NO_CODE));
+    let worker = RunningWorker::start(manifest, definitions);
+    let class = workflow_class(&database).await;
+    let pool = session_core_pool_for_test_url(database.url(), 2);
+
+    let left = start_when_open(&pool, FLOW_WITH_NO_CODE, class, b"{}").await;
+    // The worker takes the older wake-up first; its counts at the end say what became of it.
+    let other = start_when_open(&pool, DURABLE_FLOW, class, b"{}").await;
+    let ended = ended_workflow_run(&pool, other).await;
+
+    assert_eq!(ended.run.state, WorkflowRunState::Completed);
+    assert_eq!(wake_up_records(&database, left).await, Vec::new());
+    let read = read_workflow_run(&pool, StatementLog::Off, left, None, None)
+        .await
+        .expect("read the run");
+    let WorkflowReadOutcome::Found(detail) = read else {
+        panic!("the run is kept: {read:?}");
+    };
+    assert_eq!(detail.run.end_kind, None);
+    pool.close();
+
+    let stopped = worker.stop().await;
+    assert_stopped_clean(&stopped);
+    let released_once = UnhostedWakeUps {
+        release_applied: 1,
+        ..UnhostedWakeUps::default()
+    };
+    assert_eq!(stopped.wake_ups, released_once, "the worker took it once");
+    let _children = assert_nothing_left(pid_directory.path(), &database).await;
+    database.drop().await;
+}
+
 /// The trigger of the test below: the first insert of a wake-up record of a run
 /// that ended (seat end code 4) raises, every later one passes. A sequence
 /// counts across the rolled-back transaction. The test objects are in `public`,

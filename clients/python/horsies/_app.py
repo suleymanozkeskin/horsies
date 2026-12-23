@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -233,8 +234,9 @@ _DEFAULT_CLUSTER._site = None
 @final
 class WorkflowPolicy:
     """Workflow execution policy for a worker. `wake_up_crash_limit` (required): consecutive attributed wake-up crashes
-    before quarantine. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
-    flush cadence); `linger` 2 s (idle wait for quick completions before releasing seat; slice + linger < time limit).
+    before quarantine. It also limits the wake-ups in a row of a run whose statement the database refuses. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
+    flush cadence); `linger` 2 s (how long a wake-up keeps its seat for a
+    task step, a child run or a signal; a due run or task that finds no free seat takes it at once; slice + linger < time limit).
     Bounds: `wake_up_crash_limit` 1 to 1,000 (also in `TestRuntime`); `wake_up_time_limit` 1 s to 1 h; `wake_up_time_slice` 1 s to 10 min; `linger` 0 to 60 s.
     """
 
@@ -263,8 +265,8 @@ class SharedAsyncProcesses:
     """Shared child processes running `async def` bodies on async seats. `count`, `seats_per_process`, and
     `max_drain_time` are required. If a shared child process dies without a known culprit, each attempt that was running
     in it ends `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS` (in `PROCESS_LOSS_CODES`). It runs again only if its retry policy
-    lists that code; the retry runs alone in an isolated child process, so a worker with `IsolatedProcesses` must serve
-    its queue. Bounds: `count` 1 to 1,024; `seats_per_process` 1 to 1,000.
+    lists that code; the retry runs alone in an isolated child process. A worker with no `IsolatedProcesses` starts one
+    for it, in the place of one shared seat. Bounds: `count` 1 to 1,024; `seats_per_process` 1 to 1,000.
     """
 
     __slots__ = (
@@ -278,7 +280,7 @@ class SharedAsyncProcesses:
     _count: int
     _seats_per_process: int
     _max_drain_time: timedelta
-    _database_step_connections: int
+    _database_step_connections: int | None
     _recycle_after_count: int | None
     _recycle_above_memory_bytes: int | None
 
@@ -288,11 +290,13 @@ class SharedAsyncProcesses:
         count: int,
         seats_per_process: int,
         max_drain_time: timedelta,
-        database_step_connections: int = 0,
+        database_step_connections: int | None = None,
         recycle_after_count: int | None = None,
         recycle_above_memory_bytes: int | None = None,
     ) -> None:
-        """`database_step_connections`: connections per child for database steps (0 disables). `recycle_*`: recycle child after count or memory threshold.
+        """`database_step_connections`: connections per child for database steps. Not set: as many as the pool of the
+        wake-ups has, when a workflow of the mode of the group runs a database step. 0 disables database steps: the
+        check refuses such a workflow. `recycle_*`: recycle child after count or memory threshold.
         """
         self._count = count
         self._seats_per_process = seats_per_process
@@ -318,7 +322,7 @@ class SharedThreadProcesses:
     _count: int
     _seats_per_process: int
     _max_drain_time: timedelta
-    _database_step_connections: int
+    _database_step_connections: int | None
     _recycle_after_count: int | None
     _recycle_above_memory_bytes: int | None
 
@@ -328,7 +332,7 @@ class SharedThreadProcesses:
         count: int,
         seats_per_process: int,
         max_drain_time: timedelta,
-        database_step_connections: int = 0,
+        database_step_connections: int | None = None,
         recycle_after_count: int | None = None,
         recycle_above_memory_bytes: int | None = None,
     ) -> None:
@@ -1134,6 +1138,21 @@ class ReplayReport:
     could_not_test: tuple[ReplayCouldNotTestGroup, ...]
 
 
+@final
+@dataclass(frozen=True)
+class ShortSample:
+    """A sample of stored values that the live check could not fill: it stopped the read of the table at its time bound,
+    before the oldest row. It judged the newest values only.
+
+    `values_of` names a task, a workflow version, a step, or the value codec. `judged` of `wanted` values were judged,
+    after `rows_read` rows of the table."""
+
+    values_of: str
+    judged: int
+    wanted: int
+    rows_read: int
+
+
 class WorkerStopCause(Enum):
     STOP_SIGNAL = 'STOP_SIGNAL'
     DRAIN_REQUEST = 'DRAIN_REQUEST'
@@ -1144,6 +1163,26 @@ class WorkerStopCause(Enum):
 class WorkerStopped:
     cause: WorkerStopCause
     stopped_at: datetime
+
+
+async def end_of_serve(ended: asyncio.Future[dict[str, object]], stop_signal: _core.CoreStopSignal) -> dict[str, object]:
+    """The answer of the running worker `ended`. A cancel of this wait is a stop request: the worker drains first, in the
+    bounds of its stop, and the cancel goes on after it.
+
+    Raises:
+        asyncio.CancelledError: the caller was cancelled, and the worker ended.
+    """
+    cancelled: asyncio.CancelledError | None = None
+    while not ended.done():
+        try:
+            await asyncio.wait({ended})
+        except asyncio.CancelledError as error:
+            stop_signal.trigger()
+            cancelled = error
+    answer = ended.result()
+    if cancelled is not None:
+        raise cancelled
+    return answer
 
 
 # SAFETY: `raw` is the answer dict of the native serve call; the function reads only the keys the core sets for `ok`.

@@ -59,7 +59,7 @@ fn written(kind: OutputChunkKind) -> (i32, chrono::DateTime<Utc>, i64, OutputChu
 }
 
 #[test]
-fn an_appended_chunk_and_a_chunk_found_at_its_number_are_both_success() {
+fn an_appended_chunk_is_success() {
     let (seq, written_at, bytes_through, kind) = written(OutputChunkKind::Chunk);
     let appended = AppendOutputOutcome::Appended {
         seq,
@@ -67,27 +67,7 @@ fn an_appended_chunk_and_a_chunk_found_at_its_number_are_both_success() {
         bytes_through,
         kind,
     };
-    let already = AppendOutputOutcome::AlreadyWritten {
-        seq,
-        written_at,
-        bytes_through,
-        kind,
-    };
     assert!(output_answer(appended, CallName::WriteOutput).is_ok());
-    assert!(output_answer(already, CallName::WriteOutput).is_ok());
-}
-
-#[test]
-fn an_end_marker_in_the_slot_of_the_chunk_is_output_after_limit() {
-    let (seq, written_at, bytes_through, kind) = written(OutputChunkKind::EndMarker);
-    let already = AppendOutputOutcome::AlreadyWritten {
-        seq,
-        written_at,
-        bytes_through,
-        kind,
-    };
-    let failure = output_answer(already, CallName::WriteOutput).expect_err("the output ended");
-    assert_eq!(refused_kind(failure), RefusalKind::OutputAfterLimit);
 }
 
 #[test]
@@ -124,16 +104,6 @@ fn a_fence_that_holds_no_attempt_is_a_lost_claim() {
     let failure =
         publish_answer(PublishTaskValueOutcome::AttemptNotRunning).expect_err("no attempt runs");
     assert_eq!(refused_kind(failure), RefusalKind::AttemptLostClaim);
-}
-
-#[test]
-fn a_gap_in_the_chunk_numbers_is_the_defect_of_the_gap() {
-    let failure =
-        output_answer(AppendOutputOutcome::SequenceGap, CallName::WriteOutput).expect_err("a gap");
-    assert_eq!(
-        defect_cause(failure),
-        contract(ContractDefect::OutputSequenceGap)
-    );
 }
 
 #[test]
@@ -183,7 +153,6 @@ fn a_failed_codec_of_a_chunk_is_a_deploy_refusal_of_the_codec() {
 fn an_argument_that_the_types_of_a_chunk_make_impossible_is_a_defect() {
     for error in [
         OutputChunkError::EmptyChunk,
-        OutputChunkError::InvalidSequence { seq: 0 },
         OutputChunkError::InvalidAttempt { attempt: 0 },
     ] {
         assert_eq!(

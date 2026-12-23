@@ -110,6 +110,38 @@ pub(super) async fn until_closed<A>(
     }
 }
 
+/// The three members of [`CoreOperation`](crate::operations::CoreOperation) of
+/// an outside wait with a `max_wait` member: its bound, one try of it, and its
+/// one try when nobody tries again. `$wait` runs the wait: it takes the
+/// connection, the operation and the note of the good reads.
+macro_rules! apply_as_outside_wait {
+    ($wait:path) => {
+        fn outside_wait(&self) -> $crate::operations::operation::OutsideWait {
+            $crate::operations::operation::OutsideWait::AtMost(self.max_wait.get())
+        }
+
+        fn apply_try_of_wait<'a>(
+            mut self,
+            on: &'a Connected,
+            _mode: CallMode,
+            wait_try: $crate::operations::operation::WaitTry,
+        ) -> OperationFuture<'a, Self::Answer> {
+            self.max_wait = MaxWait(wait_try.left);
+            Box::pin(until_closed(
+                on,
+                Self::CALL,
+                $wait(on, self.into(), wait_try.good_reads),
+            ))
+        }
+
+        fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, Self::Answer> {
+            let wait_try = $crate::operations::operation::WaitTry::alone(self.max_wait.get());
+            self.apply_try_of_wait(on, mode, wait_try)
+        }
+    };
+}
+pub(super) use apply_as_outside_wait;
+
 /// The refusal `InvalidCall` of `code` for the argument `field`.
 pub(super) fn invalid_call(code: InvalidCallCode, field: CallField, detail: &str) -> Failure {
     Failure::refused(RefusalKind::InvalidCall { code, field }, detail)

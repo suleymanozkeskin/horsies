@@ -41,6 +41,12 @@ class Boundary:
 
 BOUNDARY_RAISES: Final[tuple[Boundary, ...]] = (
     Boundary(
+        '_app.py',
+        'end_of_serve',
+        'raises the `asyncio.CancelledError` of the caller again, after the worker drained: a cancelled coroutine ends '
+        'cancelled.',
+    ),
+    Boundary(
         'core/durable.py',
         '_handle_unanswered',
         'raises `_HorsiesSuspend`: it unwinds the durable body of the user at a wait that the core has not answered '

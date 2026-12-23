@@ -19,6 +19,7 @@ import { formatRelative } from '@/lib/format-duration';
 import type { QueryParams } from '@/lib/http';
 import type { RunPage } from '@/lib/run-address';
 import { statusLabel } from '@/lib/status-utils';
+import { cn } from '@/lib/utils';
 import { listRuns } from '@/services/api';
 import type { RelatedRunList, RunSummary } from '@/types/api';
 
@@ -32,17 +33,17 @@ export interface Relation {
 const STEPS: Relation = {
   list: 'STEPS_OF',
   label: 'Runs of its steps',
-  emptyText: 'This run has no task or child run step.',
+  emptyText: 'none',
 };
 const CHILDREN: Relation = {
   list: 'CHILDREN_OF',
   label: 'Child runs',
-  emptyText: 'This run started no child run.',
+  emptyText: 'none',
 };
 const RERUNS: Relation = {
   list: 'RERUNS_OF',
   label: 'Reruns',
-  emptyText: 'No rerun of this run exists.',
+  emptyText: 'none',
 };
 
 /** The relations that a run of `kind` has. */
@@ -143,22 +144,26 @@ export function RunDetailView({
   run,
   trail,
   onTrail,
+  besideList = false,
 }: {
   run: RunToOpen;
   trail: RunToOpen[];
   onTrail: (trail: RunToOpen[]) => void;
+  /** The list stands beside the detail on a wide window, so the way back to it
+   * shows only on a narrow one. */
+  besideList?: boolean;
 }): ReactNode {
   const open = (next: RunToOpen): void => onTrail(trailTo(trail, next));
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-center gap-2">
-        <Button variant="outline" size="sm" onClick={() => onTrail([])}>
+      <div className={cn('flex flex-wrap items-center gap-2', besideList && trail.length === 1 && 'lg:hidden')}>
+        <Button variant="outline" size="sm" onClick={() => onTrail([])} className={cn(besideList && 'lg:hidden')}>
           Back to the list
         </Button>
         <Trail trail={trail} onTrail={onTrail} />
       </div>
       {run.kind === 'TASK_RUN' ? (
-        <TaskDetailPanel taskRunId={run.runId} />
+        <TaskDetailPanel taskRunId={run.runId} layout="page" onOpen={open} />
       ) : (
         <WorkflowDetailPanel runId={run.runId} onOpen={open} />
       )}
@@ -170,14 +175,16 @@ export function RunDetailView({
 }
 
 /** The run of an address: its detail, or why the address names no run. */
-function OpenedRun({
+export function OpenedRun({
   runId,
   opened,
   onTrail,
+  besideList = false,
 }: {
   runId: string;
   opened: RunToOpen[];
   onTrail: (trail: RunToOpen[]) => void;
+  besideList?: boolean;
 }): ReactNode {
   const trail = trailAt(opened, runId);
   const run = trail?.at(-1);
@@ -193,7 +200,32 @@ function OpenedRun({
       </div>
     );
   }
-  return <RunDetailView run={run} trail={trail} onTrail={onTrail} />;
+  return <RunDetailView key={run.runId} run={run} trail={trail} onTrail={onTrail} besideList={besideList} />;
+}
+
+/** The runs that the reader opened on the page `page`, one from another. */
+export interface OpenedRuns {
+  /** The run that the address names. `undefined`: the list. */
+  runId: string | undefined;
+  opened: RunToOpen[];
+  /** Shows the last run of `trail`; an empty trail leads to the list. */
+  show: (trail: RunToOpen[]) => void;
+}
+
+export function useOpenedRuns(page: RunPage): OpenedRuns {
+  const navigate = useNavigate();
+  const { runId } = useParams({ strict: false });
+  // The address says which of the opened runs is shown, so the way back in the
+  // browser shortens the trail and the way forward finds the rest of it.
+  const [opened, setOpened] = useState<RunToOpen[]>([]);
+  const show = (trail: RunToOpen[]): void => {
+    if (!leadsAlong(opened, trail)) {
+      setOpened(trail);
+    }
+    const run = trail.at(-1);
+    void navigate(run === undefined ? { to: page } : { to: `${page}/$runId`, params: { runId: run.runId } });
+  };
+  return { runId, opened, show };
 }
 
 /** The list of the page `page`, or the run that the address names. `list`
@@ -207,19 +239,7 @@ export function RunOpener({
   page: RunPage;
   list: (open: (run: RunToOpen) => void) => ReactNode;
 }): ReactNode {
-  const navigate = useNavigate();
-  const { runId } = useParams({ strict: false });
-  // The runs that the reader opened from one another here. The address says
-  // which of them is open, so the way back in the browser shortens the trail
-  // and the way forward finds the rest of it.
-  const [opened, setOpened] = useState<RunToOpen[]>([]);
-  const show = (trail: RunToOpen[]): void => {
-    if (!leadsAlong(opened, trail)) {
-      setOpened(trail);
-    }
-    const run = trail.at(-1);
-    void navigate(run === undefined ? { to: page } : { to: `${page}/$runId`, params: { runId: run.runId } });
-  };
+  const { runId, opened, show } = useOpenedRuns(page);
   return (
     <>
       <div hidden={runId !== undefined}>{list(run => show([run]))}</div>

@@ -18,7 +18,7 @@ use horsies_e2e::ledger;
 use horsies_e2e::liveness::STEP_BOUND;
 use horsies_e2e::mix;
 use horsies_e2e::programs::joins::{
-    self as program, FAN_WIDTH, GraphChoice, GraphIn, GraphRunRef, Late, NodeIn, NodeOut,
+    self as program, FAN_WIDTH, GraphChoice, GraphIn, GraphRunRef, Late, NodeIn, NodeOut, slow_gate,
 };
 use horsies_e2e::programs::siblings;
 use horsies_e2e::scenario_per_mode;
@@ -234,6 +234,9 @@ async fn scenario(mode: Mode) {
         ),
         other => panic!("quorum still open: {other:?}"),
     }
+    ledger::open_gate(&url, &slow_gate(QUORUM))
+        .await
+        .expect("the gate of p3 opens");
     let quorum_end = wait_for_end(&app, &quorum_run, STEP_BOUND).await;
     assert!(is_end_join_not_met(&quorum_end), "{quorum_end:?}");
     for node in ["p1", "p2"] {
@@ -244,21 +247,12 @@ async fn scenario(mode: Mode) {
             state.outcome
         );
     }
-    let stopped = node_ok(&app, &quorum_run, "p3", program::slow_definition())
+    // The graph fails before its third parent ends, and lets it finish: p3 keeps its result.
+    match node_ok(&app, &quorum_run, "p3", program::slow_definition())
         .await
-        .outcome;
-    match stopped {
-        Some(Err(StepError::NotCompleted(not_completed))) => match &not_completed.reason {
-            NodeEndReason::Cancelled(cancelled) => {
-                // guarantee: R32p
-                assert_eq!(
-                    cancelled.code.text(),
-                    "CANCELLED_BY_WORKFLOW_ENDING",
-                    "{cancelled:?}"
-                )
-            }
-            other => panic!("p3 stop reason: {other:?}"),
-        },
+        .outcome
+    {
+        Some(Ok(NodeOut { node })) => assert_eq!(node, "p3"),
         other => panic!("p3 outcome: {other:?}"),
     }
 
@@ -395,9 +389,15 @@ async fn scenario(mode: Mode) {
     let ok_refs: Vec<&str> = ok_keys.iter().map(String::as_str).collect();
     let late_blocker_key = label_key(LATE, "blocker");
     let blocker_refs = [late_blocker_key.as_str()];
+    let finished_parent_key = label_key(QUORUM, "p3");
+    let slow_refs = [finished_parent_key.as_str()];
     invariants::check_effects_once(
         &url,
-        &effect_set(&[("ok", &ok_refs), ("blocker", &blocker_refs)]),
+        &effect_set(&[
+            ("ok", &ok_refs),
+            ("blocker", &blocker_refs),
+            ("slow", &slow_refs),
+        ]),
     )
     .await;
     let mut starts: std::collections::BTreeMap<invariants::BodyKey, usize> =
@@ -408,7 +408,7 @@ async fn scenario(mode: Mode) {
     for key in &expected_boom() {
         let _previous = starts.insert(body_key("boom", key), 1);
     }
-    let _previous = starts.insert(body_key("slow", &label_key(QUORUM, "p3")), 1);
+    let _previous = starts.insert(body_key("slow", &finished_parent_key), 1);
     let _previous = starts.insert(body_key("blocker", &late_blocker_key), 1);
     let _previous = starts.insert(body_key("flaky", &label_key(RETRY, "flaky")), 1);
     invariants::check_body_starts(&url, &starts).await;

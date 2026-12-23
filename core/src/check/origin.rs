@@ -56,7 +56,7 @@ impl CheckProblemCode {
     /// The kind of place that a problem of this code points to. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 153 codes of the closed catalog"
+        reason = "one arm for each of the 155 codes of the closed catalog"
     )]
     pub const fn location_kind(self) -> LocationKind {
         use CheckProblemCode as C;
@@ -155,6 +155,7 @@ impl CheckProblemCode {
             | C::RunLimitKeyOnEndHookTarget
             | C::ScheduleInputTooLarge
             | C::VersionDefinitionConflict
+            | C::WorkflowFormConflict
             | C::StoredOutcomeTypeChanged
             | C::BuilderWithPendingChildChanged
             | C::WorkersDisagreeOnTaskMode
@@ -188,6 +189,7 @@ impl CheckProblemCode {
             | C::ClusterCapWithPrefetch
             | C::AppDatabaseOutboxMissing
             | C::AppDatabaseOutboxSchemaOld
+            | C::AppDatabaseOutboxOfAnotherInstallation
             | C::ConnectionsAboveServerLimit
             | C::WorkersDisagreeOnClusterSettings
             | C::SharedLockTableSmallForBatches
@@ -195,6 +197,7 @@ impl CheckProblemCode {
             | C::AppDatabaseIsHorsiesDatabase
             | C::AppDatabaseUnreadable
             | C::WorkerHasNoSeatForTaskMode
+            | C::WorkerHasNoDatabaseStepConnections
             | C::AppDatabaseNameRepeated
             | C::DurationNotWholeDays => K::Configuration,
             C::DefinitionReferencedNotListed
@@ -221,7 +224,7 @@ impl CheckProblemCode {
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 153 codes of the closed catalog"
+        reason = "one arm for each of the 155 codes of the closed catalog"
     )]
     pub const fn origin(self) -> CheckOrigin {
         match self {
@@ -325,6 +328,7 @@ impl CheckProblemCode {
             CheckProblemCode::StoredOutcomeTypeChanged => CheckOrigin::Live,
             CheckProblemCode::AppDatabaseOutboxMissing => CheckOrigin::Live,
             CheckProblemCode::AppDatabaseOutboxSchemaOld => CheckOrigin::Live,
+            CheckProblemCode::AppDatabaseOutboxOfAnotherInstallation => CheckOrigin::Live,
             CheckProblemCode::ConnectionsAboveServerLimit => CheckOrigin::Live,
             CheckProblemCode::WorkersDisagreeOnTaskMode => CheckOrigin::Live,
             CheckProblemCode::WorkersDisagreeOnTaskQueueOrOptions => CheckOrigin::Live,
@@ -335,6 +339,7 @@ impl CheckProblemCode {
             CheckProblemCode::TaskRunLimitConflict => CheckOrigin::Live,
             CheckProblemCode::ScheduleNameOwnedByData => CheckOrigin::Live,
             CheckProblemCode::VersionDefinitionConflict => CheckOrigin::Live,
+            CheckProblemCode::WorkflowFormConflict => CheckOrigin::Live,
             CheckProblemCode::EndHookTargetMaximumReached => CheckOrigin::Live,
             CheckProblemCode::ChildProcessExitNotSeen => CheckOrigin::Live,
             CheckProblemCode::SynchronousReplicationOff => CheckOrigin::Live,
@@ -358,6 +363,7 @@ impl CheckProblemCode {
             CheckProblemCode::TextNotUtf8 => CheckOrigin::Client,
             CheckProblemCode::AppDatabaseNameRepeated => CheckOrigin::CoreStatic,
             CheckProblemCode::WorkerHasNoSeatForTaskMode => CheckOrigin::CoreStatic,
+            CheckProblemCode::WorkerHasNoDatabaseStepConnections => CheckOrigin::CoreStatic,
             CheckProblemCode::TimeZoneUnknown => CheckOrigin::CoreStatic,
             CheckProblemCode::CronExpressionMalformed => CheckOrigin::CoreStatic,
             CheckProblemCode::DurationNotWholeSeconds => CheckOrigin::CoreStatic,

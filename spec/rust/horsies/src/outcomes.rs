@@ -693,7 +693,8 @@ pub enum CallAnswer<O> {
     CallNotCommittedYet,
     /// The caller's transaction committed, and horsies has not applied the call yet.
     CallNotYetApplied,
-    /// The caller's transaction rolled back. The call never applies.
+    /// The caller's transaction rolled back, or a failover lost it before it
+    /// reached the new primary. The call never applies.
     CallNotCommitted,
 }
 
@@ -1233,12 +1234,30 @@ pub enum LiveCheckAnswer {
     LiveCheckPassed {
         /// The installation id line of the database.
         installation: String,
+        /// The samples of stored values that the check could not fill in its time. They are no finding.
+        short_samples: Vec<ShortSample>,
     },
     LiveCheckFoundProblems {
         problems: Vec<crate::client::ConfigProblem>,
         /// The installation id line of the database.
         installation: String,
+        /// The samples of stored values that the check could not fill in its time. They are no finding.
+        short_samples: Vec<ShortSample>,
     },
+}
+
+/// A sample of stored values that the live check could not fill: it stopped the read of the table at its time bound,
+/// before the oldest row. It judged the newest values only.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShortSample {
+    /// Whose values the sample holds: a task, a workflow version, a step, or the value codec.
+    pub values_of: String,
+    /// The values that the check judged.
+    pub judged: usize,
+    /// The values that a full sample holds.
+    pub wanted: usize,
+    /// The rows of the table that the check read, from the newest one on.
+    pub rows_read: u64,
 }
 
 /// The answer of `ops().install_outbox`: the call created the outbox table and its queue index, or the table and

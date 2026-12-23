@@ -16,7 +16,9 @@ use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::NoticeDrain;
-use crate::broker::output_chunks::{append_output_chunk, AppendOutputChunkRequest};
+use crate::broker::output_chunks::{
+    append_output_chunk, AppendOutputChunkRequest, AppendOutputOutcome,
+};
 use crate::broker::published_values::{publish_task_value, PublishTaskValueRequest};
 use crate::broker::registries::WorkflowForm;
 use crate::broker::workflow_reads::WorkflowRunLocation;
@@ -257,21 +259,20 @@ pub(super) async fn publish(
     .expect("publish the value");
 }
 
-/// Writes the output chunk `seq` with `data` for `run` under the claim
-/// `generation`.
+/// Writes `data` for `run` under the claim `generation` as its output chunk
+/// `seq`, the next one of the attempt.
 pub(super) async fn write_chunk(
     fx: &TaskSendFixture,
     (run, generation): (TaskRunId, i64),
     seq: i32,
     data: &[u8],
 ) {
-    append_output_chunk(
+    let written = append_output_chunk(
         &fx.core,
         StatementLog::Off,
         &AppendOutputChunkRequest {
             fence: fence_of(fx, run, generation),
             retention_class_id: fx.period_14d_class,
-            seq,
             data: data.to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::TaskRun(run),
         },
@@ -279,6 +280,10 @@ pub(super) async fn write_chunk(
     )
     .await
     .expect("append the chunk");
+    assert!(
+        matches!(written, AppendOutputOutcome::Appended { seq: number, .. } if number == seq),
+        "{written:?}"
+    );
 }
 
 /// Ends the begun attempt of `run` as completed with the result `{}`.

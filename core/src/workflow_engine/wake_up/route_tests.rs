@@ -25,7 +25,12 @@ use super::{
 };
 use crate::broker::claims::{claim_wake_ups, ClaimLimit, ClaimWakeUpsRequest, ClaimedWakeUp};
 use crate::broker::core_rows::StatementLog;
+use crate::broker::enqueue_task::NoticeDrain;
 use crate::broker::registries::{ExecutionMode, WorkflowForm};
+use crate::broker::workflow_start::{
+    prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
+    WorkflowStartItem,
+};
 use crate::catalog::{ChildProcessExitKind, EndingTaskPolicy, SeatEndCode};
 use crate::workflow_engine::durable::DurableTurnOutcome;
 use crate::workflow_engine::lifecycle::{CommandAnswer, WorkflowRunCommandAction};
@@ -327,6 +332,49 @@ async fn a_new_segment_on_a_version_of_another_priority_is_found_by_the_next_cla
     h.teardown().await;
 }
 
+/// Starts a run of version 1 with the priority `priority`.
+async fn start_with_priority(h: &GraphTestHarness, priority: i16) -> Uuid {
+    let mut item = WorkflowStartItem::new(FLOW, Some(1), h.workflow_class_id, b"{}".to_vec());
+    item.priority_override = Some(priority);
+    let prepared = prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default())
+        .expect("a valid start");
+    let _started = start_workflow(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        StartMode::Fresh,
+    )
+    .await
+    .expect("start the run");
+    prepared.workflow_run_id
+}
+
+/// The priority that a start gives holds for each wake-up of its run: the first
+/// one, one after a release, one that a command makes due, and one of another
+/// version.
+#[tokio::test]
+async fn the_priority_of_a_start_holds_for_every_wake_up_of_its_run() {
+    const OWN_PRIORITY: i16 = 7;
+    let h = fixture().await;
+    let run = start_with_priority(&h, OWN_PRIORITY).await;
+    let at_its_own_priority = |place: Place| Place {
+        priority: OWN_PRIORITY,
+        ..place
+    };
+    let first = h.begin_next_wake_up_of(FLOW).await;
+    lose_beside_other_suspects(&h, &first).await;
+    assert_eq!(place_of(&h, run).await, at_its_own_priority(ALONE_ON_1));
+
+    h.command_applies(run, WorkflowRunCommandAction::Pause)
+        .await;
+    assert_eq!(place_of(&h, run).await, at_its_own_priority(ALONE_ON_1));
+
+    move_to_version_2(&h, run).await;
+    assert_eq!(place_of(&h, run).await, at_its_own_priority(ALONE_ON_2));
+    h.teardown().await;
+}
+
 /// The next wake-up after a loss beside other suspects runs alone. A command
 /// before that wake-up does not put it back beside other wake-ups. An ending
 /// run runs none of its code, so its wake-up takes the declared route.
@@ -359,6 +407,56 @@ async fn a_wake_up_that_runs_alone_once_keeps_the_isolated_route_until_the_run_e
     };
     h.command_applies(run, cancel).await;
     assert_eq!(place_of(&h, run).await, DECLARED_ON_1);
+    h.teardown().await;
+}
+
+/// Records the crash of `begun`, alone in its fresh child: every later wake-up
+/// that runs code of its run runs alone.
+async fn blame_the_crash_of(h: &GraphTestHarness, begun: &BegunWakeUp) {
+    let crash = WakeUpCrashRecordRequest {
+        workflow_run_id: begun.workflow_run_id,
+        retention_class_id: begun.retention_class_id,
+        worker_id: begun.worker_id,
+        claim_generation: begun.claim_generation,
+        crash_limit: CRASH_LIMIT,
+        failure: WakeUpFailureKind::BlamedCrash {
+            ended_how: SeatEndCode::CrashedAloneInFreshChildProcess,
+            exit: Some(killed()),
+            steps_recorded: StepsRecorded::CountFromJournal,
+            next_due_at: None,
+            next_route_id: None,
+        },
+    };
+    let released = record_wake_up_crash_or_quarantine(&h.pool, StatementLog::Off, &crash)
+        .await
+        .expect("the crash is recorded");
+    assert_eq!(released, WakeUpReleaseOutcome::Released);
+}
+
+/// A run that crashed once runs alone for the rest of its life. Its ending runs
+/// none of its code, so it takes the declared route: at the cancel, and after a
+/// crash of the ending itself.
+#[tokio::test]
+async fn a_run_that_crashed_ends_on_the_declared_route() {
+    let h = fixture().await;
+    let run = h.start_graph(FLOW, 1, b"{}").await;
+    let crashed = h.begin_next_wake_up_of(FLOW).await;
+    blame_the_crash_of(&h, &crashed).await;
+    assert_eq!(place_of(&h, run).await, ALONE_ON_1);
+
+    let cancel = WorkflowRunCommandAction::Cancel {
+        running_steps: EndingTaskPolicy::IncludeRunning,
+    };
+    h.command_applies(run, cancel).await;
+    assert_eq!(place_of(&h, run).await, DECLARED_ON_1, "at the cancel");
+
+    let ending = h.begin_next_wake_up_of(FLOW).await;
+    blame_the_crash_of(&h, &ending).await;
+    assert_eq!(
+        place_of(&h, run).await,
+        DECLARED_ON_1,
+        "after a crash of the ending"
+    );
     h.teardown().await;
 }
 

@@ -19,7 +19,7 @@
     clippy::unused_result_ok
 )]
 
-use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
+use crate::workflow_engine::durable::invalid_call::{reply_value_not_encoded, InvalidDurableCall};
 use std::cmp::Ordering;
 use std::time::Duration;
 
@@ -78,7 +78,7 @@ mod read;
 mod send_start;
 mod signal_or_start;
 
-use send_start::{deployment_code_of, deployment_quarantine};
+use send_start::{deployment_cause_end, deployment_code_of};
 
 pub use command::{RecordedTaskRunCancel, RecordedWorkflowCommand};
 pub use read::{
@@ -673,7 +673,7 @@ fn recorded_rows(
             error_code_id,
             error_code,
             envelope: Some(envelope),
-            signal_seq: None,
+            signal: None,
         },
     )
 }
@@ -918,8 +918,8 @@ fn signal_digest_parts(
 /// The end of a recorded call of the kind `call` whose signal the send path
 /// did not answer: nothing of the call is recorded. A deployment cause (a
 /// value that the codec does not encode, settings that are not registered)
-/// quarantines the run, as a recorded send or start does; a failure of the
-/// database or a defect ends the wake-up.
+/// ends as [`deployment_cause_end`] says, as for a recorded send or start; a
+/// failure of the database or a defect ends the wake-up.
 fn signal_send_failure(
     step_seq: i32,
     call: StepCallKind,
@@ -929,7 +929,7 @@ fn signal_send_failure(
         SignalSendError::Broker(broker) => DurableBodyError::Broker(broker),
         SignalSendError::OutcomeUnknown { source, .. } => BrokerError::from(source).into(),
         deployment @ (SignalSendError::NotEncodable(_)
-        | SignalSendError::ClusterSettingsNotRegistered) => deployment_quarantine(
+        | SignalSendError::ClusterSettingsNotRegistered) => deployment_cause_end(
             step_seq,
             call,
             deployment_code_of(
@@ -1007,7 +1007,7 @@ impl DurableContext {
             },
             Some(self.stored_value_limit),
         )
-        .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_reply_value(&err)))?;
+        .map_err(|err| reply_value_not_encoded(step_seq, &err))?;
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;

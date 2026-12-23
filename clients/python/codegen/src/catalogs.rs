@@ -92,12 +92,12 @@ const MEMBER_TEXTS: &[(&str, &str, &str)] = &[
     (
         "WakeUpEndCode",
         "SUSPENDED",
-        "The body waited; the run suspends until its next wake-up.",
+        "The run waits, and only an event starts its next wake-up. Its deadline can still end it.",
     ),
     (
         "WakeUpEndCode",
         "RE_ARMED",
-        "The wake-up ended and the run is due again at once.",
+        "The run waits, and its next wake-up is due at a time: the end of a sleep, of a wait or of a retry delay.",
     ),
     (
         "WakeUpEndCode",
@@ -197,7 +197,7 @@ const MEMBER_TEXTS: &[(&str, &str, &str)] = &[
     (
         "WakeUpEndCode",
         "DATABASE_CALL_FAILED",
-        "A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody is blamed.",
+        "A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that grows with each failure in a row, and nobody is blamed.",
     ),
     (
         "WhenFull",
@@ -213,6 +213,16 @@ const MEMBER_TEXTS: &[(&str, &str, &str)] = &[
         "CrashPoint",
         "AFTER_SEND_COMMIT",
         "Just after a call that makes a run commits (`send`, `start`, a batch, `signal_or_start`, `rerun`).",
+    ),
+    (
+        "CrashPoint",
+        "CHILD_PROCESS_DIES_IN_BODY",
+        "The body of an attempt runs to its end, then its child process dies: the attempt is lost, and its effects stay.",
+    ),
+    (
+        "CrashPoint",
+        "CHILD_PROCESS_DIES_IN_WAKE_UP",
+        "The child process of a wake-up dies before the wake-up commits its end: it counts as a crash of the run, up to the crash limit, and the worker lives on.",
     ),
     (
         "CrashPoint",

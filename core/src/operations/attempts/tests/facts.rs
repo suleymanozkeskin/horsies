@@ -13,9 +13,9 @@
 use crate::catalog::InvalidCallCode;
 use crate::core::value_codec::{CodecRole, STORED_VALUE_MAXIMUM, VALUE_CODEC_HEADER_LENGTH};
 use crate::operations::attempts::{
-    OutputChunk, OutputChunkRefused, OutputSeq, PublishedBytes, PublishedBytesRefused,
-    PublishedValueName, PublishedValueNameRefused, RetentionClassId,
-    OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM, PUBLISHED_VALUE_PLAIN_BYTES_MAXIMUM,
+    OutputChunk, OutputChunkRefused, PublishedBytes, PublishedBytesRefused, PublishedValueName,
+    PublishedValueNameRefused, RetentionClassId, OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM,
+    PUBLISHED_VALUE_PLAIN_BYTES_MAXIMUM,
 };
 use crate::operations::{CallName, CallSite, LostReplyRepair, StatementAccess};
 use crate::refusal::{CallField, Failure, RefusalKind, RefusalOf};
@@ -91,17 +91,6 @@ fn a_chunk_above_the_maximum_is_refused_as_a_byte_size_out_of_range_of_the_chunk
         invalid_call(refused.failure(&SITE)),
         (InvalidCallCode::ByteSizeOutOfRange, CallField::Chunk)
     );
-}
-
-#[test]
-fn a_chunk_number_is_at_least_one() {
-    assert_eq!(OutputSeq::new(1).expect("one").get(), 1);
-    assert_eq!(
-        OutputSeq::new(i32::MAX).expect("the largest").get(),
-        i32::MAX
-    );
-    assert_eq!(OutputSeq::new(0).expect_err("zero").given, 0);
-    assert_eq!(OutputSeq::new(-4).expect_err("negative").given, -4);
 }
 
 #[test]

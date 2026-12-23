@@ -35,11 +35,12 @@ use crate::core::task::SendOnce;
 use crate::core::value_codec::CODEC_HEADER_PLAIN;
 use crate::operations::caller::task_send::{CallerRerunAnswer, RerunTaskRunInCaller};
 use crate::operations::caller::workflow_start::RerunWorkflowRunInCaller;
+use crate::operations::commands::OperatorReason;
 use crate::operations::wire::families::sends::requests::{
     RerunTaskRunRequest, RerunWorkflowRunRequest, WorkflowTarget,
 };
 use crate::operations::wire::families::sends::values::OnceWire;
-use crate::operations::wire::scalars::{Int, Text};
+use crate::operations::wire::scalars::Int;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::refusal::{
     CallerStatementCause, NameKind, NamedTarget, Refusal, RefusalKind, RegisteredName, TaskRunId,
@@ -219,7 +220,7 @@ enum StepEnd {
 fn of_task(source: Uuid) -> RerunTaskRunRequest {
     RerunTaskRunRequest {
         source: TaskRunId::new(source),
-        reason: Text("again".to_owned()),
+        reason: OperatorReason::new("again".to_owned()).expect("a reason"),
         key: None,
         trace: None,
         run: None,
@@ -231,7 +232,7 @@ fn of_task(source: Uuid) -> RerunTaskRunRequest {
 fn of_durable_run(source: Uuid) -> RerunWorkflowRunRequest {
     RerunWorkflowRunRequest {
         source: WorkflowRunId::new(source),
-        reason: Text("again".to_owned()),
+        reason: OperatorReason::new("again".to_owned()).expect("a reason"),
         key: None,
         trace: None,
         run: None,

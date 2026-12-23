@@ -32,8 +32,8 @@ use std::time::Instant;
 
 use super::{
     durable_run_input, load_active_segment_outcomes_in, load_active_segment_steps_in,
-    load_durable_run_row_in, load_root_origin_on, DurableContext, LeafNames, VersionMeta,
-    LOAD_VERSION_META,
+    load_durable_run_row_in, load_root_origin_on, DurableContext, DurableRunInput, LeafNames,
+    VersionMeta, LOAD_VERSION_META,
 };
 use crate::broker::claims::{load_retention_classes_on, retention_leaf_name};
 use crate::broker::core_rows::{checkout_batch, column, query_in, StatementLog};
@@ -53,6 +53,14 @@ use crate::workflow_engine::durable::{DurableBodyError, DurableBodyResult};
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
 use crate::workflow_engine::hooks::HookTargetCache;
 use crate::workflow_engine::quarantine::{render_quarantine_detail, QuarantineDetail};
+
+/// The end of a dry replay whose run input did not read for `cause`. Pure.
+fn input_not_read(cause: &dyn std::fmt::Display) -> NotReplayable {
+    NotReplayable {
+        kind: NotReplayableKind::RecordUnreadable,
+        cause: format!("the run input does not read: {cause}"),
+    }
+}
 
 /// The time that the replay of one run may run: the body runs no step.
 const DRY_REPLAY_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
@@ -211,13 +219,9 @@ async fn load_context(
     drop(conn);
     let decoded_input =
         match durable_run_input(inputs.pool, log, &row, inputs.codec.as_ref()).await? {
-            Ok(bytes) => bytes,
-            Err(cause) => {
-                return Ok(Err(NotReplayable {
-                    kind: NotReplayableKind::RecordUnreadable,
-                    cause: format!("the run input does not read: {cause}"),
-                }))
-            }
+            DurableRunInput::Decoded(bytes) => bytes,
+            DurableRunInput::CodecFailed(cause) => return Ok(Err(input_not_read(&cause))),
+            DurableRunInput::Unreadable(cause) => return Ok(Err(input_not_read(&cause))),
         };
     let mut cursor = ReplayCursor::new(
         row.segment,
@@ -226,6 +230,9 @@ async fn load_context(
         steps,
         outcomes,
     );
+    if let Some(stored) = row.segment_step_limit {
+        cursor.keep_stored_step_limit(i32::from(stored));
+    }
     cursor.set_cancelled_step_causes(cancelled_causes);
     let parts = ContextParts {
         row,
@@ -298,6 +305,7 @@ fn new_context(inputs: &DryReplayInputs<'_>, parts: ContextParts) -> DurableCont
         notice_pump: Arc::clone(&inputs.notice_pump),
         emitted_notices: false,
         hook_targets: Arc::new(HookTargetCache::new()),
+        listed_tasks: std::collections::HashMap::new(),
         registry_cache: Arc::new(
             crate::workflow_engine::durable::registry_cache::DurableRegistryCache::new(),
         ),
@@ -395,7 +403,7 @@ async fn read_journal(
     let outcomes = load_active_segment_outcomes_in(
         tx,
         log,
-        &leaves.outcomes_leaf,
+        leaves,
         run.workflow_run_id,
         run.retention_class_id,
         row.segment_first_seq,

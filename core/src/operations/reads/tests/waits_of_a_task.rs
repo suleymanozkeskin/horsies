@@ -383,7 +383,6 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
         &AppendOutputChunkRequest {
             fence,
             retention_class_id: fx.period_14d_class,
-            seq: 1,
             data: b"chunk-one".to_vec(),
             codec_root: crate::core::value_codec::CodecRoot::task_run(fence.task_run_id),
         },
@@ -410,7 +409,6 @@ async fn an_output_wait_answers_the_chunks_after_a_position_then_done_at_the_end
         &AppendOutputEndRequest {
             fence,
             retention_class_id: fx.period_14d_class,
-            seq: 2,
         },
     )
     .await

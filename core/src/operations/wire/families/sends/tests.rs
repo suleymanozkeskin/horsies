@@ -175,6 +175,40 @@ async fn a_keyed_wire_send_made_twice_answers_replayed_with_the_first_run() {
     assert!(second["item"]["end"].is_null());
 }
 
+/// The caller left the priority and the retention out, so they are no part of
+/// its request: the same call after a deploy that changed both is the same
+/// request. An option that the caller gives is a part of it.
+#[tokio::test]
+async fn a_keyed_wire_send_made_again_after_a_deploy_that_changed_its_defaults_is_the_same_request()
+{
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let input = b"{\"k\":1}";
+    let mut item = task_item(whole(input));
+    item["key"] = key("order-1");
+    item["priority"] = Value::Null;
+    item["retention"] = Value::Null;
+    let (first, _) = answered(call(&client, "send_task", send_args(item.clone()), input).await);
+    for deploy in [
+        "UPDATE horsies.horsies_queues SET priority = priority + 1",
+        "UPDATE horsies.horsies_task_names SET retention_class_id = $1 WHERE name = 'plain_task'",
+    ] {
+        let statement = sql::query(deploy);
+        let statement = if deploy.contains("$1") {
+            statement.bind(fixture.forever_class)
+        } else {
+            statement
+        };
+        let _changed = statement.execute(&fixture.pool).await.expect("deploy");
+    }
+    let (again, _) = answered(call(&client, "send_task", send_args(item.clone()), input).await);
+    assert_eq!(again["item"]["kind"], "replayed", "{again}");
+    assert_eq!(run_of(&first["item"]), run_of(&again["item"]));
+    item["priority"] = json!(7);
+    let other = refused(call(&client, "send_task", send_args(item), input).await);
+    assert_eq!(other["class"], "KeyConflict", "{other}");
+}
+
 #[tokio::test]
 async fn a_subsecond_key_window_in_microseconds_is_accepted_and_stored() {
     let fixture = TaskSendFixture::new().await;
@@ -331,6 +365,18 @@ async fn a_wire_rerun_with_a_reason_above_its_bound_is_refused_on_the_reason() {
     args["reason"] = json!("r".repeat(OPERATOR_REASON_MAXIMUM + 1));
     let record = refused(call(&client, "rerun_task_run", args, &[]).await);
     assert_refused(&record, "InvalidCall", "TEXT_SIZE_OUT_OF_RANGE", "reason");
+}
+
+/// PostgreSQL stores no U+0000 in a text, so the call is refused before a
+/// statement meets it.
+#[tokio::test]
+async fn a_wire_rerun_with_a_nul_in_its_reason_is_refused_as_a_malformed_reason() {
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let mut args = rerun_args(failed_task_run(&fixture).await);
+    args["reason"] = json!("import failed: \u{0}");
+    let record = refused(call(&client, "rerun_task_run", args, &[]).await);
+    assert_refused(&record, "InvalidCall", "TEXT_FORM_MALFORMED", "reason");
 }
 
 #[tokio::test]
@@ -716,6 +762,46 @@ async fn a_rerun_keeps_the_retention_class_of_its_source() {
     };
     assert_eq!(class_of(run_of(&answer)).await, class_of(source).await);
     assert_eq!(class_of(source).await, fixture.period_14d_class);
+}
+
+/// A deploy moved the task to another queue and gave it a retry policy and a
+/// run limit. The rerun of a run from before the deploy is a run of the task as
+/// it is now: a worker serves its queue, and its run limit is no refusal.
+#[tokio::test]
+async fn a_rerun_after_a_deploy_has_the_queue_the_attempts_and_the_run_limit_that_the_task_has_now()
+{
+    let fixture = TaskSendFixture::new().await;
+    let client = client_on(fixture.pool.url());
+    let source = failed_task_run(&fixture).await;
+    let _deployed = sql::query(
+        "UPDATE horsies.horsies_task_names t \
+         SET queue_id = q.queue_id, options_id = o.options_id, \
+             run_limit_id = l.run_limit_id, run_limit_scope = l.scope \
+         FROM horsies.horsies_queues q, horsies.horsies_task_names o, \
+              horsies.horsies_run_limits l \
+         WHERE t.name = 'plain_task' AND q.name = 'capped' AND o.name = $1 \
+           AND l.name = 'wait_whole'",
+    )
+    .bind(RETRYING_TASK)
+    .execute(&fixture.pool)
+    .await
+    .expect("deploy");
+    let (answer, _) = answered(call(&client, "rerun_task_run", rerun_args(source), &[]).await);
+    assert_eq!(answer["kind"], "enqueued", "{answer}");
+    let run = run_of(&answer);
+    assert_eq!(priority_and_attempts_of(&fixture, run).await, (30, 3));
+    let (queue, limit): (String, String) = sql::query_as(
+        "SELECT q.name, l.name FROM horsies.horsies_task_runs r \
+         JOIN horsies.horsies_claim_routes c ON c.route_id = r.route_id \
+         JOIN horsies.horsies_queues q ON q.queue_id = c.queue_id \
+         JOIN horsies.horsies_run_limits l ON l.run_limit_id = r.run_limit_id \
+         WHERE r.id = $1",
+    )
+    .bind(run)
+    .fetch_one(&fixture.pool)
+    .await
+    .expect("read the queue and the run limit of the rerun");
+    assert_eq!((queue.as_str(), limit.as_str()), ("capped", "wait_whole"));
 }
 
 #[tokio::test]

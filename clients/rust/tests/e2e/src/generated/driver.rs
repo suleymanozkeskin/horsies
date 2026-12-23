@@ -179,6 +179,7 @@ fn crash_point_of(text: &str) -> CrashPoint {
         "AFTER_END_COMMIT" => CrashPoint::AfterEndCommit,
         "AFTER_WAKE_UP_CLAIM_COMMIT" => CrashPoint::AfterWakeUpClaimCommit,
         "AFTER_WAKE_UP_BEGIN_COMMIT" => CrashPoint::AfterWakeUpBeginCommit,
+        "CHILD_PROCESS_DIES_IN_WAKE_UP" => CrashPoint::ChildProcessDiesInWakeUp,
         "BEFORE_WAKE_UP_SLICE_COMMIT" => CrashPoint::BeforeWakeUpSliceCommit,
         "AFTER_WAKE_UP_SLICE_COMMIT" => CrashPoint::AfterWakeUpSliceCommit,
         "AFTER_FRONTIER_COMMIT" => CrashPoint::AfterFrontierCommit,

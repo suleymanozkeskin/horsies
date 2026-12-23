@@ -186,7 +186,31 @@ pub struct RecordedStepOutcomeRow {
     pub error_code_id: Option<i32>,
     pub error_code: Option<String>,
     pub envelope: Option<Vec<u8>>,
-    pub signal_seq: Option<i64>,
+    /// The signal that answered the wait; `None` for an outcome in `envelope`.
+    pub signal: Option<OutcomeSignal>,
+}
+
+/// The signal that an outcome row names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OutcomeSignal {
+    /// Read together with the outcome row, in the statement that loads the
+    /// record of the segment.
+    Read(Box<StoredSignal>),
+    /// Only its sequence is known: a wait took it from the buffer in this
+    /// wake-up, or the load found no signal row of this sequence.
+    Named { signal_seq: i64 },
+}
+
+/// The stored values of a received signal, as the signal row holds them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSignal {
+    pub signal_seq: i64,
+    pub name: String,
+    pub payload: Vec<u8>,
+    pub match_key_text: Option<Vec<u8>>,
+    pub match_key_digest: Option<Uuid>,
+    pub arrived_at: DateTime<Utc>,
+    pub dedup_digest: Uuid,
 }
 
 // ---------------------------------------------------------------------------
@@ -378,7 +402,11 @@ pub struct ReplayCursor {
     segment: i32,
     segment_first_seq: i32,
     next_seq: i32,
+    /// The steps that the segment can hold.
     max_steps_per_segment: i32,
+    /// The steps that the body is told of ([`Self::segment_steps_left`]): the
+    /// same number in each replay of the segment.
+    told_step_limit: i32,
     recorded_steps: BTreeMap<i32, RecordedStepRow>,
     recorded_outcomes: HashMap<i32, RecordedStepOutcomeRow>,
     cancelled_step_causes: HashMap<i32, (Option<CancelCause>, Option<DeadlineCause>)>,
@@ -417,6 +445,7 @@ impl ReplayCursor {
             segment_first_seq,
             next_seq: segment_first_seq.saturating_add(1),
             max_steps_per_segment: cap,
+            told_step_limit: cap,
             recorded_steps,
             recorded_outcomes,
             cancelled_step_causes: HashMap::new(),
@@ -424,6 +453,14 @@ impl ReplayCursor {
             before_inline_retry: false,
             new_steps_recorded: 0,
         }
+    }
+
+    /// Applies the step limit `stored` that the segment got when its body ran
+    /// first. The segment can hold the larger one of it and the declared limit,
+    /// and the body counts the steps left by the stored one.
+    pub fn keep_stored_step_limit(&mut self, stored: i32) {
+        self.told_step_limit = stored;
+        self.max_steps_per_segment = self.max_steps_per_segment.max(stored);
     }
 
     pub const fn segment(&self) -> i32 {
@@ -456,9 +493,10 @@ impl ReplayCursor {
             .max(0)
     }
 
-    /// Remaining step capacity in the active segment before `SEGMENT_FULL`.
+    /// Remaining step capacity in the active segment, by the limit that the
+    /// segment got when its body ran first.
     pub fn segment_steps_left(&self) -> i32 {
-        self.max_steps_per_segment
+        self.told_step_limit
             .saturating_sub(self.segment_steps_used())
             .max(0)
     }

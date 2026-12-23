@@ -1,8 +1,9 @@
 //! The linger of a durable wake-up: a wake-up whose body suspends at an
 //! awaited step keeps its claim and its seat, for up to its linger time,
-//! while every awaited step's entry is claimed, begun, or waiting and due.
+//! while everything that it awaits can answer in that time: a queued step or a
+//! child run whose entry is claimed, begun, or waiting and due, and a signal.
 //! It holds no database connection while it lingers. The end of an awaited
-//! step arms the claimed wake-up entry, which owes a notice on the entry's
+//! step or a signal arms the claimed wake-up entry, which owes a notice on the entry's
 //! route; the worker routes that notice to the seat that holds the wake-up,
 //! and the seat runs the engine again in the same wake-up. A lost notice
 //! costs at most the linger time: the suspend at its end tests the inbox.
@@ -11,8 +12,9 @@
 //! step's mode claims it at the doorbell of its send. The worker decides
 //! the rest: when the claim of the step's route finds no free seat in its
 //! budget, the worker sends `suspend_linger_now` to the wake-ups on the
-//! seats of that budget, so a lingering wake-up never holds the seat that
-//! its own step needs. A lost signal costs at most the linger time.
+//! seats of that budget. It does the same for a due wake-up that finds no free
+//! seat, so a lingering wake-up never holds the seat that its own step or its
+//! child needs. A lost doorbell costs at most the linger time.
 //!
 //! What ends a linger, whichever comes first:
 //! - a wake: an awaited end, a signal or a command arrived. The seat runs
@@ -31,13 +33,15 @@
 //! - the inbox of the run holds an item: an awaited end (or a signal, or a
 //!   command) arrived; the wake-up goes on at once, as a wake-up whose last
 //!   transaction finds new inbox items does;
-//! - every open awaited step is a queued task step whose entry is claimed,
-//!   begun, stop-requested, or waiting and due: the wake-up keeps its claim
-//!   and lingers;
+//! - every open awaited step is in flight, and the wait has such a step or a
+//!   signal member: the wake-up keeps its claim and lingers. In flight is a
+//!   queued task step whose entry is claimed, begun, stop-requested, or waiting
+//!   and due, and a child step whose run has a claimed wake-up or a waiting one
+//!   that is due;
 //! - otherwise (an entry that waits for a later due time, is parked, waits
 //!   for a limit place or arrives when due; an awaited step with no entry:
-//!   a child, a sleep, an inline retry; a wait with no step member): the
-//!   wake-up suspends.
+//!   a sleep, an inline retry; a wait for other runs alone): the wake-up
+//!   suspends.
 //!
 //! The host opens the window ([`LingerWindow`]) only while the wake-up's
 //! time slice has time left and its linger time is above zero, so the
@@ -61,6 +65,7 @@ use crate::broker::claims::is_undefined_table;
 use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{checkout_batch, query_unnamed_on, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
+use crate::catalog::WakeUpQueueState;
 use crate::core::lifecycle::AttemptQueueState;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 use crate::workflow_engine::durable::frontier::LeafNames;
@@ -124,8 +129,8 @@ impl NextDue {
 /// What a wake-up that keeps its claim at a suspend waits for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LingerWait {
-    /// Every awaited step's entry is claimed, begun, or waiting and due:
-    /// the seat waits for the wake that the worker routes, up to the linger
+    /// Everything that the wait awaits can answer now: each awaited step is in
+    /// flight, and a signal can always come. The seat waits for the wake that the worker routes, up to the linger
     /// time and never past the next due time of the run.
     AwaitedInFlight { next_due: NextDue },
     /// The inbox of the run holds an item: the seat runs the engine again
@@ -154,7 +159,8 @@ static READ_LINGER_CHECKOUT: TypedStatement = TypedStatement::new(READ_LINGER, "
 /// whose members are the awaited steps (the waits and stop steps), the
 /// started step state, the queued task step kind, the entry states in
 /// flight, the waiting entry state (in flight once due), the due time of
-/// the suspend.
+/// the suspend, the child step kind, the claimed and the waiting state of a
+/// wake-up entry.
 ///
 /// The release of a suspend drops the deadline and the end window of a run
 /// that is ending. This statement does not read the state of the run. A
@@ -169,7 +175,8 @@ fn read_linger_sql(leaves: &LeafNames) -> String {
     } = leaves;
     format!(
         "WITH waiter AS ( \
-             SELECT kind, step_seq, wait_member_step_seqs FROM horsies.{steps_leaf} \
+             SELECT kind, step_seq, wait_member_step_seqs, signal_name_ids \
+             FROM horsies.{steps_leaf} \
              WHERE workflow_run_id = $1 AND retention_class_id = $2 AND step_seq = $3), \
          awaited AS ( \
              SELECT member AS step_seq \
@@ -178,19 +185,26 @@ fn read_linger_sql(leaves: &LeafNames) -> String {
              UNION ALL \
              SELECT step_seq FROM waiter WHERE NOT (waiter.kind = ANY ($4))), \
          open_awaited AS ( \
-             SELECT s.kind, q.state AS entry_state, q.due_at \
+             SELECT (s.kind = $6 \
+                     AND (q.state = ANY ($7) \
+                          OR (q.state = $8 AND q.due_at <= horsies.horsies_now()))) \
+                 OR (s.kind = $10 \
+                     AND (w.state = $11 \
+                          OR (w.state = $12 AND w.due_at <= horsies.horsies_now()))) \
+                    AS in_flight \
              FROM awaited a \
              JOIN horsies.{steps_leaf} s ON s.workflow_run_id = $1 AND s.retention_class_id = $2 \
                                 AND s.step_seq = a.step_seq \
              LEFT JOIN horsies.horsies_attempt_queue q ON q.task_run_id = s.task_run_id \
+             LEFT JOIN horsies.horsies_wake_up_queue w \
+                    ON w.workflow_run_id = s.child_workflow_run_id \
              WHERE s.state = $5) \
          SELECT EXISTS (SELECT 1 FROM horsies.horsies_workflow_run_inbox WHERE workflow_run_id = $1) \
                     AS has_inbox_items, \
                 (SELECT count(*) FROM open_awaited) AS open_awaited, \
-                (SELECT count(*) FROM open_awaited \
-                 WHERE kind = $6 \
-                   AND (entry_state = ANY ($7) \
-                        OR (entry_state = $8 AND due_at <= horsies.horsies_now()))) AS in_flight, \
+                (SELECT count(*) FROM open_awaited WHERE in_flight) AS in_flight, \
+                coalesce((SELECT cardinality(signal_name_ids) > 0 FROM waiter), false) \
+                    AS awaits_a_signal, \
                 horsies.horsies_now() AS db_now, \
                 least($9, (SELECT least(deadline, end_window_ends_at) FROM horsies.{run_leaf} \
                            WHERE id = $1 AND retention_class_id = $2)) AS next_due_at"
@@ -243,6 +257,9 @@ pub(super) async fn read_linger(
     let started = DurableStepState::Started.to_db_code();
     let queued_task = DurableStepKind::QueuedTask.to_db_code();
     let due_waiting = DUE_WAITING_STATE.to_db_code();
+    let child = DurableStepKind::ChildWorkflow.to_db_code();
+    let wake_up_claimed = WakeUpQueueState::Claimed.to_db_code();
+    let wake_up_waiting = WakeUpQueueState::Waiting.to_db_code();
     let rows = match query_unnamed_on(
         &mut conn,
         log,
@@ -258,6 +275,9 @@ pub(super) async fn read_linger(
             ParameterType::Int2Array,
             ParameterType::Int2,
             ParameterType::Timestamptz,
+            ParameterType::Int2,
+            ParameterType::Int2,
+            ParameterType::Int2,
         ],
         &[
             &begun.workflow_run_id,
@@ -269,6 +289,9 @@ pub(super) async fn read_linger(
             &in_flight_states,
             &due_waiting,
             &suspend_due_at,
+            &child,
+            &wake_up_claimed,
+            &wake_up_waiting,
         ],
         deadline,
     )
@@ -295,10 +318,14 @@ pub(super) async fn read_linger(
 ///
 /// Errors: a column does not decode.
 fn reading_of_row(row: &Row) -> Result<LingerReading, RowDecodeError> {
+    let awaited = Awaited {
+        open_steps: column_of(row, "open_awaited")?,
+        in_flight: column_of(row, "in_flight")?,
+        a_signal: column_of(row, "awaits_a_signal")?,
+    };
     Ok(linger_of(
         column_of(row, "has_inbox_items")?,
-        column_of(row, "open_awaited")?,
-        column_of(row, "in_flight")?,
+        awaited,
         NextDue::seen_at(column_of(row, "db_now")?, column_of(row, "next_due_at")?),
     ))
 }
@@ -317,17 +344,27 @@ fn column_of<'row, T: FromSql<'row>>(
     })
 }
 
-/// The linger reading of the statement's facts. Pure.
-fn linger_of(
-    has_inbox_items: bool,
-    open_awaited: i64,
+/// What the wait of a suspend awaits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Awaited {
+    /// The awaited steps that did not end.
+    open_steps: i64,
+    /// How many of them are in flight.
     in_flight: i64,
-    next_due: NextDue,
-) -> LingerReading {
-    match (
-        has_inbox_items,
-        open_awaited > 0 && in_flight == open_awaited,
-    ) {
+    /// Whether a signal answers the wait too.
+    a_signal: bool,
+}
+
+impl Awaited {
+    /// Whether everything that the wait awaits can answer now. Pure.
+    const fn can_answer_now(self) -> bool {
+        self.in_flight == self.open_steps && (self.open_steps > 0 || self.a_signal)
+    }
+}
+
+/// The linger reading of the statement's facts. Pure.
+fn linger_of(has_inbox_items: bool, awaited: Awaited, next_due: NextDue) -> LingerReading {
+    match (has_inbox_items, awaited.can_answer_now()) {
         (true, _) => LingerReading::Linger(LingerWait::InboxHasItems),
         (false, true) => LingerReading::Linger(LingerWait::AwaitedInFlight { next_due }),
         (false, false) => LingerReading::Suspend,
@@ -338,22 +375,46 @@ fn linger_of(
 mod tests {
     use super::*;
 
-    /// An item in the inbox runs the engine again; awaited entries that are
-    /// all in flight linger; any other mix, or no open awaited step,
-    /// suspends.
+    fn awaited(open_steps: i64, in_flight: i64, a_signal: bool) -> Awaited {
+        Awaited {
+            open_steps,
+            in_flight,
+            a_signal,
+        }
+    }
+
+    /// An item in the inbox runs the engine again; awaited steps that are all in
+    /// flight linger, and so does a wait for a signal alone; a step that is not in
+    /// flight, or nothing that can answer, suspends.
     #[test]
     fn the_linger_reading_follows_the_inbox_and_the_awaited_entries() {
         let next_due = NextDue::DueIn(Duration::from_secs(3));
         assert_eq!(
-            linger_of(true, 0, 0, next_due),
+            linger_of(true, awaited(0, 0, false), next_due),
             LingerReading::Linger(LingerWait::InboxHasItems)
         );
-        assert_eq!(
-            linger_of(false, 2, 2, next_due),
-            LingerReading::Linger(LingerWait::AwaitedInFlight { next_due })
-        );
-        assert_eq!(linger_of(false, 2, 1, next_due), LingerReading::Suspend);
-        assert_eq!(linger_of(false, 0, 0, next_due), LingerReading::Suspend);
+        for in_time in [
+            awaited(2, 2, false),
+            awaited(0, 0, true),
+            awaited(1, 1, true),
+        ] {
+            assert_eq!(
+                linger_of(false, in_time, next_due),
+                LingerReading::Linger(LingerWait::AwaitedInFlight { next_due }),
+                "{in_time:?}"
+            );
+        }
+        for later in [
+            awaited(2, 1, false),
+            awaited(0, 0, false),
+            awaited(2, 1, true),
+        ] {
+            assert_eq!(
+                linger_of(false, later, next_due),
+                LingerReading::Suspend,
+                "{later:?}"
+            );
+        }
     }
 
     /// A due time gives the time left by the clock of the statement; one

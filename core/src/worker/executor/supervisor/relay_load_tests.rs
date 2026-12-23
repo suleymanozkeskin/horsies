@@ -468,7 +468,6 @@ fn output_frame(load: &LoadFixture, occupant: AttemptOccupant) -> AttemptCallFra
             "op": "write_output",
             "args": {
                 "run": load.run_json,
-                "seq": 1,
                 "chunk": {"offset": 0, "length": chunk.len()},
             },
         }))

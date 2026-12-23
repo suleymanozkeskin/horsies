@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::send_start::{
-    deployment_quarantine, open_call_savepoint, recorded_call_refusal_of, release_call,
+    deployment_cause_end, open_call_savepoint, recorded_call_refusal_of, release_call,
     roll_back_call, start_digest, start_refusal, NewRecordedStep, RecordedCallRefusal,
     RecordedLimit, RecordedRunRefusal,
 };
@@ -191,7 +191,6 @@ impl DurableContext {
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
         let step = NewRecordedStep { step_seq, ..step };
-        self.fence_new_work_before_side_effects().await?;
         let start = match self.prepare_frontier_start(request.start) {
             Ok(start) => start,
             Err(refused) => {
@@ -226,8 +225,8 @@ impl DurableContext {
         self.apply_signal_or_start_tries(&step, &prepared).await
     }
 
-    /// A refused input: a deployment cause quarantines the run; any other
-    /// cause is recorded failed.
+    /// A refused input: a deployment cause ends the call unrecorded
+    /// ([`deployment_cause_end`]); any other cause is recorded failed.
     async fn refuse_input(
         &mut self,
         step: &NewRecordedStep,
@@ -235,11 +234,9 @@ impl DurableContext {
         cause: String,
     ) -> Result<RecordedSignalOrStart, DurableBodyError> {
         if let RecordedCallRefusal::DeploymentCause(deployment) = refusal {
-            return Err(deployment_quarantine(
-                step.step_seq,
-                StepCallKind::SignalOrStart,
-                deployment,
-            ));
+            let refused =
+                deployment_cause_end(step.step_seq, StepCallKind::SignalOrStart, deployment);
+            return Err(self.refusal_on_an_active_run(refused).await);
         }
         let recorded = RecordedSignalOrStart::Refused(RecordedSignalOrStartRefusal::Start(
             RecordedRunRefusal::InputRefused { cause },

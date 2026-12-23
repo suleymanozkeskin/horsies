@@ -26,34 +26,36 @@ afterEach(() => {
 });
 
 describe('the attempts of a task run', () => {
-  it('have a row with the worker, the time of the run and the end', () => {
+  it('have a row for each phase, with its time, and a mark of how they ended', () => {
     show(failedTask);
     const [first] = rows();
-    expect(first!.textContent).toMatch(/^1worker 7/);
-    expect(first!.textContent).toContain('4.00s');
-    expect(first!.textContent).toMatch(/retried$/);
-    expect(rows().at(-1)!.textContent).toMatch(/failed by recovery · signal 9$/);
-  });
-
-  it('have a bar for each phase, and the strip has the same phases in order', () => {
-    show(failedTask);
-    expect([...rows()[0]!.querySelectorAll('[data-phase]')].map(bar => bar.getAttribute('data-phase'))).toEqual([
+    expect([...first!.querySelectorAll('[data-phase]')].map(row => row.getAttribute('data-phase'))).toEqual([
       'queue wait',
       'seat wait',
       'running',
       'retry wait',
     ]);
+    expect(first!.textContent).toMatch(/^1/);
+    expect(first!.textContent).toContain('running4.00s');
+    expect(within(first!).getByLabelText('retried')).toBeTruthy();
+    expect(within(rows().at(-1)!).getByLabelText('failed')).toBeTruthy();
+  });
+
+  it('have the same phases in the strip, in the order of their time', () => {
+    show(failedTask);
     const strip = screen.getByRole('group', { name: 'The time of the attempts, in order' });
     const phases = attemptPhases(failedTask.attempts, DUE_MS, NOW_MS);
     expect(strip.children).toHaveLength(phases.length);
     expect(strip.textContent).toContain(phaseWords(phases[0]!, failedTask.attempts[0]!, DUE_MS));
   });
 
-  it('have a key entry for each mark that the drawing has, and for no other', () => {
-    const labels = ({ attempts, run }: TaskDetail): string[] =>
-      panelKey(attempts, attemptPhases(attempts, instantMs(run.due_at), NOW_MS)).map(item => item.label);
-    expect(labels(failedTask)).toEqual(['retried', 'failed', 'queue wait', 'seat wait', 'retry wait']);
-    expect(labels(runningTask)).toContain('released at a drain');
+  it('have a key entry with the whole time of each phase that the drawing has, and for no other', () => {
+    const phases = attemptPhases(failedTask.attempts, DUE_MS, NOW_MS);
+    const queueOnly = phases.filter(phase => phase.kind === 'queue wait').slice(0, 1);
+
+    expect(panelKey(phases).map(item => item.label)).toEqual(['queue wait', 'seat wait', 'running', 'retry wait']);
+    expect(panelKey(queueOnly)).toHaveLength(1);
+    expect(panelKey(queueOnly)[0]!.value).toMatch(/s$/);
   });
 
   it('show each error once, with the attempts that had it', () => {
@@ -68,5 +70,6 @@ describe('the attempts of a task run', () => {
     show(completedTask);
     expect(screen.queryByRole('list', { name: 'Errors of the attempts' })).toBeNull();
     expect(attemptEndText(runningTask.attempts.at(-1)!)).toBe('begun');
+    expect(attemptEndText(failedTask.attempts.at(-1)!)).toBe('failed by recovery · signal 9');
   });
 });

@@ -82,7 +82,10 @@ pub(crate) fn count_of(end: &WakeUpEnd) -> WakeUpCount {
         },
         WakeUpEnd::LostWithChild(_) => WakeUpCount::LostWithChild,
         WakeUpEnd::EndUnknown { .. } => WakeUpCount::Unwritten(WakeUpUnwrittenCause::EndUnknown),
-        WakeUpEnd::NotDispatched(_) => WakeUpCount::Unwritten(WakeUpUnwrittenCause::NotDispatched),
+        // No child ran it, as when none took it.
+        WakeUpEnd::NotDispatched(_) | WakeUpEnd::CodeMissing => {
+            WakeUpCount::Unwritten(WakeUpUnwrittenCause::NotDispatched)
+        }
         WakeUpEnd::NotBegun => WakeUpCount::Unwritten(WakeUpUnwrittenCause::NotBegun),
     }
 }
@@ -263,6 +266,7 @@ impl TelemetryOn {
                 report.transient_deferred
                     + report.waiting_for_start.len()
                     + report.waiting_for_range.len()
+                    + report.waiting_for_newer_worker.len()
                     + report.ran_out_of_time.len(),
             ),
             (RelayResult::Failed, report.failed.len()),

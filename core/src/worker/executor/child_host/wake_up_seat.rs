@@ -66,7 +66,7 @@ use super::link::FrameWriter;
 use super::rss::read_rss;
 use super::run::HostContext;
 use super::wake_up_body_scope::{WakeUpBodyScope, WakeUpTime};
-use super::workflows::{engine_codec_of, wake_up_code_of, WakeUpCode};
+use super::workflows::{engine_codec_of, wake_up_code_of, CodeMissing, WakeUpCode};
 use crate::broker::core_rows::StatementLog;
 use crate::broker::error::BrokerError;
 use crate::broker::pools::{CoreHandle, OpenPools, PoolProfile, PoolSettingsError};
@@ -81,7 +81,8 @@ use crate::host::DurableBody;
 use crate::host::{AppCode, HostedCode};
 use crate::worker::executor::protocol::{
     ChildFrame, DispatchNumber, FailureDetail, NoticeBatch, NoticeForwarding, ParentFrame,
-    WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpPhase, WakeUpStuckFrame,
+    WakeUpCodeMissingFrame, WakeUpEndNotWrittenFrame, WakeUpEndedFrame, WakeUpFrame, WakeUpPhase,
+    WakeUpStuckFrame,
 };
 use crate::worker::executor::wake_up_host::{
     BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, SuspendLinger, WakeUpBodyDecision,
@@ -92,7 +93,7 @@ use crate::worker::executor::wake_up_host::{
 use crate::workflow_engine::durable::database_step_app_database;
 use crate::workflow_engine::durable::{
     drive_hosted_wake_up, DurableRunOptions, DurableTurnEnd, DurableTurnOutcome,
-    DurableWakeUpReport, RunEndNote, StepPool,
+    DurableWakeUpReport, KeptFront, RunEndNote, StepPool,
 };
 use crate::workflow_engine::engine_failure::{
     end_failed_wake_up, FailedWakeUp, FailedWakeUpEnd, StoppedEngine,
@@ -176,6 +177,12 @@ impl ChildWakeUpCore {
     #[cfg(test)]
     pub(super) fn step_pool(&self) -> &StepPool {
         &self.step_pool
+    }
+
+    /// Resolves after the next commit of a pool of the child.
+    #[cfg(test)]
+    pub(super) async fn next_commit(&self) {
+        self.committed.notified().await;
     }
 
     /// The `notice_events` frames of the feed events that the pool committed
@@ -564,6 +571,21 @@ pub(super) async fn run_wake_up_turn(
     seat: WakeUpSeat,
     control: &mut mpsc::Receiver<WakeUpControlSignal>,
 ) -> TurnEnd {
+    let wake_up_code = match wake_up_code_of(
+        code,
+        &frame.workflow_name,
+        frame.workflow_version,
+        frame.form,
+    ) {
+        Ok(found) => found,
+        Err(CodeMissing) => {
+            return TurnEnd::Report(ChildFrame::WakeUpCodeMissing(WakeUpCodeMissingFrame {
+                dispatch: seat.dispatch(),
+                workflow_run_id: frame.workflow_run_id,
+                claim_generation: frame.claim_generation,
+            }));
+        }
+    };
     let hosted = hosted_of(&frame, seat, hosting);
     let max_steps_per_segment = frame.max_steps_per_segment;
     let last = LastTransaction::default();
@@ -574,12 +596,7 @@ pub(super) async fn run_wake_up_turn(
     let turn = WakeUpTurn {
         core: Arc::clone(core),
         begun: begun_of(&frame),
-        code: wake_up_code_of(
-            code,
-            &frame.workflow_name,
-            frame.workflow_version,
-            frame.form,
-        ),
+        code: wake_up_code,
         max_steps_per_segment,
         code_name: frame.workflow_name.clone(),
         code_version: frame.workflow_version,
@@ -588,6 +605,7 @@ pub(super) async fn run_wake_up_turn(
         crash_limit: frame.wake_up_crash_limit,
         cancel_grace: hosted.policy.cancel_grace,
         last: last.clone(),
+        kept_front: KeptFront::default(),
     };
     let factory = |context: WakeUpTurnContext| engine_turn(turn.clone(), context);
     match WakeUpHost::run_turn(&hosted, &committer, control, factory).await {
@@ -789,6 +807,8 @@ struct WakeUpTurn {
     /// code of the wake-up left has to end.
     cancel_grace: Duration,
     last: LastTransaction,
+    /// The ended steps that the turns of this wake-up read.
+    kept_front: KeptFront,
 }
 
 /// Runs the engine of the wake-up's form for one run of its body.
@@ -830,6 +850,7 @@ async fn durable_turn(
         linger: context.linger,
         steps_recorded_before: context.steps_recorded_before,
         run_end: RunEndNote::default(),
+        kept_front: turn.kept_front.clone(),
     };
     let report = drive_hosted_wake_up(
         Arc::clone(&turn.core.pool),

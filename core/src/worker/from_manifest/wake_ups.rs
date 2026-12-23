@@ -52,7 +52,7 @@ use crate::worker::executor::slots::{
     WakeUpExitShare, WakeUpSettlement,
 };
 use crate::worker::held_ends::EndSubject;
-use crate::worker::worker::{WorkerCoordinator, WorkerCoordinatorError};
+use crate::worker::worker::{VersionWithdrawn, WorkerCoordinator, WorkerCoordinatorError};
 use crate::workflow_engine::wake_up::{StepsRecorded, WakeUpRecordKey, WakeUpReleaseOutcome};
 
 /// What the worker did with the begun wake-ups that no child took (the
@@ -200,7 +200,7 @@ impl SettledEnd {
         Self {
             after: AfterWakeUp::Settled,
             steps,
-            left: LeftOfRun::MaybeADueEntry,
+            left: LeftOfRun::MaybeADueWakeUp,
         }
     }
 }
@@ -346,6 +346,11 @@ pub(super) async fn settle_end(
             release_unhosted(dispatch, wake_up, cause).await;
             SettledEnd::over(StepsOfEnd::NothingToRead)
         }
+        WakeUpEnd::CodeMissing => {
+            withdraw_version_of(dispatch, wake_up);
+            release_unhosted(dispatch, wake_up, NotRunCause::NoChildOfItsKind).await;
+            SettledEnd::over(StepsOfEnd::NothingToRead)
+        }
         WakeUpEnd::EndUnknown { pid } => {
             tracing::error!(
                 workflow_run_id = %wake_up.workflow_run_id,
@@ -364,6 +369,30 @@ pub(super) async fn settle_end(
             "the begun wake-up of workflow run {} (generation {}) ended as not begun",
             wake_up.workflow_run_id, wake_up.claim_generation
         ),
+    }
+}
+
+/// Takes no more wake-ups of the workflow version of `wake_up`, whose code a
+/// child of this worker does not have, and logs the version once. A deploy in
+/// place under a running worker makes such a child: it started after the code
+/// changed. A worker of the new or of the old code runs the version.
+pub(super) fn withdraw_version_of(dispatch: &WakeUpDispatch, wake_up: &PreparedBegunWakeUp) {
+    match dispatch
+        .coordinator
+        .withdraw_workflow_version(wake_up.workflow_version_id)
+    {
+        VersionWithdrawn::Now => tracing::error!(
+            workflow_run_id = %wake_up.workflow_run_id,
+            wake_up_generation = wake_up.claim_generation,
+            workflow = %wake_up.workflow_name,
+            version = wake_up.workflow_version,
+            "a child process of this worker has no code of workflow '{}' version {}, which this \
+             worker registered: the code changed under the running worker. The wake-up goes back, \
+             and this worker takes no more wake-ups of the version. Restart the worker",
+            wake_up.workflow_name,
+            wake_up.workflow_version,
+        ),
+        VersionWithdrawn::Before => {}
     }
 }
 

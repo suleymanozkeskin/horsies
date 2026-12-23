@@ -766,14 +766,19 @@ fn signal_or_start_with_key_window(
     if let KeyWindow::Forever = window {
         item.once = Some(SendOnce::forever(key).expect("a forever key"));
     }
-    let start = prepare_workflow_start(&item, &Default::default()).expect("start");
+    prepared_ask(&item, SignalDedup::ByRequestId)
+}
+
+/// The signal `ask` with the keyed start `item`.
+fn prepared_ask(item: &WorkflowStartItem, dedup: SignalDedup) -> PreparedSignalOrStart {
+    let start = prepare_workflow_start(item, &Default::default()).expect("start");
     prepare_signal_or_start(
         SignalOrStartRequest {
             start,
             signal_name: "ask".to_owned(),
             payload: b"1".to_vec(),
             match_key: SignalMatchKey::NoKey,
-            dedup: SignalDedup::ByRequestId,
+            dedup,
         },
         SignalSender::Caller,
     )
@@ -830,6 +835,52 @@ async fn signal_or_start_refuses_a_key_run_that_is_ending_and_one_that_ended_ins
         matches!(refused, Err(SignalOrStartError::Refused(SignalOrStartRefusal::KeyRunEndedInsideWindow { workflow_run_id, window_ends_at: Some(_) })) if workflow_run_id == run),
         "got {refused:?}"
     );
+}
+
+/// The same call with its dedup key again, while the run of the key ends and after
+/// it ended inside the window of the key: a duplicate each time.
+#[tokio::test]
+async fn the_same_signal_or_start_is_a_duplicate_while_its_key_refuses_a_new_start() {
+    let h = calls_fixture().await;
+    let call = || {
+        prepared_ask(
+            &keyed_start(&h, "dur.peer", "peer-1", b"{}"),
+            SignalDedup::ByKey("ask-1".to_owned()),
+        )
+    };
+    let first = signal_or_start(&h.pool, StatementLog::Off, None, None, &call())
+        .await
+        .expect("started");
+    let SignalOrStartAnswer::StartedWithSignal {
+        workflow_run_id: run,
+        ..
+    } = first
+    else {
+        panic!("expected StartedWithSignal, got {first:?}");
+    };
+    let is_duplicate = |answer: &Result<SignalOrStartAnswer, SignalOrStartError>| {
+        matches!(
+            answer,
+            Ok(SignalOrStartAnswer::SignaledOpenRun {
+                workflow_run_id,
+                signal: SignalSendAnswer::Duplicate { .. },
+                ..
+            }) if *workflow_run_id == run
+        )
+    };
+    let running = drive_into_ending(&h, run, "dur.peer").await;
+    let again = signal_or_start(&h.pool, StatementLog::Off, None, None, &call()).await;
+    assert!(is_duplicate(&again), "the run ends: {again:?}");
+
+    let echoed = running.ctx.raw_input[1..].to_vec();
+    let outcome =
+        crate::workflow_engine::port_tests::support::TaskHandlerOutcome::Completed(echoed);
+    h.finish_running_attempt(&running, outcome, None).await;
+    let _ended = turn(&h, |ctx| Box::pin(asks_then_ends_with_an_open_step(ctx))).await;
+    assert_eq!(state_of(&h, run).await, WorkflowRunState::Completed);
+    let again = signal_or_start(&h.pool, StatementLog::Off, None, None, &call()).await;
+    assert!(is_duplicate(&again), "inside the window: {again:?}");
+    h.teardown().await;
 }
 
 #[tokio::test]
@@ -1097,6 +1148,36 @@ async fn a_recorded_send_makes_one_task_run_sent_by_the_run_and_its_replay_sends
         )),
         "a recorded send packs its run and its step: {events:?}"
     );
+}
+
+/// A deploy changes the retry policy, the priority and the retention of the
+/// task that a waiting run sent. The body is the same, so its replay makes the
+/// same call.
+#[tokio::test]
+async fn a_replay_after_a_deploy_that_changed_the_options_of_the_sent_task_makes_the_same_call() {
+    let h = calls_fixture().await;
+    let sender = h.start_graph("dur.sig", 1, b"{}").await;
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let item = TaskSendItem::new("t.echo", h.task_class_id, b"\"sent\"".to_vec());
+    park(&h, send_turn(&item, &seen)).await;
+    send(&h, request(&h, sender, "dur.sig", "approval", b"1"))
+        .await
+        .expect("delivered");
+    let after_the_deploy = TaskSendItem {
+        priority: 9,
+        max_attempts: 3,
+        retention_class_id: i16::MAX,
+        ..item
+    };
+    let done = turn(&h, send_turn(&after_the_deploy, &seen)).await;
+    assert!(
+        matches!(done.outcome, DurableTurnOutcome::Completed { .. }),
+        "{:?}",
+        done.outcome
+    );
+    let seen = seen.lock().expect("seen").clone();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0], seen[1]);
 }
 
 async fn starts_twice_then_waits(

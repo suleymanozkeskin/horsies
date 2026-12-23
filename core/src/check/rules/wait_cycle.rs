@@ -7,7 +7,9 @@
 //! edge is tree-safe when B has the scope of the creating run and every wait
 //! edge of every path that makes it is a step edge. A cycle that holds a
 //! tree-unsafe edge is a problem. Both checks read the same edges; this one
-//! reads the definitions of the app, the stored one reads the registry.
+//! reads the definitions of the app, the stored one reads the registry. The
+//! stored check follows the edges of the versions that a worker serves, and a
+//! worker serves every version of the definitions that it registers.
 //!
 //! A wait edge to a workflow reaches every declared version of it. The stored
 //! check reaches the versions at or above the newest one that the registry

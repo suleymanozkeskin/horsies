@@ -12,6 +12,7 @@ use crate::broker::ops::check_live::host_values::{codec_findings, host_findings}
 use crate::broker::ops::check_live::samples::{
     scan, SampleIds, SampledTable, Scan, ScanBounds, ScanEnd,
 };
+use crate::broker::ops::check_live::ShortSample;
 use crate::db::{
     parse_connection_url, ConnectPlan, ConnectPurpose, ConnectionAge, ConnectionEnvironment,
     IdlePing, PoolPlan, PoolRole, PoolSizing, Reserve, StatementProtocol,
@@ -214,7 +215,8 @@ async fn a_check_cut_by_its_time_bound_names_each_owner_with_fewer_values() {
 
         let findings = host_findings(&fx.core, StatementLog::Off, &inputs, given)
             .await
-            .expect("the checks run");
+            .expect("the checks run")
+            .findings;
 
         assert_eq!(changed_runs(&findings), judged);
         assert_eq!(cut_lines(&log), lines);
@@ -251,7 +253,8 @@ async fn a_codec_check_cut_by_its_time_bound_says_how_many_values_it_decoded() {
     let given = bounds(1, Duration::ZERO);
     let findings = codec_findings(&fx.core, StatementLog::Off, &inputs, given)
         .await
-        .expect("the codec check runs");
+        .expect("the codec check runs")
+        .findings;
 
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(
@@ -362,7 +365,19 @@ async fn a_table_that_does_not_answer_ends_its_scan_and_not_the_check() {
 
     lock.rollback().await.expect("release the lock");
     pool.close();
-    assert!(answer.is_ok(), "the check does not fail: {answer:?}");
+    let short = match answer.expect("the check does not fail") {
+        LiveCheckAnswer::Passed { short_samples, .. }
+        | LiveCheckAnswer::Problems { short_samples, .. } => short_samples,
+    };
+    assert_eq!(
+        short,
+        [ShortSample {
+            values_of: "workflow dur.step version 1 step t.a".to_owned(),
+            judged: 0,
+            wanted: 10,
+            rows_read: 0,
+        }]
+    );
     assert_eq!(
         cut_lines(&log),
         [

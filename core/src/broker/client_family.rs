@@ -271,7 +271,7 @@ pub(crate) async fn admit_family_on(
     shipped: &ShippedChain,
     log: StatementLog,
 ) -> Result<(), FamilyCheckError> {
-    let lock_wait = shared_install_lock_wait(pool.caller_work_bound());
+    let lock_wait = shared_install_lock_wait(pool.checkout_wait_bound());
     let deadline =
         WorkDeadline::caller_work_after_lock_wait(lock_wait.duration(), pool.caller_work_bound());
     let mut connection = pool

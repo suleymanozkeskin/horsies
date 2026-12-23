@@ -16,6 +16,7 @@ use uuid::Uuid;
 
 use crate::catalog::{CancelCause, DeadlineCause};
 use crate::core::defaults::WAIT_MEMBER_MAXIMUM;
+use crate::core::value_codec::{CodecRole, CodecRoot};
 use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::operations::wire::context::members::{
     name_text_of, AbsenceWire, ChangeRefusalWire, EndRequestedWire, ErrorCodeText, LongText,
@@ -285,16 +286,23 @@ impl From<RecordedTaskRunCancel> for RecordedCancelWire {
 context_union! {
     /// The recorded answer of a read of another run. State reads cross as the
     /// full public state (`PublicWorkflowRunState`, `PublicTaskRunState`); a
-    /// published value stays in its stored form next to its codec root.
+    /// published value stays in its stored form next to its codec root. The kind
+    /// of the step that published a value of a workflow run decides its codec
+    /// role; a task run publishes under one role.
     pub enum RecordedReadWire, tag "kind" {
         WorkflowState = "workflow_state" { state: Box<PublicWorkflowRunState> },
         TaskState = "task_state" { state: Box<PublicTaskRunState> },
         WorkflowPublished = "workflow_published" {
             step_seq: Int32,
             stored_value: StoredBytes,
+            codec_role: Code<CodecRole>,
             codec_root: Uuid,
         },
-        TaskPublished = "task_published" { publish_count: Int32, stored_value: StoredBytes },
+        TaskPublished = "task_published" {
+            publish_count: Int32,
+            stored_value: StoredBytes,
+            codec_root: CodecRoot,
+        },
         NotPublished = "not_published" {},
         Refused = "refused" { refusal: ReadRefusalWire },
     }
@@ -308,18 +316,22 @@ impl From<RecordedRead> for RecordedReadWire {
             RecordedRead::WorkflowPublished {
                 step_seq,
                 stored_value,
+                codec_role,
                 codec_root,
             } => Self::WorkflowPublished {
                 step_seq: Int32(step_seq),
                 stored_value: RawBytes(stored_value),
+                codec_role: Code(codec_role),
                 codec_root,
             },
             RecordedRead::TaskPublished {
                 publish_count,
                 stored_value,
+                codec_root,
             } => Self::TaskPublished {
                 publish_count: Int32(publish_count),
                 stored_value: RawBytes(stored_value),
+                codec_root,
             },
             RecordedRead::NotPublished => Self::NotPublished {},
             RecordedRead::Refused(refusal) => Self::Refused {
@@ -353,6 +365,7 @@ context_union! {
             publish_count: Int32,
             value_name_id: Int32,
             stored_value: StoredBytes,
+            codec_role: Code<CodecRole>,
             codec_root: Uuid,
         },
         TaskEnded = "task_ended" {
@@ -362,8 +375,14 @@ context_union! {
             deadline_cause: Option<Code<DeadlineCause>>,
             failure: Option<TaskEndFailureWire>,
             stored_result: Option<StoredBytes>,
+            codec_root: CodecRoot,
         },
-        TaskPublished = "task_published" { publish_count: Int32, value_name_id: Int32, stored_value: StoredBytes },
+        TaskPublished = "task_published" {
+            publish_count: Int32,
+            value_name_id: Int32,
+            stored_value: StoredBytes,
+            codec_root: CodecRoot,
+        },
     }
 }
 
@@ -451,12 +470,14 @@ impl From<ObservedFact> for ObservedFactWire {
                 publish_count,
                 value_name_id,
                 stored_value,
+                codec_role,
                 codec_root,
             } => Self::WorkflowPublished {
                 step_seq: Int32(step_seq),
                 publish_count: Int32(publish_count),
                 value_name_id: Int32(value_name_id),
                 stored_value: RawBytes(stored_value),
+                codec_role: Code(codec_role),
                 codec_root,
             },
             ObservedFact::TaskEnded {
@@ -466,6 +487,7 @@ impl From<ObservedFact> for ObservedFactWire {
                 deadline_cause,
                 failure,
                 stored_result,
+                codec_root,
             } => Self::TaskEnded {
                 outcome: outcome.into(),
                 ended_at,
@@ -473,15 +495,18 @@ impl From<ObservedFact> for ObservedFactWire {
                 deadline_cause: deadline_cause.map(Code),
                 failure: failure.map(Into::into),
                 stored_result: stored_result.map(RawBytes),
+                codec_root,
             },
             ObservedFact::TaskPublished {
                 publish_count,
                 value_name_id,
                 stored_value,
+                codec_root,
             } => Self::TaskPublished {
                 publish_count: Int32(publish_count),
                 value_name_id: Int32(value_name_id),
                 stored_value: RawBytes(stored_value),
+                codec_root,
             },
         }
     }

@@ -34,11 +34,13 @@ use crate::broker::core_rows::{
     checkout_batch, first_row, query_unnamed_in, RowDecodeError, StatementLog,
 };
 use crate::broker::error::BrokerError;
-use crate::broker::history_reads::read_stored_task_run_state_in_tx;
+use crate::broker::history_reads::{read_stored_task_run_state_in_tx, tree_root_in};
+use crate::broker::value_tree_root::TaskRunTreeFacts;
 use crate::broker::workflow_reads::{
     classify_absent_run_in, hold_leaf_in, read_stored_workflow_run_state_in_tx, LeafPresence,
     WorkflowAbsenceReason, WorkflowRunLocation,
 };
+use crate::core::value_codec::{CodecRole, CodecRoot};
 use crate::db::{IsolationLevel, ParameterType, Row, Transaction, WorkDeadline};
 use crate::operations::reads::public_state::{PublicTaskRunState, PublicWorkflowRunState};
 use crate::refusal::RegisteredName;
@@ -200,11 +202,15 @@ pub enum RecordedRead {
     WorkflowPublished {
         step_seq: i32,
         stored_value: Vec<u8>,
+        /// The role that `stored_value` was encoded under: the kind of the step that published it decides it.
+        codec_role: CodecRole,
         codec_root: Uuid,
     },
     TaskPublished {
         publish_count: i32,
         stored_value: Vec<u8>,
+        /// The root of the tree of the task run, which can be another run.
+        codec_root: CodecRoot,
     },
     /// The run has published no value of this name.
     NotPublished,
@@ -555,10 +561,12 @@ fn published_read(read: MemberFactRead) -> Result<StoredRecordedRead, DurableBod
             publish_count: _,
             value_name_id: _,
             stored_value,
+            codec_role,
             codec_root,
         }) => Ok(StoredRecordedRead::WorkflowPublished {
             step_seq,
             stored_value,
+            codec_role,
             codec_root,
         }),
         MemberFactRead::Unchanged(_) => Ok(StoredRecordedRead::NotPublished),
@@ -666,17 +674,28 @@ async fn read_task_run(
             if found != task_name {
                 return another_definition(&found);
             }
-            published_of_task_row(&row)
+            let Some((publish_count, stored_value)) = published_of_task_row(&row)? else {
+                return Ok(StoredRecordedRead::NotPublished);
+            };
+            let (id, class_id) = absent_id;
+            let facts = tree_facts_of_task_row(&row)?;
+            Ok(StoredRecordedRead::TaskPublished {
+                publish_count,
+                stored_value,
+                codec_root: tree_root_in(tx, log, id, class_id, leaves.meta, facts, deadline)
+                    .await?,
+            })
         }
     }
 }
 
-/// The definition name of a task run and its published value `$3`. One
+/// The definition name of a task run, the facts of its tree and its published value `$3`. One
 /// snapshot shows every row of a run or none: the purge deletes them in one
 /// transaction.
 fn task_published_sql(leaves: &TaskLeaves) -> String {
     format!(
-        "SELECT tn.name AS task_name, pv.publish_count, pv.value \
+        "SELECT tn.name AS task_name, t.workflow_run_id, t.rerun_root_task_run_id, t.step_seq, \
+                pv.publish_count, pv.value \
          FROM horsies.{runs} t \
          JOIN horsies.horsies_task_names tn ON tn.task_name_id = t.task_name_id \
          LEFT JOIN horsies.{published} pv \
@@ -687,19 +706,25 @@ fn task_published_sql(leaves: &TaskLeaves) -> String {
     )
 }
 
-/// The published value of `row` ([`task_published_sql`]): not published when
-/// the run has no row of that name.
+/// The columns of `row` ([`task_published_sql`]) that decide the codec root of the task run.
+fn tree_facts_of_task_row(row: &Row) -> Result<TaskRunTreeFacts, BrokerError> {
+    Ok(TaskRunTreeFacts {
+        workflow_run_id: task_value(row, "workflow_run_id")?,
+        rerun_root_task_run_id: task_value(row, "rerun_root_task_run_id")?,
+        step_seq: task_value(row, "step_seq")?,
+    })
+}
+
+/// The publish count and the stored form of the published value of `row`
+/// ([`task_published_sql`]): `None` when the run has no row of that name.
 ///
 /// Errors: a value with no count, or a count with no value.
-fn published_of_task_row(row: &Row) -> Result<StoredRecordedRead, DurableBodyError> {
+fn published_of_task_row(row: &Row) -> Result<Option<(i32, Vec<u8>)>, DurableBodyError> {
     let publish_count: Option<i32> = task_value(row, "publish_count")?;
     let stored_value: Option<Vec<u8>> = task_value(row, "value")?;
     match (publish_count, stored_value) {
-        (Some(publish_count), Some(stored_value)) => Ok(StoredRecordedRead::TaskPublished {
-            publish_count,
-            stored_value,
-        }),
-        (None, None) => Ok(StoredRecordedRead::NotPublished),
+        (Some(publish_count), Some(stored_value)) => Ok(Some((publish_count, stored_value))),
+        (None, None) => Ok(None),
         (Some(_), None) | (None, Some(_)) => Err(BrokerError::from(RowDecodeError::Shape {
             statement: TASK_READ,
             reason: "a published value has only one of its count and its value".to_owned(),

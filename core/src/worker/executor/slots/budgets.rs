@@ -135,6 +135,20 @@ impl FreeCapacity {
         }
         left
     }
+
+    /// The free seats of both shared kinds. Pure.
+    pub fn shared_seats(self) -> u32 {
+        self.shared_async.saturating_add(self.shared_thread)
+    }
+
+    /// This capacity with one shared seat less, of the kind with more free
+    /// seats. Pure.
+    pub fn less_one_shared_seat(self) -> Self {
+        match self.shared_async >= self.shared_thread {
+            true => self.less(ExecutionMode::SharedAsync, 1),
+            false => self.less(ExecutionMode::SharedThread, 1),
+        }
+    }
 }
 
 /// What is taken in one pool now, read under one lock, for the claim: the

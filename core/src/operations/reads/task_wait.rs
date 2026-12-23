@@ -16,6 +16,7 @@
 
 use std::time::{Duration, Instant};
 
+use crate::broker::good_reads::GoodReads;
 use crate::broker::output_chunks::{OutputChunkData, OutputChunkKind, ReadOutputChunksRequest};
 use crate::broker::published_values::resolve_task_value_name_id;
 use crate::broker::task_waits::{
@@ -32,8 +33,8 @@ use crate::operations::reads::answers::{
     OutputWaitAnswer, PlainValue, Seen, TaskPublishedWaitAnswer, TaskWaitAnswer,
 };
 use crate::operations::reads::context::{
-    codec_of, invalid_call, listener_of, read_contract_broken, read_failure, read_site,
-    until_closed, ReadContext,
+    apply_as_outside_wait, codec_of, invalid_call, listener_of, read_contract_broken, read_failure,
+    read_site, until_closed, ReadContext,
 };
 use crate::operations::reads::convert::{
     plain_of_published, published_value_failure, task_absent_failure,
@@ -228,7 +229,11 @@ fn end_value_present(end: &TaskRunEndRecord) -> Result<(), Failure> {
     }
 }
 
-async fn wait_task_run(on: &Connected, op: WaitTaskRun) -> Result<TaskWaitAnswer, Failure> {
+async fn wait_task_run(
+    on: &Connected,
+    op: WaitTaskRun,
+    good_reads: GoodReads,
+) -> Result<TaskWaitAnswer, Failure> {
     let call = CallName::Wait;
     let ctx = ReadContext::open(on, call)?;
     let options = match &op.expected {
@@ -237,7 +242,8 @@ async fn wait_task_run(on: &Connected, op: WaitTaskRun) -> Result<TaskWaitAnswer
             TaskWaitOptions::default().with_expected_task_name(name.as_str())
         }
     }
-    .with_timeout(Some(op.max_wait.get()));
+    .with_timeout(Some(op.max_wait.get()))
+    .with_good_reads(good_reads);
     let waited = wait_task_run_end(
         ctx.pool(),
         listener_of(on),
@@ -300,6 +306,7 @@ fn count_to_pass(after: ChangeAfter, run: TaskRunId, value_name_id: i32) -> Resu
 async fn wait_task_published(
     on: &Connected,
     op: PublishedTaskWait,
+    good_reads: GoodReads,
 ) -> Result<TaskPublishedWaitAnswer, Failure> {
     let call = CallName::WaitPublished;
     let ctx = ReadContext::open(on, call)?;
@@ -317,7 +324,8 @@ async fn wait_task_published(
     let class = detail.run.retention_class_id;
     let options = TaskWaitOptions::default()
         .with_timeout(Some(op.max_wait))
-        .with_retention_class(class);
+        .with_retention_class(class)
+        .with_good_reads(good_reads);
     let waited = wait_task_run_published(
         ctx.pool(),
         listener_of(on),
@@ -406,12 +414,29 @@ enum OutputStep {
 /// read has ended and the next attempt is not there yet.
 const OUTPUT_RETRY_PAUSE: Duration = Duration::from_millis(100);
 
-/// Waits on the stream of the newest attempt, at most `remaining`.
+/// The refusal of a wait whose position is in an attempt that the run has not
+/// reached. Pure.
+fn position_ahead_refused(ahead: OutputPositionAhead) -> Failure {
+    Failure::refused(
+        RefusalKind::InvalidCall {
+            code: InvalidCallCode::CountOutOfRange,
+            field: CallField::After,
+        },
+        &format!(
+            "the position names attempt {}, and the newest attempt is {}",
+            ahead.position_attempt, ahead.newest_attempt
+        ),
+    )
+}
+
+/// Waits on the stream of the newest attempt, at most `remaining`. Each read
+/// that answered is noted in `good_reads`.
 async fn wait_output_once(
     on: &Connected,
     ctx: &ReadContext,
     op: &WaitOutput,
     remaining: Duration,
+    good_reads: &GoodReads,
 ) -> Result<OutputStep, Failure> {
     let call = CallName::WaitOutput;
     let detail = task_detail(on, ctx, call, op.run, &op.expected).await?;
@@ -424,22 +449,12 @@ async fn wait_output_once(
             TaskRunLifecycleState::Live(_) => Err(read_contract_broken()),
         };
     };
-    let (attempt, after_seq) = read_start(op.after, attempt).map_err(|ahead| {
-        Failure::refused(
-            RefusalKind::InvalidCall {
-                code: InvalidCallCode::CountOutOfRange,
-                field: CallField::After,
-            },
-            &format!(
-                "the position names attempt {}, and the newest attempt is {}",
-                ahead.position_attempt, ahead.newest_attempt
-            ),
-        )
-    })?;
+    let (attempt, after_seq) = read_start(op.after, attempt).map_err(position_ahead_refused)?;
     let request = ReadOutputChunksRequest::new(op.run.uuid(), class, attempt, after_seq);
     let options = TaskWaitOptions::default()
         .with_timeout(Some(remaining))
-        .with_retention_class(class);
+        .with_retention_class(class)
+        .with_good_reads(good_reads.clone());
     let waited = wait_task_run_output(
         ctx.pool(),
         listener_of(on),
@@ -499,12 +514,16 @@ async fn run_end_after_attempt(
     })
 }
 
-async fn wait_output(on: &Connected, op: WaitOutput) -> Result<OutputWaitAnswer, Failure> {
+async fn wait_output(
+    on: &Connected,
+    op: WaitOutput,
+    good_reads: GoodReads,
+) -> Result<OutputWaitAnswer, Failure> {
     let ctx = ReadContext::open(on, CallName::WaitOutput)?;
     let started = Instant::now();
     let mut remaining = op.max_wait.get();
     loop {
-        match wait_output_once(on, &ctx, &op, remaining).await? {
+        match wait_output_once(on, &ctx, &op, remaining, &good_reads).await? {
             OutputStep::Answered(answer) => return Ok(answer),
             OutputStep::AttemptEndedRunOpen => {
                 remaining = op.max_wait.get().saturating_sub(started.elapsed());
@@ -548,9 +567,7 @@ impl CoreOperation for WaitTaskRun {
         LostReplyRepair::ReadOnly
     }
 
-    fn apply<'a>(self, on: &'a Connected, _mode: CallMode) -> OperationFuture<'a, TaskWaitAnswer> {
-        Box::pin(until_closed(on, Self::CALL, wait_task_run(on, self)))
-    }
+    apply_as_outside_wait!(wait_task_run);
 }
 
 impl sealed::Sealed for WaitTaskPublished {}
@@ -568,17 +585,7 @@ impl CoreOperation for WaitTaskPublished {
         LostReplyRepair::ReadOnly
     }
 
-    fn apply<'a>(
-        self,
-        on: &'a Connected,
-        _mode: CallMode,
-    ) -> OperationFuture<'a, TaskPublishedWaitAnswer> {
-        Box::pin(until_closed(
-            on,
-            Self::CALL,
-            wait_task_published(on, self.into()),
-        ))
-    }
+    apply_as_outside_wait!(wait_task_published);
 }
 
 impl sealed::Sealed for WaitTaskPublishedAfter {}
@@ -596,17 +603,7 @@ impl CoreOperation for WaitTaskPublishedAfter {
         LostReplyRepair::ReadOnly
     }
 
-    fn apply<'a>(
-        self,
-        on: &'a Connected,
-        _mode: CallMode,
-    ) -> OperationFuture<'a, TaskPublishedWaitAnswer> {
-        Box::pin(until_closed(
-            on,
-            Self::CALL,
-            wait_task_published(on, self.into()),
-        ))
-    }
+    apply_as_outside_wait!(wait_task_published);
 }
 
 impl sealed::Sealed for WaitOutput {}
@@ -624,13 +621,7 @@ impl CoreOperation for WaitOutput {
         LostReplyRepair::ReadOnly
     }
 
-    fn apply<'a>(
-        self,
-        on: &'a Connected,
-        _mode: CallMode,
-    ) -> OperationFuture<'a, OutputWaitAnswer> {
-        Box::pin(until_closed(on, Self::CALL, wait_output(on, self)))
-    }
+    apply_as_outside_wait!(wait_output);
 }
 
 #[cfg(test)]

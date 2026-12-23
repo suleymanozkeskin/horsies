@@ -4,11 +4,10 @@
 //! [`AppCode`].
 //!
 //! The worker registers the workflow versions of the app's definitions; the
-//! child of the same app has their code in its `AppCode`. A wake-up of a durable
-//! function version whose body the child does not have is a defect of the
-//! client (the definitions and the bodies come from one app): the child
-//! fails loud. A graph version with no builder is the same defect of the
-//! client, so the child fails loud too.
+//! child of the same app has their code in its `AppCode`. After a deploy in place
+//! under a running worker, a child that starts later can have the new code only:
+//! a wake-up of a version that it does not have goes back to the worker
+//! ([`CodeMissing`]).
 
 #![deny(
     clippy::too_many_lines,
@@ -38,42 +37,35 @@ pub(super) enum WakeUpCode {
     Graph(Arc<dyn GraphBuilder>),
 }
 
+/// The child has no body and no builder of the workflow version of a wake-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct CodeMissing;
+
 /// The code that a wake-up of `name` version `version`, of the form `form`,
-/// runs.
+/// runs. Pure.
+///
+/// Errors: [`CodeMissing`] for a version whose code this child does not have.
 ///
 /// # Panics
 ///
 /// When the worker's frame names a workflow that is not a registered name or
-/// a version that is not a version, or a durable function version has no body,
-/// or a graph version has no builder. The worker registers only the versions
-/// of the app's definitions, and the child of the same app has their bodies
-/// and builders, so each case is a defect of the client: the app gives the
-/// worker definitions and the child code that differ.
+/// a version that is not a version: the worker registers only the versions of
+/// the app's definitions.
 pub(super) fn wake_up_code_of(
     code: &AppCode,
     name: &str,
     version: i16,
     form: WorkflowForm,
-) -> WakeUpCode {
+) -> Result<WakeUpCode, CodeMissing> {
     let key = code_key_of(name, version);
-    match form {
-        WorkflowForm::DurableFunction => match code.workflows().durable_code(&key) {
-            Some(durable) => WakeUpCode::Durable { body: durable.body },
-            None => panic!(
-                "this child has no body for durable function '{name}' version {version}, which \
-                 the worker registered: the app gives the worker definitions and the child bodies \
-                 that differ"
-            ),
-        },
-        WorkflowForm::Graph => match code.workflows().graph_builder(&key) {
-            Some(builder) => WakeUpCode::Graph(builder),
-            None => panic!(
-                "this child has no builder for graph '{name}' version {version}, which the \
-                 worker registered: the app gives the worker definitions and the child builders \
-                 that differ"
-            ),
-        },
-    }
+    let found = match form {
+        WorkflowForm::DurableFunction => code
+            .workflows()
+            .durable_code(&key)
+            .map(|durable| WakeUpCode::Durable { body: durable.body }),
+        WorkflowForm::Graph => code.workflows().graph_builder(&key).map(WakeUpCode::Graph),
+    };
+    found.ok_or(CodeMissing)
 }
 
 /// The key of `name` version `version` in the code registry.
@@ -159,28 +151,23 @@ mod tests {
         let code = app_code(workflows());
         assert!(matches!(
             wake_up_code_of(&code, "app.flows.order", 2, WorkflowForm::DurableFunction),
-            WakeUpCode::Durable { .. }
+            Ok(WakeUpCode::Durable { .. })
         ));
         assert!(matches!(
             wake_up_code_of(&code, "app.graphs.order", 1, WorkflowForm::Graph),
-            WakeUpCode::Graph(_)
+            Ok(WakeUpCode::Graph(_))
         ));
     }
 
-    /// A wake-up of a version with no body is a defect of the client.
+    /// A version whose code the child does not have is named, not a panic: the
+    /// worker gives its wake-up back.
     #[test]
-    #[should_panic(expected = "has no body for durable function 'app.flows.order' version 3")]
-    fn a_version_with_no_body_fails_loud() {
+    fn a_version_with_no_code_in_the_child_is_missing() {
         let code = app_code(workflows());
-        let _code = wake_up_code_of(&code, "app.flows.order", 3, WorkflowForm::DurableFunction);
-    }
-
-    /// A wake-up of a graph version with no builder is a defect of the client.
-    #[test]
-    #[should_panic(expected = "has no builder for graph 'app.graphs.order' version 2")]
-    fn a_version_with_no_builder_fails_loud() {
-        let code = app_code(workflows());
-        let _code = wake_up_code_of(&code, "app.graphs.order", 2, WorkflowForm::Graph);
+        let durable = wake_up_code_of(&code, "app.flows.order", 3, WorkflowForm::DurableFunction);
+        let graph = wake_up_code_of(&code, "app.graphs.order", 2, WorkflowForm::Graph);
+        assert_eq!(durable.err(), Some(CodeMissing));
+        assert_eq!(graph.err(), Some(CodeMissing));
     }
 
     /// The codec of the engine is the app's codec, or the plain one.

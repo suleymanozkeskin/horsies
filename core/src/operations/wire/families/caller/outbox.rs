@@ -32,10 +32,10 @@ use crate::broker::registries::{
     RunLimitDeclaration, TaskDeclaration, TaskPlacement, WorkflowForm,
 };
 use crate::catalog::{DeployCode, InvalidCallCode};
-use crate::core::defaults::{KEY_TEXT_STORED_MAXIMUM, OPERATOR_REASON_MAXIMUM};
+use crate::core::defaults::KEY_TEXT_STORED_MAXIMUM;
 use crate::core::history::enqueue::{
-    DeclaredRunLimitBinding, PreparedTaskSend, RunLimitKeying, SendValidationError, TaskSendBatch,
-    TaskSendItem, TaskSendTrace,
+    DeclaredRunLimitBinding, OptionSource, PreparedTaskSend, RunLimitKeying, SendValidationError,
+    TaskSendBatch, TaskSendItem, TaskSendTrace,
 };
 use crate::core::history::identity::key_horizon::KeyKeepWindow;
 use crate::core::history::identity::uuid7::{is_client_uuid7, mint_workflow_id};
@@ -311,8 +311,10 @@ fn raw_task_item(
             task_name: task_name.to_owned(),
             queue_override,
             priority,
+            priority_source: OptionSource::of(item.priority.is_some()),
             max_attempts,
             retention_class_id: 1,
+            retention_source: OptionSource::of(item.retention.is_some()),
             plain_input: item.input.0.clone(),
             due: item.due.0,
             deadline: item.deadline.map(|deadline| deadline.0),
@@ -465,6 +467,7 @@ fn raw_start_item(
             version: Some(to_i16(target.version.0)),
             priority_override: item.priority.map(|priority| to_i16(priority.0)),
             retention_class_id: 1,
+            retention_source: OptionSource::of(item.retention.is_some()),
             plain_input: item.input.0.clone(),
             due: item.due.of_workflow(),
             deadline: item.deadline.0,
@@ -686,7 +689,8 @@ pub(crate) fn task_rerun(
         }
         None => (None, RunDefinition::TaskById),
     };
-    let mut rerun = TaskRerunRequest::new(request.source.uuid(), 1, request.reason.0.clone());
+    let mut rerun =
+        TaskRerunRequest::new(request.source.uuid(), 1, request.reason.as_str().to_owned());
     rerun.command_id = request.run.map(|run| run.uuid());
     rerun.once = request.key.as_ref().map(|key| key.0.clone());
     rerun.trace =
@@ -708,7 +712,7 @@ pub(crate) fn task_rerun(
     let payload_struct = OutboxTaskRerun {
         new_task_run_id: new_id,
         source_task_run_id: request.source.uuid(),
-        operator_reason: request.reason.0.clone(),
+        operator_reason: request.reason.as_str().to_owned(),
         key: once.clone(),
         trace,
         source_task_name: source_name,
@@ -784,15 +788,6 @@ pub(crate) fn workflow_rerun(
         form,
         definition,
     } = workflow_rerun_target_of(context.checked().definitions(), request)?;
-    let reason_bytes = request.reason.0.len();
-    if !(1..=OPERATOR_REASON_MAXIMUM).contains(&reason_bytes) {
-        return Err(BuildFailure::Failed(
-            WorkflowRerunError::ReasonLength {
-                bytes: reason_bytes,
-            }
-            .failure(&build_site(CallName::Rerun)),
-        ));
-    }
     let command_id = match request.run.map(|run| run.uuid()) {
         Some(id) if is_client_uuid7(id) => id,
         Some(id) => {
@@ -817,7 +812,7 @@ pub(crate) fn workflow_rerun(
     let payload_struct = OutboxWorkflowRerun {
         new_workflow_run_id: command_id,
         source_workflow_run_id: request.source.uuid(),
-        operator_reason: request.reason.0.clone(),
+        operator_reason: request.reason.as_str().to_owned(),
         key: once.clone(),
         trace,
         target,

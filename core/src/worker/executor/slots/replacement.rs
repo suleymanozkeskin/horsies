@@ -33,6 +33,9 @@ pub enum ChildLeave {
     For(ReplaceReason),
     /// The pools stop or failed: the slot boots no new child.
     AtPoolStop,
+    /// No work waits for the on-demand child: the slot boots the next child
+    /// when work waits again.
+    NoWorkWaits,
 }
 
 /// The replace reason of a child lost by `lost`: its loss cause, and
@@ -70,7 +73,8 @@ pub(super) fn tell_replaced(
                 .telemetry()
                 .child_replaced(board.class_of(index), reason);
         }
-        (GenerationChild::NotBooted, _) | (GenerationChild::Booted(_), ChildLeave::AtPoolStop) => {}
+        (GenerationChild::NotBooted, _)
+        | (GenerationChild::Booted(_), ChildLeave::AtPoolStop | ChildLeave::NoWorkWaits) => {}
     }
 }
 

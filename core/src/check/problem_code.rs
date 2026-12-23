@@ -471,6 +471,11 @@ pub enum CheckProblemCode {
         remedy = "Give the changed definition a new version number: a registered version keeps its definition."
     )]
     VersionDefinitionConflict,
+    /// The check problem `WORKFLOW_FORM_CONFLICT`.
+    #[code_catalog(
+        remedy = "Give the workflow of the other form a new name: every version of a workflow keeps its form."
+    )]
+    WorkflowFormConflict,
     /// The check problem `VERSION_WITH_OPEN_RUNS_REMOVED`.
     #[code_catalog(
         remedy = "Keep the version in this build until its open runs end, or move them to another version first (`move_to_version`)."
@@ -507,6 +512,11 @@ pub enum CheckProblemCode {
         remedy = "Drain the outbox, drop the old table and call `ops.install_outbox` again."
     )]
     AppDatabaseOutboxSchemaOld,
+    /// The check problem `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`.
+    #[code_catalog(
+        remedy = "Give this app a schema of its own for the outbox in this app database, and call `ops.install_outbox` again."
+    )]
+    AppDatabaseOutboxOfAnotherInstallation,
     /// The check problem `CONNECTIONS_ABOVE_SERVER_LIMIT`.
     #[code_catalog(
         remedy = "Lower the pool sizes of the worker profile, or raise `max_connections` of the server."
@@ -616,6 +626,11 @@ pub enum CheckProblemCode {
         remedy = "Add a child process group of the task's mode, or an isolated group, to the worker profile."
     )]
     WorkerHasNoSeatForTaskMode,
+    /// The worker of the config disables database steps for a shared group (`database_step_connections` is 0), and a workflow version of the mode of the group runs one.
+    #[code_catalog(
+        remedy = "Remove `database_step_connections=0` from the group, or give the group 1 connection or more."
+    )]
+    WorkerHasNoDatabaseStepConnections,
     /// The time zone of a schedule is not an IANA time zone name in its exact form (1 to 64 bytes, as the tz database spells it).
     #[code_catalog(
         remedy = "Use an IANA time zone name in its exact form, such as `Europe/Istanbul`."

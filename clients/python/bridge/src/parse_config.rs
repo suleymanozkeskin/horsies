@@ -19,12 +19,12 @@ use std::time::Duration;
 use horsies_core::check::{DefinitionSite, SourceLocation};
 use horsies_core::client::{
     AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
-    ConfigSites, DatabaseSettings, ExitDrain, IsolatedProcessesSettings, LogFormat, MetricsPort,
-    NamedSite, OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu, PreloadImports,
-    PreloadSettings, ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings,
-    RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection,
-    SharedProcessSettings, SharedProcessesSettings, TelemetrySettings, WorkerChoice,
-    WorkerSettings, WorkflowPolicySettings,
+    ConfigSites, DatabaseSettings, DatabaseStepConnectionsSetting, ExitDrain,
+    IsolatedProcessesSettings, LogFormat, MetricsPort, NamedSite, OtlpEndpoint, OtlpEndpointText,
+    OutboxSchema, ParentCpu, PreloadImports, PreloadSettings, ProcessExit, RecycleAboveMemory,
+    RecycleAfterCount, RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings,
+    SendsAndStarts, SessionConnection, SharedProcessSettings, SharedProcessesSettings,
+    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::core_database_url;
@@ -285,7 +285,10 @@ fn parse_shared(dict: Option<&Bound<'_, PyDict>>) -> PyResult<SharedProcessesSet
         count: req_u32(dict, "count")?,
         seats_per_process: req_u32(dict, "seats_per_process")?,
         max_drain_time: micros_duration(req_u64(dict, "max_drain_time_us")?),
-        database_step_connections: opt_u32(dict, "database_step_connections")?.unwrap_or(0),
+        database_step_connections: match opt_u32(dict, "database_step_connections")? {
+            Some(connections) => DatabaseStepConnectionsSetting::PerProcess(connections),
+            None => DatabaseStepConnectionsSetting::FromDefinitions,
+        },
         recycle: parse_recycle(dict)?,
     }))
 }

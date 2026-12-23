@@ -64,33 +64,25 @@ fn retention_class_not_given(call: &str) -> ! {
     )
 }
 
-/// The numbers of the output of one attempt.
-#[derive(Debug)]
-struct OutputNumbers {
-    /// The number of the next chunk.
-    next: i32,
-    /// The chunk of `next`, whose write the body dropped before its answer came: it may be stored or not.
-    unanswered: Option<horsies_core::operations::attempts::OutputChunk>,
-}
-
 /// The live output of one attempt: an ordered history of byte chunks (at most 65,536 bytes per chunk). Chunk
 /// numbers start again at 1 in every attempt. A write gives no outcome: horsies records a failed write (a lost claim,
 /// the output bound, an inline step), and the attempt goes on.
 ///
 /// Writes that run at once are stored one after the other, in the order in which they started. A write that the body
-/// drops before it ends may be stored or not; the next write stores it first.
+/// drops before it ends may be stored or not.
 #[derive(Debug, Clone)]
 pub struct OutputWriter {
     handle: crate::link::HeldAttempt,
     progress_run: ProgressRun,
-    numbers: std::sync::Arc<tokio::sync::Mutex<OutputNumbers>>,
+    /// Held by the write that runs: the database numbers the chunks in the order in which it stores them.
+    turn: std::sync::Arc<tokio::sync::Mutex<()>>,
 }
 
 impl OutputWriter {
     /// Writes one chunk (1 to 65,536 bytes; a chunk of another size is a defect of the body). A write that fails for
     /// another cause gives no outcome and the attempt goes on: horsies records the failure and answers success.
     pub async fn write(&self, chunk: &[u8]) {
-        use horsies_core::operations::attempts::OutputChunk;
+        use horsies_core::operations::attempts::{OutputChunk, WriteOutput};
 
         let run = match self.progress_run {
             ProgressRun::Claimed(run) => run,
@@ -105,42 +97,9 @@ impl OutputWriter {
                 format!("the chunk is refused: {refused}"),
             ),
         };
-        let mut numbers = self.numbers.lock().await;
-        if let Some(earlier) = numbers.unanswered.clone() {
-            self.store_next(run, &mut numbers, earlier).await;
-        }
-        self.store_next(run, &mut numbers, chunk).await;
-    }
-}
-
-// The part of the writer that has no blocking form. It sits in a second block so that the generator of the blocking
-// forms (`scripts/gen_blocking.py`), which copies the first block, does not copy it.
-impl OutputWriter {
-    /// Stores `chunk` under the next number and moves the number on. A chunk that is stored under this number already
-    /// (the body dropped its first write) is not stored twice.
-    async fn store_next(
-        &self,
-        run: horsies_core::operations::attempts::AttemptRun,
-        numbers: &mut OutputNumbers,
-        chunk: horsies_core::operations::attempts::OutputChunk,
-    ) {
-        use horsies_core::operations::attempts::{OutputSeq, WriteOutput};
-
-        let seq = match OutputSeq::new(numbers.next) {
-            Ok(seq) => seq,
-            Err(refused) => crate::link::defect(
-                "OutputWriter::write".to_owned(),
-                format!("the chunk number is refused: {refused}"),
-            ),
-        };
-        numbers.unanswered = Some(chunk.clone());
-        match self.handle.run_own(WriteOutput { run, seq, chunk }).await {
-            Ok(()) => {
-                *numbers = OutputNumbers {
-                    next: numbers.next.saturating_add(1),
-                    unanswered: None,
-                };
-            }
+        let _turn = self.turn.lock().await;
+        match self.handle.run_own(WriteOutput { run, chunk }).await {
+            Ok(()) => {}
             Err(refused) => crate::link::defect(
                 "OutputWriter::write".to_owned(),
                 format!("the core refused the write as an invalid call: {refused:?}"),
@@ -583,10 +542,7 @@ impl Attempt {
             output: OutputWriter {
                 handle: handle.clone(),
                 progress_run: facts.progress_run,
-                numbers: std::sync::Arc::new(tokio::sync::Mutex::new(OutputNumbers {
-                    next: 1,
-                    unanswered: None,
-                })),
+                turn: std::sync::Arc::default(),
             },
             app: NoWaitApp {
                 runner: crate::link::CallRunner::attempt(handle.clone()),

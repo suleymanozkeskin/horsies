@@ -612,6 +612,7 @@ async fn store_an_answer_of_each(h: &GraphTestHarness, run: Uuid, members: usize
         deadline_cause: None,
         failure: None,
         stored_result: Some(plain_stored(b"1")),
+        codec_root: crate::core::value_codec::CodecRoot::task_run(uuid::Uuid::nil()),
     });
     let mut conn = checkout_batch(&h.pool, &TEST_CHECKOUT, deadline)
         .await

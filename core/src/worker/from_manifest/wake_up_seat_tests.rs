@@ -287,10 +287,20 @@ impl TestWorker {
         workflows: Vec<Workflow>,
         linger: Duration,
     ) -> Self {
+        Self::start_lingering_with(children, tasks, app_definitions(tasks, workflows), linger).await
+    }
+
+    /// [`TestWorker::start_lingering`] with these `definitions`.
+    pub(super) async fn start_lingering_with(
+        children: &Children,
+        tasks: &[(&str, ExecutionMode)],
+        definitions: AppDefinitions,
+        linger: Duration,
+    ) -> Self {
         Self::start_configured(
             children,
             tasks,
-            app_definitions(tasks, workflows),
+            definitions,
             AttemptApp::NoClient,
             WakeUpLinger::Of(linger),
         )

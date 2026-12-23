@@ -2372,8 +2372,9 @@ SELECT ddl_case('J', 'wait edge: the same edge twice', 'REFUSE horsies_workflow_
     $q$INSERT INTO horsies_workflow_version_waits VALUES (901, 801, 1, 1, NULL)$q$);
 SELECT ddl_case('J', 'wait edge: no edge kind', 'REFUSE not_null:edge_kind',
     $q$INSERT INTO horsies_workflow_version_waits VALUES (901, 803, NULL, 1, NULL)$q$);
-SELECT ddl_case('J', 'the cycle function finds the cycle of the limit ddl.seed.limit.creating_run: version 901 (limit 9302) waits for the end of a run of its own workflow (edge kind 2: not tree-safe)', 'ACCEPT',
+SELECT ddl_case('J', 'the cycle function finds the cycle of the limit ddl.seed.limit.creating_run: version 901 (limit 9302), which worker 7 serves, waits for the end of a run of its own workflow (edge kind 2: not tree-safe)', 'ACCEPT',
     $q$DO $d$ BEGIN
+        INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) VALUES (901, 7);
         IF horsies_limit_wait_cycle() IS DISTINCT FROM 'ddl.seed.limit.creating_run -> ddl.seed.limit.creating_run' THEN
             RAISE EXCEPTION USING ERRCODE = 'check_violation', CONSTRAINT = 'z1_cycle_not_found';
         END IF;
@@ -2397,20 +2398,20 @@ SELECT ddl_case('J', 'run: quarantined, reason 14 (STEP_START_DEPLOYMENT_PROBLEM
     ddl_run53_sql(3, p_quarantine => '14'));
 SELECT ddl_case('J', 'run: quarantined, reason 15 (END_WAIT_TARGET_NOT_IN_CALLABLE_DEFINITIONS)', 'ACCEPT',
     ddl_run53_sql(3, p_quarantine => '15'));
-SELECT ddl_case('J', 'run: quarantined, reason 18 (unknown)', 'REFUSE horsies_workflow_runs_quarantine_by_state',
-    ddl_run53_sql(3, p_quarantine => '18'));
+SELECT ddl_case('J', 'run: quarantined, reason 20 (unknown)', 'REFUSE horsies_workflow_runs_quarantine_by_state',
+    ddl_run53_sql(3, p_quarantine => '20'));
 SELECT ddl_case('J', 'run: quarantined while ending, reason 14 (state 3 only)', 'REFUSE horsies_workflow_runs_quarantine_by_state',
     ddl_run53_sql(5, p_quarantine => '14', p_intended => '9', p_ending_at => 'now()', p_policy => '2'));
 SELECT ddl_case('J', 'run: quarantined while paused, reason 15 (state 3 only)', 'REFUSE horsies_workflow_runs_quarantine_by_state',
     ddl_run53_sql(6, p_quarantine => '15', p_pause => '1'));
 SELECT ddl_case('J', 'quarantine row: reason 15', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_run_quarantines VALUES (uuidv7(), '2026-01-01 00:00:01+00', 1, 1, 15, 3)$q$);
-SELECT ddl_case('J', 'quarantine row: reason 18 (unknown)', 'REFUSE horsies_workflow_run_quarantines_reason_known',
-    $q$INSERT INTO horsies_workflow_run_quarantines VALUES (uuidv7(), '2026-01-01 00:00:01+00', 1, 1, 18, 3)$q$);
+SELECT ddl_case('J', 'quarantine row: reason 20 (unknown)', 'REFUSE horsies_workflow_run_quarantines_reason_known',
+    $q$INSERT INTO horsies_workflow_run_quarantines VALUES (uuidv7(), '2026-01-01 00:00:01+00', 1, 1, 20, 3)$q$);
 SELECT ddl_case('J', 'event: a quarantine with reason 14', 'ACCEPT', ddl_event53_sql(2, '14'));
 SELECT ddl_case('J', 'event: a quarantine with reason 15', 'ACCEPT', ddl_event53_sql(2, '15'));
-SELECT ddl_case('J', 'event: a quarantine with reason 18 (unknown)', 'REFUSE horsies_workflow_run_events_code_by_kind',
-    ddl_event53_sql(2, '18'));
+SELECT ddl_case('J', 'event: a quarantine with reason 20 (unknown)', 'REFUSE horsies_workflow_run_events_code_by_kind',
+    ddl_event53_sql(2, '20'));
 
 -- (3): the state change causes of a timer while a run waits for a limit place
 SELECT ddl_case('J', 'event: cause 21 (ending by the run deadline while it waited for a limit place)', 'ACCEPT',
@@ -2709,8 +2710,8 @@ SELECT ddl_case('J', 'refused fire: cause 2, 5 skipped before', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 10:00+00', now(), 1, 5, 2)$q$);
 SELECT ddl_case('J', 'refused fire: a second event of one fire time (a refused fire time never fires again)', 'REFUSE horsies_schedule_fire_refusals_pkey',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 10:00+00', now(), 1, 0, 1)$q$);
-SELECT ddl_case('J', 'refused fire: cause 8 (unknown; 7 is STORED_INPUT_UNREADABLE)', 'REFUSE horsies_schedule_fire_refusals_shape',
-    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 11:00+00', now(), 1, 0, 8)$q$);
+SELECT ddl_case('J', 'refused fire: cause 9 (unknown; 8 is TARGET_IS_NOT_A_QUEUED_TASK)', 'REFUSE horsies_schedule_fire_refusals_shape',
+    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 11:00+00', now(), 1, 0, 9)$q$);
 SELECT ddl_case('J', 'refused fire: a negative skipped count', 'REFUSE horsies_schedule_fire_refusals_shape',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 12:00+00', now(), 1, -1, 1)$q$);
 SELECT ddl_case('J', 'cluster settings: no batches_at_once', 'REFUSE not_null:batches_at_once',
@@ -2909,7 +2910,7 @@ SELECT ddl_case('K', 'event: cause 26 (paused by a run)', 'ACCEPT', ddl_event53_
 SELECT ddl_case('K', 'event: cause 27 (resumed by a run)', 'ACCEPT', ddl_event53_sql(1, '12'));
 SELECT ddl_case('K', 'event: cause 28 (unblocked by a run)', 'ACCEPT', ddl_event53_sql(1, '6'));
 SELECT ddl_case('K', 'event: cause 29 (unknown)', 'REFUSE horsies_workflow_run_events_code_by_kind', ddl_event53_sql(1, '29'));
-SELECT ddl_case('K', 'event: reason 18 (unknown)', 'REFUSE horsies_workflow_run_events_code_by_kind', ddl_event53_sql(2, '18'));
+SELECT ddl_case('K', 'event: reason 20 (unknown)', 'REFUSE horsies_workflow_run_events_code_by_kind', ddl_event53_sql(2, '20'));
 SELECT ddl_case('K', 'event: kind 12 (version moved)', 'ACCEPT', ddl_event53_sql(9, 'NULL'));
 SELECT ddl_case('K', 'event: kind 13 (version move refused, difference kind 3: the run entered ending)', 'ACCEPT', ddl_event53_sql(8, '3'));
 SELECT ddl_case('K', 'event: kind 8 (end requested) is retired #2', 'REFUSE horsies_workflow_run_events_kind_known', ddl_event53_sql(13, 'NULL'));
@@ -2975,8 +2976,8 @@ SELECT ddl_case('K', 'operator command: a run issues a version move (kind 23)', 
 -- (4): refused-fire cause 5, the request digest of a schedule definition
 SELECT ddl_case('K', 'refused fire: cause 5 (the fire time is held by another run)', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 12:00+00', now(), 1, 0, 5)$q$);
-SELECT ddl_case('K', 'refused fire: cause 8 (unknown)', 'REFUSE horsies_schedule_fire_refusals_shape',
-    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 13:00+00', now(), 1, 0, 8)$q$);
+SELECT ddl_case('K', 'refused fire: cause 9 (unknown)', 'REFUSE horsies_schedule_fire_refusals_shape',
+    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-06 13:00+00', now(), 1, 0, 9)$q$);
 SELECT ddl_case('K', 'schedule definition: with its request digest', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_definitions VALUES (40, NULL, uuidv7(), now(), NULL, 1, NULL, NULL, 1, NULL, 1, 1, 1, '\x00', '0 * * * *', 'UTC')$q$);
 SELECT ddl_case('K', 'schedule definition: no request digest', 'REFUSE not_null:request_digest',
@@ -3316,6 +3317,12 @@ SELECT format($f$INSERT INTO horsies_worker_states (worker_id, snapshot_at, work
     CASE WHEN p_vals = '' THEN '' ELSE ', ' || p_vals END)
 $$;
 SELECT ddl_case('L', 'L12 worker snapshot: one child process', 'ACCEPT', l_snapshot());
+SELECT ddl_case('L', 'L12 worker snapshot: a worker name of 255 bytes with a space', 'ACCEPT',
+    replace(l_snapshot(), $x$'default'$x$, quote_literal('mail ' || repeat('w', 250))));
+SELECT ddl_case('L', 'L12 worker snapshot: an empty worker name', 'REFUSE horsies_worker_states_names',
+    replace(l_snapshot(), $x$'default'$x$, $x$''$x$));
+SELECT ddl_case('L', 'L12 worker snapshot: a worker name of 256 bytes', 'REFUSE horsies_worker_states_names',
+    replace(l_snapshot(), $x$'default'$x$, quote_literal(repeat('w', 256))));
 SELECT ddl_case('L', 'L12 worker snapshot: 64 child processes (MONITORING_LIST_CAP)', 'ACCEPT', l_snapshot(p_children => 64, p_child_count => 70));
 SELECT ddl_case('L', 'L12 worker snapshot: 65 child processes', 'REFUSE horsies_worker_states_child_list', l_snapshot(p_children => 65, p_child_count => 70));
 SELECT ddl_case('L', 'L12 worker snapshot: a list longer than its total', 'REFUSE horsies_worker_states_child_list', l_snapshot(p_children => 2, p_child_count => 1));
@@ -3433,8 +3440,8 @@ SELECT ddl_case('L', 'L13 refused fire: cause 3, queue not served for the mode',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 11:00+00', now(), 9001, 0, 3)$q$);
 SELECT ddl_case('L', 'L13 refused fire: cause 4, value over the registered limit', 'ACCEPT',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 12:00+00', now(), 9001, 0, 4)$q$);
-SELECT ddl_case('L', 'L13 refused fire: cause 8 (no such code in )', 'REFUSE horsies_schedule_fire_refusals_shape',
-    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 13:00+00', now(), 9001, 0, 8)$q$);
+SELECT ddl_case('L', 'L13 refused fire: cause 9 (no such code in )', 'REFUSE horsies_schedule_fire_refusals_shape',
+    $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 13:00+00', now(), 9001, 0, 9)$q$);
 SELECT ddl_case('L', 'L13 refused fire: cause 0', 'REFUSE horsies_schedule_fire_refusals_shape',
     $q$INSERT INTO horsies_schedule_fire_refusals VALUES ('2026-12-07 14:00+00', now(), 9001, 0, 0)$q$);
 
@@ -3582,8 +3589,8 @@ SELECT ddl_case('L', 'L18 wait edge: kind 1 to a task name with a lowest target 
 SELECT ddl_case('L', 'L18 wait edge: kind 1 to a workflow, lowest target version 0', 'REFUSE horsies_workflow_version_waits_lowest_version_shape',
     $q$INSERT INTO horsies_workflow_version_waits VALUES (9001, 1, 1, 2, 0)$q$);
 
--- L19: horsies_limit_wait_cycle follows the edges of the source versions only (the newest version of each
--- workflow and the versions that a worker serves); an edge of kind 1 to a workflow reaches the versions at or above its
+-- L19: horsies_limit_wait_cycle follows the edges of the source versions only (the versions that a worker
+-- serves); an edge of kind 1 to a workflow reaches the versions at or above its
 -- lowest target version. Each check looks for one named pair in the result (other rows of this check can add pairs).
 SELECT ddl_case('L', 'L19 run limit 9201 (l.cycle.own)', 'ACCEPT', $q$INSERT INTO horsies_run_limits VALUES (9201, 5, NULL, 1, 'l.cycle.own', NULL, 1, 1)$q$);
 SELECT ddl_case('L', 'L19 run limit 9202 (l.cycle.lowest)', 'ACCEPT', $q$INSERT INTO horsies_run_limits VALUES (9202, 5, NULL, 1, 'l.cycle.lowest', NULL, 1, 1)$q$);
@@ -3594,10 +3601,10 @@ SELECT ddl_case('L', 'L19 version 9201: version 1 of workflow 9201, limit 9201, 
     $q$INSERT INTO horsies_workflow_versions VALUES (9201, 9201, NULL, 9201, 9001, 50, 1, 2, 1, 2, NULL, NULL, horsies_now(), 3)$q$);
 SELECT ddl_case('L', 'L19 wait edge: version 9201 waits for the end of a run of its own workflow (kind 2)', 'ACCEPT',
     $q$INSERT INTO horsies_workflow_version_waits VALUES (9201, 9201, 2, 2, NULL)$q$);
-SELECT ddl_case('L', 'L19 the newest version 9201 is a source: the cycle l.cycle.own -> l.cycle.own', 'ACCEPT',
+SELECT ddl_case('L', 'L19 the newest version 9201 that no worker serves: not a source, no cycle', 'ACCEPT',
     $q$DO $d$ BEGIN
-        IF position('l.cycle.own -> l.cycle.own' IN coalesce(horsies_limit_wait_cycle(), '')) = 0 THEN
-            RAISE check_violation USING CONSTRAINT = 'l19_newest_source_cycle_not_found';
+        IF position('l.cycle.own -> l.cycle.own' IN coalesce(horsies_limit_wait_cycle(), '')) > 0 THEN
+            RAISE check_violation USING CONSTRAINT = 'l19_unserved_newest_version_followed';
         END IF;
     END $d$$q$);
 SELECT ddl_case('L', 'L19 version 9202: version 2 of workflow 9201, no limit, no edges', 'ACCEPT',
@@ -3633,6 +3640,7 @@ SELECT ddl_case('L', 'L19 wait edge: version 9205 creates child runs of workflow
     $q$INSERT INTO horsies_workflow_version_waits VALUES (9205, 9203, 1, 2, 2)$q$);
 SELECT ddl_case('L', 'L19 a kind 1 edge with lowest target version 2 does not reach version 1 of the target: no cycle', 'ACCEPT',
     $q$DO $d$ BEGIN
+        INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) VALUES (9205, 9001);
         IF position('l.cycle.lowest -> l.cycle.lowest' IN coalesce(horsies_limit_wait_cycle(), '')) > 0 THEN
             RAISE check_violation USING CONSTRAINT = 'l19_version_below_lowest_reached';
         END IF;
@@ -3643,6 +3651,7 @@ SELECT ddl_case('L', 'L19 wait edge: version 9206 creates child runs of workflow
     $q$INSERT INTO horsies_workflow_version_waits VALUES (9206, 9203, 1, 2, 1)$q$);
 SELECT ddl_case('L', 'L19 a kind 1 edge with lowest target version 1 reaches version 1 of the target (scope 1, not tree-safe): the cycle l.cycle.lowest -> l.cycle.lowest', 'ACCEPT',
     $q$DO $d$ BEGIN
+        INSERT INTO horsies_worker_workflow_versions (workflow_version_id, worker_id) VALUES (9206, 9001);
         IF position('l.cycle.lowest -> l.cycle.lowest' IN coalesce(horsies_limit_wait_cycle(), '')) = 0 THEN
             RAISE check_violation USING CONSTRAINT = 'l19_version_at_lowest_not_reached';
         END IF;

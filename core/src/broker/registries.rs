@@ -3533,7 +3533,7 @@ async fn write_workflows_and_schedules_in_tx(
         .await?;
     }
 
-    // 14. Verify run-limit wait acyclicity across all active source versions.
+    // 14. Verify run-limit wait acyclicity across the versions that a worker serves.
     let cycle: Option<String> = tx
         .query_one("SELECT horsies.horsies_limit_wait_cycle()", &[])
         .await?

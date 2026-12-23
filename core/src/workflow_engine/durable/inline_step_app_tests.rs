@@ -208,7 +208,7 @@ where
         .register(INLINE_TASK, registered)
         .expect("the task registers");
     let hosted = HostedCode {
-        app_facts: AttemptAppFacts::of_worker_parent(host.facts),
+        app_facts: AttemptAppFacts::of_worker(host.facts),
         faults: host.faults,
         ..HostedCode::of_test(app_with(tasks, BTreeMap::new()))
     };

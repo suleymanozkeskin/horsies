@@ -14,9 +14,9 @@ use crate::core::defaults::{
     OPERATOR_REASON_MAXIMUM, QUEUE_NAME_MAX_BYTES, STORED_VALUE_MAXIMUM, TRACE_CARRIER_MAXIMUM,
 };
 use crate::core::history::enqueue::{
-    encode_send_options_fingerprint, DeclaredRunLimitBinding, PrepareSendConfig, PreparedOnceKey,
-    PreparedTaskSend, RunLimitKeying, SendValidationError, TaskSendDeadline, TaskSendDue,
-    TaskSendItem, TaskSendTrace,
+    encode_send_options_fingerprint, OptionSource, PrepareSendConfig, PreparedOnceKey,
+    PreparedTaskSend, SendValidationError, TaskSendDeadline, TaskSendDue, TaskSendItem,
+    TaskSendTrace,
 };
 use crate::core::history::identity::fingerprint::task_rerun_request_digest;
 use crate::core::history::identity::key_horizon::{KeyKeepWindow, KeyKeepWindowError};
@@ -31,6 +31,8 @@ use crate::core::value_codec::{
     ValueCodecError, ValueErased,
 };
 use crate::db::StatementFailure;
+
+use super::definition::{rerun_run_limit, RerunDefinition, RerunInput};
 
 /// Caller request to rerun an ended non-completed task run (`origin = 3`).
 ///
@@ -62,11 +64,11 @@ pub struct TaskRerunRequest {
     /// When `None`, the source's stored input is decoded and re-encoded under
     /// the new rerun's `task_run_id`.
     pub input_override: Option<Vec<u8>>,
-    /// Optional queue override; defaults to the source's queue (or definition default).
+    /// Optional queue override; defaults to the queue that the task registers now.
     pub queue_override: Option<String>,
-    /// Optional priority override (`1..=100`); defaults to the source's priority.
+    /// Optional priority override (`1..=100`); defaults to the priority of the queue of the new run.
     pub priority: Option<i16>,
-    /// Optional max_attempts override (`1..=32,767`); defaults to the source's max_attempts.
+    /// Optional max_attempts override (`1..=32,767`); defaults to the attempts that the task registers now.
     pub max_attempts: Option<i16>,
     /// When the new rerun becomes due (defaults to [`TaskSendDue::Immediate`]).
     pub due: TaskSendDue,
@@ -74,8 +76,6 @@ pub struct TaskRerunRequest {
     pub deadline: Option<TaskSendDeadline>,
     /// Optional idempotency key (`Once(key, keep)` or `Once::forever(key)`).
     pub once: Option<SendOnce>,
-    /// Optional declared run-limit binding verified against `horsies_task_names`.
-    pub declared_run_limit: Option<DeclaredRunLimitBinding>,
     /// Producer trace context of the rerun caller span ONLY (never copied from source).
     pub trace: Option<TaskSendTrace>,
     /// Optional explicit send timestamp; defaults to the new UUIDv7 birth timestamp.
@@ -83,8 +83,9 @@ pub struct TaskRerunRequest {
 }
 
 impl TaskRerunRequest {
-    /// Construct a minimal immediate, unkeyed rerun request reusing the source's
-    /// input, queue, priority, and `max_attempts`.
+    /// Construct a minimal immediate, unkeyed rerun request with the input of the
+    /// source. The queue, the priority, the attempts and the run limit are the
+    /// ones of the task now.
     pub fn new(
         source_task_run_id: Uuid,
         retention_class_id: i16,
@@ -105,7 +106,6 @@ impl TaskRerunRequest {
             due: TaskSendDue::Immediate,
             deadline: None,
             once: None,
-            declared_run_limit: None,
             trace: None,
             sent_at: None,
         }
@@ -124,12 +124,17 @@ pub enum RerunSourceSnapshot {
         source_task_run_id: Uuid,
         reason: TaskAbsenceReason,
     },
+    /// The source completed: no rerun is made of it.
+    Completed { source_task_run_id: Uuid },
+    /// The source failed, was cancelled or met its deadline.
     Ended {
         run: Box<TaskRunRecord>,
         end: Box<TaskRunEndRecord>,
         /// Decoded input when `input_override` was not provided, or `None` if
         /// the caller supplied an explicit override.
         decoded_input: Option<DecodedValue>,
+        /// What the task of the source registers now.
+        definition: Box<RerunDefinition>,
     },
 }
 
@@ -282,59 +287,6 @@ pub(crate) fn rerun_retention(
     }
 }
 
-/// What the key of a rerun's run limit depends on besides the limit's scope.
-#[derive(Debug, Clone, Copy)]
-struct RerunLimitFacts {
-    /// The key that the source run holds (none when the source has no limit).
-    source_key: Option<Uuid>,
-    /// The request replaces the input of the source, so the field that keys
-    /// an input-field limit may differ from the source's.
-    input_overridden: bool,
-}
-
-/// The run limit binding of a task rerun, with its key:
-/// - a whole-limit binding keeps its one key;
-/// - an input-field binding keeps the key of the source run, unless the
-///   request replaces the input, and then the key that the request carries;
-/// - a per-creating-run binding counts the issuer of the rerun, which is no
-///   run: the rerun of an app or an operator is created by no run.
-///
-/// Pure.
-///
-/// Errors: [`TaskRerunError::CorruptCommandRecord`] when the binding is
-/// keyed by an input field and the source holds no key.
-fn rerun_run_limit(
-    declared: Option<&DeclaredRunLimitBinding>,
-    facts: RerunLimitFacts,
-) -> Result<Option<DeclaredRunLimitBinding>, TaskRerunError> {
-    let Some(declared) = declared else {
-        return Ok(None);
-    };
-    let limit = match (&declared.keying, facts.input_overridden, facts.source_key) {
-        (RunLimitKeying::WholeLimit, _, _) | (RunLimitKeying::InputField { .. }, true, _) => {
-            declared.clone()
-        }
-        (RunLimitKeying::InputField { .. }, false, Some(limit_key_digest)) => {
-            DeclaredRunLimitBinding {
-                limit_key_digest,
-                ..declared.clone()
-            }
-        }
-        (RunLimitKeying::InputField { .. }, false, None) => {
-            return Err(TaskRerunError::CorruptCommandRecord {
-                reason: format!(
-                    "the source of a rerun holds no key of the input-field run limit `{}`",
-                    declared.limit_name
-                ),
-            });
-        }
-        (RunLimitKeying::CreatingRun, _, _) => {
-            DeclaredRunLimitBinding::creating_run(declared.limit_name.clone(), None)
-        }
-    };
-    Ok(Some(limit))
-}
-
 /// Pure eligibility evaluation, input re-framing, and pre-codec rerun digest
 /// derivation from a loaded [`RerunSourceSnapshot`].
 pub fn prepare_task_rerun_from_source(
@@ -367,7 +319,7 @@ pub fn prepare_task_rerun_from_source(
         None => command_id,
     };
 
-    let (run, end, decoded_input) = match source {
+    let (run, decoded_input, definition) = match source {
         RerunSourceSnapshot::Live {
             source_task_run_id,
             state_code,
@@ -390,20 +342,18 @@ pub fn prepare_task_rerun_from_source(
                 },
             ));
         }
+        RerunSourceSnapshot::Completed { source_task_run_id } => {
+            return Ok(PrepareTaskRerunOutcome::Refused(
+                TaskRerunRefusal::SourceCompleted { source_task_run_id },
+            ));
+        }
         RerunSourceSnapshot::Ended {
             run,
-            end,
+            end: _,
             decoded_input,
-        } => (run, end, decoded_input),
+            definition,
+        } => (run, decoded_input, definition),
     };
-
-    if end.outcome == RunEndKind::Completed {
-        return Ok(PrepareTaskRerunOutcome::Refused(
-            TaskRerunRefusal::SourceCompleted {
-                source_task_run_id: run.task_run_id,
-            },
-        ));
-    }
 
     let plain_input = match &request.input_override {
         Some(bytes) => bytes.clone(),
@@ -425,10 +375,7 @@ pub fn prepare_task_rerun_from_source(
         },
     };
 
-    let queue_override = request
-        .queue_override
-        .clone()
-        .or_else(|| run.queue.name().map(str::to_owned));
+    let queue_override = request.queue_override.clone();
     if let Some(queue) = &queue_override {
         if queue.is_empty() || queue.len() > QUEUE_NAME_MAX_BYTES {
             return Err(SendValidationError::InvalidQueueName {
@@ -438,12 +385,12 @@ pub fn prepare_task_rerun_from_source(
         }
     }
 
-    let priority = request.priority.unwrap_or(run.priority);
+    let priority = request.priority.unwrap_or(definition.queue_priority);
     if !(1..=100).contains(&priority) {
         return Err(SendValidationError::PriorityOutOfRange { priority }.into());
     }
 
-    let max_attempts = request.max_attempts.unwrap_or(run.max_attempts);
+    let max_attempts = request.max_attempts.unwrap_or(definition.max_attempts);
     if !(i16::try_from(MAX_ATTEMPTS_MIN).unwrap_or(1)
         ..=i16::try_from(MAX_ATTEMPTS_MAX).unwrap_or(i16::MAX))
         .contains(&max_attempts)
@@ -451,13 +398,11 @@ pub fn prepare_task_rerun_from_source(
         return Err(SendValidationError::MaxAttemptsOutOfRange { max_attempts }.into());
     }
 
-    let declared_run_limit = rerun_run_limit(
-        request.declared_run_limit.as_ref(),
-        RerunLimitFacts {
-            source_key: run.limit_key_digest,
-            input_overridden: request.input_override.is_some(),
-        },
-    )?;
+    let input = match &request.input_override {
+        Some(_) => RerunInput::Replaced(&plain_input),
+        None => RerunInput::OfSource(&plain_input),
+    };
+    let declared_run_limit = rerun_run_limit(definition.run_limit.as_ref(), &run, input)?;
 
     if request.retention_class_id <= 0 {
         return Err(SendValidationError::InvalidRetentionClassId {
@@ -519,8 +464,10 @@ pub fn prepare_task_rerun_from_source(
         task_name: run.task_name.clone(),
         queue_override: queue_override.clone(),
         priority,
+        priority_source: OptionSource::of(request.priority.is_some()),
         max_attempts,
         retention_class_id: request.retention_class_id,
+        retention_source: OptionSource::Definition,
         plain_input: Vec::new(),
         due: request.due,
         deadline: request.deadline,

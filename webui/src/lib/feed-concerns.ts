@@ -5,20 +5,25 @@ import type { FeedEvent } from '@/types/api';
 
 /** What a kept answer is about: the first part of its query key. */
 export type QueryTopic =
+  | 'feed-events'
+  | 'fleet'
   | 'health'
   | 'limit-runs'
   | 'meta'
-  | 'paused-queues'
+  | 'names'
   | 'quarantines'
+  | 'recent-tasks'
   | 'run-limits'
   | 'run-related'
   | 'runs'
+  | 'schedule-fires'
   | 'schedules'
   | 'task'
   | 'tasks'
   | 'worker-history'
   | 'workers'
   | 'workflow'
+  | 'workflow-timing'
   | 'workflows';
 
 /** The key of a kept answer: its topic, then its run id or its filters. */
@@ -43,9 +48,11 @@ export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
   switch (topic) {
     case 'task':
     case 'workflow':
+    case 'workflow-timing':
     case 'run-related':
       return names(event, detail);
     case 'tasks':
+    case 'recent-tasks':
       return (
         event.kind === 'TASK_RUN_SENT' ||
         event.kind === 'TASK_RUN_ENDED' ||
@@ -63,6 +70,10 @@ export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
         event.kind === 'WORKFLOW_RUN_STARTED' ||
         event.kind === 'WORKFLOW_RUN_EVENT'
       );
+    // The key names the newest fired run, or null before the first fire; a new
+    // fire changes the key.
+    case 'schedule-fires':
+      return (detail !== null && names(event, detail)) || event.kind === 'SCHEDULE_FIRE_REFUSED';
     // A fire sends a task run or starts a workflow run, or it is refused.
     case 'schedules':
       return (
@@ -74,9 +85,13 @@ export function concerns([topic, detail]: TopicKey, event: FeedEvent): boolean {
     case 'workers':
     case 'worker-history':
       return event.kind === 'CHILD_PROCESS_INCIDENT';
-    // The feed has no event for a pause of a queue; the command that pauses it
-    // reads the pauses again.
-    case 'paused-queues':
+    // One reading for all viewers, which the server keeps for some seconds: each
+    // event would read the same answer again.
+    case 'fleet':
+    // The stream itself writes the events that it received.
+    case 'feed-events':
+    // A name is registered when a worker starts with it, which is no event.
+    case 'names':
     case 'meta':
       return false;
   }
