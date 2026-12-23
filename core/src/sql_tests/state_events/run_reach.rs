@@ -16,7 +16,7 @@ use super::run_starts::RunWalk;
 use super::run_table::{
     run_table, Body, Entry, OpenRun, OwnStep, RunState, StepAttempt, Timer, Told,
 };
-use super::standing::{Ending, EndsAs, RunningSteps, Standing};
+use super::standing::{Ending, EndsAs, PausedBy, RunningSteps, Standing};
 use super::walk::reached;
 
 const ENTRIES: [Entry; 6] = [
@@ -47,9 +47,9 @@ const BODIES: [Body; 12] = [
 fn standings() -> Vec<Standing> {
     let mut all = vec![
         Standing::Active,
-        Standing::Paused,
+        Standing::Paused(PausedBy::Itself),
         Standing::Quarantined,
-        Standing::QuarantinedWhilePaused,
+        Standing::QuarantinedWhilePaused(PausedBy::Itself),
     ];
     for to in [EndsAs::Failed, EndsAs::Cancelled] {
         for running_steps in [RunningSteps::Finish, RunningSteps::Stop] {
@@ -85,12 +85,12 @@ fn why_never(run: OpenRun) -> Option<&'static str> {
     let by_entry = match (run.standing, run.entry) {
         (
             Standing::Quarantined
-            | Standing::QuarantinedWhilePaused
+            | Standing::QuarantinedWhilePaused(_)
             | Standing::QuarantinedWhileEnding(_),
             Entry::Due | Entry::Later | Entry::Claimed | Entry::Begun | Entry::BegunBeforeTheEnding,
         ) => Some("a quarantined run with no timer has no wake-up"),
         (Standing::Ending(_), Entry::Later) => Some("an ending waits for no time"),
-        (Standing::Active | Standing::Paused, Entry::BegunBeforeTheEnding) => {
+        (Standing::Active | Standing::Paused(_), Entry::BegunBeforeTheEnding) => {
             Some("the run did not enter its ending")
         }
         (
@@ -103,12 +103,12 @@ fn why_never(run: OpenRun) -> Option<&'static str> {
         )
         | (
             Standing::Quarantined
-            | Standing::QuarantinedWhilePaused
+            | Standing::QuarantinedWhilePaused(_)
             | Standing::QuarantinedWhileEnding(_),
             Entry::Absent,
         )
         | (
-            Standing::Active | Standing::Paused,
+            Standing::Active | Standing::Paused(_),
             Entry::Absent | Entry::Due | Entry::Later | Entry::Claimed | Entry::Begun,
         ) => None,
     };
@@ -139,14 +139,14 @@ fn why_never_goes_on(run: OpenRun) -> Option<&'static str> {
 
 fn why_never_starts_later(run: OpenRun) -> Option<&'static str> {
     match (run.standing, run.entry) {
-        (Standing::Active | Standing::Paused, Entry::Later) => None,
-        (Standing::Active | Standing::Paused, _) => {
+        (Standing::Active | Standing::Paused(_), Entry::Later) => None,
+        (Standing::Active | Standing::Paused(_), _) => {
             Some("a run that starts later has the wake-up of its start")
         }
         (Standing::Ending(_), _) => Some("an ending does not wait for the start"),
         (
             Standing::Quarantined
-            | Standing::QuarantinedWhilePaused
+            | Standing::QuarantinedWhilePaused(_)
             | Standing::QuarantinedWhileEnding(_),
             _,
         ) => Some("no code of the run ran, so nothing quarantined it"),
@@ -155,7 +155,7 @@ fn why_never_starts_later(run: OpenRun) -> Option<&'static str> {
 
 fn why_never_waits(run: OpenRun) -> Option<&'static str> {
     match (run.standing, run.entry) {
-        (Standing::Active | Standing::Paused, Entry::Absent) => {
+        (Standing::Active | Standing::Paused(_), Entry::Absent) => {
             Some("a wait with a time limit has a wake-up")
         }
         (Standing::Ending(_), Entry::Absent) => Some("an ending with no open step ends"),
@@ -166,7 +166,7 @@ fn why_never_waits(run: OpenRun) -> Option<&'static str> {
 fn why_never_waits_for_a_retry(run: OpenRun) -> Option<&'static str> {
     match (run.standing, run.entry) {
         (Standing::Active, Entry::Absent) => Some("the time of the retry wakes an active run"),
-        (Standing::Paused, Entry::Later) => Some("a paused run runs no retry of its code"),
+        (Standing::Paused(_), Entry::Later) => Some("a paused run runs no retry of its code"),
         (Standing::Ending(_), Entry::Absent) => Some("an ending with no open step ends"),
         (_, _) => None,
     }
@@ -178,7 +178,7 @@ fn why_never_waits_for_a_step(run: OpenRun, attempt: StepAttempt) -> Option<&'st
     }
     match attempt {
         StepAttempt::Queued | StepAttempt::RetriesLater => match (run.standing, run.entry) {
-            (Standing::Paused, Entry::Absent) => Some("the wake-up of a pause parks the step"),
+            (Standing::Paused(_), Entry::Absent) => Some("the wake-up of a pause parks the step"),
             (Standing::Ending(_), Entry::Absent) => Some("an ending cancels what does not run"),
             (_, _) => None,
         },
@@ -205,9 +205,9 @@ fn why_never_waits_for_a_stopped_step(run: OpenRun) -> Option<&'static str> {
     match (run.standing, run.entry) {
         (
             Standing::Active
-            | Standing::Paused
+            | Standing::Paused(_)
             | Standing::Quarantined
-            | Standing::QuarantinedWhilePaused,
+            | Standing::QuarantinedWhilePaused(_),
             _,
         ) => Some("only an ending asks a step of the walk to stop"),
         (Standing::Ending(ending), Entry::Absent) => match ending.running_steps {

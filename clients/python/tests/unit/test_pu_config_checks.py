@@ -549,9 +549,9 @@ def _worker_named(name: str) -> horsies.Worker:
     ('name', 'code'),
     [
         pytest.param('', horsies.CheckProblemCode.NAME_INVALID, id='empty'),
-        pytest.param('w' * 65, horsies.CheckProblemCode.NAME_INVALID, id='65-bytes'),
-        pytest.param('my worker', horsies.CheckProblemCode.NAME_TEXT_INVALID, id='a-space'),
-        pytest.param('-orders', horsies.CheckProblemCode.NAME_TEXT_INVALID, id='a-first-hyphen'),
+        pytest.param('w' * 256, horsies.CheckProblemCode.NAME_INVALID, id='256-bytes'),
+        pytest.param('my\nworker', horsies.CheckProblemCode.NAME_TEXT_INVALID, id='a-line-feed'),
+        pytest.param('orders\x85', horsies.CheckProblemCode.NAME_TEXT_INVALID, id='a-control-character-above-ascii'),
     ],
 )
 def test_a_refused_worker_name_has_the_code_of_its_length_or_of_its_characters(
@@ -559,7 +559,12 @@ def test_a_refused_worker_name_has_the_code_of_its_length_or_of_its_characters(
 ) -> None:
     found, subject, detail = _only_problem(_create(worker=_worker_named(name)))
     assert (found, subject) == (code, 'worker')
-    assert 'a worker name is 1 to 64 ASCII letters' in detail
+    assert 'a worker name is 1 to 255 bytes with no control character' in detail
+
+
+@pytest.mark.parametrize('name', ['my worker', '-orders', 'wörker', 'w' * 255], ids=['a-space', 'a-first-hyphen', 'an-umlaut', '255-bytes'])
+def test_a_worker_name_is_a_free_text(name: str) -> None:
+    assert isinstance(_create(worker=_worker_named(name)), horsies.Ok)
 
 
 def test_a_queue_name_with_a_lone_surrogate_is_refused_as_text_not_utf8() -> None:

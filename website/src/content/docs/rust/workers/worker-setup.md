@@ -11,8 +11,8 @@ A `Worker` is the value of `Config::worker(worker)`. It names up to three groups
 processes and the workflow policy. `app.serve().await` runs the worker of a client that has one. A client with no
 worker only sends, reads and commands.
 
-The name of a worker is a free text of 1 to 255 bytes.
-`Client::create` refuses another length with `NAME_INVALID` and another character with `NAME_TEXT_INVALID`.
+The name of a worker is a free text of 1 to 255 bytes with no control character, such as a line feed.
+`Client::create` refuses another length with `NAME_INVALID` and a control character with `NAME_TEXT_INVALID`.
 
 ## Build a Worker
 

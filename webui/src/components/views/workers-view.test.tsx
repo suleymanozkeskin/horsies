@@ -1,0 +1,135 @@
+import { fireEvent, screen, waitFor, within } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { seatsOfChild } from '@/components/views/child-processes';
+import { livenessLook } from '@/components/views/worker-liveness';
+import { calledUrls, stubServer, type Answers } from '@/test/render';
+import { renderPage } from '@/test/render-page';
+import { actingMeta, commandAnswer, fleetNow, noRecentTasks, recentTasks, workerFacts, workerLoad } from '@/test/server-views';
+
+const live = workerFacts.workers.find(worker => worker.liveness.kind === 'live')!;
+
+function show(path: string, changes: Answers = {}) {
+  const server = stubServer({
+    '/meta': actingMeta,
+    '/fleet': fleetNow,
+    '/workers': workerFacts,
+    '/history': workerLoad,
+    '/tasks/recent-summary': recentTasks,
+    '/pause': commandAnswer,
+    '/resume': commandAnswer,
+    '/drain': commandAnswer,
+    ...changes,
+  });
+  renderPage(path);
+  return server;
+}
+
+/** The path of the command that a click on `label` sends. */
+async function send(server: ReturnType<typeof stubServer>, scope: HTMLElement, label: string): Promise<string> {
+  fireEvent.click(await within(scope).findByRole('button', { name: label }));
+  fireEvent.change(within(scope).getByLabelText(`Reason for ${label}`), { target: { value: 'deploy' } });
+  fireEvent.click(within(scope).getByRole('button', { name: `Confirm ${label}` }));
+  const posted = () => server.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'POST');
+  await waitFor(() => expect(posted()).toBeDefined());
+  return String(posted()![0]);
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+describe('the workers page', () => {
+  it('shows each worker that is up as a card, and each ended one in a list', async () => {
+    show('/workers');
+    for (const worker of workerFacts.workers) {
+      const name = `worker ${worker.worker_id}`;
+      expect((await screen.findByRole('link', { name })).getAttribute('href')).toBe(`/workers/${worker.worker_id}`);
+    }
+    const ended = within(screen.getByRole('region', { name: 'Ended workers' }));
+    expect(ended.getAllByRole('listitem')).toHaveLength(workerFacts.workers.filter(({ liveness }) => liveness.kind === 'stopped' || liveness.kind === 'dead').length);
+  });
+
+  it('draws each child process with its state and its drain clock', async () => {
+    show('/workers');
+    const children = workerFacts.workers.flatMap(({ liveness, snapshot }) => (liveness.kind === 'live' || liveness.kind === 'draining' ? (snapshot?.children ?? []) : []));
+    for (const child of children) {
+      expect((await screen.findAllByText(new RegExp(`process ${child.pid}, `))).length).toBeGreaterThan(0);
+    }
+  });
+
+  it('alerts for a queue that no worker serves', async () => {
+    show('/workers');
+    const queues = within(await screen.findByRole('list', { name: 'Queues' }));
+    expect(queues.getAllByRole('listitem')[1]?.textContent).toContain('no worker: shared async');
+    expect(queues.getAllByRole('listitem')[0]?.textContent).toContain('no seat: shared async');
+  });
+
+  it('pauses a queue, and resumes a paused one', async () => {
+    const server = show('/workers');
+    const rows = within(await screen.findByRole('list', { name: 'Queues' })).getAllByRole('listitem');
+    expect(await send(server, rows[2]!, 'Pause')).toMatch(/\/queues\/default\/pause$/);
+    expect(await within(rows[1]!).findByRole('button', { name: 'Resume' })).toBeTruthy();
+  });
+
+  it('has a short word for no worker', async () => {
+    show('/workers', { '/workers': { ...workerFacts, workers: [] } });
+    expect(await screen.findByText('no live worker')).toBeTruthy();
+  });
+});
+
+describe('the page of one worker', () => {
+  it('shows its processes, its runs and its load, and drains it', async () => {
+    const server = show(`/workers/${live.worker_id}`);
+    expect(await screen.findByRole('heading', { name: `worker ${live.worker_id}` })).toBeTruthy();
+    const runs = within(await screen.findByRole('region', { name: 'Runs on it now' }));
+    expect((await runs.findAllByRole('link')).length).toBe(recentTasks.entries.length);
+    expect(calledUrls(server).some(url => url.includes(`worker=${live.worker_id}`) && url.includes('status=RUNNING'))).toBe(true);
+    expect(await screen.findByRole('group', { name: `Load of worker ${live.worker_id}` })).toBeTruthy();
+    expect(await send(server, document.body, 'Drain worker')).toMatch(new RegExp(`/workers/${live.worker_id}/drain$`));
+  });
+
+  it('says when no run is on it', async () => {
+    show(`/workers/${live.worker_id}`, { '/tasks/recent-summary': noRecentTasks });
+    const runs = within(await screen.findByRole('region', { name: 'Runs on it now' }));
+    expect(await runs.findByText('none')).toBeTruthy();
+  });
+
+  it('keeps the load of a worker that is not listed any more', async () => {
+    show('/workers/999');
+    expect(await screen.findByText('worker 999 is not listed')).toBeTruthy();
+    expect(screen.getByRole('group', { name: 'Load of worker 999' })).toBeTruthy();
+  });
+
+  it('asks nothing for a text that is no worker', async () => {
+    const server = show('/workers/abc');
+    expect(await screen.findByText('worker abc is not listed')).toBeTruthy();
+    expect(calledUrls(server).some(url => url.includes('/history'))).toBe(false);
+  });
+});
+
+describe('the seats of a child process', () => {
+  it('are known when the seats of its mode divide evenly', () => {
+    const [child] = live.snapshot!.children;
+    const snapshot = { ...live.snapshot!, seats: { isolated: 2, shared_async: 16, shared_thread: 3, down: 0 } };
+    const of = (mode: 'ISOLATED' | 'SHARED_ASYNC' | 'SHARED_THREAD', processes: number) => {
+      const own = { ...child!, mode };
+      return seatsOfChild({ ...snapshot, children: Array.from({ length: processes }, () => own) }, own);
+    };
+    expect([of('ISOLATED', 2), of('SHARED_ASYNC', 2), of('SHARED_THREAD', 2)]).toEqual([1, 8, null]);
+  });
+});
+
+describe('a liveness', () => {
+  it('has a colour and words of its own', () => {
+    const at = '2026-12-23T10:00:00Z';
+    const looks = [
+      livenessLook({ kind: 'live' }),
+      livenessLook({ kind: 'draining', requested_at: at }),
+      livenessLook({ kind: 'stopped', stopped_at: at }),
+      livenessLook({ kind: 'dead', dead_at: at }),
+    ];
+    expect(new Set(looks.map(look => look.color)).size).toBe(4);
+    expect(new Set(looks.map(look => look.hint)).size).toBe(4);
+  });
+});

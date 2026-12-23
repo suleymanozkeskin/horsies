@@ -1095,7 +1095,7 @@ fn send_echo_wire_call(days: u16) -> WireCall {
         "task_run_id": null,
         "task_name": ECHO_TASK,
         "queue_override": null,
-        "priority": 50,
+        "queue_priority": 50,
         "max_attempts": 1,
         "retention": {"kind": "days", "days": days},
         "plain_input": input,

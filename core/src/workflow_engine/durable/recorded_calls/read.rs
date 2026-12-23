@@ -347,7 +347,8 @@ impl DurableContext {
             now: db_now,
             outcome: stored_read_outcome(&stored)?,
         };
-        self.finish_recorded_call(tx, write, deadline).await?;
+        self.finish_recorded_call(tx, write, super::NoticesOfCall::NoneOwed, deadline)
+            .await?;
         self.answer_of_read(step.step_seq, &stored)
     }
 

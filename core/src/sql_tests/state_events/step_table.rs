@@ -15,7 +15,9 @@
     clippy::unused_result_ok
 )]
 
-use super::standing::{commanded, Command, Commanded, End, Ending, RunningSteps, Standing};
+use super::standing::{
+    commanded, Command, Commanded, End, Ending, PausedBy, RunningSteps, Standing,
+};
 use super::task_table::{EndOfBody, TaskAnswer};
 use super::walk::Gives;
 
@@ -239,8 +241,8 @@ impl Owner {
                 wake_up: _,
             } => match standing {
                 Standing::Active => OwnerLets::Run,
-                Standing::Paused => OwnerLets::WaitForAResume,
-                Standing::Quarantined | Standing::QuarantinedWhilePaused => {
+                Standing::Paused(_) => OwnerLets::WaitForAResume,
+                Standing::Quarantined | Standing::QuarantinedWhilePaused(_) => {
                     OwnerLets::WaitForAnUnblock
                 }
                 Standing::Ending(_) | Standing::QuarantinedWhileEnding(_) => OwnerLets::Stop,
@@ -255,7 +257,7 @@ impl Owner {
     const fn woken(self) -> Self {
         match self {
             Self::Open {
-                standing: standing @ (Standing::Active | Standing::Paused | Standing::Ending(_)),
+                standing: standing @ (Standing::Active | Standing::Paused(_) | Standing::Ending(_)),
                 wake_up: _,
             } => Self::Open {
                 standing,
@@ -264,7 +266,7 @@ impl Owner {
             Self::Open {
                 standing:
                     Standing::Quarantined
-                    | Standing::QuarantinedWhilePaused
+                    | Standing::QuarantinedWhilePaused(_)
                     | Standing::QuarantinedWhileEnding(_),
                 wake_up: _,
             }
@@ -578,10 +580,10 @@ fn owner_turn(state: StepState, code: OwnerCode) -> Row {
             wake_up: OwnerWakeUp::Due,
         } => match standing {
             Standing::Active => active_turn(state, code),
-            Standing::Paused => paused_turn(state),
+            Standing::Paused(_) => paused_turn(state),
             Standing::Ending(ending) => drain(state, ending),
             Standing::Quarantined
-            | Standing::QuarantinedWhilePaused
+            | Standing::QuarantinedWhilePaused(_)
             | Standing::QuarantinedWhileEnding(_) => sleeps,
         },
         Owner::Open {
@@ -658,7 +660,7 @@ fn paused_turn(state: StepState) -> Row {
         }
         StepAt::Runs { .. } | StepAt::Ended(_) => state.step,
     };
-    let owner = Owner::asleep(Standing::Paused);
+    let owner = Owner::asleep(Standing::Paused(PausedBy::Itself));
     state.owner_gives(StepAnswer::OwnerWaits, owner, step)
 }
 
@@ -695,10 +697,10 @@ fn owner_crashes(state: StepState) -> Row {
             wake_up: OwnerWakeUp::Due,
         } => match standing {
             Standing::Active => Standing::Quarantined,
-            Standing::Paused => Standing::QuarantinedWhilePaused,
+            Standing::Paused(by) => Standing::QuarantinedWhilePaused(by),
             Standing::Ending(ending) => Standing::QuarantinedWhileEnding(ending),
             stopped @ (Standing::Quarantined
-            | Standing::QuarantinedWhilePaused
+            | Standing::QuarantinedWhilePaused(_)
             | Standing::QuarantinedWhileEnding(_)) => stopped,
         },
         Owner::Open {

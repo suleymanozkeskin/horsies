@@ -64,7 +64,7 @@ describe('the charts of a worker', () => {
 describe('the window of the load', () => {
   it('is an hour at first, and the choice asks for another one', async () => {
     const server = stubServer({ '/workers/7/history': workerLoad });
-    renderWithQueries(<WorkerLoadPanel workerId={7} />);
+    renderWithQueries(<WorkerLoadPanel startedAt={null} workerId={7} />);
     expect(await screen.findByRole('img', { name: /^seats/ })).toBeTruthy();
     fireEvent.click(screen.getByRole('radio', { name: 'week' }));
     expect(await screen.findByRole('radio', { name: 'week', checked: true })).toBeTruthy();

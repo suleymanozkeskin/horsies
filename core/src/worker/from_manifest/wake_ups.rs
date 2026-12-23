@@ -308,7 +308,8 @@ pub(super) fn after_settled(
 }
 
 /// Forgets `run`, whose wake-up's end was settled or whose claim was
-/// released, and gives its seat back to the claim loop with what the end left
+/// released, drains the notices that the release owes (the child of the wake-up
+/// does not), and gives its seat back to the claim loop with what the end left
 /// of the run: the claim skipped the run while this worker held it
 /// ([`ClaimWakeUpsRequest::runs_held_by_worker`]), and its entry may be due now.
 ///
@@ -316,6 +317,15 @@ pub(super) fn after_settled(
 pub(super) fn forget_settled(dispatch: &WakeUpDispatch, run: Uuid, left: LeftOfRun) {
     dispatch.dispatched.wake_ups.forget(run);
     dispatch.coordinator.note_wake_up_run_forgotten(run);
+    match left {
+        // The release of the wake-up can have armed the next one, or a waiting
+        // run at the limit of this one.
+        LeftOfRun::MaybeADueWakeUp | LeftOfRun::MaybeADueAttempt => {
+            dispatch.coordinator.poke_owed_notices();
+        }
+        // The write of the end of the run started its own drain.
+        LeftOfRun::Nothing => {}
+    }
     dispatch.freed.give_back(left);
 }
 

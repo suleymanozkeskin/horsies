@@ -205,9 +205,9 @@ describe("Horsies.create pure configuration validation", () => {
   it("a refused worker name has the code of its length or of its characters", () => {
     const refused = [
       ["", "NAME_INVALID"],
-      ["w".repeat(65), "NAME_INVALID"],
-      ["my worker", "NAME_TEXT_INVALID"],
-      ["-orders", "NAME_TEXT_INVALID"],
+      ["w".repeat(256), "NAME_INVALID"],
+      ["my\nworker", "NAME_TEXT_INVALID"],
+      ["orders\u0085", "NAME_TEXT_INVALID"],
     ] as const;
 
     for (const [name, code] of refused) {
@@ -218,6 +218,17 @@ describe("Horsies.create pure configuration validation", () => {
 
       assert.equal(created.kind, "ERR", name);
       assert.deepEqual(created.error.problems.map((problem) => [problem.code, problem.subject.text]), [[code, "worker"]], name);
+    }
+  });
+
+  it("a worker name is a free text", () => {
+    for (const name of ["my worker", "-orders", "wörker", "w".repeat(255)]) {
+      const created = Horsies.create(taskOnlyDefs, {
+        database: { url: VALID_DB_URL },
+        worker: { name, sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(15) } },
+      });
+
+      assert.equal(created.kind, "OK", name);
     }
   });
 

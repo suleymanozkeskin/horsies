@@ -286,6 +286,7 @@ fn a_recorded_task_cancel_with_a_nul_in_its_reason_is_refused_on_the_reason() {
             "task_run_id": uuid::Uuid::from_u128(1).to_string(),
             "retention": {"kind": "days", "days": 14},
         },
+        "expected": {"kind": "not_known"},
         "scope": "ONLY_IF_NOT_RUNNING",
         "reason": "import failed: \u{0}",
     });

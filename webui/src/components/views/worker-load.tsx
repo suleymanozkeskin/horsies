@@ -6,10 +6,11 @@ import { useState, type PointerEvent, type ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { Hint } from '@/components/ui/hint';
 import { ErrorState } from '@/components/views/error-state';
 import { errorText, Key, type KeyItem } from '@/components/views/shared';
 import { clockSecondTextFrom, dateLineText } from '@/lib/clock-text';
-import { areaPath, axisTop, linePath, linesOf, middleMs, nearestPoint, xOf } from '@/lib/load-chart';
+import { areaPath, axisTop, linePath, linesOf, middleMs, nearestPoint, sinceStart, xOf } from '@/lib/load-chart';
 import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
 import { instantMs } from '@/lib/time-text';
 import { getWorkerHistory } from '@/services/api';
@@ -206,6 +207,22 @@ export function LoadChart({ chart, load }: { chart: Chart; load: WorkerLoad }): 
   );
 }
 
+/** The busy seats of a worker over time, small, under a line at all its seats. */
+export function LoadSpark({ load }: { load: WorkerLoad }): ReactNode {
+  const top = Math.max(1, ...load.points.map(point => point.seats));
+  const latest = load.points.at(-1);
+  const words = latest === undefined ? 'no snapshot in the last hour' : `busy seats in the last hour, now ${latest.seats_busy} of ${latest.seats}`;
+  return (
+    <Hint text={words} className="block size-full border-y border-hairline">
+      <svg viewBox="0 0 100 100" preserveAspectRatio="none" className="size-full overflow-visible" role="img" aria-label={words}>
+        {linesOf(load, point => point.seats_busy).map((line, at) => (
+          <path key={at} d={linePath(line, top)} fill="none" stroke="var(--info)" strokeWidth={1.5} vectorEffect="non-scaling-stroke" />
+        ))}
+      </svg>
+    </Hint>
+  );
+}
+
 /** The start, the middle and the end of the window. */
 function TimeAxis({ load }: { load: WorkerLoad }): ReactNode {
   const [fromMs, untilMs] = [instantMs(load.from), instantMs(load.until)];
@@ -234,7 +251,7 @@ export function WorkerLoadCharts({ load }: { load: WorkerLoad }): ReactNode {
 }
 
 /** The load of the worker `workerId`, with the choice of the window. */
-export function WorkerLoadPanel({ workerId }: { workerId: number }): ReactNode {
+export function WorkerLoadPanel({ workerId, startedAt }: { workerId: number; startedAt: string | null }): ReactNode {
   const [window, setWindow] = useState<LoadWindow>('HOUR');
   const query = useQuery({
     queryKey: ['worker-history', workerId, window],
@@ -261,7 +278,7 @@ export function WorkerLoadPanel({ workerId }: { workerId: number }): ReactNode {
       ) : query.data === undefined ? (
         <p className="text-sm text-muted-foreground">Loading…</p>
       ) : (
-        <WorkerLoadCharts load={query.data} />
+        <WorkerLoadCharts load={sinceStart(query.data, startedAt)} />
       )}
     </div>
   );

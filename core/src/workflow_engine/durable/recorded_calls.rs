@@ -355,6 +355,15 @@ enum RecordedOutcome {
     },
 }
 
+/// Whether the transaction of a recorded call can owe a notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoticesOfCall {
+    /// It wrote to another run, or sent, started or stopped work.
+    CanBeOwed,
+    /// It wrote rows of its own run only.
+    NoneOwed,
+}
+
 /// One recorded step row to write.
 struct RecordedStepWrite {
     step_seq: i32,
@@ -624,11 +633,13 @@ impl DurableContext {
     }
 
     /// Writes the step, the run counters, and commits; then the cursor and the
-    /// counters of the context take the step.
+    /// counters of the context take the step, and a drain sends the notices when
+    /// the transaction can owe one (`notices`).
     async fn finish_recorded_call(
         &mut self,
         mut tx: Transaction<'_>,
         write: RecordedStepWrite,
+        notices: NoticesOfCall,
         deadline: WorkDeadline,
     ) -> Result<(), DurableBodyError> {
         let rank = self.next_ended_rank;
@@ -666,7 +677,10 @@ impl DurableContext {
         crash_site(CrashPoint::AfterRecordedCallCommit);
         self.next_ended_rank = rank + 1;
         self.failed_steps = failed_steps;
-        self.note_owed_notices();
+        match notices {
+            NoticesOfCall::CanBeOwed => self.note_owed_notices(),
+            NoticesOfCall::NoneOwed => {}
+        }
         self.cursor.register_persisted_step(row, Some(outcome));
         Ok(())
     }
@@ -810,7 +824,8 @@ impl DurableContext {
             now: db_now,
             outcome,
         };
-        self.finish_recorded_call(tx, write, deadline).await?;
+        self.finish_recorded_call(tx, write, NoticesOfCall::CanBeOwed, deadline)
+            .await?;
         Ok(recorded)
     }
 }
@@ -1036,16 +1051,7 @@ impl DurableContext {
             ReplayDecision::Replayed(row) => return self.replayed_reply(&row),
             ReplayDecision::NewStep { step_seq } => step_seq,
         };
-        let stored_value = encode_stored_bytes(
-            Some(self.codec.as_ref()),
-            plain_value,
-            &CodecContext {
-                root: CodecRoot::workflow_run(self.root_workflow_run_id),
-                role: CodecRole::Reply,
-            },
-            Some(self.stored_value_limit),
-        )
-        .map_err(|err| reply_value_not_encoded(step_seq, &err))?;
+        let stored_value = self.stored_reply_value(step_seq, plain_value)?;
         let _phase = self.phase.enter(WakeUpPhase::HorsiesDbCall);
         let deadline = self.pool.worker_parent_work_deadline();
         let mut conn = checkout_batch(&self.pool, &RECORDED_CALL_CHECKOUT, deadline).await?;
@@ -1078,10 +1084,15 @@ impl DurableContext {
                 return Err(second_reply_refused(replied_at));
             }
         }
-        if let Some(requester) = requester {
-            self.notify_requester(&mut tx, requester, received.signal_seq, deadline)
-                .await?;
-        }
+        let notices = match requester {
+            Some(requester) => {
+                self.notify_requester(&mut tx, requester, received.signal_seq, deadline)
+                    .await?;
+                NoticesOfCall::CanBeOwed
+            }
+            // A caller reads the reply by itself: no run waits for it.
+            None => NoticesOfCall::NoneOwed,
+        };
         let write = RecordedStepWrite {
             step_seq,
             kind: DurableStepKind::SignalReply,
@@ -1092,8 +1103,30 @@ impl DurableContext {
             now: db_now,
             outcome: RecordedOutcome::Completed(stored_value),
         };
-        self.finish_recorded_call(tx, write, deadline).await?;
+        self.finish_recorded_call(tx, write, notices, deadline)
+            .await?;
         Ok(())
+    }
+
+    /// The reply value `plain_value` of the step `step_seq` as the record stores it.
+    ///
+    /// Errors: the call is refused when the value does not encode or is above the
+    /// stored value limit.
+    fn stored_reply_value(
+        &self,
+        step_seq: i32,
+        plain_value: &[u8],
+    ) -> Result<Vec<u8>, DurableBodyError> {
+        encode_stored_bytes(
+            Some(self.codec.as_ref()),
+            plain_value,
+            &CodecContext {
+                root: CodecRoot::workflow_run(self.root_workflow_run_id),
+                role: CodecRole::Reply,
+            },
+            Some(self.stored_value_limit),
+        )
+        .map_err(|err| reply_value_not_encoded(step_seq, &err))
     }
 
     /// Checks a replayed reply step. A reply step is written completed: its
@@ -1376,7 +1409,8 @@ impl DurableContext {
             now: db_now,
             outcome,
         };
-        self.finish_recorded_call(tx, write, deadline).await?;
+        self.finish_recorded_call(tx, write, NoticesOfCall::CanBeOwed, deadline)
+            .await?;
         Ok(recorded)
     }
 

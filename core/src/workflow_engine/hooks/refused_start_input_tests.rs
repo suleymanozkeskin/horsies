@@ -22,7 +22,7 @@ use super::refused_start_tests::{hold_the_place, late_task, run_begun_with, run_
 use super::tests::{
     harness, harness_config, hook_task_runs, one_task_graph, task_target, workflow_target,
 };
-use crate::broker::registries::{RunLimitBinding, RunLimitScope};
+use crate::broker::registries::{RunLimitBinding, RunLimitScope, WaitTarget};
 use crate::core::value_codec::{CodecContext, ValueCodec};
 use crate::workflow_engine::args_merge::NodeInputBinding;
 use crate::workflow_engine::durable::{
@@ -97,7 +97,10 @@ async fn the_hooks_of_a_task_and_a_child_that_a_full_limit_refuses_receive_the_i
         limit_name: "hooks.refuse".to_owned(),
         scope: RunLimitScope::WholeLimit,
     };
-    let limited = WorkflowSpecConfig::graph("wf.refused").with_run_limit(limit);
+    // Its graph starts no work of the same limit: a registration refuses such a cycle.
+    let limited = WorkflowSpecConfig::graph("wf.refused")
+        .with_run_limit(limit)
+        .with_step_definitions(vec![WaitTarget::Task("t.hook".to_owned())]);
     let config = harness_config().with_workflow(limited);
     let h = GraphTestHarness::new(config.observing_all_definitions()).await;
     hold_the_place(&h).await;

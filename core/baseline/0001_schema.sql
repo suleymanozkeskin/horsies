@@ -2801,7 +2801,8 @@ CREATE TABLE horsies_worker_states (
                                            -- because it registered no body for them (the health read lists their
                                            -- names), at most MONITORING_LIST_CAP
     hostname text NOT NULL,
-    profile_name text NULL,               -- the name of the worker, a free text; NULL: none
+    profile_name text NULL,               -- the name of the worker, a free text with no control character (the check
+                                          -- and the start of the worker refuse one); NULL: none
     CONSTRAINT horsies_worker_states_counts CHECK (
         attempts_running >= 0 AND attempts_claimed >= 0 AND wake_ups_running >= 0
         AND seats_isolated >= 0 AND seats_shared_async >= 0 AND seats_shared_thread >= 0 AND seats_down >= 0

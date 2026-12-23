@@ -145,7 +145,7 @@ if (created.kind === "ERR") {
 ```
 
 ```text
-[PROBLEM] NAME_TEXT_INVALID worker: a worker name is 1 to 255 bytes with no character U+0000; the name is ""
+[PROBLEM] NAME_INVALID worker: a worker name is 1 to 255 bytes with no control character; the name is ""
 [PROBLEM] DATABASE_URL_MALFORMED database: the database settings are refused: invalid database_url scheme "<no scheme>": the URL must start with 'postgresql://' or 'postgres://'; a driver suffix such as 'postgresql+psycopg://' is refused, write 'postgresql://' instead
 ```
 

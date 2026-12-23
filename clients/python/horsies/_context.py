@@ -340,7 +340,7 @@ class Pending[A](WaitAllMember[A]):
         # SAFETY: a type expression of the author (class, generic alias, union); the decoder that reads it checks it.
         ok_type: object,
         error_map: Mapping[str, type],
-        # The failure of a child that was refused at its start, as the list of the failed outcomes holds it.
+        # SAFETY: a failed outcome or a declared error (any class) of a child that was refused at its start; the ledger reads only its identity.
         refused_start: object | None = None,
     ) -> None:
         self._step_seq = step_seq
@@ -372,6 +372,7 @@ class ChildPending[A, R](Pending[A]):
         # SAFETY: a type expression of the author (class, generic alias, union); the decoder that reads it checks it.
         ok_type: object,
         error_map: Mapping[str, type],
+        # SAFETY: a failed outcome or a declared error (any class) of a child that was refused at its start; the ledger reads only its identity.
         refused_start: object | None = None,
     ) -> None:
         super().__init__(

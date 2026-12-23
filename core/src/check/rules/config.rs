@@ -202,7 +202,7 @@ pub(crate) fn app_database_problems(
 
 /// The problem of a worker name that the state of the worker cannot store
 /// ([`is_valid_profile_name`]): `NAME_INVALID` for its length, `NAME_TEXT_INVALID`
-/// for the character U+0000.
+/// for a control character.
 fn worker_name_problem(name: &str, worker_site: &DefinitionSite, found: &mut Found) {
     if is_valid_profile_name(name) {
         return;
@@ -215,7 +215,7 @@ fn worker_name_problem(name: &str, worker_site: &DefinitionSite, found: &mut Fou
         code,
         "worker",
         &format!(
-            "a worker name is 1 to {PROFILE_NAME_MAX_BYTES} bytes with no character U+0000; the \
+            "a worker name is 1 to {PROFILE_NAME_MAX_BYTES} bytes with no control character; the \
              name is {name:?}"
         ),
         worker_site.location(),
