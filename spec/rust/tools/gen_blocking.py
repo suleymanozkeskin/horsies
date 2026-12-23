@@ -156,6 +156,8 @@ def impl_block(text: str, header: str) -> str:
 
 
 def to_blocking(block: str) -> str:
+    # A blocking call has no future that its caller can drop.
+    block = re.sub(r" Keep the future until it ends: [^\n]*\n\s*/// gives the worker no drain\. [^\n]*", "", block)
     block = re.sub(r"\bpub async fn\b", "pub fn", block)
     # The blocking WorkflowContext rolls over into a blocking durable function.
     block = block.replace("pub fn new_segment<D: DurableFunction>", "pub fn new_segment<D: BlockingDurableFunction>")

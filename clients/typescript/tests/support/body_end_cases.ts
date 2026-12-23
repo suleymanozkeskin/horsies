@@ -602,8 +602,15 @@ const ANSWERS_ONE_CALL = implement(ONE_MORE_CALL, async (_attempt, { caseId, pla
 /** A call of a durable body that got no value, and is no stop of the body. */
 class CallFailed extends Error {}
 
-/** Runs own code and a call of the context in turns. The first call after the stop of the worker gives no answer. */
+/** Runs own code and a call of the context in turns. The first call after the stop of the worker gives no answer.
+ *
+ * The first body of a cancelled run makes no call before the cancel is accepted. A cancel that comes inside a call can end
+ * the run in the wake-up of that call, after the body; one that comes before a call suspends the wake-up at that call. */
 async function makesCalls(bodyCase: BodyEndCase, ctx: WorkflowContext, place: Place, writer: BodyWriter): Promise<void> {
+  if (writer.number === 1 && bodyCase.stop === "OPERATOR_CANCEL") {
+    await runsUntil(writer, () => isStopMade(place));
+  }
+
   for (;;) {
     if (writer.number === 1) {
       await runsFor(writer, 2 * LINE_EVERY_MS);

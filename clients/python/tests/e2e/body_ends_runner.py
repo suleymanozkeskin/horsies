@@ -234,7 +234,7 @@ class CrewRun:
     async def _run(self, case: Case) -> Sight:
         if case.beside is Beside.A_RUN_WITH_TIME:
             await self._start_a_neighbour(case)
-        work = Work(case=case.id, run=case.id, does=case.does, path=self._path(case.id))
+        work = Work(case=case.id, run=case.id, stop=case.stop, does=case.does, path=self._path(case.id))
         program = programs.program_of(case)
         match program:
             case None:
@@ -285,6 +285,7 @@ class CrewRun:
                 run, running_steps=horsies.RunningSteps.STOP_RUNNING_STEPS, reason='the case stops it'
             )
         assert isinstance(cancelled, horsies.Applied), cancelled
+        Path(self._path(case.id)).with_suffix('.cancelled').touch()
 
     async def drain(self, cases: Sequence[Case]) -> None:
         """Stops the worker when the first body of each of `cases` runs and another worker serves. A body that does not start, and
@@ -385,12 +386,12 @@ class CrewRun:
         """Gives `case` a run beside it: the only child of its kind has two seats."""
         name = f'neighbour-of-{case.id}'
         task = programs.thread_neighbour if seat_of(case.body) is SeatKind.THREAD else programs.neighbour
-        sent = await self.app.send(task, Work(case='neighbour', run=name, does=Does.RETURNS, path=self._path(name)))
+        sent = await self.app.send(task, Work(case='neighbour', run=name, stop=Stop.NOTHING, does=Does.RETURNS, path=self._path(name)))
         assert isinstance(sent, horsies.Sent), sent
         await self._first_body_starts(name)
 
     async def _send_a_follower(self, kind: SeatKind, name: str) -> horsies.AnyTaskRunRef:
-        work = Work(case=follower_case(kind), run=name, does=Does.RETURNS, path=self._path(f'{kind.value}-followers'))
+        work = Work(case=follower_case(kind), run=name, stop=Stop.NOTHING, does=Does.RETURNS, path=self._path(f'{kind.value}-followers'))
         self.sent_at[name] = time.time()
         sent = await self.app.send(programs.FOLLOWERS[kind], work)
         assert isinstance(sent, horsies.Sent), f'the follower {name} was refused: {sent}'

@@ -21,7 +21,7 @@ import horsies
 from horsies.core.caller_tx import DatabaseStepFailed, StepDbError
 from tests import environment
 from tests.e2e.body_ends_cases import Beside, BodyKind, Case, ChildAfter, Does, SeatKind, Stop, Then, seat_of
-from tests.e2e.body_ends_lines import LineWriter, Mark, lines_of
+from tests.e2e.body_ends_lines import BETWEEN_TWO_LINES, LineWriter, Mark, lines_of
 
 # --- times
 
@@ -96,10 +96,12 @@ RUN_DEADLINE: Final[timedelta] = timedelta(minutes=5)
 
 @dataclass(frozen=True)
 class Work:
-    """The input of each program: the case, a name of its run, what its first body does, and the file of its lines."""
+    """The input of each program: the case, a name of its run, what stops its first body, what that body does, and the file of its
+    lines."""
 
     case: str
     run: str
+    stop: Stop
     does: Does
     path: str
 
@@ -117,6 +119,11 @@ class Work:
         )
         lines.starts()
         return lines
+
+    @property
+    def mark_of_the_cancel(self) -> Path:
+        """The file that says that the cancel of the run is accepted."""
+        return Path(self.path).with_suffix('.cancelled')
 
     def bodies_started(self) -> int:
         return sum(1 for line in lines_of(Path(self.path)) if line.mark is Mark.STARTS)
@@ -693,9 +700,14 @@ default."""
 async def durable_body_that_makes_calls(ctx: horsies.AsyncWorkflowContext, work: Work) -> horsies.WorkflowResult[int]:
     """The cancel of a run, and the drain of a worker, reach a body at its next call of the context. The first body then goes on
     before it lets the signal pass. The next body makes the recorded calls again, and ends at the first new one: its step sees
-    two bodies."""
+    two bodies.
+
+    The first body makes no call before the cancel is accepted. A cancel that comes inside a call can end the run in the wake-up
+    of that call, after the body; one that comes before a call suspends the wake-up at that call."""
     lines = work.first_line_of_the_next_body()
     with lines.until_the_end():
+        while lines.number == 1 and work.stop is Stop.OPERATOR_CANCEL and not work.mark_of_the_cancel.exists():
+            await lines.run_for(BETWEEN_TWO_LINES)
         for _ in range(CALLS_UNTIL_A_STOP):
             if lines.number == 1:
                 await lines.run_for(A_MOMENT)

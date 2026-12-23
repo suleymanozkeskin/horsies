@@ -68,7 +68,7 @@ use crate::outcomes::{
 use crate::reasons::*;
 use crate::refusal_map::{AnyRefusal, FromAnyRefusal, from_any};
 use crate::registry::CallSpecs;
-use crate::run_ops::RunForm;
+use crate::run_ops::RefRunKind;
 use crate::runs::{
     CancelScope, DurableRunRef, QuarantineId, RunEndKind, RunRef, RunStateCode, RunningSteps,
     TaskRunRef, TaskRunState, WorkflowRef, WorkflowRunId, WorkflowRunState,
@@ -430,7 +430,7 @@ pub struct OtherRun {
     id: RunId,
     /// The name of the definition of the ref; empty for a ref made by `of_id`.
     name: String,
-    form: RunForm,
+    form: RefRunKind,
 }
 
 impl OtherRun {
@@ -447,7 +447,7 @@ impl OtherRun {
         OtherRun {
             id: run.run_id(),
             name: run.workflow_name_str().to_owned(),
-            form: RunForm::Workflow(RefFormWire::DurableFunction),
+            form: RefRunKind::Workflow(RefFormWire::DurableFunction),
         }
     }
 
@@ -456,7 +456,7 @@ impl OtherRun {
         OtherRun {
             id: RunId::Workflow(workflow_id_of_core(id)),
             name: String::new(),
-            form: RunForm::Workflow(RefFormWire::DurableFunction),
+            form: RefRunKind::Workflow(RefFormWire::DurableFunction),
         }
     }
 
@@ -488,8 +488,8 @@ impl OtherRun {
         call: CallName,
     ) -> Result<ExpectedWorkflowWire, InvalidCall> {
         let form = match self.form {
-            RunForm::Workflow(form) => form,
-            RunForm::Task => crate::link::defect(
+            RefRunKind::Workflow(form) => form,
+            RefRunKind::Task => crate::link::defect(
                 format!("{call:?}"),
                 "a call on a workflow run was given a task run".to_owned(),
             ),
