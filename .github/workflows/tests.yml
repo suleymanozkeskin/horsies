@@ -33,8 +33,7 @@ jobs:
   # builds the extension again, and no test imports the source folder.
   python-wheel:
     needs: scope
-    # Deferred to client phase
-    if: false
+    if: needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -76,8 +75,7 @@ jobs:
 
   unit:
     needs: [scope, python-wheel]
-    # Deferred to client phase
-    if: false
+    if: needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -138,8 +136,7 @@ jobs:
 
   extension:
     needs: [scope, python-wheel]
-    # Deferred to client phase
-    if: false
+    if: needs.scope.outputs.run_python == 'true'
     # The tests of horsies._core itself, each case in a fresh interpreter
     # (clients/python/tests/extension/). Most cases connect to the database of
     # HORSIES_TEST_DATABASE_URL. The uvloop cases need uvloop from the dev
@@ -192,8 +189,7 @@ jobs:
 
   newest-pydantic:
     needs: [scope, python-wheel]
-    # Deferred to client phase
-    if: false
+    if: needs.scope.outputs.run_python == 'true'
     # The codec reads pydantic model classes and instances, and the dependency
     # has no upper bound. A user can install a newer pydantic than the lock
     # file holds. The tests are the codec unit tests and the integration tests
@@ -244,8 +240,7 @@ jobs:
 
   showcase:
     needs: [scope, python-wheel]
-    # Deferred to verification phase
-    if: false
+    if: needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -309,8 +304,7 @@ jobs:
 
   webui:
     needs: scope
-    # Deferred to observability phase
-    if: false
+    if: needs.scope.outputs.run_python == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -456,8 +450,6 @@ jobs:
   # before it. It has no `scope` dependency and no `if`: no change skips it. It
   # is a required check of main (a branch-protection setting of the owner).
   contract-check:
-    # Deferred to client phase
-    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -682,8 +674,7 @@ jobs:
   # fix is `cargo run -p horsies-codegen -- write clients/python/horsies`.
   generated-files:
     needs: scope
-    # Deferred to client phase
-    if: false
+    if: needs.scope.outputs.run_generated == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -718,8 +709,7 @@ jobs:
   # tests-full.yml runs the same script.
   typescript:
     needs: scope
-    # Deferred to client phase
-    if: false
+    if: needs.scope.outputs.run_typescript == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -748,8 +738,7 @@ jobs:
   # the addon twice in one run.
   typescript-addon:
     needs: scope
-    # Deferred to client phase
-    if: false
+    if: needs.scope.outputs.run_typescript == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -834,8 +823,7 @@ jobs:
   # the renderer's own tests.
   typescript-codegen:
     needs: scope
-    # Deferred to client phase
-    if: false
+    if: needs.scope.outputs.run_typescript == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
@@ -876,8 +864,7 @@ jobs:
   # runs it.
   typescript-e2e:
     needs: [scope, typescript-addon]
-    # Deferred to client phase
-    if: false
+    if: needs.scope.outputs.run_typescript == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     permissions:
@@ -930,8 +917,7 @@ jobs:
   # executing any test or connecting to a database.
   fault-manifest-resolve:
     needs: [scope, python-wheel]
-    # Deferred to fault-harness phase
-    if: false
+    if: needs.scope.outputs.run_python == 'true' && needs.scope.outputs.run_rust == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
