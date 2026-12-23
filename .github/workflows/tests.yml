@@ -636,31 +636,44 @@ jobs:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
         run: cargo test -p horsies-outside-client --test life
 
+      # Some tests of the Rust client make their database with psql.
+      - name: Make sure that psql is on the path
+        if: ${{ !cancelled() }}
+        run: command -v psql || (sudo apt-get update && sudo apt-get install --yes postgresql-client)
+
+      # A red step does not hold back the steps below it, so one run shows
+      # every failure.
+      #
       # The Rust client: each test makes its own database on the server.
       - name: Test the Rust client with both database drivers
+        if: ${{ !cancelled() }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test -p horsies --features tokio-postgres,sqlx --lib --tests -- --test-threads 1
+        run: cargo test -p horsies --features tokio-postgres,sqlx --lib --tests --no-fail-fast -- --test-threads 1
 
       # The test crates of the client outside the workspace. Each has its own
       # Cargo.toml and Cargo.lock: --locked keeps the lock file as committed.
       - name: Test the standard programs
+        if: ${{ !cancelled() }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test --locked --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1
+        run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/programs/Cargo.toml -- --test-threads 1
 
       - name: Test acme-billing
+        if: ${{ !cancelled() }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test --locked --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
+        run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/acme-billing/Cargo.toml -- --test-threads 1
 
       - name: Test the queue guard of task registration
+        if: ${{ !cancelled() }}
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies
-        run: cargo test --locked --manifest-path clients/rust/tests/queue_mismatch/Cargo.toml -- --test-threads 1
+        run: cargo test --locked --no-fail-fast --manifest-path clients/rust/tests/queue_mismatch/Cargo.toml -- --test-threads 1
 
       # The held-out programs are compile checks: each member builds against the client.
       - name: Check the held-out programs
+        if: ${{ !cancelled() }}
         run: cargo check --locked --workspace --tests --manifest-path clients/rust/tests/heldout/Cargo.toml
 
       # The negative compile cases: each case is a feature of the crate that
@@ -668,9 +681,11 @@ jobs:
       # wrapper of P2_CARGO for each check; cargo fetch fills the registry
       # first, because the checks run with --offline.
       - name: Fetch the crates of the surface tests
+        if: ${{ !cancelled() }}
         run: cargo fetch --locked --manifest-path clients/rust/tests/surface/Cargo.toml
 
       - name: Test the surface of the Rust client
+        if: ${{ !cancelled() }}
         env:
           P2_CARGO: ${{ github.workspace }}/.github/scripts/surface-cargo.sh
           P2_TARGET_DIR: ${{ runner.temp }}/surface-target
@@ -687,15 +702,29 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: worker start
-            tests: "worker::from_manifest::"
+          # A walk repeats a worker run for each statement of it, six runs at a
+          # time, each with child processes: one walk at a time on a runner.
+          # The third part takes every walk that the first two do not name.
+          - part: walk of every call
+            threads: 1
+            tests: "site_walk::a_function_with_every_call"
+          - part: walks of refusals
+            threads: 1
+            tests: "site_walk::a_refused_statement"
+          - part: the other walks
+            threads: 1
+            tests: "site_walk:: --skip site_walk::a_function_with_every_call --skip site_walk::a_refused_statement"
           - part: worker
-            tests: "worker:: --skip worker::from_manifest::"
+            threads: 4
+            tests: "worker:: --skip site_walk::"
           - part: workflow engine
+            threads: 4
             tests: "workflow_engine:: --skip worker::"
           - part: broker and SQL
+            threads: 4
             tests: "broker:: sql_tests:: --skip worker:: --skip workflow_engine::"
           - part: the other modules
+            threads: 4
             tests: "--skip worker:: --skip workflow_engine:: --skip broker:: --skip sql_tests::"
     name: core-tests (${{ matrix.part }})
     permissions:
@@ -757,7 +786,7 @@ jobs:
       - name: Test the core
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: cargo test -p horsies-core --features web,metrics-endpoint --lib -- --test-threads 4 ${{ matrix.tests }}
+        run: cargo test -p horsies-core --features web,metrics-endpoint --lib -- --test-threads ${{ matrix.threads }} ${{ matrix.tests }}
 
   # horsies-codegen renders the catalog modules under clients/python/horsies/_catalog/
   # and the stubs clients/python/horsies/_core.pyi from horsies-core; the rendered
@@ -1061,7 +1090,7 @@ jobs:
           unzip -o -j dist/horsies-*.whl 'horsies/_core*.so' -d clients/python/horsies
 
       - name: Run fault runner and harness unit tests
-        run: uv run --no-sync python -m pytest -c clients/python/pyproject.toml --rootdir . faults/tests_unit/ faults/tier1/tests_unit/ -v --tb=short
+        run: uv run --no-sync python -m pytest -c clients/python/pyproject.toml --rootdir . faults/tests_unit/ faults/tier1/tests_unit/ faults/tier2/tests_unit/ -v --tb=short
 
       - name: Add swap for the compile of the core tests
         run: .github/scripts/add-swap.sh

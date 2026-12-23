@@ -78,14 +78,13 @@ if (created.kind !== "OK") {
   throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
 }
 
-export { definitions };
 export const app = created.value;
 ```
 
 - `Horsies.create` returns `{ kind: "OK", value }` or `{ kind: "ERR", error }`. `error.problems` lists each problem with its code, its subject, its detail and its place in the code. The call opens no connection.
 - `worker` describes the child processes of the worker. This worker starts one shared child process with 8 async seats. See [Running a Worker](/horsies/typescript/quick-start/running-a-worker/).
 - An app without `worker` can send and read but cannot serve.
-- The command line loads the module and reads two exports: `definitions` and `app`.
+- The command line loads the module and reads its export `app`.
 
 ## 3. Check the App
 
@@ -119,52 +118,25 @@ A new database refuses each send until a worker with the task has started: with 
 `producer.ts`:
 
 ```ts title="producer.ts"
-import { Duration, Horsies } from "horsies";
+import { Duration } from "horsies";
 
-import { definitions, greet } from "./tasks.ts";
-
-const created = Horsies.create(definitions, { database: { url: process.env["DATABASE_URL"] ?? "" } });
-
-if (created.kind !== "OK") {
-  throw new Error(`invalid horsies config: ${JSON.stringify(created.error.problems)}`);
-}
-
-const app = created.value;
+import { app } from "./app.ts";
+import { greet } from "./tasks.ts";
 
 try {
   const sent = await app.send(greet, { name: "world" });
+  if (sent.kind !== "SENT") throw new Error(`greet was not sent: ${sent.kind} ${sent.reason.code}`);
 
-  switch (sent.kind) {
-    case "SENT": {
-      const result = await app.wait(sent.run, { maxWait: Duration.seconds(30) });
+  const result = await app.wait(sent.run, { maxWait: Duration.seconds(30) });
+  if (result.kind !== "COMPLETED") throw new Error(`greet has no value: ${result.kind}`);
 
-      switch (result.kind) {
-        case "COMPLETED":
-          console.log(result.value);
-          break;
-        case "NOT_COMPLETED":
-          throw new Error(`greet did not complete (${result.reason.code}): ${result.reason.detail}`);
-        case "STILL_OPEN":
-          throw new Error(`greet is still open: ${result.state}`);
-        case "NOT_READ":
-          throw new Error(`wait refused (${result.reason.code}): ${result.reason.detail}`);
-        default:
-          result satisfies never;
-      }
-
-      break;
-    }
-    case "NOT_SENT":
-      throw new Error(`send refused (${sent.reason.code}): ${sent.reason.detail}`);
-    case "MAYBE_SENT":
-      throw new Error(`send outcome unknown (${sent.reason.code}): run ${sent.run.id.toText()} may exist`);
-    default:
-      sent satisfies never;
-  }
+  console.log(result.value);
 } finally {
   await app.close();
 }
 ```
+
+The producer uses the app of `app.ts`. An app with a `worker` also sends and reads; only `horsies worker` starts its child processes.
 
 In a second terminal, with the same `DATABASE_URL`:
 
@@ -176,7 +148,7 @@ bun producer.ts
 hello, world
 ```
 
-Each call returns an outcome. It does not throw for an expected failure. The `kind` field names the outcome, and a `switch` that ends in `satisfies never` fails to compile when a case is missing.
+Each call returns an outcome. It does not throw for an expected failure. The `kind` field names the outcome. The program stops at each outcome that is not the success. A program that repairs a failure uses a `switch` over the kinds of this table; one that ends in `satisfies never` fails to compile when a case is missing.
 
 | Call | Outcome | Meaning |
 |------|---------|---------|

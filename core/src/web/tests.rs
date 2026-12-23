@@ -509,6 +509,7 @@ fn handler_with_assets(url: &str, assets: Arc<dyn AssetStore>) -> WebHandler {
         segment_limits: Arc::default(),
         sequencer_watch: Arc::default(),
         fleet: Arc::default(),
+        due_history: Arc::new(super::due_history::DueHistory::not_sampled()),
     })
 }
 

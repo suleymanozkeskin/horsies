@@ -1019,7 +1019,7 @@ class WorkflowContext:
     def run_database_step[In, T, E](
         self, task: DatabaseStepTask[In, T, E], input: In, *, end_hooks: Sequence[EndHook] = ()
     ) -> StepOutcome[T, E]:
-        """Runs a database step task inside the step transaction of the wake-up (exactly once)."""
+        """Runs a database step task inside the step transaction of the wake-up: once, with the record of the step."""
     @overload
     def run_child[In, T, E](
         self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None = None,

@@ -45,7 +45,7 @@ impl CountedWeb {
             .await
             .expect("the client connects");
         let pools = connected.open_pools().expect("the pools open");
-        let handler = WebHandler::new(
+        let handler = WebHandler::without_due_counts(
             client,
             WebHandlerConfig {
                 actions: Actions::Enabled,
@@ -110,6 +110,11 @@ async fn the_worker_list_sends_two_statements_and_measures_the_second() {
     let (statements, body) = web.count("/api/workers").await;
 
     assert_eq!(statements, 2);
+    assert_eq!(
+        body["workers"][0]["start"],
+        json!({"death_span_ms": 30_000, "claim_lease_ms": 60_000, "profile": null}),
+        "{body}"
+    );
     let round_trip = body["database_round_trip_ms"].as_f64();
     assert!(round_trip.is_some_and(|ms| ms > 0.0), "{body}");
 }

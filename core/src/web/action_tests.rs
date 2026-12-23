@@ -68,6 +68,7 @@ fn state_on(url: &str) -> WebState {
         segment_limits: Arc::default(),
         sequencer_watch: Arc::default(),
         fleet: Arc::default(),
+        due_history: Arc::new(super::due_history::DueHistory::not_sampled()),
     }
 }
 
