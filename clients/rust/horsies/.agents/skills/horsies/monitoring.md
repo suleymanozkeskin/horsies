@@ -232,6 +232,8 @@ pub async fn repair_if_quarantined(app: &Client, run: &DurableRunRef<Job, i64, J
 The Rust client has no router: call `handle` from your own HTTP server route. Make one `WebUi` and keep it: it keeps its last readings of the cluster.
 
 ```rust
+use horsies::{WebUi, WebUiRequest, WebUiResponse};
+
 pub async fn read_web_meta(web: &WebUi) -> WebUiResponse {
     web.handle(WebUiRequest::get("/api/meta")).await
 }
