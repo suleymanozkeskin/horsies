@@ -26,10 +26,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use crate::broker::installation::{InstallationQueryFailure, RecordedInstallation};
+pub use crate::broker::ops::check_live::ShortSample;
 use crate::broker::ops::check_live::{
     check_live, live_problems_of_all, CheckLiveError, DecodeSample, LiveCheckAnswer,
-    LiveCheckInputs, LiveFinding, LiveSites, SeparateAppDatabaseConnection, ShortSample,
-    WakeUpTimeLimit, DEFAULT_DECODE_SAMPLE,
+    LiveCheckInputs, LiveFinding, LiveSites, SeparateAppDatabaseConnection, WakeUpTimeLimit,
+    DEFAULT_DECODE_SAMPLE,
 };
 use crate::broker::ops::worker_facts::WorkerFactsError;
 use crate::broker::outbox::AppOutbox;

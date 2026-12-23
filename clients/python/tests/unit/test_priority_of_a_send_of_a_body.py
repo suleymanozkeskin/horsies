@@ -1,4 +1,5 @@
-"""The priority in the request of a send that a durable body makes."""
+"""The priority in the request of a send that a durable body makes: only the one that the call names. The core gives a
+send with none the priority of the queue that the run goes to."""
 
 from __future__ import annotations
 
@@ -37,15 +38,15 @@ def _engine() -> DurableContextEngine:
 @pytest.mark.parametrize(
     ('queue', 'priority', 'sent'),
     [
-        pytest.param(None, None, 10, id='the_queue_of_the_task'),
-        pytest.param(BULK, None, 90, id='the_queue_that_the_call_names'),
+        pytest.param(None, None, None, id='the_queue_of_the_task'),
+        pytest.param(BULK, None, None, id='the_queue_that_the_call_names'),
         pytest.param(BULK, 40, 40, id='the_priority_that_the_call_names'),
     ],
 )
-def test_a_send_has_the_priority_of_the_call_or_else_of_the_queue_that_the_run_goes_to(
-    key: horsies.Once | None, queue: horsies.Queue | None, priority: int | None, sent: int
+def test_a_send_holds_the_priority_that_the_call_names_and_no_other(
+    key: horsies.Once | None, queue: horsies.Queue | None, priority: int | None, sent: int | None
 ) -> None:
     request = _engine().encode_send(work, 1, key, None, None, priority, None, queue)
     assert not isinstance(request, horsies.InvalidCall), request
     meta, _ = request
-    assert json.loads(meta)['priority'] == sent
+    assert json.loads(meta).get('priority') == sent

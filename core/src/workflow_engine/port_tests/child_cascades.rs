@@ -1058,11 +1058,11 @@ const DURABLES_THAT_LET_GO: Family = durables(lets_its_child_go_on, "dur.child",
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChildPause {
     /// The child applied the pause of its parent.
-    OfTheParent,
+    ParentPauseApplied,
     /// The pause of the parent waits in the inbox of the child.
-    OfTheParentNotApplied,
+    ParentPauseInItsInbox,
     /// An operator paused the child itself, before its parent.
-    OfAnOperator,
+    OperatorPause,
 }
 
 /// Pauses the parent of `family` and cancels it. Its child goes on after it: the
@@ -1071,14 +1071,14 @@ enum ChildPause {
 async fn a_child_that_goes_on_is_held_by_no_pause_of_its_parent(family: Family, pause: ChildPause) {
     let h = harness().await;
     let (parent, child) = family.start(&h).await;
-    if pause == ChildPause::OfAnOperator {
+    if pause == ChildPause::OperatorPause {
         h.command_applies(child, WorkflowRunCommandAction::Pause)
             .await;
     }
     h.command_applies(parent, WorkflowRunCommandAction::Pause)
         .await;
     family.parent.run_due(&h).await;
-    if pause != ChildPause::OfTheParentNotApplied {
+    if pause != ChildPause::ParentPauseInItsInbox {
         family.child.run_due(&h).await;
         assert_eq!(state_of(&h, child).await, WorkflowRunState::Paused);
     }
@@ -1089,8 +1089,10 @@ async fn a_child_that_goes_on_is_held_by_no_pause_of_its_parent(family: Family, 
 
     assert_eq!(state_of(&h, parent).await, WorkflowRunState::Cancelled);
     let goes_on = match pause {
-        ChildPause::OfTheParent | ChildPause::OfTheParentNotApplied => WorkflowRunState::Active,
-        ChildPause::OfAnOperator => WorkflowRunState::Paused,
+        ChildPause::ParentPauseApplied | ChildPause::ParentPauseInItsInbox => {
+            WorkflowRunState::Active
+        }
+        ChildPause::OperatorPause => WorkflowRunState::Paused,
     };
     assert_eq!(state_of(&h, child).await, goes_on, "{pause:?}");
     assert_eq!(inbox_size(&h, child).await, 0, "{pause:?}");
@@ -1098,9 +1100,9 @@ async fn a_child_that_goes_on_is_held_by_no_pause_of_its_parent(family: Family, 
 }
 
 const CHILD_PAUSES: [ChildPause; 3] = [
-    ChildPause::OfTheParent,
-    ChildPause::OfTheParentNotApplied,
-    ChildPause::OfAnOperator,
+    ChildPause::ParentPauseApplied,
+    ChildPause::ParentPauseInItsInbox,
+    ChildPause::OperatorPause,
 ];
 
 #[tokio::test]

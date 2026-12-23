@@ -559,9 +559,9 @@ mod tests {
     }
 
     fn refused_cause(end: DurableBodyError) -> InvalidDurableCall {
-        match end {
-            DurableBodyError::InvalidCall(cause) => cause,
-            other => panic!("the call must be refused, got {other:?}"),
-        }
+        let DurableBodyError::InvalidCall(cause) = end else {
+            panic!("the call must be refused, got {end:?}");
+        };
+        cause
     }
 }

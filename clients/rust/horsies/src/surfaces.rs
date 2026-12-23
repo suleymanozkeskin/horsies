@@ -1357,7 +1357,7 @@ pub(crate) async fn check_live(shared: &ClientShared) -> Result<LiveCheckAnswer,
 
 /// The short samples of the core as the ones of this client. Pure.
 fn short_samples_of(
-    short: Vec<horsies_core::broker::ops::check_live::ShortSample>,
+    short: Vec<horsies_core::operations::ops::check_live::ShortSample>,
 ) -> Vec<crate::outcomes::ShortSample> {
     short
         .into_iter()

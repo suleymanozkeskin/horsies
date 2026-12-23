@@ -1493,7 +1493,7 @@ from horsies._reasons import ApplyRefused, BatchItemKeyConflict, BatchItemRefuse
 
 
 _LATE_NAMES: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ('horsies._app', ('ConfigProblem', 'ReplayQuarantineGroup', 'ReplayReport', 'ScheduleCreated')),
+    ('horsies._app', ('ConfigProblem', 'ReplayQuarantineGroup', 'ReplayReport', 'ScheduleCreated', 'ShortSample')),
     ('horsies._context', ('EndRunCancelled', 'NewSegment')),
     ('horsies._errors', ('Error',)),
     ('horsies._runs', ('AnyRunRef', 'AnyTaskRunRef', 'AnyWorkflowRunRef', 'AttemptFacts', 'ChangeToken', 'DurableRunRef', 'EncodedError', 'EncodedTaskRunRef', 'EncodedValue', 'EncodedWorkflowRunRef', 'EndHooksStarted', 'EventAtPosition', 'FeedEvent', 'FeedPosition', 'Fire', 'GraphRunRef', 'HealthReport', 'KeyedRun', 'OutputChunk', 'Page', 'QueueState', 'RegisteredWorkflow', 'ReplyNotComingCause', 'RunEndKind', 'RunLimitState', 'RunPage', 'ScheduleState', 'SignalSent', 'StepFacts', 'StopCause', 'TaskRunStateCode', 'WorkflowRunEvent', 'WorkflowRunState', 'WorkflowRunStateCode')),

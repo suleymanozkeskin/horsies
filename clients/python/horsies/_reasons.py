@@ -391,8 +391,7 @@ class QuarantineReason(StrEnum):
     DURABLE_SUSPEND_SWALLOWED = 'DURABLE_SUSPEND_SWALLOWED'
     STEP_START_DEPLOYMENT_PROBLEM = 'STEP_START_DEPLOYMENT_PROBLEM'
     DATABASE_STATEMENT_REFUSED = 'DATABASE_STATEMENT_REFUSED'
-    """The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail names the statement, the SQLSTATE and the text of the server.
-    """
+    'The database refused a statement of horsies for this run, in `wake_up_crash_limit` wake-ups in a row. The detail names the statement, the SQLSTATE and the text of the server.'
     NEW_SEGMENT_DROPS_BUFFERED_SIGNAL = 'NEW_SEGMENT_DROPS_BUFFERED_SIGNAL'
     NEW_SEGMENT_CHANGES_RUN_LIMIT = 'NEW_SEGMENT_CHANGES_RUN_LIMIT'
 
