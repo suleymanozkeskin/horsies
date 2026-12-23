@@ -48,6 +48,8 @@ from rust_source import UNIT, Crate, Function, Ty, TypeItem, parse_type, read_cr
 CODED = ("TransientError", "DeployError", "InvalidCall", "SystemFailure", "Cancelled", "DeadlinePassed",
          "CallerTransactionFailed")
 REPAIR_RETRY = {"RepairByRepeat": "ONLY_AS_REPEAT", "RepairByReadingTheState": "SAME_CALL_READS_THE_STATE", "RepairBySameCall": "SAME_CALL_AGAIN"}
+# The repairs that a `SignalCall` can have: it is made with the first one, and `dedup_key` gives the second one.
+SIGNAL_CALL_REPAIRS = ("RepairByRepeat", "RepairBySameCall")
 RUN_REFS = {
     "task": (Ty("TaskRunRef", (Ty("In"), Ty("T"), Ty("E"))),),
     "durable": (Ty("DurableRunRef", (Ty("In"), Ty("T"), Ty("E"))),),
@@ -425,7 +427,7 @@ class Extractor:
             elif re.search(r"\bLostReplyRepair\b", bounds):
                 keyed = call.lost_reply is not None and call.lost_reply.key_input is not None
                 choices.append([(generic.name, Ty(repair), (repair == "RepairBySameCall") if keyed else None)
-                                for repair in REPAIR_RETRY])
+                                for repair in SIGNAL_CALL_REPAIRS])
         result: list[tuple[dict[str, Ty], Any]] = []
         for combination in itertools.product(*choices) if choices else [()]:
             env = {name: ty for name, ty, _ in combination}
