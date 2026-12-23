@@ -539,23 +539,16 @@ class NoWaitApp:
         )
 
     @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step."""
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. `dedup_key` makes the
+        same call again safe after a lost reply: the signal is delivered once.
+        """
 
     @overload
-    def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> NoWaitSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> NoWaitSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
 
     @overload
-    def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
-
-    @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> NoWaitDedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
-
-    @overload
-    def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> NoWaitDedupSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
-
-    @overload
-    def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str) -> NoWaitDedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+    def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str) -> NoWaitSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
 
     def signal_or_start(
         self,
@@ -565,9 +558,11 @@ class NoWaitApp:
         *,
         key: Once,
         match_key: str | None = None,
-        dedup_key: str | None = None,
+        dedup_key: str,
     ) -> Any:
-        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step."""
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. `dedup_key` makes the
+        same call again safe after a lost reply: the signal is delivered once.
+        """
         return _run_sync(
             self._core,
             build_signal_or_start_call(workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key),
@@ -1018,22 +1013,16 @@ class Horsies(NoWaitApp):
         )
 
     @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. `dedup_key` makes the
+        same call again safe after a lost reply: the signal is delivered once.
+        """
 
     @overload
-    def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
+    def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> SignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
 
     @overload
-    def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: None=None) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
-
-    @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> DedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
-
-    @overload
-    def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str) -> DedupSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
-
-    @overload
-    def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str) -> DedupSignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
+    def signal_or_start[In, T, E, R](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[R], *, key: Once, match_key: str | None=None, dedup_key: str) -> SignalOrStartOutcome[DurableRunRef[In, T, E], SignalAwaitingReply[R]]: ...
 
     def signal_or_start(
         self,
@@ -1043,8 +1032,11 @@ class Horsies(NoWaitApp):
         *,
         key: Once,
         match_key: str | None = None,
-        dedup_key: str | None = None,
+        dedup_key: str,
     ) -> Any:
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. `dedup_key` makes the
+        same call again safe after a lost reply: the signal is delivered once.
+        """
         return _run_sync(
             self._core,
             build_signal_or_start_call(workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key),
@@ -1735,7 +1727,10 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         )
 
     @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+        """
 
     @overload
     def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> TxSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
@@ -1753,6 +1748,9 @@ class CallerTransaction[C: DbConnection = DbConnection]:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
+        """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+        """
         return self._tx_run_sync(
             CallName.SIGNAL_OR_START,
             build_signal_or_start_in_caller_call(
@@ -1902,7 +1900,10 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
         return cast("Any", self._inner.signal(run, payload, match_key=match_key, dedup_key=dedup_key))
 
     @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+        """
 
     @overload
     def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
@@ -1920,6 +1921,9 @@ class OutboxTransaction[C: DbConnection = DbConnection]:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
+        """Held: signals the open run of `key`, or starts a new run with `key` and the signal, after the commit.
+        `dedup_key` is optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
+        """
         return cast("Any", self._inner.signal_or_start(
             workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key
         ))

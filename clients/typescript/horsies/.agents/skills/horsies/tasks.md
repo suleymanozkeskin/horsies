@@ -363,7 +363,7 @@ async function waitForCharge(app: Horsies, run: RunRefOf<typeof chargeCard>): Pr
 
 ## Lost replies
 
-A reply can be lost after the commit. The outcome is then `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED` or `MAYBE_RERUN`. `reason.retry` says the repair. A command, a schedule write and a schedule fire give `MAYBE_APPLIED`, `MAYBE_CREATED` or `MAYBE_FIRED`. A `signalOrStart` with no dedup key cannot be repaired; give a dedup key.
+A reply can be lost after the commit. The outcome is then `MAYBE_SENT`, `MAYBE_STARTED`, `MAYBE_SIGNALED` or `MAYBE_RERUN`. `reason.retry` says the repair. A command, a schedule write and a schedule fire give `MAYBE_APPLIED`, `MAYBE_CREATED` or `MAYBE_FIRED`.
 
 | `reason.retry` | Repair |
 |---|---|

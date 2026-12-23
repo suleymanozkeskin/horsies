@@ -118,7 +118,7 @@ async def test_surface_02_ending_run_refuses_signal_fail_and_keyed_calls(scenari
         key = horsies.Once.forever('sr-keyed-key')
         first = await when_range_open(
             lambda: app.signal_or_start(
-                prog.sr_keyed, Label(label='keyed'), Go(note='start'), key=key, match_key='keyed'
+                prog.sr_keyed, Label(label='keyed'), Go(note='start'), key=key, match_key='keyed', dedup_key='keyed-start'
             )
         )
         assert isinstance(first, horsies.StartedWithSignal), first
@@ -160,7 +160,7 @@ async def test_surface_02_ending_run_refuses_signal_fail_and_keyed_calls(scenari
         assert late_fail.reason.state is horsies.WorkflowRunStateCode.ENDING, late_fail
 
         late_keyed = await app.signal_or_start(
-            prog.sr_keyed, Label(label='keyed'), Go(note='again'), key=key, match_key='keyed'
+            prog.sr_keyed, Label(label='keyed'), Go(note='again'), key=key, match_key='keyed', dedup_key='keyed-again'
         )
         assert isinstance(late_keyed, horsies.NotSignaledOrStarted), late_keyed
         assert isinstance(late_keyed.reason, horsies.KeyRunEnding), late_keyed
@@ -175,7 +175,7 @@ async def test_surface_02_ending_run_refuses_signal_fail_and_keyed_calls(scenari
         assert end.reason.code is horsies.CancelCause.CANCELLED_BY_OPERATOR, end
 
         after_end = await app.signal_or_start(
-            prog.sr_keyed, Label(label='keyed'), Go(note='after end'), key=key, match_key='keyed'
+            prog.sr_keyed, Label(label='keyed'), Go(note='after end'), key=key, match_key='keyed', dedup_key='keyed-after end'
         )
         assert isinstance(after_end, horsies.NotSignaledOrStarted), after_end
         assert isinstance(after_end.reason, horsies.KeyRunEndedKeyKeptForever), after_end
@@ -1548,6 +1548,7 @@ async def test_surface_02_call_name_enum_and_live_subject_calls(scenario: Scenar
                 Go(note='cn'),
                 key=horsies.Once.forever('k' * 300),
                 match_key='cn',
+                dedup_key='cn',
             ),
             horsies.CallName.SIGNAL_OR_START,
         )

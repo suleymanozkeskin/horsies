@@ -1065,12 +1065,6 @@ drop = ["InvalidCall", "TransientError"]
 DeployError = ["d_store_value", "d_key_compare"]
 InvalidCall = ["i_signal_name"]
 
-[profile.repeat_signal_or_start]
-from = "signal_or_start"
-drop = ["InvalidCall"]
-TransientError = ["t_key_moved"]
-DeployError = ["d_workflow_target", "d_store_value", "d_new_runs", "d_key_compare"]
-
 [profile.repeat_rerun_task]
 from = "rerun_task"
 drop = ["InvalidCall", "TransientError"]

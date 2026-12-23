@@ -183,13 +183,15 @@ impl NoWaitApp {
     ) -> SignalOutcome<R, NoWaitSignalReason, LostReply<K>> {
         crate::calls::signal(&self.runner, run, signal).await
     }
-    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup
+    /// key (`SIGNAL.with(payload).dedup_key(text)`), so the same call again is safe after a lost reply. A signal with no
+    /// dedup key does not compile here.
+    pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason, LostReply<K>> {
+        signal: SignalCall<P, R, RepairBySameCall>,
+    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason> {
         crate::calls::signal_or_start(&self.runner, &self.specs, call, key, signal).await
     }
     pub async fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
@@ -2192,6 +2194,7 @@ impl WorkflowContext {
         crate::recorded_calls::signal(&self.inner, run, signal).await
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. Recorded.
+    /// The dedup key is optional here: the record of this run holds the call, so a replay sends no second signal.
     pub async fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         call: S,

@@ -173,6 +173,7 @@ outcomes = ["SignalHeld", { name = "NotSignaled", reasons = ["CallerTransactionF
 held_answer = "signal"
 codes = ["tx_signal"]
 
+# The dedup key is optional in a caller transaction: the commit decides whether the call exists, and app.call_answer reads it.
 [[call]]
 id = "caller_transaction.signal_or_start"
 capability = ["CTX-5"]

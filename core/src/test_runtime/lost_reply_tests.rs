@@ -454,9 +454,10 @@ async fn args_of(fx: &Fx, op: &str) -> Option<(Value, Vec<u8>)> {
         "signal_or_start_workflow" => {
             let mut item = workflow_item(slot(0, 2));
             item["key"] = key("sos-1");
+            let mut signal = signal_of(&slot(2, 2));
+            signal["dedup_key"] = json!("sos-1-signal");
             sent(
-                json!({"workflow": workflow_ref(SLEEP_FLOW), "item": item,
-                       "signal": signal_of(&slot(2, 2))}),
+                json!({"workflow": workflow_ref(SLEEP_FLOW), "item": item, "signal": signal}),
                 b"{}{}",
             )
         }

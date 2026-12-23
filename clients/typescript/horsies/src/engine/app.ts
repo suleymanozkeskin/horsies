@@ -306,6 +306,7 @@ import type {
   DatabaseStepTaskDefinition,
   Deadline,
   DeadlineCause,
+  DedupedSignalOrStartOptions,
   Definitions,
   Duration,
   EncodedError,
@@ -377,7 +378,6 @@ import type {
   SendItem,
   SendOptions,
   SendOutcome,
-  SignalOrStartOptions,
   StartItem,
   StartOptions,
 } from "./types.ts";
@@ -3773,7 +3773,7 @@ export function createHorsiesApp(
     input: I,
     signalDef: SignalDefinition<N, P, R>,
     payload: P,
-    sosOptions: SignalOrStartOptions,
+    sosOptions: DedupedSignalOrStartOptions,
   ): Promise<object> => {
     // SAFETY: public branded handle was constructed by this package with its internal metadata.
     const wfDef = workflow as unknown as DurableFunctionDefinitionInternal<I, O, E> | GraphDefinitionInternal<I, O>;
@@ -3790,7 +3790,7 @@ export function createHorsiesApp(
     const spec = specWithPlan(
       {
         kinds: { not: "NOT_SIGNALED_OR_STARTED", maybe: "MAYBE_SIGNALED_OR_STARTED" },
-        keyed: sosOptions.dedupKey !== undefined,
+        keyed: true,
         subject,
         ledger,
         maybeFields: (runs) => ({ run: refs.workflow(onlyRun(runs, subject)) }),
@@ -3857,7 +3857,7 @@ export function createHorsiesApp(
           name: signalDef.name,
           payload: payloadBytes,
           matchKey: sosOptions.matchKey ?? null,
-          dedupKey: sosOptions.dedupKey ?? null,
+          dedupKey: sosOptions.dedupKey,
         },
       }),
     );
@@ -4113,7 +4113,7 @@ export function createHorsiesApp(
       input: unknown,
       signalDef: SignalDefinition<string, unknown, unknown>,
       payload: unknown,
-      sosOptions: SignalOrStartOptions,
+      sosOptions: DedupedSignalOrStartOptions,
     ): Promise<object> => writeSignalOrStart(workflow, input, signalDef, payload, sosOptions)) as unknown as Horsies["signalOrStart"],
 
     async rerun<I, O, E>(

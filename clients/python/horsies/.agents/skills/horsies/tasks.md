@@ -317,7 +317,7 @@ async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receip
 
 ## Lost replies
 
-A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`. `reason.retry` says the repair. A command, a schedule write and a schedule fire give `MaybeApplied`, `MaybeCreated` or `MaybeFired`. A `signal_or_start` with no dedup key cannot be repaired; give a dedup key.
+A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`. `reason.retry` says the repair. A command, a schedule write and a schedule fire give `MaybeApplied`, `MaybeCreated` or `MaybeFired`.
 
 | `reason.retry` | Repair |
 |---|---|

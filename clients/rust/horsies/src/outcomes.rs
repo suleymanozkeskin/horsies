@@ -301,14 +301,12 @@ pub enum SignaledOrStarted<W, R> {
     KeyConflict(KeyConflict<W>),
 }
 
-/// `signal_or_start` may have committed. `run`: the run that a start would make. `reason` follows the dedup key of
-/// the signal (`SameCallAgain` with a dedup key, `OnlyAsRepeat` without). With a dedup key the same call again is
-/// safe: a signal that was written answers `SignalDelivery::Duplicate`. With no dedup key no call can repair it:
-/// `app.repeat` does not take it, and the same call again signals the open run of the key once more, so the run can
-/// get the signal twice. Give a dedup key to make the call repairable.
+/// `signal_or_start` may have committed. `run`: the run that a start would make. After a lost reply (`SameCallAgain`)
+/// the same call again is safe: its dedup key stops a second signal, and a signal that was written answers
+/// `SignalDelivery::Duplicate`.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
-pub struct MaybeSignaledOrStarted<W, R, M = LostReply> {
+pub struct MaybeSignaledOrStarted<W, R, M = LostReply<RepairBySameCall>> {
     pub run: W,
     pub reason: M,
     pub(crate) reply: PhantomData<fn() -> R>,
@@ -318,7 +316,7 @@ pub struct MaybeSignaledOrStarted<W, R, M = LostReply> {
 /// committed.
 #[derive(Debug, Clone, PartialEq)]
 #[must_use = "signal_or_start answers SignaledOpenRun, StartedWithSignal, KeyConflict, NotSignaledOrStarted or MaybeSignaledOrStarted"]
-pub enum SignalOrStartOutcome<W, R, N = SignalOrStartReason, M = LostReply> {
+pub enum SignalOrStartOutcome<W, R, N = SignalOrStartReason, M = LostReply<RepairBySameCall>> {
     SignaledOpenRun(SignaledOpenRun<W, R>),
     StartedWithSignal(StartedWithSignal<W, R>),
     KeyConflict(KeyConflict<W>),

@@ -307,7 +307,7 @@ async fn a_lost_signal_or_start_is_repaired_and_the_first_call_made_one_run() {
     let values = b"{}\"go\"";
     let mut item = workflow_item(slot(0, 2));
     item["key"] = key("order-77");
-    let signal = json!({ "name": "approval", "payload": slot(2, 4) });
+    let signal = json!({ "name": "approval", "payload": slot(2, 4), "dedup_key": "go-1" });
     let args = json!({ "workflow": workflow(DURABLE), "item": item, "signal": signal });
     let text = lose_reply(
         &client,

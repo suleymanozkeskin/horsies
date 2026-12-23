@@ -155,7 +155,7 @@ async def main() -> None:
         # signal_or_start: the key names the basket. The first call starts the run with the signal.
         key = Once("basket-b1", keep=timedelta(hours=1))
         input = BasketInput(basket_id="b1", size=3)
-        match await app.signal_or_start(basket, input, AddItem("apple"), key=key, match_key="b1"):
+        match await app.signal_or_start(basket, input, AddItem("apple"), key=key, match_key="b1", dedup_key="apple-1"):
             case StartedWithSignal(run, sent):
                 print("started with the first item")
             case other:
@@ -167,7 +167,7 @@ async def main() -> None:
                 raise SystemExit(f"reply: {other}")
 
         # The same key again signals the open run.
-        match await app.signal_or_start(basket, input, AddItem("pear"), key=key, match_key="b1"):
+        match await app.signal_or_start(basket, input, AddItem("pear"), key=key, match_key="b1", dedup_key="pear-1"):
             case SignaledOpenRun(_, sent):
                 print("signalled the open run")
             case other:
@@ -287,7 +287,7 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 
 ## Start or Signal
 
-`app.signal_or_start(workflow, input, payload, key=Once(...), match_key=, dedup_key=)` signals the open run that holds the key, or starts a new run with the key and the signal in one step.
+`app.signal_or_start(workflow, input, payload, key=Once(...), match_key=, dedup_key=)` signals the open run that holds the key, or starts a new run with the key and the signal in one step. `dedup_key` is required: the reply of the call can be lost, and the dedup key makes the same call again safe. In a caller transaction and in a durable body `dedup_key` is optional: there the commit, or the record of the run, decides whether the call exists.
 
 | Outcome | Meaning |
 |---------|---------|
@@ -295,7 +295,7 @@ A durable body can wait for the reply of a signal that it sent with `ChangeOf.re
 | `SignaledOpenRun(run, sent)` | The key named an open run. The signal went to it. |
 | `KeyConflict(run)` | The key names a run that was made from another request. |
 | `NotSignaledOrStarted(reason)` | The key run is ending (`KEY_RUN_ENDING`), the run ended inside the keep window (`KEY_RUN_ENDED_INSIDE_WINDOW`), or the key is kept for ever (`KEY_RUN_ENDED_KEY_KEPT_FOREVER`). It also gives `RunLimitFull`, `SignalBufferFull` and `SignalDedupKeyConflict`, and the reasons of every call. |
-| `MaybeSignaledOrStarted(reason)` | The reply was lost. With a `dedup_key`, `retry` is `SAME_CALL_AGAIN`: the same call again is safe. Without one, `retry` is `ONLY_AS_REPEAT`, and `app.repeat` does not take this outcome. The same call again can deliver the signal twice. Give a `dedup_key`: the same call again then answers `SignaledOpenRun` with delivery `DUPLICATE`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. |
+| `MaybeSignaledOrStarted(reason)` | The reply was lost, and `retry` is `SAME_CALL_AGAIN`. Make the same call again with the same `dedup_key`: after an applied first call it answers `SignaledOpenRun` with delivery `DUPLICATE`. This holds while the key refuses a new start: also when the run ends, and after its end inside the window of the key. After the window, the same call starts a new run, as a keyed start does. |
 
 ## The End Request
 

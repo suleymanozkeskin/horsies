@@ -312,7 +312,7 @@ When the reply of a command, a schedule write or a schedule fire is lost, the ca
 | pause, resume of a schedule | `AlreadyInTargetState` | `Applied` |
 | schedule fire | `AlreadyFired` with the run of the first fire; `NotFired(FireTimeTakenByAnotherRun)` with that run when the input or the target of the schedule changed since | `Fired` |
 
-A `signal_or_start` with no dedup key cannot be repaired. `app.repeat` does not take `MaybeSignaledOrStarted`, and after an applied first call the same call again signals the open run of the key once more: the run holds the signal twice. Give a dedup key. Then the `Maybe` outcome has `retry` `SAME_CALL_AGAIN`, and after an applied first call the same call again answers `SignaledOpenRun` with delivery `DUPLICATE`.
+A `signal_or_start` of an app takes a required `dedup_key`, so its lost reply has `retry` `SAME_CALL_AGAIN`: after an applied first call the same call again answers `SignaledOpenRun` with delivery `DUPLICATE`.
 
 ### The Coded Reasons
 

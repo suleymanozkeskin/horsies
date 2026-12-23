@@ -255,7 +255,9 @@ class AsyncWorkflowContext:
     async def signal_or_start[In, T, E](  # pyright: ignore[reportOverlappingOverload]
         self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once,
         match_key: str | None = None, dedup_key: str | None = None,
-    ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...
+    ) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
+        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal."""
     @overload
     async def signal_or_start[In, T](
         self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None = None,

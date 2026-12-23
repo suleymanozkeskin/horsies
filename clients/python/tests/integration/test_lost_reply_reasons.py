@@ -202,25 +202,15 @@ async def test_every_lost_reply_outcome_reports_the_retry_the_core_sends(db_url:
         assert sig_keyed.reason.retry is RetryCondition.SAME_CALL_AGAIN, sig_keyed
 
         rt.lose_reply_until_give_up(horsies.CallName.SIGNAL_OR_START)
-        sos_unkeyed = await rt.app.signal_or_start(
-            _wf,
-            Num(n=1),
-            _Ping(value=3),
-            key=horsies.Once.forever('lr-sos-unkeyed'),
-        )
-        assert isinstance(sos_unkeyed, horsies.MaybeSignaledOrStarted), sos_unkeyed
-        assert sos_unkeyed.reason.retry is RetryCondition.ONLY_AS_REPEAT, sos_unkeyed
-
-        rt.lose_reply_until_give_up(horsies.CallName.SIGNAL_OR_START)
-        sos_keyed = await rt.app.signal_or_start(
+        sos = await rt.app.signal_or_start(
             _wf,
             Num(n=1),
             _Ping(value=4),
-            key=horsies.Once.forever('lr-sos-keyed'),
+            key=horsies.Once.forever('lr-sos'),
             dedup_key='lr-sos-dedup',
         )
-        assert isinstance(sos_keyed, horsies.MaybeSignaledOrStarted), sos_keyed
-        assert sos_keyed.reason.retry is RetryCondition.SAME_CALL_AGAIN, sos_keyed
+        assert isinstance(sos, horsies.MaybeSignaledOrStarted), sos
+        assert sos.reason.retry is RetryCondition.SAME_CALL_AGAIN, sos
 
 
 async def _idle(rt: horsies.TestRuntime) -> None:

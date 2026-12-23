@@ -282,7 +282,8 @@ const recordSaleBody = implement(recordSale, async (tx, input): Promise<Database
   List it in `signals: [...]` of each workflow that waits for it.
 - Send: `await app.signal(run, Approval, { by: "ann" }, { matchKey, dedupKey })`. The signal and its payload are two arguments. A buffered signal waits until a wait takes it.
   `dedupKey` makes a repeat of the same signal write nothing (`delivery: "DUPLICATE"`). The same key with another payload gives `NOT_SIGNALED` with `SIGNAL_DEDUP_KEY_CONFLICT`. A signal to an ended run gives `NOT_SIGNALED` with `RUN_ALREADY_ENDED`. A payload that does not fit its schema gives an `INVALID_CALL` with `PAYLOAD_REFUSED`.
-- `app.signalOrStart(workflow, input, signal, payload, { key: Once(...) })` signals the open run of the key, or starts it with the signal.
+- `app.signalOrStart(workflow, input, signal, payload, { key: Once(...), dedupKey })` signals the open run of the key, or starts it with the signal.
+  `dedupKey` is required: after a lost reply (`MAYBE_SIGNALED_OR_STARTED`) make the same call again. In a caller transaction and in a durable body it is optional.
 - A reply: the body calls `ctx.reply(received, value)` once. The sender calls `app.waitReply(signaled.sent, { maxWait })`. A signal with a reply goes only to a durable function: the type refuses a graph run.
 - `matchKey` routes: `Approval.arrival({ matchKey: "order-1" })` takes only a signal sent with that key. `Approval.arrival()` with no `matchKey` takes only a signal sent with no key.
 

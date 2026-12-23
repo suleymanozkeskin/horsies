@@ -341,7 +341,7 @@ async def test_a_misfit_signal_payload_is_refused_and_writes_nothing(database_ur
         assert isinstance(outcome.reason, horsies.InvalidCall), outcome.reason
         assert outcome.reason.code is horsies.InvalidCallCode.PAYLOAD_REFUSED, outcome.reason
         sos = await runtime.app.signal_or_start(
-            _signal_flow, 1, bad, key=horsies.Once('rm-bad-signal-or-start', keep=timedelta(days=1))
+            _signal_flow, 1, bad, key=horsies.Once('rm-bad-signal-or-start', keep=timedelta(days=1)), dedup_key='rm-bad'
         )
         assert isinstance(sos, horsies.NotSignaledOrStarted), sos
         assert isinstance(sos.reason, horsies.InvalidCall), sos.reason

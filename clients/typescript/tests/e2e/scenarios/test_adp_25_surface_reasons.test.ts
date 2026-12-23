@@ -160,10 +160,10 @@ test("surface_02_ending_run_refuses_signal_fail_and_keyed_calls", async () => {
     await harness.openApp(prog.definitions, url, async (app) => {
       await harness.liveWorkerId(app, worker.pid);
       const key = H.Once.forever("sr-keyed-key");
-      const keyed = { key, matchKey: "keyed" } as const;
+      const keyed = (dedupKey: string) => ({ key, matchKey: "keyed", dedupKey });
 
       const first = await harness.whenRangeOpen(() =>
-        app.signalOrStart(prog.keyed, { label: "keyed" }, Go, { note: "start" }, keyed)
+        app.signalOrStart(prog.keyed, { label: "keyed" }, Go, { note: "start" }, keyed("keyed-start"))
       );
 
       assert.equal(first.kind, "STARTED_WITH_SIGNAL", JSON.stringify(first));
@@ -216,7 +216,7 @@ test("surface_02_ending_run_refuses_signal_fail_and_keyed_calls", async () => {
         JSON.stringify(lateFail),
       );
 
-      const lateKeyed = await app.signalOrStart(prog.keyed, { label: "keyed" }, Go, { note: "again" }, keyed);
+      const lateKeyed = await app.signalOrStart(prog.keyed, { label: "keyed" }, Go, { note: "again" }, keyed("keyed-again"));
 
       assert.ok(
         lateKeyed.kind === "NOT_SIGNALED_OR_STARTED"
@@ -234,7 +234,7 @@ test("surface_02_ending_run_refuses_signal_fail_and_keyed_calls", async () => {
         JSON.stringify(end),
       );
 
-      const afterEnd = await app.signalOrStart(prog.keyed, { label: "keyed" }, Go, { note: "after end" }, keyed);
+      const afterEnd = await app.signalOrStart(prog.keyed, { label: "keyed" }, Go, { note: "after end" }, keyed("keyed-after end"));
 
       assert.ok(
         afterEnd.kind === "NOT_SIGNALED_OR_STARTED"
@@ -1876,6 +1876,7 @@ test("surface_02_call_name_enum_and_live_subject_calls", async () => {
         await app.signalOrStart(prog.waitGo, { label: "cn-sos" }, Go, { note: "cn" }, {
           key: H.Once.forever("k".repeat(300)),
           matchKey: "cn",
+          dedupKey: "cn",
         }),
         "SIGNAL_OR_START",
       );

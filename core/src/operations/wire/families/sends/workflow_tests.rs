@@ -60,6 +60,12 @@ fn signal(payload: Value) -> Value {
     signal
 }
 
+fn deduped_signal(payload: Value, dedup_key: &str) -> Value {
+    let mut signal = signal(payload);
+    signal["dedup_key"] = json!(dedup_key);
+    signal
+}
+
 #[tokio::test]
 async fn a_wire_start_answers_started_by_the_first_copy() {
     let h = harness().await;
@@ -371,11 +377,44 @@ async fn a_wire_signal_or_start_with_no_run_of_its_key_starts_a_run_with_the_sig
     let args = json!({
         "workflow": workflow(DURABLE),
         "item": item,
-        "signal": signal(slot(2, 4)),
+        "signal": deduped_signal(slot(2, 4), "go-1"),
     });
-    let (answer, _) = answered(call(&client, "signal_or_start_workflow", args, values).await);
+    let (answer, _) =
+        answered(call(&client, "signal_or_start_workflow", args.clone(), values).await);
     assert_eq!(answer["kind"], "started_with_signal");
     assert_eq!(answer["limit"]["kind"], "unlimited");
+    let (again, _) = answered(call(&client, "signal_or_start_workflow", args, values).await);
+    assert_eq!(again["kind"], "signaled_open_run");
+    assert_eq!(again["signal"]["kind"], "duplicate", "{again}");
+}
+
+/// The reply of a `signal_or_start` of the app can be lost, and only its dedup key makes the same call again safe: a
+/// request with none has the wrong shape, and nothing is written.
+#[tokio::test]
+async fn a_wire_signal_or_start_with_no_dedup_key_is_a_defect_and_writes_nothing() {
+    let h = harness().await;
+    let mut item = workflow_item(slot(0, 2));
+    item["key"] = key("order-78");
+    for dedup_key in [Value::Null, json!({})] {
+        let mut signal = signal(slot(2, 4));
+        if dedup_key.is_null() {
+            signal["dedup_key"] = Value::Null;
+        }
+        let args = json!({ "workflow": workflow(DURABLE), "item": item, "signal": signal });
+        let client = client_on(h.db.url());
+        let refused = tokio::spawn(async move {
+            call(&client, "signal_or_start_workflow", args, b"{}\"go\"").await
+        })
+        .await;
+        assert!(refused.is_err_and(|error| error.is_panic()), "{dedup_key}");
+    }
+    let runs: i64 = crate::test_support::connect(h.db.url())
+        .await
+        .query_one("SELECT count(*) FROM horsies.horsies_workflow_runs", &[])
+        .await
+        .expect("count the runs")
+        .get(0);
+    assert_eq!(runs, 0);
 }
 
 #[tokio::test]

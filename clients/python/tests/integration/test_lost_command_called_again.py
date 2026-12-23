@@ -1,5 +1,5 @@
-"""The answer of the same call again after a lost reply of a command, a schedule create and a schedule fire. Each of
-these lost replies gives a Maybe outcome with `retry` `SAME_CALL_READS_THE_STATE`, and `app.repeat` takes none of them:
+"""The answer of the same call again after a lost reply of a command, a schedule create, a schedule fire and a
+`signal_or_start`. The lost reply of a `signal_or_start` has the repair of its dedup key. Each of the other lost replies gives a Maybe outcome with `retry` `SAME_CALL_READS_THE_STATE`, and `app.repeat` takes none of them:
 the same call again is the next call, and its answer says which state it found.
 
 On the test runtime, `lose_reply_until_give_up` commits the first call and loses every reply until `give_up_after`
@@ -409,35 +409,23 @@ async def test_schedule_writes_called_again_after_a_lost_reply_answer_the_name_t
 
 @pytest.mark.integration
 @pytest.mark.asyncio
-async def test_a_signal_or_start_with_no_dedup_key_called_again_after_a_lost_reply_delivers_the_signal_twice(
+async def test_a_signal_or_start_called_again_after_a_lost_reply_delivers_the_signal_once(
     db_url: str,
 ) -> None:
+    key = horsies.Once.forever('sca-sos')
     async with await open_runtime(_DEFS, db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.SIGNAL_OR_START)
-        lost = await rt.app.signal_or_start(_waiting, Num(n=1), _Nudge(value=1), key=horsies.Once.forever('sca-sos'))
-        again = await rt.app.signal_or_start(_waiting, Num(n=1), _Nudge(value=1), key=horsies.Once.forever('sca-sos'))
-
-        rt.lose_reply_until_give_up(horsies.CallName.SIGNAL_OR_START)
-        lost_keyed = await rt.app.signal_or_start(
-            _waiting, Num(n=2), _Nudge(value=2), key=horsies.Once.forever('sca-sos-dedup'), dedup_key='sca-dedup'
+        lost = await rt.app.signal_or_start(_waiting, Num(n=1), _Nudge(value=1), key=key, dedup_key='sca-dedup')
+        again = await rt.app.signal_or_start(_waiting, Num(n=1), _Nudge(value=1), key=key, dedup_key='sca-dedup')
+        first = await rt.app.signal_or_start(
+            _waiting, Num(n=2), _Nudge(value=2), key=horsies.Once.forever('sca-sos-fresh'), dedup_key='sca-dedup-fresh'
         )
-        keyed_again = await rt.app.signal_or_start(
-            _waiting, Num(n=2), _Nudge(value=2), key=horsies.Once.forever('sca-sos-dedup'), dedup_key='sca-dedup'
-        )
-
-        first = await rt.app.signal_or_start(_waiting, Num(n=3), _Nudge(value=3), key=horsies.Once.forever('sca-sos-fresh'))
 
     assert isinstance(lost, horsies.MaybeSignaledOrStarted), lost
-    assert lost.reason.retry is horsies.RetryCondition.ONLY_AS_REPEAT, lost
-    # The first call started the run with the signal; the same call again signals that run once more.
+    assert isinstance(lost.reason, horsies.LostReply), lost
+    assert lost.reason.retry is horsies.RetryCondition.SAME_CALL_AGAIN, lost
+    # The first call started the run with the signal. The same call again writes nothing: the run holds the signal once.
     assert isinstance(again, horsies.SignaledOpenRun) and again.run.id == lost.run.id, again
-    assert again.sent.delivery is horsies.SignalDelivery.BUFFERED and again.sent.buffered == 2, again
-
-    assert isinstance(lost_keyed, horsies.MaybeSignaledOrStarted), lost_keyed
-    assert isinstance(lost_keyed.reason, horsies.LostReply), lost_keyed
-    assert lost_keyed.reason.retry is horsies.RetryCondition.SAME_CALL_AGAIN, lost_keyed
-    # With a dedup key the same call again writes nothing: the run holds the signal of the first call once.
-    assert isinstance(keyed_again, horsies.SignaledOpenRun) and keyed_again.run.id == lost_keyed.run.id, keyed_again
-    assert keyed_again.sent.delivery is horsies.SignalDelivery.DUPLICATE, keyed_again
+    assert again.sent.delivery is horsies.SignalDelivery.DUPLICATE, again
 
     assert isinstance(first, horsies.StartedWithSignal), first

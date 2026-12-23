@@ -229,7 +229,9 @@ export async function appCalls(app: Horsies, task: ChargeRef, workflow: OrderRef
   // @ts-expect-error NEG 85: history belongs to a workflow run.
   void (await app.history(task, { pageSize: 10 }));
   // @ts-expect-error NEG 86: a signal-or-start needs a key.
-  void (await app.signalOrStart(order, ORDER, Ping, { at: 1 }, {}));
+  void (await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { dedupKey: "d" }));
+  // @ts-expect-error NEG 119: a signal-or-start whose reply can be lost needs a dedup key.
+  void (await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }) }));
   void (await app.inTransaction(conn, async (tx) => {
     // @ts-expect-error NEG 87: a caller transaction signal has the signal's payload type.
     await tx.signal(workflow, Approval, { approved: "yes" });
@@ -355,7 +357,7 @@ export function neg112(): CheckProblemCode {
 }
 
 export async function neg113(app: Horsies): Promise<string> {
-  const result = await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }) });
+  const result = await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }), dedupKey: "d" });
   if (result.kind !== "NOT_SIGNALED_OR_STARTED") return result.kind;
   switch (result.reason.kind) {
     case "KEY_RUN_ENDING":
@@ -375,7 +377,7 @@ export async function neg113(app: Horsies): Promise<string> {
 }
 
 export async function neg114(app: Horsies): Promise<Date | undefined> {
-  const result = await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }) });
+  const result = await app.signalOrStart(order, ORDER, Ping, { at: 1 }, { key: Once("k", { keep: Duration.days(1) }), dedupKey: "d" });
   if (result.kind === "NOT_SIGNALED_OR_STARTED" && result.reason.kind === "KEY_RUN_ENDED_KEY_KEPT_FOREVER") {
     // @ts-expect-error NEG 114: a key kept forever has no window end.
     return result.reason.windowEndsAt;

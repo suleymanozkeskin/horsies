@@ -252,11 +252,9 @@ class NotSignaledOrStarted[R: Reason = Reason]:
 
 @final
 class MaybeSignaledOrStarted[R = AnyWorkflowRunRef, S = SignalSent, M: MaybeReason = MaybeReason]:
-    """The call may have committed. `run` is the run a start would make. With a dedup key (`retry` is
-    `SAME_CALL_AGAIN`) the same call again is safe: a signal that was written answers `SignalDelivery.DUPLICATE`. With
-    no dedup key (`retry` is `ONLY_AS_REPEAT`) no call can repair it: `app.repeat` does not take it, and the same call
-    again signals the open run of the key once more, so the run can get the signal twice. Give a dedup key to make
-    the call repairable."""
+    """The call may have committed. `run` is the run a start would make. After a lost reply (`retry` is
+    `SAME_CALL_AGAIN`) the same call again is safe: its dedup key stops a second signal, and a signal that was written
+    answers `SignalDelivery.DUPLICATE`."""
     __match_args__ = ("reason",)
     @property
     def reason(self) -> M: ...
@@ -1074,15 +1072,6 @@ type SignalOrStartOutcome[R, S] = (
     | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[SignalOrStartInvalid]]
     | NotSignaledOrStarted[DeployError[SignalOrStartDeploy]]
     | NotSignaledOrStarted[TransientError[SignalOrStartTransient]]
-    | MaybeSignaledOrStarted[R, S, LostReplyOnlyAsRepeat]
-)
-type DedupSignalOrStartOutcome[R, S] = (
-    SignaledOpenRun[R, S] | StartedWithSignal[R, S] | KeyConflict[R] | NotSignaledOrStarted[KeyRunEnding]
-    | NotSignaledOrStarted[KeyRunEndedInsideWindow] | NotSignaledOrStarted[KeyRunEndedKeyKeptForever]
-    | NotSignaledOrStarted[RunLimitFull] | NotSignaledOrStarted[SignalBufferFull]
-    | NotSignaledOrStarted[SignalDedupKeyConflict] | NotSignaledOrStarted[InvalidCall[SignalOrStartInvalid]]
-    | NotSignaledOrStarted[DeployError[SignalOrStartDeploy]]
-    | NotSignaledOrStarted[TransientError[SignalOrStartTransient]]
     | MaybeSignaledOrStarted[R, S, LostReplyCallAgain]
 )
 
@@ -1098,7 +1087,6 @@ type NoWaitKeyedBatchStartOutcome[R] = KeyedBatchStartOutcome[R] | NotStarted[At
 type NoWaitSignalOutcome[S] = SignalOutcome[S] | NotSignaled[AttemptLostClaim]
 type NoWaitDedupSignalOutcome[S] = DedupSignalOutcome[S] | NotSignaled[AttemptLostClaim]
 type NoWaitSignalOrStartOutcome[R, S] = SignalOrStartOutcome[R, S] | NotSignaledOrStarted[AttemptLostClaim]
-type NoWaitDedupSignalOrStartOutcome[R, S] = DedupSignalOrStartOutcome[R, S] | NotSignaledOrStarted[AttemptLostClaim]
 type NoWaitRepeatSendOutcome[R] = RepeatSendOutcome[R] | NotSent[AttemptLostClaim]
 type NoWaitRepeatBatchSendOutcome[R] = RepeatBatchSendOutcome[R] | NotSent[AttemptLostClaim]
 type NoWaitRepeatStartOutcome[R] = RepeatStartOutcome[R] | NotStarted[AttemptLostClaim]

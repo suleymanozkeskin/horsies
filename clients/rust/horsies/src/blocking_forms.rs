@@ -447,6 +447,8 @@ impl<'c, C: CallerConnection> CallerTransaction<'c, C> {
         let (runtime, mut inner) = self.next_call();
         runtime.run("CallerTransaction::signal", inner.signal(run, signal))
     }
+    /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
+    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
     pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         call: S,
@@ -566,6 +568,8 @@ impl<'c, C: CallerConnection> OutboxTransaction<'c, C> {
         let (runtime, mut inner) = self.next_call();
         runtime.run("OutboxTransaction::signal", inner.signal(run, signal))
     }
+    /// Held: signals the key's open run, or starts a run with the key and the signal, after the commit. The dedup key is
+    /// optional here: the commit decides whether the call exists, and `app.call_answer` reads it.
     pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &mut self,
         call: S,
@@ -884,13 +888,15 @@ impl Client {
         self.runtime
             .run("Client::signal", self.inner.signal(run, signal))
     }
-    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup
+    /// key (`SIGNAL.with(payload).dedup_key(text)`), so the same call again is safe after a lost reply. A signal with no
+    /// dedup key does not compile here.
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
+        signal: SignalCall<P, R, RepairBySameCall>,
+    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason> {
         self.runtime.run(
             "Client::signal_or_start",
             self.inner.signal_or_start(call, key, signal),
@@ -1284,13 +1290,15 @@ impl NoWaitApp {
         self.runtime
             .run("NoWaitApp::signal", self.inner.signal(run, signal))
     }
-    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
-    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
+    /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. The signal has a dedup
+    /// key (`SIGNAL.with(payload).dedup_key(text)`), so the same call again is safe after a lost reply. A signal with no
+    /// dedup key does not compile here.
+    pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static>(
         &self,
         call: S,
         key: Once,
-        signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason, LostReply<K>> {
+        signal: SignalCall<P, R, RepairBySameCall>,
+    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason> {
         self.runtime.run(
             "NoWaitApp::signal_or_start",
             self.inner.signal_or_start(call, key, signal),
@@ -1628,6 +1636,7 @@ impl WorkflowContext {
             .run("WorkflowContext::signal", self.inner.signal(run, signal))
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction. Recorded.
+    /// The dedup key is optional here: the record of this run holds the call, so a replay sends no second signal.
     pub fn signal_or_start<S: StartCall, P: Value, R: Send + 'static, K: LostReplyRepair>(
         &self,
         call: S,

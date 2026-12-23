@@ -255,22 +255,13 @@ describe("lost reply retry reasons", () => {
 
         rt.loseReplyUntilGiveUp("SIGNAL_OR_START");
 
-        const sosUnkeyed = await rt.app.signalOrStart(wfDef, { n: 1 }, Ping, { value: 3 }, {
-          key: Once.forever("lr-ts-sos-unkeyed"),
-        });
-
-        assert.equal(sosUnkeyed.kind, "MAYBE_SIGNALED_OR_STARTED");
-        assert.equal(sosUnkeyed.reason.retry, "ONLY_AS_REPEAT");
-
-        rt.loseReplyUntilGiveUp("SIGNAL_OR_START");
-
-        const sosKeyed = await rt.app.signalOrStart(wfDef, { n: 1 }, Ping, { value: 4 }, {
-          key: Once.forever("lr-ts-sos-keyed"),
+        const sos = await rt.app.signalOrStart(wfDef, { n: 1 }, Ping, { value: 4 }, {
+          key: Once.forever("lr-ts-sos"),
           dedupKey: "lr-ts-sos-dedup",
         });
 
-        assert.equal(sosKeyed.kind, "MAYBE_SIGNALED_OR_STARTED");
-        assert.equal(sosKeyed.reason.retry, "SAME_CALL_AGAIN");
+        assert.equal(sos.kind, "MAYBE_SIGNALED_OR_STARTED");
+        assert.equal(sos.reason.retry, "SAME_CALL_AGAIN");
       } finally {
         await rt.close();
       }

@@ -143,8 +143,6 @@ const LOST_WRITES: Readonly<Record<string, string>> = {
 const PROBE_TEXT = [
   `import type * as H from "${ENTRY_SPECIFIER}";`,
   "declare const run: H.DurableRunRef<unknown, unknown, unknown>;",
-  "declare const workflow: H.DurableFunctionDefinition<unknown, unknown, unknown>;",
-  "declare const onceKey: H.Once;",
   'declare const signal: H.SignalDefinition<"probe", { readonly probe: number }, never>;',
   "export declare const repeatable: H.Repeatable<unknown>;",
   "export declare const waitMember: H.WaitMember<unknown>;",
@@ -153,8 +151,6 @@ const PROBE_TEXT = [
     `declare const owner_${owner}: H.${owner};`,
     `export const keyed_${owner} = owner_${owner}.signal(run, signal, { probe: 1 }, { dedupKey: "probe" });`,
     `export const unkeyed_${owner} = owner_${owner}.signal(run, signal, { probe: 1 });`,
-    `export const keyed_${owner}_signalOrStart = owner_${owner}.signalOrStart(workflow, 1, signal, { probe: 1 }, { key: onceKey, dedupKey: "probe" });`,
-    `export const unkeyed_${owner}_signalOrStart = owner_${owner}.signalOrStart(workflow, 1, signal, { probe: 1 }, { key: onceKey });`,
     ...Object.keys(LOST_WRITES).map((maybe) => `export const repeat_${owner}_${maybe} = owner_${owner}.repeat(lost_${maybe});`),
   ]),
 ].join("\n");
@@ -482,8 +478,7 @@ function addForms(call: ModelCall, owner: string, member: string): void {
     return;
   }
   if (typeof call.lost_reply === "object") {
-    const suffix = member === "signal" ? "" : `_${member}`;
-    for (const [key, probe] of [[true, `keyed_${owner}${suffix}`], [false, `unkeyed_${owner}${suffix}`]] as const) {
+    for (const [key, probe] of [[true, `keyed_${owner}`], [false, `unkeyed_${owner}`]] as const) {
       const answer = probeType(probe);
       collectMaybes(call.id, [answer]);
       forms.push({ call: call.id, owner, member, form: "", key, outcomes: outcomesJson(outcomesOfTypes([answer], call.family)) });

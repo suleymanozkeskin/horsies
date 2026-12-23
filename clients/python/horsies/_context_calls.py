@@ -746,7 +746,10 @@ class AsyncWorkflowContext:
         )
 
     @overload
-    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
+        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal.
+        """
 
     @overload
     async def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
@@ -764,6 +767,9 @@ class AsyncWorkflowContext:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
+        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal.
+        """
         encoded = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
         if isinstance(encoded, InvalidCall):
             return track_if_failed(NotSignaledOrStarted(encoded), CallName.SIGNAL_OR_START.value)
@@ -1631,7 +1637,10 @@ class WorkflowContext:
         )
 
     @overload
-    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+    def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]:  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
+        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal.
+        """
 
     @overload
     def signal_or_start[In, T](self, workflow: Graph[In, T], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> RecordedSignalOrStartOutcome[GraphRunRef[In, T], SignalSent]: ...
@@ -1649,6 +1658,9 @@ class WorkflowContext:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
+        """Signals the open run of `key`, or starts a new run with `key` and the signal, in one step. Recorded.
+        `dedup_key` is optional here: the record of this run holds the call, so a replay sends no second signal.
+        """
         encoded = self._eng.encode_signal_or_start(workflow, input, payload, key, match_key, dedup_key)
         if isinstance(encoded, InvalidCall):
             return track_if_failed(NotSignaledOrStarted(encoded), CallName.SIGNAL_OR_START.value)

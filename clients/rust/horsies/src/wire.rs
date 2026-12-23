@@ -11,10 +11,10 @@ use std::any::Any;
 use horsies_core::operations::wire::context::request_members::ChildRunDeadline;
 use horsies_core::operations::wire::families::reads::MaxWait;
 use horsies_core::operations::wire::families::sends::requests::{
-    QueueOption, RerunTaskRunRequest, RerunWorkflowRunRequest, SendTaskBatchRequest,
-    SendTaskRequest, SignalOrStartWorkflowRequest, SignalWire, SignalWorkflowRequest,
-    StartWorkflowBatchRequest, StartWorkflowRequest, TaskItem, TaskPriority, TaskTarget,
-    WakeUpPriority, WorkflowItem, WorkflowTarget, WorkflowVersion,
+    DedupedSignalOrStartRequest, DedupedSignalWire, QueueOption, RerunTaskRunRequest,
+    RerunWorkflowRunRequest, SendTaskBatchRequest, SendTaskRequest, SignalOrStartWorkflowRequest,
+    SignalWire, SignalWorkflowRequest, StartWorkflowBatchRequest, StartWorkflowRequest, TaskItem,
+    TaskPriority, TaskTarget, WakeUpPriority, WorkflowItem, WorkflowTarget, WorkflowVersion,
 };
 use horsies_core::operations::wire::families::sends::values::{
     DeadlineScope, DueWire, OnceWire, PayloadWire, RetentionDays, RetentionWire, RunLimitWire,
@@ -28,7 +28,7 @@ use horsies_core::operations::wire::shape::JSON_INTEGER_MAXIMUM;
 use horsies_core::refusal::{RegisteredName, TextHasNul};
 
 use crate::definitions::{Deadline, Once, RunDeadline, SignalCall, StartCall, TaskCall, Value};
-use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject};
+use crate::reasons::{CallName, InvalidCall, InvalidCallCode, ReasonSubject, RepairBySameCall};
 use crate::refusal_map::RefusedBatch;
 use crate::registry::{Bound, CallSpecs, KeyFn, RunLimitData, ScopeData};
 use crate::runs::{TaskRunId, WorkflowRunId};
@@ -888,6 +888,33 @@ pub(crate) fn signal_or_start_request<S: StartCall, P: Value, R, K>(
     })
 }
 
+/// The request of the core for `signal_or_start` of an app: its signal has a dedup key by its type.
+pub(crate) fn deduped_signal_or_start_request<S: StartCall, P: Value, R>(
+    specs: &CallSpecs,
+    call: &S,
+    key: &Once,
+    signal: SignalCall<P, R, RepairBySameCall>,
+) -> Result<DedupedSignalOrStartRequest, InvalidCall> {
+    let request = signal_or_start_request(specs, call, key, signal)?;
+    let Some(dedup_key) = request.signal.dedup_key else {
+        crate::link::defect(
+            "signal_or_start".to_owned(),
+            "the signal has the type of a signal with a dedup key, and holds none".to_owned(),
+        );
+    };
+    Ok(DedupedSignalOrStartRequest {
+        workflow: request.workflow,
+        trace: request.trace,
+        item: request.item,
+        signal: DedupedSignalWire {
+            name: request.signal.name,
+            payload: request.signal.payload,
+            match_key: request.signal.match_key,
+            dedup_key,
+        },
+    })
+}
+
 /// The request of the core for the rerun of the task run `source`.
 pub(crate) fn rerun_task_request(
     source: &TaskRunId,
@@ -1361,6 +1388,16 @@ mod tests {
             .expect("built");
         assert!(request.item.key.is_some());
         assert_eq!(request.signal.name.as_str(), "paid");
+        assert!(request.signal.dedup_key.is_none());
+        let of_an_app = deduped_signal_or_start_request(
+            &specs(),
+            &order_call(),
+            &key,
+            PAID.with(payment()).dedup_key("payment-1"),
+        )
+        .expect("built");
+        assert!(of_an_app.item.key.is_some());
+        assert_eq!(of_an_app.signal.dedup_key.as_str(), "payment-1");
     }
 
     #[test]
