@@ -5,6 +5,7 @@ import { act, fireEvent, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { runSummary, taskDetail, taskEntry, workflowDetail, workflowEntry } from '@/test/fixtures';
+import { recentTasks } from '@/test/server-views';
 import { calledUrls, stubServer } from '@/test/render';
 import { renderPage } from '@/test/render-page';
 
@@ -26,6 +27,7 @@ const named = (workflow_run_id: string, workflow_name: string) => ({
 const answers = {
   '/runs': page([]),
   '/tasks': page([taskEntry]),
+  '/tasks/recent-summary': { ...recentTasks, entries: [taskEntry], matching: 1 },
   '/workflows': page([{ ...workflowEntry, workflow_run_id: PARENT, workflow_name: 'onboarding' }]),
   [`/workflows/${PARENT}`]: {
     ...named(PARENT, 'onboarding'),
