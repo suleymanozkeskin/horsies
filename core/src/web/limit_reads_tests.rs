@@ -365,7 +365,7 @@ fn a_run_before_the_drawn_time_counts_in_the_lines_only() {
     let in_line_only = load_of(vec![older.clone()], vec![line(1, 1)]);
     let gone = LimitedSpan {
         is_drawn: false,
-        ..span(1, -50, Some(-40), ended(-30))
+        ..span(1, -90, Some(-80), ended(-70))
     };
     let before_the_time = load_of(vec![gone], Vec::new());
 
