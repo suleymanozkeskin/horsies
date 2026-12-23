@@ -41,9 +41,10 @@ use crate::workflow_engine::durable::waits::answers::{
 };
 use crate::workflow_engine::durable::waits::observe_members::WaitingStep;
 use crate::workflow_engine::durable::waits::store::{
-    durable_step_kind, give_each_member_its_item_in_tx, insert_open_wait_step_in_tx,
-    open_signal_wait, read_change_member_in_tx, resolve_stored_members, run_leaves,
-    write_wait_answer_in_tx, ChangeMemberRead, OpenWaitStep, WaitAnswerWrite, WaitOutcomeValue,
+    durable_step_kind, give_each_member_its_item_in_tx, hold_task_runs_of_members_in,
+    insert_open_wait_step_in_tx, open_signal_wait, read_change_member_in_tx,
+    resolve_stored_members, run_leaves, write_wait_answer_in_tx, ChangeMemberRead, OpenWaitStep,
+    WaitAnswerWrite, WaitOutcomeValue,
 };
 use crate::workflow_engine::durable::waits::target_runs::{read_other_runs_in, OtherRuns};
 use crate::workflow_engine::durable::waits::{
@@ -561,6 +562,7 @@ impl DurableContext {
         let mut sizes = AnswerSizes::default();
         let mut answered: Vec<(usize, StoredChangeAnswer)> = Vec::new();
         let mut waiting: Vec<(usize, SeenToken)> = Vec::new();
+        hold_task_runs_of_members_in(tx, self.log, stored.members.iter(), deadline).await?;
         for (index, member) in stored.members.iter().enumerate() {
             match read_change_member_in_tx(tx, self.log, member, deadline).await? {
                 Some(ChangeMemberRead::Answered(answer)) => {
