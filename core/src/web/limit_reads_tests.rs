@@ -17,10 +17,23 @@ use crate::broker::ops::limit_load::{
     read_limit_load, CoolingPlace, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan, LoadWindow,
     SpanStanding,
 };
+use crate::broker::registries::{
+    RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, WaitTarget,
+};
+use crate::broker::workflow_start::{
+    prepare_workflow_start, start_workflow, PrepareWorkflowStartConfig, StartMode,
+    WorkflowStartItem,
+};
 use crate::core::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
 };
+use crate::db::CorePool;
 use crate::test_support::task_send_fixture::TaskSendFixture;
+use crate::workflow_engine::durable::{DurableBodyResult, DurableContext, DurableTaskRequest};
+use crate::workflow_engine::port_tests::run_end_support::durable_spec;
+use crate::workflow_engine::port_tests::support::{
+    DurableBodyFuture, GraphTestHarness, HarnessConfig,
+};
 
 /// Sends `task_name` with `input` under `limit`.
 async fn send(
@@ -349,7 +362,12 @@ fn a_run_before_the_drawn_time_counts_in_the_lines_only() {
         vec![older.clone(), span(1, 5, Some(6), ended(7))],
         Vec::new(),
     );
-    let only_older = load_of(vec![older], vec![line(1, 1)]);
+    let in_line_only = load_of(vec![older.clone()], vec![line(1, 1)]);
+    let gone = LimitedSpan {
+        is_drawn: false,
+        ..span(1, -50, Some(-40), ended(-30))
+    };
+    let before_the_time = load_of(vec![gone], Vec::new());
 
     assert_eq!(counts(&load, 0), (0, 0, 1, 2));
     let LoadView::Newest { limits, .. } = &load else {
@@ -363,17 +381,44 @@ fn a_run_before_the_drawn_time_counts_in_the_lines_only() {
             p99_ms: 1_000
         }
     );
-    let LoadView::Newest { limits, .. } = &only_older else {
+    assert_eq!(counts(&in_line_only, 0), (0, 0, 2, 2));
+    let LoadView::Newest { limits, .. } = &before_the_time else {
         panic!("the window has runs");
     };
-    assert!(limits.is_empty(), "no run of the limit is drawn");
+    assert!(
+        limits.is_empty(),
+        "nothing of the limit is in the drawn time"
+    );
 }
 
-/// The last point of the load of `wait_per_field` has the counts that the list
+/// An ended workflow run keeps the time from which it held its place; it has
+/// none when it ended in the line.
+#[test]
+fn an_ended_workflow_run_waits_until_its_place_and_holds_it_until_its_end() {
+    let of_a_workflow = |taken: Option<i64>, end: i64| LimitedSpan {
+        is_drawn: false,
+        ..span(1, 10, taken, ended(end))
+    };
+    let load = load_of(
+        vec![of_a_workflow(Some(20), 90), of_a_workflow(None, 60)],
+        Vec::new(),
+    );
+
+    assert_eq!(counts(&load, 19), (0, 0, 2, 2));
+    assert_eq!(counts(&load, 20), (1, 0, 1, 2));
+    assert_eq!(counts(&load, 60), (1, 0, 0, 2));
+    assert_eq!(counts(&load, 90), (0, 0, 0, 0));
+    let LoadView::Newest { limits, .. } = &load else {
+        panic!("the window has runs");
+    };
+    assert_eq!((limits[0].runs, &limits[0].wait), (0, &WaitView::NoClaim));
+}
+
+/// The last point of the load of `limit_name` has the counts that the list
 /// of the limits has, also when the read holds one run of the limit only.
 /// Returns the held, the cooling and the waiting ones.
-async fn the_load_ends_as_the_list(fx: &TaskSendFixture) -> [Value; 3] {
-    let web = CountedWeb::on(fx.pool.url()).await;
+async fn the_load_ends_as_the_list(url: &str, pool: &CorePool, limit_name: &str) -> [Value; 3] {
+    let web = CountedWeb::on(url).await;
     let (_, listed) = web.count("/api/run-limits").await;
     let whole = LoadWindow { drawn: 5, read: 5 };
     let one_run = LoadWindow { drawn: 1, read: 1 };
@@ -381,11 +426,11 @@ async fn the_load_ends_as_the_list(fx: &TaskSendFixture) -> [Value; 3] {
     let limits = listed["entries"].as_array().expect("the limits");
     let limit = limits
         .iter()
-        .find(|limit| limit["name"] == "wait_per_field")
+        .find(|limit| limit["name"] == limit_name)
         .expect("the limit");
     let of_the_list = ["held", "cooling", "waiting"].map(|name| limit[name].clone());
     for window in [whole, one_run] {
-        let read = read_limit_load(&fx.core, StatementLog::Off, window)
+        let read = read_limit_load(pool, StatementLog::Off, window)
             .await
             .expect("the load");
         let LoadView::Newest { limits, .. } = load_view(&read) else {
@@ -412,7 +457,7 @@ async fn the_load_ends_at_the_counts_of_the_limit() {
     let fx = five_runs_of_two_tenants().await;
 
     assert_eq!(
-        the_load_ends_as_the_list(&fx).await,
+        the_load_ends_as_the_list(fx.pool.url(), &fx.core, "wait_per_field").await,
         [json!(2), json!(0), json!(3)]
     );
 }
@@ -443,7 +488,98 @@ async fn the_load_ends_at_the_cooling_places_of_the_limit() {
         .expect("the places cool down");
 
     assert_eq!(
-        the_load_ends_as_the_list(&fx).await,
+        the_load_ends_as_the_list(fx.pool.url(), &fx.core, "wait_per_field").await,
         [json!(0), json!(2), json!(3)]
     );
+}
+
+fn sends_a_step(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let _step = ctx
+            .run_task(DurableTaskRequest::new("t.step", b"1".to_vec()))
+            .await?;
+        Ok(DurableBodyResult::Completed(b"null".to_vec()))
+    })
+}
+
+fn completes(_ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move { Ok(DurableBodyResult::Completed(b"null".to_vec())) })
+}
+
+/// A database with one task run, sent by a step, and with the limit `flows` of
+/// one place, which the workflow `dur.limited` has.
+async fn harness_with_a_limited_workflow() -> GraphTestHarness {
+    let binding = RunLimitBinding {
+        limit_name: "flows".to_owned(),
+        scope: RunLimitScope::WholeLimit,
+    };
+    let config = HarnessConfig::default()
+        .with_run_limit(RunLimitDeclaration {
+            name: "flows".to_owned(),
+            initial_max_open: 1,
+            place_reuse_after: None,
+            when_full: RunLimitWhenFull::Wait,
+            key_field: None,
+            scope: RunLimitScope::WholeLimit,
+        })
+        .with_task("t.step", None)
+        .with_workflow(
+            durable_spec("dur.sender")
+                .with_step_definitions(vec![WaitTarget::Task("t.step".to_owned())]),
+        )
+        .with_workflow(durable_spec("dur.limited").with_run_limit(binding));
+    let h = GraphTestHarness::new(config).await;
+    let _sender = h.start_graph("dur.sender", 1, b"{}").await;
+    let _turn = h.durable_turn_of("dur.sender", sends_a_step).await;
+    h
+}
+
+async fn start_limited(h: &GraphTestHarness) {
+    let mut item =
+        WorkflowStartItem::new("dur.limited", Some(1), h.workflow_class_id, b"{}".to_vec());
+    item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("flows"));
+    let prepared = prepare_workflow_start(&item, &PrepareWorkflowStartConfig::default())
+        .expect("a valid start");
+    let _started = start_workflow(
+        &h.pool,
+        StatementLog::Off,
+        NoticeDrain::LeaveInOutbox,
+        &prepared,
+        StartMode::Fresh,
+    )
+    .await
+    .expect("the start");
+}
+
+/// The first of three workflow runs ends, and the second one gets its place. The
+/// load has the first run while it held the place, and ends at the counts of now.
+#[tokio::test]
+async fn the_load_counts_an_ended_workflow_run_and_ends_at_the_counts_of_now() {
+    let h = harness_with_a_limited_workflow().await;
+    for _ in 0..3 {
+        start_limited(&h).await;
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let _end = h.durable_turn_of("dur.limited", completes).await;
+
+    assert_eq!(
+        the_load_ends_as_the_list(h.db.url(), &h.pool, "flows").await,
+        [json!(1), json!(0), json!(1)]
+    );
+    let window = LoadWindow { drawn: 5, read: 5 };
+    let read = read_limit_load(&h.pool, StatementLog::Off, window)
+        .await
+        .expect("the load");
+    let LoadView::Newest { limits, .. } = load_view(&read) else {
+        panic!("a task run gives the time");
+    };
+    let flows = &limits[0];
+    assert_eq!((flows.name.as_str(), flows.runs), ("flows", 0));
+    let before_the_end = flows
+        .points
+        .iter()
+        .filter(|point| (point.held, point.waiting) == (1, 2))
+        .count();
+    assert!(before_the_end > 0, "{:?}", flows.points);
+    h.teardown().await;
 }
