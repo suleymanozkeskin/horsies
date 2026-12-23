@@ -1902,7 +1902,7 @@ mod tests {
         opentelemetry::global::set_meter_provider(provider.clone());
 
         let started_at = Instant::now();
-        let ok_send = SendOutcome::Sent(Sent {
+        let ok_send: SendOutcome<_> = SendOutcome::Sent(Sent {
             run: task_ref_of::<EncodedValue, EncodedValue, crate::definitions::NoError>(
                 "charge",
                 &run_id(1),
@@ -1961,7 +1961,7 @@ mod tests {
         let wf_id = WorkflowRunId::of_core(horsies_core::refusal::WorkflowRunId::new(
             uuid::Uuid::from_u128(11),
         ));
-        let ok_start = StartOutcome::Started(Started {
+        let ok_start: StartOutcome<_> = StartOutcome::Started(Started {
             run: DurableRunRef::<EncodedValue, EncodedValue, crate::definitions::NoError>::of_parts(
                 wf_id.clone(),
                 "order".to_owned(),

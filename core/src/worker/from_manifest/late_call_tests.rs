@@ -57,20 +57,20 @@ const TARGET_DELAY: Duration = Duration::from_secs(3_600);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AttemptEnds {
     /// Its body returns.
-    ByReturn,
+    Returned,
     /// Its timeout passes.
-    ByTimeout,
+    TimedOut,
     /// An operator cancels its run.
-    ByCancel,
+    Cancelled,
     /// Another claim takes its entry.
-    ByLostClaim,
+    LostItsClaim,
 }
 
 impl AttemptEnds {
     const fn options(self) -> &'static str {
         match self {
-            Self::ByTimeout => TIMEOUT_OF_FIVE_SECONDS,
-            Self::ByReturn | Self::ByCancel | Self::ByLostClaim => TIMEOUT_OF_TWO_MINUTES,
+            Self::TimedOut => TIMEOUT_OF_FIVE_SECONDS,
+            Self::Returned | Self::Cancelled | Self::LostItsClaim => TIMEOUT_OF_TWO_MINUTES,
         }
     }
 }
@@ -133,12 +133,12 @@ async fn call_waits_for_the_entry(observer: &Client) {
 /// committed. The body returns when `returns_when` exists.
 async fn end_the_attempt(worker: &TestWorker, run: Uuid, ends: AttemptEnds, returns_when: &str) {
     let outcome = match ends {
-        AttemptEnds::ByReturn => {
+        AttemptEnds::Returned => {
             std::fs::write(returns_when, "").expect("let the body return");
             RunEndKind::Completed
         }
-        AttemptEnds::ByTimeout => RunEndKind::Failed,
-        AttemptEnds::ByCancel => {
+        AttemptEnds::TimedOut => RunEndKind::Failed,
+        AttemptEnds::Cancelled => {
             let cancel = cancel_of(
                 run,
                 None,
@@ -155,7 +155,7 @@ async fn end_the_attempt(worker: &TestWorker, run: Uuid, ends: AttemptEnds, retu
             let _drained = drain_run(&worker.pool, RunDeadline::EachDrain).await;
             RunEndKind::Cancelled
         }
-        AttemptEnds::ByLostClaim => {
+        AttemptEnds::LostItsClaim => {
             let taken = worker
                 .database
                 .client()
@@ -246,20 +246,20 @@ async fn assert_a_late_call_is_refused(ends: AttemptEnds) {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_in_the_worker_when_its_body_returned_writes_nothing_and_reads_the_lost_claim() {
-    assert_a_late_call_is_refused(AttemptEnds::ByReturn).await;
+    assert_a_late_call_is_refused(AttemptEnds::Returned).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_in_the_worker_when_its_attempt_timed_out_writes_nothing_and_reads_the_lost_claim() {
-    assert_a_late_call_is_refused(AttemptEnds::ByTimeout).await;
+    assert_a_late_call_is_refused(AttemptEnds::TimedOut).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_in_the_worker_when_its_run_was_cancelled_writes_nothing_and_reads_the_lost_claim() {
-    assert_a_late_call_is_refused(AttemptEnds::ByCancel).await;
+    assert_a_late_call_is_refused(AttemptEnds::Cancelled).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_call_in_the_worker_when_its_attempt_lost_its_claim_writes_nothing_and_reads_it() {
-    assert_a_late_call_is_refused(AttemptEnds::ByLostClaim).await;
+    assert_a_late_call_is_refused(AttemptEnds::LostItsClaim).await;
 }
