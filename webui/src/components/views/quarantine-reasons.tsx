@@ -4,12 +4,12 @@
 import type { ReactNode } from 'react';
 
 import { Hint } from '@/components/ui/hint';
-import { statusLabel } from '@/lib/status-utils';
-import type { Quarantine } from '@/types/api';
+import { QUARANTINE_WORDS } from '@/lib/quarantine-words';
+import type { Quarantine, QuarantineReason } from '@/types/api';
 
 /** How many of the loaded quarantines each reason holds, most first. */
-export function reasonCounts(entries: Quarantine[]): { reason: string; count: number }[] {
-  const counts = new Map<string, number>();
+export function reasonCounts(entries: Quarantine[]): { reason: QuarantineReason; count: number }[] {
+  const counts = new Map<QuarantineReason, number>();
   for (const entry of entries) {
     counts.set(entry.reason, (counts.get(entry.reason) ?? 0) + 1);
   }
@@ -26,7 +26,7 @@ export function QuarantineReasons({ entries }: { entries: Quarantine[] }): React
         <li key={reason}>
           <Hint text={`${count} of ${total} loaded quarantines have this reason.`} className="flex flex-col gap-0.5 text-xs">
             <span className="flex justify-between gap-2">
-              <span className="truncate">{statusLabel(reason)}</span>
+              <span className="truncate">{QUARANTINE_WORDS[reason]}</span>
               <span className="font-mono tabular-nums">{count}</span>
             </span>
             <span className="block h-1.5 rounded-sm bg-surface-muted">

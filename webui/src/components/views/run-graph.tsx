@@ -265,7 +265,7 @@ function Card({ data }: NodeProps<CardNode>): ReactNode {
         aria-pressed={isSelected}
         title={words}
         onClick={() => onSelect(node.step_seq)}
-        className="nodrag nopan content-surface relative flex flex-col justify-center gap-0.5 rounded-xl px-2.5 hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        className="nodrag nopan content-surface relative border border-hairline-strong flex flex-col justify-center gap-0.5 rounded-xl px-2.5 hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         style={{
           width: NODE_WIDTH,
           height: NODE_HEIGHT,

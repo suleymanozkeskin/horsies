@@ -394,6 +394,9 @@ export interface Timeline {
   publishes: Step[];
   /** The signals that no wait has taken. */
   keptSignals: Signal[];
+  /** When the quarantine that holds the run began. `null`: none does, or the
+   * run is a graph, which has no row for it. */
+  quarantinedMs: number | null;
   rows: TimelineRow[];
   /** How many steps have no row: the last nodes of a graph, the earlier steps
    * of a durable function. */
@@ -479,6 +482,7 @@ export function runTimeline(
     code,
     publishes: steps.filter(step => step.kind === 'PUBLISHED_VALUE' && isInView(step.recorded_at)),
     keptSignals: isGraph ? [] : signals.filter(signal => signal.consumed_by_step_seq === null && isInView(signal.arrived_at)),
+    quarantinedMs: isGraph || run.quarantine_reason === null || run.quarantined_at === null ? null : instantMs(run.quarantined_at),
     rows: rows.map(row => ({ ...row, signal: row.signal !== null && isInView(row.signal.arrived_at) ? row.signal : null })),
     hiddenRows,
   };
