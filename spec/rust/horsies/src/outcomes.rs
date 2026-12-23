@@ -757,7 +757,7 @@ pub struct MaxOpenChanged {
     pub holders_above: u32,
 }
 
-/// A command may have been applied (`reason.retry()` is `OnlyAsRepeat`). `app.repeat` does not take it. A command
+/// A command may have been applied (`reason.retry()` is `SameCallReadsTheState`). `app.repeat` does not take it. A command
 /// sets a state, so the same command again is safe: after an applied first command it finds the state set and answers
 /// so (`AlreadyInTargetState`, or the refusal of that state: `RunAlreadyEnded` after a cancel or a fail ended the run,
 /// `CommandNotAllowedInState` while a failed run ends, `NotQuarantined` after an unblock, `ScheduleWasRemoved` after a
@@ -767,7 +767,7 @@ pub struct MaxOpenChanged {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeApplied {
-    pub reason: LostReply<RepairByCallingAgain>,
+    pub reason: LostReply<RepairByReadingTheState>,
 }
 
 /// The outcome of a command (`cancel`, `pause`, `resume`, `unblock`, `fail`, a queue, schedule or worker command).
@@ -1050,13 +1050,13 @@ pub struct ScheduleCreated {
     pub first_fire_at: Timestamp,
 }
 
-/// A create may have committed (`reason.retry()` is `OnlyAsRepeat`). `app.repeat` does not take it. The same call
+/// A create may have committed (`reason.retry()` is `SameCallReadsTheState`). `app.repeat` does not take it. The same call
 /// again is safe: it answers `ScheduleNameTaken` when the first create committed (another create of the name answers
 /// the same), and `Created` when it did not.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeCreated {
-    pub reason: LostReply<RepairByCallingAgain>,
+    pub reason: LostReply<RepairByReadingTheState>,
 }
 
 /// The outcome of `schedules().create`: the data schedule was created, a schedule of this name exists (a name names
@@ -1070,14 +1070,14 @@ pub enum ScheduleCreateOutcome {
     MaybeCreated(MaybeCreated),
 }
 
-/// A fire may have committed (`reason.retry()` is `OnlyAsRepeat`). `app.repeat` does not take it. The same call again
+/// A fire may have committed (`reason.retry()` is `SameCallReadsTheState`). `app.repeat` does not take it. The same call again
 /// is safe: the schedule name and the fire time fix the id of the run, so it answers `AlreadyFired` with that run when
 /// the first fire committed, and `Fired` when it did not. After a change of the input or the target of the schedule, a
 /// fired time answers `NotFired` (`FireTimeTakenByAnotherRun`) with that run.
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct MaybeFired {
-    pub reason: LostReply<RepairByCallingAgain>,
+    pub reason: LostReply<RepairByReadingTheState>,
 }
 
 /// The outcome of `schedules().fire`: the fire time made a run, it had fired already (`run` is its run), nothing was

@@ -317,12 +317,13 @@ async def wait_for_charge(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Receip
 
 ## Lost replies
 
-A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`. `reason.retry` says the repair. A command, a schedule write and a schedule fire have no key. Their `Maybe` has `ONLY_AS_REPEAT`, and `app.repeat` does not take it. They set a state, so make the same call again: its answer shows whether the first call was applied (for example, a second `pause` answers `AlreadyInTargetState`). A `signal_or_start` with no dedup key cannot be repaired; give a dedup key.
+A reply can be lost after the commit. The outcome is then `MaybeSent`, `MaybeStarted`, `MaybeSignaled` or `MaybeRerun`. `reason.retry` says the repair. A command, a schedule write and a schedule fire give `MaybeApplied`, `MaybeCreated` or `MaybeFired`. A `signal_or_start` with no dedup key cannot be repaired; give a dedup key.
 
 | `reason.retry` | Repair |
 |---|---|
 | `SAME_CALL_AGAIN` | The call had a key (or a signal dedup key). Call it again. |
-| `ONLY_AS_REPEAT` | The call had no key. After a send, a batch send, a start, a signal or a rerun, call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `ONLY_AS_REPEAT` | The call had no key. Call `app.repeat(maybe)`. Never call `send` again: it writes a second run. |
+| `SAME_CALL_READS_THE_STATE` | A command, a schedule write or a schedule fire. Make the same call again: its answer says which state it found (a second `pause` answers `AlreadyInTargetState`). `app.repeat` does not take it. |
 | `RECONCILE_BY_IDS` | `app.repeat` answered `MaybeSent`: no call can tell whether the first call committed. Read the runs that `maybe.reason.run_ids` names. |
 
 ```python

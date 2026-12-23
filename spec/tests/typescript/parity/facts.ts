@@ -41,7 +41,7 @@ const CATALOGS = [
   "TransientCode", "DeployCode", "CallerTransactionCode", "InvalidCallCode", "BuiltInCode", "WorkflowFailureCause",
   "CancelCause", "DeadlineCause", "QuarantineReason", "CheckProblemCode", "ReasonCode", "RetryCondition",
 ];
-const RETRY_VALUES = ["ONLY_AS_REPEAT", "SAME_CALL_AGAIN"] as const;
+const RETRY_VALUES = ["ONLY_AS_REPEAT", "SAME_CALL_AGAIN", "SAME_CALL_READS_THE_STATE"] as const;
 
 class ExtractorFailure extends Error {}
 function fail(subject: string, cause: string): never {

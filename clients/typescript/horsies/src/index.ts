@@ -341,7 +341,7 @@ export type {
   LogFormat,
   LostCall,
   LostReply,
-  LostReplyCallingAgain,
+  LostReplyReadsTheState,
   LostReplyRetry,
   MaxOpenChanged,
   MaybeApplied,

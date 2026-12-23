@@ -89,6 +89,7 @@ export function replyFor(reason: Reason): Reply {
       return { status: 202, body: { status: "not confirmed yet", error: reason.code } };
     case "LATER":
     case "SAME_CALL_AGAIN":
+    case "SAME_CALL_READS_THE_STATE":
     case "AFTER_DEPLOYMENT_CHANGE":
     case "AFTER_CALLER_TRANSACTION_RESTART": // the same call later can work
       return { status: 503, body: { error: reason.code } };

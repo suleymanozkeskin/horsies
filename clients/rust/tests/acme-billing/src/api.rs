@@ -91,6 +91,7 @@ fn reply_for(reason: &impl Reason) -> Reply {
         // The same call later can work.
         RetryCondition::Later
         | RetryCondition::SameCallAgain
+        | RetryCondition::SameCallReadsTheState
         | RetryCondition::AfterDeploymentChange
         | RetryCondition::AfterCallerTransactionRestart => {
             Reply::new(503, [("error", code.to_string())])

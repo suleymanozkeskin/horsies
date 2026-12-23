@@ -13,7 +13,7 @@ How a Rust signature gives the outcomes of a call form:
   bare type parameter is the declared errors (`@declared`); an enum with no variant (`NoError`) gives none.
 - The reasons of a failure: the reason set enum in its payload (each variant a reason), or a reason struct, or the
   `reason` field of an outcome struct (`MaybeSent { reason: M }`). A coded reason gives the variants of its code type
-  (`TransientError<SendTransient>`); `LostReply<RepairByRepeat>` and `<RepairByCallingAgain>` give ONLY_AS_REPEAT,
+  (`TransientError<SendTransient>`); `LostReply<RepairByRepeat>` gives ONLY_AS_REPEAT, `<RepairByReadingTheState>` SAME_CALL_READS_THE_STATE,
   `<RepairBySameCall>` SAME_CALL_AGAIN.
 - A plain value on `Ok` (no outcome name) is the one answer of the call that no Rust name covers (`Found`,
   `Completed`, `Ok`); a reason set or a reason directly on `Err` is the one failure of the call that no Rust name
@@ -47,7 +47,7 @@ from rust_source import UNIT, Crate, Function, Ty, TypeItem, parse_type, read_cr
 
 CODED = ("TransientError", "DeployError", "InvalidCall", "SystemFailure", "Cancelled", "DeadlinePassed",
          "CallerTransactionFailed")
-REPAIR_RETRY = {"RepairByRepeat": "ONLY_AS_REPEAT", "RepairByCallingAgain": "ONLY_AS_REPEAT", "RepairBySameCall": "SAME_CALL_AGAIN"}
+REPAIR_RETRY = {"RepairByRepeat": "ONLY_AS_REPEAT", "RepairByReadingTheState": "SAME_CALL_READS_THE_STATE", "RepairBySameCall": "SAME_CALL_AGAIN"}
 RUN_REFS = {
     "task": (Ty("TaskRunRef", (Ty("In"), Ty("T"), Ty("E"))),),
     "durable": (Ty("DurableRunRef", (Ty("In"), Ty("T"), Ty("E"))),),

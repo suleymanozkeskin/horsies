@@ -273,6 +273,7 @@ fn other_payload_forms() -> Vec<RefusalKind> {
         lost(LostCallKeying::Keyed, vec![workflow_run()]),
         lost(LostCallKeying::Unkeyed, vec![workflow_run()]),
         lost(LostCallKeying::Unkeyed, Vec::new()),
+        lost(LostCallKeying::ReadsTheState, Vec::new()),
         RefusalKind::OutcomeUnknowable {
             run_ids: RunsToReconcile::NoRunExists,
         },

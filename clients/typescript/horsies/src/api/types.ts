@@ -63,13 +63,13 @@ export interface Err<E> extends Outcome<"ERR"> {
  * - `AFTER_DEPLOYMENT_CHANGE`: the same call can work after a deployment change.
  * - `LATER`: nothing was written. The same call later can work with no other change.
  * - `AFTER_TARGET_STATE_CHANGE`: nothing was written. The state of the target refuses the call now.
- * - `ONLY_AS_REPEAT`: the write may have happened and the call had no key. For a send, a batch send, a start, a batch
- *   start, a signal and a rerun, only `app.repeat` is safe: it keeps the run id. `app.repeat` takes no other
- *   `MAYBE_…`. A command, a schedule create and a schedule fire set a state, so the same call again is safe, and its
- *   answer shows whether the first call was applied. A `signalOrStart` with no dedup key cannot be repaired: the same
- *   call again can deliver the signal twice.
+ * - `ONLY_AS_REPEAT`: the write may have happened and the call had no key. Only `app.repeat` is safe: it keeps the ids
+ *   of the first call.
  * - `SAME_CALL_AGAIN`: the write may have happened and the call had a key (a key, a dedup key, a feed reader name).
  *   The same call again is safe.
+ * - `SAME_CALL_READS_THE_STATE`: the write may have happened (a command, a schedule create, a schedule fire). The same
+ *   call again is safe: it finds the state that the first call set, or sets it now, and its answer says which state it
+ *   found. `app.repeat` does not take it.
  * - `RECONCILE_BY_IDS`: no call can tell whether the first call committed. Reconcile by the run ids.
  * - `AFTER_CALLER_TRANSACTION_RESTART`: the caller transaction can only roll back. Run it again. */
 export type RetryCondition =
@@ -80,11 +80,13 @@ export type RetryCondition =
   | "AFTER_TARGET_STATE_CHANGE"
   | "ONLY_AS_REPEAT"
   | "SAME_CALL_AGAIN"
+  | "SAME_CALL_READS_THE_STATE"
   | "RECONCILE_BY_IDS"
   | "AFTER_CALLER_TRANSACTION_RESTART";
 
-/** The retry values of a lost reply: `"SAME_CALL_AGAIN"` when the call had a key, `"ONLY_AS_REPEAT"` when not. */
-export type LostReplyRetry = "SAME_CALL_AGAIN" | "ONLY_AS_REPEAT";
+/** The retry values of a lost reply: `"SAME_CALL_AGAIN"` for a call with a key, `"ONLY_AS_REPEAT"` for a send, a start, a
+ * signal or a rerun without one, `"SAME_CALL_READS_THE_STATE"` for a command, a schedule create and a schedule fire. */
+export type LostReplyRetry = "SAME_CALL_AGAIN" | "ONLY_AS_REPEAT" | "SAME_CALL_READS_THE_STATE";
 
 /** The causes of `TransientError`. */
 export type TransientCode =
@@ -627,13 +629,14 @@ export interface InvalidConfig extends FlatReason<"INVALID_CONFIG", "AFTER_CALL_
 
 // ── the reasons of a lost or unknowable write ────────────────────────────────────────────────────────────────────────
 
-/** The reply of a write was lost after every repeat inside `giveUpAfter`; the write may have happened. `R` follows the
- * key of the call: `"SAME_CALL_AGAIN"` with a key (a key, a dedup key, a feed reader name), `"ONLY_AS_REPEAT"` with
- * none. A command, a schedule create and a schedule fire have no key. */
+/** The reply of a write was lost after every repeat inside `giveUpAfter`; the write may have happened. `R` says the
+ * repair: `"SAME_CALL_AGAIN"` for a call with a key (a key, a dedup key, a feed reader name), `"ONLY_AS_REPEAT"` for a
+ * send, a start, a signal or a rerun without one, `"SAME_CALL_READS_THE_STATE"` for a command, a schedule create and a
+ * schedule fire. */
 export interface LostReply<R extends LostReplyRetry = LostReplyRetry> extends ReasonShape<"LOST_REPLY", "LOST_REPLY", R> {}
-/** The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and `app.repeat`
- * does not take the `MAYBE_…`. Its retry is `"ONLY_AS_REPEAT"`. */
-export type LostReplyCallingAgain = LostReply<"ONLY_AS_REPEAT">;
+/** The lost reply of a command, a schedule create or a schedule fire: the same call again is safe, and its answer says
+ * which state it found. `app.repeat` does not take the `MAYBE_…`. */
+export type LostReplyReadsTheState = LostReply<"SAME_CALL_READS_THE_STATE">;
 /** Only from `app.repeat` and `app.callAnswer`: retention removed the record of the first call, so no call can tell
  * whether it committed. Reconcile by `runIds`, the ids that the call may have made (empty: a call that names no run;
  * read the target of `subject`). */
@@ -2318,15 +2321,15 @@ export interface AlreadyInTargetState extends Outcome<"ALREADY_IN_TARGET_STATE">
 export interface NotApplied<Why extends Reason = NotAppliedReason> extends Outcome<"NOT_APPLIED"> {
   readonly reason: Why;
 }
-/** The command may have been applied (`retry` is `"ONLY_AS_REPEAT"`). `app.repeat` does not take it. A command sets a
- * state, so the same command again is safe: after an applied first command it finds the state set and answers so
+/** The command may have been applied (`retry` is `"SAME_CALL_READS_THE_STATE"`). `app.repeat` does not take it. A command
+ * sets a state, so the same command again is safe: after an applied first command it finds the state set and answers so
  * (`ALREADY_IN_TARGET_STATE`, or the refusal of that state: `RUN_ALREADY_ENDED` after a cancel or a fail ended the run,
  * `COMMAND_NOT_ALLOWED_IN_STATE` while a failed run ends, `NOT_QUARANTINED` after an unblock, `SCHEDULE_WAS_REMOVED`
  * after a remove; `EARLIER_END_REQUEST_KEPT` for `requestEnd`; the same `VERSION_MOVE_RECORDED` or `MAX_OPEN_CHANGED`;
  * `APPLIED` again for a schedule change, which writes the same values); after a first command that wrote nothing it
  * applies now. */
 export interface MaybeApplied extends Outcome<"MAYBE_APPLIED"> {
-  readonly reason: LostReplyCallingAgain;
+  readonly reason: LostReplyReadsTheState;
 }
 /** (`requestEnd`) The end request is recorded; a run still open at `windowEndsAt` ends cancelled
  * (`END_WINDOW_PASSED`). */
@@ -2366,11 +2369,11 @@ export interface ScheduleNameTaken extends Outcome<"SCHEDULE_NAME_TAKEN"> {}
 export interface NotCreated<Why extends Reason = ScheduleCreateReason> extends Outcome<"NOT_CREATED"> {
   readonly reason: Why;
 }
-/** The create may have committed (`retry` is `"ONLY_AS_REPEAT"`). `app.repeat` does not take it. The same call again
- * is safe: it answers `SCHEDULE_NAME_TAKEN` when the first create committed (another create of the name answers the
+/** The create may have committed (`retry` is `"SAME_CALL_READS_THE_STATE"`). `app.repeat` does not take it. The same call
+ * again is safe: it answers `SCHEDULE_NAME_TAKEN` when the first create committed (another create of the name answers the
  * same), and `CREATED` when it did not. */
 export interface MaybeCreated extends Outcome<"MAYBE_CREATED"> {
-  readonly reason: LostReplyCallingAgain;
+  readonly reason: LostReplyReadsTheState;
 }
 /** The fire time made a run. `run` is the typed ref of the schedule's target; `skippedBefore`: fire times skipped
  * before it (beyond the catch-up). */
@@ -2388,12 +2391,12 @@ export interface AlreadyFired extends Outcome<"ALREADY_FIRED"> {
 export interface NotFired<Why extends Reason = ScheduleFireReason> extends Outcome<"NOT_FIRED"> {
   readonly reason: Why;
 }
-/** The fire may have committed (`retry` is `"ONLY_AS_REPEAT"`). `app.repeat` does not take it. The same call again is
- * safe: the schedule name and the fire time fix the id of the run, so it answers `ALREADY_FIRED` with that run when
+/** The fire may have committed (`retry` is `"SAME_CALL_READS_THE_STATE"`). `app.repeat` does not take it. The same call
+ * again is safe: the schedule name and the fire time fix the id of the run, so it answers `ALREADY_FIRED` with that run when
  * the first fire committed, and `FIRED` when it did not. After a change of the input or the target of the schedule, a
  * fired time answers `NOT_FIRED` (`FIRE_TIME_TAKEN_BY_ANOTHER_RUN`) with that run. */
 export interface MaybeFired extends Outcome<"MAYBE_FIRED"> {
-  readonly reason: LostReplyCallingAgain;
+  readonly reason: LostReplyReadsTheState;
 }
 
 // ── the feed ─────────────────────────────────────────────────────────────────────────────────────────────────────────
@@ -5374,8 +5377,8 @@ export interface PageOptions {
 }
 
 /** Schedules at run time. A schedule is owned by code (`Definitions.schedules`) or by data (`schedules.create`). Pause,
- * resume and fire work for both owners; change and remove only for a data schedule. A write here has no key: its lost
- * reply has `retry` `"ONLY_AS_REPEAT"`, and `app.repeat` does not take it. Each write sets a state, so the same call
+ * resume and fire work for both owners; change and remove only for a data schedule. The lost reply of a write
+ * here has `retry` `"SAME_CALL_READS_THE_STATE"`, and `app.repeat` does not take it. Each write sets a state, so the same call
  * again is safe (see `MaybeCreated`, `MaybeApplied` and `MaybeFired`). */
 export interface Schedules {
   /** Stores a data schedule. Its input is stored now; a fire runs no user code. */

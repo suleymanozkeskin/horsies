@@ -487,7 +487,12 @@ impl RepeatedCall {
             }
         })?;
         Ok(Self::CommandWithoutRequest {
-            record: LostCallRecord::new(op.call_name(), no_runs, kept, LostCallKeying::Unkeyed),
+            record: LostCallRecord::new(
+                op.call_name(),
+                no_runs,
+                kept,
+                LostCallKeying::ReadsTheState,
+            ),
         })
     }
 

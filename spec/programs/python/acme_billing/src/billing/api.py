@@ -134,6 +134,7 @@ def reply_for(reason: Reason) -> Reply:
         case (
             RetryCondition.LATER
             | RetryCondition.SAME_CALL_AGAIN
+            | RetryCondition.SAME_CALL_READS_THE_STATE
             | RetryCondition.AFTER_DEPLOYMENT_CHANGE
             | RetryCondition.AFTER_CALLER_TRANSACTION_RESTART
         ):  # the same call later can work

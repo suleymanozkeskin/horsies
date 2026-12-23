@@ -1521,7 +1521,7 @@ impl InvalidCallCode {
 impl_str_code_boilerplate!(InvalidCallCode, "InvalidCallCode");
 
 // ---------------------------------------------------------------------------
-// 9. RetryCondition (9 variants)
+// 9. RetryCondition (10 variants)
 // ---------------------------------------------------------------------------
 
 /// When the same call can succeed after a refusal, and what action to take.
@@ -1535,12 +1535,13 @@ pub enum RetryCondition {
     AfterTargetStateChange,
     OnlyAsRepeat,
     SameCallAgain,
+    SameCallReadsTheState,
     ReconcileByIds,
     AfterCallerTransactionRestart,
 }
 
 impl RetryCondition {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::AfterCallChange,
         Self::Never,
         Self::AfterDeploymentChange,
@@ -1548,6 +1549,7 @@ impl RetryCondition {
         Self::AfterTargetStateChange,
         Self::OnlyAsRepeat,
         Self::SameCallAgain,
+        Self::SameCallReadsTheState,
         Self::ReconcileByIds,
         Self::AfterCallerTransactionRestart,
     ];
@@ -1561,6 +1563,7 @@ impl RetryCondition {
             Self::AfterTargetStateChange => "AFTER_TARGET_STATE_CHANGE",
             Self::OnlyAsRepeat => "ONLY_AS_REPEAT",
             Self::SameCallAgain => "SAME_CALL_AGAIN",
+            Self::SameCallReadsTheState => "SAME_CALL_READS_THE_STATE",
             Self::ReconcileByIds => "RECONCILE_BY_IDS",
             Self::AfterCallerTransactionRestart => "AFTER_CALLER_TRANSACTION_RESTART",
         }
@@ -1575,6 +1578,7 @@ impl RetryCondition {
             "AFTER_TARGET_STATE_CHANGE" => Some(Self::AfterTargetStateChange),
             "ONLY_AS_REPEAT" => Some(Self::OnlyAsRepeat),
             "SAME_CALL_AGAIN" => Some(Self::SameCallAgain),
+            "SAME_CALL_READS_THE_STATE" => Some(Self::SameCallReadsTheState),
             "RECONCILE_BY_IDS" => Some(Self::ReconcileByIds),
             "AFTER_CALLER_TRANSACTION_RESTART" => Some(Self::AfterCallerTransactionRestart),
             _ => None,
@@ -3544,7 +3548,7 @@ mod tests {
         assert_eq!(TransientCode::ALL.len(), 30);
         assert_eq!(DeployCode::ALL.len(), 72);
         assert_eq!(InvalidCallCode::ALL.len(), 50);
-        assert_eq!(RetryCondition::ALL.len(), 9);
+        assert_eq!(RetryCondition::ALL.len(), 10);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);
         assert_eq!(LimitPlace::ALL.len(), 5);

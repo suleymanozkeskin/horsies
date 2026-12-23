@@ -88,16 +88,20 @@ describe("Duration holds microseconds", () => {
 
 describe("reasons of the wire", () => {
   it("a lost reply follows the key of the call", () => {
-    const keyed = makeLostReply({ call: "SEND" }, "d", { keyed: true });
-    const unkeyed = makeLostReply({ call: "SEND" }, "d", { keyed: false });
+    const keyed = makeLostReply({ call: "SEND" }, "d", { retry: "SAME_CALL_AGAIN" });
+    const unkeyed = makeLostReply({ call: "SEND" }, "d", { retry: "ONLY_AS_REPEAT" });
+    const ofCommand = refusalFromRecord(
+      record({ code: "OUTCOME_UNKNOWN", payload: { lost_call: { keying: "READS_THE_STATE", text: "t", new_runs: [] } } }),
+    );
 
     assert.equal(keyed.retry, "SAME_CALL_AGAIN");
     assert.equal(unkeyed.retry, "ONLY_AS_REPEAT");
+    assert.equal("retry" in ofCommand ? ofCommand.retry : "", "SAME_CALL_READS_THE_STATE");
     assert.equal(keyed.code, "LOST_REPLY");
   });
 
   it("the lost call text and run ids stay out of the reason", () => {
-    const reason = makeLostReply({ call: "SEND" }, "d", { keyed: false, text: "lost-text" });
+    const reason = makeLostReply({ call: "SEND" }, "d", { retry: "ONLY_AS_REPEAT", text: "lost-text" });
 
     assert.equal(lostCallOf(reason).text, "lost-text");
     assert.equal(Object.keys(reason).includes("text"), false);

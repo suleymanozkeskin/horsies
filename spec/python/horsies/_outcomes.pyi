@@ -65,7 +65,7 @@ from ._reasons import (
     CallerTransactionFailed, CancelRefusedTaskRunning, Cancelled, CommandIdReused, CommandNotAllowedInState, CommandOnOwnRun, DeadlinePassed, DeployError,
     EndJoinNotMet, FailedOutcomeReturned, FeedGap, FeedPositionAheadOfReader, FeedReaderNotRegistered, FireTimeTakenByAnotherRun,
     GraphNotBuiltYet, IdRangeClosed, InvalidCall, KeyRunEndedInsideWindow, KeyRunEndedKeyKeptForever, KeyRunEnding,
-    LostReply, LostReplyCallAgain, LostReplyCallingAgain, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable,
+    LostReply, LostReplyCallAgain, LostReplyReadsTheState, LostReplyOnlyAsRepeat, MaybeReason, NodeSkipped, NotQuarantined, OutcomeUnknowable,
     QuarantineNotCurrent, Reason, RepeatRefusedFirstCallNotCommitted, RerunRefusedSourceCompleted,
     RerunRefusedSourceNotEnded, RerunSourceIsChild, RunAlreadyEnded, RunDroppedByRetention, RunEndReason,
     RunLimitFull, RunNotFound, RunNotFoundMayStillCommit, RunOfAnotherDefinition, ScheduleOwnedByCode,
@@ -505,7 +505,7 @@ class MaybeApplied:
     now."""
     __match_args__ = ("reason",)
     @property
-    def reason(self) -> LostReplyCallingAgain: ...
+    def reason(self) -> LostReplyReadsTheState: ...
 
 @final
 class EndRequestRecorded:
@@ -565,7 +565,7 @@ class MaybeCreated:
     same), and `Created` when it did not."""
     __match_args__ = ("reason",)
     @property
-    def reason(self) -> LostReplyCallingAgain: ...
+    def reason(self) -> LostReplyReadsTheState: ...
 
 @final
 class Fired:
@@ -604,7 +604,7 @@ class MaybeFired:
     a fired time answers `NotFired(FireTimeTakenByAnotherRun)` with that run."""
     __match_args__ = ("reason",)
     @property
-    def reason(self) -> LostReplyCallingAgain: ...
+    def reason(self) -> LostReplyReadsTheState: ...
 
 # --- The event feed
 
