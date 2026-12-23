@@ -15,6 +15,7 @@ import type {
   TaskDetail,
   NameList,
   RecentTasks,
+  StepTiming,
   TaskEntry,
   WorkerFactsRead,
   WorkerLoad,
@@ -42,6 +43,10 @@ export const listWorkflows = (params: QueryParams): Promise<Page<WorkflowEntry>>
 
 export const getWorkflow = (id: string): Promise<WorkflowDetail> =>
   apiGet<WorkflowDetail>(`/workflows/${encodeURIComponent(id)}`);
+
+/** The times of the attempts of the steps of a workflow run. */
+export const getStepTiming = (id: string): Promise<StepTiming> =>
+  apiGet<StepTiming>(`/workflows/${encodeURIComponent(id)}/timing`);
 
 export const listQuarantines = (params: QueryParams): Promise<Page<Quarantine>> =>
   apiGet<Page<Quarantine>>('/quarantines', params);
