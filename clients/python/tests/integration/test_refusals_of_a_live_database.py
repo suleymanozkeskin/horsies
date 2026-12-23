@@ -162,7 +162,7 @@ async def test_a_held_send_that_is_applied_after_its_deadline_is_not_sent(db_url
         deadline = horsies.Deadline.first_attempt(await _now(rt) + MINUTE)
         async with await psycopg.AsyncConnection.connect(db_url) as connection:
             async with connection.transaction():
-                held = await rt.app.transaction(connection).send_keyed(
+                held = await rt.app.transaction(connection).after_commit.send_keyed(
                     _echo, 'late', key=horsies.Once('late', keep=DAY), deadline=deadline
                 )
                 assert isinstance(held, horsies.SendHeld), held
@@ -242,7 +242,7 @@ async def test_a_send_in_a_transaction_of_an_app_that_is_older_than_the_schema_n
         assert isinstance(created, horsies.Ok), created
         async with created.value as app:
             async with await psycopg.AsyncConnection.connect(db_url) as connection:
-                refused = await app.transaction(connection).send(_echo, 'x')
+                refused = await app.transaction(connection).now.send(_echo, 'x')
         await _execute(db_url, 'DELETE FROM horsies.horsies_migrations WHERE version = 2')
     match refused:
         case horsies.NotSent(
@@ -305,7 +305,7 @@ async def test_a_signal_in_a_transaction_to_a_run_that_is_not_found_names_the_mi
         run = await _waiting_stages(elsewhere)
     async with await _open(db_url, horsies.Definitions(tasks=(_echo,))) as rt:
         async with await psycopg.AsyncConnection.connect(db_url) as connection:
-            refused = await rt.app.transaction(connection).signal(
+            refused = await rt.app.transaction(connection).after_commit.signal(
                 horsies.DurableRunRef.of_id(run.id), _Go(tag='x')
             )
     match refused:
@@ -335,7 +335,7 @@ async def test_the_answer_of_a_held_call_of_an_app_database_that_the_app_does_no
             assert isinstance(installed, horsies.OutboxInstalled), installed
             async with await psycopg.AsyncConnection.connect(other_db_url) as connection:
                 async with connection.transaction():
-                    held = await app.transaction(connection, database='orders').send(_echo, 'x')
+                    held = await app.transaction(connection, database='orders').after_commit.send(_echo, 'x')
                     assert isinstance(held, horsies.SendHeld), held
         read = await rt.app.call_answer(held.call)
     match read:

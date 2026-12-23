@@ -147,10 +147,10 @@ class DbStepIn:
 async def tx_db_step(tx: horsies.AsyncCallerTransaction, data: DbStepIn) -> horsies.TaskResult[str, TxFailure]:
     target = horsies.WorkflowRunId.parse(data.target)
     assert isinstance(target, horsies.Ok), target
-    started = await tx.start(tx_flow, data.child)
-    assert isinstance(started, horsies.StartHeld), f'tx.start in a database step: {started}'
-    signaled = await tx.signal(tx_wait.ref(target.value), GoSignal(note=f'from-step-{data.signal_label}'), match_key=data.signal_label)
-    assert isinstance(signaled, horsies.SignalHeld), f'tx.signal in a database step: {signaled}'
+    started = await tx.after_commit.start(tx_flow, data.child)
+    assert isinstance(started, horsies.StartHeld), f'tx.after_commit.start in a database step: {started}'
+    signaled = await tx.after_commit.signal(tx_wait.ref(target.value), GoSignal(note=f'from-step-{data.signal_label}'), match_key=data.signal_label)
+    assert isinstance(signaled, horsies.SignalHeld), f'tx.after_commit.signal in a database step: {signaled}'
     if not data.commit:
         return horsies.Err(TxFailure(reason='rolled back'))
     return horsies.Ok(started.run.id.to_text())

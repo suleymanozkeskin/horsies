@@ -333,7 +333,7 @@ async def test_a_blocking_read_of_a_run_that_does_not_exist_is_not_read_and_late
                 with psycopg.connect(db_url) as connection:
                     with pytest.raises(RuntimeError):
                         with connection.transaction():
-                            ghost = sync_app.transaction(connection).send(_double, 1)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]  # SAFETY: the test calls the send of a transaction the way an application does; the checker cannot match the driver connection or the task to the declared parameter types
+                            ghost = sync_app.transaction(connection).now.send(_double, 1)  # type: ignore[arg-type]  # pyright: ignore[reportArgumentType]  # SAFETY: the test calls the send of a transaction the way an application does; the checker cannot match the driver connection or the task to the declared parameter types
                             assert isinstance(ghost, horsies.SentOnCommit), ghost
                             ghost_run = ghost.run
                             raise RuntimeError('roll back: the run never exists')

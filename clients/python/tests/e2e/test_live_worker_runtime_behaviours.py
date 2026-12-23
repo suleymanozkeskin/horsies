@@ -94,7 +94,7 @@ async def test_live_worker_on_notice_receives_feed_events(db_url: str, tmp_path:
 @pytest.mark.e2e
 @pytest.mark.asyncio
 async def test_live_worker_database_step_task_in_durable_workflow(db_url: str) -> None:
-    """`@database_step_task` executes SQL + `tx.send` atomically inside a durable workflow on a live worker."""
+    """`@database_step_task` executes SQL + `tx.now.send` atomically inside a durable workflow on a live worker."""
     async with running_worker('tests.e2e.worker_apps:extra_runtime_app', db_url):
         async with producer(EXTRA_RUNTIME_DEFS, db_url) as app:
             await wait_for_live_worker(app)

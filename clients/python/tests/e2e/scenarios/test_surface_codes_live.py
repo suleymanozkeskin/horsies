@@ -671,7 +671,7 @@ async def test_surface_codes_app_database_outbox_schema_and_value_refusals(scena
             async with await psycopg.AsyncConnection.connect(app_db_url) as conn:
                 async with conn.transaction():
                     tx = app.transaction(conn, database=sc.APP_DATABASE_NAME)
-                    oversize = await tx.send(prog.echo, sc.Label(label='x' * sc.OVERSIZE_BYTES))
+                    oversize = await tx.after_commit.send(prog.echo, sc.Label(label='x' * sc.OVERSIZE_BYTES))
                     _deploy_refusal(oversize, horsies.DeployCode.VALUE_OVER_REGISTERED_LIMIT, 'reason of the oversized outbox send:')
                     raise psycopg.Rollback()
 
@@ -687,14 +687,14 @@ async def test_surface_codes_app_database_outbox_schema_and_value_refusals(scena
                 async with await psycopg.AsyncConnection.connect(app_db_url) as conn:
                     async with conn.transaction():
                         tx = app_codec.transaction(conn, database=sc.APP_DATABASE_NAME)
-                        refused = await tx.send(prog.echo, sc.Label(label='REFUSE_ME'))
+                        refused = await tx.after_commit.send(prog.echo, sc.Label(label='REFUSE_ME'))
                         _deploy_refusal(refused, horsies.DeployCode.VALUE_CODEC_REFUSED)
                         raise psycopg.Rollback()
 
             async with await psycopg.AsyncConnection.connect(app_db_url) as conn:
                 async with conn.transaction():
                     tx = app.transaction(conn, database=sc.APP_DATABASE_NAME)
-                    held = await tx.send(prog.echo, sc.Label(label='schema-outbox'))
+                    held = await tx.after_commit.send(prog.echo, sc.Label(label='schema-outbox'))
                     assert isinstance(held, horsies.SendHeld), held
 
             async def relayed() -> horsies.AnyTaskRunRef | None:

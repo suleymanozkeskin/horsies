@@ -791,7 +791,7 @@ async def transaction_send[In, T, E, Seen](
     async with await psycopg.AsyncConnection.connect(url) as conn:
         async with conn.transaction():
             tx = app.transaction(conn)
-            held = await tx.send_keyed(task, value, key=key)
+            held = await tx.after_commit.send_keyed(task, value, key=key)
             if before_commit is not None:
                 inside.append(await before_commit(held))
             if not commit:
@@ -911,7 +911,7 @@ async def test_surface_02_apply_refused_for_a_task_the_worker_does_not_register(
             async with await psycopg.AsyncConnection.connect(app_db_url) as conn:
                 async with conn.transaction():
                     tx = app.transaction(conn, database=OUTBOX_NAME)
-                    held = await tx.send_keyed(
+                    held = await tx.after_commit.send_keyed(
                         prog.sr_gated, Label(label='apply-refused'), key=horsies.Once.forever('apply-refused-key')
                     )
                     assert isinstance(held, horsies.SendHeld), held
@@ -1377,21 +1377,21 @@ async def test_surface_02_every_held_call_text_parses_to_its_deferred_variant(sc
                 async with conn.transaction():
                     tx = app.transaction(conn, database=OUTBOX_NAME)
 
-                    send = await tx.send(prog.sr_echo, Label(label='dc-send'))
+                    send = await tx.after_commit.send(prog.sr_echo, Label(label='dc-send'))
                     assert isinstance(send, horsies.SendHeld), send
                     cases.append(('send', send.call, horsies.DeferredSend))
 
-                    send_keyed = await tx.send_keyed(
+                    send_keyed = await tx.after_commit.send_keyed(
                         prog.sr_echo, Label(label='dc-send-keyed'), key=horsies.Once.forever('dc-send-key')
                     )
                     assert isinstance(send_keyed, horsies.SendHeld), send_keyed
                     cases.append(('send_keyed', send_keyed.call, horsies.DeferredSendKeyed))
 
-                    send_batch = await tx.send_batch(prog.sr_echo, [horsies.SendItem(Label(label='dc-batch'))])
+                    send_batch = await tx.after_commit.send_batch(prog.sr_echo, [horsies.SendItem(Label(label='dc-batch'))])
                     assert isinstance(send_batch, horsies.SendBatchHeld), send_batch
                     cases.append(('send_batch', send_batch.call, horsies.DeferredSendBatch))
 
-                    send_batch_keyed = await tx.send_batch_keyed(
+                    send_batch_keyed = await tx.after_commit.send_batch_keyed(
                         prog.sr_echo,
                         [
                             horsies.KeyedSendItem(
@@ -1404,23 +1404,23 @@ async def test_surface_02_every_held_call_text_parses_to_its_deferred_variant(sc
                         ('send_batch_keyed', send_batch_keyed.call, horsies.DeferredSendBatchKeyed)
                     )
 
-                    start = await tx.start(prog.sr_wait_go, Label(label='dc-start'))
+                    start = await tx.after_commit.start(prog.sr_wait_go, Label(label='dc-start'))
                     assert isinstance(start, horsies.StartHeld), start
                     cases.append(('start', start.call, horsies.DeferredStart))
 
-                    start_keyed = await tx.start_keyed(
+                    start_keyed = await tx.after_commit.start_keyed(
                         prog.sr_wait_go, Label(label='dc-start-keyed'), key=horsies.Once.forever('dc-start-key')
                     )
                     assert isinstance(start_keyed, horsies.StartHeld), start_keyed
                     cases.append(('start_keyed', start_keyed.call, horsies.DeferredStartKeyed))
 
-                    start_batch = await tx.start_batch(
+                    start_batch = await tx.after_commit.start_batch(
                         prog.sr_wait_go, [horsies.StartItem(Label(label='dc-start-batch'))]
                     )
                     assert isinstance(start_batch, horsies.StartBatchHeld), start_batch
                     cases.append(('start_batch', start_batch.call, horsies.DeferredStartBatch))
 
-                    start_batch_keyed = await tx.start_batch_keyed(
+                    start_batch_keyed = await tx.after_commit.start_batch_keyed(
                         prog.sr_wait_go,
                         [
                             horsies.KeyedStartItem(
@@ -1434,11 +1434,11 @@ async def test_surface_02_every_held_call_text_parses_to_its_deferred_variant(sc
                         ('start_batch_keyed', start_batch_keyed.call, horsies.DeferredStartBatchKeyed)
                     )
 
-                    signal = await tx.signal(open_run, Go(note='dc-signal'), match_key='dc-open')
+                    signal = await tx.after_commit.signal(open_run, Go(note='dc-signal'), match_key='dc-open')
                     assert isinstance(signal, horsies.SignalHeld), signal
                     cases.append(('signal', signal.call, horsies.DeferredSignal))
 
-                    signal_or_start = await tx.signal_or_start(
+                    signal_or_start = await tx.after_commit.signal_or_start(
                         prog.sr_wait_go,
                         Label(label='dc-sos'),
                         Go(note='dc-sos'),
@@ -1448,11 +1448,11 @@ async def test_surface_02_every_held_call_text_parses_to_its_deferred_variant(sc
                     assert isinstance(signal_or_start, horsies.SignalOrStartHeld), signal_or_start
                     cases.append(('signal_or_start', signal_or_start.call, horsies.DeferredSignalOrStart))
 
-                    rerun = await tx.rerun(source.run, reason='dc-rerun')
+                    rerun = await tx.after_commit.rerun(source.run, reason='dc-rerun')
                     assert isinstance(rerun, horsies.RerunHeld), rerun
                     cases.append(('rerun', rerun.call, horsies.DeferredRerun))
 
-                    rerun_keyed = await tx.rerun_keyed(
+                    rerun_keyed = await tx.after_commit.rerun_keyed(
                         source.run, reason='dc-rerun-keyed', key=horsies.Once.forever('dc-rerun-key')
                     )
                     assert isinstance(rerun_keyed, horsies.RerunHeld), rerun_keyed

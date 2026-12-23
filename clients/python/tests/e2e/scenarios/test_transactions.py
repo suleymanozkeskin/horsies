@@ -59,12 +59,12 @@ async def place_order(
         async with app.transaction(connection) as tx:
             await connection.execute('INSERT INTO e2e_orders (order_id) VALUES (%s)', (order_id,))
             ref = OrderRef(order_id=order_id)
-            sent = await tx.send(prog.confirm_email, ref)
-            started = await tx.start(prog.fulfil, ref)
+            sent = await tx.now.send(prog.confirm_email, ref)
+            started = await tx.after_commit.start(prog.fulfil, ref)
             assert isinstance(started, horsies.StartHeld), started
-            signalled = await tx.signal(started.run, Paid(amount_cents=1_000), match_key=order_id)
-            invoiced = await tx.start(prog.invoice, ref)
-            keyed = await tx.send_keyed(
+            signalled = await tx.after_commit.signal(started.run, Paid(amount_cents=1_000), match_key=order_id)
+            invoiced = await tx.after_commit.start(prog.invoice, ref)
+            keyed = await tx.after_commit.send_keyed(
                 prog.send_receipt, ref, key=horsies.Once(f'receipt-{order_id}', keep=timedelta(hours=1))
             )
         if commit:
@@ -231,8 +231,8 @@ async def test_txn_01_a_sent_run_is_readable_at_the_commit_and_a_held_start_wait
         async with await psycopg.AsyncConnection.connect(scenario.url) as connection:
             await _keep_the_transaction_open(connection)
             async with app.transaction(connection) as tx:
-                sent = await tx.send(prog.confirm_email, order)
-                held = await tx.start(prog.invoice, order)
+                sent = await tx.now.send(prog.confirm_email, order)
+                held = await tx.after_commit.start(prog.invoice, order)
             assert isinstance(sent, horsies.SentOnCommit), sent
             assert isinstance(held, horsies.StartHeld), held
             for run in (sent.run, held.run):
@@ -315,13 +315,13 @@ async def test_txn_01_an_open_application_transaction_stops_no_command_on_the_ru
             await _keep_the_transaction_open(connection)
             signals: dict[str, horsies.DeferredCall] = {}
             async with app.transaction(connection) as tx:
-                sent = await tx.send(prog.confirm_email, order)
+                sent = await tx.now.send(prog.confirm_email, order)
                 for order_id, run in waiting.items():
-                    signal = await tx.signal(run, Paid(amount_cents=1), match_key=order_id)
+                    signal = await tx.after_commit.signal(run, Paid(amount_cents=1), match_key=order_id)
                     assert isinstance(signal, horsies.SignalHeld), signal
                     signals[order_id] = signal.call
-                keyed = await tx.send_keyed(prog.send_receipt, order, key=key)
-                graph = await tx.start(prog.invoice, order)
+                keyed = await tx.after_commit.send_keyed(prog.send_receipt, order, key=key)
+                graph = await tx.after_commit.start(prog.invoice, order)
             assert isinstance(sent, horsies.SentOnCommit), sent
             assert isinstance(keyed, horsies.SendHeld) and isinstance(graph, horsies.StartHeld), (keyed, graph)
 
@@ -448,9 +448,9 @@ async def _commit_cart(
             tx = app.transaction(connection, database=storefront.SALES_DATABASE)
             await connection.execute('INSERT INTO e2e_carts (cart_id) VALUES (%s)', (cart_id,))
             ref = storefront.CartRef(cart_id=cart_id)
-            started = await tx.start(prog.checkout, ref)
-            sent = await tx.send(prog.email, ref)
-            session = await tx.signal_or_start(
+            started = await tx.after_commit.start(prog.checkout, ref)
+            sent = await tx.after_commit.send(prog.email, ref)
+            session = await tx.after_commit.signal_or_start(
                 prog.cart_session,
                 ref,
                 storefront.GoSignal(note=f'note-{cart_id}'),

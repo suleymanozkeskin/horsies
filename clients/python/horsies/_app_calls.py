@@ -317,6 +317,58 @@ def _repeat_verb(maybe: object) -> WriteVerb:
             raise HorsiesDefect('repeat', f'{type(maybe).__name__} is not a lost write that repeat takes')
 
 
+@final
+class _AsyncTransactionCalls:
+    """Runs the calls of one caller transaction: `tx.now` and `tx.after_commit` share it. `database`: the app database of
+    the transaction, or `None` for the horsies database."""
+
+    __slots__ = ('_core', '_conn', '_runner', 'database', '_step_tx')
+
+    # SAFETY: a caller connection is a connection object of any driver; the runner and the check of an open transaction read its driver family first.
+    def __init__(
+        self,
+        core_client: _core.CoreClient | None,
+        connection: object,
+        *,
+        database: str | None,
+        step_tx: StepWork | None = None,
+    ) -> None:
+        self._core = core_client
+        self._conn = connection
+        self._runner = make_async_driver_runner(connection)
+        self.database = database
+        self._step_tx = step_tx
+
+    def _transaction_not_open(self, call: CallName) -> InvalidCall[Any] | None:
+        """The refusal for a connection that has no open transaction, or `None`. A database step has its own transaction;
+        a driver that cannot tell is not checked."""
+        if self._step_tx is not None:
+            return None
+        return refusal_if_transaction_not_open(self._conn, call)
+
+    async def _run_caller_wire(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
+        if self._step_tx is not None:
+            return await self._step_tx.run_caller_wire(meta, values)
+        core = self._core
+        if core is None:
+            raise HorsiesDefect('AsyncCallerTransaction', 'caller transaction has neither CoreClient nor CoreStepTx')
+        return await run_in_caller_task(self._runner, lambda runner: core.run_caller_wire_async(meta, values, runner))
+
+    async def run(self, call: CallName, built: _Built, invalid: _Invalid, decode: _Decode) -> Any:
+        """Runs a built call on the caller connection. A refused call leaves the transaction able only to roll back, also
+        when the client refuses it itself. A connection with no open transaction is refused: the call would commit at once,
+        and a rollback of the caller could not take it back."""
+        not_open = self._transaction_not_open(call)
+        if not isinstance(built, tuple):
+            if not_open is None:
+                _ = await self._run_caller_wire(*build_refused_in_caller_call(call))
+            return invalid(built)
+        if not_open is not None:
+            return invalid(not_open)
+        answered, meta, values = await self._run_caller_wire(built[0], built[1])
+        return decode(answered, meta, values)
+
+
 class AsyncNoWaitApp:
 
     """The calls that do not wait for another run: `attempt.app` is this app (a body must not hold a seat to wait).
@@ -690,104 +742,77 @@ class AsyncNoWaitApp:
 
 
 @final
-class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
+class AsyncCallsNow:
 
-    """Calls written in an open caller transaction on the horsies database. A failed call leaves the transaction able
-    only to roll back; the commit of the caller decides, so there is no `Maybe...`. An unkeyed send, an unkeyed send
-    batch and an unkeyed rerun are written in the transaction (`...OnCommit`); every other call is held and horsies
-    applies it after the commit (`...Held`). Usable as an async context manager; it never commits or rolls back."""
+    """`tx.now`: the calls that horsies writes in the caller transaction (`...OnCommit`). The run exists if and only if
+    the transaction commits. An unkeyed send, an unkeyed send batch and an unkeyed rerun are the only calls that horsies
+    can write there; every other call is in `tx.after_commit`."""
 
 
-    __slots__ = ('_core', '_conn', '_runner', '_database', '_step_tx')
+    __slots__ = ('_calls',)
 
-    def __init__(
-        self,
-        core_client: _core.CoreClient | None,
-        connection: C,
-        *,
-        database: str | None = None,
-        step_tx: StepWork | None = None,
-    ) -> None:
-        self._core = core_client
-        self._conn = connection
-        self._runner = make_async_driver_runner(connection)
-        self._database = database
-        self._step_tx = step_tx
-
-    @staticmethod
-    def _for_database_step(conn: AsyncStepConnection, step_tx: StepWork) -> AsyncCallerTransaction[Any]:
-        return AsyncCallerTransaction(None, conn, database=None, step_tx=step_tx)
-
-    def _transaction_not_open(self, call: CallName) -> InvalidCall[Any] | None:
-        """The refusal for a connection that has no open transaction, or `None`. A database step has its own transaction;
-        a driver that cannot tell is not checked."""
-        if self._step_tx is not None:
-            return None
-        return refusal_if_transaction_not_open(self._conn, call)
-
-    async def _run_caller_wire(self, meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
-        if self._step_tx is not None:
-            return await self._step_tx.run_caller_wire(meta, values)
-        core = self._core
-        if core is None:
-            raise HorsiesDefect('AsyncCallerTransaction', 'caller transaction has neither CoreClient nor CoreStepTx')
-        return await run_in_caller_task(self._runner, lambda runner: core.run_caller_wire_async(meta, values, runner))
-
-    async def _tx_run(
-        self, call: CallName, built: _Built, invalid: _Invalid, decode: _Decode
-    ) -> Any:
-        """Runs a built call on the caller connection. A refused call leaves the transaction able only to roll back, also
-        when the client refuses it itself. A connection with no open transaction is refused: the call would commit at once,
-        and a rollback of the caller could not take it back."""
-        not_open = self._transaction_not_open(call)
-        if not isinstance(built, tuple):
-            if not_open is None:
-                _ = await self._run_caller_wire(*build_refused_in_caller_call(call))
-            return invalid(built)
-        if not_open is not None:
-            return invalid(not_open)
-        answered, meta, values = await self._run_caller_wire(built[0], built[1])
-        return decode(answered, meta, values)
-
-    @property
-    def connection(self) -> C:
-        """The driver connection, for the SQL of the application in this transaction."""
-        return self._conn
-
-    async def __aenter__(self) -> Self:
-        return self
-
-    async def __aexit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
-        _ = (kind, error, trace)
+    def __init__(self, calls: _AsyncTransactionCalls) -> None:
+        self._calls = calls
 
     async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxSendOutcome[TaskRunRef[In, T, E]]:
-        return await self._tx_run(
+        return await self._calls.run(
             CallName.SEND,
-            build_send_in_caller_call(self._database, task, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            build_send_in_caller_call(self._calls.database, task, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
             NotSent,
             _decoder(decode_send_in_caller_reply, task, keyed=False),
         )
 
-    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxSendKeyedOutcome[TaskRunRef[In, T, E]]:
-        return await self._tx_run(
-            CallName.SEND,
-            build_send_in_caller_call(self._database, task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
-            NotSent,
-            _decoder(decode_send_in_caller_reply, task, keyed=True),
-        )
-
     async def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> TxSendBatchOutcome[TaskRunRef[In, T, E]]:
-        return await self._tx_run(
+        return await self._calls.run(
             CallName.SEND_BATCH,
-            build_send_batch_in_caller_call(self._database, task, items),
+            build_send_batch_in_caller_call(self._calls.database, task, items),
             NotSent,
             _decoder(decode_send_batch_in_caller_reply, task, keyed=False),
         )
 
+    @overload
+    async def rerun[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str) -> TxTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
+
+    @overload
+    async def rerun[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str) -> TxWorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
+
+    @overload
+    async def rerun[In, T](self, source: GraphRunRef[In, T], *, reason: str) -> TxWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
+
+    async def rerun(self, source: Any, *, reason: str) -> Any:
+        return await self._calls.run(
+            CallName.RERUN,
+            build_rerun_in_caller_call(self._calls.database, source, reason=reason, key=None),
+            NotRerun,
+            _decoder(decode_rerun_in_caller_reply, source, keyed=False),
+        )
+
+
+@final
+class AsyncCallsAfterCommit:
+
+    """`tx.after_commit`: the held calls (`...Held`). The transaction stores the call, and horsies applies it after the
+    commit. The apply can refuse the call when the transaction has already committed: `app.call_answer(held.call)` reads
+    its answer. A rollback leaves no call."""
+
+
+    __slots__ = ('_calls',)
+
+    def __init__(self, calls: _AsyncTransactionCalls) -> None:
+        self._calls = calls
+
+    async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> TxSendKeyedOutcome[TaskRunRef[In, T, E]]:
+        return await self._calls.run(
+            CallName.SEND,
+            build_send_in_caller_call(self._calls.database, task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            NotSent,
+            _decoder(decode_send_in_caller_reply, task, keyed=True),
+        )
+
     async def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> TxSendBatchKeyedOutcome[TaskRunRef[In, T, E]]:
-        return await self._tx_run(
+        return await self._calls.run(
             CallName.SEND_BATCH,
-            build_send_batch_in_caller_call(self._database, task, items),
+            build_send_batch_in_caller_call(self._calls.database, task, items),
             NotSent,
             _decoder(decode_send_batch_in_caller_reply, task, keyed=True),
         )
@@ -808,9 +833,9 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
-        return await self._tx_run(
+        return await self._calls.run(
             CallName.START,
-            build_start_in_caller_call(self._database, workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
+            build_start_in_caller_call(self._calls.database, workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_in_caller_reply, workflow, keyed=False),
         )
@@ -831,9 +856,9 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
-        return await self._tx_run(
+        return await self._calls.run(
             CallName.START,
-            build_start_in_caller_call(self._database, workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
+            build_start_in_caller_call(self._calls.database, workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
             NotStarted,
             _decoder(decode_start_in_caller_reply, workflow, keyed=True),
         )
@@ -845,9 +870,9 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
     async def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> TxStartBatchOutcome[GraphRunRef[In, T]]: ...
 
     async def start_batch(self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]) -> Any:
-        return await self._tx_run(
+        return await self._calls.run(
             CallName.START_BATCH,
-            build_start_batch_in_caller_call(self._database, workflow, items),
+            build_start_batch_in_caller_call(self._calls.database, workflow, items),
             NotStarted,
             _decoder(decode_start_batch_in_caller_reply, workflow, keyed=False),
         )
@@ -859,9 +884,9 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
     async def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]) -> TxStartBatchKeyedOutcome[GraphRunRef[In, T]]: ...
 
     async def start_batch_keyed(self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]]) -> Any:
-        return await self._tx_run(
+        return await self._calls.run(
             CallName.START_BATCH,
-            build_start_batch_in_caller_call(self._database, workflow, items),
+            build_start_batch_in_caller_call(self._calls.database, workflow, items),
             NotStarted,
             _decoder(decode_start_batch_in_caller_reply, workflow, keyed=True),
         )
@@ -875,9 +900,9 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
     async def signal(
         self, run: Any, payload: Any, *, match_key: str | None = None, dedup_key: str | None = None
     ) -> Any:
-        return await self._tx_run(
+        return await self._calls.run(
             CallName.SIGNAL,
-            build_signal_in_caller_call(self._database, run, payload, match_key=match_key, dedup_key=dedup_key),
+            build_signal_in_caller_call(self._calls.database, run, payload, match_key=match_key, dedup_key=dedup_key),
             NotSignaled,
             _decoder(decode_signal_in_caller_reply, run, payload),
         )
@@ -901,30 +926,13 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
-        return await self._tx_run(
+        return await self._calls.run(
             CallName.SIGNAL_OR_START,
             build_signal_or_start_in_caller_call(
-                self._database, workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key
+                self._calls.database, workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key
             ),
             NotSignaledOrStarted,
             _decoder(decode_signal_or_start_in_caller_reply, workflow, payload),
-        )
-
-    @overload
-    async def rerun[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str) -> TxTaskRerunOutcome[TaskRunRef[In, T, E]]: ...
-
-    @overload
-    async def rerun[In, T, E](self, source: DurableRunRef[In, T, E], *, reason: str) -> TxWorkflowRerunOutcome[DurableRunRef[In, T, E]]: ...
-
-    @overload
-    async def rerun[In, T](self, source: GraphRunRef[In, T], *, reason: str) -> TxWorkflowRerunOutcome[GraphRunRef[In, T]]: ...
-
-    async def rerun(self, source: Any, *, reason: str) -> Any:
-        return await self._tx_run(
-            CallName.RERUN,
-            build_rerun_in_caller_call(self._database, source, reason=reason, key=None),
-            NotRerun,
-            _decoder(decode_rerun_in_caller_reply, source, keyed=False),
         )
 
     @overload
@@ -937,29 +945,49 @@ class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
     async def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once) -> TxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
 
     async def rerun_keyed(self, source: Any, *, reason: str, key: Once) -> Any:
-        return await self._tx_run(
+        return await self._calls.run(
             CallName.RERUN,
-            build_rerun_in_caller_call(self._database, source, reason=reason, key=key),
+            build_rerun_in_caller_call(self._calls.database, source, reason=reason, key=key),
             NotRerun,
             _decoder(decode_rerun_in_caller_reply, source, keyed=True),
         )
 
 
 @final
-class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
+class AsyncCallerTransaction[C: AsyncDbConnection = AsyncDbConnection]:
 
-    """Calls written in an open caller transaction on a separate app database. Every call writes one outbox row and is
-    held (`...Held`); horsies applies it on the horsies database after the commit."""
+    """An open caller transaction on the horsies database. Its two objects say when a call takes effect: `now` writes the
+    call in the transaction, and `after_commit` holds the call, which horsies applies after the commit. A failed call
+    leaves the transaction able only to roll back; the commit of the caller decides, so there is no `Maybe...`. Usable as
+    an async context manager; it never commits or rolls back."""
 
 
-    __slots__ = ('_inner',)
+    __slots__ = ('_conn', '_now', '_after_commit')
 
-    def __init__(self, core_client: _core.CoreClient, connection: C, *, database: str) -> None:
-        self._inner = AsyncCallerTransaction(core_client, connection, database=database)
+    def __init__(self, core_client: _core.CoreClient | None, connection: C, *, step_tx: StepWork | None = None) -> None:
+        calls = _AsyncTransactionCalls(core_client, connection, database=None, step_tx=step_tx)
+        self._conn = connection
+        self._now = AsyncCallsNow(calls)
+        self._after_commit = AsyncCallsAfterCommit(calls)
+
+    @staticmethod
+    def _for_database_step(conn: AsyncStepConnection, step_tx: StepWork) -> AsyncCallerTransaction[Any]:
+        return AsyncCallerTransaction(None, conn, step_tx=step_tx)
 
     @property
     def connection(self) -> C:
-        return self._inner.connection
+        """The driver connection, for the SQL of the application in this transaction."""
+        return self._conn
+
+    @property
+    def now(self) -> AsyncCallsNow:
+        """The calls that are written in this transaction: `send`, `send_batch` and `rerun`."""
+        return self._now
+
+    @property
+    def after_commit(self) -> AsyncCallsAfterCommit:
+        """The calls that horsies applies after this transaction commits: every keyed call, start and signal."""
+        return self._after_commit
 
     async def __aenter__(self) -> Self:
         return self
@@ -967,17 +995,51 @@ class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
     async def __aexit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
         _ = (kind, error, trace)
 
+
+@final
+class AsyncOutboxCallsAfterCommit:
+
+    """`tx.after_commit` of a transaction on an app database: every call writes one outbox row and is held (`...Held`).
+    horsies applies it on the horsies database after the commit. The apply can refuse the call:
+    `app.call_answer(held.call)` reads its answer."""
+
+
+    __slots__ = ('_calls',)
+
+    def __init__(self, calls: _AsyncTransactionCalls) -> None:
+        self._calls = calls
+
     async def send[In, T, E](self, task: Task[In, T, E], input: In, *, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> OutboxSendOutcome[TaskRunRef[In, T, E]]:
-        return cast("Any", await self._inner.send(task, input, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue))
+        return await self._calls.run(
+            CallName.SEND,
+            build_send_in_caller_call(self._calls.database, task, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            NotSent,
+            _decoder(decode_send_in_caller_reply, task, keyed=False),
+        )
 
     async def send_keyed[In, T, E](self, task: Task[In, T, E], input: In, *, key: Once, deadline: Deadline | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None, queue: Queue | None=None) -> OutboxSendKeyedOutcome[TaskRunRef[In, T, E]]:
-        return cast("Any", await self._inner.send_keyed(task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue))
+        return await self._calls.run(
+            CallName.SEND,
+            build_send_in_caller_call(self._calls.database, task, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention, queue=queue),
+            NotSent,
+            _decoder(decode_send_in_caller_reply, task, keyed=True),
+        )
 
     async def send_batch[In, T, E](self, task: Task[In, T, E], items: Sequence[SendItem[In]]) -> OutboxSendBatchOutcome[TaskRunRef[In, T, E]]:
-        return cast("Any", await self._inner.send_batch(task, items))
+        return await self._calls.run(
+            CallName.SEND_BATCH,
+            build_send_batch_in_caller_call(self._calls.database, task, items),
+            NotSent,
+            _decoder(decode_send_batch_in_caller_reply, task, keyed=False),
+        )
 
     async def send_batch_keyed[In, T, E](self, task: Task[In, T, E], items: Sequence[KeyedSendItem[In]]) -> OutboxSendBatchKeyedOutcome[TaskRunRef[In, T, E]]:
-        return cast("Any", await self._inner.send_batch_keyed(task, items))
+        return await self._calls.run(
+            CallName.SEND_BATCH,
+            build_send_batch_in_caller_call(self._calls.database, task, items),
+            NotSent,
+            _decoder(decode_send_batch_in_caller_reply, task, keyed=True),
+        )
 
     @overload
     async def start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxStartOutcome[DurableRunRef[In, T, E]]: ...
@@ -995,9 +1057,12 @@ class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
-        return cast("Any", await self._inner.start(
-            workflow, input, deadline=deadline, delay=delay, priority=priority, retention=retention
-        ))
+        return await self._calls.run(
+            CallName.START,
+            build_start_in_caller_call(self._calls.database, workflow, input, key=None, deadline=deadline, delay=delay, priority=priority, retention=retention),
+            NotStarted,
+            _decoder(decode_start_in_caller_reply, workflow, keyed=False),
+        )
 
     @overload
     async def start_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, *, key: Once, deadline: timedelta | None=None, delay: timedelta | datetime | None=None, priority: int | None=None, retention: Retention | None=None) -> OutboxStartKeyedOutcome[DurableRunRef[In, T, E]]: ...
@@ -1010,15 +1075,17 @@ class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
         workflow: WorkflowDefinition,
         input: Any,
         *,
-        key: Once,
-        deadline: timedelta | None = None,
+        key: Once, deadline: timedelta | None = None,
         delay: timedelta | datetime | None = None,
         priority: int | None = None,
         retention: Retention | None = None,
     ) -> Any:
-        return cast("Any", await self._inner.start_keyed(
-            workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention
-        ))
+        return await self._calls.run(
+            CallName.START,
+            build_start_in_caller_call(self._calls.database, workflow, input, key=key, deadline=deadline, delay=delay, priority=priority, retention=retention),
+            NotStarted,
+            _decoder(decode_start_in_caller_reply, workflow, keyed=True),
+        )
 
     @overload
     async def start_batch[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[StartItem[In]]) -> OutboxStartBatchOutcome[DurableRunRef[In, T, E]]: ...
@@ -1027,7 +1094,12 @@ class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
     async def start_batch[In, T](self, workflow: Graph[In, T], items: Sequence[StartItem[In]]) -> OutboxStartBatchOutcome[GraphRunRef[In, T]]: ...
 
     async def start_batch(self, workflow: WorkflowDefinition, items: Sequence[StartItem[Any]]) -> Any:
-        return cast("Any", await self._inner.start_batch(workflow, items))
+        return await self._calls.run(
+            CallName.START_BATCH,
+            build_start_batch_in_caller_call(self._calls.database, workflow, items),
+            NotStarted,
+            _decoder(decode_start_batch_in_caller_reply, workflow, keyed=False),
+        )
 
     @overload
     async def start_batch_keyed[In, T, E](self, workflow: DurableFunction[In, T, E], items: Sequence[KeyedStartItem[In]]) -> OutboxStartBatchKeyedOutcome[DurableRunRef[In, T, E]]: ...
@@ -1036,7 +1108,12 @@ class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
     async def start_batch_keyed[In, T](self, workflow: Graph[In, T], items: Sequence[KeyedStartItem[In]]) -> OutboxStartBatchKeyedOutcome[GraphRunRef[In, T]]: ...
 
     async def start_batch_keyed(self, workflow: WorkflowDefinition, items: Sequence[KeyedStartItem[Any]]) -> Any:
-        return cast("Any", await self._inner.start_batch_keyed(workflow, items))
+        return await self._calls.run(
+            CallName.START_BATCH,
+            build_start_batch_in_caller_call(self._calls.database, workflow, items),
+            NotStarted,
+            _decoder(decode_start_batch_in_caller_reply, workflow, keyed=True),
+        )
 
     @overload
     async def signal(self, run: AnyWorkflowRunRef, payload: Signal[Never], *, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOutcome[SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
@@ -1047,7 +1124,12 @@ class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
     async def signal(
         self, run: Any, payload: Any, *, match_key: str | None = None, dedup_key: str | None = None
     ) -> Any:
-        return cast("Any", await self._inner.signal(run, payload, match_key=match_key, dedup_key=dedup_key))
+        return await self._calls.run(
+            CallName.SIGNAL,
+            build_signal_in_caller_call(self._calls.database, run, payload, match_key=match_key, dedup_key=dedup_key),
+            NotSignaled,
+            _decoder(decode_signal_in_caller_reply, run, payload),
+        )
 
     @overload
     async def signal_or_start[In, T, E](self, workflow: DurableFunction[In, T, E], input: In, payload: Signal[Never], *, key: Once, match_key: str | None=None, dedup_key: str | None=None) -> OutboxSignalOrStartOutcome[DurableRunRef[In, T, E], SignalSent]: ...  # pyright: ignore[reportOverlappingOverload] SAFETY: a `Signal[Never]` payload also fits the overload of `Signal[R]` with `R = Never`; the overload for `Signal[Never]` comes first and gives the outcome without a reply, which is the declared contract
@@ -1068,9 +1150,14 @@ class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
         match_key: str | None = None,
         dedup_key: str | None = None,
     ) -> Any:
-        return cast("Any", await self._inner.signal_or_start(
-            workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key
-        ))
+        return await self._calls.run(
+            CallName.SIGNAL_OR_START,
+            build_signal_or_start_in_caller_call(
+                self._calls.database, workflow, input, payload, key=key, match_key=match_key, dedup_key=dedup_key
+            ),
+            NotSignaledOrStarted,
+            _decoder(decode_signal_or_start_in_caller_reply, workflow, payload),
+        )
 
     @overload
     async def rerun[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str) -> OutboxRerunOutcome[TaskRunRef[In, T, E]]: ...
@@ -1082,7 +1169,12 @@ class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
     async def rerun[In, T](self, source: GraphRunRef[In, T], *, reason: str) -> OutboxRerunOutcome[GraphRunRef[In, T]]: ...
 
     async def rerun(self, source: Any, *, reason: str) -> Any:
-        return cast("Any", await self._inner.rerun(source, reason=reason))
+        return await self._calls.run(
+            CallName.RERUN,
+            build_rerun_in_caller_call(self._calls.database, source, reason=reason, key=None),
+            NotRerun,
+            _decoder(decode_rerun_in_caller_reply, source, keyed=False),
+        )
 
     @overload
     async def rerun_keyed[In, T, E](self, source: TaskRunRef[In, T, E], *, reason: str, key: Once) -> OutboxRerunKeyedOutcome[TaskRunRef[In, T, E]]: ...
@@ -1094,7 +1186,41 @@ class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
     async def rerun_keyed[In, T](self, source: GraphRunRef[In, T], *, reason: str, key: Once) -> OutboxRerunKeyedOutcome[GraphRunRef[In, T]]: ...
 
     async def rerun_keyed(self, source: Any, *, reason: str, key: Once) -> Any:
-        return cast("Any", await self._inner.rerun_keyed(source, reason=reason, key=key))
+        return await self._calls.run(
+            CallName.RERUN,
+            build_rerun_in_caller_call(self._calls.database, source, reason=reason, key=key),
+            NotRerun,
+            _decoder(decode_rerun_in_caller_reply, source, keyed=True),
+        )
+
+
+@final
+class AsyncOutboxTransaction[C: AsyncDbConnection = AsyncDbConnection]:
+
+    """An open caller transaction on a separate app database. It has only `after_commit`: no call can be a part of the
+    commit of another database. Usable as an async context manager; it never commits or rolls back."""
+
+
+    __slots__ = ('_conn', '_after_commit')
+
+    def __init__(self, core_client: _core.CoreClient, connection: C, *, database: str) -> None:
+        self._conn = connection
+        self._after_commit = AsyncOutboxCallsAfterCommit(_AsyncTransactionCalls(core_client, connection, database=database))
+
+    @property
+    def connection(self) -> C:
+        return self._conn
+
+    @property
+    def after_commit(self) -> AsyncOutboxCallsAfterCommit:
+        """The calls that horsies applies after this transaction commits."""
+        return self._after_commit
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, kind: type[BaseException] | None, error: BaseException | None, trace: TracebackType | None) -> None:
+        _ = (kind, error, trace)
 
 
 @final
@@ -1938,7 +2064,7 @@ class AsyncHorsies(AsyncNoWaitApp):
         from horsies._app_calls import AsyncCallerTransaction, AsyncOutboxTransaction
 
         if database is None:
-            return AsyncCallerTransaction(self._core, connection, database=None)
+            return AsyncCallerTransaction(self._core, connection)
         return AsyncOutboxTransaction(self._core, connection, database=database)
 
     @overload
@@ -2342,4 +2468,6 @@ def _track_failed_outcomes(app_class: type, prefix: str = '') -> None:
 
 _track_failed_outcomes(AsyncNoWaitApp)
 # The transaction of a database step is given to a body too; outside a body there is no ledger.
-_track_failed_outcomes(AsyncCallerTransaction, 'tx.')
+_track_failed_outcomes(AsyncCallsNow, 'tx.now.')
+_track_failed_outcomes(AsyncCallsAfterCommit, 'tx.after_commit.')
+_track_failed_outcomes(AsyncOutboxCallsAfterCommit, 'tx.after_commit.')

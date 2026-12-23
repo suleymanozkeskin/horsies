@@ -365,21 +365,21 @@ async def test_a_misfit_caller_transaction_call_is_refused_and_writes_nothing(da
         async with await psycopg.AsyncConnection.connect(database_url) as conn:
             async with conn.transaction():
                 tx = runtime.app.transaction(conn)
-                sent = await tx.send(task, bad)
+                sent = await tx.now.send(task, bad)
                 assert isinstance(sent, horsies.NotSent), sent
                 assert isinstance(sent.reason, horsies.InvalidCall), sent.reason
                 assert sent.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, sent.reason
-                started_bad = await tx.start(flow, bad)
+                started_bad = await tx.after_commit.start(flow, bad)
                 assert isinstance(started_bad, horsies.NotStarted), started_bad
                 assert isinstance(started_bad.reason, horsies.InvalidCall), started_bad.reason
                 assert started_bad.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, started_bad.reason
-                sent_batch = await tx.send_batch(task, (horsies.SendItem(bad),))
+                sent_batch = await tx.now.send_batch(task, (horsies.SendItem(bad),))
                 assert isinstance(sent_batch, horsies.NotSent), sent_batch
                 _assert_first_item_refused(sent_batch.reason)
-                started_batch = await tx.start_batch(flow, (horsies.StartItem(bad),))
+                started_batch = await tx.after_commit.start_batch(flow, (horsies.StartItem(bad),))
                 assert isinstance(started_batch, horsies.NotStarted), started_batch
                 _assert_first_item_refused(started_batch.reason)
-                signaled = await tx.signal(started.run, _bad_signal())
+                signaled = await tx.after_commit.signal(started.run, _bad_signal())
                 assert isinstance(signaled, horsies.NotSignaled), signaled
                 assert isinstance(signaled.reason, horsies.InvalidCall), signaled.reason
                 assert signaled.reason.code is horsies.InvalidCallCode.PAYLOAD_REFUSED, signaled.reason
@@ -402,15 +402,15 @@ async def test_a_misfit_outbox_call_is_refused_and_writes_nothing(database_url: 
         async with await psycopg.AsyncConnection.connect(database_url) as conn:
             async with conn.transaction():
                 tx = runtime.app.transaction(conn, database='app')
-                sent = await tx.send(task, bad)
+                sent = await tx.after_commit.send(task, bad)
                 assert isinstance(sent, horsies.NotSent), sent
                 assert isinstance(sent.reason, horsies.InvalidCall), sent.reason
                 assert sent.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, sent.reason
-                started_bad = await tx.start(flow, bad)
+                started_bad = await tx.after_commit.start(flow, bad)
                 assert isinstance(started_bad, horsies.NotStarted), started_bad
                 assert isinstance(started_bad.reason, horsies.InvalidCall), started_bad.reason
                 assert started_bad.reason.code is horsies.InvalidCallCode.INPUT_REFUSED, started_bad.reason
-                signaled = await tx.signal(started.run, _bad_signal())
+                signaled = await tx.after_commit.signal(started.run, _bad_signal())
                 assert isinstance(signaled, horsies.NotSignaled), signaled
                 assert isinstance(signaled.reason, horsies.InvalidCall), signaled.reason
                 assert signaled.reason.code is horsies.InvalidCallCode.PAYLOAD_REFUSED, signaled.reason

@@ -1396,7 +1396,7 @@ class DurableFunctionDecorator:
 @final
 class DatabaseStepTask[In, T, E](AnyTask):
     """A task whose body runs inside the step transaction of a durable function (`ctx.run_database_step`); its body
-    takes that transaction: `tx.connection` for SQL, and the calls of a caller transaction.
+    takes that transaction: `tx.connection` for SQL, and the calls of `tx.now` and `tx.after_commit`.
     """
 
     __slots__ = (
