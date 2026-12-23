@@ -56,7 +56,7 @@ impl CheckProblemCode {
     /// The kind of place that a problem of this code points to. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 159 codes of the closed catalog"
+        reason = "one arm for each of the 161 codes of the closed catalog"
     )]
     pub const fn location_kind(self) -> LocationKind {
         use CheckProblemCode as C;
@@ -74,6 +74,8 @@ impl CheckProblemCode {
             | C::SinkNodeNotInEndJoin
             | C::OutputNodeNotRequiredByEndJoin
             | C::GraphSignalWaitOfEndRequest
+            | C::SignalMatchKeyMissing
+            | C::SignalMatchKeyNotTaken
             | C::SleepLongerThanDeadline
             | C::NodeDefinitionNotInDefinitions
             | C::GraphNestsItselfWithoutWaitsFor
@@ -227,7 +229,7 @@ impl CheckProblemCode {
     /// The origin of this code. Pure.
     #[expect(
         clippy::too_many_lines,
-        reason = "one arm for each of the 159 codes of the closed catalog"
+        reason = "one arm for each of the 161 codes of the closed catalog"
     )]
     pub const fn origin(self) -> CheckOrigin {
         match self {
@@ -245,6 +247,8 @@ impl CheckProblemCode {
             CheckProblemCode::LimitedWorkflowWithoutDeadline => CheckOrigin::CoreStatic,
             CheckProblemCode::SignalNameReserved => CheckOrigin::CoreStatic,
             CheckProblemCode::GraphSignalWaitOfEndRequest => CheckOrigin::CoreStatic,
+            CheckProblemCode::SignalMatchKeyMissing => CheckOrigin::CoreStatic,
+            CheckProblemCode::SignalMatchKeyNotTaken => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeTextInvalid => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeRepeated => CheckOrigin::CoreStatic,
             CheckProblemCode::ErrorCodeReserved => CheckOrigin::CoreStatic,

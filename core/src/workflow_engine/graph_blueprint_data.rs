@@ -62,11 +62,11 @@ use crate::workflow_engine::graph_runtime::{
     GraphNodeSpec, GraphSignalWaitNodeSpec, GraphSleepNodeSpec, GraphTaskNodeSpec,
     GraphTimerTarget,
 };
-use crate::workflow_engine::signals::signal_match_key_digest;
+use crate::workflow_engine::signals::{signal_match_key_digest, MatchKeyRule};
 use crate::workflow_engine::start::ChildRunDeadline;
 
 /// The one graph blueprint data version this core reads.
-pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 4;
+pub const GRAPH_BLUEPRINT_DATA_VERSION: u32 = 5;
 
 /// The longest text of graph blueprint data that the parse reads: 64 MiB.
 /// Reason: the parse buffers the text, and a host answer is the one input of
@@ -297,13 +297,39 @@ enum ParentEndData {
 #[serde(deny_unknown_fields)]
 struct SignalWaitData {
     signal_name: String,
-    /// The match key text that the wait takes, or `null` for a wait that takes
-    /// a signal of any key. The core digests the text.
-    #[serde(deserialize_with = "present")]
-    match_key: Option<String>,
+    match_key: MatchKeyData,
     until: TimerData,
     #[serde(deserialize_with = "present")]
     publish_as: Option<String>,
+}
+
+/// The match key of a signal wait, beside what the declaration of its signal
+/// says of a match key. The validation of the graph compares the two.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MatchKeyData {
+    declared: MatchKeyRuleData,
+    /// The text of the key, or `null` for a wait with none. The core digests
+    /// the text.
+    #[serde(deserialize_with = "present")]
+    key: Option<String>,
+}
+
+/// Whether the sends and the waits of a signal give a match key.
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum MatchKeyRuleData {
+    NotTaken,
+    Required,
+}
+
+impl MatchKeyRuleData {
+    fn into_rule(self) -> MatchKeyRule {
+        match self {
+            Self::NotTaken => MatchKeyRule::NotTaken,
+            Self::Required => MatchKeyRule::Required,
+        }
+    }
 }
 
 /// When a sleep or a signal wait ends.
@@ -557,7 +583,8 @@ impl BodyData {
             }),
             Self::SignalWait(wait) => GraphNodeKind::SignalWait(GraphSignalWaitNodeSpec {
                 signal_name: wait.signal_name,
-                match_key_digest: wait.match_key.as_deref().map(signal_match_key_digest),
+                match_key_rule: wait.match_key.declared.into_rule(),
+                match_key_digest: wait.match_key.key.as_deref().map(signal_match_key_digest),
                 until: wait.until.into_target(),
                 publish_as: wait.publish_as,
             }),

@@ -126,6 +126,16 @@ pub enum CheckProblemCode {
         remedy = "Wait for a declared signal in the graph; accept end requests in a durable function instead."
     )]
     GraphSignalWaitOfEndRequest,
+    /// The check problem `SIGNAL_MATCH_KEY_MISSING`.
+    #[code_catalog(
+        remedy = "Give the signal wait a match key: the declaration of the signal requires one."
+    )]
+    SignalMatchKeyMissing,
+    /// The check problem `SIGNAL_MATCH_KEY_NOT_TAKEN`.
+    #[code_catalog(
+        remedy = "Remove the match key of the signal wait, or declare that the signal requires a match key."
+    )]
+    SignalMatchKeyNotTaken,
     /// The check problem `ERROR_CODE_TEXT_INVALID`.
     #[code_catalog(
         remedy = "Change the error code to the allowed form; the detail states the rule it breaks."

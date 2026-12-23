@@ -372,7 +372,7 @@ async fn call_all_seven(
                 "expected_workflow_name": "dur.child",
                 "signal_name": "approval",
                 "payload": payload,
-                "match_key": {"kind": "no_key"},
+                "match_key": {"declared": "NOT_TAKEN", "key": null},
                 "dedup": {"kind": "by_request_id"},
                 "request_id": mint_task_id().expect("mint request id"),
             }))

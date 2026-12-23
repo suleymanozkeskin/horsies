@@ -188,7 +188,8 @@ pub use crate::workflow_engine::quarantine::{
 };
 pub use crate::workflow_engine::signals::{
     signal_match_key_digest, EndRequestAnswer, EndRequestRefusal, EndRequested, EndRunCancelled,
-    SignalDedup, SignalDelivery, SignalMatchKey, SignalOrStartAnswer, SignalOrStartRefusal,
-    SignalRefusal, SignalSendAnswer, SignalSendRequest, SignalTargetKnowledge,
+    MatchKeyRule, SignalDedup, SignalDelivery, SignalMatchKey, SignalOrStartAnswer,
+    SignalOrStartRefusal, SignalRefusal, SignalSendAnswer, SignalSendRequest,
+    SignalTargetKnowledge,
 };
 pub use crate::workflow_engine::start::{WorkflowStartItem, WorkflowStartTrace};

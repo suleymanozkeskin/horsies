@@ -1293,7 +1293,7 @@ impl DeployCode {
 impl_str_code_boilerplate!(DeployCode, "DeployCode");
 
 // ---------------------------------------------------------------------------
-// 8. InvalidCallCode (50 variants)
+// 8. InvalidCallCode (52 variants)
 // ---------------------------------------------------------------------------
 
 /// Causes of an invalid call rejected at the client boundary.
@@ -1350,10 +1350,12 @@ pub enum InvalidCallCode {
     InputNotJson,
     IdGenerationFailed,
     TextHasNul,
+    SignalMatchKeyMissing,
+    SignalMatchKeyNotTaken,
 }
 
 impl InvalidCallCode {
-    pub const ALL: [Self; 50] = [
+    pub const ALL: [Self; 52] = [
         Self::InputRefused,
         Self::PayloadRefused,
         Self::ValueTooLarge,
@@ -1404,6 +1406,8 @@ impl InvalidCallCode {
         Self::InputNotJson,
         Self::IdGenerationFailed,
         Self::TextHasNul,
+        Self::SignalMatchKeyMissing,
+        Self::SignalMatchKeyNotTaken,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -1458,6 +1462,8 @@ impl InvalidCallCode {
             Self::InputNotJson => "INPUT_NOT_JSON",
             Self::IdGenerationFailed => "ID_GENERATION_FAILED",
             Self::TextHasNul => "TEXT_HAS_NUL",
+            Self::SignalMatchKeyMissing => "SIGNAL_MATCH_KEY_MISSING",
+            Self::SignalMatchKeyNotTaken => "SIGNAL_MATCH_KEY_NOT_TAKEN",
         }
     }
 
@@ -1513,6 +1519,8 @@ impl InvalidCallCode {
             "INPUT_NOT_JSON" => Some(Self::InputNotJson),
             "ID_GENERATION_FAILED" => Some(Self::IdGenerationFailed),
             "TEXT_HAS_NUL" => Some(Self::TextHasNul),
+            "SIGNAL_MATCH_KEY_MISSING" => Some(Self::SignalMatchKeyMissing),
+            "SIGNAL_MATCH_KEY_NOT_TAKEN" => Some(Self::SignalMatchKeyNotTaken),
             _ => None,
         }
     }
@@ -3543,7 +3551,7 @@ mod tests {
         assert_eq!(QuarantineReason::ALL.len(), 18);
         assert_eq!(TransientCode::ALL.len(), 30);
         assert_eq!(DeployCode::ALL.len(), 72);
-        assert_eq!(InvalidCallCode::ALL.len(), 50);
+        assert_eq!(InvalidCallCode::ALL.len(), 52);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
         assert_eq!(TaskRunStateCode::ALL.len(), 6);

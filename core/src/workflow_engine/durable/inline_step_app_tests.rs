@@ -426,7 +426,7 @@ fn signal_or_start_args() -> Value {
 }
 
 fn approval(payload: &Value) -> Value {
-    json!({ "name": "approval", "payload": payload, "match_key": null, "dedup_key": null })
+    json!({ "name": "approval", "payload": payload, "match_key": { "declared": "NOT_TAKEN", "key": null }, "dedup_key": null })
 }
 
 /// The calls that create a run, each with its arguments and its value bytes.

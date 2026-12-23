@@ -313,6 +313,9 @@ impl GraphValidationProblem {
                 "{} waits for a signal, and the name of the signal is empty",
                 node(step_seq)
             ),
+            Self::SignalWaitMatchKeyRefused { step_seq, refused } => {
+                format!("{} waits for a signal: {refused}", node(step_seq))
+            }
             Self::RunLimitFieldIsNodeReference { step_seq, field } => format!(
                 "the run limit of {} takes its key from {}, and another node gives that field",
                 node(step_seq),
