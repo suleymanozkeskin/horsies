@@ -153,18 +153,18 @@ before you upgrade a 0.8 deployment.
   moves a delay in both directions; the jitter of 0.8.2 added up to 25%. A
   policy with different intervals has no 0.9.0 form. Migration:
   `max_retries=3` becomes `max_attempts=4`.
-- **A stop comes as a request first.** At a cancel, at a drain, and at the
-  timeout of a shared task, a body gets a stop request and runs on. When
-  `cancel_grace` (5 s by default) has passed after a cancel, horsies cancels
-  a shared async body, and kills the child process of an `ISOLATED` task.
+- **A stop comes as a request first.** At a cancel, at a drain, and at its
+  timeout, a body gets a stop request and runs on. When `cancel_grace` (5 s
+  by default) has passed after a cancel or the timeout, horsies cancels a
+  shared async body, and kills the child process of an `ISOLATED` task.
   JavaScript cannot stop a running function: a shared async body in
   TypeScript that goes on keeps its seat until it settles, or until the
-  worker replaces its child process.
-  The timeout of a shared async task has the same grace. 0.8.2 cancelled a
-  shared async body at once, and killed an `ISOLATED` task after a cancel only
-  when the task declared `cancel_grace_ms`. The timeout of an `ISOLATED` task
-  kills its child process at once, as before. A grace has no upper bound;
-  0.8.2 took 100 to 10,000 ms.
+  worker replaces its child process. 0.8.2 cancelled a shared async body at
+  once, and killed an `ISOLATED` task after a cancel only when the task
+  declared `cancel_grace_ms`. At its timeout, 0.8.2 killed the child process
+  of an `ISOLATED` task at once. So such a task can now run up to
+  `cancel_grace` longer than its timeout; with `LEAVE_TO_BODY` it is 5 s. A
+  grace has no upper bound; 0.8.2 took 100 to 10,000 ms.
   Migration: to keep the cooperative cancel of an `ISOLATED` task, set
   `on_stop_request` to `LEAVE_TO_BODY` and read the stop request in the body.
 - **Python: an `ISOLATED` `async def` task waits for its calls in a thread.**
