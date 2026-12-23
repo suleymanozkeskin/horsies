@@ -319,7 +319,7 @@ async fn a_run_limit_of_less_than_one_place_is_refused() {
         let limit = RunLimitDeclaration {
             name: "wf.limit".to_owned(),
             initial_max_open: places,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Refuse,
             key_field: None,
             scope: RunLimitScope::WholeLimit,

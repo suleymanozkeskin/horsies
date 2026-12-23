@@ -298,11 +298,11 @@ pub(crate) use crate::worker::runner_beats::{
 // The registration input of the worker entry (`AppDefinitions`).
 pub(crate) use crate::broker::registries::{
     ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline,
-    HookTargetSpec, RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
-    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SegmentStepLimit,
-    SegmentStepLimitOutOfRange, SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec,
-    TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline,
-    WorkflowVersionBody, WorkflowVersionDeclaration,
+    HookTargetSpec, PlaceReuse, PlaceReuseStart, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
+    ScheduleTargetSpec, SegmentStepLimit, SegmentStepLimitOutOfRange, SignalDeclaration,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration,
+    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
 };
 pub(crate) use crate::worker::probation::{
     classify_child_exit, encode_incident_suspects, needs_fresh_isolated_process,

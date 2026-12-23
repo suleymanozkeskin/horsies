@@ -28,6 +28,7 @@ import {
   Queue,
   Retention,
   Retry,
+  PlaceReuseDelay,
   RunLimit,
   Schedule,
   SchedulePattern,
@@ -146,7 +147,7 @@ describe("definition constructors and SchedulePattern.fireTimes", () => {
     const limit = RunLimit("api_limit", {
       initialMaxOpen: 5,
       whenFull: "WAIT",
-      placeReuseDelay: Duration.seconds(1),
+      placeReuseDelay: PlaceReuseDelay.fromTake(Duration.seconds(1)),
     });
 
     assert.equal(limit.name, "api_limit");
@@ -712,7 +713,7 @@ describe("check(definitions) static verification", () => {
     const zeroReuseLimit = RunLimit("zero_reuse_limit", {
       initialMaxOpen: 2,
       whenFull: "REFUSE",
-      placeReuseDelay: Duration.milliseconds(0),
+      placeReuseDelay: PlaceReuseDelay.fromTake(Duration.milliseconds(0)),
     });
 
     const limitedTask = defineTask({

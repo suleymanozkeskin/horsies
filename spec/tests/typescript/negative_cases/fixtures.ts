@@ -18,6 +18,7 @@ import {
   Queue,
   Retention,
   Retry,
+  PlaceReuseDelay,
   RunLimit,
 } from "horsies";
 
@@ -57,7 +58,7 @@ export const PER_TENANT = RunLimit("per_tenant", { initialMaxOpen: 1, whenFull: 
 export const PER_TENANT_WAIT = RunLimit("per_tenant_wait", {
   initialMaxOpen: 2,
   whenFull: "WAIT",
-  placeReuseDelay: Duration.minutes(1),
+  placeReuseDelay: PlaceReuseDelay.fromTake(Duration.minutes(1)),
 });
 
 /** The types of `charge`, for the input schema of a hook or a node of another definition. */

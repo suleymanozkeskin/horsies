@@ -425,16 +425,25 @@ pub enum WhenFull {
     Refuse,
 }
 
+/// When a place of a run limit may be taken again, beyond the end of its holder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PlaceReuseDelay {
+    /// The least time from one take of the place to the next, a rate. A run longer than the delay is followed at once.
+    FromTake(Duration),
+    /// The least time from the end of a run to the next take, a gap, also after a crash or a timeout.
+    FromEnd(Duration),
+}
+
 /// A bound on the open runs that name this limit. `initial_max_open` (1 to 10,000) is the first value only; the
-/// live value is in the database. A place taken at time t is free again at the run's end, and not before
-/// t + `place_reuse_delay` when set. A workflow with a `WhenFull::Wait` limit declares a finite deadline
+/// live value is in the database. A place is free again at the run's end, and not before its
+/// `place_reuse_delay` passed when set. A workflow with a `WhenFull::Wait` limit declares a finite deadline
 /// (`LimitedWorkflowWithoutDeadline`).
 #[derive(Debug, Clone, Copy)]
 pub struct RunLimit {
     name: &'static str,
     initial_max_open: u32,
     when_full: WhenFull,
-    place_reuse_delay: Option<Duration>,
+    place_reuse_delay: Option<PlaceReuseDelay>,
 }
 
 impl RunLimit {
@@ -446,8 +455,8 @@ impl RunLimit {
             place_reuse_delay: None,
         }
     }
-    /// A place is free again no earlier than this length after it was taken (above 0, whole microseconds).
-    pub const fn place_reuse_delay(self, delay: Duration) -> RunLimit {
+    /// A place is free again no earlier than this delay (above 0, whole microseconds).
+    pub const fn place_reuse_delay(self, delay: PlaceReuseDelay) -> RunLimit {
         RunLimit {
             place_reuse_delay: Some(delay),
             ..self

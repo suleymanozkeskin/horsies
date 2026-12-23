@@ -1930,7 +1930,7 @@ mod tests {
             run_limits: vec![RunLimitDeclaration {
                 name: "wu.wait_one".to_owned(),
                 initial_max_open: 1,
-                place_reuse_after: None,
+                place_reuse: None,
                 when_full: RunLimitWhenFull::Wait,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,

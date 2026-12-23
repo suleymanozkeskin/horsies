@@ -334,7 +334,7 @@ async fn the_test_runtime_scheduler_decodes_its_stored_input_with_the_app_codec(
     inputs.definitions.run_limits.push(DeclaredRunLimit {
         name: KEYED_LIMIT.to_owned(),
         initial_max_open: 1.into(),
-        place_reuse_after_micros: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: Some("tenant".to_owned()),
         scope: RunLimitScope::InputField,

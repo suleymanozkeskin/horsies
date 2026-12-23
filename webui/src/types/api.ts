@@ -680,11 +680,17 @@ export interface Quarantine {
   detail: string;
 }
 
+/** The time for which a place stays closed: from its take (a rate) or from the end of its run (a gap). */
+export interface PlaceReuse {
+  seconds: number;
+  counts_from: 'TAKE' | 'HOLDER_END';
+}
+
 export interface RunLimit {
   name: string;
   max_open: number;
   when_full: 'WAIT' | 'REFUSE';
-  place_reuse_after_seconds: number | null;
+  place_reuse: PlaceReuse | null;
   /** The input field that keys the limit; `null`: no field keys it. */
   key_field: string | null;
   /** The keys that hold, cool or wait. */

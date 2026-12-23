@@ -629,9 +629,36 @@ class KeyedRunLimit:
 
 
 @final
+class PlaceReuseDelay:
+    """When a place of a run limit may be taken again, beyond the end of its holder. `from_take(delay)`: the least time from
+    one take of the place to the next, a rate; a run longer than the delay is followed at once. `from_end(delay)`: the
+    least time from the end of a run to the next take, a gap, also after a crash or a timeout. `delay` is above 0.
+    """
+
+    __slots__ = ('_delay', '_counts_from')
+    _delay: timedelta
+    _counts_from: Literal['TAKE', 'HOLDER_END']
+
+    @staticmethod
+    def from_take(delay: timedelta) -> PlaceReuseDelay:
+        return PlaceReuseDelay._of(delay, 'TAKE')
+
+    @staticmethod
+    def from_end(delay: timedelta) -> PlaceReuseDelay:
+        return PlaceReuseDelay._of(delay, 'HOLDER_END')
+
+    @staticmethod
+    def _of(delay: timedelta, counts_from: Literal['TAKE', 'HOLDER_END']) -> PlaceReuseDelay:
+        reuse = object.__new__(PlaceReuseDelay)
+        reuse._delay = delay
+        reuse._counts_from = counts_from
+        return reuse
+
+
+@final
 class RunLimit:
     """A bound on the open runs that name this limit (`initial_max_open` 1 to 10,000 seeds the live value). A place is
-    taken until `max(end, taken + place_reuse_delay)`. A delayed or caller-transaction run at a full `REFUSE` limit
+    taken until its run ends, and until its `place_reuse_delay` passed. A delayed or caller-transaction run at a full `REFUSE` limit
     ends `Cancelled(REFUSED_BY_RUN_LIMIT)` when it arrives.
     """
 
@@ -639,7 +666,7 @@ class RunLimit:
     _name: str
     _initial_max_open: int
     _when_full: WhenFull
-    _place_reuse_delay: timedelta | None
+    _place_reuse_delay: PlaceReuseDelay | None
     _site: SourceSite | None
 
     def __init__(
@@ -648,7 +675,7 @@ class RunLimit:
         *,
         initial_max_open: int,
         when_full: WhenFull,
-        place_reuse_delay: timedelta | None = None,
+        place_reuse_delay: PlaceReuseDelay | None = None,
     ) -> None:
         self._name = name
         self._initial_max_open = initial_max_open

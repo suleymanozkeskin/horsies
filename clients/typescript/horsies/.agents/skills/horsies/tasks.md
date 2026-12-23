@@ -191,7 +191,7 @@ const syncAccount = defineTask({
 - A `RunLimit` bounds the open runs under one name. `whenFull: "WAIT"` queues the run in arrival order (bounded by its deadline).
   A workflow with a `WAIT` run limit takes a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
   `"REFUSE"` gives `NOT_SENT` with `RUN_LIMIT_FULL` and writes nothing. `perKey(key, { field })` limits per key of the input. `perCreatingRun()` limits per creating run (the run whose body makes the call). Runs that no run makes (a call of the app, a fire of a schedule, a rerun) count together, as one creating run.
-  `placeReuseDelay` is the least time from the start of one run to the start of the next in the same place. It counts from the take of the place, so it is no pause after the end: a run that takes longer than the delay (a batch of variable length) is followed at once. For a gap from end to start, the body sleeps at its end.
+  `placeReuseDelay` keeps a place closed for a time. `PlaceReuseDelay.fromTake(d)` is a rate, from the start of one run to the start of the next: a run longer than the delay is followed at once. `PlaceReuseDelay.fromEnd(d)` is a gap, from the end of one run to the start of the next, also after a crash or a timeout. Do not sleep in the body for a gap.
 - Change the live bound with `app.limits.setMaxOpen(...)`. See `monitoring.md`.
 
 ## The attempt

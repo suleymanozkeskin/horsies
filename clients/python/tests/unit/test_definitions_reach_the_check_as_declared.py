@@ -697,9 +697,25 @@ async def _hook_task(attempt: horsies.AsyncAttempt, ended: horsies.RunEndHookInp
     return horsies.Ok(None)
 
 
+@pytest.mark.parametrize(
+    ('reuse', 'counts_from'),
+    [
+        pytest.param(horsies.PlaceReuseDelay.from_take(timedelta(seconds=3)), 'TAKE', id='from-take'),
+        pytest.param(horsies.PlaceReuseDelay.from_end(timedelta(seconds=3)), 'HOLDER_END', id='from-end'),
+    ],
+)
+def test_a_reuse_delay_is_declared_with_the_point_from_which_it_counts(
+    reuse: horsies.PlaceReuseDelay, counts_from: str
+) -> None:
+    """Each form of the delay reaches the core with its length and its start."""
+    limit = horsies.RunLimit('rcd_gap', initial_max_open=1, when_full=horsies.WhenFull.WAIT, place_reuse_delay=reuse)
+    (declared,) = _compiled(horsies.Definitions(tasks=(_shared_task('rcd_gap_task', run_limit=limit),)))['run_limits']
+    assert (declared['place_reuse_delay_us'], declared['place_reuse_from']) == (3_000_000, counts_from)
+
+
 def _negative_place_reuse() -> tuple[horsies.Definitions, str, str]:
-    limit = horsies.RunLimit('rcd_reuse', initial_max_open=1, when_full=horsies.WhenFull.WAIT, place_reuse_delay=NEGATIVE)
-    return horsies.Definitions(tasks=(_shared_task('rcd_reuse_task', run_limit=limit),)), 'run limit rcd_reuse', 'place_reuse_after'
+    limit = horsies.RunLimit('rcd_reuse', initial_max_open=1, when_full=horsies.WhenFull.WAIT, place_reuse_delay=horsies.PlaceReuseDelay.from_end(NEGATIVE))
+    return horsies.Definitions(tasks=(_shared_task('rcd_reuse_task', run_limit=limit),)), 'run limit rcd_reuse', 'place_reuse_delay'
 
 
 def _negative_run_deadline() -> tuple[horsies.Definitions, str, str]:

@@ -9,15 +9,15 @@ use horsies::{
     BlockingTaskSpec, CallerConnection, CallerStatementError, CallerTransaction, Cap,
     DatabaseStepSpec, DatabaseStepTask, DurableFunction, DurableFunctionSpec, EndHook, Execution,
     Graph, GraphBuilder, GraphEnd, GraphRunEndHookInput, GraphSpec, HorsiesError, NoError,
-    OnStopRequest, PROCESS_LOSS_CODES, Patch, PublishedValue, Queue, Retention, Retry,
-    RunEndHookInput, RunLimit, RunStop, SendOutcome, Signal, StepEndHookInput, Task, TaskSpec,
-    WhenFull, WorkflowContext, blocking,
+    OnStopRequest, PROCESS_LOSS_CODES, Patch, PlaceReuseDelay, PublishedValue, Queue, Retention,
+    Retry, RunEndHookInput, RunLimit, RunStop, SendOutcome, Signal, StepEndHookInput, Task,
+    TaskSpec, WhenFull, WorkflowContext, blocking,
 };
 use serde::{Deserialize, Serialize};
 
 pub const QUEUE: Queue = Queue::new("work", 1).cap(Cap::AtMost(100));
-pub const LIMIT: RunLimit =
-    RunLimit::new("per_account", 2, WhenFull::Refuse).place_reuse_delay(Duration::from_secs(1));
+pub const LIMIT: RunLimit = RunLimit::new("per_account", 2, WhenFull::Refuse)
+    .place_reuse_delay(PlaceReuseDelay::FromTake(Duration::from_secs(1)));
 pub const PROGRESS: PublishedValue<u8> = PublishedValue::new("progress");
 pub const STAGE: PublishedValue<String> = PublishedValue::new("stage");
 pub const NEW_PRICING: Patch = Patch::new("new_pricing");

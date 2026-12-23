@@ -21,11 +21,11 @@ use super::*;
 use crate::broker::client_family::ClientFamily;
 use crate::broker::registries::{
     test_durable_body, ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration,
-    EndHookDeadline, ExecutionMode, HookTargetSpec, QueueDeclaration, RetentionClassDeclaration,
-    RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
-    RunLimitWhenFull, ScheduleTargetSpec, SignalDeclaration, TaskDeclaration, TaskKind,
-    TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
-    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    EndHookDeadline, ExecutionMode, HookTargetSpec, PlaceReuseStart, QueueDeclaration,
+    RetentionClassDeclaration, RetentionFamily, RetentionKind, RunLimitBinding,
+    RunLimitDeclaration, RunLimitScope, RunLimitWhenFull, ScheduleTargetSpec, SignalDeclaration,
+    TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration,
+    WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
     RESERVED_END_REQUEST_SIGNAL,
 };
 use crate::catalog::BuiltInCode;
@@ -788,7 +788,7 @@ fn limit(name: &str, scope: RunLimitScope) -> RunLimitDeclaration {
     RunLimitDeclaration {
         name: name.to_owned(),
         initial_max_open: 3,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: match scope {
             RunLimitScope::InputField => Some("k".to_owned()),
@@ -3438,6 +3438,22 @@ fn an_inline_step_timeout_above_its_bound_is_one_value_out_of_bound() {
     assert_eq!(codes_of(fixture), vec![CheckProblemCode::ValueOutOfBound]);
 }
 
+/// A run limit whose reuse delay is `delay_micros`.
+fn run_limit_with_reuse_delay(delay_micros: DeclaredNumber) -> DeclaredRunLimit {
+    DeclaredRunLimit {
+        name: "lim".to_owned(),
+        initial_max_open: 2.into(),
+        place_reuse: Some(DeclaredPlaceReuse {
+            delay_micros,
+            counts_from: PlaceReuseStart::Take,
+        }),
+        when_full: RunLimitWhenFull::Refuse,
+        key_field: None,
+        scope: RunLimitScope::WholeLimit,
+        site: DefinitionSite::NotCaptured,
+    }
+}
+
 /// The declared durations of a run limit, a run deadline, an end hook and a
 /// schedule target reach the check wide: zero or below is
 /// `DURATION_NOT_ABOVE_ZERO`, a fraction of a microsecond is
@@ -3447,15 +3463,7 @@ fn an_inline_step_timeout_above_its_bound_is_one_value_out_of_bound() {
 fn every_declared_deadline_length_is_one_problem_of_its_cause() {
     let edits: [(&str, NumberEdit); 4] = [
         ("place reuse", |d, n| {
-            d.run_limits.push(DeclaredRunLimit {
-                name: "lim".to_owned(),
-                initial_max_open: 2.into(),
-                place_reuse_after_micros: Some(n),
-                when_full: RunLimitWhenFull::Refuse,
-                key_field: None,
-                scope: RunLimitScope::WholeLimit,
-                site: DefinitionSite::NotCaptured,
-            });
+            d.run_limits.push(run_limit_with_reuse_delay(n));
         }),
         ("run deadline", |d, n| {
             d.workflow_versions[0].run_deadline = DeclaredRunDeadline::AfterDueMicros(n);
@@ -4114,7 +4122,7 @@ fn a_run_limit_declared_twice_with_two_scopes_is_one_run_limit_name_repeated() {
         let declared = |scope: RunLimitScope, key_field: Option<&str>| DeclaredRunLimit {
             name: "lim".to_owned(),
             initial_max_open: 2.into(),
-            place_reuse_after_micros: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Refuse,
             key_field: key_field.map(str::to_owned),
             scope,
@@ -4364,7 +4372,7 @@ fn a_live_finding_about_a_definition_carries_its_site_and_a_server_finding_names
     defs.run_limits.push(RunLimitDeclaration {
         name: "lim".to_owned(),
         initial_max_open: 3,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,

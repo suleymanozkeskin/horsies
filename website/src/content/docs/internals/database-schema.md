@@ -384,18 +384,19 @@ Indexes:
 
 One declared run limit with its `max_open`. A run limit bounds the open runs for one limit key.
 
-CHECK constraints: 7.
+CHECK constraints: 8.
 
 | Column | Type | Null | Meaning |
 |---|---|---|---|
 | `run_limit_id` | `integer` | no |  |
 | `max_open` | `integer` | no | the most limited runs of one key that hold a place at once |
-| `place_reuse_after` | `interval` | yes | NULL: a place is free again at its holder's end; else at the later of its holder's end and its take plus this length (a rate); a holder that ends before it may use its place leaves the place free from that same time |
+| `place_reuse_after` | `interval` | yes | NULL: a place is free again at its holder's end; else this length after the point that place_reuse_from names, and not before its holder's end; a holder that ends before it may use its place leaves the place free from that same time |
 | `when_full` | `smallint` | no | 1 WAIT, 2 REFUSE |
 | `name` | `text` | no |  |
 | `key_field` | `text` | yes | the top-level input field that keys the limit (a binding of scope 2 reads its value); NULL: no field keys the limit. Part of the limit's definition: a registration that finds another value is refused (RUN_LIMIT_DEFINITION_CONFLICT). A caller of list_runs gives the key value only; the core makes the key digest from this field |
 | `scope` | `smallint` | no | the keying scope of the limit, one for every binding of it: 1 one key for the whole limit, 2 the value of the key field, 3 the creating run. Part of the limit's definition: a registration that finds another value is refused (RUN_LIMIT_DEFINITION_CONFLICT), and so is a binding of another scope. The default is for a row inserted by hand; the registration writes it |
 | `initial_max_open` | `integer` | no | the value of max_open that the first registration wrote: the seed of the limit. Written once and never changed (set_max_open changes max_open only), so every reader of the limit sees the one seed. It has no default: every writer of a row names the seed |
+| `place_reuse_from` | `smallint` | yes | the point from which place_reuse_after counts: 1 the take of the place (a rate), 2 the end of its holder (a gap); NULL exactly when place_reuse_after is |
 
 Indexes:
 

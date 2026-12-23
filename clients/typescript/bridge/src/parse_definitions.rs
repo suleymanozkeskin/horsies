@@ -18,7 +18,7 @@ use horsies_core::check::{
     ClientCheckProblem, DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap,
     DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode,
     DeclaredHookDeadline, DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredOnStopRequest,
-    DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
+    DeclaredPlaceReuse, DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
     DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
     DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
     DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
@@ -26,8 +26,8 @@ use horsies_core::check::{
     RetryCodeDeclaration, ScannedCall, SourceLocation,
 };
 use horsies_core::definitions::{
-    ExecutionMode, RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, WaitTarget,
-    WorkflowForm,
+    ExecutionMode, PlaceReuseStart, RetentionFamily, RunLimitBinding, RunLimitScope,
+    RunLimitWhenFull, WaitTarget, WorkflowForm,
 };
 use serde::Deserialize;
 
@@ -199,10 +199,17 @@ pub struct RetentionClassDto {
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct PlaceReuseDto {
+    pub delay_us: WideNumber,
+    pub counts_from: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RunLimitDto {
     pub name: String,
     pub initial_max_open: WideNumber,
-    pub place_reuse_after_us: Option<WideNumber>,
+    pub place_reuse: Option<PlaceReuseDto>,
     pub when_full: String,
     pub key_field: Option<String>,
     pub scope: String,
@@ -689,11 +696,23 @@ fn convert_run_limit(dto: RunLimitDto) -> Result<DeclaredRunLimit, String> {
     Ok(DeclaredRunLimit {
         name: dto.name,
         initial_max_open: dto.initial_max_open.declared(),
-        place_reuse_after_micros: dto.place_reuse_after_us.map(WideNumber::declared),
+        place_reuse: dto.place_reuse.map(convert_place_reuse).transpose()?,
         when_full,
         key_field: dto.key_field,
         scope,
         site: convert_site(dto.site)?,
+    })
+}
+
+fn convert_place_reuse(dto: PlaceReuseDto) -> Result<DeclaredPlaceReuse, String> {
+    let counts_from = match dto.counts_from.as_str() {
+        "TAKE" => PlaceReuseStart::Take,
+        "HOLDER_END" => PlaceReuseStart::HolderEnd,
+        other => return Err(format!("unknown place reuse start {other:?}")),
+    };
+    Ok(DeclaredPlaceReuse {
+        delay_micros: dto.delay_us.declared(),
+        counts_from,
     })
 }
 

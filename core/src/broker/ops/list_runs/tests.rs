@@ -1119,7 +1119,7 @@ async fn the_children_of_a_run_are_listed_to_the_last_one_across_a_refused_child
     let one_place = RunLimitDeclaration {
         name: "lim.one_child".to_owned(),
         initial_max_open: 1,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Refuse,
         key_field: None,
         scope: RunLimitScope::WholeLimit,

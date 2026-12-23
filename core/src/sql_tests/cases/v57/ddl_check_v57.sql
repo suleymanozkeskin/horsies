@@ -1822,11 +1822,19 @@ SELECT ddl_case('I', 'run limit: 10,001 places (RUN_LIMIT_MAXIMUM 10,000 here)',
 SELECT ddl_case('I', 'run limit: 10,000 places', 'ACCEPT',
     $q$INSERT INTO horsies_run_limits VALUES (4, 10000, NULL, 1, 'many', NULL, 1, 1)$q$);
 SELECT ddl_case('I', 'run limit: a reuse delay of 0', 'REFUSE horsies_run_limits_reuse_range',
-    $q$INSERT INTO horsies_run_limits VALUES (5, 5, interval '0', 1, 'reuse-zero', NULL, 1, 1)$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (5, 5, interval '0', 1, 'reuse-zero', NULL, 1, 1, 1)$q$);
 SELECT ddl_case('I', 'run limit: a reuse delay of 1 day', 'ACCEPT',
-    $q$INSERT INTO horsies_run_limits VALUES (6, 5, interval '1 day', 1, 'rate', NULL, 1, 1)$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (6, 5, interval '1 day', 1, 'rate', NULL, 1, 1, 1)$q$);
+SELECT ddl_case('I', 'run limit: a reuse delay that counts from the end of the holder', 'ACCEPT',
+    $q$INSERT INTO horsies_run_limits VALUES (10, 5, interval '1 day', 1, 'gap', NULL, 1, 1, 2)$q$);
+SELECT ddl_case('I', 'run limit: a reuse delay with no start', 'REFUSE horsies_run_limits_reuse_from_matches_reuse',
+    $q$INSERT INTO horsies_run_limits VALUES (11, 5, interval '1 day', 1, 'no-start', NULL, 1, 1, NULL)$q$);
+SELECT ddl_case('I', 'run limit: a start with no reuse delay', 'REFUSE horsies_run_limits_reuse_from_matches_reuse',
+    $q$INSERT INTO horsies_run_limits VALUES (11, 5, NULL, 1, 'no-delay', NULL, 1, 1, 1)$q$);
+SELECT ddl_case('I', 'run limit: an unknown start of the reuse delay', 'REFUSE horsies_run_limits_reuse_from_matches_reuse',
+    $q$INSERT INTO horsies_run_limits VALUES (11, 5, interval '1 day', 1, 'start-three', NULL, 1, 1, 3)$q$);
 SELECT ddl_case('I', 'run limit: a reuse delay of 1 day and 1 microsecond (1-day cap dropped)', 'ACCEPT',
-    $q$INSERT INTO horsies_run_limits VALUES (7, 5, interval '1 day 0.000001 seconds', 1, 'rate-over', NULL, 1, 1)$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (7, 5, interval '1 day 0.000001 seconds', 1, 'rate-over', NULL, 1, 1, 1)$q$);
 SELECT ddl_case('I', 'run limit: an empty name', 'REFUSE horsies_run_limits_name_length',
     $q$INSERT INTO horsies_run_limits VALUES (8, 5, NULL, 1, '', NULL, 1, 1)$q$);
 SELECT ddl_case('I', 'run limit: a second limit with the same name', 'REFUSE horsies_run_limits_name_key',
@@ -3691,9 +3699,9 @@ SELECT ddl_case('L', 'L20 superseded_attempts: attempt 0 refused', 'REFUSE horsi
     $q$INSERT INTO horsies_task_run_superseded_attempts VALUES (uuidv7(), now(), now(), now(), now(), 7, 1, 4, NULL, 0, 1, 19, NULL, 1, 1, NULL, NULL)$q$);
 -- place_reuse_after > 0 (1-day cap dropped)
 SELECT ddl_case('L', 'L20 run_limits: place_reuse_after 7 days', 'ACCEPT',
-    $q$INSERT INTO horsies_run_limits VALUES (9250, 5, interval '7 days', 1, 'l20.weekly', NULL, 1, 1)$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (9250, 5, interval '7 days', 1, 'l20.weekly', NULL, 1, 1, 1)$q$);
 SELECT ddl_case('L', 'L20 run_limits: negative place_reuse_after refused', 'REFUSE horsies_run_limits_reuse_range',
-    $q$INSERT INTO horsies_run_limits VALUES (9251, 5, interval '-1 second', 1, 'l20.neg', NULL, 1, 1)$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (9251, 5, interval '-1 second', 1, 'l20.neg', NULL, 1, 1, 1)$q$);
 -- Once.keep >= 0 + Once.forever (keep NULL, expires_at = 'infinity' on end)
 SELECT ddl_case('L', 'L20 key: Once.forever open (keep NULL, expires_at NULL)', 'ACCEPT',
     $q$INSERT INTO horsies_idempotency_keys VALUES (uuidv7(), uuidv7(), uuidv7(), NULL, NULL, 1, 1, NULL)$q$);
@@ -3978,7 +3986,7 @@ SELECT ddl_case('W', 'w34 queue entry: wake-up in state 6 with its run''s next t
                     p_deadline => $x$now() + interval '1 day'$x$));
 SELECT ddl_width('wake-up entry: waiting for a limit place (state 6, its run''s next timer in deadline)', 'horsies_wake_up_queue');
 SELECT ddl_case('W', 'w35 run limit: 8-byte name, a reuse delay', 'ACCEPT',
-    $q$INSERT INTO horsies_run_limits VALUES (1, 5, interval '1 second', 1, 'vendor-x', NULL, 1, 1)$q$);
+    $q$INSERT INTO horsies_run_limits VALUES (1, 5, interval '1 second', 1, 'vendor-x', NULL, 1, 1, 1)$q$);
 SELECT ddl_width('run limit: the registry row, an 8-byte name, a reuse delay', 'horsies_run_limits');
 SELECT ddl_case('W', 'w36 limit key: full, 3 waiters', 'ACCEPT',
     $q$INSERT INTO horsies_run_limit_keys VALUES (uuidv7(), NULL, 1, 5, 5, 3)$q$);

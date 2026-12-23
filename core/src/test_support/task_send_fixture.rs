@@ -98,7 +98,7 @@ impl TaskSendFixture {
                 RunLimitDeclaration {
                     name: "wait_whole".to_owned(),
                     initial_max_open: 2,
-                    place_reuse_after: None,
+                    place_reuse: None,
                     when_full: RunLimitWhenFull::Wait,
                     key_field: None,
                     scope: RunLimitScope::WholeLimit,
@@ -106,7 +106,7 @@ impl TaskSendFixture {
                 RunLimitDeclaration {
                     name: "refuse_whole".to_owned(),
                     initial_max_open: 1,
-                    place_reuse_after: None,
+                    place_reuse: None,
                     when_full: RunLimitWhenFull::Refuse,
                     key_field: None,
                     scope: RunLimitScope::WholeLimit,
@@ -114,7 +114,7 @@ impl TaskSendFixture {
                 RunLimitDeclaration {
                     name: "wait_reuse".to_owned(),
                     initial_max_open: 1,
-                    place_reuse_after: Some(Duration::from_secs(60)),
+                    place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(Duration::from_secs(60))),
                     when_full: RunLimitWhenFull::Wait,
                     key_field: None,
                     scope: RunLimitScope::WholeLimit,
@@ -122,7 +122,7 @@ impl TaskSendFixture {
                 RunLimitDeclaration {
                     name: "refuse_reuse".to_owned(),
                     initial_max_open: 1,
-                    place_reuse_after: Some(Duration::from_secs(60)),
+                    place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(Duration::from_secs(60))),
                     when_full: RunLimitWhenFull::Refuse,
                     key_field: None,
                     scope: RunLimitScope::WholeLimit,
@@ -130,7 +130,7 @@ impl TaskSendFixture {
                 RunLimitDeclaration {
                     name: "wait_per_field".to_owned(),
                     initial_max_open: 1,
-                    place_reuse_after: None,
+                    place_reuse: None,
                     when_full: RunLimitWhenFull::Wait,
                     key_field: Some("tenant".to_owned()),
                     scope: RunLimitScope::InputField,
@@ -138,7 +138,7 @@ impl TaskSendFixture {
                 RunLimitDeclaration {
                     name: "wait_per_creating_run".to_owned(),
                     initial_max_open: 1,
-                    place_reuse_after: None,
+                    place_reuse: None,
                     when_full: RunLimitWhenFull::Wait,
                     key_field: None,
                     scope: RunLimitScope::CreatingRun,
@@ -146,7 +146,7 @@ impl TaskSendFixture {
                 RunLimitDeclaration {
                     name: "wait_delayed".to_owned(),
                     initial_max_open: 1,
-                    place_reuse_after: None,
+                    place_reuse: None,
                     when_full: RunLimitWhenFull::Wait,
                     key_field: None,
                     scope: RunLimitScope::WholeLimit,
@@ -154,7 +154,7 @@ impl TaskSendFixture {
                 RunLimitDeclaration {
                     name: "refuse_delayed".to_owned(),
                     initial_max_open: 1,
-                    place_reuse_after: None,
+                    place_reuse: None,
                     when_full: RunLimitWhenFull::Refuse,
                     key_field: None,
                     scope: RunLimitScope::WholeLimit,

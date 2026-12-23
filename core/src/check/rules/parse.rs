@@ -22,8 +22,8 @@ use super::found::Found;
 use super::parse_task::checked_task;
 use crate::broker::registries::{
     ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline,
-    HookTargetSpec, QueueDeclaration, RetentionClassDeclaration, RetentionFamily, RetentionKind,
-    RunLimitDeclaration, ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration,
+    HookTargetSpec, PlaceReuse, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
+    RetentionKind, RunLimitDeclaration, ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration,
     WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
     BATCHES_AT_ONCE_MAXIMUM, DEADLINE_LENGTH_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS, MAX_PERMIT_STRIPES,
     MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RETENTION_PERIOD_MAXIMUM,
@@ -505,16 +505,25 @@ fn checked_run_limit(limit: &DeclaredRunLimit, found: &mut Found) -> Option<RunL
         &limit.initial_max_open,
         bound,
     );
-    let place_reuse_after = match &limit.place_reuse_after_micros {
+    let place_reuse = match &limit.place_reuse {
         None => Some(None),
-        Some(micros) => {
-            deadline_length(found, (&owner, "place_reuse_after"), &limit.site, micros).map(Some)
-        }
+        Some(reuse) => deadline_length(
+            found,
+            (&owner, "place_reuse_delay"),
+            &limit.site,
+            &reuse.delay_micros,
+        )
+        .map(|delay| {
+            Some(PlaceReuse {
+                delay,
+                counts_from: reuse.counts_from,
+            })
+        }),
     };
     Some(RunLimitDeclaration {
         name: limit.name.clone(),
         initial_max_open: initial_max_open?,
-        place_reuse_after: place_reuse_after?,
+        place_reuse: place_reuse?,
         when_full: limit.when_full,
         key_field: limit.key_field.clone(),
         scope: limit.scope,

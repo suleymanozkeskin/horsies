@@ -204,6 +204,7 @@ column horsies_run_limits.key_field text NULL NO DEFAULT
 column horsies_run_limits.max_open integer NOT NULL NO DEFAULT
 column horsies_run_limits.name text NOT NULL NO DEFAULT
 column horsies_run_limits.place_reuse_after interval NULL NO DEFAULT
+column horsies_run_limits.place_reuse_from smallint NULL NO DEFAULT
 column horsies_run_limits.run_limit_id integer NOT NULL NO DEFAULT
 column horsies_run_limits.scope smallint NOT NULL DEFAULT
 column horsies_run_limits.when_full smallint NOT NULL NO DEFAULT
@@ -791,6 +792,7 @@ constraint horsies_run_limits.horsies_run_limits_max_open_range CHECK (((max_ope
 constraint horsies_run_limits.horsies_run_limits_name_key UNIQUE (name)
 constraint horsies_run_limits.horsies_run_limits_name_length CHECK (((octet_length(name) >= 1) AND (octet_length(name) <= 255)))
 constraint horsies_run_limits.horsies_run_limits_pkey PRIMARY KEY (run_limit_id)
+constraint horsies_run_limits.horsies_run_limits_reuse_from_matches_reuse CHECK ((((place_reuse_after IS NULL) = (place_reuse_from IS NULL)) AND ((place_reuse_from IS NULL) OR (place_reuse_from = ANY ('{1,2}'::smallint[])))))
 constraint horsies_run_limits.horsies_run_limits_reuse_range CHECK (((place_reuse_after IS NULL) OR (place_reuse_after > '00:00:00'::interval)))
 constraint horsies_run_limits.horsies_run_limits_scope_matches_key_field CHECK (((scope = ANY ('{1,2,3}'::smallint[])) AND ((scope = 2) = (key_field IS NOT NULL))))
 constraint horsies_run_limits.horsies_run_limits_when_full_known CHECK ((when_full = ANY ('{1,2}'::smallint[])))

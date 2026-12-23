@@ -374,7 +374,8 @@ DECLARE l horsies_run_limits%ROWTYPE;
 BEGIN
     SELECT * INTO l FROM horsies_run_limits WHERE name = p_name;
     IF NOT FOUND THEN
-        INSERT INTO horsies_run_limits VALUES (p_limit, p_seed, p_reuse, p_when_full, p_name, p_key_field, p_scope, p_seed);
+        INSERT INTO horsies_run_limits VALUES (p_limit, p_seed, p_reuse, p_when_full, p_name, p_key_field, p_scope, p_seed,
+            CASE WHEN p_reuse IS NOT NULL THEN 1 END);
         RETURN 'registered';
     END IF;
     IF l.place_reuse_after IS DISTINCT FROM p_reuse OR l.when_full <> p_when_full THEN

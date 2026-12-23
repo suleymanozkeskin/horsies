@@ -21,9 +21,9 @@ use std::fmt;
 use std::time::Duration;
 
 use crate::broker::registries::{
-    wait_edges_of, EndHookDeadline, ExecutionMode, HookTargetSpec, RetentionFamily,
-    RunLimitBinding, RunLimitScope, RunLimitWhenFull, TaskKind, WaitEdgeSpec, WaitTarget,
-    WorkflowForm,
+    wait_edges_of, EndHookDeadline, ExecutionMode, HookTargetSpec, PlaceReuseStart,
+    RetentionFamily, RunLimitBinding, RunLimitScope, RunLimitWhenFull, TaskKind, WaitEdgeSpec,
+    WaitTarget, WorkflowForm,
 };
 use crate::check::{DefinitionSite, RetryCodeDeclaration};
 use crate::core::config::schedule::SchedulePattern;
@@ -204,15 +204,22 @@ pub struct DeclaredRetentionClass {
     pub site: DefinitionSite,
 }
 
+/// The reuse delay of a run limit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DeclaredPlaceReuse {
+    /// Above 0, at most `DEADLINE_LENGTH_MAXIMUM`.
+    pub delay_micros: DeclaredNumber,
+    pub counts_from: PlaceReuseStart,
+}
+
 /// A run limit.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeclaredRunLimit {
     pub name: String,
     /// The open places of a new limit: 1 to `RUN_LIMIT_MAXIMUM`.
     pub initial_max_open: DeclaredNumber,
-    /// How long a freed place waits before a run takes it, in microseconds:
-    /// above 0, at most `DEADLINE_LENGTH_MAXIMUM`; none: at once.
-    pub place_reuse_after_micros: Option<DeclaredNumber>,
+    /// The delay before a place is taken again; none: at once after its holder's end.
+    pub place_reuse: Option<DeclaredPlaceReuse>,
     pub when_full: RunLimitWhenFull,
     /// The top-level input field that keys the limit; `Some` exactly when
     /// `scope` is [`RunLimitScope::InputField`].
@@ -1109,7 +1116,10 @@ mod widened_for_tests {
         DeclaredRunLimit {
             name: limit.name.clone(),
             initial_max_open: limit.initial_max_open.into(),
-            place_reuse_after_micros: limit.place_reuse_after.map(DeclaredNumber::microseconds_of),
+            place_reuse: limit.place_reuse.map(|reuse| DeclaredPlaceReuse {
+                delay_micros: DeclaredNumber::microseconds_of(reuse.delay),
+                counts_from: reuse.counts_from,
+            }),
             when_full: limit.when_full,
             key_field: limit.key_field.clone(),
             scope: limit.scope,

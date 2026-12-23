@@ -305,10 +305,12 @@ def compile_app_definitions(
             base, scope, key_field = rl, 'WHOLE_LIMIT', None
         else:
             base, scope, key_field = rl._limit, rl._scope, rl._field
+        reuse = base._place_reuse_delay
         declaration: BridgeDict = {
             'name': base._name,
             'initial_max_open': base._initial_max_open,
-            'place_reuse_after_us': None if base._place_reuse_delay is None else td_us(base._place_reuse_delay),
+            'place_reuse_delay_us': None if reuse is None else td_us(reuse._delay),
+            'place_reuse_from': None if reuse is None else reuse._counts_from,
             'when_full': base._when_full.value,
             'key_field': key_field,
             'scope': scope,

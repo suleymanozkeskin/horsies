@@ -343,8 +343,8 @@ CREATE TABLE horsies_workflow_versions (
 -- registration that finds a live value other than its seed reports the finding
 -- RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_SEED (a worker notice and a check_live finding) and refuses nothing. An
 -- arrival takes a place only when its key's wait line is empty, so no value of max_open lets an arrival pass a
--- waiter. place_reuse_after stays part of the limit's definition: a registration that finds the limit with another
--- value is refused (RUN_LIMIT_DEFINITION_CONFLICT); a change is a new limit name. when_full is the declared choice of
+-- waiter. place_reuse_after and place_reuse_from stay part of the limit's definition: a registration that finds the
+-- limit with another value is refused (RUN_LIMIT_DEFINITION_CONFLICT); a change is a new limit name. when_full is the declared choice of
 -- the limit at a full key: 1 WAIT (the run waits in arrival order, as ), 2 REFUSE (the path that would make the run
 -- refuses it with RUN_LIMIT_FULL and writes nothing for it: a send, a start, a rerun, a held call at its apply, a
 -- fire (refused-fire cause 2), a step or a child start (a recorded refusal on the step), a recorded send or start; a
@@ -357,9 +357,10 @@ CREATE TABLE horsies_workflow_versions (
 CREATE TABLE horsies_run_limits (
     run_limit_id integer NOT NULL,
     max_open integer NOT NULL,            -- the most limited runs of one key that hold a place at once
-    place_reuse_after interval NULL,      -- NULL: a place is free again at its holder's end; else at the later of its
-                                          -- holder's end and its take plus this length (a rate); a holder that ends
-                                          -- before it may use its place leaves the place free from that same time
+    place_reuse_after interval NULL,      -- NULL: a place is free again at its holder's end; else this length after
+                                          -- the point that place_reuse_from names, and not before its holder's end; a
+                                          -- holder that ends before it may use its place leaves the place free from
+                                          -- that same time
     when_full smallint NOT NULL,          -- 1 WAIT, 2 REFUSE
     name text NOT NULL,
     key_field text NULL,                  -- the top-level input field that keys the limit (a binding of scope 2 reads its
@@ -376,6 +377,9 @@ CREATE TABLE horsies_run_limits (
                                           -- the limit. Written once and never changed (set_max_open changes max_open
                                           -- only), so every reader of the limit sees the one seed. It has no default:
                                           -- every writer of a row names the seed
+    place_reuse_from smallint NULL,       -- the point from which place_reuse_after counts: 1 the take of the place (a
+                                          -- rate), 2 the end of its holder (a gap); NULL exactly when
+                                          -- place_reuse_after is
     CONSTRAINT horsies_run_limits_pkey PRIMARY KEY (run_limit_id),
     -- the target of the composite keys of the bindings: a binding stores a copy of its limit's scope, and the key
     -- makes a copy that differs from the limit's scope unrepresentable
@@ -389,6 +393,10 @@ CREATE TABLE horsies_run_limits (
     CONSTRAINT horsies_run_limits_initial_max_open_range CHECK (initial_max_open BETWEEN 1 AND 10000),
     CONSTRAINT horsies_run_limits_reuse_range CHECK (
         place_reuse_after IS NULL OR place_reuse_after > interval '0'
+    ),
+    CONSTRAINT horsies_run_limits_reuse_from_matches_reuse CHECK (
+        (place_reuse_after IS NULL) = (place_reuse_from IS NULL)
+        AND (place_reuse_from IS NULL OR place_reuse_from IN (1, 2))
     )
 );
 

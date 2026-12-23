@@ -23,6 +23,7 @@ export {
   PROCESS_LOSS_CODES,
   PageCursor,
   Patch,
+  PlaceReuseDelay,
   QuarantineId,
   Queue,
   QuorumOf,

@@ -453,7 +453,7 @@ export const runLimitPage = {
       "name": "per_customer",
       "max_open": 4,
       "when_full": "WAIT",
-      "place_reuse_after_seconds": null,
+      "place_reuse": null,
       "key_field": "customer",
       "keys_in_use": 12,
       "full_keys": 1,
@@ -466,7 +466,10 @@ export const runLimitPage = {
       "name": "burst",
       "max_open": 10,
       "when_full": "REFUSE",
-      "place_reuse_after_seconds": 60.0,
+      "place_reuse": {
+        "seconds": 60.0,
+        "counts_from": "TAKE"
+      },
       "key_field": null,
       "keys_in_use": 1,
       "full_keys": 0,
