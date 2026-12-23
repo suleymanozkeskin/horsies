@@ -9,6 +9,8 @@ import type {
   EventWireValue,
   FailureNotice,
   FeedEventNotice,
+  HeldCallDefinitionNotice,
+  HeldCallRunNotice,
   OriginNotice,
   RunRefNotice,
   StepKindNotice,
@@ -44,6 +46,8 @@ import type {
   DroppedByRetention,
   EndRequestReasonErased,
   FeedEvent,
+  HeldCallDefinition,
+  HeldCallRun,
   Origin,
   RunEndKind,
   StepKind,
@@ -833,6 +837,47 @@ export function convertFeedEventNotice(notice: FeedEventNotice): FeedEvent {
           skippedBefore: notice.skippedBefore,
         },
       };
+    case "HeldCallRefused":
+      return {
+        kind: "HELD_CALL_REFUSED_EVENT",
+        callId: notice.call,
+        verb: notice.verb,
+        run: heldCallRunOf(notice.run),
+        definition: heldCallDefinitionOf(notice.definition),
+        ...(notice.item.tag === "Present" ? { item: notice.item.value } : {}),
+        code: notice.refusal.code,
+        refusedAt: nanosToDate(notice.refusedAt),
+      };
+  }
+}
+
+function heldCallRunOf(run: HeldCallRunNotice): HeldCallRun {
+  switch (run.tag) {
+    case "Run":
+      return run.run.tag === "Task"
+        ? { kind: "TASK_RUN", id: makeTaskRunIdFromUuid(run.run.id) }
+        : { kind: "WORKFLOW_RUN", id: makeWorkflowRunIdFromUuid(run.run.id) };
+    case "RunsOfBatch":
+      return { kind: "RUNS_OF_BATCH" };
+    case "NotReadable":
+      return { kind: "CALL_NOT_READABLE" };
+  }
+}
+
+function heldCallDefinitionOf(definition: HeldCallDefinitionNotice): HeldCallDefinition {
+  switch (definition.tag) {
+    case "Task":
+      return { kind: "TASK", name: definition.name };
+    case "Workflow":
+      return { kind: "WORKFLOW", name: definition.name, version: definition.version };
+    case "WorkflowOfAnyVersion":
+      return { kind: "WORKFLOW_OF_ANY_VERSION", name: definition.name };
+    case "NotRegistered":
+      return { kind: "NOT_REGISTERED", name: definition.name };
+    case "NotNamed":
+      return { kind: "NOT_NAMED" };
+    case "NotReadable":
+      return { kind: "CALL_NOT_READABLE" };
   }
 }
 
