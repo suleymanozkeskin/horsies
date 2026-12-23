@@ -18,6 +18,7 @@ function step(stepSeq: number, facts: Partial<Step> = {}): Step {
     kind: 'QUEUED_TASK',
     state: 'SUCCEEDED',
     name: 'charge',
+    published_name: null,
     segment: null,
     turn: { kind: 'ENDED', generation: 1 },
     wait_members: [],
