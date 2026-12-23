@@ -103,7 +103,7 @@ fractions of order ids or customer ids, set in `acme/tuning.py`.
 | 4% | Bundle pricing divides by zero | `UNHANDLED_EXCEPTION` | The record has the exception. No retry. |
 | 4% | A size code has no size | `DATA_CORRUPTION` | The task returns the declared error. |
 | 2% of customers | A loyalty tier row is not a tier | `LOYALTY_ENGINE_BUG` | The task returns the declared error. |
-| 30% of returns | The item came back damaged | `DAMAGED_ITEM` | The graph writes the item off. |
+| 30% of returns | The item came back damaged | `DAMAGED_ITEM` | The run waits for a person. |
 
 An order with several of these conditions shows the first one that it reaches.
 
@@ -180,33 +180,62 @@ Run each one as `uv run python -m examples.acme.scenarios <name>`.
 | `steady` | Places orders until Ctrl-C, with returns and restocks. |
 | `rush` | Places 50 orders in 30 s. |
 | `problem-child` | 8 declined orders, 1 order with a discontinued SKU, and up to 10 returns. |
+| `decide-returns` | Writes off each damaged return that waits, and refuses each refund that waits. |
 | `bulk-import` | Starts a 40-chunk import to cancel. |
 | `flash-sale` | A sale that completes, a sale that fails, and 80 price updates with a 45 s start deadline. |
 | `chaos` | Exports that end their own process, and the `kill -9` drill. |
-| `maintenance` | Starts five back office graphs once each. |
+| `maintenance` | Starts five back office workflows once each. |
 
 `problem-child` and `maintenance` use captured orders. Run `steady` first.
 
-## Graphs
+## Workflows
 
-Each workflow is a graph with a deadline of one hour.
+There are 10 graphs and 2 durable functions. Each run has a deadline of one
+hour.
 
-| Graph | What it shows |
+| Workflow | What it shows |
 |---|---|
 | `order_fulfillment` | Fan-out over the order lines, a child graph, a node that runs after a failure. |
 | `shipping` | Three nodes in a line. Each reads the outcome before it. |
-| `returns_review` | The settle node runs after a failed inspection. |
+| `returns_review` | Durable function. A damaged item waits for a person. |
 | `restock` | A quorum of two of three feeds. |
 | `flash_sale` | `AnyOf`: one publish is enough. |
 | `price_sync` | `AllOf`: each publish must complete. |
 | `catalog_import` | 40 independent nodes, to cancel. |
 | `seasonal_markdown` | Fan-out, then one node after all of them. |
-| `fraud_review` | A refund that waits for a completed reconciliation. |
+| `fraud_review` | Durable function. A failed reconciliation waits for a person before a refund. |
 | `warehouse_transfer` | Two nodes in a line. |
 | `customer_winback` | A node that reads the result of the sweep. |
 | `daily_report` | Rollup, sweep, then send. No scenario starts it. |
 
-You can pause, resume, cancel, and fail a graph run from its page in the web UI.
+You can pause, resume, cancel, and fail a workflow run from its page in the web
+UI.
+
+## The two workflows that wait for a person
+
+`returns_review` and `fraud_review` are durable functions. A run that waits
+holds no worker seat. It waits for 30 minutes at most
+(`HUMAN_DECISION_TIMEOUT` in `acme/tuning.py`). The decision is a signal.
+
+| Workflow | When it waits | Signal | Choices | With no decision in time |
+|---|---|---|---|---|
+| `returns_review` | The item is damaged | `ReturnDecision` | Write off, or keep the return open | `RETURN_DECISION_EXPIRED` |
+| `fraud_review` | The reconciliation returns an error | `RefundDecision` | Refund, or refuse | `REFUND_DECISION_EXPIRED` |
+
+A return that stays open ends the run with `RETURN_KEPT_OPEN`. A refused refund
+ends the run with `REFUND_REFUSED`, and no money moves. The reconciliation
+returns an error only when it cannot read the database.
+
+`problem-child` opens returns of captured orders, so run `steady` first. Then
+make some returns and decide the damaged ones:
+
+```bash
+uv run python -m examples.acme.scenarios problem-child
+uv run python -m examples.acme.scenarios decide-returns
+```
+
+`decide-returns` writes off and refuses. To give another choice, send the signal
+from your own code with `app.signal(run, ReturnDecision(choice=...))`.
 
 ## Queues
 
@@ -244,7 +273,7 @@ page of the web UI.
 ```
 examples/acme/
   app.py          the app and the worker
-  definitions.py  tasks, graphs, and schedules
+  definitions.py  tasks, workflows, and schedules
   web.py          the web UI as an ASGI app
   queues.py       the four queues
   settings.py     database URL resolution
@@ -254,7 +283,7 @@ examples/acme/
   simulate.py     stable-hash draws and simulated work
   tasks/          payments, inventory, orders, promotions, shipping, returns,
                   notify, analytics
-  workflows/      the 12 graphs
+  workflows/      10 graphs and 2 durable functions
   scenarios/      the scenarios
 ```
 
