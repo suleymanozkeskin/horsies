@@ -1,8 +1,8 @@
 //! `steps` and `step`: the steps of a workflow run.
 //!
-//! `steps` lists the steps in step order, one page at a time. The core reads
-//! the stored steps of the run in one snapshot, and the page cuts that list:
-//! the cost of one page is the cost of the whole list of the run.
+//! `steps` lists the steps in step order, one page at a time. The core reads the
+//! steps of the page, and one more, in one snapshot: the cost of one page does not
+//! grow with the steps of the run.
 //! `step` reads one step and checks that it is a step of the definition that
 //! the call names: the task or the workflow that the step runs, or the signal
 //! that a signal wait node waits for. Each other step is a step of no
@@ -18,8 +18,9 @@
 )]
 
 use crate::broker::workflow_reads::{
-    read_workflow_step, read_workflow_steps, StepDefinitionRead, StepFailureCode, StepSelector,
-    WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepRecord, WorkflowStepsReadOutcome,
+    read_workflow_step, read_workflow_steps_in_range, StepDefinitionRead, StepFailureCode,
+    StepRange, StepSelector, WorkflowStepOutcomeRead, WorkflowStepReadOutcome, WorkflowStepRecord,
+    WorkflowStepsReadOutcome,
 };
 use crate::catalog::InvalidCallCode;
 use crate::client::Connected;
@@ -102,7 +103,12 @@ async fn read_steps(on: &Connected, op: ReadSteps) -> Result<StepsPage, Failure>
         form: op.form,
     };
     check_workflow_definition(&ctx, call, op.run, expected).await?;
-    let read = read_workflow_steps(ctx.pool(), ctx.log(), op.run.uuid(), None, codec_of(on))
+    let range = StepRange::After {
+        after: window.after().unwrap_or(0),
+        at_most: window.items_to_read(),
+    };
+    let (pool, log, run) = (ctx.pool(), ctx.log(), op.run.uuid());
+    let read = read_workflow_steps_in_range(pool, log, run, None, range, codec_of(on))
         .await
         .map_err(|error| read_failure(call, error))?;
     match read {

@@ -13,8 +13,8 @@ the case pass, the strict mark then fails the run, and the change removes the ma
 
 The feed order of a busy worker is started by a clock and has no exact count for each unit, so no case names it. A
 notice drain follows each commit that owes a notice, and two commits close together can share one: its budget is an upper
-bound too: one for each commit that owes a notice to a listener. A drain does not wait for the disk, so it is no part of
-the budget of durable commits. Each feed order owes a notice of its own, and the clock starts one drain in each poll interval.
+bound too: one for each commit that owes a notice to a listener. A drain is no part of the
+budget of the commits of the work: it does not wait for the disk. Of those commits only the claim does not wait either. Each feed order owes a notice of its own, and the clock starts one drain in each poll interval.
 """
 
 from __future__ import annotations
@@ -49,7 +49,7 @@ class Kind(Enum):
     SINGLE_READ = 'another read of the engine in a transaction of its own'
     FEED_ORDER = 'a transaction that puts the feed in order'
     NOTICE_DRAIN = 'a transaction that sends the owed notices'
-    DURABLE_COMMIT = 'a commit that waits for the disk'
+    STEP_COMMIT = 'a commit of the work itself: a claim, a begin, an end or a commit of the engine'
 
     def matches(self, process: str, statements: list[str]) -> bool:
         first, last = statements[0], statements[-1]
@@ -73,7 +73,7 @@ class Kind(Enum):
                 return alone and first.startswith('SELECT s.payload, s.match_key_text')
             case Kind.SINGLE_READ:
                 return alone and 'horsies_send_owed_notices' not in first and not Kind.SIGNAL_READ.matches(process, statements)
-            case Kind.DURABLE_COMMIT:
+            case Kind.STEP_COMMIT:
                 parts = (Kind.CLAIM_ROUND, Kind.ATTEMPT_BEGIN, Kind.ATTEMPT_END, Kind.WAKE_UP_BEGIN, Kind.ENGINE_COMMIT)
                 return any(part.matches(process, statements) for part in parts)
             case Kind.NOTICE_DRAIN:
@@ -145,7 +145,7 @@ CASES: Final = (
     Case('chain', Kind.WAKE_UP_BEGIN, 1, 'the end of a node makes one wake-up, which starts the next node'),
     Case('chain', Kind.SINGLE_READ, 0, 'the slice of the graph can read what it needs', READ_GAP),
     Case(
-        'queued_steps', Kind.DURABLE_COMMIT, 4,
+        'queued_steps', Kind.STEP_COMMIT, 4,
         'the claim, the begin and the end of the attempt, and the record of the end with the start of the next step',
         'the engine records the end of a step and starts the next step in two transactions',
     ),
@@ -189,7 +189,7 @@ def by_the_clock(reports: pathlib.Path, operation: str, units: int, kind: Kind) 
     for each kind that has an exact count."""
     rounds = int(report_of(reports, operation, units)['window_seconds'] // CLAIM_POLL_SECONDS) + 1
     match kind:
-        case Kind.CLAIM_ROUND | Kind.DURABLE_COMMIT:
+        case Kind.CLAIM_ROUND | Kind.STEP_COMMIT:
             return rounds * CLAIMS_OF_A_FULL_ROUND
         case Kind.NOTICE_DRAIN:
             return rounds + transactions(reports, operation, units, Kind.FEED_ORDER)
