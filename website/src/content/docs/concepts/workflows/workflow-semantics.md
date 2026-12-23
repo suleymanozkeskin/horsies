@@ -69,7 +69,7 @@ A command is a write on an open run. Each command takes a `reason` of 1 to 1,024
 | `app.fail(run, running_steps=, reason=)` | `app.fail(run, { runningSteps, reason })` | `app.fail(&run, running_steps, reason)` | `ACTIVE`, `PAUSED`, `QUARANTINED` and `QUARANTINED_WHILE_PAUSED` | Ends the run `FAILED` with `FAILED_BY_OPERATOR`. |
 | `app.unblock(run, quarantine=, reason=)` | `app.unblock(run, { quarantine, reason })` | `app.unblock(&run, &quarantine, reason)` | the three quarantined states | Returns the run to the state it had. `quarantine` must be the current id. |
 | `app.request_end(run, window=, reason=)` | `app.requestEnd(run, { window, reason })` | `app.request_end(&run, window, reason)` | `ACTIVE`, a durable function run | Delivers the end request. See [Signals](/horsies/concepts/workflows/signals/#the-end-request). |
-| `app.move_to_version(run, version=, reason=)` | `app.moveToVersion(run, { version, reason })` | `app.move_to_version(&run, version, reason)` | `ACTIVE`, `PAUSED`, `QUARANTINED` and `QUARANTINED_WHILE_PAUSED`, a durable function run | The next wake-up replays on another version. |
+| `app.move_to_version(run, version=, reason=)` | `app.moveToVersion(run, { version, reason })` | `app.move_to_version(&run, version, reason)` | `ACTIVE`, `PAUSED`, `QUARANTINED` and `QUARANTINED_WHILE_PAUSED`, a durable function run | The next wake-up replays on another version. A paused run has no wake-up until you resume it, and a quarantined run has none until you unblock it: move the run first, then resume or unblock it. |
 
 `state.allowed_commands` (TypeScript: `state.allowedCommands`, a `ReadonlySet`) lists the commands that the current state allows. A graph takes no `request_end`, no `move_to_version`, and only signals with no reply.
 

@@ -52,7 +52,9 @@ export function attemptPhases(attempts: readonly Attempt[], dueMs: number, nowMs
     const retryMs = msOf(attempt.retry_due_at);
     phases.push(
       phase(at, 'queue wait', readyMs, claimedMs),
-      phase(at, 'seat wait', claimedMs, beganMs ?? endedMs),
+      // A step that runs inside a turn has the claim of the turn, which is
+      // before the step is due: no attempt waits for a seat before that.
+      phase(at, 'seat wait', claimedMs === null ? null : Math.max(claimedMs, readyMs ?? claimedMs), beganMs ?? endedMs),
       phase(at, 'running', beganMs, endedMs),
       phase(at, 'retry wait', endedMs, retryMs === null ? null : Math.min(retryMs, nowMs))
     );

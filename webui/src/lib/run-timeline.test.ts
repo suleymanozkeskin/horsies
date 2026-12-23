@@ -72,6 +72,11 @@ describe('the spans of a step', () => {
     ]);
   });
 
+  it('have no wait for a step that runs inside a turn, which was claimed before the step was due', () => {
+    const inside = attempt({ due_at: at(5), claimed_at: at(1), began_at: at(5), end: { kind: 'FINAL', ended_at: at(6), outcome: 'COMPLETED', error_code: null } });
+    expect(texts(stepSpans(step({ kind: 'DATABASE_TASK', ended_at: at(6) }), { step_seq: 1, attempts: [inside] }, ms(99)))).toEqual(['running 5-6']);
+  });
+
   it('go on to now in the phase that is open', () => {
     const spansOf = (facts: Partial<AttemptTimes>) => texts(stepSpans(step({}), { step_seq: 1, attempts: [attempt(facts)] }, ms(5)));
     expect(spansOf({})).toEqual(['queue wait 0-5…']);
@@ -206,6 +211,10 @@ describe('the axis', () => {
 
 describe('the name of a step', () => {
   const none = new Map<number, never>();
+
+  it('is the value that it published', () => {
+    expect(stepSubject(step({ name: null, published_name: 'site_progress', kind: 'PUBLISHED_VALUE' }), none, none)).toBe('site_progress');
+  });
 
   it('is its task, its signal, its length or the steps that it waits for', () => {
     expect(stepSubject(step({ name: 'inspect' }), none, none)).toBe('inspect');

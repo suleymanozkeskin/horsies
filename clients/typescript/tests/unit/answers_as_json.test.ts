@@ -7,7 +7,19 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { before, describe, it } from "node:test";
 
-import { DurableRunRef, GraphRunRef, TaskRunRef, makeTaskRunIdFromUuid, makeWorkflowRunIdFromUuid } from "../../horsies/src/engine/ids.ts";
+import {
+  DurableRunRef,
+  GraphRunRef,
+  TaskRunRef,
+  makeFeedPosition,
+  makePageCursor,
+  makeQuarantineIdFromParts,
+  makeStateChangeToken,
+  makeTaskRunIdFromUuid,
+  makeWorkerId,
+  makeWorkerIdFromText,
+  makeWorkflowRunIdFromUuid,
+} from "../../horsies/src/engine/ids.ts";
 import { ATTEMPT_COMMANDS, callOf, recordedAnswers, recordedRefusals, refusalRecords } from "../support/recorded_outcomes.ts";
 import type { Json } from "../support/neutral_outcomes.ts";
 import { appOver, CALLS, SampleFlow, SampleGraph, SampleTask } from "../support/wire_answer_calls.ts";
@@ -83,6 +95,24 @@ describe("JSON.stringify of an answer that holds a run ref", () => {
 
     assert.deepEqual(refs.map((ref) => JSON.stringify(ref)), refs.map(() => JSON.stringify(TASK_RUN.toText())));
     assert.deepEqual(workflowRefs.map((ref) => JSON.stringify(ref)), workflowRefs.map(() => JSON.stringify(WORKFLOW_RUN.toText())));
+  });
+
+  it("an id and a token are their text", () => {
+    const quarantine = makeQuarantineIdFromParts(7n, RUN_UUID);
+    const worker = makeWorkerId(7);
+
+    const ids = [
+      TASK_RUN,
+      WORKFLOW_RUN,
+      quarantine,
+      worker,
+      makeWorkerIdFromText(worker.toText()),
+      makeStateChangeToken(RUN_UUID, 3),
+      makeFeedPosition("a feed position"),
+      makePageCursor("a page cursor"),
+    ];
+
+    assert.deepEqual(ids.map((id) => JSON.stringify({ id })), ids.map((id) => `{"id":${JSON.stringify(id.toText())}}`));
   });
 
   it("a run ref shows its public members only", () => {

@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
-import { resultOfAnswer, resultOfError } from '@/lib/command-result';
+import { resultOfAnswer, resultOfError, sendPair } from '@/lib/command-result';
 import { ApiError, NetworkError } from '@/lib/http';
 
 const at = '2026-12-23T10:00:00Z';
@@ -31,5 +31,28 @@ describe('what became of a command', () => {
 
   it('is refused by a proxy that did not pass the request on', () => {
     expect(resultOfError(new ApiError({ status: 403, code: null, detail: null }))).toEqual({ kind: 'REFUSED', why: 'HTTP 403' });
+  });
+});
+
+describe('two commands in a row', () => {
+  const answer = { command_id: 'c', outcome: 'APPLIED', at } as const;
+  const refusal = new ApiError({ status: 409, code: 'QUARANTINE_NOT_CURRENT', detail: 'another quarantine' });
+  const lost = new NetworkError(new TypeError('failed'));
+
+  it('gives the answer of the second one', async () => {
+    await expect(sendPair(() => Promise.resolve(answer), 'moved', () => Promise.resolve(answer))).resolves.toBe(answer);
+  });
+
+  it('sends no second one after a refused first one', async () => {
+    const second = vi.fn();
+    const error: unknown = await sendPair(() => Promise.reject(refusal), 'moved', second).catch((caught: unknown) => caught);
+    expect(resultOfError(error)).toEqual({ kind: 'REFUSED', why: 'another quarantine' });
+    expect(second).not.toHaveBeenCalled();
+  });
+
+  it('says what is done when the second one is refused, and stays lost when its answer is lost', async () => {
+    const after = (error: Error) => sendPair(() => Promise.resolve(answer), 'moved', () => Promise.reject(error)).catch((caught: unknown) => resultOfError(caught));
+    expect(await after(refusal)).toEqual({ kind: 'PARTLY_DONE', done: 'moved', why: 'another quarantine' });
+    expect(await after(lost)).toEqual({ kind: 'ANSWER_LOST', why: 'no answer came back' });
   });
 });

@@ -133,6 +133,13 @@ before you upgrade a 0.8 deployment.
   put `#[deny(unused_must_use)]` on the body, so a body that drops an outcome
   does not compile. An impl without the attribute does not compile either.
   Migration: match every outcome, or write `let _ = ...`.
+- **A task body sends and starts through its attempt.** The calls are on
+  `attempt.app` (Rust: `attempt.app()`), and none of them waits for another
+  run. A call that writes commits only while the attempt holds its claim. After
+  that it writes nothing and gives `ATTEMPT_LOST_CLAIM`. In 0.8.2 a body could
+  call `.send()` of another task, and that send had no tie to the attempt. In
+  0.9.0 a call of the app inside a worker child process is a defect.
+  Migration: use `attempt.app` in each body, or `ctx` in a durable function.
 - **`exception_mapper` and `default_unhandled_error_code` are removed.** An
   exception that leaves a body ends the attempt with `UNHANDLED_EXCEPTION`.
   Migration: catch the exception in the body and return a declared error.

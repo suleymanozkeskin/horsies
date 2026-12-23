@@ -307,7 +307,8 @@ A replay that finds a different step than the record quarantines the run with `J
 input or a recorded value that does not decode into the type of this build quarantines it with `RECORD_UNREADABLE`.
 `app.ops().replay_test(max_runs)` finds such runs before a deploy, and `check --live` reports a changed outcome type of
 a task, a step or a workflow version as `STORED_OUTCOME_TYPE_CHANGED`. A rerun runs the version of its source. `app.move_to_version(&run, version, reason)` moves
-an open durable-function run to another version; a graph run has no version move.
+an open durable-function run to another version; a graph run has no version move. The next wake-up replays on that
+version. A quarantined run has no wake-up until you unblock it: move it first, then call `app.unblock(&run, &quarantine_id, reason)`.
 
 ### End Hooks
 

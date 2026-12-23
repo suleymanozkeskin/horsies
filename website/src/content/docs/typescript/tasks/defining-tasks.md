@@ -261,7 +261,7 @@ The attempt gives the facts of this try:
 
 ## Definitions
 
-`Definitions({ tasks, workflows, schedules, defaultRetention })` is a pure value. `horsies check` reads it with no database. Each list holds up to 10,000 entries. A queue, a run limit, a signal or a published value comes from the definitions that name it, so it needs no list of its own. A task that another definition uses must be in the list: otherwise `Horsies.create` refuses with `STEP_CALL_NOT_IN_DEFINITIONS` (a step or child call of a durable body), `NODE_DEFINITION_NOT_IN_DEFINITIONS` (a graph node) or `DEFINITION_REFERENCED_NOT_LISTED` (an end hook, a schedule target, `waitsOn`).
+`Definitions({ tasks, workflows, schedules, defaultRetention })` is a pure value. `horsies check` reads it with no database. Each list holds up to 10,000 entries. A queue, a run limit, a signal or a published value comes from the definitions that name it, so it needs no list of its own. A task that another definition uses must be in the list: otherwise `Horsies.create` refuses with `STEP_CALL_NOT_IN_DEFINITIONS` (a step or child call of a durable body), `NODE_DEFINITION_NOT_IN_DEFINITIONS` (a graph node) or `DEFINITION_REFERENCED_NOT_LISTED` (an end hook, a schedule target, `waitsOn`). A send or a start of a durable body is refused with `SENT_RUN_NOT_IN_DEFINITIONS` when its source file shows the unlisted definition: the file declares it at module level and implements the body there. For another send of an unlisted definition (an import, an alias), the run is quarantined at the call with the same code.
 
 ## Queues
 
