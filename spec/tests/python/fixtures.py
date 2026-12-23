@@ -163,7 +163,7 @@ async def on_order_end(attempt: AsyncAttempt, hook: RunEndHookInput[In, Out, Pay
 
 @horsies.database_step_task("record_payment", timeout=timedelta(seconds=5))
 async def record_payment(tx: AsyncCallerTransaction, input: In) -> TaskResult[Out]:
-    ignore(await tx.send(notify, input.customer))
+    ignore(await tx.now.send(notify, input.customer))
     return Ok(Out(id=input.customer))
 
 

@@ -259,7 +259,7 @@ async def step_never_answers_ok(ctx: AsyncWorkflowContext, data: In) -> None:
 
 
 async def v11_caller_transaction_has_no_maybe(app: AsyncHorsies, conn: AsyncDbConnection, data: In) -> None:
-    match await app.transaction(conn).send(pay, data):
+    match await app.transaction(conn).now.send(pay, data):
         case SentOnCommit():
             pass
         case MaybeSent():  # pyright: ignore[reportUnnecessaryComparison]  # NEG V11: the commit of the caller decides, so a caller transaction has no Maybe
@@ -576,7 +576,7 @@ def quarantine_lift_cause_is_per_source(cause: StateChangeCause) -> bool:
 
 
 async def caller_transaction_fault_is_a_cause(app: AsyncHorsies, conn: AsyncDbConnection, data: In) -> None:
-    match await app.transaction(conn).send(pay, data):
+    match await app.transaction(conn).now.send(pay, data):
         case NotSent(CallerTransactionFailed(cause=CallerTransactionCode.TRANSACTION_ALREADY_ABORTED)):
             pass
         case NotSent(TransientError()):  # pyright: ignore[reportUnnecessaryComparison]  # NEG P42: a fault on the caller connection is a CallerTransactionFailed cause, never a TransientError of the call
@@ -665,6 +665,22 @@ async def wait_on_another_run_needs_a_bound(ctx: AsyncWorkflowContext, run: Task
 
 def blocking_wait_on_another_run_needs_a_bound(ctx: horsies.WorkflowContext, run: TaskRunRef[int, int, object]) -> object:
     return ctx.wait_all(ChangeOf.end(run))  # pyright: ignore[reportArgumentType, reportUnknownVariableType]  # NEG P56: a `ChangeOf` member needs `until`
+
+
+def caller_transaction_has_no_verb(app: AsyncHorsies, conn: AsyncDbConnection) -> object:
+    return app.transaction(conn).send  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P57: `tx.now` writes a send, `tx.after_commit` holds a keyed send
+
+
+def start_is_never_written_now(app: AsyncHorsies, conn: AsyncDbConnection) -> object:
+    return app.transaction(conn).now.start  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P58: a start is held, so it is in `tx.after_commit` only
+
+
+def unkeyed_send_is_not_held_on_the_horsies_database(app: AsyncHorsies, conn: AsyncDbConnection) -> object:
+    return app.transaction(conn).after_commit.send  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P59: an unkeyed send is written: `tx.now.send`
+
+
+def app_database_writes_no_call_now(app: AsyncHorsies, conn: AsyncDbConnection) -> object:
+    return app.transaction(conn, database='orders').now  # pyright: ignore[reportAttributeAccessIssue, reportUnknownMemberType, reportUnknownVariableType]  # NEG P60: every call of an app database is held
 
 
 def unused_names() -> tuple[object, ...]:

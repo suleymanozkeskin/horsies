@@ -130,7 +130,7 @@ export async function publishGivesNoOutcome(ctx: WorkflowContext, attempt: Attem
 
 export async function heldStartIsNotWrittenOnCommit(app: Horsies, connection: CallerConnection): Promise<string> {
   const outcome = await app.inTransaction(connection, async (tx): Promise<string> => {
-    const started = await tx.start(order, ORDER);
+    const started = await tx.afterCommit.start(order, ORDER);
     switch (started.kind) {
       case "START_HELD":
         return "held";
@@ -204,7 +204,7 @@ export function openTaskRunHasNoEnd(state: TaskRunState): RunEndKind {
 export const endedWithQuarantine: WorkflowRunStatus = { kind: "ENDED", end: "FAILED", quarantine: QUARANTINE };
 
 export async function heldSendHasNoKeyConflict(app: Horsies, connection: CallerConnection): Promise<void> {
-  const done = await app.inTransaction(connection, { database: "orders" }, async (tx) => tx.send(notify, ORDER));
+  const done = await app.inTransaction(connection, { database: "orders" }, async (tx) => tx.afterCommit.send(notify, ORDER));
   if (done.kind !== "COMMITTED" || done.value.kind !== "SEND_HELD") return;
   const answer = await app.callAnswer(done.value.call);
   switch (answer.kind) {
@@ -323,4 +323,21 @@ export async function signalWaitReadOnADurableRun(app: Horsies, run: DurableRunR
 export async function signalWaitRead(app: Horsies, run: GraphRunRef<unknown, unknown>): Promise<number | undefined> {
   const read = await app.step(run, "ping", Ping);
   return read.kind === "FOUND" && read.value.outcome?.kind === "COMPLETED" ? read.value.outcome.value.at : undefined;
+}
+
+export async function transactionHasNoVerbOfItsOwn(app: Horsies, connection: CallerConnection): Promise<void> {
+  const done = await app.inTransaction(connection, async (tx) => {
+    // @ts-expect-error NEG v10-34: the transaction has no verb; `tx.now` writes a send and `tx.afterCommit` holds a keyed send.
+    void tx.send;
+    // @ts-expect-error NEG v10-35: a start is held, so it is not in `tx.now`.
+    void tx.now.start;
+    // @ts-expect-error NEG v10-36: an unkeyed send is written on the horsies database, so it is not in `tx.afterCommit`.
+    void tx.afterCommit.send;
+  });
+  void done;
+  const outbox = await app.inTransaction(connection, { database: "orders" }, async (tx) => {
+    // @ts-expect-error NEG v10-37: a call of an app database is never a part of the commit: the transaction has no `now`.
+    void tx.now;
+  });
+  void outbox;
 }
