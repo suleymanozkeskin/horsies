@@ -9,7 +9,7 @@ import { Link, useNavigate, useParams } from '@tanstack/react-router';
 import { Hint } from '@/components/ui/hint';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ChildProcesses, SEATS_KEY } from '@/components/views/child-processes';
-import { CommandButton } from '@/components/views/command-button';
+import { CommandButton, Effect } from '@/components/views/command-button';
 import { ErrorState } from '@/components/views/error-state';
 import { RunName, type RunToOpen } from '@/components/views/run-trail';
 import { Chip, errorText, Key, StateChip } from '@/components/views/shared';
@@ -111,7 +111,19 @@ function WorkerHead({ worker }: { worker: Worker }): ReactNode {
             label="Drain worker"
             hint="Ask this worker to stop its claims and end its running attempts. It ends by itself."
             enabled={canAct}
-            send={reason => drainWorker(worker.worker_id, reason)}
+            isFinal
+            subject={`worker ${worker.worker_id}`}
+            title={`Drain worker ${worker.worker_id}`}
+            effects={
+              <>
+                <Effect is="stops">it claims nothing new</Effect>
+                <Effect is="finishes">its running work gets the time of its drain limits</Effect>
+                <Effect is="ends">then the worker process ends</Effect>
+              </>
+            }
+            confirm="drain the worker"
+            done="asked to drain"
+            send={request => drainWorker(worker.worker_id, request)}
             refreshKeys={['workers']}
           />
         </span>

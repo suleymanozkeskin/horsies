@@ -402,7 +402,7 @@ function RunHead({ detail, nowMs }: { detail: WorkflowDetail; nowMs: number }): 
           </Hint>
         )}
         <span className="ml-auto flex flex-wrap gap-2">
-          <RunCommands run={run} />
+          <RunCommands detail={detail} />
         </span>
       </header>
       <RunTimes run={run} turns={detail.wake_ups} turnsTruncated={detail.wake_ups_truncated} nowMs={nowMs} />

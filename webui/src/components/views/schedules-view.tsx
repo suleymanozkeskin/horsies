@@ -7,7 +7,7 @@ import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { Ban, CircleAlert, CircleCheck, CircleDot, CircleX, OctagonX, TimerOff, type LucideIcon } from 'lucide-react';
 
 import { Hint } from '@/components/ui/hint';
-import { CommandButton } from '@/components/views/command-button';
+import { CommandButton, Effect } from '@/components/views/command-button';
 import { RunOpener } from '@/components/views/run-detail-view';
 import { RunLink, type RunToOpen } from '@/components/views/run-trail';
 import { errorText, ListStates, StateChip } from '@/components/views/shared';
@@ -198,7 +198,20 @@ function ScheduleRow({ schedule, axis, nowMs, canAct, onOpen }: { schedule: Data
           hint="Pause or resume the firing of this schedule."
           enabled={canAct}
           isMain={isPaused}
-          send={reason => commandSchedule(schedule.name, isPaused ? 'resume' : 'pause', reason)}
+          subject={`schedule ${schedule.name}`}
+          title={`${isPaused ? 'Resume' : 'Pause'} the schedule ${schedule.name}`}
+          effects={
+            isPaused ? (
+              <Effect is="goes_on">
+                it fires again; of the fire times that passed, at most the newest {schedule.catch_up} {schedule.catch_up === 1 ? 'fires' : 'fire'}
+              </Effect>
+            ) : (
+              <Effect is="waits">it starts no run until you resume it</Effect>
+            )
+          }
+          confirm={isPaused ? 'resume the schedule' : 'pause the schedule'}
+          done={isPaused ? 'resumed' : 'paused'}
+          send={request => commandSchedule(schedule.name, isPaused ? 'resume' : 'pause', request)}
           refreshKeys={['schedules']}
         />
       </span>

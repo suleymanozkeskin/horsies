@@ -7,7 +7,7 @@ import { useQuery } from '@tanstack/react-query';
 
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { attemptEndText, AttemptMark, AttemptPanel } from '@/components/views/attempt-panel';
-import { CommandButton } from '@/components/views/command-button';
+import { CommandButton, Effect } from '@/components/views/command-button';
 import { ErrorState } from '@/components/views/error-state';
 import { PublishedValues } from '@/components/views/published-values';
 import { RunLink, type RunToOpen } from '@/components/views/run-trail';
@@ -253,7 +253,22 @@ function TaskDetailHeader({ detail: { run }, isPage, onOpen }: { detail: TaskDet
           label="Cancel run"
           hint="Cancel this task run. A running body is asked to stop."
           enabled={canAct && run.workflow_run_id === null}
-          send={reason => cancelTask(run.task_run_id, reason)}
+          isFinal
+          subject={run.task_name}
+          title={`Cancel ${run.task_name}`}
+          effects={
+            <>
+              {run.lifecycle.state_code === 'RUNNING' || run.lifecycle.state_code === 'CANCELLING' ? (
+                <Effect is="stops">the running body gets a stop request</Effect>
+              ) : (
+                <Effect is="stops">no attempt starts any more</Effect>
+              )}
+              <Effect is="ends">the task run ends as cancelled</Effect>
+            </>
+          }
+          confirm="cancel the run"
+          done={run.lifecycle.state_code === 'RUNNING' ? 'asked to stop' : 'cancelled'}
+          send={request => cancelTask(run.task_run_id, request)}
           refreshKeys={['task', 'tasks', 'recent-tasks']}
         />
       )}

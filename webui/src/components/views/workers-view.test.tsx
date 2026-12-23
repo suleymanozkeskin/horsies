@@ -26,10 +26,10 @@ function show(path: string, changes: Answers = {}) {
 }
 
 /** The path of the command that a click on `label` sends. */
-async function send(server: ReturnType<typeof stubServer>, scope: HTMLElement, label: string): Promise<string> {
+async function send(server: ReturnType<typeof stubServer>, scope: HTMLElement, label: string, confirm: string): Promise<string> {
   fireEvent.click(await within(scope).findByRole('button', { name: label }));
-  fireEvent.change(within(scope).getByLabelText(`Reason for ${label}`), { target: { value: 'deploy' } });
-  fireEvent.click(within(scope).getByRole('button', { name: `Confirm ${label}` }));
+  fireEvent.change(screen.getByLabelText('reason'), { target: { value: 'deploy' } });
+  fireEvent.click(screen.getByRole('button', { name: confirm }));
   const posted = () => server.mock.calls.find(([, init]) => (init as RequestInit | undefined)?.method === 'POST');
   await waitFor(() => expect(posted()).toBeDefined());
   return String(posted()![0]);
@@ -68,7 +68,7 @@ describe('the workers page', () => {
   it('pauses a queue, and resumes a paused one', async () => {
     const server = show('/workers');
     const rows = within(await screen.findByRole('list', { name: 'Queues' })).getAllByRole('listitem');
-    expect(await send(server, rows[2]!, 'Pause')).toMatch(/\/queues\/default\/pause$/);
+    expect(await send(server, rows[2]!, 'Pause', 'pause the queue')).toMatch(/\/queues\/default\/pause$/);
     expect(await within(rows[1]!).findByRole('button', { name: 'Resume' })).toBeTruthy();
   });
 
@@ -86,7 +86,7 @@ describe('the page of one worker', () => {
     expect((await runs.findAllByRole('link')).length).toBe(recentTasks.entries.length);
     expect(calledUrls(server).some(url => url.includes(`worker=${live.worker_id}`) && url.includes('status=RUNNING'))).toBe(true);
     expect(await screen.findByRole('group', { name: `Load of worker ${live.worker_id}` })).toBeTruthy();
-    expect(await send(server, document.body, 'Drain worker')).toMatch(new RegExp(`/workers/${live.worker_id}/drain$`));
+    expect(await send(server, document.body, 'Drain worker', 'drain the worker')).toMatch(new RegExp(`/workers/${live.worker_id}/drain$`));
   });
 
   it('says when no run is on it', async () => {

@@ -89,10 +89,16 @@ export const listLimitRuns = (name: string, params: QueryParams): Promise<LimitR
 import { apiPost } from '@/lib/http';
 import type { CommandAnswer } from '@/types/api';
 
-/** The path of a command, by the name `/api/meta` lists. */
-export const cancelTask = (id: string, reason: string): Promise<CommandAnswer> =>
+/** What each command sends. A repeat after a lost answer has the same `command_id`. */
+export interface CommandRequest {
+  reason: string;
+  /** A UUIDv7. */
+  command_id: string;
+}
+
+export const cancelTask = (id: string, request: CommandRequest): Promise<CommandAnswer> =>
   apiPost<CommandAnswer>(`/tasks/${encodeURIComponent(id)}/cancel`, {
-    reason,
+    ...request,
     scope: 'STOP_IF_RUNNING',
   });
 
@@ -107,8 +113,8 @@ export type WorkflowCommandRequest =
 export const commandWorkflow = (
   id: string,
   { name, ...fields }: WorkflowCommandRequest,
-  reason: string
-): Promise<CommandAnswer> => apiPost<CommandAnswer>(`/workflows/${encodeURIComponent(id)}/commands/${name}`, { reason, ...fields });
+  request: CommandRequest
+): Promise<CommandAnswer> => apiPost<CommandAnswer>(`/workflows/${encodeURIComponent(id)}/commands/${name}`, { ...request, ...fields });
 
 /** The fires of a schedule since a time, the newest first. */
 export const listScheduleFires = (name: string, params: QueryParams): Promise<Page<ScheduleFire>> =>
@@ -117,12 +123,11 @@ export const listScheduleFires = (name: string, params: QueryParams): Promise<Pa
 export const commandSchedule = (
   name: string,
   command: 'pause' | 'resume',
-  reason: string
-): Promise<CommandAnswer> =>
-  apiPost<CommandAnswer>(`/schedules/${encodeURIComponent(name)}/${command}`, { reason });
+  request: CommandRequest
+): Promise<CommandAnswer> => apiPost<CommandAnswer>(`/schedules/${encodeURIComponent(name)}/${command}`, request);
 
-export const commandQueue = (name: string, command: 'pause' | 'resume', reason: string): Promise<CommandAnswer> =>
-  apiPost<CommandAnswer>(`/queues/${encodeURIComponent(name)}/${command}`, { reason });
+export const commandQueue = (name: string, command: 'pause' | 'resume', request: CommandRequest): Promise<CommandAnswer> =>
+  apiPost<CommandAnswer>(`/queues/${encodeURIComponent(name)}/${command}`, request);
 
-export const drainWorker = (workerId: number, reason: string): Promise<CommandAnswer> =>
-  apiPost<CommandAnswer>(`/workers/${workerId}/drain`, { reason });
+export const drainWorker = (workerId: number, request: CommandRequest): Promise<CommandAnswer> =>
+  apiPost<CommandAnswer>(`/workers/${workerId}/drain`, request);

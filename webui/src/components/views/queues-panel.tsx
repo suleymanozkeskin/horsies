@@ -6,7 +6,7 @@ import type { ReactNode } from 'react';
 import { useQuery } from '@tanstack/react-query';
 
 import { Hint } from '@/components/ui/hint';
-import { CommandButton } from '@/components/views/command-button';
+import { CommandButton, Effect } from '@/components/views/command-button';
 import { ErrorState } from '@/components/views/error-state';
 import { Chip, errorText, Key, markStyle, type KeyItem } from '@/components/views/shared';
 import { formatMilliseconds, formatTime } from '@/lib/format-duration';
@@ -82,7 +82,21 @@ function QueueRow({ queue, most, canAct }: { queue: QueueLoad; most: number; can
           hint={isPaused ? 'Workers claim from this queue again.' : 'No worker claims from this queue until you resume it. Running work finishes.'}
           enabled={canAct}
           isMain={isPaused}
-          send={reason => commandQueue(name, isPaused ? 'resume' : 'pause', reason)}
+          subject={`queue ${name}`}
+          title={`${isPaused ? 'Resume' : 'Pause'} the queue ${name}`}
+          effects={
+            isPaused ? (
+              <Effect is="goes_on">workers claim from it again</Effect>
+            ) : (
+              <>
+                <Effect is="finishes">running work finishes</Effect>
+                <Effect is="waits">no worker claims from it until you resume it</Effect>
+              </>
+            )
+          }
+          confirm={isPaused ? 'resume the queue' : 'pause the queue'}
+          done={isPaused ? 'resumed' : 'paused'}
+          send={request => commandQueue(name, isPaused ? 'resume' : 'pause', request)}
           refreshKeys={['fleet']}
         />
       </span>
