@@ -416,7 +416,7 @@ class Extractor:
             elif re.search(r"\bStartCall\b", bounds):
                 refs = [r for r in self.targets(call) if r.head != "TaskRunRef"] or list(RUN_REFS["workflow"])
                 choices.append([(generic.name, Ty("@start", (ref,)), None) for ref in refs])
-            elif re.search(r"\bRepeatable\b", bounds) and call.repeat_of:
+            elif re.search(r"\b(NoWait)?Repeatable\b", bounds) and call.repeat_of:
                 refs = self.targets(call)
                 choices.append([(generic.name, Ty(call.repeat_of, (ref, Ty("LostReply"))), None) for ref in refs])
             elif (converted := re.search(r"\bFrom<(\w+)>", bounds)) is not None:

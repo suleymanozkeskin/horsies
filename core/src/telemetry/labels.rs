@@ -369,10 +369,12 @@ pub enum CallResult {
     DeployError,
     /// A condition that may clear stopped the call.
     TransientError,
+    /// The attempt that made the call no longer held its claim.
+    AttemptLostClaim,
 }
 
 impl CallResult {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Ok,
         Self::KeyConflict,
         Self::RunLimitFull,
@@ -380,6 +382,7 @@ impl CallResult {
         Self::InvalidCall,
         Self::DeployError,
         Self::TransientError,
+        Self::AttemptLostClaim,
     ];
 }
 
@@ -392,6 +395,7 @@ impl LabelValue for CallResult {
         "INVALID_CALL",
         "DEPLOY_ERROR",
         "TRANSIENT_ERROR",
+        "ATTEMPT_LOST_CLAIM",
     ])]);
 
     fn position(self) -> u32 {
@@ -1244,13 +1248,13 @@ mod tests {
     }
 
     #[test]
-    fn the_send_and_start_results_are_ok_then_the_six_refusals_of_the_call() {
+    fn the_send_and_start_results_are_ok_then_one_text_for_each_refusal_of_the_call() {
         let texts = group_texts(match CallResult::VALUES {
             LabelValues::Fixed(groups) => groups,
             other => panic!("the call result label has fixed values, not {other:?}"),
         });
         assert_eq!(texts.first(), Some(&"ok"));
-        assert_eq!(texts.len(), 7);
+        assert_eq!(texts.len(), CallResult::ALL.len());
     }
 
     #[test]

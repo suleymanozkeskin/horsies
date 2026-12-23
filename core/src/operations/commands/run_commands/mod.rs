@@ -6,8 +6,8 @@
 //! UUIDv7): the repeat of a lost command runs the same value again, and the
 //! database answers it with the stored answer of the first copy. The commands
 //! of `attempt.app` are [`NoWait`] wrappers of the same values: they add the
-//! refusal `COMMAND_ON_OWN_RUN`, and they take the issuer from the fence of
-//! the attempt.
+//! refusals `COMMAND_ON_OWN_RUN` and `ATTEMPT_LOST_CLAIM`, and they take the
+//! issuer from the fence of the attempt.
 
 #![deny(
     clippy::too_many_lines,
@@ -61,14 +61,14 @@ pub struct WorkflowCommandFacts {
 }
 
 /// A run command that `attempt.app` also offers. Its `NO_WAIT_REFUSALS` are
-/// its refusals with `COMMAND_ON_OWN_RUN`.
+/// its refusals with `COMMAND_ON_OWN_RUN` and `ATTEMPT_LOST_CLAIM`.
 pub trait RunCommand: CoreOperation {
     /// The refusals of the command when a body of an attempt calls it.
     const NO_WAIT_REFUSALS: &'static [RefusalCode];
 }
 
 /// A run command as `attempt.app` calls it: the same value, the refusals with
-/// `COMMAND_ON_OWN_RUN`, and the issuer of the attempt.
+/// `COMMAND_ON_OWN_RUN` and `ATTEMPT_LOST_CLAIM`, and the issuer of the attempt.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NoWait<O: RunCommand>(pub O);
 
@@ -146,7 +146,7 @@ impl RunCommand for CancelTaskRun {
         RunAlreadyEnded, CancelRefusedTaskRunning, TaskRunIsStepOfWorkflowRun, OutcomeUnknown,
         CommandIdReused, RunNotFound, RunDroppedByRetention, RunNotFoundMayStillCommit,
         RunOfAnotherDefinition,
-        CommandOnOwnRun,
+        CommandOnOwnRun, AttemptLostClaim,
     );
 }
 

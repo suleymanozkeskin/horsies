@@ -35,6 +35,7 @@ pub enum ReasonCode {
     CancelRefusedTaskRunning,
     TaskRunIsStepOfWorkflowRun,
     CommandOnOwnRun,
+    AttemptLostClaim,
     NotQuarantined,
     QuarantineNotCurrent,
     VersionMoveChangesRunLimit,
@@ -8870,6 +8871,24 @@ reason_set!(SendReason {
     TransientError
 });
 
+/// The reasons of `no_wait_app.send:NotSent`.
+#[derive(Debug, Clone)]
+pub enum NoWaitSendReason {
+    InvalidCall(InvalidCall<SendInvalid>),
+    RunLimitFull(RunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    DeployError(DeployError<SendDeploy>),
+    TransientError(TransientError<SendTransient>),
+}
+
+reason_set!(NoWaitSendReason {
+    InvalidCall,
+    RunLimitFull,
+    AttemptLostClaim,
+    DeployError,
+    TransientError
+});
+
 /// The reasons of `app.send_keyed:NotSent`.
 #[derive(Debug, Clone)]
 pub enum KeyedSendReason {
@@ -8882,6 +8901,24 @@ pub enum KeyedSendReason {
 reason_set!(KeyedSendReason {
     InvalidCall,
     RunLimitFull,
+    DeployError,
+    TransientError
+});
+
+/// The reasons of `no_wait_app.send_keyed:NotSent`.
+#[derive(Debug, Clone)]
+pub enum NoWaitKeyedSendReason {
+    InvalidCall(InvalidCall<SendKeyedInvalid>),
+    RunLimitFull(RunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    DeployError(DeployError<SendKeyedDeploy>),
+    TransientError(TransientError<SendKeyedTransient>),
+}
+
+reason_set!(NoWaitKeyedSendReason {
+    InvalidCall,
+    RunLimitFull,
+    AttemptLostClaim,
     DeployError,
     TransientError
 });
@@ -8899,6 +8936,26 @@ pub enum BatchSendReason {
 reason_set!(BatchSendReason {
     BatchItemRefused,
     BatchItemRunLimitFull,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+/// The reasons of `no_wait_app.send_batch:NotSent`.
+#[derive(Debug, Clone)]
+pub enum NoWaitBatchSendReason {
+    BatchItemRefused(BatchItemRefused),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<SendBatchInvalid>),
+    DeployError(DeployError<SendBatchDeploy>),
+    TransientError(TransientError<SendBatchTransient>),
+}
+
+reason_set!(NoWaitBatchSendReason {
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
     InvalidCall,
     DeployError,
     TransientError
@@ -8924,6 +8981,28 @@ reason_set!(KeyedBatchSendReason {
     TransientError
 });
 
+/// The reasons of `no_wait_app.send_batch_keyed:NotSent`.
+#[derive(Debug, Clone)]
+pub enum NoWaitKeyedBatchSendReason {
+    BatchItemRefused(BatchItemRefused),
+    BatchItemKeyConflict(BatchItemKeyConflict),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<SendBatchKeyedInvalid>),
+    DeployError(DeployError<SendBatchKeyedDeploy>),
+    TransientError(TransientError<SendBatchKeyedTransient>),
+}
+
+reason_set!(NoWaitKeyedBatchSendReason {
+    BatchItemRefused,
+    BatchItemKeyConflict,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
 /// The reasons of `app.start:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum StartReason {
@@ -8940,6 +9019,24 @@ reason_set!(StartReason {
     TransientError
 });
 
+/// The reasons of `no_wait_app.start:NotStarted`.
+#[derive(Debug, Clone)]
+pub enum NoWaitStartReason {
+    InvalidCall(InvalidCall<StartInvalid>),
+    RunLimitFull(RunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    DeployError(DeployError<StartDeploy>),
+    TransientError(TransientError<StartTransient>),
+}
+
+reason_set!(NoWaitStartReason {
+    InvalidCall,
+    RunLimitFull,
+    AttemptLostClaim,
+    DeployError,
+    TransientError
+});
+
 /// The reasons of `app.start_keyed:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum KeyedStartReason {
@@ -8952,6 +9049,24 @@ pub enum KeyedStartReason {
 reason_set!(KeyedStartReason {
     InvalidCall,
     RunLimitFull,
+    DeployError,
+    TransientError
+});
+
+/// The reasons of `no_wait_app.start_keyed:NotStarted`.
+#[derive(Debug, Clone)]
+pub enum NoWaitKeyedStartReason {
+    InvalidCall(InvalidCall<StartKeyedInvalid>),
+    RunLimitFull(RunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    DeployError(DeployError<StartKeyedDeploy>),
+    TransientError(TransientError<StartKeyedTransient>),
+}
+
+reason_set!(NoWaitKeyedStartReason {
+    InvalidCall,
+    RunLimitFull,
+    AttemptLostClaim,
     DeployError,
     TransientError
 });
@@ -8974,6 +9089,26 @@ reason_set!(BatchStartReason {
     TransientError
 });
 
+/// The reasons of `no_wait_app.start_batch:NotStarted`.
+#[derive(Debug, Clone)]
+pub enum NoWaitBatchStartReason {
+    BatchItemRefused(BatchItemRefused),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<StartBatchInvalid>),
+    DeployError(DeployError<StartBatchDeploy>),
+    TransientError(TransientError<StartBatchTransient>),
+}
+
+reason_set!(NoWaitBatchStartReason {
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
 /// The reasons of `app.start_batch_keyed:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum KeyedBatchStartReason {
@@ -8989,6 +9124,28 @@ reason_set!(KeyedBatchStartReason {
     BatchItemRefused,
     BatchItemKeyConflict,
     BatchItemRunLimitFull,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+/// The reasons of `no_wait_app.start_batch_keyed:NotStarted`.
+#[derive(Debug, Clone)]
+pub enum NoWaitKeyedBatchStartReason {
+    BatchItemRefused(BatchItemRefused),
+    BatchItemKeyConflict(BatchItemKeyConflict),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<StartBatchKeyedInvalid>),
+    DeployError(DeployError<StartBatchKeyedDeploy>),
+    TransientError(TransientError<StartBatchKeyedTransient>),
+}
+
+reason_set!(NoWaitKeyedBatchStartReason {
+    BatchItemRefused,
+    BatchItemKeyConflict,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
     InvalidCall,
     DeployError,
     TransientError
@@ -9024,6 +9181,38 @@ reason_set!(SignalReason {
     TransientError
 });
 
+/// The reasons of `no_wait_app.signal:NotSignaled`.
+#[derive(Debug, Clone)]
+pub enum NoWaitSignalReason {
+    RunNotFound(RunNotFound),
+    RunDroppedByRetention(RunDroppedByRetention),
+    RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
+    RunOfAnotherDefinition(RunOfAnotherDefinition),
+    RunAlreadyEnded(RunAlreadyEnded),
+    SignalRefusedWorkflowRunEnding(SignalRefusedWorkflowRunEnding),
+    SignalBufferFull(SignalBufferFull),
+    SignalDedupKeyConflict(SignalDedupKeyConflict),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<SignalInvalid>),
+    DeployError(DeployError<SignalDeploy>),
+    TransientError(TransientError<SignalTransient>),
+}
+
+reason_set!(NoWaitSignalReason {
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
 /// The reasons of `app.signal_or_start:NotSignaledOrStarted`.
 #[derive(Debug, Clone)]
 pub enum SignalOrStartReason {
@@ -9045,6 +9234,34 @@ reason_set!(SignalOrStartReason {
     RunLimitFull,
     SignalBufferFull,
     SignalDedupKeyConflict,
+    InvalidCall,
+    DeployError,
+    TransientError
+});
+
+/// The reasons of `no_wait_app.signal_or_start:NotSignaledOrStarted`.
+#[derive(Debug, Clone)]
+pub enum NoWaitSignalOrStartReason {
+    KeyRunEnding(KeyRunEnding),
+    KeyRunEndedInsideWindow(KeyRunEndedInsideWindow),
+    KeyRunEndedKeyKeptForever(KeyRunEndedKeyKeptForever),
+    RunLimitFull(RunLimitFull),
+    SignalBufferFull(SignalBufferFull),
+    SignalDedupKeyConflict(SignalDedupKeyConflict),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<SignalOrStartInvalid>),
+    DeployError(DeployError<SignalOrStartDeploy>),
+    TransientError(TransientError<SignalOrStartTransient>),
+}
+
+reason_set!(NoWaitSignalOrStartReason {
+    KeyRunEnding,
+    KeyRunEndedInsideWindow,
+    KeyRunEndedKeyKeptForever,
+    RunLimitFull,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    AttemptLostClaim,
     InvalidCall,
     DeployError,
     TransientError
@@ -9182,7 +9399,7 @@ reason_set!(RepeatSendReason {
     DeployError
 });
 
-/// The reasons of `app.repeat.send:MaybeSent`, `app.repeat.send_batch:MaybeBatchSent`, `app.repeat.start:MaybeStarted`, `app.repeat.start_batch:MaybeBatchStarted`, `app.repeat.signal:MaybeSignaled`, `app.repeat.rerun_task:MaybeRerun`, `app.repeat.rerun_workflow:MaybeRerun`.
+/// The reasons of `app.repeat.send:MaybeSent`, `no_wait_app.repeat.send:MaybeSent`, `app.repeat.send_batch:MaybeBatchSent`, `no_wait_app.repeat.send_batch:MaybeBatchSent`, `app.repeat.start:MaybeStarted`, `no_wait_app.repeat.start:MaybeStarted`, `app.repeat.start_batch:MaybeBatchStarted`, `no_wait_app.repeat.start_batch:MaybeBatchStarted`, `app.repeat.signal:MaybeSignaled`, `no_wait_app.repeat.signal:MaybeSignaled`, `app.repeat.rerun_task:MaybeRerun`, `app.repeat.rerun_workflow:MaybeRerun`.
 #[derive(Debug, Clone)]
 pub enum MaybeReason {
     LostReply(LostReply),
@@ -9192,6 +9409,24 @@ pub enum MaybeReason {
 maybe_reason_set!(MaybeReason {
     LostReply,
     OutcomeUnknowable
+});
+
+/// The reasons of `no_wait_app.repeat.send:NotSent`.
+#[derive(Debug, Clone)]
+pub enum NoWaitRepeatSendReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    RunLimitFull(RunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatSendInvalid>),
+    DeployError(DeployError<RepeatSendDeploy>),
+}
+
+reason_set!(NoWaitRepeatSendReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
 });
 
 /// The reasons of `app.repeat.send_batch:NotSent`.
@@ -9212,6 +9447,26 @@ reason_set!(RepeatBatchSendReason {
     DeployError
 });
 
+/// The reasons of `no_wait_app.repeat.send_batch:NotSent`.
+#[derive(Debug, Clone)]
+pub enum NoWaitRepeatBatchSendReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    BatchItemRefused(BatchItemRefused),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatSendBatchInvalid>),
+    DeployError(DeployError<RepeatSendBatchDeploy>),
+}
+
+reason_set!(NoWaitRepeatBatchSendReason {
+    RepeatRefusedFirstCallNotCommitted,
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
+    InvalidCall,
+    DeployError
+});
+
 /// The reasons of `app.repeat.start:NotStarted`.
 #[derive(Debug, Clone)]
 pub enum RepeatStartReason {
@@ -9224,6 +9479,24 @@ pub enum RepeatStartReason {
 reason_set!(RepeatStartReason {
     RepeatRefusedFirstCallNotCommitted,
     RunLimitFull,
+    InvalidCall,
+    DeployError
+});
+
+/// The reasons of `no_wait_app.repeat.start:NotStarted`.
+#[derive(Debug, Clone)]
+pub enum NoWaitRepeatStartReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    RunLimitFull(RunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatStartInvalid>),
+    DeployError(DeployError<RepeatStartDeploy>),
+}
+
+reason_set!(NoWaitRepeatStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunLimitFull,
+    AttemptLostClaim,
     InvalidCall,
     DeployError
 });
@@ -9242,6 +9515,26 @@ reason_set!(RepeatBatchStartReason {
     RepeatRefusedFirstCallNotCommitted,
     BatchItemRefused,
     BatchItemRunLimitFull,
+    InvalidCall,
+    DeployError
+});
+
+/// The reasons of `no_wait_app.repeat.start_batch:NotStarted`.
+#[derive(Debug, Clone)]
+pub enum NoWaitRepeatBatchStartReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    BatchItemRefused(BatchItemRefused),
+    BatchItemRunLimitFull(BatchItemRunLimitFull),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatStartBatchInvalid>),
+    DeployError(DeployError<RepeatStartBatchDeploy>),
+}
+
+reason_set!(NoWaitRepeatBatchStartReason {
+    RepeatRefusedFirstCallNotCommitted,
+    BatchItemRefused,
+    BatchItemRunLimitFull,
+    AttemptLostClaim,
     InvalidCall,
     DeployError
 });
@@ -9272,6 +9565,38 @@ reason_set!(RepeatSignalReason {
     SignalRefusedWorkflowRunEnding,
     SignalBufferFull,
     SignalDedupKeyConflict,
+    InvalidCall,
+    DeployError
+});
+
+/// The reasons of `no_wait_app.repeat.signal:NotSignaled`.
+#[derive(Debug, Clone)]
+pub enum NoWaitRepeatSignalReason {
+    RepeatRefusedFirstCallNotCommitted(RepeatRefusedFirstCallNotCommitted),
+    RunNotFound(RunNotFound),
+    RunDroppedByRetention(RunDroppedByRetention),
+    RunNotFoundMayStillCommit(RunNotFoundMayStillCommit),
+    RunOfAnotherDefinition(RunOfAnotherDefinition),
+    RunAlreadyEnded(RunAlreadyEnded),
+    SignalRefusedWorkflowRunEnding(SignalRefusedWorkflowRunEnding),
+    SignalBufferFull(SignalBufferFull),
+    SignalDedupKeyConflict(SignalDedupKeyConflict),
+    AttemptLostClaim(AttemptLostClaim),
+    InvalidCall(InvalidCall<RepeatSignalInvalid>),
+    DeployError(DeployError<RepeatSignalDeploy>),
+}
+
+reason_set!(NoWaitRepeatSignalReason {
+    RepeatRefusedFirstCallNotCommitted,
+    RunNotFound,
+    RunDroppedByRetention,
+    RunNotFoundMayStillCommit,
+    RunOfAnotherDefinition,
+    RunAlreadyEnded,
+    SignalRefusedWorkflowRunEnding,
+    SignalBufferFull,
+    SignalDedupKeyConflict,
+    AttemptLostClaim,
     InvalidCall,
     DeployError
 });
@@ -10103,6 +10428,7 @@ pub enum NoWaitTaskCancelReason {
     CancelRefusedTaskRunning(CancelRefusedTaskRunning),
     TaskRunIsStepOfWorkflowRun(TaskRunIsStepOfWorkflowRun),
     CommandOnOwnRun(CommandOnOwnRun),
+    AttemptLostClaim(AttemptLostClaim),
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -10118,6 +10444,7 @@ reason_set!(NoWaitTaskCancelReason {
     CancelRefusedTaskRunning,
     TaskRunIsStepOfWorkflowRun,
     CommandOnOwnRun,
+    AttemptLostClaim,
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
@@ -10188,6 +10515,7 @@ pub enum NoWaitWorkflowCommandReason {
     CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     CommandOnOwnRun(CommandOnOwnRun),
+    AttemptLostClaim(AttemptLostClaim),
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -10202,6 +10530,7 @@ reason_set!(NoWaitWorkflowCommandReason {
     CommandIdReused,
     CommandNotAllowedInState,
     CommandOnOwnRun,
+    AttemptLostClaim,
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
@@ -10276,6 +10605,7 @@ pub enum NoWaitUnblockReason {
     NotQuarantined(NotQuarantined),
     QuarantineNotCurrent(QuarantineNotCurrent),
     CommandOnOwnRun(CommandOnOwnRun),
+    AttemptLostClaim(AttemptLostClaim),
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -10292,6 +10622,7 @@ reason_set!(NoWaitUnblockReason {
     NotQuarantined,
     QuarantineNotCurrent,
     CommandOnOwnRun,
+    AttemptLostClaim,
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
@@ -10364,6 +10695,7 @@ pub enum NoWaitRequestEndReason {
     CommandIdReused(CommandIdReused),
     CommandNotAllowedInState(CommandNotAllowedInState),
     CommandOnOwnRun(CommandOnOwnRun),
+    AttemptLostClaim(AttemptLostClaim),
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -10378,6 +10710,7 @@ reason_set!(NoWaitRequestEndReason {
     CommandIdReused,
     CommandNotAllowedInState,
     CommandOnOwnRun,
+    AttemptLostClaim,
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,
@@ -10452,6 +10785,7 @@ pub enum NoWaitVersionMoveReason {
     VersionMoveChangesRunLimit(VersionMoveChangesRunLimit),
     VersionMoveDropsBufferedSignal(VersionMoveDropsBufferedSignal),
     CommandOnOwnRun(CommandOnOwnRun),
+    AttemptLostClaim(AttemptLostClaim),
     RunAlreadyEnded(RunAlreadyEnded),
     RunNotFound(RunNotFound),
     RunDroppedByRetention(RunDroppedByRetention),
@@ -10468,6 +10802,7 @@ reason_set!(NoWaitVersionMoveReason {
     VersionMoveChangesRunLimit,
     VersionMoveDropsBufferedSignal,
     CommandOnOwnRun,
+    AttemptLostClaim,
     RunAlreadyEnded,
     RunNotFound,
     RunDroppedByRetention,

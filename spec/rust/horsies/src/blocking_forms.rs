@@ -822,46 +822,56 @@ impl NoWaitApp {
     pub fn send<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
-    ) -> SendOutcome<TaskRunRef<In, T, E>> {
+    ) -> SendOutcome<TaskRunRef<In, T, E>, NoWaitSendReason> {
         unimplemented!("API design crate")
     }
     pub fn send_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         call: TaskCall<In, T, E>,
         key: Once,
-    ) -> KeyedSendOutcome<TaskRunRef<In, T, E>> {
+    ) -> KeyedSendOutcome<TaskRunRef<In, T, E>, NoWaitKeyedSendReason> {
         unimplemented!("API design crate")
     }
     /// 1 to 1,000 unkeyed sends in one transaction.
     pub fn send_batch<In: Value, T: Value, E: HorsiesError>(
         &self,
         calls: Vec<TaskCall<In, T, E>>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>> {
+    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, NoWaitBatchSendReason> {
         unimplemented!("API design crate")
     }
     /// 1 to 1,000 keyed sends in one transaction.
     pub fn send_batch_keyed<In: Value, T: Value, E: HorsiesError>(
         &self,
         items: Vec<(TaskCall<In, T, E>, Once)>,
-    ) -> BatchSendOutcome<TaskRunRef<In, T, E>, KeyedBatchSendReason, LostReply<RepairBySameCall>>
-    {
+    ) -> BatchSendOutcome<
+        TaskRunRef<In, T, E>,
+        NoWaitKeyedBatchSendReason,
+        LostReply<RepairBySameCall>,
+    > {
         unimplemented!("API design crate")
     }
-    pub fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run> {
+    pub fn start<S: StartCall>(&self, call: S) -> StartOutcome<S::Run, NoWaitStartReason> {
         unimplemented!("API design crate")
     }
-    pub fn start_keyed<S: StartCall>(&self, call: S, key: Once) -> KeyedStartOutcome<S::Run> {
+    pub fn start_keyed<S: StartCall>(
+        &self,
+        call: S,
+        key: Once,
+    ) -> KeyedStartOutcome<S::Run, NoWaitKeyedStartReason> {
         unimplemented!("API design crate")
     }
     /// 1 to 1,000 unkeyed starts of one workflow in one transaction.
-    pub fn start_batch<S: StartCall>(&self, calls: Vec<S>) -> BatchStartOutcome<S::Run> {
+    pub fn start_batch<S: StartCall>(
+        &self,
+        calls: Vec<S>,
+    ) -> BatchStartOutcome<S::Run, NoWaitBatchStartReason> {
         unimplemented!("API design crate")
     }
     /// 1 to 1,000 keyed starts of one workflow in one transaction.
     pub fn start_batch_keyed<S: StartCall>(
         &self,
         items: Vec<(S, Once)>,
-    ) -> BatchStartOutcome<S::Run, KeyedBatchStartReason, LostReply<RepairBySameCall>> {
+    ) -> BatchStartOutcome<S::Run, NoWaitKeyedBatchStartReason, LostReply<RepairBySameCall>> {
         unimplemented!("API design crate")
     }
     /// Sends a signal to an open workflow run. A signal with a reply type goes to a durable-function run only.
@@ -869,7 +879,7 @@ impl NoWaitApp {
         &self,
         run: &W,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOutcome<R, SignalReason, LostReply<K>> {
+    ) -> SignalOutcome<R, NoWaitSignalReason, LostReply<K>> {
         unimplemented!("API design crate")
     }
     /// Signals the key's open run, or starts a run with the key and the signal, in one transaction.
@@ -878,7 +888,7 @@ impl NoWaitApp {
         call: S,
         key: Once,
         signal: SignalCall<P, R, K>,
-    ) -> SignalOrStartOutcome<S::Run, R, SignalOrStartReason, LostReply<K>> {
+    ) -> SignalOrStartOutcome<S::Run, R, NoWaitSignalOrStartReason, LostReply<K>> {
         unimplemented!("API design crate")
     }
     pub fn state<R: RunRef>(&self, run: &R) -> Result<R::State, ReadReason> {
@@ -899,7 +909,7 @@ impl NoWaitApp {
         unimplemented!("API design crate")
     }
     /// Repairs a lost reply: finds the first call, or makes the same request now with the same run id.
-    pub fn repeat<M: Repeatable>(&self, maybe: M) -> M::Outcome {
+    pub fn repeat<M: NoWaitRepeatable>(&self, maybe: M) -> M::NoWaitOutcome {
         unimplemented!("API design crate")
     }
     pub fn cancel<R: RunRef>(
