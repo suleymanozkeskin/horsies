@@ -1512,7 +1512,7 @@
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             1,
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "UNHANDLED_EXCEPTION"
@@ -1536,7 +1536,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "ASYNC_CONTEXT"
@@ -1554,7 +1554,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "ATTEMPT_CRASHED_ITS_CHILD_PROCESS"
@@ -1572,7 +1572,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "ATTEMPT_LOST_AT_WORKER_SHUTDOWN"
@@ -1590,7 +1590,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "ATTEMPT_LOST_SEAT_DEFECT"
@@ -1608,7 +1608,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "ATTEMPT_LOST_SEAT_LEASE_EXPIRED"
@@ -1626,7 +1626,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "ATTEMPT_LOST_WHEN_REUSED_CHILD_PROCESS_DIED"
@@ -1644,7 +1644,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS"
@@ -1662,7 +1662,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "ATTEMPT_LOST_WITH_WORKER"
@@ -1680,7 +1680,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "CHILD_DEPTH_LIMIT_REACHED"
@@ -1698,7 +1698,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "CHILD_GRAPH_DEPTH_LIMIT_REACHED"
@@ -1716,7 +1716,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "CHILD_GRAPH_LOAD_FAILED"
@@ -1734,7 +1734,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "CHILD_RUN_FAILED"
@@ -1752,7 +1752,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "DATABASE_ERROR"
@@ -1770,7 +1770,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "FAILED_OUTCOME_RETURNED"
@@ -1788,7 +1788,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "GRAPH_CONTEXT_MISSING_ID"
@@ -1806,7 +1806,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "INLINE_STEP_STOPPED_BY_DATABASE_FAILURE"
@@ -1824,7 +1824,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "INLINE_STEP_STOPPED_BY_WAKE_UP_TIME_LIMIT"
@@ -1842,7 +1842,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "INVALID_INPUT"
@@ -1860,7 +1860,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "NEIGHBOUR_BLOCKED_LOOP"
@@ -1878,7 +1878,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "NEIGHBOUR_STUCK"
@@ -1896,7 +1896,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "NODE_NOT_FOUND"
@@ -1914,7 +1914,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "NODE_NOT_IN_CONTEXT"
@@ -1932,7 +1932,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "NO_TYPE_AVAILABLE"
@@ -1950,7 +1950,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RESULT_DESERIALIZATION_ERROR"
@@ -1968,7 +1968,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RESULT_NOT_AVAILABLE"
@@ -1986,7 +1986,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RESULT_NOT_READY"
@@ -2004,7 +2004,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RESULT_TOO_LARGE"
@@ -2022,7 +2022,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RETURN_NOT_A_TASK_RESULT"
@@ -2040,7 +2040,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RETURN_TYPE_MISMATCH"
@@ -2058,7 +2058,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RUN_CANCELLED"
@@ -2076,7 +2076,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RUN_ENQUEUE_FAILED"
@@ -2094,7 +2094,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RUN_EXPIRED"
@@ -2112,7 +2112,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RUN_FAILED"
@@ -2130,7 +2130,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RUN_LIMIT_FULL"
@@ -2148,7 +2148,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RUN_NOT_FOUND"
@@ -2166,7 +2166,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RUN_OUTPUT_SKIPPED"
@@ -2184,7 +2184,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RUN_RECOVERY_LIMIT_REACHED"
@@ -2202,7 +2202,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RUN_START_INCOMPLETE"
@@ -2220,7 +2220,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "RUN_SUCCESS_CASE_NOT_MET"
@@ -2238,7 +2238,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "SIGNAL_WAIT_TIMED_OUT"
@@ -2256,7 +2256,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "START_REFUSED"
@@ -2274,7 +2274,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "STEP_INPUT_REFUSED"
@@ -2292,7 +2292,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "STEP_TRANSACTION_ABORTED"
@@ -2310,7 +2310,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "STORED_INPUT_UNREADABLE"
@@ -2328,7 +2328,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "TASK_BLOCKED_EVENT_LOOP"
@@ -2346,7 +2346,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "TASK_BLOCKED_LOOP"
@@ -2364,7 +2364,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "TASK_CANCELLED"
@@ -2382,7 +2382,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "TASK_EXCEPTION"
@@ -2400,7 +2400,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "TASK_EXPIRED"
@@ -2418,7 +2418,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "TASK_NOT_FOUND"
@@ -2436,7 +2436,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "UNHANDLED_EXCEPTION"
@@ -2454,7 +2454,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "UNHANDLED_FAILED_OUTCOME"
@@ -2472,7 +2472,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "UNHANDLED_MAYBE_OUTCOME"
@@ -2490,7 +2490,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "UNKNOWN_CUSTOM_CODE"
@@ -2508,7 +2508,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "VALUE_TOO_LARGE_TO_PUBLISH"
@@ -2526,7 +2526,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "VALUE_TOO_LARGE_TO_RECORD"
@@ -2544,7 +2544,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "WAIT_INSIDE_TASK"
@@ -2562,7 +2562,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "WAIT_TIMEOUT"
@@ -2580,7 +2580,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "WORKER_CRASHED"
@@ -2598,7 +2598,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "WORKER_RESOLUTION_ERROR"
@@ -2616,7 +2616,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "FAILED",
             [
               "BuiltIn",
               "WORKER_SERIALIZATION_ERROR"
@@ -2634,7 +2634,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "CANCELLED",
             [
               "Cancel",
               "CANCELLED_BY_PARENT"
@@ -2652,7 +2652,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "CANCELLED",
             [
               "Cancel",
               "CANCELLED_BY_RUN"
@@ -2670,7 +2670,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "CANCELLED",
             [
               "Cancel",
               "CANCELLED_BY_WORKFLOW_ENDING"
@@ -2688,7 +2688,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "CANCELLED",
             [
               "Cancel",
               "END_REQUEST_ACCEPTED_BY_CODE"
@@ -2706,7 +2706,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "CANCELLED",
             [
               "Cancel",
               "END_WINDOW_PASSED"
@@ -2724,7 +2724,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "CANCELLED",
             [
               "Cancel",
               "END_WINDOW_PASSED_WAITING_FOR_LIMIT_PLACE"
@@ -2742,7 +2742,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "CANCELLED",
             [
               "Cancel",
               "END_WINDOW_PASSED_WHILE_QUEUE_PAUSED"
@@ -2760,7 +2760,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "CANCELLED",
             [
               "Cancel",
               "REFUSED_BY_RUN_LIMIT"
@@ -2778,7 +2778,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "CANCELLED",
             [
               "Cancel",
               "STOPPED_BY_WORKFLOW_CODE"
@@ -2900,7 +2900,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "DEADLINE_PASSED",
             [
               "Deadline",
               "DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
@@ -2918,7 +2918,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "DEADLINE_PASSED",
             [
               "Deadline",
               "DEADLINE_PASSED_WHILE_QUEUE_PAUSED"
@@ -2936,7 +2936,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "DEADLINE_PASSED",
             [
               "Deadline",
               "WORKFLOW_RUN_DEADLINE_PASSED_WAITING_FOR_LIMIT_PLACE"
@@ -2954,7 +2954,7 @@
           [
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
-            "COMPLETED",
+            "DEADLINE_PASSED",
             [
               "Deadline",
               "WORKFLOW_RUN_DEADLINE_PASSED_WHILE_QUEUE_PAUSED"
@@ -4390,7 +4390,7 @@
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             1,
-            "COMPLETED",
+            "FAILED",
             [
               "WorkflowFailure",
               "FAILED_BY_OPERATOR"
@@ -4415,7 +4415,7 @@
             "Ended",
             "0192f6a1-7b3c-7d4e-8f00-0123456789ab",
             1,
-            "COMPLETED",
+            "FAILED",
             [
               "WorkflowFailure",
               "FAILED_BY_RUN"

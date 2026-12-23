@@ -17,6 +17,7 @@ use serde_json::json;
 
 use super::super::*;
 use super::{value_type, vector_events};
+use crate::catalog::RunEndKind;
 
 /// One form of the contract.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -221,9 +222,27 @@ fn closed_type_with(type_name: &'static str, goal: &Form) -> WireValue {
                     .iter()
                     .map(|field| wire_with(field.form, goal)),
             );
+            settle_end(wanted.fields, &mut parts);
             WireValue::Array(parts)
         }
     }
+}
+
+/// Gives the event of an ended run the end that its cause takes: the core writes no other pair, and a client refuses one.
+/// `parts` holds the tag of the variant and then a value for each of `fields`.
+fn settle_end(fields: &[EventField], parts: &mut [WireValue]) {
+    let place_of = |name| fields.iter().position(|field| field.name == name);
+    let (Some(end), Some(cause)) = (place_of("end"), place_of("cause")) else {
+        return;
+    };
+    let kind = match parts[cause + 1][0].as_str().expect("a cause has a tag") {
+        "NoCause" => RunEndKind::Completed,
+        "BuiltIn" | "DeclaredError" | "WorkflowFailure" => RunEndKind::Failed,
+        "Cancel" | "StoppedAtStopRequest" => RunEndKind::Cancelled,
+        "Deadline" => RunEndKind::DeadlinePassed,
+        other => panic!("the cause {other} has no end here"),
+    };
+    parts[end + 1] = json!(kind.as_str());
 }
 
 /// The event that holds `goal`.
