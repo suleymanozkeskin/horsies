@@ -71,6 +71,7 @@ interface GroupProps {
 function ProfileGroup({ profile, form, fleet, nowMs, lightOf }: GroupProps): ReactNode {
   const { busy, seats } = seatUse(profile.workers.flatMap(worker => modeSeats(worker, fleet)));
   const count = profile.workers.length;
+  const workers = troubleFirst(profile.workers, nowMs);
   return (
     <section className="flex flex-col gap-1.5" aria-label={`Profile ${profile.name}`}>
       <div className="flex flex-wrap items-baseline gap-x-3">
@@ -84,7 +85,7 @@ function ProfileGroup({ profile, form, fleet, nowMs, lightOf }: GroupProps): Rea
       </div>
       {form === 'cards' ? (
         <ul className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,40rem),1fr))]">
-          {profile.workers.map(worker => (
+          {workers.map(worker => (
             <WorkerCard key={worker.worker_id} worker={worker} fleet={fleet} nowMs={nowMs} lightOf={lightOf} />
           ))}
         </ul>
@@ -92,7 +93,7 @@ function ProfileGroup({ profile, form, fleet, nowMs, lightOf }: GroupProps): Rea
         <div>
           <CompactHead />
           <ul>
-            {troubleFirst(profile.workers, nowMs).map(worker => (
+            {workers.map(worker => (
               <WorkerLine key={worker.worker_id} worker={worker} fleet={fleet} nowMs={nowMs} lightOf={lightOf} />
             ))}
           </ul>
