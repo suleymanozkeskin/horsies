@@ -37,10 +37,10 @@ A schedule has one owner for its whole life. The name of a schedule is unique ac
 
 ### List the Same Code Schedules in Every Worker
 
-Give every worker of one database the same `Definitions(schedules=...)`. A worker that starts writes its own code schedules and deletes every other code schedule of the database, with its pause and its counts. A worker whose `Definitions` lists no schedule deletes all code schedules. A worker does this with or without a `Scheduler`. It never deletes a data schedule.
+Give every worker of one database the same `Definitions(schedules=...)`. A worker that starts writes its own code schedules and deletes every other code schedule of the database. The pause and the counts of a deleted schedule stay stored under its name. A worker whose `Definitions` lists no schedule deletes all code schedules. A worker does this with or without a `Scheduler`. It never deletes a data schedule.
 
 - **Two services on one database:** list the schedules of both services in both `Definitions`, or make them data schedules.
-- **A rolling deploy that adds a schedule:** a worker of the old build that starts during the deploy deletes the new schedule. The next worker of the new build writes it again, with no pause and with the next fire time computed from the database time.
+- **A rolling deploy that adds a schedule:** a worker of the old build that starts during the deploy deletes the new schedule. The next worker of the new build writes it again, with its pause and with the next fire time computed from the database time.
 
 ## One Run for Each Fire Time
 
