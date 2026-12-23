@@ -522,21 +522,9 @@ def decode_step_outcome_fields(
 ) -> _StepOrChildOutcome:
     """The `StepOutcome` or `ChildOutcome` of an ended step or child: `Completed`, a declared error, or `NotCompleted`."""
     match ans:
-        case (
-            wc.CtxRunStepAnsSucceeded(output=output)
-            | wc.CtxAwaitStepAnsSucceeded(output=output)
-            | wc.CtxRunInlineStepAnsSucceeded(output=output)
-            | wc.CtxRunDatabaseStepAnsSucceeded(output=output)
-            | wc.CtxRunChildAnsSucceeded(output=output)
-        ):
+        case wc.CtxRunStepAnsSucceeded(output=output):
             return _completed_step(output, ok_type, error_map)
-        case (
-            wc.CtxRunStepAnsFailed()
-            | wc.CtxAwaitStepAnsFailed()
-            | wc.CtxRunInlineStepAnsFailed()
-            | wc.CtxRunDatabaseStepAnsFailed()
-            | wc.CtxRunChildAnsFailed()
-        ):
+        case wc.CtxRunStepAnsFailed():
             # SAFETY: the runtime declared error map of the step or child gives one outcome of its declared outcome union.
             return cast(
                 '_StepOrChildOutcome',
@@ -544,13 +532,7 @@ def decode_step_outcome_fields(
                     ans.error_code, ans.error_message, ans.error_data, ans.ended_at, ans.deadline_cause, error_map
                 ),
             )
-        case (
-            wc.CtxRunStepAnsCancelled()
-            | wc.CtxAwaitStepAnsCancelled()
-            | wc.CtxRunInlineStepAnsCancelled()
-            | wc.CtxRunDatabaseStepAnsCancelled()
-            | wc.CtxRunChildAnsCancelled()
-        ):
+        case wc.CtxRunStepAnsCancelled():
             # SAFETY: a cancelled step or child gives the cancelled or deadline-passed variant of its outcome union.
             return cast(
                 '_StepOrChildOutcome',
@@ -562,13 +544,7 @@ def decode_step_outcome_fields(
                     reason_subject=_subject(CallName.STEP),
                 ),
             )
-        case (
-            wc.CtxRunStepAnsReleased(child_run=child, released_at=at)
-            | wc.CtxAwaitStepAnsReleased(child_run=child, released_at=at)
-            | wc.CtxRunInlineStepAnsReleased(child_run=child, released_at=at)
-            | wc.CtxRunDatabaseStepAnsReleased(child_run=child, released_at=at)
-            | wc.CtxRunChildAnsReleased(child_run=child, released_at=at)
-        ):
+        case wc.CtxRunStepAnsReleased(child_run=child, released_at=at):
             # SAFETY: a released child step is the released variant of a child workflow step outcome.
             return cast('_StepOrChildOutcome', _child_step_released(WorkflowRunId._from_uuid(child), at))
         case _:
@@ -667,15 +643,9 @@ def _decode_wait_step_outcome(
     error_map: Mapping[str, type],
 ) -> object:
     match outcome:
-        case (
-            wc.CtxWaitFirstAnsStepEndedOutcomeSucceeded(output=output)
-            | wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeSucceeded(output=output)
-        ):
+        case wc.CtxWaitFirstAnsStepEndedOutcomeSucceeded(output=output):
             return _completed_step(output, ok_type, error_map)
-        case (
-            wc.CtxWaitFirstAnsStepEndedOutcomeFailed()
-            | wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeFailed()
-        ):
+        case wc.CtxWaitFirstAnsStepEndedOutcomeFailed():
             return _decode_failed_step_outcome(
                 outcome.error_code,
                 outcome.error_message,
@@ -684,10 +654,7 @@ def _decode_wait_step_outcome(
                 outcome.deadline_cause,
                 error_map,
             )
-        case (
-            wc.CtxWaitFirstAnsStepEndedOutcomeCancelled()
-            | wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeCancelled()
-        ):
+        case wc.CtxWaitFirstAnsStepEndedOutcomeCancelled():
             return cancelled_ordeadline_passed_end(
                 'ctx.wait_step_outcome',
                 ended_at=outcome.ended_at,
@@ -695,10 +662,7 @@ def _decode_wait_step_outcome(
                 deadline_cause=outcome.deadline_cause,
                 reason_subject=_subject(CallName.STEP),
             )
-        case (
-            wc.CtxWaitFirstAnsStepEndedOutcomeReleased(child_run=child, released_at=at)
-            | wc.CtxWaitAllAnsAllEndedMembersItemStepOutcomeReleased(child_run=child, released_at=at)
-        ):
+        case wc.CtxWaitFirstAnsStepEndedOutcomeReleased(child_run=child, released_at=at):
             return _child_step_released(WorkflowRunId._from_uuid(child), at)
         case _:
             assert_never(outcome)
@@ -774,45 +738,25 @@ def _refused_change(
 ):
     """The answer of a change member that the core refused. `name_kind`: the kind of the definitions of its run."""
     match refusal:
-        case (
-            wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound()
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFound()
-        ):
+        case wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFound():
             return NotRead(RunNotFound(subject=_subject(call), detail='the run is not found'))
-        case (
-            wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit()
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunNotFoundMayStillCommit()
-        ):
+        case wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunNotFoundMayStillCommit():
             return NotRead(
                 RunNotFoundMayStillCommit(subject=_subject(call), detail='the run is not found yet and may still commit')
             )
-        case (
-            wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention()
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunDroppedByRetention()
-        ):
+        case wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunDroppedByRetention():
             return NotRead(RunDroppedByRetention(subject=_subject(call), detail='retention dropped the run'))
-        case (
-            wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp()
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalWaitTargetRunsInsideWakeUp()
-        ):
+        case wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalWaitTargetRunsInsideWakeUp():
             return NotRead(
                 WaitTargetRunsInsideWakeUp(subject=_subject(call), detail='the task run runs inside a wake-up')
             )
-        case (
-            wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition(found=found)
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalRunOfAnotherDefinition(found=found)
-        ):
+        case wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalRunOfAnotherDefinition(found=found):
             return NotRead(
                 RunOfAnotherDefinition(
                     found=NamedTarget(kind=name_kind, name=found), subject=_subject(call), detail='another definition'
                 )
             )
-        case (
-            wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared(value_name=name, definition=owner)
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalPublishedValueNotDeclared(
-                value_name=name, definition=owner
-            )
-        ):
+        case wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalPublishedValueNotDeclared(value_name=name, definition=owner):
             return NotRead(
                 InvalidCall(
                     code=InvalidCallCode.PUBLISHED_VALUE_NOT_DECLARED,
@@ -821,10 +765,7 @@ def _refused_change(
                     detail=f'{owner!r} registers no published value {name!r}',
                 )
             )
-        case (
-            wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun(cause=cause)
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerRefusedRefusalTokenOfAnotherRun(cause=cause)
-        ):
+        case wc.CtxWaitFirstAnsChangedAnswerRefusedRefusalTokenOfAnotherRun(cause=cause):
             return NotRead(TokenOfAnotherRun(subject=_subject(call), detail=_TOKEN_MISMATCH[cause]))
         case _:
             assert_never(refusal)
@@ -843,19 +784,9 @@ def _ended_failure_of(
     if failure is None:
         raise HorsiesDefect('ctx.wait', 'core contract broken: the ended fact of a failed run carries no failure')
     match failure.message:
-        case (
-            wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven(text=text)
-            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageGiven(text=text)
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageGiven(text=text)
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageGiven(text=text)
-        ):
+        case wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageGiven(text=text):
             return failure.error_code, text
-        case (
-            wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven()
-            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedFailureMessageNotGiven()
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEndedFailureMessageNotGiven()
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedFailureMessageNotGiven()
-        ):
+        case wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEndedFailureMessageNotGiven():
             return failure.error_code, None
         case _:
             assert_never(failure.message)
@@ -1000,33 +931,13 @@ def _codec_root_of_task(root: _RootOfTaskValues, call: CallName) -> CodecRoot:
     """The codec root of the values of a task run: the root of its tree. It is another run for a rerun, for a step and
     for an end hook."""
     match root:
-        case (
-            wc.CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun()
-            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun()
-            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootTaskRun()
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootTaskRun()
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootTaskRun()
-        ):
+        case wc.CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun():
             return TaskRunId._from_uuid(root.id)
-        case (
-            wc.CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun()
-            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootWorkflowRun()
-            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootWorkflowRun()
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootWorkflowRun()
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootWorkflowRun()
-        ):
+        case wc.CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun():
             return WorkflowRunId._from_uuid(root.id)
         case (
             wc.CtxReadOtherRunAnsTaskPublishedCodecRootSchedule()
-            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootSchedule()
-            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootSchedule()
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootSchedule()
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootSchedule()
             | wc.CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall()
-            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootHeldCall()
-            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootHeldCall()
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootHeldCall()
-            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootHeldCall()
         ):
             raise HorsiesDefect(f'ctx.{call.value}', f'core contract broken: the values of a task run have the root {root!r}')
         case _:
