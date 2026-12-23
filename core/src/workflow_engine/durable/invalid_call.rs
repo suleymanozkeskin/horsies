@@ -337,7 +337,7 @@ fn cancel_code(refusal: &TaskRunCancelValidationError) -> CodedArgument {
 mod tests {
     use super::*;
     use crate::core::task::error::ErrorCodeTextRefusal;
-    use crate::core::value_codec::{CodecOperation, CodecRole, CodecRoot};
+    use crate::core::value_codec::{CodecCrash, CodecOperation, CodecRole, CodecRoot};
 
     fn coded(code: InvalidCallCode, field: CallField) -> CodedArgument {
         CodedArgument { code, field }
@@ -546,6 +546,7 @@ mod tests {
             role: CodecRole::Input,
             root: CodecRoot::workflow_run(uuid::Uuid::from_u128(1)),
             operation: CodecOperation::Encode,
+            crash: CodecCrash::Panicked,
         };
         for end in [
             step_input_not_encoded(3, &failed),

@@ -3964,12 +3964,7 @@ impl DurableContext {
         };
         self.fence_before_hook_targets(end_hooks).await?;
         let (task, encoded_input) = self
-            .prepared_step_in_wake_up(
-                (step_seq, StepCallKind::RunInlineStep),
-                task_name,
-                &plain_input,
-                config.stored_value_limit,
-            )
+            .prepared_step_in_wake_up(step_seq, task_name, &plain_input, config.stored_value_limit)
             .await?;
 
         let end_hooks = self
@@ -4238,12 +4233,7 @@ impl DurableContext {
         };
         self.fence_before_hook_targets(end_hooks).await?;
         let (task, encoded_input) = self
-            .prepared_step_in_wake_up(
-                (step_seq, StepCallKind::RunDatabaseStep),
-                task_name,
-                &plain_input,
-                config.stored_value_limit,
-            )
+            .prepared_step_in_wake_up(step_seq, task_name, &plain_input, config.stored_value_limit)
             .await?;
 
         let end_hooks = self
@@ -4703,7 +4693,7 @@ impl DurableContext {
     /// task is not listed or the input is refused.
     async fn prepared_step_in_wake_up(
         &mut self,
-        (step_seq, call): (i32, StepCallKind),
+        step_seq: i32,
         task_name: &str,
         plain_input: &[u8],
         stored_value_limit: usize,
