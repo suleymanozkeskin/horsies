@@ -1,6 +1,6 @@
 // The graph of a workflow run as a drawing: one card for each node, and an
-// edge from each node to the nodes that wait for it. A card opens the run of
-// its node, and the failed nodes are one click away.
+// edge from each node to the nodes that wait for it. A click selects a node, and
+// the failed nodes are one click away.
 
 import { useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 
@@ -20,16 +20,18 @@ import { ChevronLeft, ChevronRight, Layers, Search, TriangleAlert } from 'lucide
 import '@xyflow/react/dist/style.css';
 
 import { Button } from '@/components/ui/button';
-import { Hint } from '@/components/ui/hint';
-import { Drawing, runOfStep, STEP_MARKS, stepKey } from '@/components/views/marks';
-import { RunLink, type RunToOpen } from '@/components/views/run-trail';
+import { Drawing, STEP_MARKS } from '@/components/views/marks';
+import { TIMELINE_MARKS } from '@/components/views/run-timeline';
 import { markStyle, type KeyItem } from '@/components/views/shared';
+import { StepMark } from '@/components/views/state-mark';
 import { dueText } from '@/components/views/step-table';
-import { useNow } from '@/hooks/use-now';
+import { logDomain, logPct, type LogDomain } from '@/lib/duration-axis';
 import { formatMilliseconds } from '@/lib/format-duration';
 import { layoutGraph, NODE_HEIGHT, NODE_WIDTH, type GraphLayout } from '@/lib/graph-layout';
+import { spansMs, TIMELINE_PHASES, type Span } from '@/lib/run-timeline';
 import { statusLabel } from '@/lib/status-utils';
 import { instantMs } from '@/lib/time-text';
+import { cn } from '@/lib/utils';
 import type { GraphNode, Step } from '@/types/api';
 
 /** The height of the drawing, in px: that of its layout at the zoom that shows
@@ -138,6 +140,19 @@ const NOT_MET: KeyItem = {
   hint: 'The node ended with no success, and the next node needs one.',
 };
 
+const LONGEST_CHAIN: KeyItem = {
+  label: 'longest chain',
+  color: 'var(--longest-chain)',
+  style: 'line',
+  hint: 'The nodes that decided when the run ended: each one is the last that the next one waited for.',
+};
+
+/** The key of the phases that the cards have. */
+function phaseKey(spansOf: ReadonlyMap<number, Span[]>): KeyItem[] {
+  const present = new Set([...spansOf.values()].flatMap(spans => spans.map(({ phase }) => phase)));
+  return TIMELINE_PHASES.filter(phase => present.has(phase)).map(phase => TIMELINE_MARKS[phase]);
+}
+
 /** The key of the edges that the drawing has. */
 export function edgeKey(graph: GraphNode[], stepOf: ReadonlyMap<number, Step>): KeyItem[] {
   const edges = graph.flatMap(node => node.depends_on);
@@ -151,18 +166,24 @@ export function edgeKey(graph: GraphNode[], stepOf: ReadonlyMap<number, Step>): 
   ];
 }
 
-function edgesOf(graph: GraphNode[], stepOf: ReadonlyMap<number, Step>): Edge[] {
+function edgesOf(graph: GraphNode[], stepOf: ReadonlyMap<number, Step>, chain: readonly number[]): Edge[] {
+  const nextOf = new Map(chain.slice(0, -1).map((from, place) => [from, chain[place + 1]!]));
   return graph.flatMap(node =>
-    node.depends_on.map(edge => ({
-      id: `${edge.from_step_seq}-${node.step_seq}`,
-      source: String(edge.from_step_seq),
-      target: String(node.step_seq),
-      style: {
-        stroke: EDGE_COLOR[edgeState(stepOf.get(edge.from_step_seq) ?? null, edge.allow_failure)],
-        strokeWidth: 1.5,
-        ...(edge.allow_failure ? { strokeDasharray: '6 4' } : {}),
-      },
-    }))
+    node.depends_on.map(edge => {
+      const state = edgeState(stepOf.get(edge.from_step_seq) ?? null, edge.allow_failure);
+      const isOnChain = nextOf.get(edge.from_step_seq) === node.step_seq;
+      return {
+        id: `${edge.from_step_seq}-${node.step_seq}`,
+        source: String(edge.from_step_seq),
+        target: String(node.step_seq),
+        zIndex: isOnChain ? 1 : 0,
+        style: {
+          stroke: isOnChain && state !== 'not met' ? LONGEST_CHAIN.color : EDGE_COLOR[state],
+          strokeWidth: isOnChain ? 2.4 : 1.4,
+          ...(edge.allow_failure ? { strokeDasharray: '6 4' } : {}),
+        },
+      };
+    })
   );
 }
 
@@ -171,73 +192,90 @@ function edgesOf(graph: GraphNode[], stepOf: ReadonlyMap<number, Step>): Edge[] 
 interface CardData extends Record<string, unknown> {
   node: GraphNode;
   step: Step | null;
-  /** The jump stands on this card. */
-  isFocused: boolean;
+  /** The phases of the node, without its wait for other nodes. */
+  spans: Span[];
+  domain: LogDomain;
+  isSelected: boolean;
   /** A search is on, and it does not find this card. */
   isFaded: boolean;
   nowMs: number;
-  onOpen: (run: RunToOpen) => void;
+  onSelect: (stepSeq: number) => void;
 }
 
 type CardNode = Node<CardData, 'card'>;
 
 const HANDLE_CLASS = '!h-1.5 !w-1.5 !border-0 !bg-hairline-strong';
 
-function CardText({ node, step, nowMs }: { node: GraphNode; step: Step | null; nowMs: number }): ReactNode {
+/** The phases of a node: the length of the bar is the time on a log scale,
+ * and each part of it is the share of a phase. */
+function PhaseBar({ spans, domain }: { spans: Span[]; domain: LogDomain }): ReactNode {
+  const wholeMs = spansMs(spans);
+  return (
+    <span className="flex h-1 min-w-0 flex-1" aria-hidden>
+      <span className="flex h-full overflow-hidden rounded-xs" style={{ width: `${logPct(wholeMs, domain)}%` }}>
+        {spans.map(span => (
+          <span key={span.fromMs} className="block h-full" style={{ width: `${(spansMs([span]) / wholeMs) * 100}%`, ...markStyle(TIMELINE_MARKS[span.phase]) }} />
+        ))}
+      </span>
+    </span>
+  );
+}
+
+/** The second line of a card: the error, the retries, or what the node does. */
+function cardNote(node: GraphNode, step: Step | null, spans: Span[]): string {
+  if (step !== null && step.error_code !== null) {
+    return step.error_code;
+  }
+  const attempts = 1 + spans.filter(({ phase }) => phase === 'retry wait').length;
+  return attempts > 1 ? `${attempts} attempts` : (step?.name ?? statusLabel(node.kind));
+}
+
+function CardText({ node, step, spans, domain, nowMs }: CardData): ReactNode {
   const time = step === null ? null : cardTime(step, nowMs);
   return (
     <>
       <span className="flex items-center gap-1.5">
-        {step !== null && (
-          <span className="size-3 shrink-0 rounded-sm" style={markStyle(STEP_MARKS[step.state])} aria-hidden />
-        )}
-        <span className="min-w-0 flex-1 truncate text-left text-13 font-medium">{node.node_id}</span>
+        {step !== null && <StepMark state={step.state} />}
+        <span className="min-w-0 flex-1 truncate text-left text-xs font-semibold">{node.node_id}</span>
         {node.kind === 'CHILD_WORKFLOW' && <Layers className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
       </span>
-      <span className="flex items-center gap-1.5 text-10 text-muted-foreground">
-        <span className="min-w-0 flex-1 truncate text-left">
-          {step?.error_code ?? statusLabel(node.kind)}
-        </span>
-        {time !== null && <span className="shrink-0 font-mono">{time}</span>}
+      <span
+        className={cn('truncate text-left text-10 text-muted-foreground', step?.error_code != null && 'border-l-2 border-error bg-surface-muted pl-1 font-mono')}
+      >
+        {cardNote(node, step, spans)}
+      </span>
+      <span className="flex h-3 items-center gap-1.5 text-10 text-muted-foreground">
+        {spans.length > 0 && <PhaseBar spans={spans} domain={domain} />}
+        {time !== null && <span className="ml-auto shrink-0 truncate font-mono">{time}</span>}
       </span>
     </>
   );
 }
 
-/** One node: the mark of its state, its name, its time. A node that works
- * through a run of its own is a link to that run. */
+/** One node: its state, its name, its phases and its time. A click selects it. */
 function Card({ data }: NodeProps<CardNode>): ReactNode {
-  const { node, step, isFocused, isFaded, nowMs, onOpen } = data;
-  const run = step === null ? null : runOfStep(step);
+  const { node, step, isSelected, isFaded, nowMs, onSelect } = data;
   const words = cardWords(node, step, nowMs);
-  const className = 'content-surface relative flex flex-col justify-center gap-0.5 rounded-xl px-3';
-  const style = {
-    width: NODE_WIDTH,
-    height: NODE_HEIGHT,
-    opacity: isFaded ? 0.35 : 1,
-    ...(isFocused ? { outline: '2px solid var(--ring)', outlineOffset: 2 } : {}),
-  };
   return (
     <>
       <Handle type="target" position={Position.Left} className={HANDLE_CLASS} isConnectable={false} />
-      <Hint text={run === null ? words : `${words}. Click to open its run.`} className="block">
-        {run === null ? (
-          <span role="img" aria-label={words} className={className} style={style} data-state={step?.state}>
-            <CardText node={node} step={step} nowMs={nowMs} />
-          </span>
-        ) : (
-          <RunLink
-            run={run}
-            onOpen={onOpen}
-            aria-label={`${words}, open its run`}
-            className={`nodrag nopan ${className} hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring`}
-            style={style}
-            data-state={step?.state}
-          >
-            <CardText node={node} step={step} nowMs={nowMs} />
-          </RunLink>
-        )}
-      </Hint>
+      <button
+        type="button"
+        aria-label={words}
+        aria-pressed={isSelected}
+        title={words}
+        onClick={() => onSelect(node.step_seq)}
+        className="nodrag nopan content-surface relative flex flex-col justify-center gap-0.5 rounded-xl px-2.5 hover:brightness-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
+        style={{
+          width: NODE_WIDTH,
+          height: NODE_HEIGHT,
+          opacity: isFaded ? 0.35 : step?.state === 'SKIPPED' ? 0.62 : 1,
+          ...(isSelected ? { outline: '2px solid var(--ring)', outlineOffset: 1 } : {}),
+        }}
+        data-state={step?.state}
+      >
+        <CardText {...data} />
+      </button>
       <Handle type="source" position={Position.Right} className={HANDLE_CLASS} isConnectable={false} />
     </>
   );
@@ -245,13 +283,19 @@ function Card({ data }: NodeProps<CardNode>): ReactNode {
 
 const NODE_TYPES = { card: Card };
 
-function cardsOf(
-  graph: GraphNode[],
-  stepOf: ReadonlyMap<number, Step>,
-  layout: GraphLayout,
-  look: { focused: number | null; found: ReadonlySet<number> | null; nowMs: number },
-  onOpen: (run: RunToOpen) => void
-): CardNode[] {
+/** What the cards have in common. */
+interface CardsLook {
+  spansOf: ReadonlyMap<number, Span[]>;
+  domain: LogDomain;
+  selected: number | null;
+  /** The nodes that the search found. `null`: no search is on. */
+  found: ReadonlySet<number> | null;
+  nowMs: number;
+  onSelect: (stepSeq: number) => void;
+}
+
+function cardsOf(graph: GraphNode[], stepOf: ReadonlyMap<number, Step>, layout: GraphLayout, look: CardsLook): CardNode[] {
+  const { spansOf, domain, selected, found, nowMs, onSelect } = look;
   return graph.map(node => ({
     id: String(node.step_seq),
     type: 'card',
@@ -264,10 +308,12 @@ function cardsOf(
     data: {
       node,
       step: stepOf.get(node.step_seq) ?? null,
-      isFocused: node.step_seq === look.focused,
-      isFaded: look.found !== null && !look.found.has(node.step_seq),
-      nowMs: look.nowMs,
-      onOpen,
+      spans: spansOf.get(node.step_seq) ?? [],
+      domain,
+      isSelected: node.step_seq === selected,
+      isFaded: found !== null && !found.has(node.step_seq),
+      nowMs,
+      onSelect,
     },
   }));
 }
@@ -331,30 +377,37 @@ export function foundNodes(graph: GraphNode[], text: string): number[] | null {
     : graph.filter(node => node.node_id.toLowerCase().includes(wanted)).map(node => node.step_seq);
 }
 
+/** `spansOf`: the phases of each node. `chain`: the longest chain. */
 export function RunGraph({
   graph,
   steps,
-  onOpen,
+  spansOf,
+  chain,
+  nowMs,
+  selected,
+  onSelect,
 }: {
   graph: GraphNode[];
   steps: Step[];
-  onOpen: (run: RunToOpen) => void;
+  spansOf: ReadonlyMap<number, Span[]>;
+  chain: readonly number[];
+  nowMs: number;
+  selected: number | null;
+  onSelect: (stepSeq: number) => void;
 }): ReactNode {
   const flow = useRef<ReactFlowInstance<CardNode> | null>(null);
-  const [focused, setFocused] = useState<number | null>(null);
   const [search, setSearch] = useState('');
-  const nowMs = useNow();
   const stepOf = useMemo(() => new Map(steps.map(step => [step.step_seq, step])), [steps]);
   const layout = useMemo(() => layoutGraph(graph), [graph]);
-  const edges = useMemo(() => edgesOf(graph, stepOf), [graph, stepOf]);
+  const edges = useMemo(() => edgesOf(graph, stepOf, chain), [graph, stepOf, chain]);
   const found = useMemo(() => foundNodes(graph, search), [graph, search]);
-  const cards = useMemo(
-    () => cardsOf(graph, stepOf, layout, { focused, found: found === null ? null : new Set(found), nowMs }, onOpen),
-    [graph, stepOf, layout, focused, found, nowMs, onOpen]
-  );
+  const cards = useMemo(() => {
+    const domain = logDomain([...spansOf.values()].reduce((longest, spans) => Math.max(longest, spansMs(spans)), 0));
+    return cardsOf(graph, stepOf, layout, { spansOf, domain, selected, found: found === null ? null : new Set(found), nowMs, onSelect });
+  }, [graph, stepOf, layout, spansOf, selected, found, nowMs, onSelect]);
   const failed = steps.filter(step => step.state === 'FAILED').map(step => step.step_seq);
   const jumpTo = (stepSeq: number): void => {
-    setFocused(stepSeq);
+    onSelect(stepSeq);
     const position = layout.positions.get(stepSeq);
     if (position !== undefined) {
       void flow.current?.setCenter(position.x + NODE_WIDTH / 2, position.y + NODE_HEIGHT / 2, JUMP);
@@ -387,7 +440,7 @@ export function RunGraph({
           />
         </span>
       </div>
-      <Drawing legend={[...stepKey(steps), ...edgeKey(graph, stepOf)]}>
+      <Drawing legend={[...phaseKey(spansOf), ...(chain.length > 1 ? [LONGEST_CHAIN] : []), ...edgeKey(graph, stepOf)]}>
         <div
           className="overflow-hidden rounded-xl border border-hairline bg-glass-inset"
           style={{ height: Math.min(MOST_HEIGHT, Math.max(LEAST_HEIGHT, layout.height * layout.zoom + 2 * MARGIN)) }}
@@ -409,7 +462,7 @@ export function RunGraph({
             onlyRenderVisibleElements={graph.length > DRAWS_ALL_UP_TO}
             preventScrolling={false}
             fitView
-            fitViewOptions={{ padding: 0.1, maxZoom: 1 }}
+            fitViewOptions={{ padding: 0.03, maxZoom: 1 }}
             minZoom={0.05}
             proOptions={{ hideAttribution: true }}
             style={CONTROL_COLORS}

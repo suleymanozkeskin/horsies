@@ -1,14 +1,14 @@
 import type { GraphNode } from '@/types/api';
 
 /** The size of one node card, in px. */
-export const NODE_WIDTH = 200;
-export const NODE_HEIGHT = 60;
+export const NODE_WIDTH = 148;
+export const NODE_HEIGHT = 64;
 
 /** The space between two layers, between two cards of a column, and between
  * two columns of one layer, in px. */
-const LAYER_GAP = 64;
+const LAYER_GAP = 32;
 const CARD_GAP = 14;
-const COLUMN_GAP = 26;
+const COLUMN_GAP = 16;
 /** How much lower each second column of a layer starts, in px: half a card and
  * its gap. The edges of a column then pass between the cards of the next
  * column, not into them as if they ended there. */

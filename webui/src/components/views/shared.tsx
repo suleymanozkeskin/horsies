@@ -66,8 +66,8 @@ export interface KeyItem {
    * `hatched` draws stripes: a step that never runs. `line` and `dashed line`
    * draw an edge of a graph. */
   style?: 'solid' | 'outline' | 'hatched' | 'line' | 'dashed line';
-  /** The form of a mark that is no bar. */
-  shape?: 'dot' | 'diamond';
+  /** The form of a mark that is no bar. `bold text` is a look of the names. */
+  shape?: 'dot' | 'diamond' | 'bold text';
 }
 
 /** The look of a mark and of its swatch in the key: the same for both. */
@@ -98,16 +98,20 @@ export function Key({ items }: { items: KeyItem[] }): ReactNode {
       {items.map(item => (
         <li key={item.label}>
           <Hint text={item.hint} className="inline-flex items-center gap-1.5">
-            <span
-              className={cn(
-                'inline-block',
-                item.shape === undefined && 'size-2.5 rounded-sm',
-                item.shape === 'dot' && 'size-2.5 rounded-full',
-                item.shape === 'diamond' && 'size-2 rotate-45'
-              )}
-              style={markStyle(item)}
-              aria-hidden
-            />
+            {item.shape === 'bold text' ? (
+              <b aria-hidden>Aa</b>
+            ) : (
+              <span
+                className={cn(
+                  'inline-block',
+                  item.shape === undefined && 'size-2.5 rounded-sm',
+                  item.shape === 'dot' && 'size-2.5 rounded-full',
+                  item.shape === 'diamond' && 'size-2 rotate-45'
+                )}
+                style={markStyle(item)}
+                aria-hidden
+              />
+            )}
             {item.label}
             {item.value !== undefined && <span className="font-mono tabular-nums">{item.value}</span>}
           </Hint>

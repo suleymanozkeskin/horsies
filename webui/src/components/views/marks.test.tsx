@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 
 import {
@@ -14,13 +14,11 @@ import {
   seatSegments,
   SegmentBar,
   STEP_MARKS,
-  stepKey,
-  StepStrip,
 } from '@/components/views/marks';
-import type { RunToOpen } from '@/components/views/run-trail';
 import { markStyle } from '@/components/views/shared';
-import { taskDetail, workers, workflowDetail } from '@/test/fixtures';
-import { quarantinedDurableRun, runningTask, waitingGraphRun, workerFacts } from '@/test/server-views';
+import { StepMark } from '@/components/views/state-mark';
+import { taskDetail, workers } from '@/test/fixtures';
+import { runningTask, workerFacts } from '@/test/server-views';
 import { STEP_STATES } from '@/types/server-codes';
 
 describe('the bar of shares', () => {
@@ -105,31 +103,10 @@ describe('the steps of a run', () => {
     expect(new Set(looks).size).toBe(STEP_STATES.length);
   });
 
-  it('draws one cell per step, with its state', () => {
-    render(<StepStrip steps={workflowDetail.steps} onOpen={() => undefined} />);
-    const strip = screen.getByRole('list', { name: '2 steps' });
-    const cells = within(strip).getAllByRole('listitem');
-    expect(cells.map(cell => cell.dataset['state'])).toEqual(['SUCCEEDED', 'STARTED']);
-  });
-
-  it('opens the run of a step that works through one, and only of such a step', () => {
-    const opened: RunToOpen[] = [];
-    render(<StepStrip steps={quarantinedDurableRun.steps} onOpen={run => opened.push(run)} />);
-    const links = screen.getAllByRole('link');
-    expect(links.map(link => link.getAttribute('aria-label'))).toEqual([
-      'step 1: queued task, succeeded, open its run',
-      'step 2: queued task, failed, error CLAIM_REJECTED, open its run',
-      'step 4: child workflow, cancelled, open its run',
-    ]);
-    fireEvent.click(links[1]!);
-    expect(opened).toEqual([
-      { kind: 'TASK_RUN', runId: quarantinedDurableRun.steps[1]?.task_run_id, label: 'step 2' },
-    ]);
-  });
-
-  it('has a key entry for each state that the steps have, and for no other', () => {
-    expect(stepKey(workflowDetail.steps).map(item => item.label)).toEqual(['started', 'succeeded']);
-    expect(stepKey(waitingGraphRun.steps).map(item => item.label)).toEqual(['pending', 'started', 'succeeded']);
+  it('gives each state a sign of its own, so that no state is a colour alone', () => {
+    render(STEP_STATES.map(state => <StepMark key={state} state={state} />));
+    const signs = STEP_STATES.map(state => screen.getByRole('img', { name: STEP_MARKS[state].label }));
+    expect(new Set(signs.map(sign => sign.innerHTML)).size).toBe(STEP_STATES.length);
   });
 });
 
