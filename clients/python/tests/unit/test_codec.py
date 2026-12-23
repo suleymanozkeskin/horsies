@@ -94,6 +94,7 @@ from horsies.core.codec_failures import (
     ValueRefused,
     WrongJsonKind,
 )
+from tests.json_values import JsonObject
 
 _T = TypeVar('_T')
 
@@ -904,7 +905,7 @@ def test_codec_step_end_hook_input_decode() -> None:
     assert step_input.end == Completed(_NestedAddress(city='Lyon', zip_code='69001'))
 
 
-_REFUSED_START: dict[str, object] = {
+_REFUSED_START: JsonObject = {
     'run_id': str(_SAMPLE_UUID),
     'step_seq': 4,
     'step_state': 'FAILED',
@@ -927,10 +928,10 @@ _REFUSED_START: dict[str, object] = {
     ],
 )
 def test_the_hook_input_of_a_refused_start_has_the_input_and_the_end_of_the_step(
-    code: str, end_cause: dict[str, object], end_kind: StepEndKind
+    code: str, end_cause: JsonObject, end_kind: StepEndKind
 ) -> None:
     """A step whose start was refused has no run; its hook gets the input and the code of the refusal."""
-    wire: dict[str, object] = {
+    wire: JsonObject = {
         **_REFUSED_START,
         'input': {'city': 'Paris', 'zip_code': '75001'},
         'end_cause': end_cause,
@@ -948,7 +949,7 @@ def test_the_hook_input_of_a_refused_start_has_the_input_and_the_end_of_the_step
 
 def test_the_hook_input_of_a_refused_start_with_no_input_is_refused() -> None:
     """The core leaves the input out when no row could hold it: also a hook that takes `None` gets the refusal."""
-    wire: dict[str, object] = {
+    wire: JsonObject = {
         **_REFUSED_START,
         'end_cause': {'kind': 'STORED_ERROR'},
         'outcome': {'kind': 'ERROR', 'code': 'STEP_INPUT_REFUSED', 'message': 'refused'},
