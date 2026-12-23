@@ -23,10 +23,10 @@ use crate::broker::core_rows::StatementLog;
 use crate::broker::history_reads::{
     list_task_runs, read_task_run_attempts, read_task_run_detail, TaskReadError,
 };
+use crate::broker::ops::limit_list::list_limits;
 use crate::broker::ops::workflow_view::{read_workflow_view, StepFacts, WorkflowViewBounds};
 use crate::broker::published_values::{list_task_published_values, TaskPublishedValueList};
 use crate::broker::queue_pauses::{list_paused_queues, PausedQueueInfo, QueuePauseError};
-use crate::broker::run_limits::read_run_limit_facts;
 use crate::broker::schedules::{
     list_schedules, ScheduleError, ScheduleFiringState, ScheduleListCursor,
     ScheduleListPageRequest, ScheduleOwner,
@@ -57,7 +57,6 @@ use super::view::{
     task_page, workflow_page, PageView, QuarantineEntryView, RunLimitView, ScheduleView,
     TaskDetailView, TaskRunView, WorkflowDetailView, WorkflowRunView, NEWEST_ROWS_MAXIMUM,
 };
-use super::worker_facts::list_run_limit_names;
 
 const LOG: StatementLog = StatementLog::Off;
 
@@ -462,28 +461,18 @@ async fn list_run_limits(
     let after = query.last("after").unwrap_or_default();
     let pools = state.open().await?;
     let pool = pools.main();
-    let mut names = list_run_limit_names(pool, LOG, after, size)
+    let asked = u32::try_from(size).map_err(|error| ApiError::invalid(error.to_string()))?;
+    let mut limits = list_limits(pool, LOG, after, asked)
         .await
         .map_err(|error| ApiError::from_broker("run limit list", &error))?;
-    let has_more = names.len() > size;
-    names.truncate(size);
-    let mut entries = Vec::with_capacity(names.len());
-    for name in &names {
-        let facts = read_run_limit_facts(pool, LOG, name)
-            .await
-            .map_err(|error| ApiError::from_broker("run limit facts", &error))?;
-        // A limit removed between the two reads is not listed.
-        if let Some(facts) = facts {
-            entries.push(RunLimitView::from(&facts));
-        }
-    }
-    let next_cursor = match (has_more, names.last()) {
-        (true, Some(last)) => Some(last.clone()),
-        (true, None) | (false, _) => None,
-    };
+    let has_more = limits.len() > size;
+    limits.truncate(size);
     Ok(Json(PageView {
-        entries,
-        next_cursor,
+        next_cursor: match has_more {
+            true => limits.last().map(|limit| limit.name.clone()),
+            false => None,
+        },
+        entries: limits.iter().map(RunLimitView::from).collect(),
         has_more,
     }))
 }

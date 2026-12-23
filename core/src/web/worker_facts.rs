@@ -18,22 +18,11 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 
-use crate::broker::contract_breach::ContractBreach;
-use crate::broker::core_rows::{checkout_batch, column, query_on, StatementLog};
 use crate::broker::ops::worker_facts as ops;
-use crate::broker::BrokerError;
 use crate::core::task::ExecutionMode;
-use crate::db::{CorePool, ParameterType, TypedStatement};
 use crate::worker::worker_state as stored;
 
 use super::time_text::utc;
-
-static LIST_RUN_LIMIT_NAMES: TypedStatement = TypedStatement::new(
-    "web_list_run_limit_names",
-    "SELECT name FROM horsies.horsies_run_limits \
-      WHERE name > $1 ORDER BY name LIMIT $2",
-    &[ParameterType::Text, ParameterType::Int8],
-);
 
 /// Where a worker stands, from its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -302,52 +291,6 @@ pub(crate) fn worker_facts_view(
     }
 }
 
-/// The row limit of the statement that lists `size` names: one more than
-/// `size`, so that the caller sees whether another page follows. Pure.
-///
-/// Errors: a size that the statement cannot count; the web bounds a page far
-/// below that, so no size is cut to the largest limit.
-fn names_statement_limit(size: usize) -> Result<i64, ContractBreach> {
-    size.checked_add(1)
-        .and_then(|limit| i64::try_from(limit).ok())
-        .ok_or_else(|| {
-            ContractBreach::does_not_encode(
-                "the statement limit of a page of run limit names",
-                format!("{size} names and one more do not fit an int8"),
-            )
-        })
-}
-
-/// The names of up to `size` run limits after `after`, in name order.
-///
-/// Errors: a failed statement or a row that does not decode.
-pub(crate) async fn list_run_limit_names(
-    pool: &CorePool,
-    log: StatementLog,
-    after: &str,
-    size: usize,
-) -> Result<Vec<String>, BrokerError> {
-    let limit = names_statement_limit(size)?;
-    let deadline = pool.caller_work_deadline();
-    let mut conn = checkout_batch(pool, &LIST_RUN_LIMIT_NAMES, deadline).await?;
-    let rows = query_on(
-        &mut conn,
-        log,
-        &LIST_RUN_LIMIT_NAMES
-            .bind()
-            .value(&after)
-            .value(&limit)
-            .finish(),
-        deadline,
-    )
-    .await?;
-    let mut names = Vec::with_capacity(rows.len());
-    for row in &rows {
-        names.push(column(row, &LIST_RUN_LIMIT_NAMES, "name")?);
-    }
-    Ok(names)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,15 +304,6 @@ mod tests {
 
     /// The deadline of that drain clock, in seconds after the base time.
     const DRAIN_DEADLINE_SECONDS: i64 = 400;
-
-    /// The statement lists one name more than the page; a size that the
-    /// statement cannot count is refused, never cut to the largest limit.
-    #[test]
-    fn a_page_size_that_the_statement_cannot_count_is_refused_and_never_cut() {
-        assert_eq!(names_statement_limit(0).expect("a page"), 1);
-        assert_eq!(names_statement_limit(100).expect("a page"), 101);
-        assert!(names_statement_limit(usize::MAX).is_err());
-    }
 
     #[test]
     fn a_liveness_serializes_with_its_kind_and_its_time() {
