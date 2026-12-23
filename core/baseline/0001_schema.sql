@@ -659,6 +659,11 @@ CREATE TABLE horsies_workers (
                                           -- one dead: its own self_stop_after + beat_interval + the kill wait of its
                                           -- children + liveness_margin, written at its registration. Each reaper counts
                                           -- it on its own monotonic clock
+    settle_span interval NOT NULL,        -- the time from the declaration of the death to the settlement of the begun
+                                          -- work: a worker that still runs learns of its death at its next beat and
+                                          -- then kills its children, so its own beat_interval + the kill wait of its
+                                          -- children, written at its registration. Each reaper counts it on its own
+                                          -- monotonic clock, from its first read of the dead worker
     claim_lease interval NOT NULL,        -- the time after which a wake-up that this worker claimed and never began
                                           -- goes back to waiting, counted from the later of the claim and the last beat
                                           -- (alive_at): the worker's own claim_lease, written at its registration
@@ -687,6 +692,7 @@ CREATE TABLE horsies_workers (
     CONSTRAINT horsies_workers_pkey PRIMARY KEY (worker_id),
     CONSTRAINT horsies_workers_beat_count_nonnegative CHECK (beat_count >= 0),
     CONSTRAINT horsies_workers_death_span_positive CHECK (death_span > interval '0'),
+    CONSTRAINT horsies_workers_settle_span_positive CHECK (settle_span > interval '0'),
     CONSTRAINT horsies_workers_claim_lease_positive CHECK (claim_lease > interval '0'),
     CONSTRAINT horsies_workers_dead_after_alive CHECK (dead_at IS NULL OR dead_at >= alive_at),
     CONSTRAINT horsies_workers_stopped_after_alive CHECK (stopped_at IS NULL OR stopped_at >= alive_at),

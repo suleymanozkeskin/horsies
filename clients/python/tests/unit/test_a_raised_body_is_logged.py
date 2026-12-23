@@ -68,8 +68,14 @@ def _attempt(*, task_run_id: str | None = str(_TASK_RUN)) -> SimpleNamespace:
 
 
 # SAFETY: a `SimpleNamespace` with the members that the wrap of a body reads stands in for the real object.
-def _context() -> SimpleNamespace:
-    return SimpleNamespace(workflow_run_id=str(_WORKFLOW_RUN), input_bytes=b'7', origin={'kind': 'SENT_BY_CALLER'}, root_origin={'kind': 'SENT_BY_CALLER'})
+def _context(*, is_replay_test: bool = False) -> SimpleNamespace:
+    return SimpleNamespace(
+        workflow_run_id=str(_WORKFLOW_RUN),
+        is_replay_test=is_replay_test,
+        input_bytes=b'7',
+        origin={'kind': 'SENT_BY_CALLER'},
+        root_origin={'kind': 'SENT_BY_CALLER'},
+    )
 
 
 def _task(body: Callable[..., object]) -> object:
@@ -128,6 +134,16 @@ def test_a_body_that_raises_gives_one_error_record_with_the_line_that_raised(
     assert {name: value for name, value in vars(record).items() if name in _FIELDS} == fields
     # The wrap of the body is a frame of horsies: a user cannot repair it.
     assert 'compile.py' not in record.getMessage() and 'durable.py' not in record.getMessage()
+
+
+def test_a_durable_body_that_raises_in_a_replay_test_gives_its_end_and_no_record(caplog: pytest.LogCaptureFixture) -> None:
+    context: Any = _context(is_replay_test=True)
+    blocking: Any = _definition(_find_order)
+    end = wrap_blocking_durable_body(blocking, stored_value_limit=1_000)(context)
+    not_blocking: Any = _definition(_find_order_async)
+    end_async = asyncio.run(wrap_async_durable_body(not_blocking, stored_value_limit=1_000)(context))
+    assert end == end_async == {'kind': 'RAISED', 'error_type': 'ValueError', 'message': 'no order 7'}
+    assert caplog.records == []
 
 
 def test_a_body_that_returns_gives_no_record(caplog: pytest.LogCaptureFixture) -> None:

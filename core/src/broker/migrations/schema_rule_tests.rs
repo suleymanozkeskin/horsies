@@ -26,11 +26,11 @@ async fn insert_worker(database: &TestDatabase, worker_id: i32, schema_version: 
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, \
-                 capabilities, schema_version, death_span, claim_lease \
+                 capabilities, schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
                  $1, 0, horsies.horsies_now(), horsies.horsies_now(), \
                  CASE WHEN $3 THEN horsies.horsies_now() END, NULL, NULL, NULL, \
-                 4000 + $1, 'host-' || $1::text, 'worker', '\\x00'::bytea, $2, interval '185 seconds', interval '60 seconds' \
+                 4000 + $1, 'host-' || $1::text, 'worker', '\\x00'::bytea, $2, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              )",
             &[&worker_id, &schema_version, &dead],
         )
@@ -342,7 +342,7 @@ async fn a_build_runs_on_a_newer_database_that_admits_it_and_is_refused_by_one_t
 fn minimal_worker_registration_request() -> crate::broker::registries::RegistrationRequest {
     use crate::broker::registries::{
         ClusterSettingsDeclaration, RegistrationRequest, WorkerIdentity, TEST_CLAIM_LEASE,
-        TEST_DEATH_SPAN,
+        TEST_DEATH_SPAN, TEST_SETTLE_SPAN,
     };
     RegistrationRequest {
         worker: WorkerIdentity {
@@ -351,6 +351,7 @@ fn minimal_worker_registration_request() -> crate::broker::registries::Registrat
             process_name: "race-worker".to_owned(),
             capabilities: vec![1],
             death_span: TEST_DEATH_SPAN,
+            settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,
@@ -465,10 +466,10 @@ async fn a_breaking_migration_waits_for_an_in_flight_registration_and_refuses_af
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, \
-                 capabilities, schema_version, death_span, claim_lease \
+                 capabilities, schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
                  42, 0, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, NULL, NULL, \
-                 4242, 'race-host', 'race-worker', '\\x00'::bytea, 1, interval '185 seconds', interval '60 seconds' \
+                 4242, 'race-host', 'race-worker', '\\x00'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              )",
             &[],
         )

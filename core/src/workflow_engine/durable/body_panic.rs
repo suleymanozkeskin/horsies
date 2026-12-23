@@ -275,6 +275,11 @@ async fn settle_raw_body_end(
         RawBodyEnd::Finished(Ok(result)) => {
             handle.settle_body_end(HostBodyEnd::Returned(result)).await
         }
+        // A replay test shows a suspend to the body in place of what it found. A body
+        // that passes it on ends as one that suspends, and the seal has the finding.
+        RawBodyEnd::Finished(Err(DurableBodyError::Suspend(_))) if handle.is_replay_test() => {
+            handle.settle_body_end(HostBodyEnd::Suspended).await
+        }
         RawBodyEnd::Finished(Err(error)) => Err(error),
         RawBodyEnd::SuspendToken | RawBodyEnd::SealedPending => {
             handle.settle_body_end(HostBodyEnd::Suspended).await

@@ -2887,6 +2887,13 @@ def _unreadable_record_end(unreadable: _UnreadableRecord) -> BridgeDict:
     }
 
 
+def _log_raised_body(name: str, core_ctx: _core.CoreDurableContext, error: BaseException) -> None:
+    """Writes the record of a durable body that raised. The body of a replay test writes none: the test changes nothing,
+    and its report holds the type and the text of the exception. Effects: the log only."""
+    if not core_ctx.is_replay_test:
+        log_raised(durable_body(name, core_ctx), error)
+
+
 def wrap_async_durable_body(
     wf: DurableFunction[Any, Any, Any], *, stored_value_limit: int, value_codec: ValueCodec | None = None
 ) -> Callable[[_core.CoreDurableContext], Coroutine[None, None, BridgeDict]]:
@@ -2908,7 +2915,7 @@ def wrap_async_durable_body(
         except _HorsiesSuspend:
             end = {'kind': 'SUSPENDED'}
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
-            log_raised(durable_body(wf.name, core_ctx), exc)
+            _log_raised_body(wf.name, core_ctx, exc)
             end = {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
         finally:
             end_ledger(token)
@@ -2938,7 +2945,7 @@ def wrap_blocking_durable_body(
         except _HorsiesSuspend:
             end = {'kind': 'SUSPENDED'}
         except (Exception, KeyboardInterrupt, SystemExit) as exc:
-            log_raised(durable_body(wf.name, core_ctx), exc)
+            _log_raised_body(wf.name, core_ctx, exc)
             end = {'kind': 'RAISED', 'error_type': type(exc).__name__, 'message': exception_message(exc)}
         finally:
             end_ledger(token)

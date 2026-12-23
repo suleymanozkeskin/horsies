@@ -76,6 +76,11 @@ const MAX_CLAIM_RENEW_AGE: Duration = Duration::from_secs(180);
 /// judge a dead worker run at instants this span apart.
 pub(crate) const OWNER_DEATH_SPAN: Duration = Duration::from_secs(30);
 
+/// The span between the declaration of the death of such a worker and the
+/// settlement of its begun work. The recovery turns run at instants this span
+/// apart too.
+pub(crate) const OWNER_SETTLE_SPAN: Duration = Duration::from_secs(20);
+
 /// The wait of the held end store before an end that no send applied stops
 /// the worker.
 const SELF_STOP_AFTER: Duration = Duration::from_secs(120);
@@ -242,6 +247,7 @@ fn registration_of(inputs: &BootInputs<'_>) -> RegistrationRequest {
             process_name: WORKER_PROCESS_NAME.to_owned(),
             capabilities: WORKER_CAPABILITIES.to_vec(),
             death_span: OWNER_DEATH_SPAN,
+            settle_span: OWNER_SETTLE_SPAN,
             claim_lease: CLAIM_LEASE,
         },
         prefetch_buffer: 0,

@@ -22,6 +22,7 @@ use crate::broker::registries::{
     RetentionFamily, RetentionKind, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement,
     WaitTarget, WorkerIdentity, WorkflowDeclaration, WorkflowForm, WorkflowVersionBody,
     WorkflowVersionDeclaration, TEST_CLAIM_LEASE, TEST_DEATH_SPAN, TEST_DURABLE_SEGMENT_STEPS,
+    TEST_SETTLE_SPAN,
 };
 use crate::core::history::commands::CoverageOptions;
 use crate::core::history::enqueue::{
@@ -194,6 +195,7 @@ async fn setup_cap_fixture(cluster_cap: Option<i32>) -> CustomCapFixture {
                 process_name: "cap-worker".to_owned(),
                 capabilities: vec![1, 2, 3],
                 death_span: TEST_DEATH_SPAN,
+                settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
@@ -483,6 +485,7 @@ async fn claim_skips_task_names_under_force_generic_plan_and_uses_claim_index() 
                 process_name: "skip-worker".to_owned(),
                 capabilities: vec![1],
                 death_span: TEST_DEATH_SPAN,
+                settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
@@ -673,10 +676,10 @@ async fn claim_route_priority_order_and_concurrent_skip_locked_isolation() {
             "INSERT INTO horsies.horsies_workers ( \
                  worker_id, beat_count, booted_at, alive_at, dead_at, reaped_at, \
                  drain_requested_at, drain_command_id, pid, hostname, process_name, capabilities, \
-                 schema_version, death_span, claim_lease \
+                 schema_version, death_span, settle_span, claim_lease \
              ) VALUES ( \
                  nextval('horsies.horsies_worker_id'), 0, horsies.horsies_now(), horsies.horsies_now(), NULL, NULL, \
-                 NULL, NULL, 9002, 'test-host-2', 'worker-2', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '60 seconds' \
+                 NULL, NULL, 9002, 'test-host-2', 'worker-2', E'\\\\x01'::bytea, 1, interval '185 seconds', interval '35 seconds', interval '60 seconds' \
              ) RETURNING worker_id",
             &[],
         )
@@ -1261,6 +1264,7 @@ async fn begin_attempt_batch_group_b_workflow_states() {
                 process_name: "wf-begin-worker".to_owned(),
                 capabilities: vec![1],
                 death_span: TEST_DEATH_SPAN,
+                settle_span: TEST_SETTLE_SPAN,
                 claim_lease: TEST_CLAIM_LEASE,
             },
             prefetch_buffer: 0,
@@ -1900,6 +1904,7 @@ fn one_queue_request(queue_name: &str, class: RetentionClassDeclaration) -> Regi
             process_name: "long-queue-worker".to_owned(),
             capabilities: vec![1, 2, 3],
             death_span: TEST_DEATH_SPAN,
+            settle_span: TEST_SETTLE_SPAN,
             claim_lease: TEST_CLAIM_LEASE,
         },
         prefetch_buffer: 0,

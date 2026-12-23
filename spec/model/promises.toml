@@ -29,7 +29,7 @@ promise = "An any-of member that has not ended reads NodeNotEnded."
 id = "B23"
 area = "Bug seams"
 status = "planned"
-promise = "A killed worker's attempt ends within the death span and a few beats."
+promise = "A killed worker's attempt ends within the death span, the settle span and a few beats."
 
 [[promises]]
 id = "B25"
@@ -1548,6 +1548,12 @@ id = "L16"
 area = "Worker liveness"
 status = "released"
 promise = "ops.health gives typed worker facts."
+
+[[promises]]
+id = "L17"
+area = "Worker liveness"
+status = "planned"
+promise = "The retry of an attempt that was lost with its worker begins only after that worker had the time to learn it and to end its child processes. Only a machine that stood still longer than that, and whose clocks did not show it, can still run the earlier attempt, up to its next beat."
 
 [[promises]]
 id = "O01p"
