@@ -402,7 +402,7 @@ fn registration(pid: i32) -> RegistrationRequest {
         tasks: vec![task(PLAIN_TASK, None), task(LIMITED_TASK, Some(one_place))],
         workflows: Vec::new(),
         workflow_versions: Vec::new(),
-        code_schedules: Vec::new(),
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,

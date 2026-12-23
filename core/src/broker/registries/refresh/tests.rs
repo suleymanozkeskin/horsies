@@ -80,7 +80,10 @@ fn build(
         buffer_limit: signal_bound,
     });
     request.workflows.push(workflow);
-    request.code_schedules.push(schedule(code_schedule));
+    request
+        .code_schedules
+        .listed_mut()
+        .push(schedule(code_schedule));
     request
 }
 

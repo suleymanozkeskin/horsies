@@ -33,6 +33,7 @@ export {
   RunLimit,
   SUPPORTED_EXECUTION_KINDS,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
   TaskRunId,
   TaskRunRef,

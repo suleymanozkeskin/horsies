@@ -14,7 +14,6 @@ from typing import TYPE_CHECKING, Any, Final, Literal, cast
 
 import horsies._core as _core
 from horsies.core.bridge_dict import BridgeDict
-from horsies._catalog.defaults import CLUSTER_STORED_VALUE_LIMIT_BYTES
 from horsies._class_markers import error_code_of, signal_buffer_limit_of
 from horsies._outcome_support import (
     BodyEndClean,
@@ -64,7 +63,6 @@ from horsies.core.wire_fields import required_field
 if TYPE_CHECKING:
     from horsies._app import (
         AppDatabase,
-        Cluster,
         ConfigProblem,
         Database,
         DefinitionDefaults,
@@ -78,6 +76,7 @@ if TYPE_CHECKING:
     from horsies._definitions import (
         AnyTask,
         AnyWorkflow,
+        Cluster,
         DatabaseStepTask,
         Definitions,
         EndHook,
@@ -160,11 +159,7 @@ def _wait_target_dict(defn: AnyTask | AnyWorkflow) -> dict[str, str]:
     return {'kind': 'TASK', 'name': defn.name}
 
 
-def _compile_cluster_settings(cluster: Cluster | None) -> BridgeDict:
-    from horsies._app import Cluster
-
-    c = cluster if cluster is not None else Cluster()
-    site = None if cluster is None else _site_of(cluster)
+def _compile_cluster_settings(c: Cluster) -> BridgeDict:
     cap_dict = None if c._cluster_cap._limit is None else {'limit': c._cluster_cap._limit, 'stripes': None}
     return {
         'stored_value_limit': c._stored_value_limit_bytes,
@@ -174,7 +169,7 @@ def _compile_cluster_settings(cluster: Cluster | None) -> BridgeDict:
         'request_record_days': _td_days(c._repeat_records),
         'batches_at_once': c._batches_at_once,
         'lock_entries_for_other_apps': c._lock_entries_for_other_apps,
-        'site': site,
+        'site': _site_of(c),
     }
 
 
@@ -244,8 +239,6 @@ def _declared_on_stop_request(
 
 def compile_app_definitions(
     definitions: Definitions,
-    *,
-    cluster: Cluster | None = None,
 ) -> BridgeDict:
     """The definitions as the client declares them, for the check of the core: every number and every task option as
     given (the check owns each bound), the retry codes and the declared error codes with each task. Pure."""
@@ -255,6 +248,7 @@ def compile_app_definitions(
         Retention,
         RunLimit,
         Task,
+        code_schedules_of,
         default_retention_of,
         retention_of,
     )
@@ -421,7 +415,8 @@ def compile_app_definitions(
             ver_entry['check_input_count'] = len(wf_impl._check_inputs)
         workflow_versions.append(ver_entry)
 
-    for sched in definitions._schedules:
+    schedule_set = definitions._schedules
+    for sched in code_schedules_of(definitions):
         code_schedule = _compile_code_schedule(sched, _add_ret, default_retention)
         if code_schedule is not None:
             code_schedules.append(code_schedule)
@@ -441,8 +436,12 @@ def compile_app_definitions(
         'tasks': tasks_list,
         'workflows': [declaration.bridge_dict() for declaration in workflows_by_name.values()],
         'workflow_versions': workflow_versions,
-        'code_schedules': code_schedules,
-        'cluster_settings': _compile_cluster_settings(cluster),
+        'schedule_set': (
+            None
+            if schedule_set is None
+            else {'name': schedule_set._name, 'schedules': code_schedules, 'site': _site_of(schedule_set)}
+        ),
+        'cluster_settings': _compile_cluster_settings(definitions._cluster),
         'site': _site_of(definitions),
     }
     return app_defs
@@ -830,7 +829,7 @@ def compile_app_code(
     value_types: list[BridgeDict] = []
     # SAFETY: a value is the declared output type of a task (any typing form); it goes unchanged to `_make_value_checker`, which builds the decoder of that type.
     task_outcome_types: dict[str, object] = {}
-    stored_value_limit = CLUSTER_STORED_VALUE_LIMIT_BYTES if worker is None else worker._cluster._stored_value_limit_bytes
+    stored_value_limit = definitions._cluster._stored_value_limit_bytes
 
     for t in definitions._tasks:
         if isinstance(t, Task):
@@ -1244,8 +1243,7 @@ def compile_client_inputs(
     refuse_sends_and_starts: bool,
     give_up_after: timedelta | None,
 ) -> BridgeDict:
-    cluster = worker._cluster if worker is not None else None
-    app_defs = compile_app_definitions(definitions, cluster=cluster)
+    app_defs = compile_app_definitions(definitions)
     found = run_client_checks(definitions)
     blueprints, body_scans, host_problems = found.blueprints, found.body_scans, found.host_problems
     _enrich_workflow_version_targets(app_defs, definitions, blueprints, body_scans)

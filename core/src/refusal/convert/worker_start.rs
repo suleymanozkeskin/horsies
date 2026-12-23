@@ -108,6 +108,9 @@ impl RefusalOf for RegistrationError {
             RegistrationError::ScheduleNameOwnedByData { .. } => {
                 deploy(DeployCode::ScheduleNameOwnedByData, &detail)
             }
+            RegistrationError::ScheduleNameOwnedByOtherSet { .. } => {
+                deploy(DeployCode::ScheduleNameOwnedByOtherSet, &detail)
+            }
             RegistrationError::EndHookTargetMaximumReached { .. } => {
                 deploy(DeployCode::EndHookTargetMaximumReached, &detail)
             }

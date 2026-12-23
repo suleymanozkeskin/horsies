@@ -600,7 +600,9 @@ CREATE TABLE horsies_schedule_names (
 CREATE UNIQUE INDEX horsies_schedule_names_name ON horsies_schedule_names (name);
 
 -- one stored schedule definition, with one owner: the code or data (owner 2: create writes it; only change and remove
--- change it; a registration that lists a name that data holds is refused, SCHEDULE_NAME_OWNED_BY_DATA). One scheduler
+-- change it; a registration that lists a name that data holds is refused, SCHEDULE_NAME_OWNED_BY_DATA). A row of the
+-- code belongs to one named schedule set: a registration deletes only rows of its own set, and a registration that lists
+-- a name of another set is refused, SCHEDULE_NAME_OWNED_BY_OTHER_SET. One scheduler
 -- fires every row and runs no user code: the target's input is stored, encoded at the registration or at the create.
 -- Every create, change and remove takes the schedule's state row first, as a fire does. A remove deletes the row; the
 -- schedule name row, the runs and the refused-fire events stay. The fire options are the options of a send: a task
@@ -625,10 +627,13 @@ CREATE TABLE horsies_schedule_definitions (
     input bytea NOT NULL,                 -- the encoded input of the target (the constant input)
     pattern text NOT NULL,                -- the pattern, canonical JSON text; each cron expression of 255 bytes fits
     time_zone text NOT NULL,              -- an IANA zone name
+    schedule_set text NULL,               -- owner 1: the name of the schedule set that owns the row
     CONSTRAINT horsies_schedule_definitions_pkey PRIMARY KEY (schedule_name_id),
     CONSTRAINT horsies_schedule_definitions_shape CHECK (
         owner IN (1, 2) AND target_kind IN (1, 2)
         AND (owner = 2) = (command_id IS NOT NULL)
+        AND (owner = 1) = (schedule_set IS NOT NULL)
+        AND (schedule_set IS NULL OR octet_length(schedule_set) BETWEEN 1 AND 255)
         AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL)
         AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1)
         AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100))

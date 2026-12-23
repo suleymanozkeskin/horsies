@@ -44,6 +44,7 @@ A problem needs a decision before the deploy. A finding is advice. The details a
 | `RUN_LIMIT_DEFINITION_CONFLICT`, `TASK_RUN_LIMIT_CONFLICT` | PROBLEM | A run limit or the limit of a task differs from the stored one. |
 | `END_HOOK_TARGET_MAXIMUM_REACHED` | PROBLEM | The run hooks of this build make more end hook target rows than the maximum. |
 | `SCHEDULE_NAME_OWNED_BY_DATA` | PROBLEM | The name belongs to a schedule that an operator made. |
+| `SCHEDULE_NAME_OWNED_BY_OTHER_SET` | PROBLEM | The name belongs to another schedule set. No worker of this build can start. |
 | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | PROBLEM | The stored input of a schedule does not fit the input type of its target. |
 | `VALUE_CODEC_CANNOT_DECODE` | PROBLEM | The codec of this build cannot decode a stored task result (a bounded sample). |
 | `APP_DATABASE_OUTBOX_MISSING`, `APP_DATABASE_OUTBOX_SCHEMA_OLD`, `APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`, `APP_DATABASE_IS_HORSIES_DATABASE`, `APP_DATABASE_UNREADABLE` | PROBLEM | An app database has no outbox table, an old one, or the one of another horsies installation, is the horsies database, or cannot be read. |
@@ -135,11 +136,11 @@ A durable function or a graph names its `version` (1 to 32,767). A start runs th
 
 ## A Rolling Deploy
 
-Each worker writes its definitions to the database when it starts: the queue, the time limit, the retry policy and the retention of each task, its code schedules and its `Cluster` settings. The newest start wins for the whole database, and the next send uses its values.
+Each worker writes its definitions to the database when it starts: the queue, the time limit, the retry policy and the retention of each task, the code schedules of its schedule set and the `Cluster` settings. The newest start wins, and the next send uses its values.
 
 1. In CI: `horsies check app:app`.
 2. Before the deploy: `horsies check app:app --live` against the database. Fix each problem.
-3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/horsies/workers/worker-architecture/#the-files-of-a-running-worker)). A worker of the old build that starts again deletes a code schedule that only the new build lists: see [List the Same Code Schedules in Every Worker](/horsies/scheduling/scheduler-overview/#list-the-same-code-schedules-in-every-worker).
+3. Start the workers of the new build, from their own files. Both builds run at once for a while. Do not replace the files of a running worker: a child process that starts later loads the new ones (see [Worker Architecture](/horsies/workers/worker-architecture/#the-files-of-a-running-worker)). A worker of the old build that starts again deletes a code schedule of the same schedule set that only the new build lists: see [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
 4. Drain each worker of the old build with `app.ops.drain_worker(worker_id, reason=)`. A drained worker stops claiming, finishes its running work and stops. See [Upgrading the Release Line](/horsies/operations/upgrading-the-release-line/).
 5. A producer that must make no run during the switch is built with `refuse_sends_and_starts=True`. Its sends and starts answer `SENDS_AND_STARTS_TURNED_OFF`. Reads, waits and operator calls work.
 

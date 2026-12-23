@@ -289,6 +289,9 @@ pub(crate) fn deploy_code_to_core(value: DeployCode) -> horsies_core::catalog::D
         DeployCode::ScheduleNameOwnedByData => {
             horsies_core::catalog::DeployCode::ScheduleNameOwnedByData
         }
+        DeployCode::ScheduleNameOwnedByOtherSet => {
+            horsies_core::catalog::DeployCode::ScheduleNameOwnedByOtherSet
+        }
         DeployCode::WorkerHostNameInvalid => {
             horsies_core::catalog::DeployCode::WorkerHostNameInvalid
         }
@@ -481,6 +484,9 @@ pub(crate) fn deploy_code_of_core(value: horsies_core::catalog::DeployCode) -> D
         }
         horsies_core::catalog::DeployCode::ScheduleNameOwnedByData => {
             DeployCode::ScheduleNameOwnedByData
+        }
+        horsies_core::catalog::DeployCode::ScheduleNameOwnedByOtherSet => {
+            DeployCode::ScheduleNameOwnedByOtherSet
         }
         horsies_core::catalog::DeployCode::WorkerHostNameInvalid => {
             DeployCode::WorkerHostNameInvalid
@@ -2035,6 +2041,9 @@ pub(crate) fn check_problem_code_to_core(
         CheckProblemCode::ScheduleNameOwnedByData => {
             horsies_core::check::CheckProblemCode::ScheduleNameOwnedByData
         }
+        CheckProblemCode::ScheduleNameOwnedByOtherSet => {
+            horsies_core::check::CheckProblemCode::ScheduleNameOwnedByOtherSet
+        }
         CheckProblemCode::ChildProcessExitNotSeen => {
             horsies_core::check::CheckProblemCode::ChildProcessExitNotSeen
         }
@@ -2444,6 +2453,9 @@ pub(crate) fn check_problem_code_of_core(
         }
         horsies_core::check::CheckProblemCode::ScheduleNameOwnedByData => {
             Some(CheckProblemCode::ScheduleNameOwnedByData)
+        }
+        horsies_core::check::CheckProblemCode::ScheduleNameOwnedByOtherSet => {
+            Some(CheckProblemCode::ScheduleNameOwnedByOtherSet)
         }
         horsies_core::check::CheckProblemCode::ChildProcessExitNotSeen => {
             Some(CheckProblemCode::ChildProcessExitNotSeen)
@@ -2865,6 +2877,9 @@ pub(crate) fn reason_code_to_core(value: ReasonCode) -> Option<horsies_core::ref
         }
         ReasonCode::ScheduleNameOwnedByData => {
             Some(horsies_core::refusal::RefusalCode::ScheduleNameOwnedByData)
+        }
+        ReasonCode::ScheduleNameOwnedByOtherSet => {
+            Some(horsies_core::refusal::RefusalCode::ScheduleNameOwnedByOtherSet)
         }
         ReasonCode::WorkerHostNameInvalid => {
             Some(horsies_core::refusal::RefusalCode::WorkerHostNameInvalid)
@@ -3383,6 +3398,9 @@ pub(crate) fn reason_code_of_core(value: horsies_core::refusal::RefusalCode) -> 
         }
         horsies_core::refusal::RefusalCode::ScheduleNameOwnedByData => {
             Some(ReasonCode::ScheduleNameOwnedByData)
+        }
+        horsies_core::refusal::RefusalCode::ScheduleNameOwnedByOtherSet => {
+            Some(ReasonCode::ScheduleNameOwnedByOtherSet)
         }
         horsies_core::refusal::RefusalCode::WorkerHostNameInvalid => {
             Some(ReasonCode::WorkerHostNameInvalid)

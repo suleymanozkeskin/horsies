@@ -275,7 +275,7 @@ def _schedule(name: str, target: horsies.Task[Any, Any, Any], value: object, *, 
 
 
 def _create(*schedules: horsies.Schedule) -> horsies.Ok[horsies.AsyncHorsies] | horsies.Err[horsies.InvalidConfig]:
-    definitions = horsies.Definitions(tasks=(ok_task, sum_task), schedules=tuple(schedules))
+    definitions = horsies.Definitions(tasks=(ok_task, sum_task), schedules=horsies.ScheduleSet('test', tuple(schedules)))
     return horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=URL))
 
 
@@ -299,7 +299,7 @@ def test_a_catch_up_below_one_is_refused_naming_the_schedule_and_the_bound(catch
 
 
 def test_a_schedule_of_a_task_that_the_definitions_do_not_list_is_refused_naming_the_task() -> None:
-    definitions = horsies.Definitions(tasks=(ok_task,), schedules=(_schedule('pv_unlisted', sum_task, Nums(values=(1,))),))
+    definitions = horsies.Definitions(tasks=(ok_task,), schedules=horsies.ScheduleSet('test', (_schedule('pv_unlisted', sum_task, Nums(values=(1,))),)))
     created = horsies.AsyncHorsies.create(definitions, database=horsies.Database(url=URL))
     (problem,) = _problems(created)
     assert problem[0] is horsies.CheckProblemCode.DEFINITION_REFERENCED_NOT_LISTED
@@ -354,7 +354,7 @@ def test_a_schedule_input_that_json_cannot_hold_is_refused_at_create_naming_the_
     value: object, phrase: str  # SAFETY: the parametrized cases give a schedule input of any type: a text, and dicts and lists that JSON cannot hold
 ) -> None:
     created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(_text_target(),), schedules=(_schedule('pv_bad_input', _text_target(), value),)),
+        horsies.Definitions(tasks=(_text_target(),), schedules=horsies.ScheduleSet('test', (_schedule('pv_bad_input', _text_target(), value),))),
         database=horsies.Database(url=URL),
     )
     (problem,) = _problems(created)
@@ -370,7 +370,7 @@ def test_two_bad_schedules_give_one_problem_each_in_the_order_of_the_schedules()
         _schedule('pv_third', target, 5),
     )
     created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(target,), schedules=schedules), database=horsies.Database(url=URL)
+        horsies.Definitions(tasks=(target,), schedules=horsies.ScheduleSet('test', schedules)), database=horsies.Database(url=URL)
     )
     assert [subject for _, subject, _ in _problems(created)] == ['schedule pv_first', 'schedule pv_second']
 
@@ -405,7 +405,7 @@ async def _no_retention_task(attempt: horsies.AsyncAttempt, value: Nums) -> hors
 
 def _unlisted_target_definitions() -> horsies.Definitions:
     return horsies.Definitions(
-        tasks=(ok_task,), schedules=(_schedule('pv_unlisted_no_retention', _no_retention_task, Nums(values=(1,))),)
+        tasks=(ok_task,), schedules=horsies.ScheduleSet('test', (_schedule('pv_unlisted_no_retention', _no_retention_task, Nums(values=(1,))),))
     )
 
 
@@ -449,7 +449,7 @@ UNREADABLE_PATTERNS = [
 def test_check_names_a_pattern_that_cannot_be_read_with_the_code_of_its_cause_and_does_not_raise(
     pattern: horsies.SchedulePattern, code: str
 ) -> None:
-    definitions = horsies.Definitions(tasks=(ok_task, sum_task), schedules=(_schedule('pv_bad_pattern', sum_task, Nums(values=(1,)), pattern=pattern),))
+    definitions = horsies.Definitions(tasks=(ok_task, sum_task), schedules=horsies.ScheduleSet('test', (_schedule('pv_bad_pattern', sum_task, Nums(values=(1,)), pattern=pattern),)))
     (problem,) = _problems(horsies.check(definitions))
     assert (problem[0].value, problem[1]) == (code, 'schedule pv_bad_pattern')
 
@@ -472,7 +472,7 @@ def test_a_malformed_pattern_and_another_problem_of_the_schedule_are_both_report
         timezone=UTC,
         catch_up=1,
     )
-    definitions = horsies.Definitions(tasks=(ok_task,), schedules=(schedule,))
+    definitions = horsies.Definitions(tasks=(ok_task,), schedules=horsies.ScheduleSet('test', (schedule,)))
     created = (
         horsies.check(definitions)
         if declared is horsies.check

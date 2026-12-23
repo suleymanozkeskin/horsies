@@ -8,8 +8,8 @@ tags: [rust, quickstart, schedule, Schedule, SchedulePattern, Scheduler]
 # Scheduling Tasks
 
 A schedule is a value that names a task, a workflow or a graph call and a pattern. A code schedule is listed in
-`Definitions` with `.schedule(schedule)`. A client config with `.scheduler(Scheduler::new())` runs the scheduler that
-fires the schedules.
+the `ScheduleSet` of `Definitions`. The name of the set says which service owns the schedules. A worker of these
+definitions runs the scheduler that fires them.
 
 ## Define a Schedule
 
@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use chrono_tz::Tz;
 use horsies::{
-    Attempt, AttemptStop, Definitions, Execution, NoError, Schedule, SchedulePattern, Scheduler,
+    Attempt, AttemptStop, Definitions, Execution, NoError, Schedule, SchedulePattern, ScheduleSet, Scheduler,
     Task, TaskSpec, Timestamp, Weekday,
 };
 use serde::{Deserialize, Serialize};
@@ -84,8 +84,11 @@ pub fn definitions() -> Definitions {
     Definitions::new()
         .task::<BuildReport>()
         .task::<CleanCache>()
-        .schedule(nightly_report())
-        .schedule(weekly_audit())
+        .schedules(
+            ScheduleSet::new("reports")
+                .schedule(nightly_report())
+                .schedule(weekly_audit()),
+        )
 }
 
 pub fn scheduler() -> Scheduler {
@@ -112,8 +115,8 @@ pub fn build_scheduler_client(database_url: &str) -> Result<Client, horsies::Inv
 }
 ```
 
-Several schedulers never fire one slot twice. A client whose config has no `.scheduler(..)` runs no scheduler; it can
-still manage schedules through `app.schedules()`. Data schedules are created with `app.schedules().create(schedule,
+Several schedulers never fire one slot twice. A worker whose definitions have a schedule runs the scheduler each second
+with no `.scheduler(..)`. A client with no worker runs no scheduler; it can still manage schedules through `app.schedules()`. Data schedules are created with `app.schedules().create(schedule,
 reason)`. The `Schedules` type has `state`, `change`, `remove`, `pause`, `resume`, `fire` and `fires`. See
 [Schedule Config](/horsies/rust/scheduling/schedule-config/).
 

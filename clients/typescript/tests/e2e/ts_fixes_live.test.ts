@@ -386,9 +386,9 @@ describe("a worker with a bad schedule", () => {
           const scriptPath = path.join(directory, "worker_script.ts");
 
           const source = [
-            `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Schedule, SchedulePattern } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
+            `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention, Schedule, ScheduleSet, SchedulePattern } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
             `const task = defineTask({ name: "sched_task", input: h.int(), output: h.int(), execution: "SHARED_ASYNC", timeout: Duration.seconds(10), retention: Retention.days(1) });`,
-            `const definitions = Definitions({ tasks: [implement(task, async () => ok(1))], schedules: [Schedule({ name: "bad", target: task, input: 1, pattern: ${pattern}, timezone: ${timezone}, catchUp: 1 })] });`,
+            `const definitions = Definitions({ tasks: [implement(task, async () => ok(1))], schedules: ScheduleSet({ name: "test", schedules: [Schedule({ name: "bad", target: task, input: 1, pattern: ${pattern}, timezone: ${timezone}, catchUp: 1 })] }) });`,
             `const created = Horsies.create(definitions, { database: { url: process.env.HORSIES_CLI_DB_URL ?? "" }, worker: { name: "sched-worker", sharedAsync: { count: 1, seatsPerProcess: 1, maxDrainTime: Duration.seconds(5) } } });`,
             `if (created.kind === "ERR") { process.stderr.write("REFUSED " + created.error.code + " " + created.error.problems.map((p) => p.code).join(",") + "\\n"); process.exit(4); }`,
             `await created.value.serve();`,

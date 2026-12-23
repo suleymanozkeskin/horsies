@@ -21,20 +21,21 @@ use std::time::Duration;
 use super::found::Found;
 use super::parse_task::checked_task;
 use crate::broker::registries::{
-    ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline,
-    HookTargetSpec, PlaceReuse, QueueDeclaration, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, RunLimitDeclaration, ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration,
-    WorkflowDeclaration, WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
-    BATCHES_AT_ONCE_MAXIMUM, DEADLINE_LENGTH_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS, MAX_PERMIT_STRIPES,
-    MAX_PRIORITY, MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RETENTION_PERIOD_MAXIMUM,
-    RUN_LIMIT_MAXIMUM, STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
+    ClusterCapDeclaration, ClusterSettingsDeclaration, CodeScheduleDeclaration, CodeSchedules,
+    EndHookDeadline, HookTargetSpec, PlaceReuse, QueueDeclaration, RetentionClassDeclaration,
+    RetentionFamily, RetentionKind, RunLimitDeclaration, ScheduleSetDeclaration,
+    ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration, WorkflowDeclaration,
+    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration, BATCHES_AT_ONCE_MAXIMUM,
+    DEADLINE_LENGTH_MAXIMUM, MAX_CLUSTER_WINDOW_DAYS, MAX_PERMIT_STRIPES, MAX_PRIORITY,
+    MAX_SIGNAL_BUFFER_LIMIT, MIN_PRIORITY, RETENTION_PERIOD_MAXIMUM, RUN_LIMIT_MAXIMUM,
+    STORED_VALUE_MAXIMUM, STORED_VALUE_MIN_BYTES,
 };
 use crate::check::declared::{
-    DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredDefinitions,
-    DeclaredHookDeadline, DeclaredHookTarget, DeclaredNumber, DeclaredQueue, DeclaredQueueCap,
-    DeclaredRetention, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
-    DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredVersionBody,
-    DeclaredWorkflow, DeclaredWorkflowVersion,
+    DeclaredClusterCap, DeclaredClusterSettings, DeclaredCodeSchedule, DeclaredCodeSchedules,
+    DeclaredDefinitions, DeclaredHookDeadline, DeclaredHookTarget, DeclaredNumber, DeclaredQueue,
+    DeclaredQueueCap, DeclaredRetention, DeclaredRunDeadline, DeclaredRunLimit,
+    DeclaredScheduleTarget, DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask,
+    DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
 };
 use crate::check::defaults::effective_default_retention;
 use crate::check::{CheckProblemCode, DefinitionSite};
@@ -362,10 +363,7 @@ pub(crate) fn checked_definitions(
             found,
         )
     }));
-    let code_schedules = all(declared
-        .code_schedules
-        .iter()
-        .map(|schedule| checked_schedule(schedule, found)));
+    let code_schedules = checked_code_schedules(&declared.code_schedules, found);
     let cluster_settings = checked_cluster_settings(&declared.cluster_settings, found);
     Some(AppDefinitions {
         queues: queues?,
@@ -736,6 +734,25 @@ fn checked_hook(
             })
         }
     }
+}
+
+/// The schedule set that registration reads, or none when one of its schedules
+/// is refused; each refusal is a problem in `found`.
+fn checked_code_schedules(
+    declared: &DeclaredCodeSchedules,
+    found: &mut Found,
+) -> Option<CodeSchedules> {
+    let DeclaredCodeSchedules::Set(set) = declared else {
+        return Some(CodeSchedules::NoSet);
+    };
+    let schedules = all(set
+        .schedules
+        .iter()
+        .map(|schedule| checked_schedule(schedule, found)));
+    Some(CodeSchedules::Set(ScheduleSetDeclaration {
+        name: set.name.clone(),
+        schedules: schedules?,
+    }))
 }
 
 fn checked_schedule(

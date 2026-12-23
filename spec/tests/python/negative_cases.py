@@ -671,5 +671,10 @@ async def signal_or_start_needs_a_dedup_key(app: AsyncHorsies, data: In) -> None
     ignore(await app.signal_or_start(order, data, Ping(note="n"), key=Once("k", keep=timedelta(days=1))))  # pyright: ignore[reportCallIssue, reportUnknownArgumentType]  # NEG P57: its lost reply is repaired by the same call again
 
 
+def code_schedules_and_cluster_settings_have_one_place(schedule: horsies.Schedule) -> None:
+    print(horsies.Definitions(schedules=(schedule,)))  # pyright: ignore[reportArgumentType]  # NEG P58: a list of schedules has no owner; a `ScheduleSet` names one
+    print(horsies.Worker("w", cluster=horsies.Cluster()))  # pyright: ignore[reportCallIssue]  # NEG P59: the settings of the database are not an option of one worker
+
+
 def unused_names() -> tuple[object, ...]:
     return (Ack, MailRejected, notify, Queue, PublishedValue)

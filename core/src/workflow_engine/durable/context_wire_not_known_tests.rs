@@ -87,7 +87,7 @@ impl NotKnownEnv {
                 tasks: vec![],
                 workflows: vec![],
                 workflow_versions: vec![],
-                code_schedules: vec![],
+                code_schedules: crate::CodeSchedules::NoSet,
                 cluster_settings: ClusterSettingsDeclaration {
                     stored_value_limit: 8_388_608,
                     cluster_cap: None,

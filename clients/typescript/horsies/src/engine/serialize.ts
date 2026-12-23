@@ -53,6 +53,7 @@ import type {
   TaskImplementationInternal,
   WorkflowImplementationInternal,
 } from "./definitions.ts";
+import { codeSchedulesOf } from "./definitions.ts";
 import type {
   AnyErrorDefinition,
   AnyPublishedValue,
@@ -521,7 +522,6 @@ function undeclaredPatches(asked: readonly AskedPatch[], declared: readonly stri
 export function serializeDefinitions(
   definitions: Definitions,
   options?: {
-    readonly cluster?: Cluster | undefined;
     readonly valueCodec?: ValueCodec | undefined;
     /** Parses body source for the scan of durable bodies and graph builders; absent: no body is scanned. */
     readonly parseProgram?: ParseProgram | undefined;
@@ -694,7 +694,7 @@ export function serializeDefinitions(
 
   hostProblemsDto.push(...toHostProblemDtos(childNestingProblems(defs._workflows)));
 
-  for (const sched of defs._schedules) {
+  for (const sched of codeSchedulesOf(defs)) {
     processSchedule(sched);
   }
 
@@ -1224,8 +1224,11 @@ export function serializeDefinitions(
       workflow_signal_sites: workflowSignalSites,
       workflow_published_value_sites: workflowPublishedSites,
       workflow_versions: workflowVersionsDto,
-      code_schedules: codeSchedulesDto,
-      cluster_settings: serializeClusterSettings(options?.cluster),
+      schedule_set:
+        defs._scheduleSet === undefined
+          ? null
+          : { name: defs._scheduleSet.name, schedules: codeSchedulesDto, site: siteDto(defs._scheduleSet._site) },
+      cluster_settings: serializeClusterSettings(defs._cluster),
       site: siteDto(defs._site),
     },
     body_scans: bodyScansDto,

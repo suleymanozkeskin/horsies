@@ -6,12 +6,12 @@ use std::time::Duration;
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
 use horsies::{
-    check, BlockingDurableFunction, BlockingTask, ChangeToken, DatabaseStepTask, Deadline,
-    DeferredCall, Definitions, DurableFunction, EncodedValue, EndRequest, Execution, ExecutionKind,
-    FeedPosition, Graph, HorsiesError, InvalidCall, InvalidConfig, Once, OutcomeUnknown,
-    PageCursor, QuarantineId, RefusalCode, Retention, RetryCondition, RunId, Schedule,
-    SchedulePattern, StepAddress, Task, TaskRunId, TaskRunRef, Weekday, WorkerId, WorkflowRunId,
-    WorkflowRunRef, SUPPORTED_EXECUTION_KINDS,
+    BlockingDurableFunction, BlockingTask, ChangeToken, DatabaseStepTask, Deadline, DeferredCall,
+    Definitions, DurableFunction, EncodedValue, EndRequest, Execution, ExecutionKind, FeedPosition,
+    Graph, HorsiesError, InvalidCall, InvalidConfig, Once, OutcomeUnknown, PageCursor,
+    QuarantineId, RefusalCode, Retention, RetryCondition, RunId, SUPPORTED_EXECUTION_KINDS,
+    Schedule, SchedulePattern, ScheduleSet, StepAddress, Task, TaskRunId, TaskRunRef, Weekday,
+    WorkerId, WorkflowRunId, WorkflowRunRef, check,
 };
 
 use crate::fixtures::*;
@@ -71,7 +71,11 @@ pub fn refs(task_run: TaskRunId, workflow_run: WorkflowRunId) -> (String, String
     let horsies::RefFact::Known(workflow_version) = batch.workflow_version() else {
         panic!("graph ref from definition carries its version");
     };
-    (task_name.to_string(), workflow_name.to_string(), workflow_version)
+    (
+        task_name.to_string(),
+        workflow_name.to_string(),
+        workflow_version,
+    )
 }
 
 pub fn codes(code: RefusalCode, retry: RetryCondition, run: RunId) -> String {
@@ -219,8 +223,8 @@ pub fn registry(order: Order) -> Definitions {
         .durable_function::<Fulfill>()
         .blocking_durable_function::<Reconcile>()
         .graph::<Batch>()
-        .schedule(daily)
-        .schedule(every)
+        .schedules(ScheduleSet::new("test").schedule(daily).schedule(every))
+        .cluster(crate::app_calls::cluster())
 }
 
 pub fn static_check(order: Order) -> u32 {

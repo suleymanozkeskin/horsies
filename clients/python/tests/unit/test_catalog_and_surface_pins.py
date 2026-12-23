@@ -208,7 +208,7 @@ def test_config_defaults_pinned_to_catalog(
             assert compiled['recycle_after_us'] == cat_defaults.DATABASE_RECYCLE_AFTER // micros
             assert compiled['tcp_user_timeout_us'] == cat_defaults.DATABASE_TCP_USER_TIMEOUT // micros
         case horsies.Cluster():
-            app_defs = compile_mod.compile_app_definitions(horsies.Definitions(), cluster=obj)
+            app_defs = compile_mod.compile_app_definitions(horsies.Definitions(cluster=obj))
             # SAFETY: `compile_app_definitions` gives the cluster settings as a bridge mapping that the core reads by key.
             settings = cast('dict[str, object]', app_defs['cluster_settings'])
             assert settings['stored_value_limit'] == cat_defaults.CLUSTER_STORED_VALUE_LIMIT_BYTES

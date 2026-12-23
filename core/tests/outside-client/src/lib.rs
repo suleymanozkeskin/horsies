@@ -489,7 +489,7 @@ pub fn client_config(url: &str, worker: WorkerChoice) -> ClientConfigData {
         database: DatabaseSettings::with_defaults(core_database_url(url)),
         app_databases: BTreeMap::new(),
         worker,
-        scheduler: SchedulerSettings::NoScheduler,
+        scheduler: SchedulerSettings::NotDeclared,
         telemetry: TelemetrySettings {
             logs: LogFormat::Text,
             metrics: MetricsPort::Off,

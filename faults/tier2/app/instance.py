@@ -233,13 +233,14 @@ def fault_l24_diamond(g: horsies.GraphBuilder, value: L24DiamondInput) -> horsie
     return g.end(output=node_d, completes_when=horsies.AllOf(node_d))
 
 
-def build_definitions() -> horsies.Definitions:
-    """Tier 1 fault definitions with the L19 schedules and L24/L26 graphs added."""
+def build_definitions(*, with_schedules: bool = True) -> horsies.Definitions:
+    """Tier 1 fault definitions with the L19 schedules and L24/L26 graphs added. With no schedules they have no schedule
+    set: a worker of them runs no scheduler, and deletes no schedule."""
     base = tier1_instance.definitions
     return horsies.Definitions(
         tasks=(*base._tasks, l46_marker, l8_retryable_echo, l8_hold_echo),  # pyright: ignore[reportPrivateUsage]
         workflows=(*base._workflows, fault_l26_pair, fault_l24_diamond),  # pyright: ignore[reportPrivateUsage]
-        schedules=build_l19_schedules(),
+        schedules=horsies.ScheduleSet('fault-l19', build_l19_schedules()) if with_schedules else None,
         default_retention=base._default_retention,  # pyright: ignore[reportPrivateUsage]
     )
 
@@ -256,7 +257,7 @@ def _create(
         else None
     )
     created = horsies.AsyncHorsies.create(
-        build_definitions(),
+        build_definitions(with_schedules=worker is None or with_scheduler),
         database=cfg.database,
         worker=worker,
         telemetry=cfg.telemetry,

@@ -64,30 +64,33 @@ export const nightlyRollupBody = implement(nightlyRollup, {
 `app.ts`:
 
 ```ts title="app.ts"
-import { Definitions, Duration, Horsies, Schedule, SchedulePattern } from "horsies";
+import { Definitions, Duration, Horsies, Schedule, SchedulePattern, ScheduleSet } from "horsies";
 import { nightlyRollup, nightlyRollupBody, rollupStepBody, sendDigest, sendDigestBody } from "./tasks.ts";
 
 export const definitions = Definitions({
   tasks: [sendDigestBody, rollupStepBody],
   workflows: [nightlyRollupBody],
-  schedules: [
-    Schedule({
-      name: "digest_every_2s",
-      target: sendDigest,
-      input: { audience: "all" },
-      pattern: SchedulePattern.interval(Duration.seconds(2)),
-      timezone: "UTC",
-      catchUp: 1,
-    }),
-    Schedule({
-      name: "rollup_daily",
-      target: nightlyRollup,
-      input: { dayOffset: 1 },
-      pattern: SchedulePattern.daily({ hour: 2, minute: 30 }),
-      timezone: "Europe/Berlin",
-      catchUp: 3,
-    }),
-  ],
+  schedules: ScheduleSet({
+    name: "scheduling-docs",
+    schedules: [
+      Schedule({
+        name: "digest_every_2s",
+        target: sendDigest,
+        input: { audience: "all" },
+        pattern: SchedulePattern.interval(Duration.seconds(2)),
+        timezone: "UTC",
+        catchUp: 1,
+      }),
+      Schedule({
+        name: "rollup_daily",
+        target: nightlyRollup,
+        input: { dayOffset: 1 },
+        pattern: SchedulePattern.daily({ hour: 2, minute: 30 }),
+        timezone: "Europe/Berlin",
+        catchUp: 3,
+      }),
+    ],
+  }),
 });
 
 const created = Horsies.create(definitions, {
@@ -97,7 +100,6 @@ const created = Horsies.create(definitions, {
     sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
     workflows: { wakeUpCrashLimit: 2 },
   },
-  scheduler: { checkInterval: Duration.seconds(1) },
 });
 if (created.kind !== "OK") {
   throw new Error(JSON.stringify(created.error.problems));
@@ -147,9 +149,13 @@ The worker installs the schedules in the database. Then it fires `digest_every_2
 
 A workflow target takes neither `priority` nor `deadlineAfter`. The type checker refuses them.
 
-A schedule has no timeout, retry or execution of its own. The run takes them from its target. A schedule of a workflow starts the version of the target that it names. `Definitions({ schedules })` takes up to 10,000 schedules.
+A schedule has no timeout, retry or execution of its own. The run takes them from its target. A schedule of a workflow starts the version of the target that it names.
 
-Give every worker of one database the same schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list. See [List the Same Code Schedules in Every Worker](/horsies/scheduling/scheduler-overview/#list-the-same-code-schedules-in-every-worker).
+## `ScheduleSet`
+
+`ScheduleSet({ name, schedules })` gives the code schedules of an app: `Definitions({ schedules: ScheduleSet({ name: "billing", schedules: [a, b] }) })`. `name` is 1 to 255 bytes. It names the service that owns the schedules. `schedules` has up to 10,000 schedules.
+
+Two services on one database have two set names. A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
 
 ## `SchedulePattern`
 
@@ -234,11 +240,11 @@ unknown zone: TIME_ZONE_MISSING
 
 ## The Scheduler
 
-Pass `scheduler: { checkInterval }` to `Horsies.create` together with a `worker`. `app.serve()` and `horsies worker` then run the scheduler loop in that worker. `checkInterval` is 1 to 60 whole seconds. The default is 1 second. `scheduler: {}` takes the default.
+A worker whose `Definitions` has a schedule runs the scheduler with the default interval, so most apps give no `scheduler`. Pass `scheduler: { checkInterval }` to `Horsies.create` together with a `worker` in two cases: to set another interval, or when the app has no code schedule and its worker must fire the data schedules of the database. `app.serve()` and `horsies worker` run the scheduler loop in that worker. `checkInterval` is 1 to 60 whole seconds. The default is 1 second. `scheduler: {}` takes the default.
 
 Any number of workers can run a scheduler. Each fire time still makes one run: the run id of a fire is a function of the schedule name and the fire time.
 
-An app with a `scheduler` and no `worker` does not serve. An app with no `scheduler` fires nothing, but it can still read and change schedules.
+An app with no `worker` runs no scheduler, but it can still read and change schedules. A worker with no code schedule and no `scheduler` fires nothing.
 
 ## Read a Schedule
 
@@ -403,6 +409,7 @@ Each call takes a `reason` of 1 to 1,024 bytes. A call whose reply was lost give
 | `horsies check --live` | `SCHEDULE_STORED_INPUT_DOES_NOT_FIT` | The stored input of a data schedule does not fit the input type of its target in this build. |
 | `horsies check` | `SCHEDULE_INPUT_TOO_LARGE` | The input of the schedule is larger than the stored value limit. |
 | `app.serve()` | `SCHEDULE_NAME_OWNED_BY_DATA` | A data schedule has the name of a code schedule. Remove the data schedule or rename the code schedule. |
+| `app.serve()` | `SCHEDULE_NAME_OWNED_BY_OTHER_SET` | Another schedule set has the name. Rename the schedule, or deploy the other set without it first. |
 | `schedules.change`, `schedules.remove` | `SCHEDULE_OWNED_BY_CODE` | The schedule is a code schedule. Change the definition and deploy. |
 | `schedules.*` | `SCHEDULE_WAS_REMOVED` | The schedule existed and is removed. |
 | `schedules.fire` | `NOT_A_FIRE_TIME_OF_PATTERN` | `fireTime` is not a fire time of the pattern. |

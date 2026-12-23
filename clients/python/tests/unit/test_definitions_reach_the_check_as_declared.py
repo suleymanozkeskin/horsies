@@ -62,9 +62,9 @@ def _check_and_create(definitions: horsies.Definitions) -> tuple[list[Problem], 
     return checked, created
 
 
-def _compiled(definitions: horsies.Definitions, *, cluster: horsies.Cluster | None = None) -> WireDict:
+def _compiled(definitions: horsies.Definitions) -> WireDict:
     # SAFETY: `compile_app_definitions` returns the wire dict that the bridge reads by key; the test reads it by the same keys.
-    return cast('WireDict', compile_mod.compile_app_definitions(definitions, cluster=cluster))
+    return cast('WireDict', compile_mod.compile_app_definitions(definitions))
 
 
 def _check_inputs(definitions: horsies.Definitions) -> WireDict:
@@ -302,16 +302,16 @@ def _definitions_without_retention(*, default_retention: horsies.Retention | Non
     )
     tasks, workflows, schedules = (_task_without_retention,), (_flow_without_retention,), (nightly,)
     if default_retention is None:
-        return horsies.Definitions(tasks=tasks, workflows=workflows, schedules=schedules)
+        return horsies.Definitions(tasks=tasks, workflows=workflows, schedules=horsies.ScheduleSet('test', schedules))
     return horsies.Definitions(
-        tasks=tasks, workflows=workflows, schedules=schedules, default_retention=default_retention
+        tasks=tasks, workflows=workflows, schedules=horsies.ScheduleSet('test', schedules), default_retention=default_retention
     )
 
 
 def _retention_days(definitions: horsies.Definitions) -> tuple[list[tuple[str, int]], int]:
     """The family and the days of each retention class, and the days that the schedule names."""
     compiled = _compiled(definitions)
-    (schedule,) = compiled['code_schedules']
+    (schedule,) = compiled['schedule_set']['schedules']
     return [(entry['family'], entry['days']) for entry in compiled['retention_classes']], schedule['target']['retention']['days']
 
 
@@ -339,16 +339,16 @@ def test_two_definitions_of_one_task_with_two_default_retentions_both_pass_the_c
 # --- the windows of the cluster: whole days, a fraction is sent as it is ------------------------------------------
 
 
-def _worker(cluster: horsies.Cluster) -> horsies.Worker:
+def _worker() -> horsies.Worker:
     processes = horsies.SharedAsyncProcesses(count=1, seats_per_process=1, max_drain_time=5 * SECOND)
-    return horsies.Worker('w', shared_async=processes, cluster=cluster)
+    return horsies.Worker('w', shared_async=processes)
 
 
 def test_a_cluster_window_of_whole_days_is_an_int_and_a_part_of_a_day_is_its_days_with_the_fraction() -> None:
     cluster = horsies.Cluster(
         worker_snapshots=timedelta(days=2), incident_records=timedelta(hours=36), repeat_records=timedelta(hours=1)
     )
-    settings = _compiled(horsies.Definitions(), cluster=cluster)['cluster_settings']
+    settings = _compiled(horsies.Definitions(cluster=cluster))['cluster_settings']
     windows = (settings['worker_snapshot_days'], settings['incident_record_days'], settings['request_record_days'])
     assert windows == (2, 1.5, 1 / 24)
     assert [type(window) for window in windows] == [int, float, float]
@@ -366,7 +366,7 @@ def test_a_cluster_window_that_is_not_whole_days_is_one_duration_not_whole_days_
     cluster: horsies.Cluster, field: str, days: str
 ) -> None:
     created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(ok_task,)), database=horsies.Database(url=URL), worker=_worker(cluster)
+        horsies.Definitions(tasks=(ok_task,), cluster=cluster), database=horsies.Database(url=URL), worker=_worker()
     )
     expected = (
         horsies.CheckProblemCode.DURATION_NOT_WHOLE_DAYS,
@@ -378,9 +378,9 @@ def test_a_cluster_window_that_is_not_whole_days_is_one_duration_not_whole_days_
 
 def test_a_negative_cluster_window_is_one_duration_not_above_zero_at_create() -> None:
     created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(ok_task,)),
+        horsies.Definitions(tasks=(ok_task,), cluster=horsies.Cluster(worker_snapshots=timedelta(hours=-12))),
         database=horsies.Database(url=URL),
-        worker=_worker(horsies.Cluster(worker_snapshots=timedelta(hours=-12))),
+        worker=_worker(),
     )
     assert _problems(created) == [
         (horsies.CheckProblemCode.DURATION_NOT_ABOVE_ZERO, 'cluster settings', '`worker_snapshot_days` is -0.5; a duration is above zero')
@@ -444,7 +444,7 @@ def test_a_child_command_part_that_is_not_utf8_is_one_text_not_utf8_at_create_no
 
     monkeypatch.setattr(compile_mod, '_default_child_launch', launch)
     created = horsies.AsyncHorsies.create(
-        horsies.Definitions(tasks=(ok_task,)), database=horsies.Database(url=URL), worker=_worker(horsies.Cluster())
+        horsies.Definitions(tasks=(ok_task,)), database=horsies.Database(url=URL), worker=_worker()
     )
     assert [(code, subject) for code, subject, _ in _problems(created)] == [
         (horsies.CheckProblemCode.TEXT_NOT_UTF8, 'worker launch.command')
@@ -617,7 +617,7 @@ def _schedule_target() -> Unreadable:
         catch_up=1,
     )
     return Unreadable(
-        horsies.Definitions(tasks=(ok_task,), schedules=(schedule,)), horsies.CheckProblemCode.TEXT_NOT_UTF8, 'schedule rcd_schedule_text schedule target name'
+        horsies.Definitions(tasks=(ok_task,), schedules=horsies.ScheduleSet('test', (schedule,))), horsies.CheckProblemCode.TEXT_NOT_UTF8, 'schedule rcd_schedule_text schedule target name'
     )
 
 
@@ -739,7 +739,7 @@ def _negative_schedule_deadline() -> tuple[horsies.Definitions, str, str]:
         catch_up=1,
         deadline_after=NEGATIVE,
     )
-    return horsies.Definitions(tasks=(ok_task,), schedules=(schedule,)), 'schedule rcd_schedule_deadline', 'deadline_after'
+    return horsies.Definitions(tasks=(ok_task,), schedules=horsies.ScheduleSet('test', (schedule,))), 'schedule rcd_schedule_deadline', 'deadline_after'
 
 
 @pytest.mark.parametrize(
@@ -759,3 +759,20 @@ def test_a_negative_deadline_length_is_one_duration_not_above_zero_at_check_and_
     checked, created = _check_and_create(definitions)
     assert checked == expected
     assert created == expected
+
+
+# --- the schedule set -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('size', [0, 256])
+def test_a_schedule_set_name_outside_its_bound_is_one_name_invalid(size: int) -> None:
+    definitions = horsies.Definitions(schedules=horsies.ScheduleSet('s' * size, ()))
+    for problems in _check_and_create(definitions):
+        assert [code for code, _, _ in problems] == [horsies.CheckProblemCode.NAME_INVALID], problems
+        assert f'has {size} bytes' in problems[0][2], problems
+
+
+def test_definitions_with_no_schedule_set_are_not_an_empty_set() -> None:
+    assert _compiled(horsies.Definitions())['schedule_set'] is None
+    empty = _compiled(horsies.Definitions(schedules=horsies.ScheduleSet('billing', ())))['schedule_set']
+    assert (empty['name'], empty['schedules']) == ('billing', [])

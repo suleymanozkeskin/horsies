@@ -139,6 +139,8 @@ ALTER TABLE horsies_schedule_definitions
     DROP CONSTRAINT horsies_schedule_definitions_shape,
     -- readable: owner IN (1, 2) AND target_kind IN (1, 2)
     -- readable: AND (owner = 2) = (command_id IS NOT NULL)
+    -- readable: AND (owner = 1) = (schedule_set IS NOT NULL)
+    -- readable: AND (schedule_set IS NULL OR octet_length(schedule_set) BETWEEN 1 AND 255)
     -- readable: AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL)
     -- readable: AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1)
     -- readable: AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100))
@@ -148,6 +150,8 @@ ALTER TABLE horsies_schedule_definitions
     -- readable: AND octet_length(input) <= 268435456
     ADD CONSTRAINT horsies_schedule_definitions_shape CHECK (owner = ANY ('{1,2}'::smallint[]) AND target_kind = ANY ('{1,2}'::smallint[])
         AND (owner = 2) = (command_id IS NOT NULL)
+        AND (owner = 1) = (schedule_set IS NOT NULL)
+        AND (schedule_set IS NULL OR octet_length(schedule_set) BETWEEN 1 AND 255)
         AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL)
         AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1)
         AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100))
@@ -155,7 +159,7 @@ ALTER TABLE horsies_schedule_definitions
         AND catch_up >= 1
         AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64
         AND octet_length(input) <= 268435456);
-COMMENT ON CONSTRAINT horsies_schedule_definitions_shape ON horsies_schedule_definitions IS 'readable form: owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval ''0'')) AND catch_up >= 1 AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64 AND octet_length(input) <= 268435456';
+COMMENT ON CONSTRAINT horsies_schedule_definitions_shape ON horsies_schedule_definitions IS 'readable form: owner IN (1, 2) AND target_kind IN (1, 2) AND (owner = 2) = (command_id IS NOT NULL) AND (owner = 1) = (schedule_set IS NOT NULL) AND (schedule_set IS NULL OR octet_length(schedule_set) BETWEEN 1 AND 255) AND (target_kind = 1) = (task_name_id IS NOT NULL) AND (target_kind = 2) = (workflow_id IS NOT NULL) AND (target_kind = 2) = (workflow_version IS NOT NULL) AND (workflow_version IS NULL OR workflow_version >= 1) AND (priority IS NULL OR (target_kind = 1 AND priority BETWEEN 1 AND 100)) AND (deadline_after IS NULL OR (target_kind = 1 AND deadline_after > interval ''0'')) AND catch_up >= 1 AND octet_length(pattern) BETWEEN 1 AND 8192 AND octet_length(time_zone) BETWEEN 1 AND 64 AND octet_length(input) <= 268435456';
 
 -- horsies_queue_permit_pools: 1 of 4 CHECKs in form A
 ALTER TABLE horsies_queue_permit_pools

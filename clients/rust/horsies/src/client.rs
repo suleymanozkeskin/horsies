@@ -175,7 +175,7 @@ impl std::fmt::Debug for RelayWake {
     }
 }
 
-/// Settings of the whole cluster; each worker registers them. Defaults: `stored_value_limit_bytes` 8 MiB;
+/// Settings of the whole database, given once with [`Definitions::cluster`]. Defaults: `stored_value_limit_bytes` 8 MiB;
 /// `repeat_records` 1 day; `worker_snapshots` 7 days; `incident_records` 30 days; `batches_at_once` 4;
 /// `lock_entries_for_other_apps` 1,000; `cluster_cap` `Cap::Unlimited`. Bounds: `stored_value_limit_bytes` 1 KiB to
 /// 256 MiB; the record lengths are whole days, 1 to 1,825; `batches_at_once` 0 to 10,000.
@@ -405,7 +405,7 @@ impl std::fmt::Debug for ChildProcessStart {
     }
 }
 
-/// A worker: what this process runs when `serve` is called. Defaults: [`Cluster`] defaults; `claim_lease` 60 s;
+/// A worker: what this process runs when `serve` is called. Defaults: `claim_lease` 60 s;
 /// `beat_interval` 30 s; `self_stop_after` 120 s; `liveness_margin` 30 s; `shutdown_wait_limit` 300 s; no prefetch; no
 /// child process start; `parent_cpu` [`ParentCpu::Shared`]. A worker needs at least one group of child processes; an
 /// app with workflows gives `workflows` (`WorkflowPolicyMissing`).
@@ -418,7 +418,6 @@ pub struct Worker {
     pub(crate) workflows: Option<WorkflowPolicy>,
     pub(crate) prefetch_buffer: u32,
     pub(crate) child_process_start: Option<ChildProcessStart>,
-    pub(crate) cluster: Cluster,
     pub(crate) claim_lease: Duration,
     pub(crate) beat_interval: Duration,
     pub(crate) self_stop_after: Duration,
@@ -437,7 +436,6 @@ impl Worker {
             workflows: None,
             prefetch_buffer: 0,
             child_process_start: None,
-            cluster: Cluster::new(),
             claim_lease: Duration::from_secs(60),
             beat_interval: Duration::from_secs(30),
             self_stop_after: Duration::from_secs(120),
@@ -469,10 +467,6 @@ impl Worker {
     }
     pub fn child_process_start(mut self, start: ChildProcessStart) -> Worker {
         self.child_process_start = Some(start);
-        self
-    }
-    pub fn cluster(mut self, cluster: Cluster) -> Worker {
-        self.cluster = cluster;
         self
     }
     pub fn claim_lease(mut self, lease: Duration) -> Worker {
@@ -510,7 +504,9 @@ pub enum ParentCpu {
 }
 
 /// The scheduler of this process. Several schedulers never fire a fire time twice. `check_interval`: whole seconds,
-/// 1 to 60 (default 1 s).
+/// 1 to 60 (default 1 s). A worker whose [`Definitions`] have a schedule runs the scheduler with no
+/// `Config::scheduler`. Give it to set the interval, or when the only schedules are the data schedules of the database
+/// (`schedules().create`).
 #[derive(Debug, Clone)]
 pub struct Scheduler {
     pub(crate) check_interval: Duration,
@@ -657,13 +653,6 @@ impl Config {
             telemetry: Telemetry::new(),
             value_codec: None,
             sends_and_starts_allowed: true,
-        }
-    }
-    /// The cluster settings that this config declares: the settings of its worker, or the defaults with no worker.
-    pub(crate) fn cluster(&self) -> Cluster {
-        match &self.worker {
-            Some(worker) => worker.cluster.clone(),
-            None => Cluster::new(),
         }
     }
     /// A write repeats a lost reply and retries a passing fault for at most this long, always with the same run id.
@@ -813,6 +802,7 @@ pub enum CheckProblemCode {
     RunLimitLiveMaxOpenDiffersFromInitial,
     TaskRunLimitConflict,
     ScheduleNameOwnedByData,
+    ScheduleNameOwnedByOtherSet,
     ChildProcessExitNotSeen,
     SynchronousReplicationOff,
     IdleTransactionTimeoutOff,
@@ -1827,7 +1817,7 @@ impl RunFilter {
     }
 }
 
-/// Schedules at run time. A schedule is declared in code (`Definitions::schedule`) or made at run time with
+/// Schedules at run time. A schedule is declared in code (`Definitions::schedules`) or made at run time with
 /// `schedules().create` (owned by data). `reason`: 1 to 1,024 bytes, kept with the command.
 #[derive(Debug, Clone)]
 pub struct Schedules {
@@ -2602,7 +2592,7 @@ impl Client {
             .inspect_err(crate::child_boot::note_create_refused)?;
         let core = Arc::new(horsies_core::client::ClientCore::create(checked));
         let registry = Arc::new(definitions.into_registry());
-        let specs = registry.call_specs(crate::compile::stored_value_limit_of(&config.cluster()));
+        let specs = registry.call_specs(crate::compile::stored_value_limit_of(&registry.cluster));
         let client = Client::over(Arc::new(ClientShared {
             link: Link::new(core, form),
             registry,

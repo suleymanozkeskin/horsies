@@ -21,13 +21,14 @@ use crate::broker::error::BrokerError;
 use crate::broker::registries::conflicts::{
     compare_run_limit_definition, compare_task_run_limit, compare_version_definition,
     compare_version_hooks, compare_version_wait_edges, compare_workflow_form,
-    refuse_hook_target_rows_above_maximum, refuse_schedule_name_owned_by_data, stored_wait_edge,
+    refuse_hook_target_rows_above_maximum, refuse_schedule_name_of_another_owner, stored_wait_edge,
     RunLimitDefinition, ScheduleOwner, TaskRunLimitBinding, VersionDefinition,
     READ_VERSION_WAIT_EDGES_SQL,
 };
 use crate::broker::registries::{
-    EndHookDeadline, HookTargetSpec, RegistrationError, RegistrationRequest, RunLimitScope,
-    WaitEdgeSpec, WorkflowForm, WorkflowVersionDeclaration, RESERVED_END_REQUEST_SIGNAL,
+    CodeSchedules, EndHookDeadline, HookTargetSpec, RegistrationError, RegistrationRequest,
+    RunLimitScope, WaitEdgeSpec, WorkflowForm, WorkflowVersionDeclaration,
+    RESERVED_END_REQUEST_SIGNAL,
 };
 use crate::db::{CorePool, ParameterType, PooledConnection, Row, TypedStatement, WorkDeadline};
 use crate::workflow_engine::hooks::target_ids::{
@@ -99,7 +100,7 @@ static SIGNAL_ROWS: TypedStatement = TypedStatement::new(
 
 static SCHEDULE_OWNER_ROWS: TypedStatement = TypedStatement::new(
     "check_live_schedule_owner_rows",
-    "SELECT n.name, d.owner FROM horsies.horsies_schedule_names n \
+    "SELECT n.name, d.owner, d.schedule_set FROM horsies.horsies_schedule_names n \
      JOIN horsies.horsies_schedule_definitions d ON d.schedule_name_id = n.schedule_name_id \
      WHERE n.name = ANY ($1::text[]) ORDER BY n.name LIMIT $2::bigint",
     &[ParameterType::TextArray, ParameterType::Int8],
@@ -139,6 +140,13 @@ pub enum RegistryConflict {
     TaskRunLimit { task: String, detail: String },
     /// A code schedule of this build has the name of a data schedule.
     ScheduleNameOwnedByData { schedule: String },
+    /// A code schedule of this build has the name of a schedule of another
+    /// schedule set.
+    ScheduleNameOwnedByOtherSet {
+        schedule: String,
+        declared_set: String,
+        owner_set: String,
+    },
     /// A workflow of this build has another form than the stored workflow of
     /// its name. The registry keeps the form for every version.
     WorkflowForm {
@@ -168,7 +176,7 @@ pub(super) enum NotAConflict {
 impl RegistryConflict {
     /// The conflict of a refusal of the compare functions.
     ///
-    /// Errors: [`NotAConflict`] for a refusal that is none of the six.
+    /// Errors: [`NotAConflict`] for a refusal that is none of the seven.
     pub(super) fn of_refusal(refusal: RegistrationError) -> Result<Self, NotAConflict> {
         match refusal {
             RegistrationError::RunLimitDefinitionConflict {
@@ -189,6 +197,15 @@ impl RegistryConflict {
             RegistrationError::ScheduleNameOwnedByData { name } => {
                 Ok(Self::ScheduleNameOwnedByData { schedule: name })
             }
+            RegistrationError::ScheduleNameOwnedByOtherSet {
+                name,
+                declared_set,
+                owner_set,
+            } => Ok(Self::ScheduleNameOwnedByOtherSet {
+                schedule: name,
+                declared_set,
+                owner_set,
+            }),
             RegistrationError::WorkflowFormConflict {
                 workflow_name,
                 stored,
@@ -248,7 +265,7 @@ fn finding_of(result: Result<(), RegistrationError>) -> Result<Option<LiveFindin
     }
 }
 
-/// The findings of the six registry conflicts, in the order: run limits, task
+/// The findings of the registry conflicts, in the order: run limits, task
 /// run limits, workflow forms, workflow versions, code schedules, end hook
 /// targets.
 pub(super) async fn conflict_findings(
@@ -771,7 +788,10 @@ async fn schedule_findings(
     declared: &RegistrationRequest,
     deadline: WorkDeadline,
 ) -> Result<Vec<LiveFinding>, BrokerError> {
-    let names = names_of(declared.code_schedules.iter().map(|s| s.name.as_str()));
+    let CodeSchedules::Set(set) = &declared.code_schedules else {
+        return Ok(Vec::new());
+    };
+    let names = names_of(set.schedules.iter().map(|s| s.name.as_str()));
     let limit = bound(FINDINGS_PER_CHECK_MAXIMUM.max(names.len()));
     let read = SCHEDULE_OWNER_ROWS
         .bind()
@@ -782,12 +802,13 @@ async fn schedule_findings(
     let mut findings = Vec::new();
     for row in &rows {
         let name: String = column(row, &SCHEDULE_OWNER_ROWS, "name")?;
-        let owner_code: i16 = column(row, &SCHEDULE_OWNER_ROWS, "owner")?;
-        if let Some(owner) = ScheduleOwner::of_stored(owner_code) {
-            findings.extend(finding_of(refuse_schedule_name_owned_by_data(
-                &name, owner,
-            ))?);
-        }
+        let owner = ScheduleOwner::of_stored(
+            column(row, &SCHEDULE_OWNER_ROWS, "owner")?,
+            column(row, &SCHEDULE_OWNER_ROWS, "schedule_set")?,
+        );
+        findings.extend(finding_of(owner.and_then(|owner| {
+            refuse_schedule_name_of_another_owner(&name, &set.name, &owner)
+        }))?);
     }
     Ok(findings)
 }

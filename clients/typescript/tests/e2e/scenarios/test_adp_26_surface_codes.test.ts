@@ -473,7 +473,7 @@ test("surface_codes_pool_acquire_timeout_and_cluster_settings", async () => {
       assert.ok(mismatch.length === 1 && mismatch[0]?.detail.includes("batches_at_once"), `cluster settings disagreement: ${JSON.stringify(mismatch)}`);
     });
 
-    const clusterApp = createdApp(prog.definitions, { database: { url }, worker: sc.clusterWorker("checker") });
+    const clusterApp = createdApp(prog.definitionsWithOtherClusterSettings, { database: { url }, worker: sc.worker("checker") });
 
     try {
       const checked = await clusterApp.ops.checkLive();

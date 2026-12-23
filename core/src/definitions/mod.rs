@@ -16,12 +16,13 @@ pub use crate::broker::registries::{
     ClusterCapDeclaration, QueueDeclaration, SegmentStepLimitOutOfRange,
 };
 pub use crate::broker::registries::{
-    ClusterSettingsDeclaration, CodeScheduleDeclaration, EndHookDeadline, ExecutionMode,
-    HookTargetSpec, PlaceReuse, PlaceReuseStart, RetentionClassDeclaration, RetentionFamily,
-    RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope, RunLimitWhenFull,
-    ScheduleTargetSpec, SegmentStepLimit, SignalDeclaration, TaskDeclaration, TaskKind,
-    TaskOptionsSpec, TaskPlacement, WaitTarget, WorkflowDeclaration, WorkflowForm,
-    WorkflowRunDeadline, WorkflowVersionBody, WorkflowVersionDeclaration,
+    ClusterSettingsDeclaration, CodeScheduleDeclaration, CodeSchedules, EndHookDeadline,
+    ExecutionMode, HookTargetSpec, PlaceReuse, PlaceReuseStart, RetentionClassDeclaration,
+    RetentionFamily, RetentionKind, RunLimitBinding, RunLimitDeclaration, RunLimitScope,
+    RunLimitWhenFull, ScheduleSetDeclaration, ScheduleTargetSpec, SegmentStepLimit,
+    SignalDeclaration, TaskDeclaration, TaskKind, TaskOptionsSpec, TaskPlacement, WaitTarget,
+    WorkflowDeclaration, WorkflowForm, WorkflowRunDeadline, WorkflowVersionBody,
+    WorkflowVersionDeclaration,
 };
 pub use crate::worker::from_manifest::AppDefinitions;
 // The task options that a client declares, the stored options that

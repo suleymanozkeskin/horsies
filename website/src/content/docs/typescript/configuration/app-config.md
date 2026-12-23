@@ -43,6 +43,11 @@ export const buildReportBody = implement(buildReport, async (_attempt, input): P
 export const definitions = Definitions({
   tasks: [buildReportBody],
   defaultRetention: Retention.days(14),
+  cluster: {
+    storedValueLimitBytes: 1_048_576,
+    repeatRecords: Duration.days(2),
+    clusterCap: Cap.atMost(64),
+  },
 });
 ```
 
@@ -51,7 +56,7 @@ export const definitions = Definitions({
 ```ts title="app.ts"
 import { gunzipSync, gzipSync } from "node:zlib";
 
-import { Cap, Duration, Horsies, type ValueCodec } from "horsies";
+import { Duration, Horsies, type ValueCodec } from "horsies";
 import { definitions } from "./tasks.ts";
 
 // Every process of the app declares the same codec. This one compresses each stored value.
@@ -71,11 +76,6 @@ const created = Horsies.create(definitions, {
     name: "reports-worker",
     sharedAsync: { count: 1, seatsPerProcess: 8, maxDrainTime: Duration.seconds(30) },
     beatInterval: Duration.seconds(5),
-    cluster: {
-      storedValueLimitBytes: 1_048_576,
-      repeatRecords: Duration.days(2),
-      clusterCap: Cap.atMost(64),
-    },
   },
   telemetry: { logs: "JSON" },
   valueCodec: gzipCodec,
@@ -106,7 +106,7 @@ check passed: 1 definitions, 0 builders
 [DEFAULT] cancel_grace (task build_report): 5 s
 ```
 
-- `Definitions` is the registry of the program. It lists each body with `implement(...)`. A send of a task that no worker registered is refused with `TASK_NOT_REGISTERED`: the registry in the database decides, not the `Definitions` of the process that sends.
+- `Definitions` is the registry of the program. It lists each body with `implement(...)`. The workers of one database share one registry. Each worker writes its definitions there when it starts, and the newest start wins. See [One Registry for One Database](/horsies/tasks/defining-tasks/#one-registry-for-one-database). A send of a task that no worker registered is refused with `TASK_NOT_REGISTERED`: the registry in the database decides, not the `Definitions` of the process that sends.
 - `Horsies.create` returns `{ kind: "OK", value }` or `{ kind: "ERR", error }`. It never throws for a setting.
 - The module exports `app` for `horsies worker` and `horsies check`. A module that builds no app can export its `definitions` for `horsies check`. See [CLI Reference](/horsies/typescript/cli/).
 
@@ -117,7 +117,7 @@ check passed: 1 definitions, 0 builders
 | `database` | The horsies database. Required. |
 | `giveUpAfter` | How long a call repeats a lost write and retries a passing fault, always with the same run id. 0 or more; 0 is one try with no repeat. The default is 5 seconds. |
 | `worker` | The worker that this process runs when it calls `app.serve()`. Absent: the process sends and reads only. See [Worker Setup](/horsies/typescript/workers/worker-setup/). |
-| `scheduler` | Runs the scheduler in this worker. Absent: no scheduler. See [Schedule Config](/horsies/typescript/scheduling/schedule-config/). |
+| `scheduler` | The interval of the scheduler of this worker. Absent: a worker whose definitions have a schedule runs the scheduler each second, and any other worker runs none. See [Schedule Config](/horsies/typescript/scheduling/schedule-config/). |
 | `appDatabases` | The application databases that hold an outbox. See [Send in Your Transaction](/horsies/typescript/operations/send-in-your-transaction/). |
 | `telemetry` | Logs, the metrics port and the trace endpoint. |
 | `valueCodec` | Encodes each stored value. Absent: values are stored as they are. |
@@ -226,7 +226,7 @@ The core resolves the retention of a run. A send or start with no `retention` op
 
 ## Cluster Settings
 
-`worker.cluster` holds the settings that every process of the cluster shares. Each worker registers them.
+`Definitions({ cluster })` holds the settings of the whole database. They are a part of the definitions, not of one worker. Each worker registers them, and the newest start wins.
 
 | Field | Default | Meaning |
 |-------|---------|---------|

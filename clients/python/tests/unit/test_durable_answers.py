@@ -211,7 +211,7 @@ async def stepper(ctx: horsies.AsyncWorkflowContext, how: str) -> horsies.Workfl
 
 
 @pytest.mark.parametrize('how', ['inline', 'database'])
-def test_a_step_that_runs_inside_the_wake_up_names_the_stored_value_limit_that_the_worker_declares(how: str) -> None:
+def test_a_step_that_runs_inside_the_wake_up_names_the_stored_value_limit_that_the_definitions_declare(how: str) -> None:
     calls: list[bytes] = []
 
     async def no_core(meta: bytes, values: bytes) -> tuple[bool, bytes, bytes]:
@@ -220,8 +220,11 @@ def test_a_step_that_runs_inside_the_wake_up_names_the_stored_value_limit_that_t
         raise ConnectionError('this context has no core')
 
     code = compile_app_code(
-        horsies.Definitions(tasks=(step, database_step), workflows=(stepper,)),
-        worker=horsies.Worker('limits', cluster=horsies.Cluster(stored_value_limit_bytes=DECLARED_LIMIT)),
+        horsies.Definitions(
+            tasks=(step, database_step),
+            workflows=(stepper,),
+            cluster=horsies.Cluster(stored_value_limit_bytes=DECLARED_LIMIT),
+        ),
     )
     # SAFETY: the compiled code names each durable function with its runner, and the definitions above hold one.
     durable = cast('dict[str, list[dict[str, Callable[..., Coroutine[None, None, BridgeDict]]]]]', code['workflows'])['durable']

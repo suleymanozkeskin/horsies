@@ -917,6 +917,7 @@ export function program(): Program {
       inflateTextBody,
     ],
     workflows: [echoAllBody, rejectFlowBody, blobSessionBody, customerImportBody, blobRelayBody],
+    cluster: { storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES },
   });
 
   cached = {
@@ -935,7 +936,7 @@ export function program(): Program {
 }
 
 export function workerProfile(_mode: Mode): WorkerProfileOptions {
-  return { sharedSeats: SEATS, storedValueLimitBytes: STORED_VALUE_LIMIT_BYTES };
+  return { sharedSeats: SEATS };
 }
 
 export function workerName(_mode: Mode): string {

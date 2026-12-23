@@ -206,18 +206,18 @@ LIVE_DEFS = horsies.Definitions(
         slow_target,
     ),
     workflows=(fan_out_shared, fan_out_isolated),
-    schedules=(ARGS_SCHEDULE, PAUSED_SCHEDULE, SLOW_SCHEDULE, CRON_SCHEDULE),
+    schedules=horsies.ScheduleSet('test', (ARGS_SCHEDULE, PAUSED_SCHEDULE, SLOW_SCHEDULE, CRON_SCHEDULE)),
 )
 
 # A schedule whose target task no definition registers: `create` refuses the definitions.
 UNREGISTERED_TARGET_DEFS = horsies.Definitions(
     tasks=(sum_task,),
-    schedules=(
+    schedules=horsies.ScheduleSet('test', (
         horsies.Schedule(
             'live_unregistered', ok_task, Num(n=1),
             pattern=horsies.SchedulePattern.interval(timedelta(seconds=2)), timezone=UTC, catch_up=1,
         ),
-    ),
+    )),
 )
 
 
@@ -238,6 +238,9 @@ def _build(
         workflows=horsies.WorkflowPolicy(wake_up_crash_limit=2),
         shutdown_wait_limit=timedelta(seconds=10),
     )
+    if not with_scheduler:
+        # A worker of definitions with a schedule runs the scheduler.
+        definitions = horsies.Definitions(tasks=definitions._tasks, workflows=definitions._workflows)
     created = horsies.AsyncHorsies.create(
         definitions,
         database=horsies.Database(url=environment.app_database_url()),

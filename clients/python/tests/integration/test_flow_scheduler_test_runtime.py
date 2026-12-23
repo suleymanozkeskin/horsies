@@ -29,7 +29,7 @@ _CRON_SCHEDULE = horsies.Schedule(
     timezone=ZoneInfo('UTC'),
     catch_up=1,
 )
-DEFINITIONS = horsies.Definitions(tasks=FLOW_TASKS, schedules=(_SCHEDULE,))
+DEFINITIONS = horsies.Definitions(tasks=FLOW_TASKS, schedules=horsies.ScheduleSet('test', (_SCHEDULE,)))
 
 
 @dataclass(frozen=True)
@@ -117,7 +117,7 @@ async def _refused_fire_reads_code_without_defect(
 async def test_a_refused_fire_whose_stored_input_lacks_the_limit_key_reads_limit_key_invalid_in_fires_and_feed(
     db_url: str,
 ) -> None:
-    definitions = horsies.Definitions(tasks=(keyed_ok_task,), schedules=(KEYED_SCHEDULE,))
+    definitions = horsies.Definitions(tasks=(keyed_ok_task,), schedules=horsies.ScheduleSet('test', (KEYED_SCHEDULE,)))
     await _refused_fire_reads_code_without_defect(
         db_url, definitions, KEYED_SCHEDULE_NAME, b'\x00{}', 'LIMIT_KEY_INVALID'
     )
@@ -128,7 +128,7 @@ async def test_a_refused_fire_whose_stored_input_lacks_the_limit_key_reads_limit
 async def test_a_refused_fire_whose_stored_input_does_not_decode_reads_stored_input_unreadable_in_fires_and_feed(
     db_url: str,
 ) -> None:
-    definitions = horsies.Definitions(tasks=(keyed_ok_task,), schedules=(UNREADABLE_SCHEDULE,))
+    definitions = horsies.Definitions(tasks=(keyed_ok_task,), schedules=horsies.ScheduleSet('test', (UNREADABLE_SCHEDULE,)))
     await _refused_fire_reads_code_without_defect(
         db_url, definitions, UNREADABLE_SCHEDULE_NAME, b'\x00not json', 'STORED_INPUT_UNREADABLE'
     )
@@ -170,7 +170,7 @@ async def test_a_schedule_that_is_due_on_the_test_clock_fires_at_the_next_step_a
 @pytest.mark.integration
 @pytest.mark.asyncio
 async def test_a_cron_expression_whose_stored_form_is_longer_than_255_bytes_fires(db_url: str) -> None:
-    runtime = await open_runtime(horsies.Definitions(tasks=FLOW_TASKS, schedules=(_CRON_SCHEDULE,)), db_url)
+    runtime = await open_runtime(horsies.Definitions(tasks=FLOW_TASKS, schedules=horsies.ScheduleSet('test', (_CRON_SCHEDULE,))), db_url)
     async with runtime:
         # Seven days hold a weekday, so the schedule is due at least one time.
         assert isinstance(await runtime.clock.advance(timedelta(days=7)), horsies.Ok)
@@ -178,3 +178,38 @@ async def test_a_cron_expression_whose_stored_form_is_longer_than_255_bytes_fire
         fires = await runtime.app.schedules.fires('tr_cron_days_and_weekdays', page_size=10)
     assert isinstance(fires, horsies.Found), fires
     assert len(fires.value.items) >= 1
+
+
+async def _schedule_is_registered(app: horsies.AsyncHorsies, name: str) -> bool:
+    match await app.schedules.state(name):
+        case horsies.Found():
+            return True
+        case horsies.NotRead(reason=horsies.DeployError(code=horsies.DeployCode.SCHEDULE_NOT_REGISTERED)):
+            return False
+        case horsies.NotRead(reason=horsies.ScheduleWasRemoved()):
+            return False
+        case other:
+            raise AssertionError(other)
+
+
+@pytest.mark.integration
+@pytest.mark.asyncio
+async def test_two_schedule_sets_on_one_database_keep_the_schedules_of_each_other(db_url: str) -> None:
+    def of_set(name: str, *schedules: horsies.Schedule) -> horsies.Definitions:
+        return horsies.Definitions(tasks=FLOW_TASKS, schedules=horsies.ScheduleSet(name, schedules))
+
+    first, second = _SCHEDULE._name, _CRON_SCHEDULE._name
+    async with await open_runtime(of_set('billing', _SCHEDULE), db_url):
+        pass
+    async with await open_runtime(of_set('reports', _CRON_SCHEDULE), db_url) as runtime:
+        assert await _schedule_is_registered(runtime.app, first)
+        assert await _schedule_is_registered(runtime.app, second)
+    async with await open_runtime(horsies.Definitions(tasks=FLOW_TASKS), db_url) as runtime:
+        assert await _schedule_is_registered(runtime.app, first)
+    refused = await horsies.TestRuntime.create(of_set('reports', _SCHEDULE), url=db_url)
+    assert isinstance(refused, horsies.Err), refused
+    assert isinstance(refused.error, horsies.DeployError), refused
+    assert refused.error.code is horsies.DeployCode.SCHEDULE_NAME_OWNED_BY_OTHER_SET
+    async with await open_runtime(of_set('billing'), db_url) as runtime:
+        assert not await _schedule_is_registered(runtime.app, first)
+        assert await _schedule_is_registered(runtime.app, second)

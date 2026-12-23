@@ -100,7 +100,7 @@ A relay pass ends after 64 answered commands. A relay wake (a notice, a safety p
 | Queue cap | `Queue(name, priority=, cap=Cap.at_most(n))` | Attempts and wake-ups of the queue that are claimed or running, cluster wide. |
 | Run limit | `RunLimit(name, initial_max_open=, when_full=)` | Open runs that name the limit, per limit or per key. |
 | Seats | `seats_per_process`, `count` of the groups of a `Worker` | Runs that one worker holds at once. |
-| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` of a `Worker` | Runs that all workers of the cluster hold at once. |
+| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` of the `Definitions` | Runs that all workers of the cluster hold at once. |
 
 See [Queues](/horsies/concepts/queue-modes/) and [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/).
 

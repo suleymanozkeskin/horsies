@@ -261,7 +261,7 @@ fn app() -> AppDefinitions {
         ],
         workflows: workflow_declarations(),
         workflow_versions: version_declarations(),
-        code_schedules: Vec::new(),
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 1_048_576,
             cluster_cap: None,

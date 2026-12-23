@@ -910,6 +910,16 @@ pub fn definitions() -> Definitions {
         .durable_function::<MissingRetentionFlow>()
         .durable_function::<MissingSegmentFlow>()
         .durable_function::<CancelTaskByRunFlow>()
+        .cluster(cluster())
+}
+
+/// The definitions of [`definitions`] with other cluster settings.
+pub fn definitions_with_other_cluster_settings() -> Definitions {
+    definitions().cluster(
+        cluster()
+            .batches_at_once(7)
+            .lock_entries_for_other_apps(1_000_000),
+    )
 }
 
 /// The definitions of a build that differs from `definitions`: another run limit for the limited task and flow, and
@@ -919,13 +929,14 @@ pub fn alternate_definitions() -> Definitions {
         .task::<OtherLimitedTask>()
         .task::<DatabaseStepAsTask>()
         .durable_function::<OtherLimitedFlow>()
+        .cluster(cluster())
 }
 
 fn cluster() -> Cluster {
     Cluster::new().stored_value_limit_bytes(STORED_VALUE_LIMIT_BYTES)
 }
 
-/// The base profile: `isolated` isolated processes, six async and six thread seats, and the stored value limit.
+/// The base profile: `isolated` isolated processes, six async and six thread seats.
 fn profile(name: &str, isolated: u32) -> Worker {
     let seats = SharedProcessSpec {
         count: 1,
@@ -935,7 +946,6 @@ fn profile(name: &str, isolated: u32) -> Worker {
     mixed_worker(name, isolated)
         .shared_async(SharedAsyncProcesses::new(seats))
         .shared_thread(SharedThreadProcesses::new(seats))
-        .cluster(cluster())
 }
 
 pub fn worker() -> Worker {
@@ -952,11 +962,7 @@ pub fn inline_worker() -> Worker {
 }
 
 pub fn cluster_worker(name: &str) -> Worker {
-    profile(name, 2).cluster(
-        cluster()
-            .batches_at_once(7)
-            .lock_entries_for_other_apps(1_000_000),
-    )
+    profile(name, 2)
 }
 
 pub fn isolated_one_worker() -> Worker {

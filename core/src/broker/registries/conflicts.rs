@@ -389,34 +389,52 @@ fn wait_edge_text(edge: &WaitEdgeSpec) -> String {
 }
 
 /// Who owns a stored schedule name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ScheduleOwner {
-    /// The code of an app declares the schedule (stored owner 1).
-    Code,
+    /// The code of an app declares the schedule in this schedule set (stored
+    /// owner 1).
+    ScheduleSet(String),
     /// An operator command made the schedule (stored owner 2).
     Data,
 }
 
 impl ScheduleOwner {
-    /// The owner of a stored `owner` code; none for a code outside 1 and 2.
-    pub(crate) const fn of_stored(code: i16) -> Option<Self> {
-        match code {
-            1 => Some(Self::Code),
-            2 => Some(Self::Data),
-            _ => None,
+    /// The owner of the stored columns `owner` and `schedule_set`. Pure.
+    ///
+    /// Errors: [`RegistrationError::StoredCodeUnexpected`] for a pair that the
+    /// CHECK of the table refuses.
+    pub(crate) fn of_stored(
+        owner: i16,
+        schedule_set: Option<String>,
+    ) -> Result<Self, RegistrationError> {
+        match (owner, schedule_set) {
+            (1, Some(set)) => Ok(Self::ScheduleSet(set)),
+            (2, None) => Ok(Self::Data),
+            (code, _) => Err(RegistrationError::StoredCodeUnexpected {
+                column: "owner",
+                code,
+            }),
         }
     }
 }
 
-/// Refuses a code schedule whose name data owns. Pure.
+/// Refuses the schedule `name` of the schedule set `declared_set` when data or
+/// another set owns the name. Pure.
 ///
-/// Errors: [`RegistrationError::ScheduleNameOwnedByData`].
-pub(crate) fn refuse_schedule_name_owned_by_data(
+/// Errors: [`RegistrationError::ScheduleNameOwnedByData`];
+/// [`RegistrationError::ScheduleNameOwnedByOtherSet`].
+pub(crate) fn refuse_schedule_name_of_another_owner(
     name: &str,
-    owner: ScheduleOwner,
+    declared_set: &str,
+    owner: &ScheduleOwner,
 ) -> Result<(), RegistrationError> {
     match owner {
-        ScheduleOwner::Code => Ok(()),
+        ScheduleOwner::ScheduleSet(set) if set == declared_set => Ok(()),
+        ScheduleOwner::ScheduleSet(set) => Err(RegistrationError::ScheduleNameOwnedByOtherSet {
+            name: name.to_owned(),
+            declared_set: declared_set.to_owned(),
+            owner_set: set.clone(),
+        }),
         ScheduleOwner::Data => Err(RegistrationError::ScheduleNameOwnedByData {
             name: name.to_owned(),
         }),

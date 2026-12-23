@@ -36,6 +36,7 @@ from horsies import (
     PlaceReuseDelay,
     RunLimit,
     Schedule,
+    ScheduleSet,
     SchedulePattern,
     Signal,
     TaskResult,
@@ -225,6 +226,6 @@ TASK_SCHEDULE = Schedule(
 DEFINITIONS = Definitions(
     tasks=(pay, report, convert, notify, notify_with_error, on_order_end, record_payment),
     workflows=(order, order_sync, batch),
-    schedules=(SCHEDULE, TASK_SCHEDULE),
+    schedules=ScheduleSet("fixtures", (SCHEDULE, TASK_SCHEDULE)),
     default_retention=Retention.days(14),
 )

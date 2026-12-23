@@ -14,7 +14,7 @@ from zoneinfo import ZoneInfo
 
 from ._codes import ServeDeploy, ServeInvalid, ServeTransient
 from ._definitions import (
-    AnyTask, AnyWorkflow, Cap, DatabaseStepTask, Deadline, Definitions, DurableFunction, Graph, Once, PublishedValue,
+    AnyTask, AnyWorkflow, DatabaseStepTask, Deadline, Definitions, DurableFunction, Graph, Once, PublishedValue,
     Queue, Retention, SchedulePattern, Signal, Task,
 )
 from ._outcomes import (
@@ -97,19 +97,6 @@ class AppDatabase:
     def __init__(self, name: str, *, url: str, relay_wake: RelayWake, schema: str = "public") -> None: ...
 
 @final
-class Cluster:
-    """Cluster-wide settings registered by workers (all optional with defaults).
-    Defaults: `stored_value_limit_bytes` 8,388,608 (8 MiB); `repeat_records` 1 day; `worker_snapshots` 7 days;
-    `incident_records` 30 days; `batches_at_once` 4 (sizes live lock-table check); `lock_entries_for_other_apps` 1,000;
-    `cluster_cap` `Cap.UNLIMITED`. Bounds: `stored_value_limit_bytes` 1 KiB to 256 MiB; `repeat_records`, `worker_snapshots`
-    and `incident_records` are whole days, 1 to 1,825 (`horsies check` refuses a part of a day); `batches_at_once` 0 to 10,000."""
-    def __init__(
-        self, *, stored_value_limit_bytes: int = 8_388_608, repeat_records: timedelta = ...,
-        worker_snapshots: timedelta = ..., incident_records: timedelta = ..., batches_at_once: int = 4,
-        lock_entries_for_other_apps: int = 1_000, cluster_cap: Cap = ...,
-    ) -> None: ...
-
-@final
 class WorkflowPolicy:
     """Workflow execution policy for a worker. `wake_up_crash_limit` (required): consecutive attributed wake-up crashes
     before quarantine. It also limits the wake-ups in a row of a run whose statement the database refuses. Defaults: `wake_up_time_limit` 60 s (max wall time per wake-up); `wake_up_time_slice` 10 s (step
@@ -169,7 +156,7 @@ class ParentCpu(Enum):
 class Worker:
     """Worker profile run by `app.serve()`. Requires at least one child process group (`WORKER_HAS_NO_CHILD_PROCESSES`)
     and `workflows` when `Definitions.workflows` is non-empty (`WORKFLOW_POLICY_MISSING`). `prefetch_buffer`: attempts
-    claimed ahead (`None`: none; incompatible with `Cluster.cluster_cap`). Defaults: `claim_lease` 60 s (claim expiry);
+    claimed ahead (`None`: none; incompatible with `Cluster.cluster_cap` of the definitions). Defaults: `claim_lease` 60 s (claim expiry);
     `beat_interval` 30 s (heartbeat cadence); `self_stop_after` 120 s (stop before lease expiry); `liveness_margin` 30 s
     (reaper grace beyond `self_stop_after`); `shutdown_wait_limit` 300 s (drain timeout). Bounds: `claim_lease` 1 s to 1 h;
     `beat_interval` 1 s to 2 min; `self_stop_after` 2 s to 1 h; `liveness_margin` 1 s to 10 min. `parent_cpu`
@@ -178,14 +165,17 @@ class Worker:
         self, name: str, *, shared_async: SharedAsyncProcesses | None = None,
         shared_thread: SharedThreadProcesses | None = None, isolated: IsolatedProcesses | None = None,
         workflows: WorkflowPolicy | None = None, prefetch_buffer: int | None = None,
-        child_process_start: ChildProcessStart | None = None, cluster: Cluster = ..., claim_lease: timedelta = ...,
+        child_process_start: ChildProcessStart | None = None, claim_lease: timedelta = ...,
         beat_interval: timedelta = ..., self_stop_after: timedelta = ..., liveness_margin: timedelta = ...,
         shutdown_wait_limit: timedelta = ..., parent_cpu: ParentCpu = ...,
     ) -> None: ...
 
 @final
 class Scheduler:
-    """In-process schedule runner; multiple schedulers never fire the same slot twice. `check_interval`: whole seconds, 1 to 60 (default 1 s)."""
+    """In-process schedule runner; multiple schedulers never fire the same slot twice. `check_interval`: whole seconds,
+    1 to 60 (default 1 s). A worker whose `Definitions.schedules` has a schedule runs the scheduler with no
+    `scheduler=`. Give `scheduler=` to set the interval, or when the only schedules are the data schedules of the
+    database (`schedules.create`)."""
     def __init__(self, *, check_interval: timedelta = ...) -> None: ...
 
 class LogFormat(Enum):
@@ -371,6 +361,7 @@ class CheckProblemCode(StrEnum):
     RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL = "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL"
     TASK_RUN_LIMIT_CONFLICT = "TASK_RUN_LIMIT_CONFLICT"
     SCHEDULE_NAME_OWNED_BY_DATA = "SCHEDULE_NAME_OWNED_BY_DATA"
+    SCHEDULE_NAME_OWNED_BY_OTHER_SET = "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
     CHILD_PROCESS_EXIT_NOT_SEEN = "CHILD_PROCESS_EXIT_NOT_SEEN"
     SYNCHRONOUS_REPLICATION_OFF = "SYNCHRONOUS_REPLICATION_OFF"
     IDLE_TRANSACTION_TIMEOUT_OFF = "IDLE_TRANSACTION_TIMEOUT_OFF"

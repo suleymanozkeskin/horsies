@@ -526,7 +526,7 @@ Indexes:
 
 #### `horsies_schedule_definitions`
 
-One stored schedule definition. The code or data owns it. The scheduler fires every row.
+One stored schedule definition. The code or data owns it. A row of the code belongs to one named schedule set, and a registration deletes only rows of its own set. The scheduler fires every row.
 
 Fillfactor: 100. CHECK constraints: 1.
 
@@ -548,6 +548,7 @@ Fillfactor: 100. CHECK constraints: 1.
 | `input` | `bytea` | no | the encoded input of the target (the constant input) |
 | `pattern` | `text` | no | the pattern, canonical JSON text; each cron expression of 255 bytes fits |
 | `time_zone` | `text` | no | an IANA zone name |
+| `schedule_set` | `text` | yes | owner 1: the name of the schedule set that owns the row |
 
 Foreign keys: `FOREIGN KEY (retention_class_id) REFERENCES horsies.horsies_retention_classes(retention_class_id)`; `FOREIGN KEY (schedule_name_id) REFERENCES horsies.horsies_schedule_names(schedule_name_id)`; `FOREIGN KEY (task_name_id) REFERENCES horsies.horsies_task_names(task_name_id)`; `FOREIGN KEY (workflow_id) REFERENCES horsies.horsies_workflows(workflow_id)`.
 

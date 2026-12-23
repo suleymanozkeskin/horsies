@@ -95,6 +95,7 @@ const DEPLOY_CODES: [RefusalCode; 72] = [
     RefusalCode::WorkflowFormConflict,
     RefusalCode::VersionDefinitionConflict,
     RefusalCode::ScheduleNameOwnedByData,
+    RefusalCode::ScheduleNameOwnedByOtherSet,
     RefusalCode::WorkerHostNameInvalid,
     RefusalCode::RegistryIdRangeExhausted,
     RefusalCode::WorkerPlacementNotOnLinux,

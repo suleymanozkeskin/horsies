@@ -74,7 +74,7 @@ import {
   program as surfaceReasonsProgram,
   worker as surfaceReasonsWorker,
 } from "./programs/surface_reasons.ts";
-import { clusterWorker as surfaceCodesClusterWorker, environmentAppDatabase as surfaceCodesAppDatabase, inlineWorker as surfaceCodesInlineWorker, isolatedOneWorker as surfaceCodesIsolatedOneWorker, outboxWorker as surfaceCodesOutboxWorker, program as surfaceCodesProgram, worker as surfaceCodesWorker } from "./programs/surface_codes.ts";
+import { environmentAppDatabase as surfaceCodesAppDatabase, inlineWorker as surfaceCodesInlineWorker, isolatedOneWorker as surfaceCodesIsolatedOneWorker, outboxWorker as surfaceCodesOutboxWorker, program as surfaceCodesProgram, worker as surfaceCodesWorker } from "./programs/surface_codes.ts";
 import {
   METRICS_PORT_VARIABLE,
   profile as observedMetricsProfile,
@@ -604,7 +604,7 @@ function build(locator: string): Built {
       return { definitions: surfaceCodesProgram().definitions, worker: surfaceCodesInlineWorker() };
 
     case "surface_codes_cluster":
-      return { definitions: surfaceCodesProgram().definitions, worker: surfaceCodesClusterWorker() };
+      return { definitions: surfaceCodesProgram().definitionsWithOtherClusterSettings, worker: surfaceCodesWorker("surface-codes-cluster") };
 
     case "surface_codes_iso_one":
       return { definitions: surfaceCodesProgram().definitions, worker: surfaceCodesIsolatedOneWorker() };

@@ -9,6 +9,7 @@ import {
   ok,
   Queue,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
   TestRuntime,
   defineTask,
@@ -47,12 +48,12 @@ const daysAndWeekdays = Schedule({
 
 const DEFINITIONS = Definitions({
   tasks: [implement(scheduledTask, async (_attempt, input) => ok({ tag: input.tag }))],
-  schedules: [everyMinute],
+  schedules: ScheduleSet({ name: "test", schedules: [everyMinute] }),
 });
 
 const CRON_DEFINITIONS = Definitions({
   tasks: [implement(scheduledTask, async (_attempt, input) => ok({ tag: input.tag }))],
-  schedules: [daysAndWeekdays],
+  schedules: ScheduleSet({ name: "test", schedules: [daysAndWeekdays] }),
 });
 
 describe("a step of the test runtime fires a due schedule", () => {
@@ -104,6 +105,52 @@ describe("a step of the test runtime fires a due schedule", () => {
       } finally {
         await rt.close();
       }
+    });
+  });
+});
+
+describe("two schedule sets on one database", () => {
+  const definitionsOf = (name: string, schedules: readonly (typeof everyMinute)[]) =>
+    Definitions({
+      tasks: [implement(scheduledTask, async (_attempt, input) => ok({ tag: input.tag }))],
+      schedules: ScheduleSet({ name, schedules }),
+    });
+
+  /** Registers `definitions` and gives which of the two schedules are registered then. */
+  const registered = async (dbUrl: string, definitions: ReturnType<typeof Definitions>): Promise<readonly string[]> => {
+    const created = await TestRuntime.create(definitions, { url: dbUrl });
+
+    assert.ok(created.kind === "OK", JSON.stringify(created));
+
+    const rt = created.value;
+
+    try {
+      const found: string[] = [];
+
+      for (const name of [everyMinute.name, daysAndWeekdays.name]) {
+        if ((await rt.app.schedules.state(name)).kind === "FOUND") {
+          found.push(name);
+        }
+      }
+
+      return found;
+    } finally {
+      await rt.close();
+    }
+  };
+
+  test("a registration changes only the schedules of its own set", async () => {
+    await withTempDatabase("sched_sets", async (dbUrl) => {
+      const both = [everyMinute.name, daysAndWeekdays.name];
+
+      assert.deepEqual(await registered(dbUrl, definitionsOf("billing", [everyMinute])), [everyMinute.name]);
+      assert.deepEqual(await registered(dbUrl, definitionsOf("reports", [daysAndWeekdays])), both);
+
+      const refused = await TestRuntime.create(definitionsOf("reports", [everyMinute]), { url: dbUrl });
+
+      assert.ok(refused.kind === "ERR" && refused.error.kind === "DEPLOY_ERROR", JSON.stringify(refused));
+      assert.equal(refused.error.code, "SCHEDULE_NAME_OWNED_BY_OTHER_SET");
+      assert.deepEqual(await registered(dbUrl, definitionsOf("billing", [])), [daysAndWeekdays.name]);
     });
   });
 });

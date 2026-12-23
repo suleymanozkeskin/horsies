@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use chrono_tz::Tz;
 use horsies::{
-    Attempt, AttemptStop, Client, Config, Database, Definitions, Execution, NoError, Schedule,
+    Attempt, AttemptStop, Client, Config, Database, Definitions, Execution, NoError, Schedule, ScheduleSet,
     SchedulePattern, Scheduler, Task, TaskSpec,
 };
 use horsies_examples::{database_url, isolated_worker, main_of, DemoFuture};
@@ -78,8 +78,8 @@ fn definitions() -> Definitions {
     Definitions::new()
         .task::<RecordHeartbeat>()
         .task::<CompactLogs>()
-        .schedule(heartbeat_schedule())
-        .schedule(compact_schedule())
+        .schedules(ScheduleSet::new("examples").schedule(heartbeat_schedule())
+        .schedule(compact_schedule()))
 }
 
 fn build_app() -> Result<Client, String> {

@@ -82,7 +82,7 @@ pub(super) fn empty_request(worker_name: &str) -> RegistrationRequest {
         tasks: vec![],
         workflows: vec![],
         workflow_versions: vec![],
-        code_schedules: vec![],
+        code_schedules: crate::CodeSchedules::NoSet,
         cluster_settings: default_cluster_settings(),
     }
 }
@@ -492,7 +492,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 retention: Some(wf_rc_forever.kind),
             },
         ],
-        code_schedules: vec![
+        code_schedules: crate::CodeSchedules::test_set(vec![
             CodeScheduleDeclaration {
                 name: "sched.task".to_owned(),
                 target: ScheduleTargetSpec::Task {
@@ -523,7 +523,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
                 catch_up: 1,
                 input: b"{}".to_vec(),
             },
-        ],
+        ]),
         cluster_settings: ClusterSettingsDeclaration {
             stored_value_limit: 2_097_152,
             cluster_cap: Some(cap_of(50, Some(8))),
@@ -740,19 +740,21 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
         .push(simple_workflow("wf.d", WorkflowForm::DurableFunction));
     req.workflow_versions
         .push(simple_version("wf.d", 1, "q1", ExecutionMode::SharedAsync));
-    req.code_schedules.push(CodeScheduleDeclaration {
-        name: "sched.keep".to_owned(),
-        target: ScheduleTargetSpec::Task {
-            task_name: "t.movable".to_owned(),
-            priority: Some(50),
-            deadline_after: None,
-            retention: task_rc.kind,
-        },
-        pattern: initial_pattern.clone(),
-        time_zone: "UTC".to_owned(),
-        catch_up: 1,
-        input: b"{}".to_vec(),
-    });
+    req.code_schedules
+        .listed_mut()
+        .push(CodeScheduleDeclaration {
+            name: "sched.keep".to_owned(),
+            target: ScheduleTargetSpec::Task {
+                task_name: "t.movable".to_owned(),
+                priority: Some(50),
+                deadline_after: None,
+                retention: task_rc.kind,
+            },
+            pattern: initial_pattern.clone(),
+            time_zone: "UTC".to_owned(),
+            catch_up: 1,
+            input: b"{}".to_vec(),
+        });
 
     let ids1 = register_worker(&mut client, &req).await.unwrap();
 
@@ -805,7 +807,7 @@ async fn reregistration_is_idempotent_and_newest_registration_wins_for_mutable_f
     req3.tasks[0].options = new_opts.clone();
     req3.cluster_settings.stored_value_limit = 4_194_304;
     req3.cluster_settings.batches_at_once = 9;
-    req3.code_schedules[0].pattern = updated_pattern.clone();
+    req3.code_schedules.listed_mut()[0].pattern = updated_pattern.clone();
 
     let ids3 = register_worker(&mut client, &req3).await.unwrap();
     let task_row = client
@@ -1180,7 +1182,8 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
     req1.queues.push(uncapped_queue("default", 50));
     req1.tasks
         .push(queued_task("t.sched", "default", ExecutionMode::Isolated));
-    req1.code_schedules = vec![make_sched("code.keep"), make_sched("code.drop")];
+    req1.code_schedules =
+        crate::CodeSchedules::test_set(vec![make_sched("code.keep"), make_sched("code.drop")]);
 
     let ids1 = register_worker(&mut client, &req1).await.unwrap();
     let rc_id = *ids1.retention_classes.get(&task_rc).unwrap();
@@ -1234,7 +1237,10 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
 
     // Attempt to register a code schedule with the data-owned name -> refused and rolled back.
     let mut req_conflict = req1.clone();
-    req_conflict.code_schedules.push(make_sched("data.owned"));
+    req_conflict
+        .code_schedules
+        .listed_mut()
+        .push(make_sched("data.owned"));
     let err = register_worker(&mut client, &req_conflict)
         .await
         .unwrap_err();
@@ -1247,7 +1253,7 @@ async fn code_schedules_refuse_data_owner_and_delete_dropped_definitions_keeping
     // data.owned untouched.
     let mut req2 = req1.clone();
     req2.worker = default_worker("sched-w2");
-    req2.code_schedules = vec![make_sched("code.keep")];
+    req2.code_schedules = crate::CodeSchedules::test_set(vec![make_sched("code.keep")]);
     let _ids2 = register_worker(&mut client, &req2).await.unwrap();
 
     let drop_def = client
@@ -1880,21 +1886,23 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
     };
     wv.run_hooks.push(hook.clone());
     req.workflow_versions.push(wv);
-    req.code_schedules.push(CodeScheduleDeclaration {
-        name: "sched.large_catchup".to_owned(),
-        target: ScheduleTargetSpec::Task {
-            task_name: "task.long_bounds".to_owned(),
-            priority: Some(50),
-            deadline_after: Some(four_hundred_day_deadline),
-            retention: task_rc.kind,
-        },
-        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
-            every: Duration::from_secs(300),
-        }),
-        time_zone: "UTC".to_owned(),
-        catch_up: 50_000,
-        input: b"{}".to_vec(),
-    });
+    req.code_schedules
+        .listed_mut()
+        .push(CodeScheduleDeclaration {
+            name: "sched.large_catchup".to_owned(),
+            target: ScheduleTargetSpec::Task {
+                task_name: "task.long_bounds".to_owned(),
+                priority: Some(50),
+                deadline_after: Some(four_hundred_day_deadline),
+                retention: task_rc.kind,
+            },
+            pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
+                every: Duration::from_secs(300),
+            }),
+            time_zone: "UTC".to_owned(),
+            catch_up: 50_000,
+            input: b"{}".to_vec(),
+        });
 
     let ids = register_worker(&mut client, &req)
         .await
@@ -1938,7 +1946,7 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
 
     // Non-positive catch_up and non-positive hook/schedule durations remain refused.
     let mut bad_catchup = req.clone();
-    bad_catchup.code_schedules[0].catch_up = 0;
+    bad_catchup.code_schedules.listed_mut()[0].catch_up = 0;
     assert!(matches!(
         validate_registration_request(&bad_catchup),
         Err(RegistrationError::InvalidDeclaration(_))
@@ -2805,7 +2813,7 @@ fn a_schedule_priority_outside_the_range_is_refused_by_the_bound_rule() {
         family: RetentionFamily::Task,
         kind: RetentionKind::Forever,
     }];
-    req.code_schedules = vec![CodeScheduleDeclaration {
+    req.code_schedules = crate::CodeSchedules::test_set(vec![CodeScheduleDeclaration {
         name: "s".to_owned(),
         target: ScheduleTargetSpec::Task {
             task_name: "t".to_owned(),
@@ -2819,7 +2827,7 @@ fn a_schedule_priority_outside_the_range_is_refused_by_the_bound_rule() {
         time_zone: "UTC".to_owned(),
         catch_up: 1,
         input: b"{}".to_vec(),
-    }];
+    }]);
     let error = validate_registration_request(&req).expect_err("a priority above 100");
     assert_eq!(refused_rule(error), CheckProblemCode::ValueOutOfBound);
 }
@@ -2869,7 +2877,7 @@ async fn a_schedule_on_a_database_step_task_is_refused_by_the_schedule_rule() {
         kind: RetentionKind::Forever,
     }];
     req.tasks.push(database_step_task("task.step"));
-    req.code_schedules = vec![CodeScheduleDeclaration {
+    req.code_schedules = crate::CodeSchedules::test_set(vec![CodeScheduleDeclaration {
         name: "s".to_owned(),
         target: ScheduleTargetSpec::Task {
             task_name: "task.step".to_owned(),
@@ -2883,7 +2891,7 @@ async fn a_schedule_on_a_database_step_task_is_refused_by_the_schedule_rule() {
         time_zone: "UTC".to_owned(),
         catch_up: 1,
         input: b"{}".to_vec(),
-    }];
+    }]);
     let error = register_worker(&mut client, &req)
         .await
         .expect_err("a schedule on a database step task");
@@ -3035,19 +3043,21 @@ async fn code_schedule_registration_computes_digest_hash_encoded_input_and_db_cl
         "default",
         ExecutionMode::Isolated,
     ));
-    req.code_schedules.push(CodeScheduleDeclaration {
-        name: "sched.from_v9".to_owned(),
-        target: ScheduleTargetSpec::Task {
-            task_name: "t.scheduled".to_owned(),
-            priority: Some(25),
-            deadline_after: Some(Duration::from_secs(600)),
-            retention: task_rc.kind,
-        },
-        pattern: pattern.clone(),
-        time_zone: "UTC".to_owned(),
-        catch_up: 2,
-        input: plain_input.clone(),
-    });
+    req.code_schedules
+        .listed_mut()
+        .push(CodeScheduleDeclaration {
+            name: "sched.from_v9".to_owned(),
+            target: ScheduleTargetSpec::Task {
+                task_name: "t.scheduled".to_owned(),
+                priority: Some(25),
+                deadline_after: Some(Duration::from_secs(600)),
+                retention: task_rc.kind,
+            },
+            pattern: pattern.clone(),
+            time_zone: "UTC".to_owned(),
+            catch_up: 2,
+            input: plain_input.clone(),
+        });
 
     let ids = register_worker(&mut client, &req)
         .await
@@ -3608,5 +3618,136 @@ async fn a_reregistered_workflow_version_takes_the_new_declared_retention_class(
         .get(0);
     assert_eq!(stored_after, new_class);
 
+    db.drop().await;
+}
+
+/// The schedule `name` of the task `target`.
+fn schedule_of_task(name: &str, target: &str) -> CodeScheduleDeclaration {
+    CodeScheduleDeclaration {
+        name: name.to_owned(),
+        target: ScheduleTargetSpec::Task {
+            task_name: target.to_owned(),
+            priority: None,
+            deadline_after: None,
+            retention: RetentionKind::Forever,
+        },
+        pattern: crate::core::SchedulePattern::Interval(crate::core::IntervalSchedule {
+            every: Duration::from_secs(60),
+        }),
+        time_zone: "UTC".to_owned(),
+        catch_up: 1,
+        input: b"{}".to_vec(),
+    }
+}
+
+/// The names of the stored code schedules, each with its set.
+async fn stored_code_schedules(client: &tokio_postgres::Client) -> Vec<(String, String)> {
+    client
+        .query(
+            "SELECT d.schedule_set, n.name FROM horsies.horsies_schedule_definitions d \
+             JOIN horsies.horsies_schedule_names n USING (schedule_name_id) \
+             WHERE d.owner = 1 ORDER BY 1, 2",
+            &[],
+        )
+        .await
+        .expect("read the stored code schedules")
+        .iter()
+        .map(|row| (row.get(0), row.get(1)))
+        .collect()
+}
+
+fn pairs(expected: &[(&str, &str)]) -> Vec<(String, String)> {
+    expected
+        .iter()
+        .map(|(set, name)| ((*set).to_owned(), (*name).to_owned()))
+        .collect()
+}
+
+/// Two services on one database keep each other's schedules: a registration
+/// deletes only schedules of its own set, an empty set removes only its own, a
+/// name of another set refuses, and definitions with no set delete nothing.
+#[tokio::test]
+async fn a_registration_changes_only_the_code_schedules_of_its_own_set() {
+    let db = TestDatabase::create().await;
+    let mut client = db.connect().await;
+    let mut base = empty_request("schedule-sets");
+    base.retention_classes.push(RetentionClassDeclaration {
+        family: RetentionFamily::Task,
+        kind: RetentionKind::Forever,
+    });
+    base.queues.push(uncapped_queue("default", 50));
+    base.tasks
+        .push(queued_task("t.sched", "default", ExecutionMode::Isolated));
+    let of_set = |set: &str, names: &[&str]| {
+        let mut request = base.clone();
+        request.code_schedules = CodeSchedules::Set(ScheduleSetDeclaration {
+            name: set.to_owned(),
+            schedules: names
+                .iter()
+                .map(|name| schedule_of_task(name, "t.sched"))
+                .collect(),
+        });
+        request
+    };
+
+    for request in [
+        of_set("billing", &["invoices", "dunning"]),
+        of_set("reports", &["weekly"]),
+    ] {
+        let _ids = register_worker(&mut client, &request)
+            .await
+            .expect("a set registers beside the other set");
+    }
+    let both = pairs(&[
+        ("billing", "dunning"),
+        ("billing", "invoices"),
+        ("reports", "weekly"),
+    ]);
+    assert_eq!(stored_code_schedules(&client).await, both);
+
+    let refused = register_worker(&mut client, &of_set("reports", &["invoices"]))
+        .await
+        .expect_err("the name belongs to the set billing");
+    assert!(
+        matches!(
+            &refused,
+            RegistrationError::ScheduleNameOwnedByOtherSet { name, declared_set, owner_set }
+                if name == "invoices" && declared_set == "reports" && owner_set == "billing"
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(stored_code_schedules(&client).await, both);
+
+    let mut no_set = base.clone();
+    no_set.code_schedules = CodeSchedules::NoSet;
+    let _ids = register_worker(&mut client, &no_set)
+        .await
+        .expect("definitions with no set register");
+    assert_eq!(stored_code_schedules(&client).await, both);
+
+    let _ids = register_worker(&mut client, &of_set("billing", &["invoices"]))
+        .await
+        .expect("the set drops one schedule");
+    assert_eq!(
+        stored_code_schedules(&client).await,
+        pairs(&[("billing", "invoices"), ("reports", "weekly")])
+    );
+
+    let _ids = register_worker(&mut client, &of_set("billing", &[]))
+        .await
+        .expect("an empty set registers");
+    assert_eq!(
+        stored_code_schedules(&client).await,
+        pairs(&[("reports", "weekly")])
+    );
+
+    let _ids = register_worker(&mut client, &of_set("reports", &["invoices", "weekly"]))
+        .await
+        .expect("a name that its old set lists no more is free");
+    assert_eq!(
+        stored_code_schedules(&client).await,
+        pairs(&[("reports", "invoices"), ("reports", "weekly")])
+    );
+    drop(client);
     db.drop().await;
 }

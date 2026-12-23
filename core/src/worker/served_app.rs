@@ -202,7 +202,7 @@ impl ServedDefinitions {
                 .map(task_fields)
                 .chain(workflows.iter().map(workflow_fields))
                 .chain(workflow_versions.iter().map(workflow_version_fields))
-                .chain(code_schedules.iter().map(schedule_fields))
+                .chain(code_schedules.listed().iter().map(schedule_fields))
                 .collect(),
         )
     }

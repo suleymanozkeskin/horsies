@@ -603,7 +603,7 @@ async fn surface_codes_pool_acquire_timeout_and_cluster_settings() {
     app.close().await;
 
     let cluster_app = Client::create(
-        program::definitions(),
+        program::definitions_with_other_cluster_settings(),
         Config::new(Database::new(&url)).worker(program::cluster_worker("checker")),
     )
     .expect("the checking app");

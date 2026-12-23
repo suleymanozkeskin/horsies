@@ -209,7 +209,7 @@ def definition_texts(definitions: Definitions) -> list[HandedText]:
     codes, retry codes, published value names, run limit), the workflows (name, error codes, signal names, published
     value names, run limit, wait and end hook targets), the schedules (name and target name), then each distinct queue
     name. Pure."""
-    from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task
+    from horsies._definitions import DatabaseStepTask, DurableFunction, Graph, Task, code_schedules_of
 
     texts: list[HandedText] = []
     queue_names: list[str] = []
@@ -228,7 +228,10 @@ def definition_texts(definitions: Definitions) -> list[HandedText]:
             typed_workflow = cast('WorkflowDefinition', workflow)
             texts.extend(_workflow_texts(typed_workflow))
             queue_names.append(typed_workflow._execution._queue._name)
-    for schedule in definitions._schedules:
+    if definitions._schedules is not None:
+        set_name = definitions._schedules._name
+        texts.append(_name(set_name, f'schedule set {set_name}', 'schedule set name'))
+    for schedule in code_schedules_of(definitions):
         owner = f'schedule {schedule._name}'
         texts.append(_name(schedule._name, owner, 'schedule name'))
         texts.append(_name(schedule._target.name, owner, 'schedule target name'))

@@ -215,6 +215,7 @@ export type DeployCode =
   | "WORKFLOW_FORM_CONFLICT"
   | "VERSION_DEFINITION_CONFLICT"
   | "SCHEDULE_NAME_OWNED_BY_DATA"
+  | "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
   | "WORKER_HOST_NAME_INVALID"
   | "REGISTRY_ID_RANGE_EXHAUSTED"
   | "WORKER_PLACEMENT_NOT_ON_LINUX"
@@ -4004,7 +4005,7 @@ export type ScheduleDeclaration<T extends AnyTaskDefinition | AnyWorkflowDefinit
 } & (T extends AnyTaskDefinition
   ? { readonly deadlineAfter?: Duration | undefined; readonly priority?: number | undefined }
   : { readonly deadlineAfter?: never; readonly priority?: never });
-/** A schedule owned by code (`Definitions.schedules`): each registration writes it. */
+/** A schedule owned by code (in the `ScheduleSet` of `Definitions.schedules`): each registration writes it. */
 export interface Schedule {
   readonly [brand]: "Schedule";
   readonly name: string;
@@ -4013,17 +4014,38 @@ export declare function Schedule<T extends AnyTaskDefinition | AnyWorkflowDefini
   declaration: ScheduleDeclaration<T>,
 ): Schedule;
 
-/** The registry of an app: every body, every code schedule, and the retention of a definition that names none
- * (default `Retention.days(7)`). At most 10,000 items per list. Queues, run limits, signals and published values come
- * from the definitions that name them. */
+/** The code schedules that one service owns, under a name of its own (`name`: 1 to 255 bytes; at most 10,000
+ * schedules). A worker that starts writes the schedules of its set, and deletes the schedules of the same set that the
+ * set lists no more. It never touches a schedule of another set. A set with an empty list removes every schedule of the
+ * set. A schedule name belongs to one set: a worker whose set lists a name of another set does not start
+ * (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`). */
+export interface ScheduleSet {
+  readonly [brand]: "ScheduleSet";
+  readonly name: string;
+}
+export declare function ScheduleSet(declaration: {
+  readonly name: string;
+  readonly schedules: readonly Schedule[];
+}): ScheduleSet;
+
+/** The registry of an app: every body (at most 10,000 `tasks` and 10,000 `workflows`), the code schedules, the
+ * retention of a definition that names none (default `Retention.days(7)`), and the settings of the whole database.
+ * Queues, run limits, signals and published values come from the definitions that name them.
+ * - `schedules`: the code schedules of this app (absent: it owns none, and a worker deletes none).
+ * - `cluster`: the settings of the whole database (absent: the defaults of `Cluster`).
+ *
+ * The workers of one database share one registry in the database. Each worker writes its definitions there at its
+ * start, and the newest registration wins: the queue, the options and the retention of a task, and the cluster
+ * settings, are those of the newest worker. */
 export interface Definitions {
   readonly [brand]: "Definitions";
 }
 export declare function Definitions(registry: {
   readonly tasks?: readonly TaskImplementation[] | undefined;
   readonly workflows?: readonly WorkflowImplementation[] | undefined;
-  readonly schedules?: readonly Schedule[] | undefined;
+  readonly schedules?: ScheduleSet | undefined;
   readonly defaultRetention?: Retention | undefined;
+  readonly cluster?: Cluster | undefined;
 }): Definitions;
 
 // =====================================================================================================================
@@ -4941,7 +4963,7 @@ export type RelayWake =
   | { readonly kind: "LISTEN_ON_DATABASE_URL" }
   | { readonly kind: "LISTEN_ON_SESSION_URL"; readonly url: string }
   | { readonly kind: "POLL"; readonly every: Duration };
-/** Cluster-wide settings registered by each worker and shared across every process. Defaults:
+/** Settings of the whole database, given once in `Definitions`. Defaults:
  * - `storedValueLimitBytes`: 8,388,608 (8 MiB), max encoded size of one stored input, output, payload, or published value (1 KiB to 256 MiB).
  * - `repeatRecords`: 1 day, retention window for lost-reply repeat records (whole days, 1 to 1,825).
  * - `workerSnapshots`: 7 days, retention window for worker health snapshots (whole days, 1 to 1,825).
@@ -5009,13 +5031,12 @@ export interface ChildProcessStart {
 /** A worker profile: what this process runs when `app.serve()` is called. One profile per process. Its capacity is
  * its child process groups; `horsies check` refuses a worker with none (`WORKER_HAS_NO_CHILD_PROCESSES`).
  * - `name`: required profile name.
- * - `prefetchBuffer`: attempts claimed ahead of available seats (absent: no prefetch; forbidden with `clusterCap`).
+ * - `prefetchBuffer`: attempts claimed ahead of available seats (absent: no prefetch; forbidden with the `clusterCap` of the definitions).
  * - `claimLease`: duration of a claimed attempt lease before recovery (1 s to 1 h; default 60 s).
  * - `beatInterval`: worker heartbeat cadence (1 s to 2 min; default 30 s).
  * - `selfStopAfter`: max time without a confirmed heartbeat before the worker self-stops (2 s to 1 h; default 120 s).
  * - `livenessMargin`: grace window beyond `selfStopAfter` before other workers declare this worker dead (1 s to 10 min; default 30 s).
  * - `shutdownWaitLimit`: max graceful wait for running work during shutdown/drain (default 300 s).
- * - `cluster`: cluster settings (defaults to `Cluster` defaults).
  * - `workflows`: required when the definitions list a workflow (`WORKFLOW_POLICY_MISSING`).
  * - `parentCpu`: `"SHARED"` (default) or `"OWN_CORE"` (see `ParentCpu`). */
 export interface Worker {
@@ -5026,7 +5047,6 @@ export interface Worker {
   readonly workflows?: WorkflowPolicy | undefined;
   readonly prefetchBuffer?: number | undefined;
   readonly childProcessStart?: ChildProcessStart | undefined;
-  readonly cluster?: Cluster | undefined;
   readonly claimLease?: Duration | undefined;
   readonly beatInterval?: Duration | undefined;
   readonly selfStopAfter?: Duration | undefined;
@@ -5040,8 +5060,10 @@ export interface Worker {
  * `WORKER_ALLOWED_CPUS_UNREADABLE`, `WORKER_TOO_FEW_CORES_FOR_OWN_CORE`, `WORKER_CPU_TOPOLOGY_UNREADABLE`,
  * `WORKER_THREADS_UNLISTED`, `WORKER_THREADS_ABOVE_MAXIMUM`, `WORKER_THREAD_CPUS_REFUSED`. */
 export type ParentCpu = "SHARED" | "OWN_CORE";
-/** The scheduler of this process. `checkInterval`: how often due schedules are polled (whole seconds, 1 to 60; default 1 s); `scheduler: {}`
- * enables the scheduler with defaults. */
+/** The scheduler of this process. `checkInterval`: how often due schedules are polled (whole seconds, 1 to 60; default 1 s).
+ * A worker whose `Definitions` has a schedule runs the scheduler with no `scheduler`. Give `scheduler` to set the
+ * interval, or when the only schedules are the data schedules of the database (`schedules.create`): `scheduler: {}` runs
+ * it with the defaults. */
 export interface Scheduler {
   readonly checkInterval?: Duration | undefined;
 }
@@ -5209,6 +5231,7 @@ export type CheckProblemCode =
   | "RUN_LIMIT_LIVE_MAX_OPEN_DIFFERS_FROM_INITIAL"
   | "TASK_RUN_LIMIT_CONFLICT"
   | "SCHEDULE_NAME_OWNED_BY_DATA"
+  | "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
   | "CHILD_PROCESS_EXIT_NOT_SEEN"
   | "SYNCHRONOUS_REPLICATION_OFF"
   | "IDLE_TRANSACTION_TIMEOUT_OFF"
@@ -8044,14 +8067,15 @@ export type ServeDeploy =
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING"
   | "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS" | "DATABASE_SERVER_VERSION_UNSUPPORTED"
   | "RUN_LIMIT_DEFINITION_CONFLICT" | "TASK_RUN_LIMIT_CONFLICT" | "WORKFLOW_FORM_CONFLICT"
-  | "VERSION_DEFINITION_CONFLICT" | "SCHEDULE_NAME_OWNED_BY_DATA" | "REGISTRY_ID_RANGE_EXHAUSTED"
-  | "END_HOOK_TARGET_MAXIMUM_REACHED" | "APP_DATABASE_IS_HORSIES_DATABASE" | "APP_DATABASE_OUTBOX_SCHEMA_OLD"
-  | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION" | "WORKER_HOST_NAME_INVALID" | "WORKER_PLACEMENT_NOT_ON_LINUX"
-  | "WORKER_ALLOWED_CPUS_UNREADABLE" | "WORKER_TOO_FEW_CORES_FOR_OWN_CORE" | "WORKER_CPU_TOPOLOGY_UNREADABLE"
-  | "WORKER_THREADS_UNLISTED" | "WORKER_THREADS_ABOVE_MAXIMUM" | "WORKER_THREAD_CPUS_REFUSED"
-  | "CHILD_START_HOOK_FAILED" | "CHILD_BOOT_ATTEMPTS_EXHAUSTED" | "CHILD_SLOT_DEFECTS_REPEATED"
-  | "CHILD_BASELINE_OVER_LIMIT" | "SESSION_URL_KEEPS_NO_SESSION_STATE" | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED"
-  | "LISTENER_SUBSCRIPTION_LIMIT_REACHED" | "WORKER_STOPPED_DURING_CHECK" | "QUEUE_NOT_REGISTERED";
+  | "VERSION_DEFINITION_CONFLICT" | "SCHEDULE_NAME_OWNED_BY_DATA" | "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
+  | "REGISTRY_ID_RANGE_EXHAUSTED" | "END_HOOK_TARGET_MAXIMUM_REACHED" | "APP_DATABASE_IS_HORSIES_DATABASE"
+  | "APP_DATABASE_OUTBOX_SCHEMA_OLD" | "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION" | "WORKER_HOST_NAME_INVALID"
+  | "WORKER_PLACEMENT_NOT_ON_LINUX" | "WORKER_ALLOWED_CPUS_UNREADABLE" | "WORKER_TOO_FEW_CORES_FOR_OWN_CORE"
+  | "WORKER_CPU_TOPOLOGY_UNREADABLE" | "WORKER_THREADS_UNLISTED" | "WORKER_THREADS_ABOVE_MAXIMUM"
+  | "WORKER_THREAD_CPUS_REFUSED" | "CHILD_START_HOOK_FAILED" | "CHILD_BOOT_ATTEMPTS_EXHAUSTED"
+  | "CHILD_SLOT_DEFECTS_REPEATED" | "CHILD_BASELINE_OVER_LIMIT" | "SESSION_URL_KEEPS_NO_SESSION_STATE"
+  | "APP_DATABASE_RELAY_LISTEN_NOT_DELIVERED" | "LISTENER_SUBSCRIPTION_LIMIT_REACHED" | "WORKER_STOPPED_DURING_CHECK"
+  | "QUEUE_NOT_REGISTERED";
 export type ServeInvalid = "WORKER_CONFIG_MISSING" | "WORKER_ENTRY_NOT_RERUNNABLE";
 export type ServeFaults = TransientError<ServeTransient> | DeployError<ServeDeploy> | InvalidCall<ServeInvalid>;
 
@@ -8077,8 +8101,8 @@ export type TestCreateDeploy =
   | "DATABASE_INSTALLATION_NOT_RECORDED" | "DATABASE_INSTALLATION_TABLE_MISSING"
   | "SCHEMA_MIGRATION_BLOCKED_BY_OLDER_WORKERS" | "DATABASE_SERVER_VERSION_UNSUPPORTED"
   | "RUN_LIMIT_DEFINITION_CONFLICT" | "TASK_RUN_LIMIT_CONFLICT" | "WORKFLOW_FORM_CONFLICT"
-  | "VERSION_DEFINITION_CONFLICT" | "SCHEDULE_NAME_OWNED_BY_DATA" | "REGISTRY_ID_RANGE_EXHAUSTED"
-  | "END_HOOK_TARGET_MAXIMUM_REACHED";
+  | "VERSION_DEFINITION_CONFLICT" | "SCHEDULE_NAME_OWNED_BY_DATA" | "SCHEDULE_NAME_OWNED_BY_OTHER_SET"
+  | "REGISTRY_ID_RANGE_EXHAUSTED" | "END_HOOK_TARGET_MAXIMUM_REACHED";
 export type TestCreateInvalid = "TEST_DATABASE_IS_PRODUCTION" | "TEST_DATABASE_IN_USE" | "COUNT_OUT_OF_RANGE";
 export type TestCreateFaults =
   | TransientError<TestCreateTransient> | DeployError<TestCreateDeploy> | InvalidCall<TestCreateInvalid>;

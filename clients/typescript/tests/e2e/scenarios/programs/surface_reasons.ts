@@ -33,6 +33,7 @@ import {
   Retry,
   RunLimit,
   Schedule,
+  ScheduleSet,
   SchedulePattern,
   defineDurableFunction,
   defineError,
@@ -704,7 +705,7 @@ export function program(): Program {
       alwaysRaiseBody,
       pausePoisonBody,
     ],
-    schedules: [codeSchedule],
+    schedules: ScheduleSet({ name: "test", schedules: [codeSchedule] }),
   });
 
   cached = {

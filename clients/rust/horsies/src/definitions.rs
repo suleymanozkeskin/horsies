@@ -17,7 +17,7 @@ use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use crate::blocking_forms;
-use crate::client::CallerTransaction;
+use crate::client::{CallerTransaction, Cluster};
 use crate::code_sets::*;
 use crate::context::{
     Attempt, AttemptStop, EndRequested, GraphRunEndHookInput, RunEndHookInput, RunStop,
@@ -29,9 +29,9 @@ use crate::reasons::*;
 use crate::registry::{
     CodeScheduleEntry, DatabaseStepEntry, DatabaseStepSpecData, DeclaredRetention,
     DurableFunctionSpecData, EndHookTargetData, ExecutionData, GraphSpecData, KeyFn, PatternData,
-    Registry, RetryData, RetryPolicy, RunLimitData, ScheduleTargetData, ScheduleTargetKind,
-    ScopeData, SignalSpecData, TaskCallOptions, TaskEntry, TaskSpecData, WaitTargetData,
-    WorkflowCallOptions, WorkflowEntry, WorkflowExecutionData, WorkflowKindEntry,
+    Registry, RetryData, RetryPolicy, RunLimitData, ScheduleSetEntry, ScheduleTargetData,
+    ScheduleTargetKind, ScopeData, SignalSpecData, TaskCallOptions, TaskEntry, TaskSpecData,
+    WaitTargetData, WorkflowCallOptions, WorkflowEntry, WorkflowExecutionData, WorkflowKindEntry,
 };
 use crate::runs::{
     DurableRunRef, GraphRunRef, RunRef, TaskRunId, TaskRunRef, Timestamp, WorkflowRef,
@@ -2183,7 +2183,7 @@ impl<In, T, E> ScheduleTarget for TaskCall<In, T, E> {}
 impl<In, T, E> ScheduleTarget for DurableFunctionCall<In, T, E> {}
 impl<In, T> ScheduleTarget for GraphCall<In, T> {}
 
-/// A schedule: the same value for a code schedule (`Definitions::schedule`) and a data schedule
+/// A schedule: the same value for a code schedule (in a [`ScheduleSet`]) and a data schedule
 /// (`app.schedules().create`). `catch_up`: after downtime, how many of the newest missed fire times fire (1 to
 /// 2,147,483,647).
 #[derive(Debug)]
@@ -2236,8 +2236,42 @@ impl Schedule {
     }
 }
 
-/// The registry of an app: every task, workflow and code schedule, and the retention default of the app (bounded
-/// list sizes: `DefinitionListAboveMaximum`).
+/// The code schedules that one service owns, under a name of its own (`name`: 1 to 255 bytes; at most 10,000
+/// schedules). A worker that starts writes the schedules of its set, and deletes the schedules of the same set that the
+/// set lists no more. It never touches a schedule of another set. A set with no schedule removes every schedule of the
+/// set. A schedule name belongs to one set: a worker whose set lists a name of another set does not start
+/// (`ScheduleNameOwnedByOtherSet`).
+#[derive(Debug)]
+pub struct ScheduleSet {
+    name: String,
+    schedules: Vec<CodeScheduleEntry>,
+    site: DefinitionSite,
+}
+
+impl ScheduleSet {
+    /// The set `name` with no schedule.
+    #[track_caller]
+    pub fn new(name: impl Into<String>) -> ScheduleSet {
+        let location = std::panic::Location::caller();
+        ScheduleSet {
+            name: name.into(),
+            schedules: Vec::new(),
+            site: site_of(location.file(), location.line(), location.column()),
+        }
+    }
+    /// Adds a schedule to the set.
+    pub fn schedule(mut self, schedule: Schedule) -> ScheduleSet {
+        self.schedules.push(schedule.into_entry());
+        self
+    }
+}
+
+/// The registry of an app: every task, workflow and code schedule, the retention default of the app, and the settings
+/// of the whole database (bounded list sizes: `DefinitionListAboveMaximum`).
+///
+/// The workers of one database share one registry in the database. Each worker writes its definitions there at its
+/// start, and the newest registration wins: the queue, the options and the retention of a task, and the cluster
+/// settings, are those of the newest worker.
 pub struct Definitions {
     names: Vec<String>,
     registry: Registry,
@@ -2397,9 +2431,18 @@ impl Definitions {
         );
         self
     }
-    pub fn schedule(mut self, schedule: Schedule) -> Definitions {
-        self.names.push(schedule.name().to_owned());
-        self.registry.schedules.push(schedule.into_entry());
+    /// The code schedules of this app. No call: it owns none, and a worker deletes none. A second call replaces the set.
+    pub fn schedules(mut self, set: ScheduleSet) -> Definitions {
+        self.registry.schedules = ScheduleSetEntry::Set {
+            name: set.name,
+            schedules: set.schedules,
+            site: set.site,
+        };
+        self
+    }
+    /// The settings of the whole database. No call: `Cluster::new()`.
+    pub fn cluster(mut self, cluster: Cluster) -> Definitions {
+        self.registry.cluster = cluster;
         self
     }
     /// The retention of a definition that names none. No call: `Retention::days(7)`. `horsies::check` prints it.
@@ -2432,7 +2475,7 @@ impl Definitions {
         self.registry
     }
 
-    /// The names of every task, workflow and schedule, in the order they were listed.
+    /// The names of every task and workflow, in the order they were listed.
     pub(crate) fn names(&self) -> &[String] {
         &self.names
     }
@@ -2460,6 +2503,7 @@ impl std::fmt::Debug for Definitions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Definitions")
             .field("names", &self.names)
+            .field("schedules", &self.registry.schedules)
             .finish()
     }
 }

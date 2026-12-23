@@ -13,7 +13,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 
 import { check, Duration, Horsies } from "../../horsies/src/index.ts";
-import type { Cluster } from "../../horsies/src/index.ts";
 import {
   clusterCases,
   definitionsCases,
@@ -26,13 +25,12 @@ import type { RefusedDeclaration } from "../support/declared_numbers.ts";
 
 const UNREACHABLE_URL = "postgresql://postgres@127.0.0.1:1/horsies_never_opened?connect_timeout=1";
 
-/** A worker that can serve every declaration of the cases (tasks and workflows), with the cluster settings of a case. */
-function worker(cluster: Cluster | undefined): Parameters<typeof Horsies.create>[1]["worker"] {
+/** A worker that can serve every declaration of the cases (tasks and workflows). */
+function worker(): Parameters<typeof Horsies.create>[1]["worker"] {
   return {
     name: "wide-numbers",
     sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) },
     workflows: { wakeUpCrashLimit: 3 },
-    ...(cluster === undefined ? {} : { cluster }),
   };
 }
 
@@ -52,7 +50,7 @@ function problemsOfCreate(
 ): readonly (readonly [string, string, string])[] {
   const created = Horsies.create(declaration.definitions, {
     database: { url: UNREACHABLE_URL },
-    ...(withWorker ? { worker: worker(declaration.cluster) } : {}),
+    ...(withWorker ? { worker: worker() } : {}),
   });
 
   assert.equal(created.kind, "ERR", `${declaration.label}: ${JSON.stringify(created)}`);
@@ -87,7 +85,9 @@ describe("a number that its field does not hold is one problem with the code of 
     }
 
     for (const declaration of clusterCases(number)) {
-      it(`${declaration.label}: create with a worker`, () => {
+      it(`${declaration.label}: check and create, with and without a worker`, () => {
+        assertOneRefusal(declaration, problemsOfCheck(declaration));
+        assertOneRefusal(declaration, problemsOfCreate(declaration, false));
         assertOneRefusal(declaration, problemsOfCreate(declaration, true));
       });
     }
@@ -105,7 +105,8 @@ describe("a task option outside its bound is one problem, never accepted", () =>
 
 describe("a record window of the cluster is whole days, as given", () => {
   for (const declaration of RECORD_WINDOW_CASES) {
-    it(`${declaration.label} is one ${declaration.code} at create`, () => {
+    it(`${declaration.label} is one ${declaration.code} at check and at create`, () => {
+      assertOneRefusal(declaration, problemsOfCheck(declaration));
       assertOneRefusal(declaration, problemsOfCreate(declaration, true));
     });
   }

@@ -169,6 +169,7 @@ pub enum DeployCode {
     VersionDefinitionConflict,
     /// A code schedule has the name of a schedule that data owns. Code does not take the name over.
     ScheduleNameOwnedByData,
+    ScheduleNameOwnedByOtherSet,
     /// The host name of the worker process is empty or longer than the registry stores.
     WorkerHostNameInvalid,
     /// A registry table of the database has no free id left. `detail` names the table.
