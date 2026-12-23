@@ -344,7 +344,7 @@ describe('the timeline of a durable function', () => {
   it('shows the error of a read that failed', async () => {
     stubServer({ '/meta': actingMeta });
     renderWithQueries(<WorkflowDetailBody detail={quarantinedDurableRun} onOpen={() => undefined} />);
-    expect(await screen.findByRole('button', { name: 'Retry' })).toBeTruthy();
+    expect(await screen.findByRole('button', { name: 'retry' })).toBeTruthy();
     expect(screen.queryByRole('list', { name: 'Timeline' })).toBeNull();
   });
 });

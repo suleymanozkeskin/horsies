@@ -10,9 +10,9 @@ import { Hint } from '@/components/ui/hint';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { ChildProcesses, SEATS_KEY } from '@/components/views/child-processes';
 import { CommandButton, Effect } from '@/components/views/command-button';
-import { ErrorState } from '@/components/views/error-state';
+import { NoRows, ReadPart } from '@/components/views/read-states';
 import { RunName, type RunToOpen } from '@/components/views/run-trail';
-import { Chip, errorText, Key, StateChip } from '@/components/views/shared';
+import { Chip, Key, StateChip } from '@/components/views/shared';
 import { WorkerLoadPanel } from '@/components/views/worker-load';
 import { livenessLook } from '@/components/views/worker-liveness';
 import { useMeta } from '@/hooks/use-meta';
@@ -22,10 +22,39 @@ import { LIVE_LIST_REFRESH_MS, SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers'
 import { PAGE_OF_KIND } from '@/lib/run-address';
 import { instantMs } from '@/lib/time-text';
 import { drainWorker, getRecentTasks, listWorkers } from '@/services/api';
-import type { Worker } from '@/types/api';
+import type { TaskEntry, Worker } from '@/types/api';
 
 /** How many running runs the page lists. */
 const SHOWN_RUNS = 50;
+
+function RunningRuns({ entries, nowMs, onOpen }: { entries: TaskEntry[]; nowMs: number; onOpen: (run: RunToOpen) => void }): ReactNode {
+  return (
+    <Table>
+      <TableHeader>
+        <TableRow>
+          <TableHead className="h-8">state</TableHead>
+          <TableHead className="h-8">task</TableHead>
+          <TableHead className="h-8">queue</TableHead>
+          <TableHead className="h-8">for</TableHead>
+        </TableRow>
+      </TableHeader>
+      <TableBody>
+        {entries.map(entry => (
+          <TableRow key={entry.task_run_id}>
+            <TableCell className="py-1.5">
+              <StateChip state={entry.state} />
+            </TableCell>
+            <TableCell className="py-1.5">
+              <RunName run={{ kind: 'TASK_RUN', runId: entry.task_run_id, label: entry.task_name }} onOpen={onOpen} />
+            </TableCell>
+            <TableCell className="py-1.5 text-muted-foreground">{entry.queue_name ?? '–'}</TableCell>
+            <TableCell className="py-1.5 font-mono tabular-nums">{entry.began_at === null ? '–' : formatMilliseconds(Math.max(nowMs - instantMs(entry.began_at), 0))}</TableCell>
+          </TableRow>
+        ))}
+      </TableBody>
+    </Table>
+  );
+}
 
 function RunsOnIt({ workerId, onOpen }: { workerId: number; onOpen: (run: RunToOpen) => void }): ReactNode {
   const nowMs = useNow(1_000);
@@ -34,9 +63,6 @@ function RunsOnIt({ workerId, onOpen }: { workerId: number; onOpen: (run: RunToO
     queryFn: () => getRecentTasks({ worker: workerId, status: 'RUNNING', size: SHOWN_RUNS }),
     refetchInterval: LIVE_LIST_REFRESH_MS,
   });
-  if (query.error !== null) {
-    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
-  }
   const { data } = query;
   return (
     <section className="flex flex-col gap-1.5" aria-label="Runs on it now">
@@ -49,36 +75,7 @@ function RunsOnIt({ workerId, onOpen }: { workerId: number; onOpen: (run: RunToO
           </Hint>
         )}
       </h2>
-      {data === undefined ? (
-        <p className="text-sm text-muted-foreground">Loading…</p>
-      ) : data.entries.length === 0 ? (
-        <p className="text-sm text-muted-foreground">none</p>
-      ) : (
-        <Table>
-          <TableHeader>
-            <TableRow>
-              <TableHead className="h-8">state</TableHead>
-              <TableHead className="h-8">task</TableHead>
-              <TableHead className="h-8">queue</TableHead>
-              <TableHead className="h-8">for</TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {data.entries.map(entry => (
-              <TableRow key={entry.task_run_id}>
-                <TableCell className="py-1.5">
-                  <StateChip state={entry.state} />
-                </TableCell>
-                <TableCell className="py-1.5">
-                  <RunName run={{ kind: 'TASK_RUN', runId: entry.task_run_id, label: entry.task_name }} onOpen={onOpen} />
-                </TableCell>
-                <TableCell className="py-1.5 text-muted-foreground">{entry.queue_name ?? '–'}</TableCell>
-                <TableCell className="py-1.5 font-mono tabular-nums">{entry.began_at === null ? '–' : formatMilliseconds(Math.max(nowMs - instantMs(entry.began_at), 0))}</TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
+      <ReadPart query={query}>{({ entries }) => (entries.length === 0 ? <NoRows noun="none" filter={null} /> : <RunningRuns entries={entries} nowMs={nowMs} onOpen={onOpen} />)}</ReadPart>
     </section>
   );
 }
@@ -176,8 +173,7 @@ export function WorkerView(): ReactNode {
         </Link>
         › <span className="font-semibold text-foreground">worker {text}</span>
       </nav>
-      {query.error !== null && <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />}
-      {query.isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {(query.error !== null || query.isLoading) && <ReadPart query={query}>{() => null}</ReadPart>}
       {query.data !== undefined && worker === undefined && (
         <>
           <p className="text-sm text-muted-foreground">

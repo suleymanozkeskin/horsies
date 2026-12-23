@@ -7,8 +7,8 @@ import { useQuery } from '@tanstack/react-query';
 
 import { Hint } from '@/components/ui/hint';
 import { CommandButton, Effect } from '@/components/views/command-button';
-import { ErrorState } from '@/components/views/error-state';
-import { Chip, errorText, Key, markStyle, type KeyItem } from '@/components/views/shared';
+import { NoRows, ReadPart } from '@/components/views/read-states';
+import { Chip, Key, markStyle, type KeyItem } from '@/components/views/shared';
 import { formatMilliseconds, formatTime } from '@/lib/format-duration';
 import { queueLoads, queueSize, type Count, type CoverageGap, type QueueLoad } from '@/lib/queue-load';
 import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
@@ -104,39 +104,38 @@ function QueueRow({ queue, most, canAct }: { queue: QueueLoad; most: number; can
   );
 }
 
+function QueueRows({ queues, canAct }: { queues: QueueLoad[]; canAct: boolean }): ReactNode {
+  if (queues.length === 0) {
+    return <NoRows noun="no queue" filter={null} />;
+  }
+  const most = Math.max(1, ...queues.map(queueSize));
+  return (
+    <>
+      <div className={cn(COLUMNS, 'h-5 text-xs text-muted-foreground')} aria-hidden>
+        <span />
+        <span />
+        <span className="text-right">held/seat/not yet</span>
+        <span className="text-right">oldest</span>
+        <span />
+      </div>
+      <ul aria-label="Queues">
+        {queues.map(queue => (
+          <QueueRow key={queue.name} queue={queue} most={most} canAct={canAct} />
+        ))}
+      </ul>
+    </>
+  );
+}
+
 export function QueuesPanel({ canAct }: { canAct: boolean }): ReactNode {
   const query = useQuery({ queryKey: ['fleet'], queryFn: getFleet, refetchInterval: SNAPSHOT_REFRESH_MS });
-  if (query.error !== null) {
-    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
-  }
-  const queues = query.data === undefined ? [] : queueLoads(query.data);
-  const most = Math.max(1, ...queues.map(queueSize));
   return (
     <section className="flex flex-col gap-2" aria-label="Queues">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h1 className="text-lg font-semibold">Queues</h1>
         <Key items={[HELD, WAITING, PARKED]} />
       </div>
-      {query.data === undefined ? (
-        <p className="text-sm text-muted-foreground">Loading…</p>
-      ) : queues.length === 0 ? (
-        <p className="text-sm text-muted-foreground">no queue</p>
-      ) : (
-        <>
-          <div className={cn(COLUMNS, 'h-5 text-xs text-muted-foreground')} aria-hidden>
-            <span />
-            <span />
-            <span className="text-right">held/seat/not yet</span>
-            <span className="text-right">oldest</span>
-            <span />
-          </div>
-          <ul aria-label="Queues">
-            {queues.map(queue => (
-              <QueueRow key={queue.name} queue={queue} most={most} canAct={canAct} />
-            ))}
-          </ul>
-        </>
-      )}
+      <ReadPart query={query}>{fleet => <QueueRows queues={queueLoads(fleet)} canAct={canAct} />}</ReadPart>
     </section>
   );
 }

@@ -6,12 +6,12 @@ import { lazy, Suspense, useMemo, useState, type ReactNode } from 'react';
 import { useQueries, useQuery, type UseQueryResult } from '@tanstack/react-query';
 
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
-import { ErrorState } from '@/components/views/error-state';
 import { STEP_MARKS } from '@/components/views/marks';
 import { NodePanel } from '@/components/views/node-panel';
 import type { RunToOpen } from '@/components/views/run-trail';
 import { RunTimeline, TIMELINE_MARKS, type ChildToggle } from '@/components/views/run-timeline';
-import { errorText, Key } from '@/components/views/shared';
+import { LoadingRows, ReadPart } from '@/components/views/read-states';
+import { Key } from '@/components/views/shared';
 import { StepMark } from '@/components/views/state-mark';
 import { nodeNames } from '@/components/views/step-table';
 import { formatMilliseconds } from '@/lib/format-duration';
@@ -135,7 +135,7 @@ function Nodes({ detail, graph, timing, nowMs, onOpen }: { detail: WorkflowDetai
       {view === 'timeline' ? (
         <TimelineOfNodes detail={detail} timing={timing} chain={chain} nowMs={nowMs} onOpen={onOpen} />
       ) : (
-        <Suspense fallback={<p className="text-sm text-muted-foreground">Loading the graph…</p>}>
+        <Suspense fallback={<LoadingRows />}>
           <RunGraph graph={graph} steps={steps} spansOf={spansOf} chain={chain} nowMs={nowMs} selected={selected} onSelect={setChosen} />
           {node !== undefined && <NodePanel node={node} step={stepOf.get(node.step_seq) ?? null} names={nodeNames(graph)} onOpen={onOpen} />}
         </Suspense>
@@ -151,12 +151,9 @@ export function GraphPart({ detail, graph, nowMs, onOpen }: { detail: WorkflowDe
     queryFn: () => getStepTiming(runId),
     refetchInterval: whileLive(detail.run.ended_at === null, LIVE_DETAIL_REFRESH_MS),
   });
-  if (query.error !== null) {
-    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
-  }
-  return query.data === undefined ? (
-    <p className="text-sm text-muted-foreground">Loading the times…</p>
-  ) : (
-    <Nodes detail={detail} graph={graph} timing={query.data} nowMs={drawingNow(nowMs, detail, query.data)} onOpen={onOpen} />
+  return (
+    <ReadPart query={query}>
+      {timing => <Nodes detail={detail} graph={graph} timing={timing} nowMs={drawingNow(nowMs, detail, timing)} onOpen={onOpen} />}
+    </ReadPart>
   );
 }

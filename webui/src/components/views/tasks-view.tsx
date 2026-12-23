@@ -9,7 +9,8 @@ import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { RecentTaskRuns } from '@/components/views/recent-tasks';
 import { RunOpener } from '@/components/views/run-detail-view';
 import { RunName, type RunToOpen } from '@/components/views/run-trail';
-import { ListStates, StateChip } from '@/components/views/shared';
+import { PagedList } from '@/components/views/read-states';
+import { StateChip } from '@/components/views/shared';
 import { usePages } from '@/hooks/use-pages';
 import { formatRelative, formatTime } from '@/lib/format-duration';
 import { statusLabel } from '@/lib/status-utils';
@@ -30,16 +31,7 @@ function AllTaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNod
         />
         queued and running only
       </label>
-      <ListStates
-        isLoading={pages.isLoading}
-        error={pages.error}
-        count={pages.entries.length}
-        emptyText="No task run matches."
-        hasMore={pages.hasMore}
-        isLoadingMore={pages.isLoadingMore}
-        onLoadMore={pages.loadMore}
-        onRetry={pages.refetch}
-      >
+      <PagedList pages={pages} noun="no run" filter={liveOnly ? { noRows: 'no queued or running run', onClear: () => setLiveOnly(false) } : null}>
         <Table>
           <TableHeader>
             <TableRow>
@@ -69,7 +61,7 @@ function AllTaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNod
             ))}
           </TableBody>
         </Table>
-      </ListStates>
+      </PagedList>
     </div>
   );
 }

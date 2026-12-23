@@ -5,7 +5,7 @@ import { EndsChart, partWords } from '@/components/views/ends-chart';
 import { RUN_ID, taskDetail, taskEntry } from '@/test/fixtures';
 import { calledUrls, renderWithQueries, stubServer } from '@/test/render';
 import { renderPage } from '@/test/render-page';
-import { noRecentTasks, recentTasks } from '@/test/server-views';
+import { noRecentTasks, recentTasks, workerFacts } from '@/test/server-views';
 import type { RecentTasks } from '@/types/api';
 
 const SUMMARY = '/tasks/recent-summary';
@@ -67,19 +67,30 @@ describe('the newest task runs', () => {
     expect(screen.getByRole('group', { name: 'ended' })).toBeTruthy();
   });
 
-  it('says that a database has no run, which is no empty filter', async () => {
-    stubServer({ [SUMMARY]: noRecentTasks });
+  it('names the command of a worker while the database has no run and no worker', async () => {
+    stubServer({ [SUMMARY]: noRecentTasks, '/workers': { ...workerFacts, workers: [] } });
     renderPage('/tasks');
 
-    expect(await screen.findByText('No task run was sent yet.')).toBeTruthy();
-    expect(screen.queryByText('No run matches these filters.')).toBeNull();
+    expect(await screen.findByText('horsies worker <app>')).toBeTruthy();
   });
 
-  it('says that the filters take no run', async () => {
-    stubServer({ [SUMMARY]: { ...answer, entries: [], matching: 0 } });
+  it('says that no run was sent while a worker is up', async () => {
+    stubServer({ [SUMMARY]: noRecentTasks, '/workers': workerFacts });
     renderPage('/tasks');
 
-    expect(await screen.findByText('No run matches these filters.')).toBeTruthy();
+    expect(await screen.findByText('no run was sent')).toBeTruthy();
+  });
+
+  it('says which filter takes no run, and clears it', async () => {
+    const server = stubServer({ [SUMMARY]: { ...answer, entries: [], matching: 0 } });
+    renderPage('/tasks');
+
+    expect(await screen.findByText('no run')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: /0 failed/ }));
+    expect(await screen.findByText('no failed run')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'clear' }));
+    expect(await screen.findByText('no run')).toBeTruthy();
+    expect(calledUrls(server).some(url => url.includes('status=FAILED'))).toBe(true);
   });
 });
 

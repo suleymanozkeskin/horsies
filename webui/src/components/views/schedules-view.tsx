@@ -10,7 +10,8 @@ import { Hint } from '@/components/ui/hint';
 import { CommandButton, Effect } from '@/components/views/command-button';
 import { RunOpener } from '@/components/views/run-detail-view';
 import { RunLink, type RunToOpen } from '@/components/views/run-trail';
-import { errorText, ListStates, StateChip } from '@/components/views/shared';
+import { PagedList } from '@/components/views/read-states';
+import { errorText, StateChip } from '@/components/views/shared';
 import { useInView } from '@/hooks/use-in-view';
 import { useMeta } from '@/hooks/use-meta';
 import { useNow } from '@/hooks/use-now';
@@ -261,16 +262,7 @@ function Schedules({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode 
         <h1 className="text-lg font-semibold">Schedules</h1>
         <FireKey />
       </div>
-      <ListStates
-        isLoading={pages.isLoading}
-        error={pages.error}
-        count={schedules.length}
-        emptyText="no schedule"
-        hasMore={pages.hasMore}
-        isLoadingMore={pages.isLoadingMore}
-        onLoadMore={pages.loadMore}
-        onRetry={pages.refetch}
-      >
+      <PagedList pages={pages} noun="no schedule">
         <div className="overflow-x-auto">
           <div className="min-w-[56rem]">
             <div className={cn(COLUMNS, 'h-6 text-xs text-muted-foreground')}>
@@ -287,7 +279,7 @@ function Schedules({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode 
             </ul>
           </div>
         </div>
-      </ListStates>
+      </PagedList>
     </div>
   );
 }

@@ -7,8 +7,8 @@ import { useQuery } from '@tanstack/react-query';
 
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
 import { Hint } from '@/components/ui/hint';
-import { ErrorState } from '@/components/views/error-state';
-import { errorText, Key, type KeyItem } from '@/components/views/shared';
+import { ReadPart } from '@/components/views/read-states';
+import { Key, type KeyItem } from '@/components/views/shared';
 import { clockSecondTextFrom, dateLineText } from '@/lib/clock-text';
 import { areaPath, axisTop, linePath, linesOf, middleMs, nearestPoint, sinceStart, xOf } from '@/lib/load-chart';
 import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
@@ -281,13 +281,7 @@ export function WorkerLoadPanel({ workerId, startedAt }: { workerId: number; sta
           </ToggleGroupItem>
         ))}
       </ToggleGroup>
-      {query.error !== null ? (
-        <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />
-      ) : query.data === undefined ? (
-        <p className="text-sm text-muted-foreground">Loading…</p>
-      ) : (
-        <WorkerLoadCharts load={sinceStart(query.data, startedAt)} />
-      )}
+      <ReadPart query={query}>{load => <WorkerLoadCharts load={sinceStart(load, startedAt)} />}</ReadPart>
     </div>
   );
 }

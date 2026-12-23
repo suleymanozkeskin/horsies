@@ -8,7 +8,6 @@ import { useQuery } from '@tanstack/react-query';
 import { Hint } from '@/components/ui/hint';
 import { NoteLine } from '@/components/ui/note-line';
 import { EndHooks } from '@/components/views/end-hooks';
-import { ErrorState } from '@/components/views/error-state';
 import { Drawing, SegmentBar, type Segment } from '@/components/views/marks';
 import { OpenWaits } from '@/components/views/open-waits';
 import { PublishedValues } from '@/components/views/published-values';
@@ -17,7 +16,8 @@ import { QuarantinePanel } from '@/components/views/quarantine-panel';
 import { RunCommands } from '@/components/views/run-commands';
 import { GraphPart } from '@/components/views/graph-part';
 import { RunTimeline } from '@/components/views/run-timeline';
-import { errorText, shortIdText, StateChip, type KeyItem } from '@/components/views/shared';
+import { ReadPart } from '@/components/views/read-states';
+import { shortIdText, StateChip, type KeyItem } from '@/components/views/shared';
 import { Segments } from '@/components/views/segments';
 import { Signals } from '@/components/views/signals';
 import { nodeNames, StepTable } from '@/components/views/step-table';
@@ -349,13 +349,10 @@ function TimelinePart({ detail, nowMs, onOpen }: { detail: WorkflowDetail; nowMs
     queryFn: () => getStepTiming(runId),
     refetchInterval: whileLive(detail.run.ended_at === null, LIVE_DETAIL_REFRESH_MS),
   });
-  if (query.error !== null) {
-    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
-  }
-  return query.data === undefined ? (
-    <p className="text-sm text-muted-foreground">Loading the times…</p>
-  ) : (
-    <RunTimeline nodes={null} detail={detail} timing={query.data} nowMs={drawingNow(nowMs, detail, query.data)} onOpen={onOpen} />
+  return (
+    <ReadPart query={query}>
+      {timing => <RunTimeline nodes={null} detail={detail} timing={timing} nowMs={drawingNow(nowMs, detail, timing)} onOpen={onOpen} />}
+    </ReadPart>
   );
 }
 
@@ -485,11 +482,5 @@ export function WorkflowDetailPanel({
     refetchInterval: ({ state }) =>
       whileLive(state.data?.run.ended_at === null, LIVE_DETAIL_REFRESH_MS),
   });
-  if (query.error !== null) {
-    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
-  }
-  if (query.data === undefined) {
-    return <p className="p-4 text-sm text-muted-foreground">Loading…</p>;
-  }
-  return <WorkflowDetailBody detail={query.data} onOpen={onOpen} />;
+  return <ReadPart query={query}>{detail => <WorkflowDetailBody detail={detail} onOpen={onOpen} />}</ReadPart>;
 }

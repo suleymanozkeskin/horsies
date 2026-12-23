@@ -8,9 +8,9 @@ import { Link } from '@tanstack/react-router';
 
 import { Hint } from '@/components/ui/hint';
 import { ChildProcesses, SEATS_KEY } from '@/components/views/child-processes';
-import { ErrorState } from '@/components/views/error-state';
 import { QueuesPanel } from '@/components/views/queues-panel';
-import { errorText, Key } from '@/components/views/shared';
+import { NoRows, ReadPart } from '@/components/views/read-states';
+import { Key } from '@/components/views/shared';
 import { LoadSpark } from '@/components/views/worker-load';
 import { livenessLook } from '@/components/views/worker-liveness';
 import { useInView } from '@/hooks/use-in-view';
@@ -151,12 +151,9 @@ export function WorkersView(): ReactNode {
           <h1 className="text-lg font-semibold">Workers</h1>
           <Key items={SEATS_KEY} />
         </div>
-        {query.error !== null && <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />}
-        {query.isLoading && <p className="text-sm text-muted-foreground">Loading…</p>}
-        {query.data !== undefined && profiles.length === 0 && <p className="text-sm text-muted-foreground">no live worker</p>}
-        {profiles.map(profile => (
-          <ProfileGroup key={profile.name} profile={profile} nowMs={nowMs} />
-        ))}
+        <ReadPart query={query}>
+          {() => (profiles.length === 0 ? <NoRows noun="no live worker" filter={null} /> : profiles.map(profile => <ProfileGroup key={profile.name} profile={profile} nowMs={nowMs} />))}
+        </ReadPart>
       </div>
     </div>
   );

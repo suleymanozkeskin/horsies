@@ -8,10 +8,10 @@ import { useQuery } from '@tanstack/react-query';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { attemptEndText, AttemptMark, AttemptPanel } from '@/components/views/attempt-panel';
 import { CommandButton, Effect } from '@/components/views/command-button';
-import { ErrorState } from '@/components/views/error-state';
 import { PublishedValues } from '@/components/views/published-values';
 import { RunLink, type RunToOpen } from '@/components/views/run-trail';
-import { errorText, shortIdText, StateChip } from '@/components/views/shared';
+import { ReadPart } from '@/components/views/read-states';
+import { shortIdText, StateChip } from '@/components/views/shared';
 import { useMeta } from '@/hooks/use-meta';
 import { clockTextFrom } from '@/lib/clock-text';
 import { exitText } from '@/lib/exit-text';
@@ -223,13 +223,7 @@ export function TaskDetailPanel({
     refetchInterval: ({ state }) =>
       whileLive(state.data?.run.lifecycle.kind === 'live', LIVE_DETAIL_REFRESH_MS),
   });
-  if (query.error !== null) {
-    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
-  }
-  if (query.data === undefined) {
-    return <p className="p-4 text-sm text-muted-foreground">Loading…</p>;
-  }
-  return <TaskDetailBody detail={query.data} layout={layout} onOpen={onOpen} />;
+  return <ReadPart query={query}>{detail => <TaskDetailBody detail={detail} layout={layout} onOpen={onOpen} />}</ReadPart>;
 }
 
 function TaskDetailHeader({ detail: { run }, isPage, onOpen }: { detail: TaskDetail; isPage: boolean; onOpen: (run: RunToOpen) => void }): ReactNode {
