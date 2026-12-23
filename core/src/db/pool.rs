@@ -121,10 +121,16 @@ pub const KEPT_OPEN_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// - `plan_cache_mode = force_generic_plan`: every core statement is shaped for
 ///   a stable generic plan (verified by the generic-plan SQL suite), avoiding
 ///   five-execution custom-plan churn and parameter-skew plan flips.
+/// - `enable_seqscan = off`: the one plan of a statement can be made while its
+///   table holds a few rows, and it stays until the next `ANALYZE` of the table.
+///   Such a plan reads the whole table, also when the table has grown: 107 to
+///   111 ms for one claim over 40 routes with 20,000 due attempts, and 1.2 ms
+///   with this setting. A statement with no index to use still reads its table.
 ///
 /// A PgBouncer transaction-mode connection does not run it: its server
 /// sessions are shared, so a session `SET` would reach other clients.
-pub const KEPT_SESSION_SETUP_SQL: &str = "SET jit = off; SET plan_cache_mode = force_generic_plan";
+pub const KEPT_SESSION_SETUP_SQL: &str =
+    "SET jit = off; SET plan_cache_mode = force_generic_plan; SET enable_seqscan = off";
 
 const PING_SQL: &str = "SELECT 1";
 
