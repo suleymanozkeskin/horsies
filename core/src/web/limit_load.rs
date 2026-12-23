@@ -10,20 +10,32 @@
     clippy::unused_result_ok
 )]
 
-use std::collections::BTreeSet;
+use std::collections::HashMap;
 
 use axum::extract::{RawQuery, State};
 use axum::routing::get;
 use axum::{Json, Router};
 use chrono::{DateTime, TimeDelta, Utc};
 use serde::Serialize;
+use uuid::Uuid;
 
 use super::app::WebState;
 use super::common::{ApiError, QueryValues};
 use super::recent_tasks::WINDOW_RUNS;
 use super::time_text::utc;
 use crate::broker::core_rows::StatementLog;
-use crate::broker::ops::limit_load::{read_limit_load, LimitLoadRead, LimitSpans, LimitedSpan};
+use crate::broker::ops::limit_load::{
+    read_limit_load, CoolingPlace, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan, LoadWindow,
+    SpanStanding,
+};
+
+/// The chart draws the time of the runs that the Tasks page counts, and reads as
+/// many older ones. Engine tuning: with more, the start of the chart holds runs
+/// that waited longer, and the read takes longer.
+const LOAD_WINDOW: LoadWindow = LoadWindow {
+    drawn: WINDOW_RUNS,
+    read: 2 * WINDOW_RUNS,
+};
 
 /// The instants of one series after its first one. Engine tuning: more
 /// instants make a finer chart and a longer answer.
@@ -34,11 +46,13 @@ const INSTANTS: i32 = 120;
 pub(crate) struct LoadPointView {
     #[serde(serialize_with = "utc")]
     pub at: DateTime<Utc>,
-    /// The runs that held a place: from their claim to their end.
+    /// The runs that held a place: an ended run from its latest claim, a live
+    /// one since it may run.
     pub held: u32,
     /// The places that no run could use yet after the end of their holder.
     pub cooling: u32,
-    /// The runs that were due and that no worker had claimed.
+    /// The runs in line. The waiting runs that the read does not hold count at
+    /// every instant, so the last one has the line that the limit has now.
     pub waiting: u32,
     /// The most places of the keys that held, cooled or waited.
     pub ceiling: i64,
@@ -60,21 +74,21 @@ pub(crate) enum WaitView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct LimitLoadView {
     pub name: String,
-    /// The limited task runs of the window.
+    /// The task runs of the limit whose time is drawn.
     pub runs: usize,
     pub wait: WaitView,
     pub points: Vec<LoadPointView>,
 }
 
-/// The load of each limit that the window has a task run of. A workflow run
-/// keeps no time of its place, so the answer counts task runs only.
+/// The load of each limit that the drawn time has a task run of. An ended
+/// workflow run is not in it; a live one is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "SCREAMING_SNAKE_CASE")]
 pub(crate) enum LoadView {
     /// The database has no task run.
     Empty,
     Newest {
-        /// The task runs of the window, limited or not.
+        /// The task runs whose time is drawn, limited or not.
         runs: i64,
         #[serde(serialize_with = "utc")]
         oldest_sent_at: DateTime<Utc>,
@@ -94,46 +108,163 @@ enum SpanAt {
     Cools,
 }
 
-fn span_at(span: &LimitedSpan, reuse: TimeDelta, at: DateTime<Utc>) -> SpanAt {
+fn span_at(
+    span: &LimitedSpan,
+    reuse: TimeDelta,
+    at: DateTime<Utc>,
+    as_of: DateTime<Utc>,
+) -> SpanAt {
     if at < span.due_at {
         return SpanAt::Nothing;
     }
-    match (span.claimed_at, span.ended_at) {
-        (Some(claimed), Some(ended)) if at >= ended => {
+    match span.standing {
+        SpanStanding::InLine => SpanAt::Waits,
+        SpanStanding::NotArrived => SpanAt::Nothing,
+        SpanStanding::HoldsPlace { taken_from } if at >= taken_from => SpanAt::Holds,
+        // It got the place at a time that no row keeps. Now it is not in line
+        // any more, and its place counts as one that cools down.
+        SpanStanding::HoldsPlace { .. } if at >= as_of => SpanAt::Nothing,
+        SpanStanding::HoldsPlace { .. } => SpanAt::Waits,
+        SpanStanding::Ended { ended_at } if at >= ended_at => {
             // A time past the range of the clock is never reached.
-            match claimed
-                .checked_add_signed(reuse)
-                .is_none_or(|free| at < free)
-            {
+            let cools = span.claimed_at.is_some_and(|claimed| {
+                claimed
+                    .checked_add_signed(reuse)
+                    .is_none_or(|free| at < free)
+            });
+            match cools {
                 true => SpanAt::Cools,
                 false => SpanAt::Nothing,
             }
         }
-        (None, Some(ended)) if at >= ended => SpanAt::Nothing,
-        (Some(claimed), _) if at >= claimed => SpanAt::Holds,
-        (Some(_) | None, _) => SpanAt::Waits,
+        SpanStanding::Ended { .. } => match span.claimed_at {
+            Some(claimed) if at >= claimed => SpanAt::Holds,
+            Some(_) | None => SpanAt::Waits,
+        },
     }
 }
 
-fn point(limit: &LimitSpans, reuse: TimeDelta, at: DateTime<Utc>) -> LoadPointView {
-    let (mut held, mut cooling, mut waiting) = (0, 0, 0);
-    let mut keys = BTreeSet::new();
+/// The runs in the line of each key that `limit` does not hold as spans. They
+/// were sent before the read, or they are workflow runs, and they count for the
+/// whole time. With them, the last point has the line that the limit has now.
+fn other_lines(limit: &LimitSpans) -> Vec<KeyLine> {
+    let mut read: HashMap<Uuid, u32> = HashMap::new();
     for span in &limit.spans {
-        match span_at(span, reuse, at) {
-            SpanAt::Nothing => continue,
-            SpanAt::Waits => waiting += 1,
-            SpanAt::Holds => held += 1,
-            SpanAt::Cools => cooling += 1,
+        if span.standing == SpanStanding::InLine {
+            *read.entry(span.key_digest).or_default() += 1;
         }
-        let _new = keys.insert(span.key_digest);
     }
-    LoadPointView {
-        at,
-        held,
-        cooling,
-        waiting,
-        ceiling: i64::try_from(keys.len()).unwrap_or(i64::MAX) * i64::from(limit.max_open),
+    limit
+        .lines
+        .iter()
+        .map(|line| KeyLine {
+            key_digest: line.key_digest,
+            in_line: line
+                .in_line
+                .saturating_sub(read.get(&line.key_digest).copied().unwrap_or(0)),
+        })
+        .filter(|line| line.in_line > 0)
+        .collect()
+}
+
+/// The places that cool down now after a run that `limit` does not hold as a
+/// span, the oldest takes of each key. With them, the last point has the cooling
+/// places that the limit has now.
+fn other_cooling(limit: &LimitSpans, reuse: TimeDelta, as_of: DateTime<Utc>) -> Vec<CoolingPlace> {
+    let mut after_a_span: HashMap<Uuid, usize> = HashMap::new();
+    for span in &limit.spans {
+        if span_at(span, reuse, as_of, as_of) == SpanAt::Cools {
+            *after_a_span.entry(span.key_digest).or_default() += 1;
+        }
     }
+    let mut places: HashMap<Uuid, Vec<CoolingPlace>> = HashMap::new();
+    for place in &limit.cooling {
+        places.entry(place.key_digest).or_default().push(*place);
+    }
+    places
+        .into_iter()
+        .flat_map(|(key, mut places)| {
+            places.sort_unstable_by_key(|place| place.taken_at);
+            let of_spans = after_a_span.get(&key).copied().unwrap_or(0);
+            places.truncate(places.len().saturating_sub(of_spans));
+            places
+        })
+        .collect()
+}
+
+/// The load of one limit while its runs are counted.
+struct LoadCount {
+    points: Vec<LoadPointView>,
+    /// For each key, the instants at which a run of it holds, cools or waits.
+    in_use: HashMap<Uuid, Vec<bool>>,
+}
+
+impl LoadCount {
+    fn new(instants: &[DateTime<Utc>]) -> Self {
+        let empty = |at: &DateTime<Utc>| LoadPointView {
+            at: *at,
+            held: 0,
+            cooling: 0,
+            waiting: 0,
+            ceiling: 0,
+        };
+        Self {
+            points: instants.iter().map(empty).collect(),
+            in_use: HashMap::new(),
+        }
+    }
+
+    /// Counts `runs` runs of `key` that do the same at each instant.
+    fn add(&mut self, key: Uuid, runs: u32, does: impl Fn(DateTime<Utc>) -> SpanAt) {
+        let instants = self.points.len();
+        let key_in_use = self
+            .in_use
+            .entry(key)
+            .or_insert_with(|| vec![false; instants]);
+        for (point, in_use) in self.points.iter_mut().zip(key_in_use) {
+            match does(point.at) {
+                SpanAt::Nothing => continue,
+                SpanAt::Waits => point.waiting += runs,
+                SpanAt::Holds => point.held += runs,
+                SpanAt::Cools => point.cooling += runs,
+            }
+            *in_use = true;
+        }
+    }
+
+    /// The points, each with the places of the keys in use at its instant.
+    fn finish(mut self, max_open: i32) -> Vec<LoadPointView> {
+        for key in self.in_use.values() {
+            for (point, in_use) in self.points.iter_mut().zip(key) {
+                point.ceiling += i64::from(max_open) * i64::from(*in_use);
+            }
+        }
+        self.points
+    }
+}
+
+/// The load of `limit` at `instants`, whose last one is `as_of`.
+fn points_of(
+    limit: &LimitSpans,
+    instants: &[DateTime<Utc>],
+    as_of: DateTime<Utc>,
+) -> Vec<LoadPointView> {
+    // A reuse time past the range of a time difference never ends.
+    let reuse = TimeDelta::from_std(limit.place_reuse).unwrap_or(TimeDelta::MAX);
+    let mut load = LoadCount::new(instants);
+    for span in &limit.spans {
+        load.add(span.key_digest, 1, |at| span_at(span, reuse, at, as_of));
+    }
+    for line in other_lines(limit) {
+        load.add(line.key_digest, line.in_line, |_| SpanAt::Waits);
+    }
+    for place in other_cooling(limit, reuse, as_of) {
+        load.add(place.key_digest, 1, |at| match at >= place.taken_at {
+            true => SpanAt::Cools,
+            false => SpanAt::Nothing,
+        });
+    }
+    load.finish(limit.max_open)
 }
 
 /// The value at `percent` of the sorted `waits`: the smallest value that at
@@ -146,6 +277,7 @@ fn percentile(waits: &[i64], percent: usize) -> Option<i64> {
 fn wait_of(spans: &[LimitedSpan]) -> WaitView {
     let mut waits: Vec<i64> = spans
         .iter()
+        .filter(|span| span.is_drawn)
         .filter_map(|span| {
             span.claimed_at
                 .map(|at| (at - span.due_at).num_milliseconds())
@@ -165,20 +297,22 @@ pub(crate) fn load_view(read: &LimitLoadRead) -> LoadView {
         return LoadView::Empty;
     };
     let step = (read.as_of - oldest_sent_at) / INSTANTS;
+    let instants: Vec<DateTime<Utc>> = (0..INSTANTS)
+        .map(|index| oldest_sent_at + step * index)
+        .chain([read.as_of])
+        .collect();
     let limits = read
         .limits
         .iter()
-        .map(|limit| {
-            // A reuse time past the range of a time difference never ends.
-            let reuse = TimeDelta::from_std(limit.place_reuse).unwrap_or(TimeDelta::MAX);
-            LimitLoadView {
+        .filter_map(|limit| {
+            let runs = limit.spans.iter().filter(|span| span.is_drawn).count();
+            // A limit with no drawn run has no load over the drawn time.
+            (runs > 0).then(|| LimitLoadView {
                 name: limit.limit_name.clone(),
-                runs: limit.spans.len(),
+                runs,
                 wait: wait_of(&limit.spans),
-                points: (0..=INSTANTS)
-                    .map(|index| point(limit, reuse, oldest_sent_at + step * index))
-                    .collect(),
-            }
+                points: points_of(limit, &instants, read.as_of),
+            })
         })
         .collect();
     LoadView::Newest {
@@ -199,7 +333,7 @@ async fn limit_load(
 ) -> Result<Json<LoadView>, ApiError> {
     QueryValues::parse(raw.as_deref()).refuse_unknown(&[])?;
     let pools = state.open().await?;
-    let read = read_limit_load(pools.main(), StatementLog::Off, WINDOW_RUNS)
+    let read = read_limit_load(pools.main(), StatementLog::Off, LOAD_WINDOW)
         .await
         .map_err(|error| ApiError::from_broker("load of the run limits", &error))?;
     Ok(Json(load_view(&read)))

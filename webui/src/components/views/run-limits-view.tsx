@@ -7,12 +7,12 @@ import { useQuery } from '@tanstack/react-query';
 
 import { Button } from '@/components/ui/button';
 import { Hint } from '@/components/ui/hint';
-import { ErrorState } from '@/components/views/error-state';
 import { KeySheet, LimitKeys, type OpenedKey } from '@/components/views/limit-keys';
 import { IN_LINE, LimitLoadChart, LineSpark } from '@/components/views/limit-load-chart';
 import { RunOpener } from '@/components/views/run-detail-view';
 import type { RunToOpen } from '@/components/views/run-trail';
-import { errorText, Key, ListStates } from '@/components/views/shared';
+import { NoRows, PagedList, ReadPart } from '@/components/views/read-states';
+import { Key } from '@/components/views/shared';
 import { usePages } from '@/hooks/use-pages';
 import { formatDuration, formatMilliseconds, formatTime } from '@/lib/format-duration';
 import { byLine, countWords, keyFilter, keyWords, loadLines, type LoadLines } from '@/lib/limit-load';
@@ -20,7 +20,7 @@ import { LIVE_LIST_REFRESH_MS, whileLive } from '@/lib/refresh-timers';
 import { instantMs } from '@/lib/time-text';
 import { cn } from '@/lib/utils';
 import { getBusiestKeys, getLimitLoad, listRunLimits } from '@/services/api';
-import type { BusiestKeys, LimitLoad, LimitLoadAnswer, RunLimit } from '@/types/api';
+import type { BusyKey, BusiestKeys, LimitLoad, LimitLoadAnswer, RunLimit } from '@/types/api';
 
 const WHEN_FULL_HINT: Record<RunLimit['when_full'], string> = {
   WAIT: 'A run that finds every place held waits in line for a place.',
@@ -96,26 +96,16 @@ function Numbers({ limit, keys, load }: { limit: RunLimit; keys: BusiestKeys | u
 
 function Keys({ limit, onKey }: { limit: RunLimit; onKey: (opened: OpenedKey) => void }): ReactNode {
   const query = useBusiestKeys(limit);
-  if (query.error !== null) {
-    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
-  }
-  if (query.data === undefined) {
-    return <p className="text-sm text-muted-foreground">Loading…</p>;
-  }
-  if (query.data.kind === 'NO_KEY_IN_USE') {
-    return <p className="text-sm text-muted-foreground">no key in use</p>;
-  }
+  const open = ({ key }: BusyKey): void => {
+    const filter = keyFilter(key);
+    if (filter !== null) {
+      onKey({ title: keyWords(key).name, filter });
+    }
+  };
   return (
-    <LimitKeys
-      answer={query.data}
-      keyField={limit.key_field}
-      onKey={({ key }) => {
-        const filter = keyFilter(key);
-        if (filter !== null) {
-          onKey({ title: keyWords(key).name, filter });
-        }
-      }}
-    />
+    <ReadPart query={query}>
+      {answer => (answer.kind === 'NO_KEY_IN_USE' ? <NoRows noun="no key in use" filter={null} /> : <LimitKeys answer={answer} keyField={limit.key_field} onKey={open} />)}
+    </ReadPart>
   );
 }
 
@@ -143,7 +133,7 @@ function LimitDetail({ limit, answer, onOpen }: { limit: RunLimit; answer: Limit
           All runs
         </Button>
         {load !== undefined && window !== null && (
-          <Hint text="The load and the waits are those of its runs among the newest task runs. A workflow run keeps no time of its place, so it is not in them." className="ml-auto text-xs text-muted-foreground">
+          <Hint text="How many of the newest task runs have this limit. The chart draws their time, and p50 and p99 are their waits." className="ml-auto text-xs text-muted-foreground">
             {load.runs.toLocaleString('en-US')} task runs since {formatTime(window.oldest_sent_at)}
           </Hint>
         )}
@@ -152,7 +142,7 @@ function LimitDetail({ limit, answer, onOpen }: { limit: RunLimit; answer: Limit
       {lines !== null && window !== null && <LimitLoadChart lines={lines} windowRuns={window.runs} />}
       {window !== null && load === undefined && (
         <p className="text-xs text-muted-foreground">
-          <Hint text="The load over time counts task runs only. A workflow run keeps no time of its place.">
+          <Hint text="The chart draws the time of task runs. An ended workflow run keeps no time of its place.">
             no task run of this limit among the newest {window.runs.toLocaleString('en-US')}
           </Hint>
         </p>
@@ -180,16 +170,17 @@ function RunLimits({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode 
           <h1 className="text-lg font-semibold">Limits</h1>
           <Key items={[{ ...IN_LINE, style: 'line' }]} />
         </div>
-        <ListStates isLoading={pages.isLoading} error={pages.error} count={limits.length} emptyText="no run limit" hasMore={pages.hasMore} isLoadingMore={pages.isLoadingMore} onLoadMore={pages.loadMore} onRetry={pages.refetch}>
+        <PagedList pages={pages} noun="no run limit">
           <ul className="flex flex-col gap-1" aria-label="Run limits">
             {limits.map(limit => (
               <LimitRow key={limit.name} limit={limit} lines={linesOf.get(limit.name) ?? null} on={limit === shown} onSelect={() => setSelected(limit.name)} />
             ))}
           </ul>
-        </ListStates>
+        </PagedList>
       </div>
       <div className="flex min-w-0 flex-col gap-3">
-        {load.error !== null && <ErrorState message={errorText(load.error)} onRetry={() => void load.refetch()} />}
+        {/* The numbers of a limit are of another read: only the chart waits for this one. */}
+        {load.error !== null && <ReadPart query={load}>{() => null}</ReadPart>}
         {shown !== undefined && <LimitDetail key={shown.name} limit={shown} answer={load.data} onOpen={onOpen} />}
       </div>
     </div>

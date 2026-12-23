@@ -55,7 +55,7 @@ describe('the task runs view', () => {
 
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(screen.getByText('DATABASE_UNAVAILABLE: down')).toBeTruthy();
-    expect(screen.queryByText('No task run matches.')).toBeNull();
+    expect(screen.queryByText('no run')).toBeNull();
   });
 
   it('says a value by its size or its erasure, never by the value', () => {

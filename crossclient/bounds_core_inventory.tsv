@@ -124,6 +124,7 @@ core/src/broker/ops/health.rs	OPEN_RUN_SCAN_MAXIMUM	usize	100_000	no
 core/src/broker/ops/health.rs	PINNED_RANGES_FAILING_COUNT	u32	64	no
 core/src/broker/ops/limit_keys.rs	RANKED_KEYS_MAXIMUM	u32	10_000	no
 core/src/broker/ops/limit_list.rs	COUNTED_KEYS_MAXIMUM	u32	10_000	no
+core/src/broker/ops/limit_load.rs	LIVE_ROWS_MAXIMUM	u32	10_000	no
 core/src/broker/ops/limits.rs	LIMIT_RUNS_CURSOR_LIST_TAG	u8	30	no
 core/src/broker/ops/limits.rs	LIMIT_RUNS_CURSOR_VERSION	u8	1	no
 core/src/broker/ops/list_runs/filter.rs	RUN_LIST_CURSOR_VERSION	u8	1	no
