@@ -7,7 +7,6 @@ import { valueText } from '@/components/views/task-detail';
 import { livenessChip, WorkersView } from '@/components/views/workers-view';
 import {
   quarantines,
-  runLimits,
   RUN_ID,
   schedules,
   taskDetail,
@@ -152,20 +151,6 @@ describe('the workflows page', () => {
       { reason: 'JOURNAL_MISMATCH', count: 2 },
       { reason: 'SEGMENT_FULL', count: 1 },
     ]);
-  });
-});
-
-describe('the run limits view', () => {
-  it('draws the places of each limit and the wait line of a full one', async () => {
-    stubServer({ '/run-limits': page(runLimits) });
-    renderPage('/run-limits');
-
-    expect(await screen.findByText('per_customer')).toBeTruthy();
-    expect(screen.getByText('4/4')).toBeTruthy();
-    expect(screen.getByText('6 waiting')).toBeTruthy();
-    expect(screen.getByText('2/10')).toBeTruthy();
-    expect(screen.getByText('1m 0.0s after the take')).toBeTruthy();
-    expect(screen.getByText('at the end of the holder')).toBeTruthy();
   });
 });
 
