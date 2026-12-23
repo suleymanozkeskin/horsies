@@ -49,7 +49,7 @@ use crate::operations::CallName;
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 use crate::refusal::convert::RefusalOf;
 use crate::worker::executor::protocol::WakeUpPhase;
-use crate::workflow_engine::durable::frontier::DurableContext;
+use crate::workflow_engine::durable::frontier::{DurableContext, StopCheck};
 use crate::workflow_engine::durable::replay::{compute_durable_input_digest, ReplayDecision};
 use crate::workflow_engine::durable::{DeferredCallCause, DurableBodyError, DurableStepKind};
 use crate::workflow_engine::engine_clock::read_clock_and_stored_value_limit_in;
@@ -413,7 +413,9 @@ impl DurableContext {
                     recorded_call_refusal_of(refused, CallName::Send)
                 {
                     let refused = deployment_cause_end(step_seq, StepCallKind::Send, code);
-                    return Err(self.refusal_on_an_active_run(refused).await);
+                    return Err(self
+                        .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
+                        .await);
                 }
                 let recorded = RecordedSend::Refused(RecordedRunRefusal::InputRefused { cause });
                 self.record_without_effect(&step, &recorded).await?;
@@ -453,7 +455,9 @@ impl DurableContext {
                     recorded_call_refusal_of(refused, CallName::Start)
                 {
                     let refused = deployment_cause_end(step_seq, StepCallKind::Start, code);
-                    return Err(self.refusal_on_an_active_run(refused).await);
+                    return Err(self
+                        .refusal_on_an_active_run(refused, StopCheck::BeforeTheCall)
+                        .await);
                 }
                 let recorded = RecordedStart::Refused(RecordedRunRefusal::InputRefused { cause });
                 self.record_without_effect(&step, &recorded).await?;
