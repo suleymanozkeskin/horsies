@@ -1741,7 +1741,7 @@ class SchedulePattern:
 
     @staticmethod
     def cron(expression: str) -> SchedulePattern:
-        """Five-field cron expression, at most 255 bytes."""
+        """Five-field cron (at most 255 bytes)."""
         return SchedulePattern(expression, expression)
 
     def fire_times(

@@ -2049,10 +2049,12 @@ class CrashPoint(Enum):
     """Just after the commit of newly ready graph nodes."""
 
     AFTER_RECORDED_CALL_COMMIT = 'AFTER_RECORDED_CALL_COMMIT'
+    """Just after a call of a durable body on another run (a send, a start, a signal, a command, a read) commits with its record."""
 
     BEFORE_DATABASE_STEP_COMMIT = 'BEFORE_DATABASE_STEP_COMMIT'
 
     AFTER_SEGMENT_COMMIT = 'AFTER_SEGMENT_COMMIT'
+    """Just after a durable run moved to its next segment."""
 
     AFTER_QUARANTINE_COMMIT = 'AFTER_QUARANTINE_COMMIT'
 

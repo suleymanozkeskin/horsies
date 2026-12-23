@@ -70,7 +70,7 @@ _MAX_NOTICE_HANDLERS: Final[int] = 32
 
 @final
 class Database:
-    """The horsies PostgreSQL database (never logged). Defaults: `pool_size` 5; `acquire_timeout` 30 s; `recycle_after`
+    """The horsies PostgreSQL database (never logged). Defaults: `pool_size` 15 (the most connections of the pool of the process); `acquire_timeout` 30 s; `recycle_after`
     30 min; `tcp_user_timeout` 30 s; `log_statements` false. `pooler_session_url`: direct session URL when behind a
     transaction pooler. `log_statements`: log each SQL statement of the client as one INFO record on the `horsies.sql`
     logger.
@@ -970,7 +970,9 @@ class RunFilter:
         workflow: AnyWorkflow | str | None = None,
         state: WorkflowRunStateCode | None = None,
         before: datetime | None = None,
-    ) -> RunFilter: ...
+    ) -> RunFilter:
+        """The workflow runs in `state`, or every one. A run is in a state or it ended: `state` and `end` exclude each other.
+        """
     @overload
     @staticmethod
     def workflow_runs(
@@ -978,7 +980,8 @@ class RunFilter:
         workflow: AnyWorkflow | str | None = None,
         end: RunEndKind | None = None,
         before: datetime | None = None,
-    ) -> RunFilter: ...
+    ) -> RunFilter:
+        """The workflow runs that ended with `end`, or every one."""
     @staticmethod
     def workflow_runs(
         *,
@@ -987,6 +990,10 @@ class RunFilter:
         end: RunEndKind | None = None,
         before: datetime | None = None,
     ) -> RunFilter:
+        """The workflow runs in `state`, or every one. A run is in a state or it ended: `state` and `end` exclude each other.
+
+        The workflow runs that ended with `end`, or every one.
+        """
         if state is not None and end is not None:
             raise HorsiesDefect('RunFilter.workflow_runs', 'the arguments state and end exclude each other: give one of the two')
         scope: wo.ListRunsReqFilterWorkflowRunsScope

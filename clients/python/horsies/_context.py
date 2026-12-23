@@ -830,9 +830,9 @@ class RunEndHookInput[In, T, E]:
     @classmethod
     def for_check(cls, *, input: In, end: ChildOutcome[T, E] | NotCompleted[EndJoinNotMet]) -> RunEndHookInput[In, T, E]:
         """A sample for the `check_inputs` of a graph that a run end hook starts, for example
-        `RunEndHookInput[Order, int, Never].for_check(input=order, end=Completed(2))`: a run with the input `input` that ended with
-        `end`. `run` is a ref with an id of zeros and no workflow name, because the workflow that has the hook names this
-        graph. A sample is no input of a call."""
+        `RunEndHookInput[Order, int, Never].for_check(input=order, end=Completed(2))`. `run` is a ref with an id of zeros and no
+        workflow name. A sample is no input of a call.
+        """
         ended_as = RunEndKind(step_end_kind_of(end, 'RunEndHookInput.for_check').value)
         run = DurableRunRef[In, T, E](WorkflowRunId(UUID(int=0)), None, None, None)
         return RunEndHookInput(run=run, input=input, end=end, end_kind=ended_as)
@@ -889,8 +889,9 @@ class StepEndHookInput[In, T, E]:
         cls, *, input: In, end: StepOutcome[T, E] | NotCompleted[EndJoinNotMet] | NotCompleted[ChildStepReleased]
     ) -> StepEndHookInput[In, T, E]:
         """A sample for the `check_inputs` of a graph that a step end hook starts, for example
-        `StepEndHookInput[Order, int, Never].for_check(input=order, end=Completed(2))`: step 1 of a run, with the input `input`, that
-        ended with `end`. `run` is an id of zeros. A sample is no input of a call."""
+        `StepEndHookInput[Order, int, Never].for_check(input=order, end=Completed(2))`: step 1 of a run with an id of zeros.
+        A sample is no input of a call.
+        """
         ended_as = step_end_kind_of(end, 'StepEndHookInput.for_check')
         return StepEndHookInput(run=WorkflowRunId(UUID(int=0)), step=1, input=input, end=end, end_kind=ended_as)
 

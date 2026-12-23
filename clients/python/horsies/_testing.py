@@ -198,9 +198,8 @@ class TestRuntime:
         """Drops the test schema of the runtime and closes its database connections. `async with runtime:` closes it
         at the end of the block.
 
-        Raises:
-            HorsiesDefect: a fault that the test armed never happened, or another armed fault replaced it before it
-                happened. A test that already failed keeps its own exception: the faults are one line on stderr then.
+        Raises `HorsiesDefect` when a fault that the test armed never happened, or when another armed fault replaced it
+        before it happened. A test that already failed keeps its own exception.
         """
         await self._end(failure=sys.exception())
 
