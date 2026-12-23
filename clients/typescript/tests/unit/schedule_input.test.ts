@@ -159,3 +159,14 @@ describe("a schedule whose target run limit key cannot be made", () => {
     );
   });
 });
+
+describe("the name of a schedule set", () => {
+  for (const size of [0, 256]) {
+    it(`a name of ${String(size)} bytes is one NAME_INVALID`, () => {
+      const checked = check(Definitions({ schedules: ScheduleSet({ name: "s".repeat(size), schedules: [] }) }));
+
+      assert.equal(checked.kind, "ERR", JSON.stringify(checked));
+      assert.deepEqual(checked.kind === "ERR" ? checked.error.problems.map((problem) => problem.code) : [], ["NAME_INVALID"]);
+    });
+  }
+});

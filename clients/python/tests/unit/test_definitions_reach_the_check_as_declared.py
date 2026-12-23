@@ -743,3 +743,20 @@ def test_a_negative_deadline_length_is_one_duration_not_above_zero_at_check_and_
     checked, created = _check_and_create(definitions)
     assert checked == expected
     assert created == expected
+
+
+# --- the schedule set -----------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize('size', [0, 256])
+def test_a_schedule_set_name_outside_its_bound_is_one_name_invalid(size: int) -> None:
+    definitions = horsies.Definitions(schedules=horsies.ScheduleSet('s' * size, ()))
+    for problems in _check_and_create(definitions):
+        assert [code for code, _, _ in problems] == [horsies.CheckProblemCode.NAME_INVALID], problems
+        assert f'has {size} bytes' in problems[0][2], problems
+
+
+def test_definitions_with_no_schedule_set_are_not_an_empty_set() -> None:
+    assert _compiled(horsies.Definitions())['schedule_set'] is None
+    empty = _compiled(horsies.Definitions(schedules=horsies.ScheduleSet('billing', ())))['schedule_set']
+    assert (empty['name'], empty['schedules']) == ('billing', [])

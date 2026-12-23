@@ -3227,3 +3227,18 @@ fn isolated_takes_default_cancel_grace_only_when_not_leave_to_body() {
             .any(|(option, _)| *option == DefaultedOption::CancelGrace)
     );
 }
+
+#[test]
+fn a_schedule_set_name_outside_its_bound_is_one_name_invalid() {
+    for size in [0, 256] {
+        let (at_check, at_create) = refused_at_check_and_create(|| {
+            Definitions::new()
+                .task::<HighQueueTask>()
+                .schedules(ScheduleSet::new("s".repeat(size)))
+        });
+        for problems in [at_check, at_create] {
+            let codes: Vec<CheckProblemCode> = problems.iter().map(|(code, _, _)| *code).collect();
+            assert_eq!(codes, [CheckProblemCode::NameInvalid], "{problems:?}");
+        }
+    }
+}
