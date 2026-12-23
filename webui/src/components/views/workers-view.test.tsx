@@ -78,6 +78,14 @@ describe('the workers page', () => {
     expect(profile?.textContent).toMatch(/\d+ workers?, \d+ of \d+ seats busy$/);
   });
 
+  it('has the workers with trouble first', async () => {
+    const well = { ...live, worker_id: 101, liveness: { kind: 'live' as const }, snapshot: { ...live.snapshot!, children: [], seats: { ...live.snapshot!.seats, down: 0 } } };
+    const drains = { ...well, worker_id: 102, liveness: { kind: 'draining' as const, requested_at: '2026-12-23T10:00:00Z' } };
+    show('/workers', { '/workers': { ...workerFacts, workers: [well, drains] } });
+    const cards = await screen.findAllByRole('listitem', { name: /^Worker \d+$/ });
+    expect(cards.map(card => card.getAttribute('aria-label'))).toEqual(['Worker 102', 'Worker 101']);
+  });
+
   it('has the due work against the free seats of each mode', async () => {
     show('/workers');
     const rows = within(await screen.findByRole('list', { name: 'Due work and free seats by mode' })).getAllByRole('listitem');
