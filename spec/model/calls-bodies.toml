@@ -84,7 +84,7 @@ name = "spawn"
 family = "value"
 languages = ["rust"]
 inputs = [{ name = "name", type = "text" }, { name = "future", type = "a future" }]
-returns = "the handle of the started work, or SpawnRefused (AttemptEnded, TooMuchWork, NoRun)"
+returns = "the handle of the started work, or SpawnRefused (AttemptEnded, TooMuchWork)"
 note = "The work belongs to the attempt: the attempt ends only after it ended, it has the cancel grace after the return of the body, and a cancel and a timeout stop it. Python tracks the asyncio tasks of a body and TypeScript its timers, so they need no call."
 
 [[call]]
