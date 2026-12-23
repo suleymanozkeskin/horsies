@@ -1,14 +1,12 @@
-//! Deliberate business failures and return flow.
-
-use chrono::Utc;
+//! Deliberate business failures, and returns of which some wait for a person.
 
 use crate::settings::resolve_database_settings;
 use crate::store::Store;
 use crate::{simulate, tuning};
 
 use super::{
-    bullet, heading, load_catalog, register_runtime, reserve_order_id, start_order, store_order,
-    ScenarioResult,
+    bullet, heading, is_damaged, load_catalog, register_runtime, reserve_order_id, run_url,
+    start_order, start_return, store_order, ScenarioResult,
 };
 
 pub async fn run() -> ScenarioResult<()> {
@@ -49,27 +47,17 @@ pub async fn run() -> ScenarioResult<()> {
         bullet("no captured orders available for returns; run steady first");
     }
     for (order_id, sku, quantity) in returns {
-        let order_label = order_id.clone();
-        let return_id = format!(
-            "RET-{}",
-            store
-                .next_return_number()
-                .await
-                .map_err(|error| error.to_string())?
-        );
-        store
-            .open_return(&crate::domain::ReturnCase {
-                return_id: return_id.clone(),
-                order_id,
-                sku,
-                quantity,
-                status: "opened".to_owned(),
-                condition: None,
-                created_at: Utc::now(),
-            })
-            .await
-            .map_err(|error| error.to_string())?;
-        bullet(format!("return opened: {return_id} for {order_label}"));
+        let started = start_return(&app, &store, order_id.clone(), sku, quantity).await?;
+        let condition = if is_damaged(&started.return_id) {
+            "damaged: it waits for a person, see decide-returns"
+        } else {
+            "resellable"
+        };
+        bullet(format!(
+            "return {} of {order_id} ({condition})  ->  {}",
+            started.return_id,
+            run_url(&started.run_id)
+        ));
     }
     store.close().await;
     app.close().await;
