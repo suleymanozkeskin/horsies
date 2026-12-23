@@ -1,28 +1,30 @@
-// The arguments of a call that the wire cannot carry: a text that UTF-8 cannot encode, and a count that is no whole
-// number. A call refuses them before it is built, with `InvalidCall` and the field that holds the argument. The core
-// checks the bounds of every other text and count.
+// The arguments of a call that the wire cannot carry: a text that UTF-8 cannot encode, a count that is no whole number,
+// and a time that is no valid `Date`. A call refuses them before it is built, with `InvalidCall` and the field that holds the argument. The core
+// checks the bounds of every other text, count and time.
 
 import type { WireCall } from "../_catalog/wire_common.ts";
 import type { NativeWireReply } from "./bridge.ts";
 import { firstTextNotUtf8 } from "./text_utf8.ts";
 import type { CallName } from "./types.ts";
 
-/** The texts and the counts of a call that a check reads, by the field that a refusal of each has. An absent argument
+/** The texts, the counts and the times of a call that a check reads, by the field that a refusal of each has. An absent argument
  * has nothing to check. */
 export interface CheckedArguments {
   readonly texts?: Readonly<Record<string, string | null | undefined>> | undefined;
   readonly counts?: Readonly<Record<string, number | null | undefined>> | undefined;
+  /** Each time as its microseconds since the Unix epoch (`dateToMicros`). An invalid `Date` has none: `NaN`. */
+  readonly times?: Readonly<Record<string, number | null | undefined>> | undefined;
 }
 
 /** The first argument of a call that the wire cannot carry. */
 export interface RefusedArgument {
-  readonly code: "TEXT_NOT_UTF8" | "COUNT_OUT_OF_RANGE";
+  readonly code: "TEXT_NOT_UTF8" | "COUNT_OUT_OF_RANGE" | "DUE_TIME_OVER_MAXIMUM";
   readonly field: string;
   readonly message: string;
 }
 
-/** The first text that UTF-8 cannot encode, else the first count that is no whole number of the safe range, else
- * `undefined`. Pure. */
+/** The first text that UTF-8 cannot encode, else the first count that is no whole number of the safe range, else the first
+ * time that is no safe number of microseconds, else `undefined`. Pure. */
 export function firstRefusedArgument(args: CheckedArguments): RefusedArgument | undefined {
   const notUtf8 = firstTextNotUtf8(args.texts ?? {});
 
@@ -33,6 +35,12 @@ export function firstRefusedArgument(args: CheckedArguments): RefusedArgument | 
   for (const [field, count] of Object.entries(args.counts ?? {})) {
     if (count !== undefined && count !== null && !Number.isSafeInteger(count)) {
       return { code: "COUNT_OUT_OF_RANGE", field, message: `${field} ${String(count)} is not a whole number of the safe integer range` };
+    }
+  }
+
+  for (const [field, micros] of Object.entries(args.times ?? {})) {
+    if (micros !== undefined && micros !== null && !Number.isSafeInteger(micros)) {
+      return { code: "DUE_TIME_OVER_MAXIMUM", field, message: `${field} names a time that is not a safe number of microseconds` };
     }
   }
 

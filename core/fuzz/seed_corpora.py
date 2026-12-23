@@ -217,7 +217,7 @@ def seed_frames() -> None:
             b"",
         ),
         "init_host": (
-            b'{"kind":"init","protocol":22,"program":{"kind":"host"},"log_level":"info","database":{"database_url":"postgresql://u@h/db","connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","microseconds":30000000},"server_sessions":{"kind":"kept"}}},"process_name":"horsies-child","child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"check":true}},"start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"}}',
+            b'{"kind":"init","protocol":22,"program":{"kind":"host"},"log_level":"info","database":{"database_url":"postgresql://u@h/db","connection":{"tcp_keepalives":{"kind":"on","idle_seconds":30,"interval_seconds":10,"probes":3},"tcp_user_timeout":{"kind":"after","microseconds":30000000},"server_sessions":{"kind":"kept"}}},"process_name":"horsies-child","child_kind":{"kind":"isolated","pool":{"min_size":0,"max_size":1,"check":true}},"start_hook":{"kind":"no_start_hook"},"stored_value_limit_bytes":1048576,"sends_and_starts":"allowed","notice_forwarding":"not_forwarded","ended_spans":{"kind":"no_spans"},"served_app":{"kind":"no_client"}}',
             b"",
         ),
         "run_isolated": (
@@ -238,22 +238,11 @@ def seed_frames() -> None:
         write("parent_frame", f"{name}.bin", frame_bytes(meta, body))
         write("frame_stream", f"parent_{name}.bin", framed_wire(meta, body))
 
-    preload = {
-        "preload_ready": (b'{"kind":"preload_ready","pid":4242}', b""),
-        "child_forked": (b'{"kind":"child_forked","pid":4243}', b""),
-        "fork_failed": (b'{"kind":"fork_failed","reason":"fork: EAGAIN"}', b""),
-        "preload_refused": (b'{"kind":"preload_refused","reason":"threads running: 2"}', b""),
-    }
-    for name, (meta, body) in preload.items():
-        write("preload_frame", f"{name}.bin", frame_bytes(meta, body))
-
     for name, raw in python_frame_vectors().items():
         meta, body = split_wire_frame(raw)
         if name == "PY_STOP":
             write("parent_frame", f"{name.lower()}.bin", frame_bytes(meta, body))
             write("frame_stream", f"{name.lower()}.bin", raw)
-        elif name in {"PY_PRELOAD_READY", "PY_CHILD_FORKED", "PY_FORK_FAILED", "PY_PRELOAD_REFUSED"}:
-            write("preload_frame", f"{name.lower()}.bin", frame_bytes(meta, body))
         elif name == "PY_V1_INIT":
             write("parent_frame", f"{name.lower()}.bin", frame_bytes(meta, body))
             write("frame_stream", f"{name.lower()}.bin", raw)
@@ -530,7 +519,6 @@ def seed_manifests() -> None:
             "claimed_per_worker": {"kind": "NO_LIMIT"},
         },
         "drain_timeout_micros": 1500000,
-        "preload": "NO_PRELOAD",
         "parent_cpu": "SHARED",
     }
     write_text("manifests", "worker_profiles.json", json.dumps({"batch": profile}, separators=(",", ":")))
@@ -598,13 +586,6 @@ def seed_manifests() -> None:
             "command": {
                 "program": "/usr/bin/python3",
                 "args": ["-X", "dev", "-m", "horsies.core.worker.child_main"],
-            },
-            "preload": {
-                "kind": "COMMAND",
-                "command": {
-                    "program": "/usr/bin/python3",
-                    "args": ["-X", "dev", "-m", "horsies.core.worker.preload_main"],
-                },
             },
             "program": {
                 "kind": "PYTHON",

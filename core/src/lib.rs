@@ -176,8 +176,8 @@ pub(crate) use crate::core::task::{
     FencingToken, FencingTokenRefused, TaskAttempt, TaskAttemptRefused,
 };
 
-// The parent-child frame codec, for the Python child program and the
-// preload process: they speak it through `horsies._core`.
+// The parent-child frame codec, for the child programs of the Python and
+// TypeScript clients: they speak it through their native modules.
 pub use crate::worker::executor::protocol as frame_protocol;
 
 // How the core ends the process from its own threads.
@@ -328,13 +328,13 @@ pub(crate) use crate::workflow_engine::durable::{
     decode_recorded_id, decode_recorded_now, encode_recorded_id, encode_recorded_now,
     is_patch_marker_payload, DatabaseStepBodyError, DatabaseStepConfig, DatabaseStepOutcome,
     DatabaseStepRequest, DurableBodyError, DurableBodyResult, DurableChildRequest, DurableHandle,
-    DurablePublishOutcome, DurableRecordSubtype, DurableReplayOp, DurableSleepRequest,
-    DurableStepKind, DurableStepMetadata, DurableStepOutcome, DurableStepState,
-    DurableSuspendReason, DurableSuspendSignal, DurableTaskRequest, DurableTurnOutcome,
-    DurableWakeUpReport, HeldRunNotActive, InlineStepBodyError, InlineStepConfig,
-    InlineStepOutcome, InlineStepRequest, LostInlineRecoveryReport, NewSegmentError,
-    NewSegmentRequest, RecordedStepOutcomeRow, RecordedStepRow, ReplayCursor, ReplayDecision,
-    ReplayMismatch, SegmentLoad, SegmentTransitionOutcome, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
+    DurableRecordSubtype, DurableReplayOp, DurableSleepRequest, DurableStepKind,
+    DurableStepMetadata, DurableStepOutcome, DurableStepState, DurableSuspendReason,
+    DurableSuspendSignal, DurableTaskRequest, DurableTurnOutcome, DurableWakeUpReport,
+    HeldRunNotActive, InlineStepBodyError, InlineStepConfig, InlineStepOutcome, InlineStepRequest,
+    LostInlineRecoveryReport, NewSegmentError, NewSegmentRequest, RecordedStepOutcomeRow,
+    RecordedStepRow, ReplayCursor, ReplayDecision, ReplayMismatch, SegmentLoad,
+    SegmentTransitionOutcome, ERROR_CODE_CANCELLED_BY_WORKFLOW_ENDING,
     ERROR_CODE_STOPPED_BY_WORKFLOW_CODE, ERROR_CODE_VALUE_TOO_LARGE_TO_PUBLISH,
     ERROR_CODE_VALUE_TOO_LARGE_TO_RECORD,
 };

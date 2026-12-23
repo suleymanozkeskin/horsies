@@ -6,11 +6,13 @@ use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
 use crate::broker::{BrokerError, BrokerRefusalCause};
+use crate::catalog::InvalidCallCode;
 use crate::core::config::EnqueueRetention;
 use crate::core::history::identity::key_horizon::{KeyHorizon, SendKey};
 use crate::error_catalog::{
     ErrorEnum, ExceptionCause, ExceptionValue, RecordFieldValue, RecordValue,
 };
+use crate::refusal::TextHasNul;
 use crate::FailureCause;
 
 /// When a task run's deadline applies (`horsies_task_runs.deadline_scope`).
@@ -68,8 +70,34 @@ pub struct SendOnce {
 pub enum SendOnceError {
     #[error("idempotency key must be 1..=255 UTF-8 bytes, got {actual} bytes")]
     KeyLengthOutOfRange { actual: usize },
+    #[error("the idempotency key: {0}")]
+    KeyHasNul(TextHasNul),
     #[error("send-once keep window of {actual} overflows 64-bit microsecond interval")]
     KeepOverflow { actual: u64 },
+}
+
+impl SendOnceError {
+    /// The `InvalidCall` code of the refusal. Pure.
+    pub const fn invalid_call(&self) -> InvalidCallCode {
+        match self {
+            Self::KeyLengthOutOfRange { .. } => InvalidCallCode::TextSizeOutOfRange,
+            Self::KeyHasNul(refused) => refused.invalid_call(),
+            Self::KeepOverflow { .. } => InvalidCallCode::DurationOutOfRange,
+        }
+    }
+}
+
+/// Checks the text of an idempotency key: 1 to 255 bytes, with no NUL
+/// character. Pure.
+///
+/// Errors: [`SendOnceError::KeyLengthOutOfRange`]; [`SendOnceError::KeyHasNul`].
+fn check_key(key: &str) -> Result<(), SendOnceError> {
+    match key.len() {
+        1..=crate::core::value_codec::KEY_TEXT_PLAIN_MAXIMUM => {
+            TextHasNul::check(key).map_err(SendOnceError::KeyHasNul)
+        }
+        actual => Err(SendOnceError::KeyLengthOutOfRange { actual }),
+    }
 }
 
 impl SendOnce {
@@ -81,10 +109,7 @@ impl SendOnce {
     /// `i64::MAX` microseconds is accepted.
     pub fn from_micros(key: impl Into<String>, keep_micros: u64) -> Result<Self, SendOnceError> {
         let key = key.into();
-        let len = key.len();
-        if len == 0 || len > crate::core::value_codec::KEY_TEXT_PLAIN_MAXIMUM {
-            return Err(SendOnceError::KeyLengthOutOfRange { actual: len });
-        }
+        check_key(&key)?;
         if keep_micros > i64::MAX as u64 {
             return Err(SendOnceError::KeepOverflow {
                 actual: keep_micros,
@@ -111,10 +136,7 @@ impl SendOnce {
     /// `expires_at = 'infinity'`).
     pub fn forever(key: impl Into<String>) -> Result<Self, SendOnceError> {
         let key = key.into();
-        let len = key.len();
-        if len == 0 || len > crate::core::value_codec::KEY_TEXT_PLAIN_MAXIMUM {
-            return Err(SendOnceError::KeyLengthOutOfRange { actual: len });
-        }
+        check_key(&key)?;
         Ok(Self {
             key,
             keep_micros: None,

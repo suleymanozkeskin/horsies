@@ -30,7 +30,6 @@ import {
 const TEST_TIMEOUT_MS = 120_000;
 
 const SPAN_APP_URL = pathToFileURL(path.resolve(import.meta.dirname, "../support/span_app.ts")).href;
-const CHILD_HOST_URL = pathToFileURL(path.resolve(import.meta.dirname, "../../horsies/src/engine/child_host.ts")).href;
 
 const LIVE_WAIT_MS = 30_000;
 const POLL_MS = 150;
@@ -42,18 +41,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 const WORKER_SCRIPT = `
 import { createSpanWorkerApp, definitions } from ${JSON.stringify(SPAN_APP_URL)};
-import { serveChildProcess } from ${JSON.stringify(CHILD_HOST_URL)};
 
-
-const rawArgs = process.argv.slice(2);
-if (rawArgs.length === 2 && /^\\d+$/.test(rawArgs[0] ?? "") && /^\\d+$/.test(rawArgs[1] ?? "")) {
-  const code = await serveChildProcess({
-    socketFd: Number.parseInt(rawArgs[0], 10),
-    workerPid: Number.parseInt(rawArgs[1], 10),
-    definitions,
-  });
-  process.exit(code);
-}
 
 const created = createSpanWorkerApp(process.env["HORSIES_E2E_DB_URL"] ?? "", process.env["HORSIES_E2E_OTLP_ENDPOINT"] ?? "");
 if (created.kind !== "OK") {

@@ -221,6 +221,9 @@ pub enum BuiltInCode {
     InlineStepStoppedByWakeUpTimeLimit,
     /// The end of an inline step was not written, because a database call of its wake-up failed.
     InlineStepStoppedByDatabaseFailure,
+    /// The body of a database step went on after a refused call or a failed statement of its transaction, so its writes
+    /// could only roll back.
+    StepTransactionAborted,
     AttemptCrashedItsChildProcess,
     AttemptLostWithSharedChildProcess,
     AttemptLostWhenReusedChildProcessDied,
@@ -800,7 +803,8 @@ impl<D: Task> TaskSpec<D> {
     pub fn cancel_grace(self, grace: Duration) -> TaskSpec<D> {
         unimplemented!("API design crate")
     }
-    /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`.
+    /// What an isolated body does at a stop request. No call: `OnStopRequest::KillAfterGrace`. Isolated execution only:
+    /// `check` refuses it on a shared task (`OnStopRequestOnSharedTask`).
     pub fn on_stop_request(self, on_stop_request: OnStopRequest) -> TaskSpec<D> {
         unimplemented!("API design crate")
     }
@@ -838,6 +842,7 @@ impl<D: BlockingTask> BlockingTaskSpec<D> {
     pub fn cancel_grace(self, grace: Duration) -> BlockingTaskSpec<D> {
         unimplemented!("API design crate")
     }
+    /// Isolated execution only: `check` refuses it on a shared task (`OnStopRequestOnSharedTask`).
     pub fn on_stop_request(self, on_stop_request: OnStopRequest) -> BlockingTaskSpec<D> {
         unimplemented!("API design crate")
     }
@@ -1223,7 +1228,7 @@ impl<D: Graph> GraphSpec<D> {
     pub fn retention(self, retention: Retention) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }
-    /// One more input that `horsies::check` builds the graph from.
+    /// One more input that `horsies::check` builds the graph from: 1 to 100 in all.
     pub fn check_input(self, input: D::Input) -> GraphSpec<D> {
         unimplemented!("API design crate")
     }

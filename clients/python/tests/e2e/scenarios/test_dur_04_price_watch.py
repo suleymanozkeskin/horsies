@@ -176,9 +176,7 @@ async def test_dur_04_recorded_time_ids_values_and_change_waits_survive_a_crash_
         assert isinstance(done_step, horsies.Found) and isinstance(done_step.value.outcome, horsies.Completed), done_step
         feed_steps = [s for s in await inv.steps(app, run) if s.kind is horsies.StepKind.SEND]
         assert len(feed_steps) == 1
-        send_step = await app.step(run, feed_steps[0].number, prog.quote_feed)
-        assert isinstance(send_step, horsies.Found), send_step
-        feed = prog.quote_feed.ref(inv.task_run_id_of_step(send_step.value.facts))
+        feed = prog.quote_feed.ref(inv.task_run_id_of_step(feed_steps[0]))
         feed_end = await app.wait(feed, max_wait=timedelta(0))
         assert feed_end == horsies.Completed(QuotesDone(sku=SKU)), feed_end
         feed_state = await app.state(feed)

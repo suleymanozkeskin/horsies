@@ -32,11 +32,12 @@ use crate::broker::contract_breach::ContractBreach;
 use crate::broker::core_rows::{column, first_row, query_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::registries::{HookTargetSpec, RESERVED_END_REQUEST_SIGNAL};
-use crate::catalog::WorkflowOrigin;
+use crate::catalog::{DeployCode, WorkflowOrigin};
 pub use crate::core::defaults::{GRAPH_JOIN_TREE_MAX_DEPTH, GRAPH_JOIN_TREE_MAX_NODES};
 use crate::core::defaults::{GRAPH_NODE_COUNT_MAXIMUM, LOCK_NS_SHAPE, STORED_VALUE_MAXIMUM};
 use crate::core::history::enqueue::TaskSendDeadline;
 use crate::core::history::identity::uuid7::{try_mint_engine_v8_id, uuid_time_birth_at};
+use crate::core::value_codec::ValueCodecRefusalClass;
 use crate::core::workflow::definition::{MAX_WAKE_UP_PRIORITY, MIN_WAKE_UP_PRIORITY};
 use crate::db::{ParameterType, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::args_merge::{
@@ -53,7 +54,8 @@ use crate::workflow_engine::join_tree::{
     validate_end_join_tree, validate_node_join_tree, StepGuarantee, StepGuarantees,
 };
 pub use crate::workflow_engine::join_tree::{GraphJoinMember, GraphJoinTree};
-use crate::workflow_engine::start::WorkflowStartDeadline;
+use crate::workflow_engine::quarantine::{QuarantineDetail, StepCallKind, UnreadableRecord};
+use crate::workflow_engine::start::ChildRunDeadline;
 
 /// Maximum UTF-8 byte length of a graph node ID.
 pub const GRAPH_NODE_ID_MAX_BYTES: usize = 255;
@@ -387,7 +389,7 @@ pub struct GraphChildNodeSpec {
     /// Run deadline override of the child workflow (`OfVersion` uses the
     /// child version's run deadline).
     #[serde(default)]
-    pub deadline: WorkflowStartDeadline,
+    pub deadline: ChildRunDeadline,
 }
 
 impl GraphChildNodeSpec {
@@ -404,7 +406,7 @@ impl GraphChildNodeSpec {
             when_parent_ends: ChildAtParentEnd::Cancel,
             run_limit_key_field: None,
             limit_key_json: None,
-            deadline: WorkflowStartDeadline::OfVersion,
+            deadline: ChildRunDeadline::OfVersion,
         }
     }
 }
@@ -1156,7 +1158,7 @@ pub fn validate_graph_blueprint(bp: &GraphBlueprint) -> Result<(), Vec<GraphVali
                         });
                     }
                 }
-                if let WorkflowStartDeadline::AfterDue(duration) = spec.deadline {
+                if let ChildRunDeadline::AfterDue(duration) = spec.deadline {
                     if duration.is_zero() || chrono::Duration::from_std(duration).is_err() {
                         problems.push(GraphValidationProblem::InvalidDeadline {
                             step_seq: node.step_seq,
@@ -1492,6 +1494,38 @@ pub(crate) struct StaticInputNotEncoded {
     pub(crate) step_seq: i32,
     pub(crate) node_id: String,
     pub(crate) cause: ArgsMergeError,
+}
+
+impl StaticInputNotEncoded {
+    /// The quarantine of the run: the deployment problem of the node for a
+    /// refusal of the codec, and a value that does not store for every other
+    /// cause (a stored form above the bound of its column). Pure but for the
+    /// log.
+    pub(crate) fn quarantine(&self) -> QuarantineDetail {
+        match &self.cause {
+            ArgsMergeError::Codec(refusal)
+                if refusal.refusal_class()
+                    == ValueCodecRefusalClass::Deploy(DeployCode::ValueCodecRefused) =>
+            {
+                QuarantineDetail::value_refused_by_codec(
+                    self.step_seq,
+                    StepCallKind::GraphNode,
+                    refusal,
+                )
+            }
+            ArgsMergeError::Codec(_)
+            | ArgsMergeError::InvalidCodecHeader { .. }
+            | ArgsMergeError::InvalidPlainJson { .. }
+            | ArgsMergeError::DuplicateField { .. }
+            | ArgsMergeError::ValueBindingNotSucceeded { .. }
+            | ArgsMergeError::MissingOutcome { .. }
+            | ArgsMergeError::InputTooLarge { .. }
+            | ArgsMergeError::MalformedEnvelope { .. } => QuarantineDetail::record_unreadable(
+                UnreadableRecord::ValueToStore,
+                &self.to_string(),
+            ),
+        }
+    }
 }
 
 /// `blueprint` with the static input of every node in the form that its step
@@ -2343,6 +2377,28 @@ mod tests {
         let refused = encode_static_inputs(blueprint("\"no\""), encoding).expect_err("a refusal");
         assert_eq!((refused.step_seq, refused.node_id.as_str()), (2, "child"));
         assert!(matches!(refused.cause, ArgsMergeError::Codec(_)));
+        assert_eq!(
+            refused.quarantine(),
+            QuarantineDetail::StepStartDeploymentProblem {
+                step_seq: 2,
+                call: StepCallKind::GraphNode,
+                deploy_code: DeployCode::ValueCodecRefused,
+            }
+        );
+        let above = StaticInputNotEncoded {
+            cause: ArgsMergeError::InputTooLarge {
+                actual: 2,
+                limit: 1,
+            },
+            ..refused
+        };
+        assert!(matches!(
+            above.quarantine(),
+            QuarantineDetail::RecordUnreadable {
+                record: UnreadableRecord::ValueToStore,
+                ..
+            }
+        ));
     }
 
     #[test]

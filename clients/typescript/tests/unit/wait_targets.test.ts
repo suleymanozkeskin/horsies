@@ -26,11 +26,12 @@ import {
   identifierForm,
   unresolvedTargetReason,
   type SeenCallSites,
+  type TargetCandidate,
   type TargetCandidates,
   type WaitTargetDto,
 } from "../../horsies/src/engine/wait_targets.ts";
 
-const candidate = (name: string) => ({ name, identifierForm: identifierForm(name) });
+const candidate = (name: string): TargetCandidate => ({ name, identifierForm: identifierForm(name), declaration: { kind: "NOT_KNOWN" } });
 
 const CANDIDATES: TargetCandidates = {
   tasks: [candidate("send_email"), candidate("charge_card")],
@@ -87,7 +88,7 @@ describe("the step targets of a durable function", () => {
   it("the reason of an unnamed target says what the call gives: an unlisted name or an expression", () => {
     assert.match(
       unresolvedTargetReason(scanned([call("runStep", "mailer")]), CANDIDATES) ?? "",
-      /^the body calls runStep with `mailer`, and no listed task has that name;/u,
+      /^the body calls runStep with `mailer`, and no listed task is declared under that name;/u,
     );
     assert.match(
       unresolvedTargetReason(scanned([callOf("runChild", { kind: "EXPRESSION" })]), CANDIDATES) ?? "",

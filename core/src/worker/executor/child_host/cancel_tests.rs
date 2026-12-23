@@ -462,6 +462,7 @@ fn context_with_core(task: RegisteredTask, host_core: HostCoreWatch) -> (HostCon
             event_loop: super::EventLoopWatch::RuntimeOnly,
             exit: ProcessExit::Standard,
             host_core,
+            served_app: crate::worker::served_app::ServedApp::NoClient,
         }),
         body_scope: super::BodyScope::NoScope,
         relay: super::relay::ChildRelay::new(writer.clone()),

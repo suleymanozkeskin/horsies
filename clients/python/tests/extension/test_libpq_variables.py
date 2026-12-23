@@ -32,6 +32,6 @@ def test_a_set_libpq_variable_that_the_url_does_not_answer_is_a_refusal_that_nam
         read = app.ops.database_time()
     assert isinstance(read, horsies.NotRead), read
     assert isinstance(read.reason, horsies.DeployError), read
-    assert read.reason.code is horsies.DeployCode.DATABASE_CONNECTION_SETTINGS_UNREADABLE, read
+    assert read.reason.code is horsies.DeployCode.DATABASE_CONNECTION_VARIABLE_REFUSED, read
     assert advice in read.reason.detail
     assert 'secret' not in read.reason.detail

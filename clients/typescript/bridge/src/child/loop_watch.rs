@@ -8,9 +8,10 @@
 //!   `loopHoldWakeUp(workflowRunId)` for code of a wake-up. After it comes
 //!   `loopRelease()`. On Node the culprit method of the package also marks the
 //!   occupant at each continuation after an `await`.
-//! - The package brackets the end path of a returned result with
-//!   `endPathEnter()` and `endPathLeave()`: its time is not charged to the
-//!   block. A user callback inside it (a conversion, a check, a default
+//! - The encode of a returned value counts toward the block: it runs code of
+//!   the program (a getter), and the package opens no span around it.
+//! - `endPathEnter()` and `endPathLeave()` bracket work of the library alone:
+//!   its time is not charged to the block. A user callback inside it (a conversion, a check, a default
 //!   function) is bracketed with `userCodeEnter()` and `userCodeLeave()`: its
 //!   time is charged. A turn while a bracket is open, a leave with no enter,
 //!   and a leave of the other kind are `CLIENT_DEFECT`.
@@ -110,14 +111,14 @@ pub fn loop_turned() -> Envelope<()> {
     with_span("loop_turned", HostLoop::turned)
 }
 
-/// The end path of a returned result starts: its time is not charged to the
-/// block until `endPathLeave`.
+/// Work of the library alone starts on the loop: its time is not charged to
+/// the block until `endPathLeave`.
 #[napi(ts_return_type = "NativeEnvelope<undefined>")]
 pub fn end_path_enter() -> Envelope<()> {
     with_span("end_path_enter", HostLoop::enter_end_path)
 }
 
-/// The end path that `endPathEnter` started ends.
+/// The work that `endPathEnter` started ends.
 #[napi(ts_return_type = "NativeEnvelope<undefined>")]
 pub fn end_path_leave() -> Envelope<()> {
     with_span("end_path_leave", HostLoop::leave_end_path)

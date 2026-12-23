@@ -92,6 +92,23 @@ export async function childRun<T>(
   return refOfDefinition(definition, made, options.what);
 }
 
+/** The ref of the run that the send or the start step `step` of `parent` made, once the step is recorded. The step runs
+ * no definition, so `app.step` refuses it: the list of the steps gives its run. */
+export async function sentRun<T>(
+  app: H.Horsies,
+  parent: invariants.AnyWorkflowRunRef,
+  step: number,
+  definition: AnyRunDefinition<T>,
+  options: { readonly what: string },
+): Promise<T> {
+  const facts = await waitUntil(
+    async () => (await invariants.steps(app, parent)).find((candidate) => candidate.number === step),
+    { bound: STEP_BOUND, what: options.what },
+  );
+
+  return refOfDefinition(definition, invariants.stepHasRun(facts).run, options.what);
+}
+
 export async function waitBodyKeys(
   url: string,
   body: string,

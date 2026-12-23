@@ -106,18 +106,11 @@ export async function endedWithin(
  * worker. `tasksSource` defines `implementations`; the script exports nothing.
  */
 export function workerScriptSource(tasksSource: string, otherSeats = ""): string {
-  const childHostUrl = pathToFileURL(path.join(TS_ROOT, "horsies/src/engine/child_host.ts")).href;
 
   return [
     `import { Definitions, defineTask, Duration, h, Horsies, implement, ok, Retention } from ${JSON.stringify(HORSIES_INDEX_URL)};`,
-    `import { checkChildMode, serveChildProcess } from ${JSON.stringify(childHostUrl)};`,
     tasksSource,
     `const definitions = Definitions({ tasks: implementations });`,
-    `const childMode = checkChildMode();`,
-    `if (childMode.mode === "CHILD" && childMode.socketFd !== undefined && childMode.workerPid !== undefined) {`,
-    `  const code = await serveChildProcess({ socketFd: childMode.socketFd, workerPid: childMode.workerPid, definitions });`,
-    `  process.exit(code);`,
-    `}`,
     `const created = Horsies.create(definitions, {`,
     `  database: { url: process.env.HORSIES_CLI_DB_URL ?? "" },`,
     `  worker: { name: "script-worker", ${otherSeats}sharedAsync: { count: 1, seatsPerProcess: 2, maxDrainTime: Duration.seconds(5) }, beatInterval: Duration.seconds(1), selfStopAfter: Duration.seconds(10) },`,

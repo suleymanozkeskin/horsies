@@ -95,7 +95,7 @@ Rules of a graph:
   A static input that does not fit the input type of its task is refused at `check` (`NODE_INPUT_TYPE_MISMATCH`).
 - Joins: `AllOf(*members)`, `AnyOf(*members)`, `QuorumOf(min, *members)`. A member is a node (needs it to complete), `node.ended()` (any end) or a join.
 - `NodeOutcome[T, E]` is `Completed`, a declared error `E`, `NotCompleted(SystemFailure | FailedOutcomeReturned | Cancelled | DeadlinePassed | NodeSkipped)`, or `NodeNotEnded`.
-- `g.end(output=node, completes_when=join)`: every sink node must be in `completes_when`. If the join cannot hold, horsies asks the running attempts to stop, skips the nodes that did not start, and the run ends `NotCompleted(EndJoinNotMet)`.
+- `g.end(output=node, completes_when=join)`: every sink node must be in `completes_when`. If the join cannot hold, horsies skips the nodes that did not start, the running attempts finish, and then the run ends `NotCompleted(EndJoinNotMet)`.
 - A graph signal takes no reply. A graph cannot wait for the end request.
 
 ## Durable functions

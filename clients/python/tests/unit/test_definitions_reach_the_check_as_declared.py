@@ -440,7 +440,7 @@ def test_a_child_command_part_that_is_not_utf8_is_one_text_not_utf8_at_create_no
     not_utf8 = b'/opt/app-\xff/run.py'.decode('utf-8', 'surrogateescape')
 
     def launch() -> BridgeDict:
-        return {'command': {'program': '/usr/bin/python3', 'args': [not_utf8]}, 'preload': None, 'log_level': 'INFO'}
+        return {'command': {'program': '/usr/bin/python3', 'args': [not_utf8]}, 'log_level': 'INFO'}
 
     monkeypatch.setattr(compile_mod, '_default_child_launch', launch)
     created = horsies.AsyncHorsies.create(

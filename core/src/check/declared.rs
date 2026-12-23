@@ -495,7 +495,11 @@ impl DeclaredWorkflow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DeclaredVersionBody {
     /// A graph version: it has no segments.
-    Graph,
+    Graph {
+        /// The number of its check inputs: 1 to
+        /// [`GRAPH_CHECK_INPUT_MAXIMUM`](crate::check::GRAPH_CHECK_INPUT_MAXIMUM).
+        check_input_count: usize,
+    },
     /// A durable function version.
     DurableFunction {
         /// The most steps of one segment: 1 to `MAX_STEPS_PER_SEGMENT_MAXIMUM`.
@@ -511,7 +515,7 @@ impl DeclaredVersionBody {
     /// The form of the version.
     pub const fn form(&self) -> WorkflowForm {
         match self {
-            Self::Graph => WorkflowForm::Graph,
+            Self::Graph { .. } => WorkflowForm::Graph,
             Self::DurableFunction { .. } => WorkflowForm::DurableFunction,
         }
     }
@@ -622,7 +626,7 @@ impl DeclaredWorkflowVersion {
     /// The runs that the version waits on by reference; none for a graph.
     pub fn observed_definitions(&self) -> &[WaitTarget] {
         match &self.body {
-            DeclaredVersionBody::Graph => &[],
+            DeclaredVersionBody::Graph { .. } => &[],
             DeclaredVersionBody::DurableFunction {
                 observed_definitions,
                 ..
@@ -634,7 +638,7 @@ impl DeclaredWorkflowVersion {
     /// graph.
     pub fn sent_definitions(&self) -> &[WaitTarget] {
         match &self.body {
-            DeclaredVersionBody::Graph => &[],
+            DeclaredVersionBody::Graph { .. } => &[],
             DeclaredVersionBody::DurableFunction {
                 sent_definitions, ..
             } => sent_definitions,
@@ -924,7 +928,9 @@ mod widened_for_tests {
         version: &crate::broker::registries::WorkflowVersionDeclaration,
     ) -> DeclaredWorkflowVersion {
         let body = match &version.body {
-            WorkflowVersionBody::Graph => DeclaredVersionBody::Graph,
+            WorkflowVersionBody::Graph => DeclaredVersionBody::Graph {
+                check_input_count: 1,
+            },
             WorkflowVersionBody::DurableFunction {
                 segment_limit,
                 observed_definitions,

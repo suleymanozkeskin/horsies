@@ -32,10 +32,12 @@ use crate::workflow_engine::change_waiters::{
 use crate::workflow_engine::durable::frontier::LeafNames;
 use crate::workflow_engine::durable::journal_state::StoredChangeAnswer;
 use crate::workflow_engine::durable::recorded_calls::{
-    locate_task_target_in, locate_workflow_target_in, LocatedTaskTarget, LocatedWorkflowTarget,
-    TaskRunTarget, WorkflowRunTarget,
+    locate_workflow_target_in, LocatedWorkflowTarget, WorkflowRunTarget,
 };
 use crate::workflow_engine::durable::waits::answers::delete_member_answers_in_tx;
+use crate::workflow_engine::durable::waits::observe_members::{
+    resolve_observe_member, WaitingStep,
+};
 use crate::workflow_engine::durable::waits::target_runs::OtherRuns;
 use crate::workflow_engine::durable::waits::{
     ArrivalKind, ChangeOfMember, SignalArrival, StoredMember, StoredMembers, StoredWaitKind,
@@ -134,19 +136,19 @@ pub(super) fn run_leaves(leaves: &LeafNames) -> WorkflowRunLeaves {
     }
 }
 
-/// Resolves the signal names and locates any `not_known` target members inside
-/// the open transaction: from `other_runs`, else with a read for each member.
-/// An absent target becomes `StoredMember::AbsentChange` (an immediate recorded
-/// answer, never a refusal). Each signal name is looked up once.
+/// Resolves the signal names and the other-run members inside the open
+/// transaction: from the bulk read of `of`, else with reads for each member. A
+/// member that is refused becomes `StoredMember::AbsentChange`: its answer is
+/// recorded at once. Each signal name is looked up once.
 pub(super) async fn resolve_stored_members(
     tx: &mut Transaction<'_>,
-    log: StatementLog,
+    of: WaitingStep<'_>,
     workflow_id: i32,
     plan: &WaitPlan,
-    other_runs: &OtherRuns,
     deadline: WorkDeadline,
 ) -> Result<StoredMembers, crate::workflow_engine::durable::DurableBodyError> {
     use super::{ChangeOfMemberRequest, WaitMemberRequest};
+    let log = of.log;
     let mut name_ids: HashMap<String, i32> = HashMap::new();
     let mut members = Vec::with_capacity(plan.members.len());
     for member in &plan.members {
@@ -158,12 +160,13 @@ pub(super) async fn resolve_stored_members(
                 resolve_arrival(tx, log, workflow_id, arrival, &mut name_ids, deadline).await?
             }
             WaitMemberRequest::Change(ChangeOfMemberRequest::Observe { watched, after }) => {
-                resolve_observe_member(tx, log, other_runs, *watched, *after, deadline).await?
+                resolve_observe_member(tx, of, watched, *after, deadline).await?
             }
             WaitMemberRequest::Change(ChangeOfMemberRequest::Reply {
                 receiver,
                 dedup_digest,
             }) => {
+                let other_runs = of.other_runs;
                 resolve_reply_member(tx, log, other_runs, *receiver, *dedup_digest, deadline)
                     .await?
             }
@@ -176,7 +179,7 @@ pub(super) async fn resolve_stored_members(
     })
 }
 
-fn change_refusal_of_workflow_absence(
+pub(super) fn change_refusal_of_workflow_absence(
     reason: crate::broker::workflow_reads::WorkflowAbsenceReason,
 ) -> crate::workflow_engine::change_waiters::ChangeMemberRefusal {
     use crate::broker::workflow_reads::WorkflowAbsenceReason;
@@ -190,7 +193,7 @@ fn change_refusal_of_workflow_absence(
     }
 }
 
-fn change_refusal_of_task_absence(
+pub(super) fn change_refusal_of_task_absence(
     reason: crate::core::history::reads::TaskAbsenceReason,
 ) -> crate::workflow_engine::change_waiters::ChangeMemberRefusal {
     use crate::core::history::reads::TaskAbsenceReason;
@@ -220,65 +223,6 @@ async fn place_of_workflow_run(
     match read {
         Some(place) => Ok(place),
         None => locate_workflow_target_in(tx, log, run, deadline).await,
-    }
-}
-
-/// As [`place_of_workflow_run`], for a task run.
-async fn place_of_task_run(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    other_runs: &OtherRuns,
-    run: TaskRunTarget,
-    deadline: WorkDeadline,
-) -> Result<LocatedTaskTarget, crate::workflow_engine::durable::DurableBodyError> {
-    let read = match run {
-        TaskRunTarget::Known(_) => None,
-        TaskRunTarget::NotKnown(id) => other_runs.task_target(id),
-    };
-    match read {
-        Some(place) => Ok(place),
-        None => locate_task_target_in(tx, log, run, deadline).await,
-    }
-}
-
-async fn resolve_observe_member(
-    tx: &mut Transaction<'_>,
-    log: StatementLog,
-    other_runs: &OtherRuns,
-    watched: super::WatchedFactRequest,
-    after: SeenToken,
-    deadline: WorkDeadline,
-) -> Result<StoredMember, crate::workflow_engine::durable::DurableBodyError> {
-    use super::WatchedFactRequest;
-    match watched {
-        WatchedFactRequest::WorkflowRun { run, fact } => {
-            match place_of_workflow_run(tx, log, other_runs, run, deadline).await? {
-                LocatedWorkflowTarget::Located(loc) => Ok(StoredMember::Observe {
-                    watched: WatchedFact::WorkflowRun { run: loc, fact },
-                    after,
-                }),
-                LocatedWorkflowTarget::NotFoundAnywhere(reason) => Ok(StoredMember::AbsentChange {
-                    target_id: watched.target_id(),
-                    fact_code: watched.fact_kind(),
-                    value_name_id: watched.value_name_id(),
-                    reason: change_refusal_of_workflow_absence(reason),
-                }),
-            }
-        }
-        WatchedFactRequest::TaskRun { run, fact } => {
-            match place_of_task_run(tx, log, other_runs, run, deadline).await? {
-                LocatedTaskTarget::Located(loc) => Ok(StoredMember::Observe {
-                    watched: WatchedFact::TaskRun { run: loc, fact },
-                    after,
-                }),
-                LocatedTaskTarget::NotFoundAnywhere(reason) => Ok(StoredMember::AbsentChange {
-                    target_id: watched.target_id(),
-                    fact_code: watched.fact_kind(),
-                    value_name_id: watched.value_name_id(),
-                    reason: change_refusal_of_task_absence(reason),
-                }),
-            }
-        }
     }
 }
 
@@ -891,7 +835,7 @@ pub(super) async fn read_change_member_in_tx(
         }
         StoredMember::Reply(sent) => Ok(Some(read_reply_member(tx, log, *sent, deadline).await?)),
         StoredMember::AbsentChange { reason, .. } => Ok(Some(ChangeMemberRead::Answered(
-            StoredChangeAnswer::Refused(*reason),
+            StoredChangeAnswer::Refused(reason.clone()),
         ))),
         StoredMember::Step { .. } | StoredMember::Signal { .. } => Ok(None),
     }

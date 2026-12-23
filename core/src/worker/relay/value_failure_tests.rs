@@ -667,6 +667,7 @@ fn only_a_property_of_the_value_ends_the_command() {
                 role,
                 root,
                 operation,
+                crash: crate::core::value_codec::CodecCrash::Panicked,
             },
             None,
         ),

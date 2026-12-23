@@ -8,7 +8,6 @@ of the caller decides. Held calls (keyed calls, starts, signals) wait for per-ve
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import LiteralString, Never
@@ -490,7 +489,7 @@ async def test_a_send_in_a_caller_transaction_through_a_handle_that_cannot_reach
 class _DriverThatBreaksWithoutTheServer:
     """A caller connection whose driver fails with an error that is not a database error (no SQLSTATE)."""
 
-    async def execute(self, query: LiteralString, params: Sequence[object], /) -> object:
+    async def execute(self, query: LiteralString, *params: object) -> object:
         _ = (query, params)
         raise RuntimeError('the driver broke before it reached the server')
 
@@ -500,7 +499,7 @@ class _DriverThatBreaksWithoutTheServer:
 async def test_a_driver_error_that_carries_no_server_reply_is_a_defect_that_names_the_cause(db_url: str) -> None:
     async with await _open(db_url) as rt:
         before = await _run_count(db_url)
-        with pytest.raises(horsies.HorsiesDefect, match='CallerDriverFailedOutsideTheServer'):
+        with pytest.raises(horsies.HorsiesDefect, match='the driver broke before it reached the server'):
             _ = await rt.app.transaction(_DriverThatBreaksWithoutTheServer()).send(_double, 1)
         count = await _run_count(db_url)
     assert count == before

@@ -78,9 +78,10 @@ Rules of a definition:
 - Required: `NAME`, the execution word and the timeout (`TaskSpec::new(execution, timeout)`, 1 s to 49.7 days). Defaults: `Queue::DEFAULT`, `Retry::none()` (at most one attempt), retention from `Definitions` (7 days), `cancel_grace` 5 s. A length is whole microseconds.
 - A name is unique in the app. Never change the name or the code of a stored declared error: stored runs keep them.
 - Wire types: the input, output, payload and reply types need `Serialize + DeserializeOwned + Send + Sync + 'static` (the `Value` bound). Values are stored as JSON. A type that does not meet the bound does not compile. A value that serde cannot encode is refused at the call with `InvalidCall`.
+- A run ref is a value too: a field can have the type `TaskRunRef<..>`, `DurableRunRef<..>` or `GraphRunRef<..>`, `EncodedWorkflowRunRef` for a workflow run of either form, or `AnyRunRef` for a run of any kind. A task run ref is stored as `{"id":"tr_...","task_name":"pay"}`, a workflow run ref as `{"id":"wr_...","form":"DURABLE_FUNCTION","workflow_name":"order","workflow_version":3}`, with `"form":"GRAPH"` for a graph run. A fact that a ref made with `of_id` does not know is `null`. A field of one kind refuses the ref of another kind.
 - Change a stored type with care: add a field with `#[serde(default)]`. serde refuses a stored value that lacks a field with no default. It ignores a field that the type does not have, so a renamed field with a default loses the old value with no error. See [Change a Stored Type](/horsies/operations/deploying-code-changes/#change-a-stored-type).
 
-List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`. A send of a task that is not listed compiles and passes `create` and `check`; the core refuses it at send time with the `DeployError` `TASK_NOT_REGISTERED` when no worker registered the task. A definition that another definition uses must be listed (`DEFINITION_REFERENCED_NOT_LISTED`).
+List every task in `Definitions` with `.task::<T>()` or `.blocking_task::<T>()`. A send of a task that is not listed compiles and passes `create` and `check`; the core refuses it at send time with the `DeployError` `TASK_NOT_REGISTERED` when no worker registered the task. A definition that another definition uses must be listed: `check` refuses it otherwise.
 
 ## Execution modes, timeout and cancel grace
 
@@ -104,7 +105,7 @@ A body reads a stop request with `attempt.stop_request()`. `TaskSpec::cancel_gra
 
 No call waits for a stop request, and a request does not interrupt an `.await`. A body that sleeps, for example for the time of a `Retry-After` header, sleeps in short parts and reads the request between them.
 
-A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace`: `check` refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`).
+A `BlockingTaskSpec` with `Execution::Shared` takes no `cancel_grace`: `check` refuses it (`CANCEL_GRACE_ON_BLOCKING_SHARED_TASK`). A task with `Execution::Shared` takes no `on_stop_request` (`ON_STOP_REQUEST_ON_SHARED_TASK`).
 
 horsies does not wait for a task that a body starts with `tokio::spawn`: the attempt ends without it. Await it in the body. For work that goes on after the attempt, send another task with `attempt.app()`.
 
@@ -260,6 +261,7 @@ The first argument of a body is the attempt: `horsies::Attempt` for `async fn`, 
 | `attempt.publish(VALUE, value).await` | Publish a named value that readers see. It gives no outcome. |
 | `attempt.read_published(VALUE).await` | Read the latest value that this run published. |
 | `attempt.stop_request()` | `StopRequestAnswer::StopRequested(requested)` or `StopRequestAnswer::NoStopRequest`. |
+| `attempt.spawn(name, future)` | Start a future as work of the attempt (`async fn` only). Gives a `tokio::task::JoinHandle`, or `Err(SpawnRefused)`. |
 
 A body that sees a stop request returns the `StopRequested` that it got: `Err(requested.into())`. A cancel ends the run `Cancelled`. A drain releases the attempt with no failure and no retry.
 
@@ -298,6 +300,18 @@ impl Task for ImportRows {
     }
 }
 ```
+
+### Work that a body starts
+
+An attempt ends after its body returned and the work that it started ended. Start that work with `attempt.spawn(name, future)`:
+
+- After the return of the body, the work has the `cancel_grace` of the task. Work that still runs then is dropped at its next `await`.
+- A cancel and a timeout stop the work together with the body. The work reads `attempt.stop_request()` too.
+- No later attempt and no successor of the run starts beside the work. Work that does not stop is reported by its name, and the worker replaces the child process.
+- The answer is `Err(SpawnRefused)` when the attempt ended (`AttemptEnded`), when it has 10,000 pieces of work alive (`TooMuchWork`), and when no run holds the attempt (`NoRun`).
+- The test runtime follows the same rules, also for the stand-in of a task.
+
+A plain `tokio::spawn` starts work that belongs to no attempt. horsies does not wait for it and does not stop it.
 
 A task that uses a published value lists it in `.publish(VALUE)` of its spec. Read the latest value with `app.published(&run, PROGRESS)` or wait for a newer one with `app.wait_published(&run, PROGRESS, max_wait)`.
 

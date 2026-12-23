@@ -378,11 +378,13 @@ fn parse_db_step_bodies(
         let callable = req_item(entry, "body")?.unbind();
         let name = match RegisteredName::new(name_str) {
             Ok(name) => name,
-            // The check reports the name (`NAME_INVALID`); the body is not
-            // registered.
-            Err(RegisteredNameRefused::Empty | RegisteredNameRefused::AboveMaximum { .. }) => {
-                continue
-            }
+            // The check reports the name (`NAME_INVALID`,
+            // `NAME_TEXT_INVALID`); the body is not registered.
+            Err(
+                RegisteredNameRefused::Empty
+                | RegisteredNameRefused::AboveMaximum { .. }
+                | RegisteredNameRefused::HasNul(_),
+            ) => continue,
         };
         let body: Arc<dyn DatabaseStepBody> = Arc::new(PyDatabaseStepBody {
             callable,

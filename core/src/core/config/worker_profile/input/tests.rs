@@ -332,7 +332,6 @@ fn the_checked_profile_keeps_every_value() {
             claimed_per_worker: TaskLimitSetting::NoTaskLimit {},
         },
         drain_timeout: Duration::from_secs(120),
-        preload: ChildPreload::NoPreload,
         parent_cpu: ParentCpu::OwnCore,
     };
 
@@ -474,7 +473,6 @@ fn the_json_form_is_the_form_of_the_checked_profile() {
         "pool": {"max_size": {"kind": "pool_size", "connections": 12}},
         "claim": {"per_queue_per_pass": {"kind": "task_limit", "tasks": 2}},
         "drain_timeout": {"secs": 2, "nanos": 500_000_000},
-        "preload": "no_preload",
         "parent_cpu": "OWN_CORE",
     });
     let profile: WorkerProfile =

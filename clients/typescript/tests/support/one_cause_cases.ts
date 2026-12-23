@@ -13,7 +13,6 @@ import {
   ok,
   Queue,
   Retention,
-  Retry,
   Schedule,
   SchedulePattern,
 } from "../../horsies/src/index.ts";
@@ -70,15 +69,7 @@ function program(
   });
 }
 
-/** `Retry.fixed` takes one delay, so a TypeScript policy has one wait; this policy object holds two, as the bundle form
- * allows, so the check sees a count of waits that is neither 1 nor one per retry. */
-function fixedRetryWithTwoWaits(): ReturnType<typeof Retry.fixed> {
-  const oneWait = Retry.fixed({ maxAttempts: 4, delay: Duration.seconds(1), on: ["TASK_TIMEOUT"] });
-
-  return { ...oneWait, _intervals: [Duration.seconds(1), Duration.seconds(2)] } as typeof oneWait;
-}
-
-/** The six declarations of the check package: each is one problem with the code of its cause. */
+/** The five declarations of the check package: each is one problem with the code of its cause. */
 export function oneCauseCases(): readonly OneCauseCase[] {
   const target = taskNamed("occ_live_cron_target");
 
@@ -125,12 +116,6 @@ export function oneCauseCases(): readonly OneCauseCase[] {
       ]),
       code: "QUEUE_NAME_REPEATED",
       subject: "queues",
-    },
-    {
-      label: "a fixed retry with 2 waits and 4 attempts",
-      definitions: program([taskNamed("occ_live_waits", { retry: fixedRetryWithTwoWaits() })]),
-      code: "RETRY_WAIT_COUNT_MISMATCH",
-      subject: "task occ_live_waits",
     },
     {
       label: "a task name with a lone surrogate",

@@ -141,6 +141,7 @@ horsies worker app.ts
 | 3 | The live check did not run for a transient cause. |
 | 5 | Importing the module raised, or the module has no `definitions`. |
 | 64 | The command line is wrong. |
+| 70 | An error stopped the check. The stack and `CHECK_CRASHED: <error>` are on stderr. |
 
 | `horsies worker` exit code | Meaning |
 |----------------------------|---------|
@@ -152,6 +153,7 @@ horsies worker app.ts
 | 5 | The worker stopped itself because its liveness check failed. |
 | 6 | Importing the module raised. |
 | 64 | The command line is wrong. |
+| 70 | A defect ended the worker. The same command may succeed later. |
 
 A refusal of a worker is written to stderr with its code:
 

@@ -1,4 +1,4 @@
-//! The fit of the worker's profile at boot: two logs that refuse nothing.
+//! The fit of the worker's profile at boot: three logs that refuse nothing.
 //! The worker starts in every case; a deployment can move between machine
 //! sizes and servers.
 //!
@@ -11,7 +11,11 @@
 //!   usable slots of the server. Nothing is read through a transaction
 //!   pooler.
 //!
-//! The worker builder calls them in this order.
+//! - Isolated retries, before the database start: the tasks whose retry can
+//!   need an isolated child, when the profile starts none. Another worker can
+//!   have one, so the worker starts, and the log says what waits.
+//!
+//! The worker builder calls them.
 
 #![deny(
     clippy::too_many_lines,
@@ -23,9 +27,12 @@
 )]
 
 use crate::broker::core_rows::StatementLog;
-use crate::core::config::worker_profile::SelectedProfile;
+use crate::broker::registries::{ExecutionMode, TaskDeclaration};
+use crate::catalog::BuiltInCode;
+use crate::core::config::worker_profile::{quoted_profile_name, SelectedProfile};
 use crate::core::config::PostgresConfig;
 use crate::db::CorePool;
+use crate::worker::config::ServedQueues;
 use crate::worker::connection_fit::{
     boot_connection_fit_on, boot_connection_log, log_boot_connection_fit, BootConnectionLog,
     WorkerWorkloadKind,
@@ -33,6 +40,18 @@ use crate::worker::connection_fit::{
 use crate::worker::memory_fit::{
     boot_memory_log, log_boot_memory_fit, read_boot_memory_fit, BootMemoryLog,
 };
+use crate::worker::retry::{stored_retry_of, StoredRetry};
+
+/// The codes of an attempt on a shared seat whose retry runs in an isolated
+/// child only: the attempt, or a neighbour of it, harmed the shared child
+/// ([`crate::core::lifecycle::attempt::decide_solo_probation`]).
+const ISOLATED_RETRY_CODES: [BuiltInCode; 3] = [
+    BuiltInCode::TaskStuck,
+    BuiltInCode::TaskBlockedEventLoop,
+    BuiltInCode::AttemptLostWithSharedChildProcess,
+];
+/// How many task names the log line lists.
+const TASK_NAMES_LISTED: usize = 3;
 
 #[cfg(test)]
 mod tests;
@@ -44,6 +63,64 @@ pub(crate) fn log_memory_fit_at_boot(selected: &SelectedProfile) -> Vec<BootMemo
     let records = boot_memory_log(&selected.name, &read_boot_memory_fit(&selected.profile));
     log_boot_memory_fit(&records);
     records
+}
+
+/// The names of the shared tasks on a queue of `served` whose retry policy
+/// names a code of [`ISOLATED_RETRY_CODES`]. Pure.
+fn tasks_with_isolated_retries<'a>(
+    served: &ServedQueues,
+    tasks: &'a [TaskDeclaration],
+) -> Vec<&'a str> {
+    let is_served = |name: &str| served.queues().iter().any(|queue| queue.name() == name);
+    tasks
+        .iter()
+        .filter(|task| match (task.queue_name(), task.execution_mode()) {
+            (Some(queue), Some(ExecutionMode::SharedAsync | ExecutionMode::SharedThread)) => {
+                is_served(queue)
+            }
+            (_, Some(ExecutionMode::Isolated) | None)
+            | (None, Some(ExecutionMode::SharedAsync | ExecutionMode::SharedThread)) => false,
+        })
+        .filter(|task| match stored_retry_of(&task.options.encoded) {
+            StoredRetry::Policy(rule) => ISOLATED_RETRY_CODES
+                .iter()
+                .any(|code| rule.names_code(code.as_str())),
+            StoredRetry::NoPolicy | StoredRetry::Invalid { .. } => false,
+        })
+        .map(|task| task.name.as_str())
+        .collect()
+}
+
+/// Logs a warning when `selected` starts no isolated child and a task that it
+/// serves can need one for a retry: that retry waits, with no end when no
+/// other worker has isolated children. Never refuses. Returns the line that
+/// it logged.
+pub(crate) fn log_isolated_retries_at_boot(
+    selected: &SelectedProfile,
+    served: &ServedQueues,
+    tasks: &[TaskDeclaration],
+) -> Option<String> {
+    if selected.profile.isolated.child_count() > 0 {
+        return None;
+    }
+    let names = tasks_with_isolated_retries(served, tasks);
+    if names.is_empty() {
+        return None;
+    }
+    let listed = names[..names.len().min(TASK_NAMES_LISTED)].join(", ");
+    let more = match names.len().saturating_sub(TASK_NAMES_LISTED) {
+        0 => String::new(),
+        more => format!(" and {more} more"),
+    };
+    let codes = ISOLATED_RETRY_CODES.map(BuiltInCode::as_str).join(", ");
+    let line = format!(
+        "Worker profile {}: no isolated child process. The retry of an attempt that ended with \
+         one of {codes} runs in an isolated child process only: it waits until a worker with \
+         isolated child processes serves its queue. Tasks with such a retry: {listed}{more}",
+        quoted_profile_name(&selected.name)
+    );
+    tracing::warn!("{line}");
+    Some(line)
 }
 
 /// Reads the server connection limit on `main`, the main pool of the

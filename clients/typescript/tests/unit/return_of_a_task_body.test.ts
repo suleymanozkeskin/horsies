@@ -108,11 +108,20 @@ describe("the return of a task body", () => {
     assert.deepEqual(answer, { kind: "STOP_REQUESTED" });
   });
 
-  test("is no return when the body throws", async () => {
-    const { answer, events } = await played(gives("ENTERED"), () => Promise.reject(new Error("planned")));
+  test("is no return when the body throws, and the stack with the causes is in the log", async (t) => {
+    const written = t.mock.method(process.stderr, "write", () => true);
+    const failure = new Error("planned", { cause: new RangeError("the cause of it") });
+    const { answer, events } = await played(gives("ENTERED"), () => Promise.reject(failure));
+    const lines = written.mock.calls.map((call) => String(call.arguments[0]));
 
+    written.mock.restore();
     assert.deepEqual(events, []);
     assert.deepEqual(answer, { kind: "UNHANDLED", message: "Error: planned" });
+    assert.equal(lines.length, 1, lines.join(""));
+    assert.match(lines[0] ?? "", /^horsies: the body of the task "returns_a_value" \(task run tr_[\w-]+, attempt 1\) threw /u);
+    assert.match(lines[0] ?? "", /Error: planned/u);
+    assert.match(lines[0] ?? "", /return_of_a_task_body\.test\.ts/u);
+    assert.match(lines[0] ?? "", /RangeError: the cause of it/u);
   });
 
   test("ends the attempt with the defect of a question that failed", async () => {

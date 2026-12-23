@@ -256,7 +256,7 @@ describe("each distinct queue, run limit and signal declaration is listed once",
 });
 
 describe("the waits of a fixed retry policy", () => {
-  it("a policy of 4 attempts with 2 waits is RETRY_WAIT_COUNT_MISMATCH", () => {
+  it("a policy object with 2 waits for 4 attempts meets the guard of the core", () => {
     // `Retry.fixed` takes one delay, so a TypeScript policy always has one wait; this policy object holds two, as the
     // bundle form allows, to show that the waits reach the check as given.
     const oneWait = Retry.fixed({ maxAttempts: 4, delay: Duration.seconds(1), on: ["TASK_TIMEOUT"] });

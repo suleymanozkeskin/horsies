@@ -15,7 +15,8 @@ names, and it has the retention of the root run of its tree.
 ## Define a Child
 
 A child is an ordinary definition with its own `NAME`, `VERSION` and associated types. List it in `Definitions`
-along with its parent. A parent whose child is not listed fails the check (`DEFINITION_REFERENCED_NOT_LISTED`).
+along with its parent. A parent whose child is not listed fails the check (`STEP_CALL_NOT_IN_DEFINITIONS`, or
+`NODE_DEFINITION_NOT_IN_DEFINITIONS` for a graph node).
 
 <!-- rust-check: skip partial -- CountItems and CountInput are illustrative definitions -->
 ```rust
@@ -53,7 +54,7 @@ impl Graph for ProcessBatch {
 ## Run a Child from a Durable Function
 
 - `ctx.run_child(ProcessBatch::call(input)).await` starts the child and waits for its end. It gives `ChildOutcome<R>`: `Ok(value)` or an error that names why the child did not complete. Nesting depth is at most 32; the child step at depth 33 fails at once with `CHILD_DEPTH_LIMIT_REACHED`.
-- `ctx.start_child(call, ChildAtParentEnd::Cancel).await` starts the child with no wait and gives a `ChildPending`: a `Pending` for `wait_first`, `wait_all` and `stop_steps`, with `run` as the child's typed run ref. Signal the child with `ctx.signal(&pending.run, SIGNAL.with(payload)).await`; a signal sent to the parent is never routed to the child. `ChildAtParentEnd::KeepRunning` lets a running child outlive the parent.
+- `ctx.start_child(call, ChildAtParentEnd::Cancel).await` starts the child with no wait and gives a `ChildPending`: a `Pending` for `wait_first`, `wait_all` and `stop_steps`, with `run` as the child's typed run ref. Signal the child with `ctx.signal(&pending.run, SIGNAL.with(payload)).await`; a signal sent to the parent is never routed to the child. `ChildAtParentEnd::KeepRunning` lets a running child outlive the parent. A full run limit that refuses, or the nesting depth, can refuse a child at its start: the child has no run, and only a wait on the `ChildPending` tells it.
 - `ctx.stop_steps((pending,)).await` asks an open child or step to stop.
 - A child can be a graph or a durable function. A graph child adds `EndJoinNotMet` to its `NotCompleted` reasons when its end join did not hold (`GraphChildEndReason`).
 

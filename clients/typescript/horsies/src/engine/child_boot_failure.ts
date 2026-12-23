@@ -6,7 +6,7 @@
 import { writeSync } from "node:fs";
 import { inspect } from "node:util";
 
-import { thrownFacts } from "../native/call/thrown-facts.ts";
+import { thrownFacts } from "../thrown-facts.ts";
 import { getAddon, unwrapSync } from "./bridge.ts";
 import type { ChildProcessState } from "./child_process_state.ts";
 import type { ThrownValue } from "./detached_failures.ts";

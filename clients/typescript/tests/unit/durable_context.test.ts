@@ -231,8 +231,8 @@ describe("recorded writes", () => {
 });
 
 describe("calls that give no outcome", () => {
-  it("a second reply to one signal is a defect, not an outcome", async () => {
-    const ctx = contextAnswering({ answer: { kind: "already_replied", replied_at_micros: ENDED_AT_MICROS } });
+  it("a reply gives nothing back", async () => {
+    const ctx = contextAnswering({ answer: {} });
 
     const received = wire({
       kind: "SIGNAL_RECEIVED",
@@ -245,7 +245,7 @@ describe("calls that give no outcome", () => {
       _replySchema: h.string(),
     });
 
-    await assert.rejects(ctx.reply(received, wire("ok")), HorsiesDefect);
+    assert.equal(await ctx.reply(received, wire("ok")), undefined);
   });
 
   it("a published value that the core refuses as too large is a defect, not an outcome", async () => {

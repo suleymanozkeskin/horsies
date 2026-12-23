@@ -202,19 +202,25 @@ describe("the token of a published value that a wait of a durable function saw",
       const next = scriptedContext("watcher", publishedFact(kind, 6));
       const again = answerFields(await next.ctx.waitFirst([ChangeOf.published(ref, STAGE, parsed.value)], BOUND));
 
-      assert.deepEqual(afterOnWire(next.calls), { kind: "publish_count", count: 3 });
+      assert.deepEqual(afterOnWire(next.calls), { kind: "token", token: text });
       assert.equal(again["skipped"], 2);
     });
   }
 
-  test("a token of another run answers TOKEN_OF_ANOTHER_RUN and asks the core for no position", async () => {
+  test("a token of another run goes to the core as it is, and its refusal answers TOKEN_OF_ANOTHER_RUN with the cause", async () => {
     const other = settle.ref(makeWorkflowRunIdFromUuid(OTHER_RUN_UUID));
     const seen = await answerOf(ChangeOf.published(other, STAGE), publishedFact("workflow_published", 3));
-    const crossed = scriptedContext("watcher", publishedFact("workflow_published", 1));
-    const answer = answerFields(await crossed.ctx.waitFirst([ChangeOf.published(flowRun, STAGE, seen["token"] as ChangeToken)], BOUND));
+    const token = seen["token"] as ChangeToken;
+    const refused: ScriptedAnswer = () => ({ kind: "changed", member: 0, answer: { kind: "refused", refusal: { kind: "token_of_another_run", cause: "ANOTHER_RUN" } } });
+    const crossed = scriptedContext("watcher", refused);
+    const answer = answerFields(await crossed.ctx.waitFirst([ChangeOf.published(flowRun, STAGE, token)], BOUND));
 
-    assert.deepEqual(afterOnWire(crossed.calls), { kind: "not_seen_yet" });
+    assert.deepEqual(afterOnWire(crossed.calls), { kind: "token", token: token.toText() });
     assert.equal(answer["kind"], "NOT_READ", JSON.stringify(answer));
-    assert.equal((answer["reason"] as WireFields)["kind"], "TOKEN_OF_ANOTHER_RUN");
+
+    // SAFETY: `NOT_READ` carries its reason as an object.
+    const reason = answer["reason"] as WireFields;
+
+    assert.deepEqual([reason["kind"], reason["detail"]], ["TOKEN_OF_ANOTHER_RUN", "the change token belongs to another run"]);
   });
 });

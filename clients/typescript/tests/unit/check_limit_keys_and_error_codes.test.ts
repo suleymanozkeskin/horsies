@@ -1,5 +1,5 @@
 // Two mistakes of a definition that its schemas show: the key field of a run limit that the input does not have
-// (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`), and two different errors of one definition with one code (`ERROR_CODE_REPEATED`).
+// (`RUN_LIMIT_KEY_OF_ANOTHER_INPUT`), an error whose data has the member `kind` (`ERROR_DATA_MEMBER_RESERVED`), and two different errors of one definition with one code (`ERROR_CODE_REPEATED`).
 // The problems of the client need no addon. The cases on `check` need the addon of this tree
 // (HORSIES_NATIVE_ADDON_PATH). No database is opened.
 
@@ -103,6 +103,35 @@ describe("the key field of a run limit", () => {
     assert.deepEqual(problems.map((problem) => [problem.code, problem.subject]), [
       ["RUN_LIMIT_KEY_OF_ANOTHER_INPUT", { kind: "WORKFLOW_VERSION", name: "keyed_flow", version: 1 }],
       ["RUN_LIMIT_KEY_OF_ANOTHER_INPUT", { kind: "WORKFLOW_VERSION", name: "keyed_graph", version: 1 }],
+    ]);
+  });
+});
+
+describe("an error whose data has the member `kind`", () => {
+  const Labelled = defineError("LABELLED", h.object({ kind: h.string(), reason: h.string() }));
+  const LabelledForm = defineError("LABELLED_FORM", unionSchema([Free, h.object({ kind: h.string() })]));
+  const Plain = defineError("PLAIN", h.object({ reason: h.string(), inner: h.object({ kind: h.string() }) }));
+
+  it("is ERROR_DATA_MEMBER_RESERVED once: the member would replace the code of the error", () => {
+    const task = defineTask({ name: "labels", ...BASE, input: h.none(), errors: [Labelled, Plain] });
+    const later = defineTask({ name: "labels_later", ...BASE, input: h.none(), errors: [Labelled] });
+    const step = defineDatabaseStepTask({ name: "labels_in_a_step", input: h.none(), output: h.int(), timeout: Duration.seconds(5), errors: [LabelledForm] });
+
+    const problems = hostProblems(
+      Definitions({ tasks: [implement(task, async () => ok(1)), implement(later, async () => ok(1)), implement(step, async () => ok(1))] }),
+    );
+
+    assert.deepEqual(problems.map((problem) => [problem.code, problem.subject]), [
+      ["ERROR_DATA_MEMBER_RESERVED", { kind: "TASK", name: "labels" }],
+      ["ERROR_DATA_MEMBER_RESERVED", { kind: "TASK", name: "labels_in_a_step" }],
+    ]);
+    assert.match(problems[0]?.detail ?? "", /error LABELLED .*member `kind`/u);
+  });
+
+  it("is judged for a durable function too", () => {
+    const flow = defineDurableFunction({ name: "labels_flow", version: 2, input: h.none(), output: h.int(), execution: "SHARED_ASYNC", deadline: null, errors: [Labelled] });
+    assert.deepEqual(hostProblems(Definitions({ workflows: [implement(flow, async () => ok(1))] })).map((problem) => [problem.code, problem.subject]), [
+      ["ERROR_DATA_MEMBER_RESERVED", { kind: "WORKFLOW_VERSION", name: "labels_flow", version: 2 }],
     ]);
   });
 });

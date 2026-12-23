@@ -307,7 +307,9 @@ def test_the_exit_statuses_of_the_check_command_are_the_closed_set_of_the_core()
         cli_mod.EXIT_TRANSIENT,
         cli_mod.EXIT_IMPORT_ERROR,
         cli_mod.EXIT_USAGE_INVALID,
-    ] == [0, 1, 2, 3, 5, 64]
+        cli_mod.EXIT_CHECK_CRASHED,
+    ] == [0, 1, 2, 3, 5, 64, 70]
+    assert cli_mod.EXIT_CHECK_CRASHED == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.WORKER_DEFECT]
     assert cli_mod.EXIT_USAGE_INVALID == WORKER_EXIT_CODE_NUMBERS[WorkerExitCode.USAGE_INVALID]
     assert [_core.check_exit_code_named(name) for name in ('PASSED', 'FINDINGS', 'PROBLEMS', 'TRANSIENT')] == [0, 1, 2, 3]
     with pytest.raises(ValueError, match='unknown check exit code'):

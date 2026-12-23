@@ -31,8 +31,8 @@ All names import from the top level: `from horsies import ...`. Importing starts
    or it may have happened (`MaybeSent`, ...: the reply was lost). A `Maybe...` is repaired, never repeated blind.
 3. A task and a durable body return `Ok(value)`, `Err(declared_error)`, or a failed outcome of a call. A declared error is a class that extends `horsies.Error` with a `code=`.
 4. A reason says what to do next. `reason.code` is a closed enum. `reason.retry` says what must change before a second try works.
-5. A body that never looks at a failed outcome ends as failed. A body looks at an outcome with a class pattern or `isinstance` that matches it, by returning it, or with `horsies.ignore(outcome)`.
-   `case _:` and `case other:` do not count. `horsies.ignore(outcome)` is the one deliberate discard.
+5. A body that never looks at a failed outcome ends as failed. A body looks at an outcome with a class pattern or `isinstance` that matches it, by a read of one of its fields (`outcome.reason`), by returning it, or with `horsies.ignore(outcome)`.
+   `case _:` and `case other:` do not count, and neither does a text of the outcome (a log line) or a comparison. `horsies.ignore(outcome)` is the one deliberate discard.
 6. The same `Definitions` object builds the sender and the worker. `horsies check` validates it with no database.
 
 ## A first program

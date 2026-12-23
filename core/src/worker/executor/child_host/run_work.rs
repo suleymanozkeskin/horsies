@@ -328,11 +328,10 @@ where
     F: Future + Send + 'static,
     F::Output: Send + 'static,
 {
-    let scope = RUN_SCOPE
-        .try_with(RunScope::clone)
-        .map_err(|_| RunSpawnRefused::NotInARun)?;
-    let id = scope.register(name)?;
-    Ok(scope.spawn_registered(id, name, future))
+    match current_run() {
+        Ok(run) => run.spawn(name, future),
+        Err(RunHandleRefused::NotInAnAsyncRun) => Err(RunSpawnRefused::NotInARun),
+    }
 }
 
 /// Why [`run_cancel_signal`] gave no signal.
@@ -2028,6 +2027,21 @@ pub fn current_run() -> Result<RunHandle, RunHandleRefused> {
 }
 
 impl RunHandle {
+    /// Start `future` as work of the run, named `name` in reports, from any
+    /// task of the process: as [`spawn_in_run`], which takes the run of its
+    /// caller.
+    ///
+    /// Errors: [`RunSpawnRefused::RunEnded`] and
+    /// [`RunSpawnRefused::TooMuchWork`]; nothing was started then.
+    pub fn spawn<F>(&self, name: &str, future: F) -> Result<JoinHandle<F::Output>, RunSpawnRefused>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        let id = self.scope.register(name)?;
+        Ok(self.scope.spawn_registered(id, name, future))
+    }
+
     /// The latch of the end path of the run ([`enter_end_path`]), for a host
     /// that runs the end path outside the Rust runtime.
     pub fn enter_end_path(&self) -> EndPathEntry {

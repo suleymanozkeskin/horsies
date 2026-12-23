@@ -82,7 +82,6 @@ async fn a_loop_that_panics_stops_the_worker_with_that_loop_named() {
             | WorkerError::CoverageGateBusy { .. }
             | WorkerError::PlacementRefused(_)
             | WorkerError::SpawnerStart(_)
-            | WorkerError::PreloadRefused { .. }
             | WorkerError::ChildHookFailed
             | WorkerError::ChildrenStartFailed(_)
             | WorkerError::PoolFailed(_)

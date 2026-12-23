@@ -1,11 +1,9 @@
-"""Unit tests for CLI, ASGI web shell, logging, telemetry, worker/preload glue, and caller_tx driver adapters."""
+"""Unit tests for CLI, ASGI web shell, logging, telemetry, worker glue, and caller_tx driver adapters."""
 
 from __future__ import annotations
 
-import array
 import logging
 import signal
-import socket
 import sys
 import types
 import uuid
@@ -66,7 +64,7 @@ from horsies.core import cli as cli_mod
 from horsies.core import logging as log_mod
 from horsies.core import telemetry as tel_mod
 from horsies.core import web as web_mod
-from horsies.core.worker import child_main, load_app_object, preload_main
+from horsies.core.worker import child_main, load_app_object
 from horsies.core.worker.arguments import BadArguments, ProcessArguments, parse_process_arguments
 
 
@@ -496,7 +494,7 @@ def test_telemetry_producer_metrics_records_counters_and_histograms(monkeypatch:
     assert recorded_hists[1][0] == cat_pm.WORKFLOW_START_DURATION_NAME
 
 
-# --- Worker loader, child_main, and preload_main tests
+# --- Worker loader and child_main tests
 
 
 @pytest.mark.parametrize(
@@ -540,13 +538,13 @@ def test_worker_load_app_object_rejects_empty_and_missing() -> None:
         pytest.param(['4', '0'], 'env:app', None, id='zero_worker_pid'),
     ],
 )
-def test_child_main_and_preload_main_arg_parsing(
+def test_child_main_arg_parsing(
     monkeypatch: pytest.MonkeyPatch,
     argv: list[str],
     env_locator: str | None,
     expected: tuple[str | None, int, int] | None,
 ) -> None:
-    """`parse_process_arguments` validates fd, pid, and app locator for the child and the preload parent."""
+    """`parse_process_arguments` validates fd, pid, and app locator of a child."""
     if env_locator is None:
         monkeypatch.delenv('HORSIES_APP_LOCATOR', raising=False)
     else:
@@ -574,49 +572,18 @@ def test_child_main_signal_handlers_and_extract_app_parts() -> None:
 
     created = AsyncHorsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'))
     assert isinstance(created, Ok)
-    defs, worker, codec, handlers, log_format = child_main.extract_app_parts(created.value)
-    assert defs is not None and worker is None and codec is None and handlers == [] and log_format == 'TEXT'
+    defs, worker, codec, handlers, core_client = child_main.extract_app_parts(created.value)
+    assert defs is not None and worker is None and codec is None and handlers == [] and core_client.log_format() == 'TEXT'
 
     json_logs = horsies.Telemetry(logs=horsies.LogFormat.JSON)
     json_async = AsyncHorsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'), telemetry=json_logs)
     json_blocking = horsies.Horsies.create(_sample_defs(), database=Database(url='postgresql://postgres@127.0.0.1:55433/db'), telemetry=json_logs)
     assert isinstance(json_async, Ok) and isinstance(json_blocking, Ok)
     for app in (json_async.value, json_blocking.value):
-        assert child_main.extract_app_parts(app)[4] == 'JSON'
+        assert child_main.extract_app_parts(app)[4].log_format() == 'JSON'
 
     with pytest.raises(HorsiesDefect, match='AsyncHorsies or Horsies'):
         child_main.extract_app_parts(object())
-
-
-def test_preload_main_scm_rights_recv_spawn_request() -> None:
-    """`preload_main._recv_spawn_request` receives a passed FD via SCM_RIGHTS, handles EOF, and rejects bad byte."""
-    s_parent, s_child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-    pipe_r, pipe_w = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
-        fd_arr = array.array('i', [pipe_r.fileno()])
-        s_parent.sendmsg([b'\x53'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fd_arr)])
-        # SAFETY: the test pins the private `_recv_spawn_request`; no public name reaches it
-        got_fd = preload_main._recv_spawn_request(s_child, 0x53)  # pyright: ignore[reportPrivateUsage]
-        assert isinstance(got_fd, preload_main.SpawnRequest) and got_fd.child_fd >= 0
-        import os
-
-        os.close(got_fd.child_fd)
-
-        # Wrong marker byte answers `BadParentFrame`.
-        s_parent.sendmsg([b'\x99'], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fd_arr)])
-        # SAFETY: the test pins the private `_recv_spawn_request`; no public name reaches it
-        bad = preload_main._recv_spawn_request(s_child, 0x53)  # pyright: ignore[reportPrivateUsage]
-        assert isinstance(bad, preload_main.BadParentFrame) and 'unexpected spawn request byte' in bad.cause
-
-        # Closed peer answers `ParentClosed` (EOF).
-        s_parent.close()
-        # SAFETY: the test pins the private `_recv_spawn_request`; no public name reaches it
-        assert isinstance(preload_main._recv_spawn_request(s_child, 0x53), preload_main.ParentClosed)  # pyright: ignore[reportPrivateUsage]
-    finally:
-        s_parent.close()
-        s_child.close()
-        pipe_r.close()
-        pipe_w.close()
 
 
 # --- caller_tx driver adapter unit tests

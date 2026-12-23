@@ -23,8 +23,9 @@ pub mod wire;
 
 pub use crate::test_runtime::{
     AsyncStandIn, AttemptView, BlockingStandIn, ClockError, CrashPoint, CreateTestRuntime,
-    DatabaseStepStandIn, RunUntilIdleError, StandInFailure, StandInRefused, StandInResult,
-    StepError, StepFailure, TestClock, TestRuntime, TestRuntimeError, TestRuntimeInputs,
-    DEFAULT_WAKE_UP_CRASH_LIMIT, RUN_UNTIL_IDLE_STEPS_MAXIMUM, RUN_UNTIL_IDLE_STEPS_MINIMUM,
+    DatabaseStepStandIn, FaultNotMet, FaultsNotMet, RunUntilIdleError, StandInFailure,
+    StandInRefused, StandInResult, StepError, StepFailure, TestClock, TestRuntime,
+    TestRuntimeError, TestRuntimeInputs, DEFAULT_WAKE_UP_CRASH_LIMIT, RUN_UNTIL_IDLE_STEPS_MAXIMUM,
+    RUN_UNTIL_IDLE_STEPS_MINIMUM,
 };
 pub use crate::test_runtime::{ConnectionRefused, GuardRefusal, WorkerBootRefused};

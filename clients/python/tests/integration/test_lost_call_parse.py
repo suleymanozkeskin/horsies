@@ -111,6 +111,22 @@ def _lost[T](outcome: object, kind: type[T]) -> T:  # SAFETY: `outcome` is a val
     return outcome
 
 
+type _LostWrite = (
+    horsies.MaybeSent
+    | horsies.MaybeBatchSent
+    | horsies.MaybeStarted
+    | horsies.MaybeBatchStarted
+    | horsies.MaybeSignaled
+    | horsies.MaybeRerun
+)
+
+
+def _text_of(lost: _LostWrite) -> str:
+    """The text of a write whose reply the test runtime lost."""
+    # SAFETY: each `Maybe...` of these tests has a lost reply, so it has a text; the class test of `_lost` does not show it.
+    return cast('horsies.MaybeSent[object, horsies.LostReply]', lost).to_text()
+
+
 def _parsed(text: str) -> object:
     res = horsies.parse_lost_call(text)
     assert isinstance(res, horsies.Ok), res
@@ -123,7 +139,7 @@ async def test_a_lost_send_reads_back_with_the_name_of_its_task(db_url: str) -> 
     async with await _open_rt(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.SEND)
         lost = _lost(await rt.app.send(_echo, 'a'), horsies.MaybeSent)
-        text = lost.to_text()
+        text = _text_of(lost)
 
         typed = _echo.parse_lost_send(text)
         assert isinstance(typed, horsies.Ok)
@@ -134,7 +150,7 @@ async def test_a_lost_send_reads_back_with_the_name_of_its_task(db_url: str) -> 
         untyped = _lost(_parsed(text), horsies.MaybeSent)
         assert untyped.run.id == lost.run.id
         assert untyped.run.task_name == 'lost_parse_echo'
-        assert untyped.to_text() == text
+        assert _text_of(untyped) == text
 
 
 @pytest.mark.integration
@@ -143,7 +159,7 @@ async def test_a_lost_send_of_another_task_is_refused_by_the_typed_parse(db_url:
     async with await _open_rt(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.SEND)
         lost = _lost(await rt.app.send(_echo, 'a'), horsies.MaybeSent)
-        refused = _refuses.parse_lost_send(lost.to_text())
+        refused = _refuses.parse_lost_send(_text_of(lost))
         assert isinstance(refused, horsies.Err)
         assert refused.error.code is horsies.InvalidCallCode.TEXT_OF_ANOTHER_DEFINITION
 
@@ -167,7 +183,7 @@ async def test_a_lost_send_batch_reads_back_every_run_with_the_name_of_its_task(
     async with await _open_rt(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.SEND_BATCH)
         lost = _lost(await rt.app.send_batch(_echo, (horsies.SendItem('a'), horsies.SendItem('b'))), horsies.MaybeBatchSent)
-        read = _lost(_parsed(lost.to_text()), horsies.MaybeBatchSent)
+        read = _lost(_parsed(_text_of(lost)), horsies.MaybeBatchSent)
         assert [ref.id for ref in read.runs] == [ref.id for ref in lost.runs]
         assert {ref.task_name for ref in read.runs} == {'lost_parse_echo'}
 
@@ -178,16 +194,16 @@ async def test_a_lost_start_reads_back_with_the_name_version_and_form_of_its_wor
     async with await _open_rt(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.START)
         durable = _lost(await rt.app.start(_flow, 1), horsies.MaybeStarted)
-        typed = _flow.parse_lost_start(durable.to_text())
+        typed = _flow.parse_lost_start(_text_of(durable))
         assert isinstance(typed, horsies.Ok) and isinstance(typed.value, horsies.MaybeStarted)
         assert typed.value.run == durable.run
-        read = _lost(_parsed(durable.to_text()), horsies.MaybeStarted)
+        read = _lost(_parsed(_text_of(durable)), horsies.MaybeStarted)
         assert isinstance(read.run, horsies.DurableRunRef)
         assert (read.run.id, read.run.workflow_name, read.run.workflow_version) == (durable.run.id, 'lost_parse_flow', 3)
 
         rt.lose_reply_until_give_up(horsies.CallName.START)
         graph = _lost(await rt.app.start(_graph, 1), horsies.MaybeStarted)
-        read_graph = _lost(_parsed(graph.to_text()), horsies.MaybeStarted)
+        read_graph = _lost(_parsed(_text_of(graph)), horsies.MaybeStarted)
         assert isinstance(read_graph.run, horsies.GraphRunRef)
         assert (read_graph.run.workflow_name, read_graph.run.workflow_version) == ('lost_parse_graph', 2)
 
@@ -198,7 +214,7 @@ async def test_a_lost_start_of_another_workflow_is_refused_by_the_typed_parse(db
     async with await _open_rt(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.START)
         lost = _lost(await rt.app.start(_flow, 1), horsies.MaybeStarted)
-        refused = _graph.parse_lost_start(lost.to_text())
+        refused = _graph.parse_lost_start(_text_of(lost))
         assert isinstance(refused, horsies.Err)
         assert refused.error.code is horsies.InvalidCallCode.TEXT_OF_ANOTHER_DEFINITION
 
@@ -209,7 +225,7 @@ async def test_a_lost_start_batch_reads_back_every_run_with_its_workflow(db_url:
     async with await _open_rt(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.START_BATCH)
         lost = _lost(await rt.app.start_batch(_flow, (horsies.StartItem(1), horsies.StartItem(2))), horsies.MaybeBatchStarted)
-        read = _lost(_parsed(lost.to_text()), horsies.MaybeBatchStarted)
+        read = _lost(_parsed(_text_of(lost)), horsies.MaybeBatchStarted)
         assert [ref.id for ref in read.runs] == [ref.id for ref in lost.runs]
         assert {(ref.workflow_name, ref.workflow_version) for ref in read.runs} == {('lost_parse_flow', 3)}
 
@@ -222,8 +238,8 @@ async def test_a_lost_signal_reads_back_as_maybe_signaled(db_url: str) -> None:
         started = cast('horsies.Started[horsies.DurableRunRef[int, int, Never]]', _lost(await rt.app.start(_flow, 1), horsies.Started))
         rt.lose_reply_until_give_up(horsies.CallName.SIGNAL)
         lost = _lost(await rt.app.signal(started.run, _Approve(reviewer='a')), horsies.MaybeSignaled)
-        read = _lost(_parsed(lost.to_text()), horsies.MaybeSignaled)
-        assert read.to_text() == lost.to_text()
+        read = _lost(_parsed(_text_of(lost)), horsies.MaybeSignaled)
+        assert _text_of(read) == _text_of(lost)
 
 
 @pytest.mark.integration
@@ -234,7 +250,7 @@ async def test_a_lost_rerun_reads_back_with_the_name_of_its_task(db_url: str) ->
         assert isinstance((await rt.run_until_idle(max_steps=500)), horsies.Ok)
         rt.lose_reply_until_give_up(horsies.CallName.RERUN)
         lost = _lost(await rt.app.rerun(sent.run, reason='again'), horsies.MaybeRerun)
-        read = _lost(_parsed(lost.to_text()), horsies.MaybeRerun)
+        read = _lost(_parsed(_text_of(lost)), horsies.MaybeRerun)
         assert isinstance(read.run, horsies.TaskRunRef)
         assert (read.run.id, read.run.task_name) == (lost.run.id, 'lost_parse_refuses')
 
@@ -293,13 +309,13 @@ async def test_a_lost_call_text_of_an_older_or_newer_format_version_is_refused(d
     async with await _open_rt(db_url) as rt:
         rt.lose_reply_until_give_up(horsies.CallName.SEND)
         lost = _lost(await rt.app.send(_echo, 'a'), horsies.MaybeSent)
-        older = horsies.parse_lost_call(_with_format_version(lost.to_text(), 2))
+        older = horsies.parse_lost_call(_with_format_version(_text_of(lost), 2))
         assert isinstance(older, horsies.Err)
         assert older.error.code is horsies.InvalidCallCode.TEXT_FORM_MALFORMED
-        newer = horsies.parse_lost_call(_with_format_version(lost.to_text(), 4))
+        newer = horsies.parse_lost_call(_with_format_version(_text_of(lost), 4))
         assert isinstance(newer, horsies.Err)
         assert newer.error.code is horsies.InvalidCallCode.TEXT_FROM_NEWER_FORMAT
-        typed_older = _echo.parse_lost_send(_with_format_version(lost.to_text(), 2))
+        typed_older = _echo.parse_lost_send(_with_format_version(_text_of(lost), 2))
         assert isinstance(typed_older, horsies.Err)
         assert typed_older.error.code is horsies.InvalidCallCode.TEXT_FORM_MALFORMED
 

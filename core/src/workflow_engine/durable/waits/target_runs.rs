@@ -1,11 +1,12 @@
 //! The runs of a wait on many other runs, read in bulk at its call: one
 //! statement for each leaf table finds the retention class of a run that is
-//! named by its id only, and the definition of each run.
+//! named by its id only, and the definition of each run: its name, its form and
+//! its registered id.
 //!
 //! The reads take the place of the reads of each member
-//! ([`super::store::resolve_stored_members`] and the check of the version's
-//! `observed_definitions`), so the count of round trips does not grow with the
-//! count of members. They change no row.
+//! ([`super::observe_members`] and [`super::store::resolve_stored_members`]), so
+//! the count of round trips does not grow with the count of members. They change
+//! no row.
 
 #![deny(
     clippy::too_many_lines,
@@ -24,17 +25,17 @@ use crate::broker::claims::load_retention_classes_in;
 use crate::broker::core_rows::{column, query_in, query_unnamed_in, RowDecodeError, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::{load_candidate_classes_in, retention_family_of_task_run_id};
-use crate::broker::registries::RetentionFamily;
+use crate::broker::registries::{RetentionFamily, WorkflowForm};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::core::history::reads::{
     classify_covering_ranges, RangeAbsenceObservation, TaskAbsenceReason,
 };
 use crate::db::{ParameterType, Row, Transaction, TypedStatement, WorkDeadline};
 use crate::workflow_engine::change_waiters::leaves::{groups_by_leaf, hold_leaves_in, LeafGroup};
-use crate::workflow_engine::change_waiters::{TaskRunLocation, WatchedFact};
+use crate::workflow_engine::change_waiters::TaskRunLocation;
 use crate::workflow_engine::durable::observed_definitions::{observed_ids_in, ObservedIds};
 use crate::workflow_engine::durable::recorded_calls::{
-    LocatedTaskTarget, LocatedWorkflowTarget, TaskRunTarget, WorkflowRunTarget,
+    LocatedWorkflowTarget, TaskRunTarget, WorkflowRunTarget,
 };
 use crate::workflow_engine::durable::waits::{
     ChangeOfMemberRequest, StoredMember, WaitMemberRequest, WaitPlan, WatchedFactRequest,
@@ -54,26 +55,115 @@ pub(super) enum OtherRuns {
 
 /// The other runs of a wait as the bulk read found them.
 pub(super) struct OtherRunRows {
-    workflow_runs: NamedRuns,
-    task_runs: NamedRuns,
+    workflow_runs: NamedRuns<WorkflowOfRun>,
+    task_runs: NamedRuns<TaskOfRun>,
     observed: ObservedIds,
 }
 
-/// The runs of one table that a wait names.
-#[derive(Default)]
-struct NamedRuns {
+/// The runs of one table that a wait names, each with its definition.
+struct NamedRuns<Definition> {
     /// The runs that have a row, by id.
-    found: HashMap<Uuid, FoundRun>,
-    /// The runs named by their id only that have a row in no class, with the
-    /// reason.
+    found: HashMap<Uuid, FoundRun<Definition>>,
+    /// The runs that have no row, with the reason.
     absent: HashMap<Uuid, TaskAbsenceReason>,
 }
 
-/// One run row: its class, and its workflow or its task name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct FoundRun {
+/// One run row: its class and its definition.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct FoundRun<Definition> {
     retention_class_id: i16,
-    definition_id: i32,
+    definition: Definition,
+}
+
+/// The workflow of a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkflowOfRun {
+    workflow_id: i32,
+    name: String,
+    form: WorkflowForm,
+}
+
+/// The task of a run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TaskOfRun {
+    task_name_id: i32,
+    name: String,
+}
+
+/// A definition that the bulk read takes from a run row.
+trait DefinitionOfRow: Sized {
+    const TABLE: RunTable;
+
+    /// Errors: a column that does not decode, or a workflow form that the
+    /// table does not have.
+    fn of_row(row: &Row) -> Result<Self, RowDecodeError>;
+}
+
+impl DefinitionOfRow for WorkflowOfRun {
+    const TABLE: RunTable = RunTable::WorkflowRuns;
+
+    fn of_row(row: &Row) -> Result<Self, RowDecodeError> {
+        let form: i16 = leaf_column(row, "form")?;
+        Ok(Self {
+            workflow_id: leaf_column(row, "definition_id")?,
+            name: leaf_column(row, "definition_name")?,
+            form: WorkflowForm::from_i16(form).map_err(|_unknown| RowDecodeError::Shape {
+                statement: READ_RUNS_OF_LEAF,
+                reason: format!("a workflow run has the form {form}"),
+            })?,
+        })
+    }
+}
+
+impl DefinitionOfRow for TaskOfRun {
+    const TABLE: RunTable = RunTable::TaskRuns;
+
+    fn of_row(row: &Row) -> Result<Self, RowDecodeError> {
+        Ok(Self {
+            task_name_id: leaf_column(row, "definition_id")?,
+            name: leaf_column(row, "definition_name")?,
+        })
+    }
+}
+
+/// What the bulk read found for one run.
+pub(super) enum RunLook<Run> {
+    Found(Run),
+    /// The run has no row.
+    Absent(TaskAbsenceReason),
+}
+
+/// Whether the definition of a run is in the version's `observed_definitions`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ObservedCheck {
+    Listed,
+    /// The definition is not in the list that the bulk read has, or nothing was
+    /// read: the member needs a check of its own.
+    Needed,
+}
+
+/// A workflow run that a member watches, with its definition.
+pub(super) struct WatchedWorkflowRun {
+    pub(super) at: WorkflowRunLocation,
+    pub(super) name: String,
+    pub(super) form: WorkflowForm,
+    pub(super) observed: ObservedCheck,
+}
+
+/// A task run that a member watches, with its definition.
+pub(super) struct WatchedTaskRun {
+    pub(super) at: TaskRunLocation,
+    pub(super) name: String,
+    pub(super) observed: ObservedCheck,
+}
+
+/// The check that a run of the definition `id` needs, from the list `listed`.
+/// Pure.
+fn observed_check(listed: &BTreeSet<i32>, id: i32) -> ObservedCheck {
+    match listed.contains(&id) {
+        true => ObservedCheck::Listed,
+        false => ObservedCheck::Needed,
+    }
 }
 
 /// The references of a wait to the runs of one table.
@@ -103,52 +193,67 @@ impl OtherRuns {
         }
     }
 
-    /// As [`Self::workflow_target`], for a task run. Pure.
-    pub(super) fn task_target(&self, id: Uuid) -> Option<LocatedTaskTarget> {
-        let runs = match self {
+    /// The watched workflow run `id` with its definition; none when nothing was
+    /// read for it. Pure.
+    pub(super) fn workflow_run(&self, id: Uuid) -> Option<RunLook<WatchedWorkflowRun>> {
+        let rows = match self {
             Self::NotRead => return None,
-            Self::Read(rows) => &rows.task_runs,
+            Self::Read(rows) => rows,
         };
+        let runs = &rows.workflow_runs;
         match (runs.found.get(&id), runs.absent.get(&id)) {
-            (Some(run), _) => Some(LocatedTaskTarget::Located(TaskRunLocation {
-                task_run_id: id,
-                retention_class_id: run.retention_class_id,
+            (Some(run), _) => Some(RunLook::Found(WatchedWorkflowRun {
+                at: WorkflowRunLocation {
+                    workflow_run_id: id,
+                    retention_class_id: run.retention_class_id,
+                },
+                name: run.definition.name.clone(),
+                form: run.definition.form,
+                observed: observed_check(&rows.observed.workflow_ids, run.definition.workflow_id),
             })),
-            (None, Some(reason)) => Some(LocatedTaskTarget::NotFoundAnywhere(*reason)),
+            (None, Some(reason)) => Some(RunLook::Absent(*reason)),
             (None, None) => None,
         }
     }
 
-    /// Whether `member` needs no check of its own against the version's
-    /// `observed_definitions`: the bulk read found its definition in the list,
-    /// or it found no row of its run (such a member records its refusal). Pure.
-    pub(super) fn settles_definition_of(&self, member: &StoredMember) -> bool {
+    /// As [`Self::workflow_run`], for a task run. Pure.
+    pub(super) fn task_run(&self, id: Uuid) -> Option<RunLook<WatchedTaskRun>> {
         let rows = match self {
-            Self::NotRead => return false,
+            Self::NotRead => return None,
             Self::Read(rows) => rows,
         };
-        let workflow_run = |id: Uuid| (&rows.workflow_runs, id, &rows.observed.workflow_ids);
-        let (runs, id, listed) = match member {
-            StoredMember::Observe {
-                watched: WatchedFact::WorkflowRun { run, .. },
-                ..
-            } => workflow_run(run.workflow_run_id),
-            StoredMember::Observe {
-                watched: WatchedFact::TaskRun { run, .. },
-                ..
-            } => (
-                &rows.task_runs,
-                run.task_run_id,
-                &rows.observed.task_name_ids,
-            ),
-            StoredMember::Reply(sent) => workflow_run(sent.receiver.workflow_run_id),
-            StoredMember::AbsentChange { .. }
+        let runs = &rows.task_runs;
+        match (runs.found.get(&id), runs.absent.get(&id)) {
+            (Some(run), _) => Some(RunLook::Found(WatchedTaskRun {
+                at: TaskRunLocation {
+                    task_run_id: id,
+                    retention_class_id: run.retention_class_id,
+                },
+                name: run.definition.name.clone(),
+                observed: observed_check(&rows.observed.task_name_ids, run.definition.task_name_id),
+            })),
+            (None, Some(reason)) => Some(RunLook::Absent(*reason)),
+            (None, None) => None,
+        }
+    }
+
+    /// Whether `member` waits for no reply, or the receiver of its signal needs
+    /// no check of its own against the version's `observed_definitions`: the
+    /// bulk read found its definition in the list, or it found no row of the
+    /// run (such a member records its refusal). Pure.
+    pub(super) fn settles_receiver_of(&self, member: &StoredMember) -> bool {
+        let sent = match member {
+            StoredMember::Reply(sent) => sent,
+            StoredMember::Observe { .. }
+            | StoredMember::AbsentChange { .. }
             | StoredMember::Step { .. }
             | StoredMember::Signal { .. } => return true,
         };
-        runs.found
-            .get(&id)
-            .is_none_or(|run| listed.contains(&run.definition_id))
+        match self.workflow_run(sent.receiver.workflow_run_id) {
+            Some(RunLook::Found(run)) => run.observed == ObservedCheck::Listed,
+            Some(RunLook::Absent(_)) => true,
+            None => false,
+        }
     }
 }
 
@@ -165,9 +270,8 @@ pub(super) async fn read_other_runs_in(
     deadline: WorkDeadline,
 ) -> Result<OtherRuns, BrokerError> {
     let (workflow_refs, task_refs) = refs_of(plan);
-    let workflow_runs =
-        read_named_runs_in(tx, log, RunTable::WorkflowRuns, &workflow_refs, deadline).await?;
-    let task_runs = read_named_runs_in(tx, log, RunTable::TaskRuns, &task_refs, deadline).await?;
+    let workflow_runs = read_named_runs_in(tx, log, &workflow_refs, deadline).await?;
+    let task_runs = read_named_runs_in(tx, log, &task_refs, deadline).await?;
     let observed = observed_ids_in(tx, log, workflow_version_id, deadline).await?;
     Ok(OtherRuns::Read(Box::new(OtherRunRows {
         workflow_runs,
@@ -239,35 +343,37 @@ impl RunTable {
         })
     }
 
-    /// The runs `$1` of the class `$2` in the leaf `leaf`, each with the id of
-    /// its workflow or of its task name.
+    /// The runs `$1` of the class `$2` in the leaf `leaf`, each with the id and
+    /// the name of its workflow or its task, and the form of a workflow.
     fn rows_sql(self, leaf: &str) -> String {
         match self {
             Self::WorkflowRuns => format!(
-                "SELECT w.id, v.workflow_id AS definition_id \
+                "SELECT w.id, w.form, v.workflow_id AS definition_id, wf.name AS definition_name \
                  FROM horsies.{leaf} w \
                  JOIN horsies.horsies_workflow_versions v \
                    ON v.workflow_version_id = w.workflow_version_id \
+                 JOIN horsies.horsies_workflows wf ON wf.workflow_id = v.workflow_id \
                  WHERE w.id = ANY($1::uuid[]) AND w.retention_class_id = $2"
             ),
             Self::TaskRuns => format!(
-                "SELECT r.id, r.task_name_id AS definition_id \
+                "SELECT r.id, r.task_name_id AS definition_id, tn.name AS definition_name \
                  FROM horsies.{leaf} r \
+                 JOIN horsies.horsies_task_names tn ON tn.task_name_id = r.task_name_id \
                  WHERE r.id = ANY($1::uuid[]) AND r.retention_class_id = $2"
             ),
         }
     }
 }
 
-/// Reads the runs of `refs` in `table`. A run named by its id only is looked up
-/// in every class of its family.
-async fn read_named_runs_in(
+/// Reads the runs of `refs` in the table of `Definition`. A run named by its id
+/// only is looked up in every class of its family.
+async fn read_named_runs_in<Definition: DefinitionOfRow>(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    table: RunTable,
     refs: &RunRefs,
     deadline: WorkDeadline,
-) -> Result<NamedRuns, BrokerError> {
+) -> Result<NamedRuns<Definition>, BrokerError> {
+    let table = Definition::TABLE;
     let class_ids: BTreeSet<i16> = refs.known.iter().map(|(_, class_id)| *class_id).collect();
     let class_ids: Vec<i16> = class_ids.into_iter().collect();
     let mut classes = load_retention_classes_in(tx, log, &class_ids, deadline).await?;
@@ -285,23 +391,25 @@ async fn read_named_runs_in(
     let groups = groups_by_leaf(table.name(), candidates, &classes)?;
     let leaves: Vec<String> = groups.iter().map(|group| group.leaf.clone()).collect();
     let present = hold_leaves_in(tx, log, &leaves, deadline).await?;
-    let mut found: HashMap<Uuid, FoundRun> = HashMap::new();
+    let mut found: HashMap<Uuid, FoundRun<Definition>> = HashMap::new();
     let mut without_leaf: HashSet<(Uuid, i16)> = HashSet::new();
     for group in &groups {
         if present.contains(&group.leaf) {
-            found.extend(read_leaf_in(tx, log, table, group, deadline).await?);
+            found.extend(read_leaf_in(tx, log, group, deadline).await?);
         } else {
             let class_id = group.retention_class_id;
             without_leaf.extend(group.ids.iter().map(|id| (*id, class_id)));
         }
     }
-    let nowhere: Vec<Uuid> = refs
-        .by_id
-        .iter()
-        .copied()
-        .filter(|id| !found.contains_key(id))
-        .collect();
-    let absent = absence_reasons_in(tx, log, table, &nowhere, &without_leaf, deadline).await?;
+    let mut looked_in: HashMap<Uuid, ClassesOfLook> = HashMap::new();
+    for (id, class_id) in &refs.known {
+        let _other_ref = looked_in.insert(*id, ClassesOfLook::One(*class_id));
+    }
+    for id in &refs.by_id {
+        let _other_ref = looked_in.insert(*id, ClassesOfLook::EachOfTheFamily);
+    }
+    looked_in.retain(|id, _classes| !found.contains_key(id));
+    let absent = absence_reasons_in(tx, log, table, &looked_in, &without_leaf, deadline).await?;
     Ok(NamedRuns { found, absent })
 }
 
@@ -316,14 +424,13 @@ fn ids_of_family(table: RunTable, family: RetentionFamily, ids: &[Uuid]) -> Vec<
 const READ_RUNS_OF_LEAF: &str = "durable_waits_read_runs_of_leaf";
 
 /// The runs of `group` that have a row in its leaf.
-async fn read_leaf_in(
+async fn read_leaf_in<Definition: DefinitionOfRow>(
     tx: &mut Transaction<'_>,
     log: StatementLog,
-    table: RunTable,
     group: &LeafGroup,
     deadline: WorkDeadline,
-) -> Result<HashMap<Uuid, FoundRun>, BrokerError> {
-    let sql = table.rows_sql(&group.leaf);
+) -> Result<HashMap<Uuid, FoundRun<Definition>>, BrokerError> {
+    let sql = Definition::TABLE.rows_sql(&group.leaf);
     let rows = query_unnamed_in(
         tx,
         log,
@@ -338,7 +445,7 @@ async fn read_leaf_in(
     for row in &rows {
         let run = FoundRun {
             retention_class_id: group.retention_class_id,
-            definition_id: leaf_column(row, "definition_id")?,
+            definition: Definition::of_row(row)?,
         };
         let _one_row_for_each_id = found.insert(leaf_column(row, "id")?, run);
     }
@@ -369,20 +476,38 @@ static COVERING_RANGES_OF_IDS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int2, ParameterType::UuidArray],
 );
 
-/// Why each of the runs `ids` has a row in no class, from the id ranges that
-/// cover it. `without_leaf` holds the runs whose leaf in a class does not
+/// The classes that the bulk read looked in for a run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ClassesOfLook {
+    /// The class that its ref names.
+    One(i16),
+    EachOfTheFamily,
+}
+
+impl ClassesOfLook {
+    const fn has(self, retention_class_id: i16) -> bool {
+        match self {
+            Self::One(class_id) => class_id == retention_class_id,
+            Self::EachOfTheFamily => true,
+        }
+    }
+}
+
+/// Why each of the runs `looked_in` has no row in the classes of its look, from
+/// the id ranges of those classes that cover it. `without_leaf` holds the runs whose leaf in a class does not
 /// exist, with that class.
 async fn absence_reasons_in(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     table: RunTable,
-    ids: &[Uuid],
+    looked_in: &HashMap<Uuid, ClassesOfLook>,
     without_leaf: &HashSet<(Uuid, i16)>,
     deadline: WorkDeadline,
 ) -> Result<HashMap<Uuid, TaskAbsenceReason>, BrokerError> {
+    let ids: Vec<Uuid> = looked_in.keys().copied().collect();
     let mut ranges: HashMap<Uuid, Vec<RangeAbsenceObservation>> = HashMap::new();
     for family in FAMILIES {
-        let of_family = ids_of_family(table, family, ids);
+        let of_family = ids_of_family(table, family, &ids);
         if of_family.is_empty() {
             continue;
         }
@@ -396,6 +521,12 @@ async fn absence_reasons_in(
             let id: Uuid = column(row, &COVERING_RANGES_OF_IDS, "id")?;
             let retention_class_id: i16 =
                 column(row, &COVERING_RANGES_OF_IDS, "retention_class_id")?;
+            if !looked_in
+                .get(&id)
+                .is_some_and(|classes| classes.has(retention_class_id))
+            {
+                continue;
+            }
             ranges.entry(id).or_default().push(RangeAbsenceObservation {
                 retention_class_id,
                 state: column(row, &COVERING_RANGES_OF_IDS, "state")?,

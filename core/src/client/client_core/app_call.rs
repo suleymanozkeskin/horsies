@@ -122,6 +122,10 @@ impl ClientCore {
         let result = self.run_steps_of_call(source, terms).await;
         self.faults
             .end_of_call(<S::Operation as CoreOperation>::CALL);
+        #[cfg(test)]
+        crate::operations::code_set_pins::refusal_of_type_must_be_in_the_model::<S::Operation, _>(
+            &result,
+        );
         result
     }
 

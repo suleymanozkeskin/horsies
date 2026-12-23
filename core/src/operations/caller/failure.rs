@@ -21,8 +21,8 @@ use crate::operations::caller::runner::CallerTxError;
 use crate::operations::CallSite;
 use crate::refusal::convert::database::{defect, transaction_already_aborted};
 use crate::refusal::{
-    CallerStatementCause, ContractDefect, CoreComponent, DefectCause, Failure, Refusal,
-    RefusalKind, RefusalOf, StoredWhat, UnclassifiedSqlState,
+    BoundedText, CallerStatementCause, ContractDefect, CoreComponent, DefectCause, Failure,
+    Refusal, RefusalKind, RefusalOf, StoredWhat, UnclassifiedSqlState,
 };
 
 /// The failure of a statement that the caller's driver failed with `sqlstate`.
@@ -48,8 +48,8 @@ fn driver_failure(sqlstate: &SqlStateOf, detail: &str) -> Failure {
         }
         SqlStateOf::NotADatabaseError => {
             return defect(
-                DefectCause::ContractBroken {
-                    what: ContractDefect::CallerDriverFailedOutsideTheServer,
+                DefectCause::CallerDriverFailed {
+                    message: BoundedText::new(detail),
                 },
                 CoreComponent::Conversion,
             )
@@ -163,6 +163,7 @@ pub(crate) fn horsies_database_fault(kind: &RefusalKind) -> Option<CallerStateme
             | DeployCode::DatabaseDropped
             | DeployCode::DatabaseDataCorrupted
             | DeployCode::DatabaseConnectionSettingsUnreadable
+            | DeployCode::DatabaseConnectionVariableRefused
     );
     is_fault.then_some(CallerStatementCause::Deploy(*code))
 }
@@ -247,6 +248,41 @@ mod tests {
             Failure::Defect(HorsiesDefect { cause, .. }) => cause,
             Failure::Refused { kind, .. } => panic!("expected a defect, met {kind:?}"),
         }
+    }
+
+    /// The install of the schema is the one step that reads the version of the
+    /// server, so no call in a transaction meets this code.
+    const CODE_OF_THE_INSTALL: DeployCode = DeployCode::DatabaseServerVersionUnsupported;
+
+    #[test]
+    fn every_fault_of_the_horsies_database_is_the_cause_of_the_failed_transaction() {
+        let database_codes = DeployCode::ALL
+            .iter()
+            .copied()
+            .filter(|code| code.as_str().starts_with("DATABASE_"));
+        for code in database_codes {
+            let fault = Failure::refused(RefusalKind::Deploy(code), "a fault of the database");
+            let Failure::Refused { kind, .. } = lift_horsies_database_fault(fault) else {
+                panic!("a refusal stays a refusal");
+            };
+            let expected = match code == CODE_OF_THE_INSTALL {
+                true => RefusalKind::Deploy(code),
+                false => RefusalKind::CallerTransactionFailed {
+                    cause: CallerStatementCause::Deploy(code),
+                },
+            };
+            assert_eq!(kind, expected);
+        }
+    }
+
+    #[test]
+    fn a_failure_of_the_driver_itself_keeps_the_text_of_the_driver() {
+        let cause = defect_cause_of(SqlStateOf::NotADatabaseError);
+        assert_eq!(
+            cause.text(),
+            "the driver of the caller's transaction failed a statement by itself, not by an \
+             answer of the server: the driver failed the statement"
+        );
     }
 
     #[test]

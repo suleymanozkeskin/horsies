@@ -1,5 +1,6 @@
 #!/bin/sh
-# Copies the exact code sets of the API model into the fixtures of the core.
+# Copies the reasons and the exact code sets of the API model into the fixtures
+# of the core.
 #
 # Usage: scripts/sync_model_code_sets.sh [path to model/generated/code-sets.toml]
 #

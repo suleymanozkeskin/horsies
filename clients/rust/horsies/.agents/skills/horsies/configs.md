@@ -44,7 +44,7 @@ pub fn definitions() -> Definitions {
 
 - Add each definition with `.task::<T>()`, `.blocking_task::<T>()`, `.database_step_task::<T>()`, `.blocking_database_step_task::<T>()`, `.durable_function::<T>()`, `.blocking_durable_function::<T>()`, `.graph::<T>()` and `.schedule(schedule)`.
   A list holds up to 10,000 definitions. Queues, run limits, signals and published values come from the definitions that name them.
-- A definition that another definition uses (a step, a child, an end hook, a schedule target) must be listed (`DEFINITION_REFERENCED_NOT_LISTED`).
+- A definition that another definition uses must be listed. The refusals by case: `STEP_CALL_NOT_IN_DEFINITIONS` for a step or child call of a durable body, `SENT_RUN_NOT_IN_DEFINITIONS` for a `ctx.send` or a `ctx.start`, `NODE_DEFINITION_NOT_IN_DEFINITIONS` for a graph node, and `DEFINITION_REFERENCED_NOT_LISTED` for an end hook, a schedule target and `waits_on`.
 - Two versions of one workflow are two types with the same `NAME` and different `VERSION`, both listed.
 - `default_retention` is 7 days when no call sets it. It reaches every definition that chose no retention.
 
@@ -66,10 +66,10 @@ pub fn build_app(database_url: &str) -> Result<Client, InvalidConfig> {
 
 - `Client::create` does no I/O. It checks the settings and the definitions and gives `Ok(client)` or `Err(InvalidConfig)` with every problem at once (`invalid.problems`), each with its place in the code.
 - A client with no `worker` only sends, reads and commands. A client with a `worker` can also `serve()`.
-- `Database::new(url)` has builder calls: `.pool_size(5)` (the pool opens at most `pool_size` + 10 connections), `.acquire_timeout(30 s)`, `.recycle_after(30 min)`, `.tcp_user_timeout(30 s)`, `.pooler_session_url(url)`, `.log_statements(bool)` (default false: log each SQL statement of the client as one INFO record on the `horsies.sql` logger).
+- `Database::new(url)` has builder calls: `.pool_size(15)`, `.acquire_timeout(30 s)`, `.recycle_after(30 min)`, `.tcp_user_timeout(30 s)`, `.pooler_session_url(url)`, `.log_statements(bool)` (default false: log each SQL statement of the client as one INFO record on the `horsies.sql` logger).
   Behind a transaction pooler, give `pooler_session_url`: a direct session URL for listeners.
 - Other `Config` calls: `.scheduler(..)`, `.app_database(..)` (once for each database), `.telemetry(..)`, `.value_codec(..)`, `.refuse_sends_and_starts()` (a rolling deploy), `.give_up_after(5 s)`.
-- `app.close().await` closes the connections. There is no close on drop. A call on a closed client, or on a client made from it, is a defect.
+- `app.close().await` closes the connections. There is no close on drop. A call after it, or in flight, is a defect, also on a client made from this one.
 - `app.with_give_up_after(bound)` is the same client with another `give_up_after` for its calls. It shares the connections.
 - `horsies::blocking::Client::create(..)` is the blocking twin with the same arguments (`client.close()`, `client.serve()`).
 
@@ -122,8 +122,9 @@ How a worker starts in Rust:
   `Client::create` only records that the process is a child. `serve()` runs the child. Every path of `main` that child arguments take must reach `serve()`, or `horsies::cli::run`.
   Build the client first in `main`, before work that has side effects, in the worker and in every child.
 - Register `app.ops().on_notice(handler)` before `serve`. A call with no worker, after `serve` started, or as the 33rd handler is a defect.
-- Form 1: `horsies::cli::run(client)` is the command line of the binary (`worker`, `check`, `check --live`). It serves worker children too: it hands a child process to the child host before it reads the command line.
-  Call it from a plain `fn main` with the blocking client. It closes the client before it returns.
+- Form 1: `horsies::cli::create_and_run(definitions, config)` is the command line of the binary (`worker`, `check`, `check --live`). It creates the blocking client and serves worker children too: it hands a child process to the child host before it reads the command line.
+  Call it from a plain `fn main`. It closes the client before it returns. A refused `Client::create` prints its problems: `check` exits 2, `worker` exits 1.
+  `horsies::cli::run(client)` is the same for a client that you created yourself, for example to register a notice handler.
 - Form 2: your own `main` calls `serve` and maps its refusal to an exit code with `WorkerExitCode::of_serve_reason`.
 
 ```rust
@@ -137,13 +138,7 @@ fn main() -> ExitCode {
         return ExitCode::from(WorkerExitCode::ConfigInvalid.number());
     };
     let config = Config::new(Database::new(&database_url)).worker(full_worker());
-    match horsies::blocking::Client::create(definitions(), config) {
-        Ok(client) => horsies::cli::run(client),
-        Err(invalid) => {
-            eprintln!("invalid config: {:?}", invalid.problems);
-            ExitCode::from(WorkerExitCode::ConfigInvalid.number())
-        }
-    }
+    horsies::cli::create_and_run(definitions(), config)
 }
 ```
 
@@ -207,7 +202,7 @@ pub fn schedule_definitions() -> Definitions {
   A workflow target starts the version of its type.
   Set the options on the schedule: `Schedule::new(..).priority(n).deadline_after(duration)` (task targets only) and `.retention(..)`.
   An option on the target call (a `delay`, a `priority`) is refused (`SCHEDULE_OPTION_NOT_FOR_TARGET`).
-  A refused pattern or input gives one of `TEXT_FORM_MALFORMED`, `TIME_ZONE_UNKNOWN`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_LIMIT_KEY_INVALID`.
+  A refused pattern or input gives one of `TEXT_FORM_MALFORMED`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_LIMIT_KEY_INVALID`.
   A data schedule whose target no worker registered gives a `DeployError` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.
 - Run schedules by giving the config a `.scheduler(Scheduler::new())` (or `.check_interval(..)`, 1 to 60 s). Several schedulers never fire one slot twice.
 - Give every worker of one database the same code schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list, with its pause.
@@ -284,7 +279,7 @@ A real codec encrypts with a key that it derives from `context.root` (the root o
 
 ## Commands and checks in CI
 
-The Rust client has no installed `horsies` command. The commands come from `horsies::cli::run` in your binary (see above). A test or a program can call the library:
+The Rust client has no installed `horsies` command. The commands come from `horsies::cli::create_and_run` in your binary (see above). A test or a program can call the library:
 
 | Need | Call |
 |---|---|
@@ -322,7 +317,7 @@ pub fn definitions_pass_the_check() -> Result<(), String> {
 - `Ok(CheckPassed)` holds `definitions`, `builders_run`, `findings` and `defaults` (the options that took their default; the command prints each as a `[DEFAULT]` line). A finding is a thing that the check could not verify. A finding never refuses `create`.
 - `Err(InvalidConfig)` lists every problem in `problems`. A `ConfigProblem` has `code` (`CheckProblemCode`), `severity` (`Problem` or `Finding`), `subject`, `detail` and `location`: `ProblemLocation::AtSource(SourceLocation { file, line, column })` or `ProblemLocation::NoSource(cause)`.
 - Static problems to know: `RETRY_CODE_NOT_DECLARED_BY_TASK`, `CERTAIN_CRASH_RETRY_WITHOUT_LOSS_CODES` (a policy that retries `AttemptCrashedItsChildProcess` must also name `PROCESS_LOSS_CODES`),
-  `RETRY_POLICY_HAS_NO_CODES`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `WAIT_TARGETS_NOT_DECLARED`, `ERROR_CODE_RESERVED`, `SCHEDULE_OPTION_NOT_FOR_TARGET`, `EXECUTION_MODE_BODY_KIND_MISMATCH`,
+  `RETRY_POLICY_HAS_NO_CODES`, `GRAPH_BUILDER_RAISED_ON_CHECK_INPUT`, `DEFINITION_REFERENCED_NOT_LISTED`, `WAIT_TARGETS_NOT_DECLARED`, `ERROR_CODE_RESERVED`, `SCHEDULE_OPTION_NOT_FOR_TARGET`,
   `PANIC_STRATEGY_IS_ABORT` (a build with `panic = "abort"`) and `BLOCKING_DURABLE_BODY_NEEDS_PANIC_UNWIND` (each blocking durable function under it).
   These two follow the panic strategy of the build that runs the check: a test build always unwinds, so this test does not report them; `Client::create` and the `check` command of the program's own binary do.
   A clock read in a durable body or a graph builder is a compile error in Rust, not a check problem.
@@ -350,7 +345,7 @@ Registered task bodies run in the test process, with no child process.
 | `rt.crash_at(CrashPoint::X)` | The next pass that reaches the point dies as a process crash would. A fresh worker recovers. |
 | `rt.lose_worker().await` | Lose the worker with its claims. The next step recovers as a new worker. |
 | `rt.lose_next_reply(CallName::Send)` | Commit the next call and lose its reply. The library repairs it inside the call. |
-| `rt.lose_reply_until_give_up(CallName::Send)` | Commit the next call and lose every reply until `give_up_after` passes. The app sees the `Maybe` outcome. |
+| `rt.lose_reply_until_give_up(CallName::Send)` | Commit the next call and lose every reply until `give_up_after` passes. The app sees the `Maybe` outcome. A fault that is armed and never happens is a defect at the end of the runtime. |
 | `rt.with_body::<Task, _, _>(stand_in)` | Replace a task body in this runtime with a stand-in closure. `with_blocking_body` and `with_database_step_body` are the other forms. |
 
 A crash point is a place where the engine can die: `AfterSendCommit`, `AfterClaimCommit`, `AfterBeginCommit`, `ChildProcessDiesInBody`, `BeforeEndCommit`, `AfterEndCommit`,

@@ -23,6 +23,7 @@ pub enum CallField {
     Key,
     KeyKeep,
     Task,
+    Queue,
     Workflow,
     Input,
     Delay,
@@ -98,10 +99,11 @@ pub enum CallField {
 
 impl CallField {
     /// Every member, in declaration order.
-    pub const ALL: [Self; 74] = [
+    pub const ALL: [Self; 75] = [
         Self::Key,
         Self::KeyKeep,
         Self::Task,
+        Self::Queue,
         Self::Workflow,
         Self::Input,
         Self::Delay,
@@ -186,6 +188,7 @@ impl CallField {
             Self::Key => "key",
             Self::KeyKeep => "key.keep",
             Self::Task => "task",
+            Self::Queue => "queue",
             Self::Workflow => "workflow",
             Self::Input => "input",
             Self::Delay => "delay",

@@ -59,6 +59,7 @@ use crate::db::{
     WorkDeadline,
 };
 use crate::operations::reads::public_state::{PublicTaskRunLifecycle, PublicWorkflowRunState};
+use crate::refusal::RegisteredName;
 use crate::workflow_engine::args_merge::decode_step_error_envelope;
 use crate::workflow_engine::durable::journal_state::{
     StoredObservedFact, StoredTaskRunState, StoredWorkflowRunEnd,
@@ -310,8 +311,35 @@ pub enum ObservedFact {
     },
 }
 
-/// A member that the target refuses: the member's answer is this refusal.
+/// Why the token of a wait member does not belong to the member.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum TokenMismatch {
+    /// The token names another run than the member.
+    AnotherRun,
+    /// A state wait has the token of a published value.
+    OfPublishedValue,
+    /// A published value wait has the token of a state.
+    OfState,
+    /// The token names another published value of the run.
+    AnotherValue,
+    /// The text of the token does not read.
+    NotReadable,
+}
+
+impl TokenMismatch {
+    /// Every cause, in the order of the variants.
+    pub const ALL: [Self; 5] = [
+        Self::AnotherRun,
+        Self::OfPublishedValue,
+        Self::OfState,
+        Self::AnotherValue,
+        Self::NotReadable,
+    ];
+}
+
+/// A member that is refused: its answer is this refusal, at the call of the
+/// wait.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ChangeMemberRefusal {
     RunNotFound,
     /// No row yet, and the range of the id is open: a start may still commit.
@@ -319,6 +347,21 @@ pub enum ChangeMemberRefusal {
     RunDroppedByRetention,
     /// A task run of an inline or database step: it runs inside a wake-up.
     WaitTargetRunsInsideWakeUp,
+    /// The run is a run of `found`, and not of the definition or the workflow
+    /// form that the ref of the member names.
+    RunOfAnotherDefinition {
+        found: RegisteredName,
+    },
+    /// `definition`, which the run is a run of, registers no published value of
+    /// this name.
+    PublishedValueNotDeclared {
+        value_name: String,
+        definition: String,
+    },
+    /// The token of the member does not belong to it.
+    TokenOfAnotherRun {
+        cause: TokenMismatch,
+    },
 }
 
 /// The fact read of one member at its registration or at its wake (codec-free).

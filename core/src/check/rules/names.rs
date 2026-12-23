@@ -17,16 +17,24 @@ use super::found::{repeated, Found};
 use crate::broker::registries::{
     WorkflowForm, QUEUE_NAME_MAX_BYTES, REGISTRY_NAME_MAX_BYTES, WORKFLOW_DEFINITION_LIST_MAXIMUM,
 };
-use crate::check::declared::{DeclaredDefinitions, DeclaredScheduleTarget, DeclaredWorkflow};
-use crate::check::{CheckProblemCode, DefinitionSite};
+use crate::check::declared::{
+    DeclaredDefinitions, DeclaredScheduleTarget, DeclaredVersionBody, DeclaredWorkflow,
+    DeclaredWorkflowVersion,
+};
+use crate::check::{
+    CheckProblemCode, DefinitionSite, DEFINITION_LIST_MAXIMUM, GRAPH_CHECK_INPUT_MAXIMUM,
+};
 use crate::core::task::error::{CustomCode, CustomCodeRefused};
+use crate::refusal::TextHasNul;
 
 /// `true` when `name` is 1 to `maximum` bytes. Pure.
 pub(super) const fn name_is_in_bounds(name: &str, maximum: usize) -> bool {
     !name.is_empty() && name.len() <= maximum
 }
 
-/// Adds `NAME_INVALID` when `name` is empty or above `maximum` bytes.
+/// Adds `NAME_INVALID` when `name` is empty or above `maximum` bytes, and
+/// `NAME_TEXT_INVALID` when it has a NUL character, which PostgreSQL stores in
+/// no text.
 pub(super) fn name_in_bounds(
     found: &mut Found,
     owner: &str,
@@ -44,10 +52,17 @@ pub(super) fn name_in_bounds(
             ),
             site.location(),
         );
+    } else if let Err(refused) = TextHasNul::check(name) {
+        found.add(
+            CheckProblemCode::NameTextInvalid,
+            owner,
+            &refused.to_string(),
+            site.location(),
+        );
     }
 }
 
-/// `NAME_INVALID` for each name of the definitions that is outside its bound.
+/// `NAME_INVALID` or `NAME_TEXT_INVALID` for each name of the definitions that is outside its bound.
 pub(crate) fn name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     queue_name_problems(defs, found);
     task_name_problems(defs, found);
@@ -189,8 +204,8 @@ fn schedule_name_problems(defs: &DeclaredDefinitions, found: &mut Found) {
             &schedule.site,
         );
         // The pattern rule of `parse` reports a text the core cannot parse; this rule
-        // judges the stored form of a pattern that parsed. The registration refuses
-        // the same form.
+        // judges the stored form of a pattern that parsed. It can be longer than the
+        // declared text, and the registration refuses the same form.
         if let Ok(pattern) =
             crate::worker::scheduler::calculator::parse_schedule_pattern(&schedule.pattern_text)
         {
@@ -517,14 +532,62 @@ fn signal_repeat_problem(found: &mut Found, owner: &str, workflow: &DeclaredWork
     }
 }
 
-/// `DEFINITION_LIST_ABOVE_MAXIMUM` for each list of a workflow version above
-/// its maximum.
+/// `DEFINITION_LIST_ABOVE_MAXIMUM` for each list of the definitions above
+/// [`DEFINITION_LIST_MAXIMUM`].
+fn definition_list_problems(defs: &DeclaredDefinitions, found: &mut Found) {
+    let lists: [(&str, usize); 3] = [
+        ("tasks", defs.tasks.len()),
+        ("workflows", defs.workflow_versions.len()),
+        ("schedules", defs.code_schedules.len()),
+    ];
+    for (list, len) in lists {
+        if len > DEFINITION_LIST_MAXIMUM {
+            found.add(
+                CheckProblemCode::DefinitionListAboveMaximum,
+                "definitions",
+                &format!("`{list}` has {len} entries; the maximum is {DEFINITION_LIST_MAXIMUM}"),
+                defs.site.location(),
+            );
+        }
+    }
+}
+
+/// The problem of the number of check inputs of a graph version:
+/// `VALUE_OUT_OF_BOUND` for none, because `check` then never runs the builder,
+/// and `DEFINITION_LIST_ABOVE_MAXIMUM` above [`GRAPH_CHECK_INPUT_MAXIMUM`].
+fn check_input_count_problem(version: &DeclaredWorkflowVersion, owner: &str, found: &mut Found) {
+    let DeclaredVersionBody::Graph { check_input_count } = version.body else {
+        return;
+    };
+    let (code, detail) = match check_input_count {
+        1..=GRAPH_CHECK_INPUT_MAXIMUM => return,
+        0 => (
+            CheckProblemCode::ValueOutOfBound,
+            format!(
+                "`check_inputs` has no entry, so `check` never builds the graph; a graph has 1 to \
+                 {GRAPH_CHECK_INPUT_MAXIMUM}"
+            ),
+        ),
+        above => (
+            CheckProblemCode::DefinitionListAboveMaximum,
+            format!(
+                "`check_inputs` has {above} entries; the maximum is {GRAPH_CHECK_INPUT_MAXIMUM}"
+            ),
+        ),
+    };
+    found.add(code, owner, &detail, version.site.location());
+}
+
+/// The problems of the lists of the definitions: a list of `Definitions` or of
+/// a workflow version above its maximum, and the check inputs of a graph.
 pub(crate) fn list_size_problems(defs: &DeclaredDefinitions, found: &mut Found) {
+    definition_list_problems(defs, found);
     for version in &defs.workflow_versions {
         let owner = format!(
             "workflow {} version {}",
             version.workflow_name, version.version
         );
+        check_input_count_problem(version, &owner, found);
         let lists: [(&str, usize); 4] = [
             ("step_definitions", version.step_definitions.len()),
             ("observed_definitions", version.observed_definitions().len()),
@@ -545,7 +608,9 @@ pub(crate) fn list_size_problems(defs: &DeclaredDefinitions, found: &mut Found) 
 }
 
 /// `ERROR_CODE_TEXT_INVALID`, `ERROR_CODE_RESERVED` and `ERROR_CODE_REPEATED`
-/// for the error codes of the definitions.
+/// for the error codes of the definitions. A client lists a code twice only
+/// when two errors of one definition have it: two definitions can each declare
+/// the code, because a reader knows the definition of the run.
 pub(crate) fn error_code_problems(defs: &DeclaredDefinitions, found: &mut Found) {
     for code in &defs.error_codes {
         match CustomCode::parse(code.code.clone()) {

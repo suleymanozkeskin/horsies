@@ -39,6 +39,7 @@
 mod answers;
 mod confirmed;
 mod frontier_record;
+mod observe_members;
 pub(super) mod phase1;
 mod reply_members;
 mod store;
@@ -51,12 +52,15 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::broker::workflow_waits::{ChangeSeen, ChangeToken};
 use crate::catalog::{RunEndKind, WorkflowRunState};
 use crate::core::defaults::{FRONTIER_TARGETS_MAXIMUM, WAIT_MEMBER_MAXIMUM};
 use crate::refusal::{ContractDefect, CoreComponent, DefectCause, DefectSubject, HorsiesDefect};
 use crate::workflow_engine::change_waiters::{
-    ChangeMemberRefusal, ObservedFact, SeenToken, WatchedFact,
+    ChangeMemberRefusal, ObservedFact, SeenToken, TaskRunFact, TokenMismatch, WatchedFact,
+    WorkflowRunFact,
 };
+use crate::workflow_engine::durable::expected_run::{ExpectedWorkflowRun, RefDefinition};
 use crate::workflow_engine::durable::recorded_calls::{TaskRunTarget, WorkflowRunTarget};
 use crate::workflow_engine::durable::replay::compute_durable_input_digest;
 use crate::workflow_engine::durable::{
@@ -116,21 +120,50 @@ pub enum ChangeOfMember {
     Reply(SentSignalRef),
 }
 
-/// An other-run member whose retention class may be `not_known`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The published value that a member waits on.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum PublishedValueOfMember {
+    /// By its name. The digest of the call holds the name and not its
+    /// registered id, so it is the same before and after a deploy that
+    /// registers the name.
+    Named(String),
+    /// By its registered id, from a caller that has it.
+    Registered { value_name_id: i32 },
+}
+
+/// The fact of a workflow run that a member asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum WorkflowFactOfMember {
+    End,
+    State,
+    PublishedValue(PublishedValueOfMember),
+}
+
+/// The fact of a task run that a member asks for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum TaskFactOfMember {
+    End,
+    PublishedValue(PublishedValueOfMember),
+}
+
+/// The fact of another run that a member asks for, as its ref names the run:
+/// the retention class and the definition of the run may be `not_known`.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WatchedFactRequest {
     WorkflowRun {
         run: WorkflowRunTarget,
-        fact: crate::workflow_engine::change_waiters::WorkflowRunFact,
+        expected: ExpectedWorkflowRun,
+        fact: WorkflowFactOfMember,
     },
     TaskRun {
         run: TaskRunTarget,
-        fact: crate::workflow_engine::change_waiters::TaskRunFact,
+        expected: RefDefinition,
+        fact: TaskFactOfMember,
     },
 }
 
 impl WatchedFactRequest {
-    pub fn target_id(self) -> Uuid {
+    pub const fn target_id(&self) -> Uuid {
         match self {
             Self::WorkflowRun { run, .. } => run.workflow_run_id(),
             Self::TaskRun { run, .. } => run.task_run_id(),
@@ -138,91 +171,110 @@ impl WatchedFactRequest {
     }
 
     /// `change_fact_kinds` of the wait step: 1 end, 2 state, 3 one published
-    /// value, for a workflow run and for a task run.
-    pub(super) fn fact_kind(self) -> i16 {
-        use crate::workflow_engine::change_waiters::{TaskRunFact, WorkflowRunFact};
+    /// value, for a workflow run and for a task run. Pure.
+    pub(super) const fn fact_kind(&self) -> i16 {
         match self {
             Self::WorkflowRun {
-                fact: WorkflowRunFact::End,
+                fact: WorkflowFactOfMember::End,
                 ..
             }
             | Self::TaskRun {
-                fact: TaskRunFact::End,
+                fact: TaskFactOfMember::End,
                 ..
             } => 1,
             Self::WorkflowRun {
-                fact: WorkflowRunFact::State,
+                fact: WorkflowFactOfMember::State,
                 ..
             } => 2,
             Self::WorkflowRun {
-                fact: WorkflowRunFact::PublishedValue { .. },
+                fact: WorkflowFactOfMember::PublishedValue(_),
                 ..
             }
             | Self::TaskRun {
-                fact: TaskRunFact::PublishedValue { .. },
+                fact: TaskFactOfMember::PublishedValue(_),
                 ..
             } => 3,
         }
     }
+}
 
-    /// The code of this fact in the input digest of a wait. The facts of a task
-    /// run have codes of their own there; the stored members have
-    /// [`Self::fact_kind`].
-    pub fn fact_code(self) -> i16 {
-        use crate::workflow_engine::change_waiters::{TaskRunFact, WorkflowRunFact};
-        match self {
-            Self::WorkflowRun {
-                fact: WorkflowRunFact::End,
-                ..
-            } => 1,
-            Self::WorkflowRun {
-                fact: WorkflowRunFact::State,
-                ..
-            } => 2,
-            Self::WorkflowRun {
-                fact: WorkflowRunFact::PublishedValue { .. },
-                ..
-            } => 3,
-            Self::TaskRun {
-                fact: TaskRunFact::End,
-                ..
-            } => 4,
-            Self::TaskRun {
-                fact: TaskRunFact::PublishedValue { .. },
-                ..
-            } => 5,
+/// What a member saw before its wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AfterOfMember {
+    /// Nothing, or a count of the fact of the member.
+    Seen(SeenToken),
+    /// The token of an earlier answer. The call checks that it belongs to the
+    /// member.
+    Token(ChangeToken),
+    /// A token whose text the client could not read.
+    TokenNotReadable,
+}
+
+impl AfterOfMember {
+    /// The count of the fact `watched` that the member saw. Pure.
+    ///
+    /// Errors: the token belongs to another run, to the other kind of wait or
+    /// to another value, or it did not read.
+    pub(super) fn seen_of(self, watched: WatchedFact) -> Result<SeenToken, TokenMismatch> {
+        let token = match self {
+            Self::Seen(seen) => return Ok(seen),
+            Self::TokenNotReadable => return Err(TokenMismatch::NotReadable),
+            Self::Token(token) => token,
+        };
+        if token.workflow_run_id() != watched.target_id() {
+            return Err(TokenMismatch::AnotherRun);
         }
-    }
-
-    pub fn value_name_id(self) -> i32 {
-        use crate::workflow_engine::change_waiters::{TaskRunFact, WorkflowRunFact};
-        match self {
-            Self::WorkflowRun {
-                fact: WorkflowRunFact::PublishedValue { value_name_id },
-                ..
-            }
-            | Self::TaskRun {
-                fact: TaskRunFact::PublishedValue { value_name_id },
-                ..
-            } => value_name_id,
-            Self::WorkflowRun {
-                fact: WorkflowRunFact::End | WorkflowRunFact::State,
-                ..
-            }
-            | Self::TaskRun {
-                fact: TaskRunFact::End,
-                ..
-            } => 0,
+        match token.seen() {
+            ChangeSeen::StateChangeSeq(seq) => match watched {
+                WatchedFact::WorkflowRun {
+                    fact: WorkflowRunFact::State,
+                    ..
+                } => Ok(SeenToken::StateChangeSeq(seq)),
+                WatchedFact::WorkflowRun {
+                    fact: WorkflowRunFact::End | WorkflowRunFact::PublishedValue { .. },
+                    ..
+                }
+                | WatchedFact::TaskRun { .. } => Err(TokenMismatch::OfState),
+            },
+            ChangeSeen::Published {
+                value_name_id: of_token,
+                publish_count,
+            } => match watched {
+                WatchedFact::WorkflowRun {
+                    fact: WorkflowRunFact::PublishedValue { value_name_id },
+                    ..
+                }
+                | WatchedFact::TaskRun {
+                    fact: TaskRunFact::PublishedValue { value_name_id },
+                    ..
+                } if value_name_id == of_token => Ok(SeenToken::PublishCount(publish_count)),
+                WatchedFact::WorkflowRun {
+                    fact: WorkflowRunFact::PublishedValue { .. },
+                    ..
+                }
+                | WatchedFact::TaskRun {
+                    fact: TaskRunFact::PublishedValue { .. },
+                    ..
+                } => Err(TokenMismatch::AnotherValue),
+                WatchedFact::WorkflowRun {
+                    fact: WorkflowRunFact::End | WorkflowRunFact::State,
+                    ..
+                }
+                | WatchedFact::TaskRun {
+                    fact: TaskRunFact::End,
+                    ..
+                } => Err(TokenMismatch::OfPublishedValue),
+            },
         }
     }
 }
 
 /// An other-run wait member whose retention class may be `not_known`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ChangeOfMemberRequest {
     Observe {
         watched: WatchedFactRequest,
-        after: SeenToken,
+        after: AfterOfMember,
     },
     Reply {
         receiver: WorkflowRunTarget,
@@ -238,25 +290,49 @@ pub enum WaitMemberRequest {
     Change(ChangeOfMemberRequest),
 }
 
+impl From<WatchedFact> for WatchedFactRequest {
+    /// The request of a caller that has the place of the run and names no
+    /// definition.
+    fn from(watched: WatchedFact) -> Self {
+        match watched {
+            WatchedFact::WorkflowRun { run, fact } => Self::WorkflowRun {
+                run: WorkflowRunTarget::Known(run),
+                expected: ExpectedWorkflowRun::any(),
+                fact: match fact {
+                    WorkflowRunFact::End => WorkflowFactOfMember::End,
+                    WorkflowRunFact::State => WorkflowFactOfMember::State,
+                    WorkflowRunFact::PublishedValue { value_name_id } => {
+                        WorkflowFactOfMember::PublishedValue(PublishedValueOfMember::Registered {
+                            value_name_id,
+                        })
+                    }
+                },
+            },
+            WatchedFact::TaskRun { run, fact } => Self::TaskRun {
+                run: TaskRunTarget::Known(run),
+                expected: RefDefinition::NotKnown,
+                fact: match fact {
+                    TaskRunFact::End => TaskFactOfMember::End,
+                    TaskRunFact::PublishedValue { value_name_id } => {
+                        TaskFactOfMember::PublishedValue(PublishedValueOfMember::Registered {
+                            value_name_id,
+                        })
+                    }
+                },
+            },
+        }
+    }
+}
+
 impl From<WaitMember> for WaitMemberRequest {
     fn from(member: WaitMember) -> Self {
         match member {
             WaitMember::Step(handle) => Self::Step(handle),
             WaitMember::Signal(arrival) => Self::Signal(arrival),
             WaitMember::Change(ChangeOfMember::Observe { watched, after }) => {
-                let req = match watched {
-                    WatchedFact::WorkflowRun { run, fact } => WatchedFactRequest::WorkflowRun {
-                        run: WorkflowRunTarget::Known(run),
-                        fact,
-                    },
-                    WatchedFact::TaskRun { run, fact } => WatchedFactRequest::TaskRun {
-                        run: TaskRunTarget::Known(run),
-                        fact,
-                    },
-                };
                 Self::Change(ChangeOfMemberRequest::Observe {
-                    watched: req,
-                    after,
+                    watched: watched.into(),
+                    after: AfterOfMember::Seen(after),
                 })
             }
             WaitMember::Change(ChangeOfMember::Reply(sent)) => {
@@ -398,7 +474,10 @@ pub(super) enum StoredMember {
         after: SeenToken,
     },
     Reply(SentSignalRef),
-    /// An other-run member whose target was not found in any retention class at call time.
+    /// An other-run member that has its answer at the call, a refusal: its run
+    /// was not found in any retention class, or the call of the member does not
+    /// fit the run (another definition, a value that the definition does not
+    /// register, the token of another fact).
     AbsentChange {
         target_id: Uuid,
         fact_code: i16,
@@ -548,8 +627,37 @@ enum DigestMember<'a> {
     Step(i32),
     Signal(&'a str, Option<&'a str>),
     EndRequest,
-    Observe(Uuid, i16, i32, SeenToken),
+    ObserveWorkflowRun {
+        target: Uuid,
+        expected: &'a ExpectedWorkflowRun,
+        fact: &'a WorkflowFactOfMember,
+        after: DigestAfter,
+    },
+    ObserveTaskRun {
+        target: Uuid,
+        expected: &'a RefDefinition,
+        fact: &'a TaskFactOfMember,
+        after: DigestAfter,
+    },
     Reply(Uuid, Uuid),
+}
+
+/// What a member saw before its wait, as the caller gave it.
+#[derive(Serialize)]
+enum DigestAfter {
+    Seen(SeenToken),
+    Token(Vec<u8>),
+    TokenNotReadable,
+}
+
+impl From<AfterOfMember> for DigestAfter {
+    fn from(after: AfterOfMember) -> Self {
+        match after {
+            AfterOfMember::Seen(seen) => Self::Seen(seen),
+            AfterOfMember::Token(token) => Self::Token(token.to_bytes().to_vec()),
+            AfterOfMember::TokenNotReadable => Self::TokenNotReadable,
+        }
+    }
 }
 
 #[derive(Serialize)]
@@ -704,12 +812,25 @@ fn digest_member(member: &WaitMemberRequest) -> DigestMember<'_> {
         }
         WaitMemberRequest::Signal(SignalArrival::EndRequest) => DigestMember::EndRequest,
         WaitMemberRequest::Change(ChangeOfMemberRequest::Observe { watched, after }) => {
-            DigestMember::Observe(
-                watched.target_id(),
-                watched.fact_code(),
-                watched.value_name_id(),
-                *after,
-            )
+            let (target, after) = (watched.target_id(), DigestAfter::from(*after));
+            match watched {
+                WatchedFactRequest::WorkflowRun { expected, fact, .. } => {
+                    DigestMember::ObserveWorkflowRun {
+                        target,
+                        expected,
+                        fact,
+                        after,
+                    }
+                }
+                WatchedFactRequest::TaskRun { expected, fact, .. } => {
+                    DigestMember::ObserveTaskRun {
+                        target,
+                        expected,
+                        fact,
+                        after,
+                    }
+                }
+            }
         }
         WaitMemberRequest::Change(ChangeOfMemberRequest::Reply {
             receiver,
