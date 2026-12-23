@@ -237,16 +237,16 @@ def test_release_row_manifest_entries_and_markers() -> None:
     loaded = load_manifest(REPO_ROOT / 'faults' / 'manifest.toml')
     assert isinstance(loaded, Ok), loaded
     expected = {
-        'B1': 'sync-replication-no-loss/under-load',
-        'B6': 'partition-coverage/days',
+        'B1': ('sync-replication-no-loss/under-load', (Requirement.DOCKER_TIER2, Requirement.PROFILE_DEFAULT_BOUNDS)),
+        'B6': ('partition-coverage/days', (Requirement.DOCKER_TIER2,)),
     }
-    for row_id, cell in expected.items():
+    for row_id, (cell, requires) in expected.items():
         entries = [entry for entry in loaded.value.entries if entry.id == row_id]
         assert len(entries) == 1, row_id
         entry = entries[0]
         assert entry.cell == cell
         assert entry.runner is RunnerKind.HARNESS_ROW
-        assert entry.requires == (Requirement.DOCKER_TIER2,)
+        assert entry.requires == requires
         assert entry.kind is CellKind.ROW
     markers = _extract_fault_row_markers(REPO_ROOT)
     assert set(expected) <= set(markers)
