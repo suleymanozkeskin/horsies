@@ -55,18 +55,47 @@ const CODES_NO_CALL_GIVES: [&str; 8] = [
 /// no call is a write of an attempt whose answer the attempt does not give to
 /// the program.
 const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
-    ("send_task", &["app.send", "app.send_keyed"]),
+    (
+        "send_task",
+        &[
+            "app.send",
+            "app.send_keyed",
+            "no_wait_app.send",
+            "no_wait_app.send_keyed",
+        ],
+    ),
     (
         "send_task_batch",
-        &["app.send_batch", "app.send_batch_keyed"],
+        &[
+            "app.send_batch",
+            "app.send_batch_keyed",
+            "no_wait_app.send_batch",
+            "no_wait_app.send_batch_keyed",
+        ],
     ),
-    ("start_workflow", &["app.start", "app.start_keyed"]),
+    (
+        "start_workflow",
+        &[
+            "app.start",
+            "app.start_keyed",
+            "no_wait_app.start",
+            "no_wait_app.start_keyed",
+        ],
+    ),
     (
         "start_workflow_batch",
-        &["app.start_batch", "app.start_batch_keyed"],
+        &[
+            "app.start_batch",
+            "app.start_batch_keyed",
+            "no_wait_app.start_batch",
+            "no_wait_app.start_batch_keyed",
+        ],
     ),
-    ("signal_workflow", &["app.signal"]),
-    ("signal_or_start_workflow", &["app.signal_or_start"]),
+    ("signal_workflow", &["app.signal", "no_wait_app.signal"]),
+    (
+        "signal_or_start_workflow",
+        &["app.signal_or_start", "no_wait_app.signal_or_start"],
+    ),
     (
         "rerun_task_run",
         &["app.rerun.task", "app.rerun_keyed.task"],
@@ -88,6 +117,11 @@ const CALLS_OF_OPERATION: &[(&str, &[&str])] = &[
             "app.repeat.signal",
             "app.repeat.rerun_task",
             "app.repeat.rerun_workflow",
+            "no_wait_app.repeat.send",
+            "no_wait_app.repeat.send_batch",
+            "no_wait_app.repeat.start",
+            "no_wait_app.repeat.start_batch",
+            "no_wait_app.repeat.signal",
         ],
     ),
     (
@@ -271,9 +305,23 @@ const CODES_GIVEN_BEFORE_THE_CORE: [&str; 3] = [
     "STEP_OF_ANOTHER_DEFINITION",
 ];
 
-/// A command on a run gives this reason to an attempt only. The attempt form
-/// of the operation has a list of its own (`NO_WAIT_REFUSALS`).
-const REASON_OF_THE_ATTEMPT_FORM: &str = "COMMAND_ON_OWN_RUN";
+/// A command on a run gives these reasons to an attempt only. The attempt form
+/// of a command has a list of its own (`NO_WAIT_REFUSALS`). The other calls of
+/// an attempt have one list for both callers, so it has the lost claim.
+const REASONS_OF_THE_ATTEMPT_FORM_OF_A_COMMAND: [&str; 2] =
+    ["COMMAND_ON_OWN_RUN", "ATTEMPT_LOST_CLAIM"];
+
+/// The operations with an attempt form that has a list of its own.
+const COMMANDS_ON_A_RUN: [&str; 8] = [
+    "cancel_task_run",
+    "cancel_workflow_run",
+    "pause_workflow_run",
+    "resume_workflow_run",
+    "unblock_workflow_run",
+    "fail_workflow_run",
+    "request_workflow_end",
+    "move_workflow_to_version",
+];
 
 /// A keyed rerun in a caller's transaction has one set for a task run and for a
 /// workflow run. Only a workflow run is a child, so the operation of a task run
@@ -590,7 +638,11 @@ fn the_refusal_list_of_every_operation_names_the_reasons_of_its_calls() {
         }
         let mut core = answer_names(schema.refusals);
         let mut model = refusals_among(listed(schema.name, &ANSWERS));
-        let _ = model.remove(REASON_OF_THE_ATTEMPT_FORM);
+        if COMMANDS_ON_A_RUN.contains(&schema.name) {
+            for reason in REASONS_OF_THE_ATTEMPT_FORM_OF_A_COMMAND {
+                assert!(model.remove(reason), "{}: {reason}", schema.name);
+            }
+        }
         let (operation, reason) = REASON_OF_A_WORKFLOW_RUN_ONLY;
         if schema.name == operation {
             let _ = model.remove(reason);
@@ -665,6 +717,11 @@ fn a_repeat_lists_the_reasons_of_the_call_that_it_repeats() {
         ("app.repeat.signal", "app.signal"),
         ("app.repeat.rerun_task", "app.rerun.task"),
         ("app.repeat.rerun_workflow", "app.rerun.workflow"),
+        ("no_wait_app.repeat.send", "no_wait_app.send"),
+        ("no_wait_app.repeat.send_batch", "no_wait_app.send_batch"),
+        ("no_wait_app.repeat.start", "no_wait_app.start"),
+        ("no_wait_app.repeat.start_batch", "no_wait_app.start_batch"),
+        ("no_wait_app.repeat.signal", "no_wait_app.signal"),
     ];
     for (repeat, call) in repeated {
         let mut expected = texts(&MODEL.call[call], "reasons");
