@@ -26,6 +26,7 @@
 mod app_code;
 mod attempt;
 mod bridge;
+mod build_text;
 mod caller_tx;
 mod child;
 mod client;

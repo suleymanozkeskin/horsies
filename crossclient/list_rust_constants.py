@@ -20,7 +20,9 @@ from pathlib import Path
 REPOSITORY_ROOT = Path(__file__).resolve().parents[1]
 ROOTS = ('core/src', 'clients/rust/horsies/src', 'clients/rust/macros/src', 'clients/python/bridge/src', 'clients/typescript/bridge/src')
 CONSTANT = re.compile(r'^\s*(?:pub(?:\([a-z]+\))?\s+)?(?:const|static)\s+([A-Z][A-Z0-9_]*)\s*:\s*([^=]+?)\s*=\s*(.+?);?\s*$')
-HAS_NUMBER = re.compile(r'(?<![A-Za-z_])\d')
+# `scripts/gen_build_text.py` writes it: a digest is no bound, and it changes with each change of a bridge.
+BUILD_TEXT_FILE = 'build_text.rs'
+HAS_NUMBER =re.compile(r'(?<![A-Za-z_])\d')
 TEST_MARKER = re.compile(r'^\s*#\[cfg\(test\)\]')
 
 
@@ -39,7 +41,7 @@ def main() -> int:
     rows: list[tuple[str, str, str, str, str]] = []
     for root in ROOTS:
         for path in sorted((REPOSITORY_ROOT / root).rglob('*.rs')):
-            if is_test_file(path):
+            if is_test_file(path) or path.name == BUILD_TEXT_FILE:
                 continue
             relative = path.relative_to(REPOSITORY_ROOT).as_posix()
             for line in path.read_text(encoding='utf-8').splitlines():

@@ -31,6 +31,7 @@ extern crate napi as _;
 
 mod app_code;
 mod attempt;
+mod build_text;
 mod call;
 mod caller_tx;
 mod child;
