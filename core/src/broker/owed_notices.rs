@@ -17,7 +17,8 @@
 //! ([`crate::broker::pools::WriteInFlight`]), a worker after each write that
 //! can owe a notice and once in each claim poll interval, and the pump itself
 //! when a watched caller's transaction commits. The close of
-//! a handle whose pump was poked drains once more.
+//! a handle lets the run that drains end, and starts no other one, before its pools
+//! close ([`NoticePump::finish_runs`]). When its pump was poked, it drains once more.
 //!
 //! The watch of a caller's transaction: a send or rerun in the caller's
 //! transaction owes its notices in that transaction, which the core does not
@@ -225,6 +226,28 @@ enum RunStage {
     Idle,
     /// A run drains; `poked` records a poke since its current drain started.
     Running { poked: bool },
+    /// The handle closes: this run is the last one. `poked` as for `Running`: a poke
+    /// before its end still gets its drain.
+    LastRun { poked: bool },
+    /// The handle closed: no run starts.
+    Closed,
+}
+
+impl RunStage {
+    const fn is_running(self) -> bool {
+        match self {
+            Self::Running { .. } | Self::LastRun { .. } => true,
+            Self::Idle | Self::Closed => false,
+        }
+    }
+
+    /// The stage after a run stopped. Pure.
+    const fn after_the_run(self) -> Self {
+        match self {
+            Self::Idle | Self::Running { .. } => Self::Idle,
+            Self::LastRun { .. } | Self::Closed => Self::Closed,
+        }
+    }
 }
 
 /// The status of a watched transaction, as `pg_xact_status` reads it.
@@ -327,6 +350,8 @@ pub(crate) struct NoticePump {
     poked: Notify,
     /// Wakes [`NoticePump::stop_watch`] when the watch task ends.
     watch_done: Notify,
+    /// Wakes [`NoticePump::finish_runs`] when the last run ends.
+    last_run_done: Notify,
     counters: PumpCounters,
     death: PumpDeath,
     /// A test makes the next drain run panic.
@@ -363,6 +388,7 @@ impl NoticePump {
             watch_stop: CancellationToken::new(),
             poked: Notify::new(),
             watch_done: Notify::new(),
+            last_run_done: Notify::new(),
             counters: PumpCounters::default(),
             death: PumpDeath::default(),
             #[cfg(test)]
@@ -452,11 +478,12 @@ impl NoticePump {
     /// Whether a drain run runs or the watch task watches a transaction.
     #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn is_busy(&self) -> bool {
-        *lock(&self.stage) != RunStage::Idle || lock(&self.watch).task_running
+        lock(&self.stage).is_running() || lock(&self.watch).task_running
     }
 
     /// Starts a drain run of `owner`'s pump when none runs; otherwise makes
-    /// the running one drain once more. Never waits.
+    /// the running one drain once more. After [`NoticePump::finish_runs`] it does
+    /// nothing: the rows wait for the next drain of any process. Never waits.
     pub(crate) fn poke<P: PumpPool>(owner: &Arc<P>) {
         add(&owner.pump().counters.pokes, 1);
         owner.pump().poked.notify_one();
@@ -471,6 +498,11 @@ impl NoticePump {
                     *stage = RunStage::Running { poked: true };
                     false
                 }
+                RunStage::LastRun { .. } => {
+                    *stage = RunStage::LastRun { poked: true };
+                    false
+                }
+                RunStage::Closed => false,
             }
         };
         if !start {
@@ -480,7 +512,7 @@ impl NoticePump {
         match task {
             Ok(_detached) => {}
             Err(refusal) => {
-                *lock(&owner.pump().stage) = RunStage::Idle;
+                owner.pump().end_run();
                 tracing::warn!(
                     error = %refusal,
                     "the drain of the owed notices did not start: {refusal}; the owed notices \
@@ -494,7 +526,7 @@ impl NoticePump {
     /// the panic is the death of the pump.
     async fn run_caught<P: PumpPool>(owner: Arc<P>) {
         if let Err(Panicked(text)) = caught(Self::run(Arc::clone(&owner))).await {
-            *lock(&owner.pump().stage) = RunStage::Idle;
+            owner.pump().end_run();
             owner.pump().record_death(text);
         }
     }
@@ -530,11 +562,42 @@ impl NoticePump {
             let mut stage = lock(&owner.pump().stage);
             match *stage {
                 RunStage::Running { poked: true } => *stage = RunStage::Running { poked: false },
-                RunStage::Running { poked: false } | RunStage::Idle => {
-                    *stage = RunStage::Idle;
+                RunStage::LastRun { poked: true } => *stage = RunStage::LastRun { poked: false },
+                RunStage::Running { poked: false }
+                | RunStage::LastRun { poked: false }
+                | RunStage::Idle
+                | RunStage::Closed => {
+                    drop(stage);
+                    owner.pump().end_run();
                     return;
                 }
             }
+        }
+    }
+
+    /// Marks the run as stopped, and wakes [`NoticePump::finish_runs`].
+    fn end_run(&self) {
+        let mut stage = lock(&self.stage);
+        *stage = stage.after_the_run();
+        drop(stage);
+        self.last_run_done.notify_one();
+    }
+
+    /// Lets the run that drains end, and starts no other one: the close of a handle
+    /// calls this before its pools close, so no drain fails on a closed pool. The
+    /// caller bounds the wait. Cancel-safe: the run stays the last one.
+    pub(crate) async fn finish_runs(&self) {
+        {
+            let mut stage = lock(&self.stage);
+            *stage = match *stage {
+                RunStage::Idle | RunStage::Closed => RunStage::Closed,
+                RunStage::Running { poked } | RunStage::LastRun { poked } => {
+                    RunStage::LastRun { poked }
+                }
+            };
+        }
+        while lock(&self.stage).is_running() {
+            self.last_run_done.notified().await;
         }
     }
 
