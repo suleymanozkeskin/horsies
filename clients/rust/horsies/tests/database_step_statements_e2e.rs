@@ -65,6 +65,33 @@ impl DatabaseStepTask for BoundedStatement {
     }
 }
 
+/// A body that drops two statements: the first one had started, and the second one waits behind it when the body ends.
+struct DropsStatements;
+
+impl DatabaseStepTask for DropsStatements {
+    const NAME: &'static str = "statements_dropped";
+    type Input = String;
+    type Output = String;
+    type Error = NoError;
+    fn spec() -> DatabaseStepSpec<Self> {
+        DatabaseStepSpec::new(Duration::from_secs(30)).retry(Retry::none())
+    }
+    async fn run(tx: &mut CallerTransaction<'_>, _input: String) -> Result<String, NoError> {
+        let mut dropped = Vec::new();
+        for statement in [
+            "INSERT INTO seats SELECT 2 FROM pg_sleep(2)",
+            "INSERT INTO seats VALUES (3)",
+        ] {
+            let bounded = tokio::time::timeout(
+                Duration::from_millis(200),
+                tx.connection().execute(statement, &[]),
+            );
+            dropped.push(bounded.await.is_err());
+        }
+        Ok(format!("dropped: {dropped:?}"))
+    }
+}
+
 /// A body that counts its own steps beside a statement.
 struct WorkBesideStatement;
 
@@ -173,6 +200,7 @@ const TIMED_STEPS: u32 = 12;
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 enum Step {
     Bounded,
+    Dropped,
     Beside,
     Reserve,
     ReserveLong,
@@ -273,6 +301,7 @@ impl DurableFunction for Flow {
         let text = "x".to_owned();
         Ok(match input {
             Step::Bounded => described(&ctx.run_database_step(BoundedStatement::call(text)).await),
+            Step::Dropped => described(&ctx.run_database_step(DropsStatements::call(text)).await),
             Step::Beside => {
                 described(&ctx.run_database_step(WorkBesideStatement::call(text)).await)
             }
@@ -306,6 +335,7 @@ impl DurableFunction for Flow {
 fn definitions() -> Definitions {
     Definitions::new()
         .database_step_task::<BoundedStatement>()
+        .database_step_task::<DropsStatements>()
         .database_step_task::<WorkBesideStatement>()
         .database_step_task::<ReserveSeat>()
         .database_step_task::<ReserveSeatWithLongTimeout>()
@@ -358,6 +388,25 @@ async fn a_timer_of_the_body_around_a_statement_fires_while_the_statement_runs()
         step_end(&database, Step::Bounded).await,
         "COMPLETED|timer fired: true, before the statement ended: true"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_dropped_statement_that_had_started_commits_with_the_step_and_one_that_had_not_does_not_run()
+ {
+    let database = TestDatabase::create().await;
+    seats(&database).await;
+    assert_eq!(
+        step_end(&database, Step::Dropped).await,
+        "COMPLETED|dropped: [true, true]"
+    );
+    let rows = database
+        .connect()
+        .await
+        .query("SELECT id FROM seats ORDER BY id", &[])
+        .await
+        .expect("read the seats");
+    let ids: Vec<i32> = rows.iter().map(|row| row.get(0)).collect();
+    assert_eq!(ids, vec![1, 2]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

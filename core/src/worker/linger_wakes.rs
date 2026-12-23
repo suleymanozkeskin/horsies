@@ -13,9 +13,10 @@
 //!   in the same wake-up; a running one runs again after its suspend.
 //! - The same channel carries the doorbells of the route, which ring the claim
 //!   loops: they are counted and wake no seat.
-//! - A reconnect of the listener, or an overflow of a payload queue, may
-//!   have lost notices: every held wake-up is woken, and each reads its
-//!   inbox again. A lost notice costs at most the linger time in any case:
+//! - A reconnect of the listener, an overflow of a payload queue, or an empty
+//!   payload (the database dropped owed notices of the channel) may have lost
+//!   notices: every held wake-up is woken, and each reads its inbox again. A
+//!   lost notice costs at most the linger time in any case:
 //!   the suspend at the end of a linger tests the inbox.
 //! - A listener that stopped ends the router; lingering wake-ups then
 //!   suspend at the end of their linger time.
@@ -96,7 +97,8 @@ pub struct LingerWakeRoutes {
     pub doorbells: u64,
     /// The payload began as one for a held wake-up and named no run.
     pub unreadable: u64,
-    /// The wakes of every held wake-up after a reconnect or an overflow.
+    /// The wakes of every held wake-up after a reconnect, an overflow or an
+    /// empty payload.
     pub woken_after_gap: u64,
 }
 
@@ -129,10 +131,7 @@ pub(crate) async fn route_linger_wakes(
         };
         match event {
             PayloadEvent::Payload(payload) => route_payload(&payload, &live, &mut routes),
-            PayloadEvent::Gap | PayloadEvent::Overflowed => {
-                let woken = u64::try_from(live.wake_all()).unwrap_or(u64::MAX);
-                routes.woken_after_gap = routes.woken_after_gap.saturating_add(woken);
-            }
+            PayloadEvent::Gap | PayloadEvent::Overflowed => wake_after_gap(&live, &mut routes),
             PayloadEvent::Stopped => {
                 tracing::error!(
                     "the listener of the linger wakes stopped; a lingering wake-up suspends at \
@@ -144,9 +143,20 @@ pub(crate) async fn route_linger_wakes(
     }
 }
 
+/// Wakes every held wake-up, because notices may be lost, and counts them.
+fn wake_after_gap(live: &LiveWakeUps, routes: &mut LingerWakeRoutes) {
+    let woken = u64::try_from(live.wake_all()).unwrap_or(u64::MAX);
+    routes.woken_after_gap = routes.woken_after_gap.saturating_add(woken);
+}
+
 /// Routes the wake of the held wake-up that `payload` names, and counts it. A
-/// doorbell of the route is counted and wakes nobody.
+/// doorbell of the route is counted and wakes nobody. The empty payload stands
+/// for the owed notices of the channel that the database dropped: it is a gap.
 fn route_payload(payload: &str, live: &LiveWakeUps, routes: &mut LingerWakeRoutes) {
+    if payload.is_empty() {
+        wake_after_gap(live, routes);
+        return;
+    }
     let Some(run) = payload.strip_prefix(HELD_WAKE_UP_PAYLOAD) else {
         routes.doorbells = routes.doorbells.saturating_add(1);
         return;
@@ -244,5 +254,33 @@ mod tests {
                 woken_after_gap: 0,
             }
         );
+    }
+
+    /// The empty payload stands for the notices that the database dropped, so
+    /// every held wake-up reads its inbox again.
+    #[test]
+    fn an_empty_payload_wakes_every_held_wake_up() {
+        let live = LiveWakeUps::default();
+        let held = live
+            .hold(
+                ExecutionMode::Isolated,
+                WakeUpFenceKey::new(Uuid::from_u128(9), 4),
+                CancelBell::default(),
+                None,
+            )
+            .expect("the registry is open");
+        let mut routes = LingerWakeRoutes::default();
+        route_payload("", &live, &mut routes);
+        assert_eq!(
+            routes,
+            LingerWakeRoutes {
+                routed: 0,
+                not_held: 0,
+                doorbells: 0,
+                unreadable: 0,
+                woken_after_gap: 1,
+            }
+        );
+        assert_eq!(held.take_signal(), Some(WakeUpSignal::LingerWake));
     }
 }

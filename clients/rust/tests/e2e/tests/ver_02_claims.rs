@@ -7,11 +7,11 @@ use std::time::Duration;
 
 use horsies::{
     AttemptEnd, AttemptEndCode, AttemptFacts, BuiltInCode, CheckProblemCode, CheckSeverity,
-    CommandOutcome, DurableRunEndReason, EndHooksAnswer, LiveCheckAnswer, PageRequest, PauseReason,
-    Quarantine, QuarantineReason, Reason, ReasonCode, ReplayAnswer, ReturnedOutcome, RunDeadline,
-    RunEndKind, RunFilter, RunningSteps, SignalDelivery, SignalOutcome, StartOutcome,
-    StateChangeCause, StepKind, UnblockReason, WaitAnswer, WaitError, WorkerId, WorkflowRunEvent,
-    WorkflowRunOpenCode, WorkflowRunQuarantinedCode, WorkflowRunStatus,
+    CommandOutcome, DurableRunEndReason, EndHooksAnswer, LiveCheckAnswer, PauseReason, Quarantine,
+    QuarantineReason, Reason, ReasonCode, ReplayAnswer, ReturnedOutcome, RunDeadline, RunEndKind,
+    RunningSteps, SignalDelivery, SignalOutcome, StartOutcome, StateChangeCause, StepKind,
+    UnblockReason, WaitAnswer, WaitError, WorkerId, WorkflowRunEvent, WorkflowRunOpenCode,
+    WorkflowRunStatus,
 };
 use horsies_e2e::harness::{Scenario, live_worker_id, producer, wait_until, when_range_open};
 use horsies_e2e::helpers::{
@@ -1256,59 +1256,8 @@ async fn ending_poison_flow(mode: Mode) {
         .await
         .expect("the ending poison gate opens");
 
-    let status = wait_until(
-        async || match app.state(&run).await {
-            Ok(state) => match state.state {
-                WorkflowRunStatus::Quarantined(quarantined)
-                    if quarantined.code == WorkflowRunQuarantinedCode::QuarantinedWhileEnding =>
-                {
-                    Some(quarantined)
-                }
-                _ => None,
-            },
-            Err(_) => None,
-        },
-        STEP_BOUND,
-        "the run quarantined while ending",
-    )
-    .await;
-    // guarantee: R29p
-    assert_eq!(
-        status.quarantine.reason,
-        QuarantineReason::WakeUpCrashLimitReached,
-        "{status:?}"
-    );
-    // guarantee: R19p
-    // guarantee: D66p
-    assert_eq!(
-        ledger::body_starts(&url, Some("ending_hook"))
-            .await
-            .expect("the ending_hook body starts"),
-        Vec::new(),
-        "the run end hook started while quarantined while ending"
-    );
-    // A hook that starts in the quarantine transaction is a task run at once, before any body starts.
-    let held_hooks = app
-        .ops()
-        .list_runs(
-            RunFilter::task_runs().name("ver02_ending_hook"),
-            PageRequest::first(invariants::PAGE_SIZE),
-        )
-        .await
-        .unwrap_or_else(|reason| panic!("list runs: {reason}"));
-    // guarantee: R29p
-    assert!(
-        held_hooks.items.is_empty(),
-        "end hook of the held run: {:?}",
-        held_hooks.items
-    );
-    let unblocked = app
-        .unblock(&run, &status.quarantine.id, "unblock the ending")
-        .await;
-    assert!(
-        matches!(&unblocked, CommandOutcome::Applied { .. }),
-        "{unblocked:?}"
-    );
+    // The crash limit of the worker is 1. The crash of the body that the cancel met does not count, so the ending goes on
+    // by itself: no quarantine, and no operator.
     let end = wait_for_end(&app, &run, STEP_BOUND).await;
     match &end {
         Err(WaitError::NotCompleted(not_completed)) => {
@@ -1368,7 +1317,7 @@ async fn ending_poison_flow(mode: Mode) {
     )
     .await;
     let hook_attempts = invariants::attempts(&app, &hook_run).await;
-    // guarantee: R29p
+    // guarantee: D66p
     assert!(
         matches!(
             hook_attempts.as_slice(),

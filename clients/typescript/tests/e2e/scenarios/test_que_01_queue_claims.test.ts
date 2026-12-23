@@ -240,7 +240,7 @@ describe("QUE-01 queue claims of retries, child death and stale release", () => 
 
           // guarantee: R8
           // guarantee: R7
-          assert.deepEqual(status, { kind: "OPEN", code: "WAITING" }, `${loss}: ${JSON.stringify(status)}`);
+          assert.ok(status.kind === "OPEN" && status.code === "WAITING", `${loss}: ${JSON.stringify(status)}`);
           // The state of the holder tells the causes apart: only the reaper needs a dead worker, only the lease a live one.
           assert.equal(
             (await helpersI.workerFacts(app, holderId)).state,

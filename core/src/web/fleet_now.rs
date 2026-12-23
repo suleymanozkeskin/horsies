@@ -28,7 +28,7 @@ use crate::broker::class_coverage::{ExecutionClassCoverage, StreamCoverageState}
 use crate::broker::core_rows::StatementLog;
 use crate::broker::queue_pauses::list_paused_queues;
 use crate::core::task::ExecutionMode;
-use crate::telemetry::fleet::{ClassAge, ClassKey, QueryOutcome, WaitingCount, FLEET_COUNT_LIMIT};
+use crate::telemetry::fleet::{ClassKey, DueWork, QueryOutcome, WaitingCount, FLEET_COUNT_LIMIT};
 use crate::telemetry::labels::{LiveTaskStatus, LiveWorkflowStatus, OpenWaitKind};
 
 /// What one part of the reading gave. A part that fails fails alone; its cause
@@ -40,7 +40,7 @@ pub(crate) enum PartView<T> {
     Failed,
 }
 
-/// The tasks or the wake-ups of one class that a worker can claim now.
+/// The unclaimed tasks or wake-ups of one class.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct WaitingView {
     pub queue: String,
@@ -113,7 +113,11 @@ pub(crate) struct FleetView {
     /// The age of the kept reading. The pauses are read with each request.
     pub age_ms: u64,
     pub queues: Vec<String>,
+    /// The tasks that a worker can claim now.
     pub waiting_tasks: PartView<Vec<WaitingView>>,
+    /// The unclaimed tasks whose due time is ahead: a retry in its backoff, or a
+    /// delayed start.
+    pub later_tasks: PartView<Vec<WaitingView>>,
     pub held_tasks: PartView<Vec<HeldTasksView>>,
     pub oldest_tasks: PartView<Vec<OldestView>>,
     pub wake_ups: PartView<WakeUpsView>,
@@ -137,12 +141,13 @@ fn whole_ms(length: Duration) -> u64 {
     u64::try_from(length.as_millis()).unwrap_or(u64::MAX)
 }
 
-fn waiting_views(counts: &[(ClassKey, WaitingCount)]) -> Vec<WaitingView> {
+fn waiting_views<'a>(
+    counts: impl Iterator<Item = (&'a ClassKey, WaitingCount)>,
+) -> Vec<WaitingView> {
     counts
-        .iter()
         .map(|(class, count)| {
             let (count, capped) = match count {
-                WaitingCount::Exactly(count) => (*count, false),
+                WaitingCount::Exactly(count) => (count, false),
                 WaitingCount::PastLimit => (FLEET_COUNT_LIMIT.unsigned_abs(), true),
             };
             WaitingView {
@@ -155,12 +160,21 @@ fn waiting_views(counts: &[(ClassKey, WaitingCount)]) -> Vec<WaitingView> {
         .collect()
 }
 
-fn oldest_view(class: &ClassKey, age: Duration) -> OldestView {
-    OldestView {
-        queue: class.queue.clone(),
-        execution: class.execution,
-        age_ms: whole_ms(age),
-    }
+fn due_views(due: &[(ClassKey, DueWork)]) -> Vec<WaitingView> {
+    waiting_views(due.iter().map(|(class, work)| (class, work.count())))
+}
+
+/// The oldest entry of each class that has due work.
+fn oldest_views(due: &[(ClassKey, DueWork)]) -> Vec<OldestView> {
+    due.iter()
+        .filter_map(|(class, work)| {
+            work.oldest().map(|age| OldestView {
+                queue: class.queue.clone(),
+                execution: class.execution,
+                age_ms: whole_ms(age),
+            })
+        })
+        .collect()
 }
 
 const fn held_state(status: LiveTaskStatus) -> HeldTaskState {
@@ -223,20 +237,15 @@ impl FleetView {
         Self {
             age_ms: whole_ms(kept.read_at.elapsed()),
             queues: reading.queue_names.clone(),
-            waiting_tasks: part(&reading.queue_tasks, |tasks| waiting_views(&tasks.waiting)),
-            held_tasks: part(&reading.queue_tasks, |tasks| held_views(&tasks.other)),
-            oldest_tasks: part(&reading.oldest_waiting, |ages| {
-                ages.iter()
-                    .map(|ClassAge { class, age }| oldest_view(class, *age))
-                    .collect()
+            waiting_tasks: part(&reading.queue_tasks, |tasks| due_views(&tasks.due)),
+            later_tasks: part(&reading.queue_tasks, |tasks| {
+                waiting_views(tasks.later.iter().map(|(class, count)| (class, *count)))
             }),
+            held_tasks: part(&reading.queue_tasks, |tasks| held_views(&tasks.other)),
+            oldest_tasks: part(&reading.queue_tasks, |tasks| oldest_views(&tasks.due)),
             wake_ups: part(&reading.wake_up_backlog, |backlog| WakeUpsView {
-                waiting: waiting_views(&backlog.waiting),
-                oldest: backlog
-                    .oldest
-                    .iter()
-                    .map(|(class, age)| oldest_view(class, *age))
-                    .collect(),
+                waiting: due_views(&backlog.due),
+                oldest: oldest_views(&backlog.due),
             }),
             open_workflow_runs: part(&reading.workflows, |counts| {
                 named(counts, LiveWorkflowStatus::as_str)
