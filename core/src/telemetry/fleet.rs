@@ -334,14 +334,24 @@ pub(crate) static READ_WAITING_TASKS: TypedStatement = TypedStatement::new(
 /// and the permits in use of each cap (part 2). The capacities of a pool sum to
 /// its limit, or to the permits in use while more run than the limit. The queue
 /// of the cluster cap is NULL.
+///
+/// The claimed entries come by the lease index and the others by the index of the
+/// parked ones. No entry is both claimed and parked (CHECKs of the table), so each
+/// counts once. One condition with OR has no index: it would read every waiting
+/// entry too. A parked entry has no worker.
 static READ_OTHER_TASKS: TypedStatement = TypedStatement::new(
     "fleet_read_other_tasks",
     "SELECT 1::int2 AS part, q.name AS queue, r.execution_mode AS mode, a.state AS state, \
             a.worker_id AS worker_id, count(*)::int8 AS counted, NULL::int8 AS cap \
-     FROM horsies.horsies_attempt_queue a \
+     FROM ( \
+         SELECT c.route_id, c.state, c.worker_id FROM horsies.horsies_attempt_queue c \
+         WHERE c.claimed_at IS NOT NULL \
+         UNION ALL \
+         SELECT p.route_id, p.state, NULL::int4 FROM horsies.horsies_attempt_queue p \
+         WHERE p.parked_at IS NOT NULL \
+     ) a \
      JOIN horsies.horsies_claim_routes r ON r.route_id = a.route_id \
      JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
-     WHERE a.claimed_at IS NOT NULL OR a.parked_at IS NOT NULL \
      GROUP BY q.name, r.execution_mode, a.state, a.worker_id \
      UNION ALL \
      SELECT 2::int2, q.name, NULL::int2, NULL::int2, NULL::int4, \
@@ -2129,6 +2139,58 @@ mod tests {
         assert!(
             text.contains("horsies_schedule_last_run_age_seconds{schedule=\"(unknown)\"} 33\n"),
             "{text}"
+        );
+    }
+
+    /// The read of the running turns uses the index of the claimed wake-ups: it does not
+    /// read the waiting ones, however many there are.
+    #[tokio::test]
+    async fn the_read_of_the_held_wake_ups_reads_no_waiting_entry() {
+        use crate::test_support::queue_plans::{
+            fill_wake_up_queue, plan_in_a_core_session, reads_index,
+        };
+        let database = crate::test_support::TestDatabase::create().await;
+        let client = crate::test_support::connect(database.url()).await;
+        fill_wake_up_queue(&client).await;
+
+        let plan = plan_in_a_core_session(&client, READ_HELD_WAKE_UPS.sql()).await;
+
+        assert!(
+            reads_index(&plan, "horsies_wake_up_queue_claimed_by_worker"),
+            "{plan:#?}"
+        );
+        assert!(
+            !plan
+                .iter()
+                .any(|line| line.contains("Seq Scan on horsies_wake_up_queue")),
+            "{plan:#?}"
+        );
+    }
+
+    /// The read of the claimed and the parked attempts uses their two indexes: it does
+    /// not read the waiting entries, however many there are.
+    #[tokio::test]
+    async fn the_read_of_the_other_tasks_reads_no_waiting_entry() {
+        use crate::test_support::queue_plans::{
+            fill_attempt_queue, plan_in_a_core_session, reads_index,
+        };
+        let database = crate::test_support::TestDatabase::create().await;
+        let client = crate::test_support::connect(database.url()).await;
+        fill_attempt_queue(&client).await;
+
+        let plan = plan_in_a_core_session(&client, READ_OTHER_TASKS.sql()).await;
+
+        for index in [
+            "horsies_attempt_queue_lease",
+            "horsies_attempt_queue_parked",
+        ] {
+            assert!(reads_index(&plan, index), "{index}: {plan:#?}");
+        }
+        assert!(
+            !plan
+                .iter()
+                .any(|line| line.contains("Seq Scan on horsies_attempt_queue")),
+            "{plan:#?}"
         );
     }
 }

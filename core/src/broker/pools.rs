@@ -605,7 +605,8 @@ impl CoreHandle {
     /// Writes in flight run to their end within [`CLOSE_WRITE_BOUND`]; then
     /// the watch of the caller's transactions stops, within
     /// [`COMMIT_WATCH_SPAN`], before the pools close, so no watch reads or
-    /// logs after the close; then when a write ended or a commit was watched
+    /// logs after the close; then the drain that runs in the background ends, and no
+    /// other one starts; then when a write ended or a commit was watched
     /// on the old pools (their pump was poked), one drain run sends the owed
     /// notices, within [`CLOSE_NOTICE_DRAIN_BOUND`] (a failure is logged;
     /// the rows left wait for the next drain of any process); then the old
@@ -627,16 +628,16 @@ impl CoreHandle {
         };
         let _watch_stopped =
             tokio::time::timeout(COMMIT_WATCH_SPAN, open.notices().stop_watch()).await;
+        let drains_end = WorkDeadline::caller_work(CLOSE_NOTICE_DRAIN_BOUND);
+        // A run that does not end within the bound fails on the closed pool, and says so.
+        let _runs_ended =
+            tokio::time::timeout(CLOSE_NOTICE_DRAIN_BOUND, open.notices().finish_runs()).await;
         match open.notices().counts().pokes {
             // No write ended and no commit was watched on these pools: they
             // owe nothing, and a read-only role could not drain.
             0 => {}
             _ => {
-                let drained = drain_run(
-                    open.main(),
-                    RunDeadline::Shared(WorkDeadline::caller_work(CLOSE_NOTICE_DRAIN_BOUND)),
-                )
-                .await;
+                let drained = drain_run(open.main(), RunDeadline::Shared(drains_end)).await;
                 log_drain_run_end(&drained);
             }
         }
