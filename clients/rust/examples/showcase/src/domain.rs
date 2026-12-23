@@ -51,6 +51,18 @@ pub enum AcmeCode {
     /// was started.
     #[horsies(code = "RESTOCK_REFUSED")]
     RestockRefused,
+    /// A person kept the return of a damaged item open.
+    #[horsies(code = "RETURN_KEPT_OPEN")]
+    ReturnKeptOpen,
+    /// No person decided on a damaged item in time.
+    #[horsies(code = "RETURN_DECISION_EXPIRED")]
+    ReturnDecisionExpired,
+    /// A person refused the refund of a disputed order.
+    #[horsies(code = "REFUND_REFUSED")]
+    RefundRefused,
+    /// No person decided on a disputed order in time.
+    #[horsies(code = "REFUND_DECISION_EXPIRED")]
+    RefundDecisionExpired,
 }
 
 pub type OrderStatus = String;
