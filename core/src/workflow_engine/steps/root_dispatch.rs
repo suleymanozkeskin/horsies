@@ -1534,6 +1534,7 @@ async fn refuse_deep_child_in(
             Err(refusal) => {
                 tracing::warn!(
                     workflow_run_id = %run.id,
+                    wake_up_generation = ctx.begun.claim_generation,
                     step_seq,
                     ?refusal,
                     "a child step past the tree depth has an input that does not store: the \
