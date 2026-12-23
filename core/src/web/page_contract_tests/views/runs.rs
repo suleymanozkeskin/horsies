@@ -8,9 +8,15 @@ use crate::catalog::{
 };
 use crate::core::lifecycle::attempt::AttemptQueueState;
 use crate::core::task::TaskRunOrigin;
+use crate::web::limit_keys::{BusiestKeysView, BusyKeyView, KeyNotShown, KeyTextView};
+use crate::web::limit_load::{LimitLoadView, LoadPointView, LoadView, WaitView};
 use crate::web::ops_routes::{
     LimitRunsView, LimitedRunView, QuarantineMarkView, RunKindView, RunPageView, RunSummaryView,
     StandingView, StateView,
+};
+use crate::web::recent_tasks::{
+    EndsView, ErrorCount, ErrorFamily, GroupView, RecentSummaryView, RunStatus, StatusCount,
+    WindowView,
 };
 use crate::web::schedule_fires::{FiredByView, FiredRunView, ScheduleFireView};
 use crate::web::started_by::StartedByView;
@@ -331,20 +337,86 @@ fn run_limits() -> PageView<RunLimitView> {
             max_open: 4,
             when_full: "WAIT",
             place_reuse_after_seconds: None,
-            holders: 4,
-            waiters: 6,
-            active_keys: 12,
+            key_field: Some("customer".to_owned()),
+            keys_in_use: 12,
+            full_keys: 1,
+            held: 4,
+            cooling: 0,
+            waiting: 6,
+            capped: false,
         },
         RunLimitView {
             name: "burst".to_owned(),
             max_open: 10,
             when_full: "REFUSE",
             place_reuse_after_seconds: Some(60.0),
-            holders: 2,
-            waiters: 0,
-            active_keys: 1,
+            key_field: None,
+            keys_in_use: 1,
+            full_keys: 0,
+            held: 1,
+            cooling: 1,
+            waiting: 0,
+            capped: false,
         },
     ])
+}
+
+/// Keys of a limit that an input field keys: a text, a number, and each reason
+/// for which a text is not shown.
+fn limit_keys() -> BusiestKeysView {
+    let key = |key, waiting| BusyKeyView {
+        key_digest: run_id(1),
+        key,
+        held: 1,
+        cooling: 1,
+        waiting,
+        waits_since: (waiting > 0).then(|| at_second(30)),
+    };
+    let not_shown = |reason| key(KeyTextView::NotShown { reason }, 0);
+    let shown = |value| key(KeyTextView::Shown { value }, 6);
+    BusiestKeysView::Keys {
+        max_open: 2,
+        as_of: at_second(60),
+        keys: vec![
+            shown(serde_json::json!("acme")),
+            shown(serde_json::json!(42)),
+            key(KeyTextView::WholeLimit, 0),
+            key(KeyTextView::CreatingRun, 0),
+            not_shown(KeyNotShown::NoRunOfTheKey),
+            not_shown(KeyNotShown::InputTooLarge),
+            not_shown(KeyNotShown::InputNotReadable),
+            not_shown(KeyNotShown::ValueNotInInput),
+        ],
+        more: true,
+    }
+}
+
+fn limit_load() -> LoadView {
+    let load = |name: &str, wait| LimitLoadView {
+        name: name.to_owned(),
+        runs: 40,
+        wait,
+        points: vec![LoadPointView {
+            at: at_second(0),
+            held: 3,
+            cooling: 1,
+            waiting: 6,
+            ceiling: 8,
+        }],
+    };
+    let measured = WaitView::Measured {
+        p50_ms: 86,
+        p99_ms: 31_400,
+    };
+    LoadView::Newest {
+        runs: 5_000,
+        oldest_sent_at: at_second(0),
+        as_of: at_second(120),
+        limits: vec![
+            load("per_customer", measured),
+            load("burst", WaitView::NoClaim),
+        ],
+    }
 }
 
 fn schedules() -> PageView<ScheduleView> {
@@ -381,6 +453,59 @@ fn schedules() -> PageView<ScheduleView> {
         skipped_since_fire: 1,
     };
     page(vec![firing, paused])
+}
+
+/// The newest runs: one of each kind of count, and a full window.
+fn recent_tasks() -> RecentSummaryView {
+    let count = |status, count| StatusCount { status, count };
+    let group = |name: &str| GroupView {
+        name: name.to_owned(),
+        counts: vec![count(RunStatus::Completed, 8), count(RunStatus::Failed, 1)],
+    };
+    RecentSummaryView {
+        window: WindowView::Newest {
+            runs: 5_000,
+            full: true,
+            oldest_sent_at: at_second(0),
+            as_of: at_second(120),
+        },
+        statuses: vec![
+            count(RunStatus::WaitsForPlace, 2),
+            count(RunStatus::Completed, 8),
+        ],
+        errors: vec![ErrorCount {
+            code: "CARD_DECLINED".to_owned(),
+            family: ErrorFamily::Declared,
+            count: 1,
+        }],
+        tasks: vec![group("send_invoice")],
+        queues: vec![group("default")],
+        workers: vec![group("7")],
+        ends: vec![EndsView {
+            from: at_second(0),
+            completed: 8,
+            failed: 1,
+            cancelled: 0,
+            deadline_passed: 0,
+        }],
+        matching: 11,
+        entries: vec![failed_rerun_entry()],
+    }
+}
+
+/// The summary of a database with no task run.
+fn no_recent_tasks() -> RecentSummaryView {
+    RecentSummaryView {
+        window: WindowView::Empty,
+        statuses: Vec::new(),
+        errors: Vec::new(),
+        tasks: Vec::new(),
+        queues: Vec::new(),
+        workers: Vec::new(),
+        ends: Vec::new(),
+        matching: 0,
+        entries: Vec::new(),
+    }
 }
 
 fn schedule_fires() -> PageView<ScheduleFireView> {
@@ -437,7 +562,13 @@ pub(super) fn examples() -> Vec<Example> {
         ),
         Example::of("limitRunsPage", "LimitRunsPage", &limit_runs()),
         Example::of("runLimitPage", "Page<RunLimit>", &run_limits()),
+        Example::of("limitKeys", "BusiestKeys", &limit_keys()),
+        Example::of("noLimitKeys", "BusiestKeys", &BusiestKeysView::NoKeyInUse),
+        Example::of("limitLoad", "LimitLoadAnswer", &limit_load()),
+        Example::of("noLimitLoad", "LimitLoadAnswer", &LoadView::Empty),
         Example::of("schedulePage", "Page<DataSchedule>", &schedules()),
+        Example::of("recentTasks", "RecentTasks", &recent_tasks()),
+        Example::of("noRecentTasks", "RecentTasks", &no_recent_tasks()),
         Example::of("scheduleFires", "Page<ScheduleFire>", &schedule_fires()),
     ]
 }

@@ -101,7 +101,7 @@ export function LimitRuns({ name, onOpen }: { name: string; onOpen: (run: RunToO
 /** The run limits, and the runs of the one that the reader selected. */
 function RunLimits({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
   const [selected, setSelected] = useState<string | null>(null);
-  const pages = usePages<RunLimit>(['run-limits'], { size: 100 }, listRunLimits, limit => limit.holders + limit.waiters > 0);
+  const pages = usePages<RunLimit>(['run-limits'], { size: 100 }, listRunLimits, limit => limit.keys_in_use > 0);
   return (
     <div className="flex flex-col gap-4">
       <PageHeader title="Run limits">{pages.entries.length} loaded</PageHeader>
@@ -135,7 +135,7 @@ function RunLimits({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode 
                   </button>
                 </TableCell>
                 <TableCell>
-                  <Occupancy maxOpen={limit.max_open} holders={limit.holders} waiters={limit.waiters} />
+                  <Occupancy maxOpen={limit.max_open} holders={limit.held + limit.cooling} waiters={limit.waiting} />
                 </TableCell>
                 <TableCell>
                   <Hint text={WHEN_FULL_HINT[limit.when_full]}>{limit.when_full.toLowerCase()}</Hint>
@@ -145,7 +145,7 @@ function RunLimits({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode 
                     ? 'at the end of the holder'
                     : `${formatDuration(limit.place_reuse_after_seconds)} after the take`}
                 </TableCell>
-                <TableCell>{limit.active_keys}</TableCell>
+                <TableCell>{limit.keys_in_use}</TableCell>
               </TableRow>
             ))}
           </TableBody>
