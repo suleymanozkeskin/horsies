@@ -7,7 +7,7 @@
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Final, Literal, Never, Self, dataclass_transform, final, overload
+from typing import ClassVar, Final, Literal, Never, Self, dataclass_transform, final, overload
 from zoneinfo import ZoneInfo
 
 from ._app import AsyncCallerTransaction
@@ -162,7 +162,11 @@ class Error:
     (`A-Z` first, then `A-Z`, `0-9`, `_`; 1 to 64 bytes; not a built-in code, `WORKFLOW_STOPPED`, an `OutcomeKind`, a
     reason name or a `ReasonCode`: `ERROR_CODE_RESERVED`,
     refused at the definition) and its data, as a frozen dataclass. Never `@final`: horsies
-    gives an instance of a prepared subclass, to see whether the code looked at it (`DECLARED_ERROR_IS_FINAL`)."""
+    gives an instance of a prepared subclass, to see whether the code looked at it (`DECLARED_ERROR_IS_FINAL`).
+
+    `code` tells the code of an error (`error.code`), so a program needs no match over its error classes to name it. No
+    field of the data has this name (`ERROR_DATA_MEMBER_RESERVED`)."""
+    code: ClassVar[str]
     # The code is the class keyword `code=` (explicit, so renaming the class never changes a stored code).
     def __init_subclass__(cls, *, code: str) -> None: ...
 

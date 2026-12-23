@@ -126,6 +126,24 @@ def test_a_final_declared_error_is_found_and_an_open_one_is_not() -> None:
     assert python_language_problems(horsies.Definitions(tasks=(_open_error_task,))) == []
 
 
+class _NumberedError(horsies.Error, code='COF_NUMBERED'):
+    code: int  # type: ignore[misc]  # SAFETY: the test declares the field that the check refuses
+
+
+@horsies.task('cof_numbered_error_task', execution=horsies.Execution.SHARED, timeout=timedelta(seconds=10))
+async def _numbered_error_task(attempt: horsies.AsyncAttempt, x: int) -> horsies.TaskResult[int, _NumberedError]:
+    _ = attempt
+    return horsies.Ok(x)
+
+
+def test_check_refuses_a_declared_error_with_a_data_field_named_code() -> None:
+    checked = horsies.check(horsies.Definitions(tasks=(_numbered_error_task,)))
+    assert isinstance(checked, horsies.Err)
+    [problem] = checked.error.problems
+    assert (problem.code, problem.severity) == (horsies.CheckProblemCode.ERROR_DATA_MEMBER_RESERVED, 'PROBLEM')
+    assert '_NumberedError (code COF_NUMBERED)' in problem.detail
+
+
 def test_cancel_grace_on_a_def_body_is_no_host_problem_the_core_reports_it() -> None:
     assert python_language_problems(horsies.Definitions(tasks=(_blocking_with_grace,))) == []
     assert python_language_problems(horsies.Definitions(tasks=(_blocking_plain,))) == []
