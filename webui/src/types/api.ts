@@ -157,13 +157,27 @@ export interface HeldTasks {
   queue: string;
   execution: ExecutionMode;
   state:
-    /** They wait for a place of a run limit, or for their start time. */
+    /** They wait for their start time. */
     | 'NOT_CLAIMABLE_YET'
+    | 'WAITS_FOR_LIMIT_PLACE'
     | 'WAITS_FOR_WORKFLOW_RUN'
     | 'CLAIMED'
     | 'RUNNING'
     | 'CANCELLING';
   count: number;
+}
+
+export interface WakeUpCount {
+  queue: string;
+  execution: ExecutionMode;
+  count: number;
+}
+
+/** A cap on the claimed and running work, over all workers. After it was
+ *  lowered, more can be in use than its limit. */
+export interface CapUse {
+  limit: number;
+  in_use: number;
 }
 
 export type ClassCoverage =
@@ -189,7 +203,18 @@ export interface Fleet {
   later_tasks: Part<WaitingCount[]>;
   held_tasks: Part<HeldTasks[]>;
   oldest_tasks: Part<OldestWaiting[]>;
-  wake_ups: Part<{ waiting: WaitingCount[]; oldest: OldestWaiting[] }>;
+  wake_ups: Part<{
+    waiting: WaitingCount[];
+    oldest: OldestWaiting[];
+    /** The claimed ones: each has a seat. */
+    held: WakeUpCount[];
+    waits_for_limit_place: WakeUpCount[];
+  }>;
+  /** The queues with a cap, and the cap of the cluster. */
+  caps: Part<{ queues: { queue: string; cap: CapUse }[]; cluster: CapUse | null }>;
+  /** What runs on the seats of the workers, from the moment of the queues. A
+   *  worker or a mode with no running work is absent. */
+  busy_seats: Part<{ worker_id: number; execution: ExecutionMode; busy: number }[]>;
   open_workflow_runs: Part<{ name: WorkflowRunState; count: number }[]>;
   open_waits: Part<{ name: StepKind; count: number }[]>;
   coverage: Part<FleetCoverage>;

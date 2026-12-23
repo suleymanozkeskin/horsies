@@ -5,15 +5,17 @@ import type { ReactNode } from 'react';
 
 import { useQuery } from '@tanstack/react-query';
 import { Link } from '@tanstack/react-router';
+import { CircleAlert } from 'lucide-react';
 
 import { Hint } from '@/components/ui/hint';
 import { ChildDeaths } from '@/components/views/child-deaths';
-import { ChildProcesses, SEATS_KEY, SeatsAge } from '@/components/views/child-processes';
+import { MODE_SEATS_KEY, MODE_WORDS, SeatCells, troubledChildren } from '@/components/views/child-processes';
 import { QueuesPanel } from '@/components/views/queues-panel';
 import { NoRows, ReadPart } from '@/components/views/read-states';
 import { Key } from '@/components/views/shared';
 import { LoadSpark } from '@/components/views/worker-load';
 import { livenessLook } from '@/components/views/worker-liveness';
+import { useFleet } from '@/hooks/use-fleet';
 import { useInView } from '@/hooks/use-in-view';
 import { useMeta } from '@/hooks/use-meta';
 import { useNow } from '@/hooks/use-now';
@@ -21,9 +23,10 @@ import { formatMilliseconds, formatRelative } from '@/lib/format-duration';
 import { sinceStart } from '@/lib/load-chart';
 import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
 import { instantMs } from '@/lib/time-text';
-import { endedWorkers, profilesOf, seatUse, type Profile } from '@/lib/worker-groups';
+import { cn } from '@/lib/utils';
+import { endedWorkers, modeSeats, profilesOf, seatUse, type ModeSeats, type Profile } from '@/lib/worker-groups';
 import { getWorkerHistory, listWorkers } from '@/services/api';
-import type { Worker } from '@/types/api';
+import type { Fleet, Worker } from '@/types/api';
 
 /** How many ended workers the page lists: the newest ones. */
 const SHOWN_ENDED = 10;
@@ -64,7 +67,35 @@ function Spark({ workerId, startedAt }: { workerId: number; startedAt: string })
   );
 }
 
-function WorkerCard({ worker, nowMs }: { worker: Worker; nowMs: number }): ReactNode {
+/** `7 / 40`; `? / 40` while the running work is not read. */
+const useText = ({ busy, seats }: { busy: number | null; seats: number }): string => `${busy ?? '?'} / ${seats.toLocaleString('en-US')}`;
+
+const MODE_COLUMNS = 'grid grid-cols-[7.5rem_4.5rem_minmax(0,1fr)] items-center gap-x-3';
+
+/** One line for each mode of the worker: its seats, and how many are busy. */
+function ModeLines({ modes }: { modes: ModeSeats[] }): ReactNode {
+  return (
+    <ul aria-label="Seats by mode" className="text-sm">
+      {modes.map(mode => (
+        <li key={mode.execution} className={cn(MODE_COLUMNS, 'min-h-7 border-t border-hairline py-1')}>
+          <Hint text={mode.split === null ? 'The seats of this mode.' : `${mode.split.processes} child processes with ${mode.split.each} seats each.`} className="whitespace-nowrap">
+            {MODE_WORDS[mode.execution]}
+            {mode.split !== null && (
+              <span className="ml-1.5 font-mono text-xs text-muted-foreground">
+                {mode.split.processes} × {mode.split.each}
+              </span>
+            )}
+          </Hint>
+          <b className="text-right font-mono text-xs font-semibold tabular-nums">{useText(mode)}</b>
+          <SeatCells busy={mode.busy ?? 0} seats={mode.seats} />
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function WorkerCard({ worker, fleet, nowMs }: { worker: Worker; fleet: Fleet | undefined; nowMs: number }): ReactNode {
+  const modes = modeSeats(worker, fleet);
   const { snapshot, liveness } = worker;
   return (
     <li className="content-surface flex flex-col gap-2.5 rounded-xl p-3.5" aria-label={`Worker ${worker.worker_id}`}>
@@ -82,26 +113,38 @@ function WorkerCard({ worker, nowMs }: { worker: Worker; nowMs: number }): React
         <span className="text-muted-foreground">up {formatMilliseconds(Math.max(nowMs - instantMs(worker.started_at), 0))}</span>
         {snapshot !== null && snapshot.seats.down > 0 && <span style={{ color: 'var(--error)' }}>{snapshot.seats.down} seats down</span>}
         <Spark workerId={worker.worker_id} startedAt={worker.started_at} />
+        {snapshot !== null && <b className="font-mono text-sm font-semibold tabular-nums">{useText(seatUse(modes))}</b>}
       </div>
-      {snapshot === null ? <p className="text-xs text-muted-foreground">no snapshot yet</p> : <ChildProcesses snapshot={snapshot} />}
+      {snapshot === null ? (
+        <p className="text-xs text-muted-foreground">no snapshot yet</p>
+      ) : (
+        <>
+          <ModeLines modes={modes} />
+          {troubledChildren(snapshot).map(({ pid, words, hint }) => (
+            <Hint key={pid} text={hint} className="flex items-center gap-1.5 text-xs">
+              <CircleAlert className="size-3.5 shrink-0 text-warning-dark" aria-hidden />
+              {words}
+            </Hint>
+          ))}
+        </>
+      )}
     </li>
   );
 }
 
-function ProfileGroup({ profile, nowMs }: { profile: Profile; nowMs: number }): ReactNode {
-  const { busy, seats } = seatUse(profile.workers);
+function ProfileGroup({ profile, fleet, nowMs }: { profile: Profile; fleet: Fleet | undefined; nowMs: number }): ReactNode {
+  const { busy, seats } = seatUse(profile.workers.flatMap(worker => modeSeats(worker, fleet)));
   return (
     <section className="flex flex-col gap-2" aria-label={`Profile ${profile.name}`}>
       <h2 className="flex items-baseline gap-3 font-mono text-sm font-semibold">
         {profile.name}
         <span className="font-sans text-xs font-normal text-muted-foreground tabular-nums">
-          {busy} of {seats} seats busy
-          <SeatsAge snapshots={profile.workers.flatMap(({ snapshot }) => (snapshot === null ? [] : [snapshot.snapshot_at]))} />
+          {busy ?? '?'} of {seats} seats busy
         </span>
       </h2>
       <ul className="grid gap-3 [grid-template-columns:repeat(auto-fill,minmax(min(100%,34rem),1fr))]">
         {profile.workers.map(worker => (
-          <WorkerCard key={worker.worker_id} worker={worker} nowMs={nowMs} />
+          <WorkerCard key={worker.worker_id} worker={worker} fleet={fleet} nowMs={nowMs} />
         ))}
       </ul>
     </section>
@@ -142,6 +185,7 @@ export function WorkersView(): ReactNode {
   });
   const workers = query.data?.workers ?? [];
   const profiles = profilesOf(workers);
+  const { data: fleet } = useFleet();
   return (
     <div className="grid gap-x-8 gap-y-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
       <div className="flex min-w-0 flex-col gap-6">
@@ -152,10 +196,10 @@ export function WorkersView(): ReactNode {
       <div className="flex min-w-0 flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h1 className="text-lg font-semibold">Workers</h1>
-          <Key items={SEATS_KEY} />
+          <Key items={MODE_SEATS_KEY} />
         </div>
         <ReadPart query={query}>
-          {() => (profiles.length === 0 ? <NoRows noun="no live worker" filter={null} /> : profiles.map(profile => <ProfileGroup key={profile.name} profile={profile} nowMs={nowMs} />))}
+          {() => (profiles.length === 0 ? <NoRows noun="no live worker" filter={null} /> : profiles.map(profile => <ProfileGroup key={profile.name} profile={profile} fleet={fleet} nowMs={nowMs} />))}
         </ReadPart>
       </div>
     </div>
