@@ -81,6 +81,8 @@ function noticeOf(result: CommandResult, { subject, done }: { subject: string; d
       return { tone: 'success', title: done, detail: result.at === null ? subject : `${subject} · ${formatTime(result.at)}` };
     case 'HAD_IT_ALREADY':
       return { tone: 'info', title: `${done} already`, detail: subject };
+    case 'PARTLY_DONE':
+      return { tone: 'warning', title: result.done, detail: `${subject} · ${result.why}`, durationMs: NOTICE_STAYS };
     case 'REFUSED':
       return { tone: 'error', title: `not ${done}`, detail: `${subject} · ${result.why}`, durationMs: NOTICE_STAYS };
     case 'ANSWER_LOST':
