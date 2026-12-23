@@ -447,7 +447,12 @@ fn published_name_of_row(row: &Row) -> Result<Option<String>, WorkflowReadError>
     };
     DurableStepMetadata::decode(&stored)
         .map(|metadata| Some(metadata.target_name))
-        .ok_or_else(|| shape(VIEW_STEPS, "a publish step has unreadable metadata".to_owned()))
+        .ok_or_else(|| {
+            shape(
+                VIEW_STEPS,
+                "a publish step has unreadable metadata".to_owned(),
+            )
+        })
 }
 
 /// The child run of a step row: its columns are all null when the step has no
