@@ -36,6 +36,7 @@ from tests.e2e.scenarios.mix import (
     wait_state_change,
     attempt_end_time,
 )
+from tests.e2e.scenarios.helpers_a import WAITING_WAKE_UP_ENDS
 from tests.e2e.scenarios.helpers_j import wait_child_modes
 from tests.e2e.scenarios.programs import books, claims, stops
 from tests.e2e.scenarios.programs.claims import (
@@ -939,7 +940,7 @@ async def test_mix_03_a_run_ending_by_its_deadline_has_no_idle_wake_ups(scenario
     events = await run_stopped_dispatch(scenario, 'd-idle', by_cancel=False)
     idle = [
         e for e in inv.events_of(events, horsies.WakeUpEndedEvent)
-        if e.steps_recorded == 0 and e.ended_how is horsies.WakeUpEndCode.SUSPENDED
+        if e.steps_recorded == 0 and e.ended_how in WAITING_WAKE_UP_ENDS
     ]
     assert idle == [], f'{len(idle)} wake-ups of the root recorded nothing and suspended'
 

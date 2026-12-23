@@ -72,6 +72,8 @@ An example of exit 3:
 worker refused (SCHEDULE_NAME_OWNED_BY_DATA): code schedule `digest_every_2s` conflicts with a data-owned schedule of the same name
 ```
 
+After the exit code 3, look at the code in the output. A schema, a registration or a setting needs a change of the deployment, and a restart alone ends in the same way. Child processes that cannot start any more (`CHILD_START_HOOK_FAILED` and the other child process causes) can have a cause that passes, such as a short outage of the service that a start hook calls: a restart then helps.
+
 Run `horsies worker` under a supervisor that starts it again after the exit codes 4 and 5. See [Run the Worker under a Supervisor](/horsies/workers/worker-architecture/#run-the-worker-under-a-supervisor).
 
 ### Exit Codes of a Child Process
@@ -80,7 +82,7 @@ A child process of a worker exits with a code that the worker reads to name how 
 
 | Code | Meaning |
 |------|---------|
-| 71 | The parent worker is gone. |
+| 71 | The parent worker is gone, or a body closed the socket of its child process to the worker. |
 | 72 | The parent sent a malformed frame, or a frame over the bounds. |
 | 73 | The child arguments cannot be used. |
 | 74 | After a stop frame, executor threads were still running when the child left. No child of this version gives it. |

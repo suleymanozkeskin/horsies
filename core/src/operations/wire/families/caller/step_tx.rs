@@ -73,9 +73,9 @@ use crate::operations::wire::families::sends::requests::{
     StartWorkflowRequest,
 };
 use crate::operations::wire::families::sends::resolve::{
-    definition_of_read, max_attempts_of_options, mint_failure, rerun_limit_in,
-    task_default_retention_class_id, IdSource, TaskSendDefaults, FIRST_WORKFLOW_CLASS,
-    FOREVER_CLASS, PERIOD_CLASS, QUEUE_PRIORITY, TASK_DEFAULTS, WORKFLOW_DEFAULT_RETENTION,
+    definition_of_read, max_attempts_of_options, mint_failure, task_default_retention_class_id,
+    IdSource, TaskSendDefaults, FIRST_WORKFLOW_CLASS, FOREVER_CLASS, PERIOD_CLASS, QUEUE_PRIORITY,
+    TASK_DEFAULTS, WORKFLOW_DEFAULT_RETENTION,
 };
 use crate::operations::wire::families::sends::values::RetentionWire;
 use crate::operations::wire::operation::BuildFailure;
@@ -940,7 +940,6 @@ pub(crate) async fn run_task_rerun(
     let origin = step_tx.held_origin();
     let (tx, log, deadline, codec, _limit, _creating_run) = step_tx.caller_parts();
     let call = RerunTaskRunInCaller::CALL;
-    let site = build_site(call);
     let source_run = request.call.source;
     let refused = |failure: Failure| {
         refusal_at_prepare(
@@ -960,18 +959,9 @@ pub(crate) async fn run_task_rerun(
         .await
         .map_err(refused)?;
     let source = source.run;
-    let mut rerun = TaskRerunRequest::new(source_run.uuid(), class, request.call.reason.0);
+    let mut rerun =
+        TaskRerunRequest::new(source_run.uuid(), class, request.call.reason.into_string());
     rerun.source_retention_class_id = Some(source.retention_class_id);
-    rerun.declared_run_limit = rerun_limit_in(
-        tx,
-        log,
-        deadline,
-        source.run_limit_id,
-        source.limit_key_digest,
-        &site,
-    )
-    .await
-    .map_err(refused)?;
     rerun.command_id = item_id_from(ids, request.call.run.map(|run| run.uuid()), call)
         .map_err(|f| build_err::<RerunTaskRunInCaller>(f.into()))?;
     rerun.once = request.call.key.map(|key| key.0);
@@ -1020,7 +1010,7 @@ pub(crate) async fn run_workflow_rerun(
     let rerun = WorkflowRerunRequest {
         command_id,
         source,
-        operator_reason: request.call.reason.0,
+        operator_reason: request.call.reason.into_string(),
         key,
         trace: request.call.trace.as_ref().map(workflow_trace),
     };

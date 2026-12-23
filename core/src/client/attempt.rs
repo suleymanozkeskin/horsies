@@ -91,33 +91,37 @@ impl RelayLink {
 pub struct AttemptAppFacts {
     /// What the builds of the operations read.
     build: BuildFacts,
-    /// The client that a call must find open.
-    client: ServingClient,
+    /// The connections that the calls run on.
+    connections: AttemptConnections,
 }
 
-/// Where the client that serves the worker of an attempt is.
+/// Whose connections the `attempt.app` calls of an attempt use.
 #[derive(Clone)]
-enum ServingClient {
-    /// In this process, at this stage: a call after its close is a defect.
-    Here(Arc<StageCell>),
-    /// In the worker parent. A child holds no client that can be closed.
-    InWorkerParent,
+enum AttemptConnections {
+    /// Those of the client of a test runtime, at this stage: a call after its
+    /// close is a defect.
+    OfTestClient(Arc<StageCell>),
+    /// Those of the worker, which it opens itself and keeps until its drain
+    /// ended. A close of the client that serves the worker changes nothing for
+    /// its running attempts.
+    OfWorker,
 }
 
 impl AttemptAppFacts {
-    /// The facts `build` of the client of this process whose stage is `stage`.
-    pub(crate) fn of_client(build: BuildFacts, stage: Arc<StageCell>) -> Self {
+    /// The facts `build` of the client of a test runtime whose stage is `stage`.
+    pub(crate) fn of_test_client(build: BuildFacts, stage: Arc<StageCell>) -> Self {
         Self {
             build,
-            client: ServingClient::Here(stage),
+            connections: AttemptConnections::OfTestClient(stage),
         }
     }
 
-    /// The facts `build` of the client in the worker parent of this child.
-    pub(crate) fn of_worker_parent(build: BuildFacts) -> Self {
+    /// The facts `build` of the client that serves the worker of the attempt, in
+    /// the worker itself and in its children.
+    pub(crate) fn of_worker(build: BuildFacts) -> Self {
         Self {
             build,
-            client: ServingClient::InWorkerParent,
+            connections: AttemptConnections::OfWorker,
         }
     }
 
@@ -141,7 +145,7 @@ impl AttemptAppFacts {
     }
 
     /// The subject of the call `call` for an attempt, after the check that
-    /// the client is open and the check of turned-off sends and starts.
+    /// the connections of a test runtime are open and the check of turned-off sends and starts.
     ///
     /// The guards of a client
     /// ([`check_call_guards`](crate::client::check_call_guards)) do not apply:
@@ -154,9 +158,9 @@ impl AttemptAppFacts {
         call: CallName,
         target: SubjectTarget,
     ) -> Result<RefusalSubject, Refusal> {
-        match &self.client {
-            ServingClient::Here(stage) => check_open(stage, call),
-            ServingClient::InWorkerParent => {}
+        match &self.connections {
+            AttemptConnections::OfTestClient(stage) => check_open(stage, call),
+            AttemptConnections::OfWorker => {}
         }
         admitted_subject(self.build.sends_and_starts, call, target)
     }

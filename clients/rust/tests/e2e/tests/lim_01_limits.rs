@@ -84,7 +84,7 @@ async fn wait_suspended_waiting<W: WorkflowRef>(app: &Client, run: &W) {
             let wake_ups = wake_up_ends(&invariants::history(app, run).await);
             let suspended = wake_ups
                 .last()
-                .is_some_and(|(_, _, ended_how)| *ended_how == WakeUpEndCode::Suspended);
+                .is_some_and(|(_, _, ended_how)| *ended_how == WakeUpEndCode::ReArmed);
             (waiting && suspended).then_some(())
         },
         STEP_BOUND,

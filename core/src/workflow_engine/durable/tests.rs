@@ -142,6 +142,7 @@ impl DurableFixture {
                         .as_str()
                         .to_owned(),
                     BuiltInCode::ResultTooLarge.as_str().to_owned(),
+                    BuiltInCode::WorkerSerializationError.as_str().to_owned(),
                     "APP_DECLARED_ERR".to_owned(),
                 ],
                 queues: vec![QueueDeclaration {

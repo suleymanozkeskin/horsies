@@ -24,7 +24,7 @@ The worker has the same parts in each client. Only the way to write them differs
 | Read the state of the workers | `app.ops.health()` | `app.ops.health()` | `app.ops().health()` |
 | Ask a worker to drain | `app.ops.drain_worker(worker_id, reason=)` | `app.ops.drainWorker(workerId, { reason })` | `app.ops().drain_worker(&worker_id, reason)` |
 
-The name of a worker is 1 to 64 ASCII letters, digits, `_`, `.` or `-`, and the first is not `.` or `-`. The app refuses another name when it is created (`NAME_INVALID`).
+The name of a worker is a free text of 1 to 255 bytes. The app refuses another name when it is created (`NAME_INVALID`).
 
 A process runs one worker at a time. A second `serve` while the first one runs is a defect (`HorsiesDefect`), because each child process runs the program of the worker again. After the first one ended, for example with a refusal, the program can call `serve` again.
 
@@ -88,6 +88,7 @@ One worker opens at most these connections to the horsies database:
 | Heartbeat | 1 |
 | Child process, when `Definitions` holds no workflow | 0 |
 | Isolated child process, when `Definitions` holds a workflow | 1 |
+| Isolated child process that a worker with no isolated group starts for work that must run alone (at most one at a time), when `Definitions` holds a workflow | 1 |
 | Shared child process, when `Definitions` holds a workflow | 1 for each 10 seats of the child, at least 2 and at most 40 (async seats) or 26 (thread seats). Count each shared child process twice: a child that drains runs beside its replacement. |
 
 Example: the `Definitions` hold a workflow, and the worker has 2 shared async child processes with 50 seats each. The worker needs 10 + 1 + 1 + 2 × 2 × 5 = 32 connections.

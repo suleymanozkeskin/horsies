@@ -51,12 +51,11 @@ async fn begun_attempt(fx: &TaskSendFixture, observer: &Client) -> AttemptFence 
     take_entry(fx, observer, task_run, 3).await
 }
 
-/// Writes chunk `seq` of the attempt of `fence`.
+/// Writes the text of `seq` as the next chunk of the attempt of `fence`.
 async fn write(fx: &TaskSendFixture, fence: AttemptFence, seq: i32) -> AppendOutputOutcome {
     let request = AppendOutputChunkRequest {
         fence,
         retention_class_id: fx.period_14d_class,
-        seq,
         data: seq.to_string().into_bytes(),
         codec_root: crate::core::value_codec::CodecRoot::task_run(fence.task_run_id),
     };
@@ -96,7 +95,7 @@ async fn gate_on_chunk(fx: &TaskSendFixture, task_run: Uuid, seq: i32) -> Holder
         .execute(
             "INSERT INTO horsies.horsies_task_run_output \
              (task_run_id, written_at, bytes_through, seq, attempt, retention_class_id, kind, data) \
-             VALUES ($1, horsies.horsies_now(), $2, $3, 1, $4, 1, '\\x30')",
+             VALUES ($1, horsies.horsies_now(), $2, $3, 1, $4, 1, '\\x0030')",
             &[&task_run, &bytes_through, &seq, &fx.period_14d_class],
         )
         .await;
@@ -259,4 +258,21 @@ async fn a_stop_request_does_not_wait_for_a_write_in_flight_and_the_body_writes_
         appended(&write(&fx, fence, 2).await, 2),
         "a body that a stop request reached may still write"
     );
+}
+
+/// Two writes at once both take the number after the last chunk. The later one
+/// waits for the other's commit and takes the number after it: both are kept.
+#[tokio::test]
+async fn a_write_that_meets_another_write_of_its_number_takes_the_next_number() {
+    let fx = TaskSendFixture::new().await;
+    let observer = crate::test_support::connect(fx.pool.url()).await;
+    let fence = begun_attempt(&fx, &observer).await;
+    let task_run = fence.task_run_id;
+    let gate = gate_on_chunk(&fx, task_run, 1).await;
+    let (later, ()) = tokio::join!(write(&fx, fence, 2), async {
+        let _writer = wait_until_blocked_by(&observer, gate.pid(), LockWait::Row).await;
+        gate.commit().await;
+    });
+    assert!(appended(&later, 2), "got {later:?}");
+    assert_eq!(read_after(&fx, task_run, 0).await, (vec![1, 2], false));
 }

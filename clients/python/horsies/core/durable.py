@@ -899,12 +899,60 @@ def _decode_change_answer(
         tok = ChangeToken._from_raw(_core.format_state_change_token(cm._run_uuid, fact.state_change_seq))
         return Seen(st, tok, _skipped_before(seen, fact.state_change_seq))
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowPublished, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowPublished)):
-        return _decode_published_fact(fact, WorkflowRunId._from_uuid(fact.codec_root), cm, seen, value_codec)
+        root: CodecRoot = WorkflowRunId._from_uuid(fact.codec_root)
+        return _decode_published_fact(fact, CodecRole(fact.codec_role), root, cm, seen, value_codec)
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublished, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublished)):
-        return _decode_published_fact(fact, TaskRunId._from_uuid(cm._run_uuid), cm, seen, value_codec)
+        root = _codec_root_of_task(fact.codec_root, call)
+        return _decode_published_fact(fact, CodecRole.PUBLISHED_VALUE, root, cm, seen, value_codec)
     if isinstance(fact, (wc.CtxWaitFirstAnsChangedAnswerObservedFactWorkflowEnded, wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactWorkflowEnded)):
         return _decode_workflow_ended_fact(fact, cm, value_codec)
     return _decode_task_ended_fact(fact, cm, value_codec)
+
+
+type _RootOfTaskValues = (
+    wc.CtxReadOtherRunAnsTaskPublishedCodecRoot
+    | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRoot
+    | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRoot
+    | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRoot
+    | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRoot
+)
+
+
+def _codec_root_of_task(root: _RootOfTaskValues, call: CallName) -> CodecRoot:
+    """The codec root of the values of a task run: the root of its tree. It is another run for a rerun, for a step and
+    for an end hook."""
+    match root:
+        case (
+            wc.CtxReadOtherRunAnsTaskPublishedCodecRootTaskRun()
+            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootTaskRun()
+            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootTaskRun()
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootTaskRun()
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootTaskRun()
+        ):
+            return TaskRunId._from_uuid(root.id)
+        case (
+            wc.CtxReadOtherRunAnsTaskPublishedCodecRootWorkflowRun()
+            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootWorkflowRun()
+            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootWorkflowRun()
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootWorkflowRun()
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootWorkflowRun()
+        ):
+            return WorkflowRunId._from_uuid(root.id)
+        case (
+            wc.CtxReadOtherRunAnsTaskPublishedCodecRootSchedule()
+            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootSchedule()
+            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootSchedule()
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootSchedule()
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootSchedule()
+            | wc.CtxReadOtherRunAnsTaskPublishedCodecRootHeldCall()
+            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskEndedCodecRootHeldCall()
+            | wc.CtxWaitFirstAnsChangedAnswerObservedFactTaskPublishedCodecRootHeldCall()
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskEndedCodecRootHeldCall()
+            | wc.CtxWaitAllAnsAllEndedMembersItemChangeAnswerObservedFactTaskPublishedCodecRootHeldCall()
+        ):
+            raise HorsiesDefect(f'ctx.{call.value}', f'core contract broken: the values of a task run have the root {root!r}')
+        case _:
+            assert_never(root)
 
 
 type _PublishedFact = (
@@ -917,16 +965,15 @@ type _PublishedFact = (
 
 def _decode_published_fact(
     fact: _PublishedFact,
+    role: CodecRole,
     root: CodecRoot,
     cm: _ChangeMember[Any],
     seen: _SeenBefore,
     value_codec: ValueCodec | None,
 ) -> Seen[object] | NotRead[ValueErased]:
-    from horsies._app import CodecRole
-
     plain = _unwrap_stored_bytes(
         fact.stored_value,
-        role=CodecRole.PUBLISHED_VALUE,
+        role=role,
         root=root,
         value_codec=value_codec,
         call=CallName.WAIT_PUBLISHED,
@@ -988,7 +1035,7 @@ def _decode_workflow_ended_fact(fact: _WorkflowEndedFact, cm: _ChangeMember[Any]
 def _decode_task_ended_fact(fact: _TaskEndedFact, cm: _ChangeMember[Any], value_codec: ValueCodec | None) -> object:
     from horsies._app import CodecRole
 
-    root = TaskRunId._from_uuid(cm._run_uuid)
+    root = _codec_root_of_task(fact.codec_root, CallName.WAIT)
     if fact.outcome == 'COMPLETED':
         if fact.stored_result is None:
             plain: bytes | ValueErased = b'null'
@@ -1603,9 +1650,6 @@ class DurableContextEngine:
         refused = _times_refused(CallName.SEND, delay, deadline) or _key_refused(CallName.SEND, key)
         if refused is not None:
             return refused
-        from horsies._definitions import explicit_retention
-
-        ret = retention if retention is not None else explicit_retention(task._retention)
         due: wc.CtxSendReqDue
         if delay is None:
             due = wc.CtxSendReqDueImmediate()
@@ -1649,9 +1693,10 @@ class DurableContextEngine:
             task_run_id=None,
             task_name=task.name,
             queue_override=queue.name if queue is not None else None,
-            priority=queue_of_the_run._priority if priority is None else priority,
+            priority_override=priority,
+            queue_priority=queue_of_the_run._priority,
             max_attempts=1 if task._retry._kind == 'NONE' else task._retry._max_attempts,
-            retention=encode_opt_ctx_retention(ret, wc.CtxSendReqRetentionDays, wc.CtxSendReqRetentionForever),
+            retention=encode_opt_ctx_retention(retention, wc.CtxSendReqRetentionDays, wc.CtxSendReqRetentionForever),
             plain_input=plain_input,
             due=due,
             deadline=dl,
@@ -1734,9 +1779,6 @@ class DurableContextEngine:
         refused = _times_refused(CallName.START, delay, deadline) or _key_refused(CallName.START, key)
         if refused is not None:
             return refused
-        from horsies._definitions import explicit_retention
-
-        ret = retention if retention is not None else explicit_retention(workflow._retention)
         due: wc.CtxStartReqDue
         if delay is None:
             due = wc.CtxStartReqDueImmediate()
@@ -1775,7 +1817,7 @@ class DurableContextEngine:
             workflow_name=workflow.name,
             version=workflow.version,
             priority_override=priority,
-            retention=encode_opt_ctx_retention(ret, wc.CtxStartReqRetentionDays, wc.CtxStartReqRetentionForever),
+            retention=encode_opt_ctx_retention(retention, wc.CtxStartReqRetentionDays, wc.CtxStartReqRetentionForever),
             plain_input=plain_input,
             due=due,
             deadline=dl,
@@ -1954,19 +1996,13 @@ class DurableContextEngine:
             if dedup_key is None
             else wc.CtxSignalOrStartReqDedupByKey(key=dedup_key)
         )
-        from horsies._definitions import explicit_retention
-
         req = wc.CtxSignalOrStartReq(
             start=wc.CtxSignalOrStartReqStart(
                 workflow_run_id=None,
                 workflow_name=workflow.name,
                 version=workflow.version,
                 priority_override=None,
-                retention=encode_opt_ctx_retention(
-                    explicit_retention(workflow._retention),
-                    wc.CtxSignalOrStartReqStartRetentionDays,
-                    wc.CtxSignalOrStartReqStartRetentionForever,
-                ),
+                retention=None,
                 plain_input=plain_input,
                 due=wc.CtxSignalOrStartReqStartDueImmediate(),
                 deadline=wc.CtxSignalOrStartReqStartDeadlineOfVersion(),
@@ -2046,10 +2082,12 @@ class DurableContextEngine:
         from horsies._app import CodecRole
 
         match ans:
-            case wc.CtxReadOtherRunAnsWorkflowPublished(stored_value=raw, codec_root=root_uid):
+            case wc.CtxReadOtherRunAnsWorkflowPublished(stored_value=raw, codec_role=stored_role, codec_root=root_uid):
+                role = CodecRole(stored_role)
                 root: CodecRoot = WorkflowRunId._from_uuid(root_uid)
-            case wc.CtxReadOtherRunAnsTaskPublished(stored_value=raw):
-                root = TaskRunId._from_uuid(run.id._uuid)
+            case wc.CtxReadOtherRunAnsTaskPublished(stored_value=raw, codec_root=task_root):
+                role = CodecRole.PUBLISHED_VALUE
+                root = _codec_root_of_task(task_root, CallName.PUBLISHED)
             case wc.CtxReadOtherRunAnsNotPublished():
                 return NotPublishedYet()
             case wc.CtxReadOtherRunAnsRefused(refusal=r):
@@ -2064,7 +2102,7 @@ class DurableContextEngine:
                 assert_never(ans)
         plain = _unwrap_stored_bytes(
             raw,
-            role=CodecRole.PUBLISHED_VALUE,
+            role=role,
             root=root,
             value_codec=self._value_codec,
             call=CallName.PUBLISHED,

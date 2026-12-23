@@ -4,12 +4,12 @@ use std::collections::BTreeMap;
 
 use horsies_core::client::{
     AppDatabaseManifest, ChildLaunchSettings, ChildProcessStartSettings, ClientConfigData,
-    DatabaseSettings, IsolatedProcessesSettings, LogFormat as CoreLogFormat, MetricsPort,
-    OtlpEndpoint, OtlpEndpointText, OutboxSchema, ParentCpu as CoreParentCpu, PreloadSettings,
-    ProcessExit, RecycleAboveMemory, RecycleAfterCount, RecycleSettings, RelayPollEveryMicros,
-    RelayWakeManifest, SchedulerSettings, SendsAndStarts, SessionConnection, SharedProcessSettings,
-    SharedProcessesSettings, TelemetrySettings, WorkerChoice, WorkerSettings,
-    WorkflowPolicySettings,
+    DatabaseSettings, DatabaseStepConnectionsSetting, IsolatedProcessesSettings,
+    LogFormat as CoreLogFormat, MetricsPort, OtlpEndpoint, OtlpEndpointText, OutboxSchema,
+    ParentCpu as CoreParentCpu, PreloadSettings, ProcessExit, RecycleAboveMemory,
+    RecycleAfterCount, RecycleSettings, RelayPollEveryMicros, RelayWakeManifest, SchedulerSettings,
+    SendsAndStarts, SessionConnection, SharedProcessSettings, SharedProcessesSettings,
+    TelemetrySettings, WorkerChoice, WorkerSettings, WorkflowPolicySettings,
 };
 use horsies_core::host::{AppCodec, ChildCommand};
 use horsies_core::manifest::{PoolSize, core_database_url};
@@ -174,6 +174,13 @@ fn declared_app_databases(
     Ok(entries)
 }
 
+fn step_connections_setting(per_process: Option<u32>) -> DatabaseStepConnectionsSetting {
+    match per_process {
+        None => DatabaseStepConnectionsSetting::FromDefinitions,
+        Some(connections) => DatabaseStepConnectionsSetting::PerProcess(connections),
+    }
+}
+
 fn recycle_settings(after_count: Option<u32>, above_memory: Option<u64>) -> RecycleSettings {
     RecycleSettings {
         after_count: match after_count {
@@ -210,7 +217,7 @@ fn worker_settings(worker: &Worker, child: &ChildCommand) -> WorkerSettings {
             count: group.spec.count,
             seats_per_process: group.spec.seats_per_process,
             max_drain_time: group.spec.max_drain_time,
-            database_step_connections: group.database_step_connections,
+            database_step_connections: step_connections_setting(group.database_step_connections),
             recycle: recycle_settings(group.recycle_after_count, group.recycle_above_memory_bytes),
         }),
     };
@@ -220,7 +227,7 @@ fn worker_settings(worker: &Worker, child: &ChildCommand) -> WorkerSettings {
             count: group.spec.count,
             seats_per_process: group.spec.seats_per_process,
             max_drain_time: group.spec.max_drain_time,
-            database_step_connections: group.database_step_connections,
+            database_step_connections: step_connections_setting(group.database_step_connections),
             recycle: recycle_settings(group.recycle_after_count, group.recycle_above_memory_bytes),
         }),
     };
@@ -550,7 +557,7 @@ mod tests {
             SharedProcessesSettings::Processes(SharedProcessSettings {
                 count: 3,
                 seats_per_process: 8,
-                database_step_connections: 2,
+                database_step_connections: DatabaseStepConnectionsSetting::PerProcess(2),
                 ..
             })
         ));

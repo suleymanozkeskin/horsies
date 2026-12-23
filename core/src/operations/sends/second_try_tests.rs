@@ -371,12 +371,10 @@ async fn a_send_a_batch_and_a_task_rerun_that_retried_for_six_minutes_are_writte
 async fn a_keyed_rerun_of_a_limited_run_whose_reply_is_lost_answers_its_own_run() {
     let (fixture, on) = tasks().await;
     let class = fixture.period_14d_class;
-    let limit = DeclaredRunLimitBinding::whole("refuse_whole");
     let mut item = TaskSendItem::new("refuse_whole_task", class, b"{}".to_vec());
-    item.declared_run_limit = Some(limit.clone());
+    item.declared_run_limit = Some(DeclaredRunLimitBinding::whole("refuse_whole"));
     let source = failed_run_of(&fixture, &item).await;
     let mut request = TaskRerunRequest::new(source, class, "again");
-    request.declared_run_limit = Some(limit);
     request.once = Some(SendOnce::new("rerun", 3_600).expect("a key"));
     let rerun =
         RerunTaskRun::prepare(request, "refuse_whole_task".to_owned()).expect("a valid rerun");

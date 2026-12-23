@@ -102,7 +102,10 @@ mod install_tests;
 mod names_test_rows;
 #[cfg(test)]
 mod own_transaction_calls;
+mod owner;
 pub(crate) mod task_caller;
+#[cfg(test)]
+mod two_installations_tests;
 #[cfg(test)]
 pub(crate) use names_test_rows::{
     outbox_send_batch_in_tx, outbox_send_batch_row, outbox_send_in_tx, outbox_send_row,
@@ -116,6 +119,7 @@ pub(crate) use own_transaction_calls::{
 
 pub(crate) use app_outbox::AppOutboxStatements;
 pub use app_outbox::{AppOutbox, OutboxNotice, APP_OUTBOX_NOTICE_CHANNEL};
+pub(crate) use owner::{read_outbox_owner, take_outbox, verify_outbox_owner, OutboxOwner};
 
 pub use held_signal_answers::SignalRefusedAtApply;
 pub(crate) use held_signal_answers::{
@@ -1602,6 +1606,18 @@ pub enum OutboxError {
     AppOutboxTableMissing,
     #[error("{detail}")]
     AppOutboxSchemaOld { detail: String },
+    #[error(
+        "the outbox table {schema}.horsies_app_outbox belongs to the horsies installation {owner}, \
+         and this is the installation {own}: a second service that shares the app database takes \
+         another schema for its outbox. After a reset of the installation id, delete the row of \
+         {schema}.horsies_app_outbox_owner"
+    )]
+    OutboxOfAnotherInstallation {
+        /// The schema of the outbox, quoted.
+        schema: String,
+        owner: InstallationId,
+        own: InstallationId,
+    },
     #[error("deferred call belongs to app database {actual}, not {expected}")]
     CallOfAnotherDatabase {
         expected: AppDatabaseName,
@@ -1679,6 +1695,9 @@ pub(crate) enum AppDatabaseInstallationOutcome {
     Unreachable { cause: String },
     /// The app database records the same installation id as the horsies database.
     Same { installation_id: InstallationId },
+    /// The outbox table of the app database belongs to another installation;
+    /// `detail` names both.
+    OutboxOfAnotherInstallation { detail: String },
 }
 
 impl AppDatabaseInstallationOutcome {
@@ -1689,6 +1708,7 @@ impl AppDatabaseInstallationOutcome {
             Self::NotRecorded => "INSTALLATION_ID_NOT_RECORDED",
             Self::Unreachable { .. } => "APP_DATABASE_UNREACHABLE",
             Self::Same { .. } => "SAME_INSTALLATION",
+            Self::OutboxOfAnotherInstallation { .. } => "OUTBOX_OF_ANOTHER_INSTALLATION",
         }
     }
 }
@@ -1731,8 +1751,8 @@ pub(crate) enum OutboxTableBefore {
     Present,
 }
 
-/// Idempotently creates [`APP_OUTBOX_TABLE`] and its ordered queue index in
-/// the schema of `outbox` on a separate app database, in one transaction, and
+/// Idempotently creates [`APP_OUTBOX_TABLE`], its ordered queue index and its
+/// owner table (with no owner) in the schema of `outbox` on a separate app database, in one transaction, and
 /// answers what it found before. Two installs at one time run one after the
 /// other ([`LOCK_OUTBOX_INSTALL`]).
 /// The schema must exist: the install does not create it (a role without
@@ -1769,7 +1789,7 @@ pub(crate) async fn ensure_app_outbox_schema(
 }
 
 /// The statements of [`ensure_app_outbox_schema`] in its transaction `tx`: the
-/// lock of the installs, the look for a table, then the two creations.
+/// lock of the installs, the look for a table, then the three creations.
 async fn create_app_outbox_in(
     tx: &mut Transaction<'_>,
     outbox: &AppOutbox,
@@ -1790,7 +1810,11 @@ async fn create_app_outbox_in(
         false => OutboxTableBefore::Missing,
     };
     let statements = outbox.statements();
-    for statement in [&statements.create_table, &statements.create_queued_index] {
+    for statement in [
+        &statements.create_table,
+        &statements.create_queued_index,
+        &statements.create_owner_table,
+    ] {
         let _rows = execute_in(tx, log, &statement.bind().finish(), deadline).await?;
     }
     Ok(before)
@@ -1811,7 +1835,11 @@ const OUTBOX_KIND_CHECK: &str = "CHECK (((kind >= 1) AND (kind <= 8)))";
 const OUTBOX_PAYLOAD_CHECK: &str =
     "CHECK (((octet_length(payload) >= 1) AND (octet_length(payload) <= 269484032)))";
 
-/// What an outbox table of this build must be, read in one statement.
+/// The columns of the owner table of this build, in order.
+const OUTBOX_OWNER_COLUMNS: &str = "only_row,installation_id";
+
+/// What an outbox table of this build must be, read in one statement: the
+/// table `$1` and its owner table `$2`.
 fn outbox_schema_statement() -> TypedStatement {
     TypedStatement::with_text(
         "check_live_outbox_schema",
@@ -1823,23 +1851,35 @@ fn outbox_schema_statement() -> TypedStatement {
                    AND c.conname = 'horsies_app_outbox_kind_known') AS kind_check, \
                 (SELECT pg_get_constraintdef(c.oid) FROM pg_constraint c \
                  WHERE c.conrelid = to_regclass($1::text) \
-                   AND c.conname = 'horsies_app_outbox_payload_length') AS payload_check"
+                   AND c.conname = 'horsies_app_outbox_payload_length') AS payload_check, \
+                (SELECT string_agg(a.attname, ',' ORDER BY a.attnum) FROM pg_attribute a \
+                 WHERE a.attrelid = to_regclass($2::text) AND a.attnum > 0 \
+                   AND NOT a.attisdropped) AS owner_columns"
             .to_owned(),
-        &[ParameterType::Text],
+        &[ParameterType::Text, ParameterType::Text],
     )
 }
 
 /// What differs between the stored outbox table and the table of this build,
-/// in the order: columns, call kinds, payload size. Pure.
-pub(crate) fn outbox_schema_difference(
-    columns: Option<&str>,
-    kind_check: Option<&str>,
-    payload_check: Option<&str>,
-) -> Option<String> {
+/// in the order: columns, call kinds, payload size, owner table. Pure.
+pub(crate) fn outbox_schema_difference(facts: &OutboxSchemaFacts) -> Option<String> {
     let differences: Vec<String> = [
-        ("columns", OUTBOX_COLUMNS, columns),
-        ("call kind check", OUTBOX_KIND_CHECK, kind_check),
-        ("payload size check", OUTBOX_PAYLOAD_CHECK, payload_check),
+        ("columns", OUTBOX_COLUMNS, facts.columns.as_deref()),
+        (
+            "call kind check",
+            OUTBOX_KIND_CHECK,
+            facts.kind_check.as_deref(),
+        ),
+        (
+            "payload size check",
+            OUTBOX_PAYLOAD_CHECK,
+            facts.payload_check.as_deref(),
+        ),
+        (
+            "columns of horsies_app_outbox_owner",
+            OUTBOX_OWNER_COLUMNS,
+            facts.owner_columns.as_deref(),
+        ),
     ]
     .into_iter()
     .filter(|(_, expected, found)| *found != Some(*expected))
@@ -1851,10 +1891,18 @@ pub(crate) fn outbox_schema_difference(
     }
 }
 
-/// The columns and the two checks of the outbox table, as the server holds them.
-pub(crate) type OutboxSchemaFacts = (Option<String>, Option<String>, Option<String>);
+/// The outbox table and its owner table, as the server holds them; `None` for
+/// what the server does not have.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct OutboxSchemaFacts {
+    columns: Option<String>,
+    kind_check: Option<String>,
+    payload_check: Option<String>,
+    owner_columns: Option<String>,
+}
 
-/// Reads the columns and the two checks of the outbox table of `outbox`.
+/// Reads the columns and the two checks of the outbox table of `outbox`, and
+/// the columns of its owner table.
 pub(crate) async fn read_outbox_schema(
     pool: &CorePool,
     outbox: &AppOutbox,
@@ -1862,21 +1910,18 @@ pub(crate) async fn read_outbox_schema(
 ) -> Result<OutboxSchemaFacts, BrokerError> {
     let statement = outbox_schema_statement();
     let table = outbox_table_name(outbox);
+    let owner_table = format!("{table}_owner");
     let deadline = pool.caller_work_deadline();
     let mut conn = checkout_batch(pool, &statement, deadline).await?;
-    let rows = query_on(
-        &mut conn,
-        log,
-        &statement.bind().value(&table).finish(),
-        deadline,
-    )
-    .await?;
+    let bound = statement.bind().value(&table).value(&owner_table).finish();
+    let rows = query_on(&mut conn, log, &bound, deadline).await?;
     let row = one_row(rows, &statement)?;
-    Ok((
-        column(&row, &statement, "columns")?,
-        column(&row, &statement, "kind_check")?,
-        column(&row, &statement, "payload_check")?,
-    ))
+    Ok(OutboxSchemaFacts {
+        columns: column(&row, &statement, "columns")?,
+        kind_check: column(&row, &statement, "kind_check")?,
+        payload_check: column(&row, &statement, "payload_check")?,
+        owner_columns: column(&row, &statement, "owner_columns")?,
+    })
 }
 
 /// Whether the outbox table of `outbox` exists on `pool`.
@@ -1908,11 +1953,14 @@ pub(crate) enum OutboxInstallState {
 /// that they were already current. The databases must be distinct (not the
 /// same horsies installation). A missing schema is left to the server: the
 /// install does not create it. An existing table that is not this build's
-/// table is refused without a write, and the detail says what to do.
+/// table is refused without a write, and the detail says what to do. The outbox
+/// then belongs to the installation of `horsies_pool` ([`take_outbox`]).
 ///
 /// Errors: [`OutboxError::SeparateDatabaseIsHorsiesDatabase`] for one
 /// installation id on both databases, [`OutboxError::AppOutboxSchemaOld`] for
 /// an existing table that is not this build's table,
+/// [`OutboxError::OutboxOfAnotherInstallation`] for a table that another
+/// installation owns,
 /// [`OutboxError::Broker`] or [`OutboxError::Installation`] for a failed read
 /// or write (nothing committed).
 pub(crate) async fn install_app_outbox(
@@ -1926,6 +1974,21 @@ pub(crate) async fn install_app_outbox(
     {
         return Err(OutboxError::SeparateDatabaseIsHorsiesDatabase { installation_id });
     }
+    let state = create_or_check_outbox(app_pool, outbox, log).await?;
+    let owner = read_outbox_owner(app_pool, outbox, log).await?;
+    take_outbox(horsies_pool, app_pool, outbox, owner, log).await?;
+    Ok(state)
+}
+
+/// Creates the outbox of [`install_app_outbox`], or checks the table that is
+/// there.
+///
+/// Errors: as [`install_app_outbox`], but for the owner of the outbox.
+async fn create_or_check_outbox(
+    app_pool: &CorePool,
+    outbox: &AppOutbox,
+    log: StatementLog,
+) -> Result<OutboxInstallState, OutboxError> {
     if !app_outbox_table_exists(app_pool, outbox, log).await? {
         match ensure_app_outbox_schema(app_pool, outbox, log).await? {
             OutboxTableBefore::Missing => return Ok(OutboxInstallState::Installed),
@@ -1933,12 +1996,8 @@ pub(crate) async fn install_app_outbox(
             OutboxTableBefore::Present => {}
         }
     }
-    let (columns, kind_check, payload_check) = read_outbox_schema(app_pool, outbox, log).await?;
-    match outbox_schema_difference(
-        columns.as_deref(),
-        kind_check.as_deref(),
-        payload_check.as_deref(),
-    ) {
+    let facts = read_outbox_schema(app_pool, outbox, log).await?;
+    match outbox_schema_difference(&facts) {
         None => Ok(OutboxInstallState::AlreadyCurrent),
         Some(difference) => {
             let table = outbox_table_name(outbox);
@@ -1953,8 +2012,9 @@ pub(crate) async fn install_app_outbox(
 }
 
 /// Verifies that `app_pool` is a distinct database from `horsies_pool` (not
-/// the same horsies installation) and that the table of `outbox` is
-/// installed in its schema.
+/// the same horsies installation), that the table of `outbox` is installed in
+/// its schema, and that it belongs to no other installation
+/// ([`verify_outbox_owner`]). Reads only.
 pub(crate) async fn verify_separate_app_database(
     horsies_pool: &CorePool,
     app_pool: &CorePool,
@@ -1967,13 +2027,9 @@ pub(crate) async fn verify_separate_app_database(
         return Err(OutboxError::SeparateDatabaseIsHorsiesDatabase { installation_id });
     }
 
-    let check_table = &outbox.statements().check_table;
-    let deadline = app_pool.caller_work_deadline();
-    let mut conn = checkout_batch(app_pool, check_table, deadline).await?;
-    match query_on(&mut conn, log, &check_table.bind().finish(), deadline).await {
-        Ok(_) => Ok(()),
-        Err(failure) if failure.names_a_missing_object() => Err(OutboxError::AppOutboxTableMissing),
-        Err(failure) => Err(BrokerError::from(failure).into()),
+    match app_outbox_table_exists(app_pool, outbox, log).await? {
+        true => verify_outbox_owner(horsies_pool, app_pool, outbox, log).await,
+        false => Err(OutboxError::AppOutboxTableMissing),
     }
 }
 

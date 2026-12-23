@@ -59,6 +59,7 @@ fn effect_of_point(point: CrashPoint) -> Effect {
         CrashPoint::AfterEndCommit => Effect::new(true, 0, 0),
         CrashPoint::AfterWakeUpClaimCommit => Effect::new(true, 0, 0),
         CrashPoint::AfterWakeUpBeginCommit => Effect::new(true, 0, 1),
+        CrashPoint::ChildProcessDiesInWakeUp => Effect::new(false, 0, 0),
         CrashPoint::BeforeWakeUpSliceCommit => Effect::new(true, 0, 1),
         CrashPoint::AfterWakeUpSliceCommit => Effect::new(true, 0, 0),
         CrashPoint::AfterFrontierCommit => Effect::new(true, 0, 1),
@@ -81,6 +82,7 @@ fn point_name(point: CrashPoint) -> &'static str {
         CrashPoint::AfterEndCommit => "AfterEndCommit",
         CrashPoint::AfterWakeUpClaimCommit => "AfterWakeUpClaimCommit",
         CrashPoint::AfterWakeUpBeginCommit => "AfterWakeUpBeginCommit",
+        CrashPoint::ChildProcessDiesInWakeUp => "ChildProcessDiesInWakeUp",
         CrashPoint::BeforeWakeUpSliceCommit => "BeforeWakeUpSliceCommit",
         CrashPoint::AfterWakeUpSliceCommit => "AfterWakeUpSliceCommit",
         CrashPoint::AfterFrontierCommit => "AfterFrontierCommit",
@@ -90,7 +92,7 @@ fn point_name(point: CrashPoint) -> &'static str {
     }
 }
 
-const ALL_POINTS: [CrashPoint; 14] = [
+const ALL_POINTS: [CrashPoint; 15] = [
     CrashPoint::AfterSendCommit,
     CrashPoint::AfterClaimCommit,
     CrashPoint::AfterBeginCommit,
@@ -99,6 +101,7 @@ const ALL_POINTS: [CrashPoint; 14] = [
     CrashPoint::AfterEndCommit,
     CrashPoint::AfterWakeUpClaimCommit,
     CrashPoint::AfterWakeUpBeginCommit,
+    CrashPoint::ChildProcessDiesInWakeUp,
     CrashPoint::BeforeWakeUpSliceCommit,
     CrashPoint::AfterWakeUpSliceCommit,
     CrashPoint::AfterFrontierCommit,
@@ -913,6 +916,10 @@ point_test!(
 point_test!(
     flt_07_after_wake_up_begin_commit,
     CrashPoint::AfterWakeUpBeginCommit
+);
+point_test!(
+    flt_07_child_process_dies_in_wake_up,
+    CrashPoint::ChildProcessDiesInWakeUp
 );
 point_test!(
     flt_07_before_wake_up_slice_commit,

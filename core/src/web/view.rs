@@ -909,6 +909,8 @@ pub(super) fn quarantined_step(detail: &QuarantineDetail) -> Option<i32> {
         | QuarantineDetail::WakeUpEndNotRecorded { .. }
         | QuarantineDetail::NewSegmentVersionNotRegistered { .. }
         | QuarantineDetail::DatabaseStatementRefused { .. }
+        | QuarantineDetail::NewSegmentDropsBufferedSignal { .. }
+        | QuarantineDetail::NewSegmentChangesRunLimit { .. }
         | QuarantineDetail::GraphBuildRefused { .. } => None,
     }
 }

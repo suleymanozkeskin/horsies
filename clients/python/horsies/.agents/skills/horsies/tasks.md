@@ -116,7 +116,7 @@ async def render_report(attempt: AsyncAttempt, input: ChargeInput) -> TaskResult
   An isolated run that leaves such work costs its child process.
 - A shared child that dies without a known culprit: each attempt that ran in it ends with `ATTEMPT_LOST_WITH_SHARED_CHILD_PROCESS`.
   The task runs again, alone in an isolated child, only if its retry policy lists that code (it is a member of `PROCESS_LOSS_CODES`). Otherwise the run ends failed.
-  After a crash, a retry and the next wake-up of a workflow run in an isolated child: they wait until a worker has an isolated group. Give at least one worker `isolated=IsolatedProcesses(count=1)`.
+After a crash, a retry and the next wake-up of a workflow run in an isolated child. A worker with no isolated group starts one for them, in the place of one shared seat.
 
 ## Retry
 
@@ -368,7 +368,7 @@ async def cancel_then_rerun(app: AsyncHorsies, run: TaskRunRef[ChargeInput, Rece
 
 - `CancelScope.STOP_IF_RUNNING` stops a running attempt (it gets a stop request). `CancelScope.ONLY_IF_NOT_RUNNING` cancels only a waiting run.
 - `app.rerun(run, reason=...)` makes a new run from a failed, cancelled or deadline-passed run. The new run has `Origin` `RerunOf`.
-  `rerun_keyed` takes a `Once`. A rerun keeps the run limit of its definition.
+  `rerun_keyed` takes a `Once`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.
 - A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
 
 ## Caller transactions

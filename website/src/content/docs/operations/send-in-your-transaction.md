@@ -36,6 +36,8 @@ Drivers: psycopg 3, asyncpg and SQLAlchemy 2 connections. See [Database Connecti
 
 The caller transaction has the calls `send`, `send_keyed`, `send_batch`, `send_batch_keyed`, `start`, `start_keyed`, `start_batch`, `start_batch_keyed`, `signal`, `signal_or_start`, `rerun` and `rerun_keyed`. Each takes the arguments of the same call of the app.
 
+To start a run once and give it a signal in the same transaction, use `signal_or_start`. A `start_keyed` and then a `signal` to `run` of its answer works only for a new key: when the key has a run already, no run ever gets that id, and the signal is refused after the commit.
+
 A call in a caller transaction gives one of these:
 
 | Outcome | Meaning |
@@ -205,13 +207,15 @@ The transaction of `o-1` commits: the order row and the receipt run exist. The t
 |-------|---------|
 | `CallNotCommittedYet` | No record exists yet, and the call could still be committed. |
 | `CallNotYetApplied` | The transaction committed. horsies has not applied the call yet. |
-| `CallNotCommitted` | The transaction rolled back. The call never applies. |
+| `CallNotCommitted` | The transaction rolled back, or a failover lost it before it reached the new primary. The call never applies. |
 
 `call.to_text()` gives a text that you can store, and `DeferredCall.parse(text)` reads it back. A call whose record retention removed answers `MaybeSent` with `OUTCOME_UNKNOWABLE`: reconcile by the run ids.
 
 ### How Long a Held Call Waits
 
 A held call waits in `CallNotYetApplied` until a worker applies it. The wait can take days, for example when no worker runs, or when the value codec raises for a value of the call. A later apply still makes the run, with the id that the call gave you.
+
+A delay and a relative deadline of a held call count from the time of the call. A call whose delay passed while it waited is due at once. A call whose deadline passed while it waited is refused with `DeadlineNotAfterDueTime`, or its run ends by the deadline.
 
 Keep the wait shorter than the retention of the run. After that time retention can have removed the day of the call. Then the apply refuses the call with `IdRangeClosed`, for example `NotSent(IdRangeClosed)`, and the run is not made.
 
@@ -233,7 +237,9 @@ AppDatabase("sales", url=os.environ["SALES_DATABASE_URL"], relay_wake=RelayWake.
 
 A worker refuses to start when `listen_on_database_url()` meets a transaction pooler, where `LISTEN` does not work.
 
-Install the outbox table in each separate app database with `app.ops.install_outbox("sales")` (`await` on the async client). The call is idempotent and works in the app database: `OutboxInstalled` created the outbox table and its queue index, `OutboxAlreadyCurrent` found them current, and `OutboxNotInstalled(reason)` left the database unchanged. An app-outbox row uses payload version 4 (the row holds the names of the target, not ids). Pre-1.0 has no migration for outbox rows of another build: a row of an unknown payload version is refused with its found version, so drain the outbox rows of each app database before you upgrade the workers and producers that write and relay them. A name that is not a separate app database is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`; an app database that is the horsies database is `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`; an outbox table of another build is `DeployError(APP_DATABASE_OUTBOX_SCHEMA_OLD)` (pre-1.0 has no migration: drop the old table and call `install_outbox` again). The schema must exist. The exact DDL statements are on [App Outbox SQL](/horsies/operations/app-outbox-ddl/).
+Install the outbox table in each separate app database with `app.ops.install_outbox("sales")` (`await` on the async client). The call is idempotent and works in the app database: `OutboxInstalled` created the outbox table, its queue index and its owner table, `OutboxAlreadyCurrent` found them current, and `OutboxNotInstalled(reason)` left the database unchanged. An app-outbox row uses payload version 4 (the row holds the names of the target, not ids). Pre-1.0 has no migration for outbox rows of another build: a row of an unknown payload version is refused with its found version, so drain the outbox rows of each app database before you upgrade the workers and producers that write and relay them. A name that is not a separate app database is `InvalidCall(APP_DATABASE_NOT_IN_CONFIG)`; an app database that is the horsies database is `DeployError(APP_DATABASE_IS_HORSIES_DATABASE)`; an outbox table of another build is `DeployError(APP_DATABASE_OUTBOX_SCHEMA_OLD)` (pre-1.0 has no migration: drop the old table and call `install_outbox` again); an outbox that another horsies installation owns is `DeployError(APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION)`. The schema must exist. The exact DDL statements are on [App Outbox SQL](/horsies/operations/app-outbox-ddl/).
+
+An outbox table belongs to one horsies installation: the one whose app installed it. When a second service with its own horsies database shares the app database, give its `AppDatabase` another `schema`. A worker of another installation does not start on the table, and its relay takes no row of it. After a reset of the installation id of a copied horsies database, delete the row of `horsies_app_outbox_owner` in the copied app database: the next worker start takes the outbox.
 
 <!-- check: skip partial -- uses app -->
 ```python
@@ -256,7 +262,7 @@ match await tx.send_keyed(fulfill_sale, sale, key=Once(f"sale:{sale.sale_id}", k
         await conn.rollback()
 ```
 
-`horsies check app:app --live` reads each app database and reports an outbox table that is missing (`APP_DATABASE_OUTBOX_MISSING`) or old (`APP_DATABASE_OUTBOX_SCHEMA_OLD`), an app database that is the horsies database (`APP_DATABASE_IS_HORSIES_DATABASE`), and an app database that cannot be read (`APP_DATABASE_UNREADABLE`).
+`horsies check app:app --live` reads each app database and reports an outbox table that is missing (`APP_DATABASE_OUTBOX_MISSING`) or old (`APP_DATABASE_OUTBOX_SCHEMA_OLD`), an outbox table of another horsies installation (`APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION`), an app database that is the horsies database (`APP_DATABASE_IS_HORSIES_DATABASE`), and an app database that cannot be read (`APP_DATABASE_UNREADABLE`).
 
 A worker reads each app database at its start and compares its installation id with the id of the horsies database:
 

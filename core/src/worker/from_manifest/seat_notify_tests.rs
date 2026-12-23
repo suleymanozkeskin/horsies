@@ -31,7 +31,8 @@ use super::fresh_child_tests::{every_child_ended, RETRIES_A_REUSED_CHILD_LOSS};
 use super::seat_notify_probe::{arm, arm_at, FreedSeatWake, HoldPoint, SeatNotifyHold, SettlePath};
 use super::serve_tests::{assert_nothing_left, assert_stopped_clean, RunningWorker};
 use super::test_child::{
-    core_test_child_command, HELD_CRASH_ONCE_FLOW, LEAF_FLOW, SEAT_NOTIFY_FLOW,
+    core_test_child_command, hold_the_later_boots, HELD_CRASH_ONCE_FLOW, LEAF_FLOW,
+    SEAT_NOTIFY_FLOW,
 };
 use super::tests::{
     definitions, ended_run, parsed, registered_class, send_item_when_open, until,
@@ -358,8 +359,9 @@ async fn a_retry_that_the_end_write_committed_is_not_claimed_while_the_worker_ke
 }
 
 /// Starts a shared-only worker, warms its child with [`LEAF_FLOW`], crashes
-/// [`HELD_CRASH_ONCE_FLOW`] once in that reused child so the run waits on its
-/// `ISOLATED` route with seat end 16, and stops the worker cleanly.
+/// [`HELD_CRASH_ONCE_FLOW`] once in that reused child, and stops the worker
+/// cleanly. No later child of that worker becomes ready, so the run then waits
+/// on its `ISOLATED` route with seat end 16.
 async fn leave_a_run_lost_in_a_reused_child(
     database: &TestDatabase,
 ) -> (crate::db::CorePool, uuid::Uuid) {
@@ -381,31 +383,36 @@ async fn leave_a_run_lost_in_a_reused_child(
         ended_workflow_run(&pool, warm).await.run.state,
         WorkflowRunState::Completed
     );
+    hold_the_later_boots(first_pids.path());
     let flags = TestDir::new();
     let flag = flags.file("crash-once");
     std::fs::write(&flag, b"").expect("write the crash flag");
     let input = json!({ "crash_flag": flag }).to_string();
     let run = start_when_open(&pool, HELD_CRASH_ONCE_FLOW, class, input.as_bytes()).await;
-    until("the run waits on its ISOLATED route", END_WAIT, || async {
-        let entry: Option<(i16, i16)> = database
-            .client()
-            .query_opt(
-                "SELECT q.state, r.execution_mode FROM horsies.horsies_wake_up_queue q \
-                 JOIN horsies.horsies_claim_routes r ON r.route_id = q.route_id \
-                 WHERE q.workflow_run_id = $1",
-                &[&run],
-            )
-            .await
-            .expect("read the wake-up entry")
-            .map(|row| (row.get(0), row.get(1)));
+    until("the loss of the wake-up is recorded", END_WAIT, || async {
         let records = wake_up_records(database, run).await;
-        entry == Some((1, ExecutionMode::Isolated.to_db_code()))
-            && records.iter().map(|(code, _)| *code).collect::<Vec<_>>()
-                == [SeatEndCode::LostInReusedChildProcess]
+        records.iter().map(|(code, _)| *code).collect::<Vec<_>>()
+            == [SeatEndCode::LostInReusedChildProcess]
     })
     .await;
     let first_stopped = first.stop().await;
     assert_stopped_clean(&first_stopped);
+    let entry: (i16, i16) = database
+        .client()
+        .query_one(
+            "SELECT q.state, r.execution_mode FROM horsies.horsies_wake_up_queue q \
+             JOIN horsies.horsies_claim_routes r ON r.route_id = q.route_id \
+             WHERE q.workflow_run_id = $1",
+            &[&run],
+        )
+        .await
+        .map(|row| (row.get(0), row.get(1)))
+        .expect("read the wake-up entry");
+    assert_eq!(
+        entry,
+        (1, ExecutionMode::Isolated.to_db_code()),
+        "the run waits on its ISOLATED route"
+    );
     (pool, run)
 }
 

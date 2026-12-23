@@ -627,7 +627,7 @@ impl DeadlineCause {
 impl_str_code_boilerplate!(DeadlineCause, "DeadlineCause");
 
 // ---------------------------------------------------------------------------
-// 5. QuarantineReason (16 variants, explicit DB smallint 1..=17 bijection; 8 is unused)
+// 5. QuarantineReason (18 variants, explicit DB smallint 1..=19 bijection; 8 is unused)
 // ---------------------------------------------------------------------------
 
 /// Why the engine quarantined a workflow run.
@@ -657,10 +657,16 @@ pub enum QuarantineReason {
     /// `wake_up_crash_limit` wake-ups in a row. The detail names the
     /// statement, the SQLSTATE and the text of the server.
     DatabaseStatementRefused,
+    /// `new_segment` names a version whose code has no wait for a signal that
+    /// the run buffers. The detail names the signal.
+    NewSegmentDropsBufferedSignal,
+    /// `new_segment` names a version with another run limit than the version of
+    /// the run: the limit place of a run cannot change.
+    NewSegmentChangesRunLimit,
 }
 
 impl QuarantineReason {
-    pub const ALL: [Self; 16] = [
+    pub const ALL: [Self; 18] = [
         Self::WorkflowCodeRaised,
         Self::JournalMismatch,
         Self::StepInputChanged,
@@ -677,6 +683,8 @@ impl QuarantineReason {
         Self::DurableSuspendSwallowed,
         Self::StepStartDeploymentProblem,
         Self::DatabaseStatementRefused,
+        Self::NewSegmentDropsBufferedSignal,
+        Self::NewSegmentChangesRunLimit,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -697,6 +705,8 @@ impl QuarantineReason {
             Self::DurableSuspendSwallowed => "DURABLE_SUSPEND_SWALLOWED",
             Self::StepStartDeploymentProblem => "STEP_START_DEPLOYMENT_PROBLEM",
             Self::DatabaseStatementRefused => "DATABASE_STATEMENT_REFUSED",
+            Self::NewSegmentDropsBufferedSignal => "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL",
+            Self::NewSegmentChangesRunLimit => "NEW_SEGMENT_CHANGES_RUN_LIMIT",
         }
     }
 
@@ -718,11 +728,13 @@ impl QuarantineReason {
             "DURABLE_SUSPEND_SWALLOWED" => Some(Self::DurableSuspendSwallowed),
             "STEP_START_DEPLOYMENT_PROBLEM" => Some(Self::StepStartDeploymentProblem),
             "DATABASE_STATEMENT_REFUSED" => Some(Self::DatabaseStatementRefused),
+            "NEW_SEGMENT_DROPS_BUFFERED_SIGNAL" => Some(Self::NewSegmentDropsBufferedSignal),
+            "NEW_SEGMENT_CHANGES_RUN_LIMIT" => Some(Self::NewSegmentChangesRunLimit),
             _ => None,
         }
     }
 
-    /// Explicit database `smallint` code (`1..=17`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
+    /// Explicit database `smallint` code (`1..=19`; 8 is unused) matching `horsies_workflow_runs.quarantine_reason`.
     pub const fn to_db_code(self) -> i16 {
         match self {
             Self::WorkflowCodeRaised => 1,
@@ -741,10 +753,12 @@ impl QuarantineReason {
             Self::ObservedRunNotInDefinitions => 15,
             Self::SentRunNotInDefinitions => 16,
             Self::DatabaseStatementRefused => 17,
+            Self::NewSegmentDropsBufferedSignal => 18,
+            Self::NewSegmentChangesRunLimit => 19,
         }
     }
 
-    /// Decode a database `smallint` code (`1..=17`) into [`QuarantineReason`].
+    /// Decode a database `smallint` code (`1..=19`) into [`QuarantineReason`].
     pub const fn from_db_code(code: i16) -> Option<Self> {
         match code {
             1 => Some(Self::WorkflowCodeRaised),
@@ -763,6 +777,8 @@ impl QuarantineReason {
             15 => Some(Self::ObservedRunNotInDefinitions),
             16 => Some(Self::SentRunNotInDefinitions),
             17 => Some(Self::DatabaseStatementRefused),
+            18 => Some(Self::NewSegmentDropsBufferedSignal),
+            19 => Some(Self::NewSegmentChangesRunLimit),
             _ => None,
         }
     }
@@ -1001,6 +1017,7 @@ pub enum DeployCode {
     DatabaseDataCorrupted,
     AppDatabaseIsHorsiesDatabase,
     AppDatabaseOutboxSchemaOld,
+    AppDatabaseOutboxOfAnotherInstallation,
     DatabaseAuthorizationSpecificationInvalid,
     DatabaseTableMissing,
     DatabaseColumnMissing,
@@ -1015,7 +1032,7 @@ pub enum DeployCode {
 }
 
 impl DeployCode {
-    pub const ALL: [Self; 70] = [
+    pub const ALL: [Self; 71] = [
         Self::DatabaseServerDiskFull,
         Self::DatabaseAuthenticationRefused,
         Self::DatabasePermissionDenied,
@@ -1075,6 +1092,7 @@ impl DeployCode {
         Self::DatabaseDataCorrupted,
         Self::AppDatabaseIsHorsiesDatabase,
         Self::AppDatabaseOutboxSchemaOld,
+        Self::AppDatabaseOutboxOfAnotherInstallation,
         Self::DatabaseAuthorizationSpecificationInvalid,
         Self::DatabaseTableMissing,
         Self::DatabaseColumnMissing,
@@ -1153,6 +1171,9 @@ impl DeployCode {
             Self::DatabaseDataCorrupted => "DATABASE_DATA_CORRUPTED",
             Self::AppDatabaseIsHorsiesDatabase => "APP_DATABASE_IS_HORSIES_DATABASE",
             Self::AppDatabaseOutboxSchemaOld => "APP_DATABASE_OUTBOX_SCHEMA_OLD",
+            Self::AppDatabaseOutboxOfAnotherInstallation => {
+                "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION"
+            }
             Self::DatabaseAuthorizationSpecificationInvalid => {
                 "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID"
             }
@@ -1238,6 +1259,9 @@ impl DeployCode {
             "DATABASE_DATA_CORRUPTED" => Some(Self::DatabaseDataCorrupted),
             "APP_DATABASE_IS_HORSIES_DATABASE" => Some(Self::AppDatabaseIsHorsiesDatabase),
             "APP_DATABASE_OUTBOX_SCHEMA_OLD" => Some(Self::AppDatabaseOutboxSchemaOld),
+            "APP_DATABASE_OUTBOX_OF_ANOTHER_INSTALLATION" => {
+                Some(Self::AppDatabaseOutboxOfAnotherInstallation)
+            }
             "DATABASE_AUTHORIZATION_SPECIFICATION_INVALID" => {
                 Some(Self::DatabaseAuthorizationSpecificationInvalid)
             }
@@ -1876,7 +1900,10 @@ impl_str_code_boilerplate!(EndedBy, "EndedBy");
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum SeatEndCode {
+    /// The run waits, and only an event starts its next wake-up. Its deadline can
+    /// still end it.
     Suspended,
+    /// The run waits, and its next wake-up is due at a time that this one gave.
     ReArmed,
     Yielded,
     WorkflowRunEnded,
@@ -1902,7 +1929,8 @@ pub enum SeatEndCode {
     SeatOccupantLeaseExpired,
     SeatDefect,
     /// A database call of the wake-up failed for a cause that can clear. The
-    /// wake-up is due again at once, and nobody is blamed.
+    /// wake-up is due again after a delay that grows with each failure in a row,
+    /// and nobody is blamed.
     DatabaseCallFailed,
     /// The end of an inline step was not written, because a database call of
     /// its wake-up failed.
@@ -2246,7 +2274,10 @@ impl_str_code_boilerplate!(SeatEndCode, "SeatEndCode");
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum WakeUpEndCode {
+    /// The run waits, and only an event starts its next wake-up. Its deadline can
+    /// still end it.
     Suspended,
+    /// The run waits, and its next wake-up is due at a time that this one gave.
     ReArmed,
     Yielded,
     WorkflowRunEnded,
@@ -2268,7 +2299,8 @@ pub enum WakeUpEndCode {
     SeatOccupantLeaseExpired,
     SeatDefect,
     /// A database call of the wake-up failed for a cause that can clear. The
-    /// wake-up is due again at once, and nobody is blamed.
+    /// wake-up is due again after a delay that grows with each failure in a row,
+    /// and nobody is blamed.
     DatabaseCallFailed,
 }
 
@@ -3494,9 +3526,9 @@ mod tests {
         assert_eq!(WorkflowFailureCause::ALL.len(), 3);
         assert_eq!(CancelCause::ALL.len(), 11);
         assert_eq!(DeadlineCause::ALL.len(), 6);
-        assert_eq!(QuarantineReason::ALL.len(), 16);
+        assert_eq!(QuarantineReason::ALL.len(), 18);
         assert_eq!(TransientCode::ALL.len(), 30);
-        assert_eq!(DeployCode::ALL.len(), 70);
+        assert_eq!(DeployCode::ALL.len(), 71);
         assert_eq!(InvalidCallCode::ALL.len(), 49);
         assert_eq!(RetryCondition::ALL.len(), 9);
         assert_eq!(RunEndKind::ALL.len(), 4);
@@ -3664,20 +3696,25 @@ mod tests {
 
     #[test]
     fn db_code_bijections_are_contiguous_and_exact() {
-        // QuarantineReason: 1..=17 with 8 unused (explicit schema mapping, not variant order).
-        for code in (1..=17_i16).filter(|code| *code != 8) {
-            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=17 but 8");
+        // QuarantineReason: 1..=19 with 8 unused (explicit schema mapping, not variant order).
+        for code in (1..=19_i16).filter(|code| *code != 8) {
+            let reason = QuarantineReason::from_db_code(code).expect("valid 1..=19 but 8");
             assert_eq!(reason.to_db_code(), code);
         }
         assert_eq!(QuarantineReason::from_db_code(0), None);
         assert_eq!(QuarantineReason::from_db_code(8), None);
-        assert_eq!(QuarantineReason::from_db_code(18), None);
+        assert_eq!(QuarantineReason::from_db_code(20), None);
         assert_eq!(
             QuarantineReason::ObservedRunNotInDefinitions.to_db_code(),
             15
         );
         assert_eq!(QuarantineReason::SentRunNotInDefinitions.to_db_code(), 16);
         assert_eq!(QuarantineReason::DatabaseStatementRefused.to_db_code(), 17);
+        assert_eq!(
+            QuarantineReason::NewSegmentDropsBufferedSignal.to_db_code(),
+            18
+        );
+        assert_eq!(QuarantineReason::NewSegmentChangesRunLimit.to_db_code(), 19);
 
         // RunEndKind: 1..=4
         for code in 1..=4_i16 {

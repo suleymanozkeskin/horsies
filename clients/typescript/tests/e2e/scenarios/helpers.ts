@@ -185,11 +185,14 @@ export async function waitForOpenStep(
   );
 }
 
+/** The ends of a wake-up whose run waits: for an event only, or also for a time. */
+export const WAITING_WAKE_UP_ENDS: ReadonlySet<string> = new Set(["SUSPENDED", "RE_ARMED"]);
+
 export async function lastWakeUpSuspended(app: H.Horsies, run: invariants.AnyWorkflowRunRef): Promise<boolean> {
   const wakeUps = invariants.eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT");
   const last = wakeUps[wakeUps.length - 1];
 
-  return last !== undefined && last.endedHow === "SUSPENDED" && await invariants.openWakeUpCount(app) === 0;
+  return last !== undefined && WAITING_WAKE_UP_ENDS.has(last.endedHow) && await invariants.openWakeUpCount(app) === 0;
 }
 
 export async function suspendedInStepOfKind(

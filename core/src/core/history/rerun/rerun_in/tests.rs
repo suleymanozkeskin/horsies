@@ -21,7 +21,7 @@ use crate::catalog::RunEndKind;
 use crate::core::config::app_databases::AppDatabaseName;
 use crate::core::history::reads::DecodedValue;
 use crate::core::history::rerun::steps::RerunSourceSnapshot;
-use crate::core::history::rerun::tests::{sample_end, sample_run};
+use crate::core::history::rerun::tests::{sample_definition, sample_end, sample_run};
 use crate::core::task::TaskRunOrigin;
 
 fn prepared_rerun() -> PreparedTaskRerun {
@@ -34,6 +34,7 @@ fn prepared_rerun() -> PreparedTaskRerun {
             run: Box::new(run),
             end: Box::new(end),
             decoded_input: Some(DecodedValue::Decoded(b"{\"order\":7}".to_vec())),
+            definition: sample_definition(None),
         },
         &PrepareSendConfig::default(),
     )

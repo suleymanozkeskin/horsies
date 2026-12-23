@@ -66,6 +66,8 @@ EFFECT_OF_POINT: Final[dict[str, Effect]] = {
     'AFTER_WAKE_UP_CLAIM_COMMIT': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=0),
     # A wake-up that began dies: it ends WORKER_LOST.
     'AFTER_WAKE_UP_BEGIN_COMMIT': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=1),
+    # The child process of a wake-up dies: the wake-up ends as a crash of its run, and the worker lives on.
+    'CHILD_PROCESS_DIES_IN_WAKE_UP': Effect(worker_replaced=False, lost_attempts=0, lost_wake_ups=0),
     'BEFORE_WAKE_UP_SLICE_COMMIT': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=1),
     # The slice and its wake-up end are written: nothing is lost.
     'AFTER_WAKE_UP_SLICE_COMMIT': Effect(worker_replaced=True, lost_attempts=0, lost_wake_ups=0),

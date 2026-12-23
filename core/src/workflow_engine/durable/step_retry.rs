@@ -93,18 +93,6 @@ impl StepRetry {
         }
     }
 
-    /// What follows attempt `attempt` that the worker stopped (the wake-up
-    /// reached its time limit): another attempt while attempts are left,
-    /// whatever the code. Pure but for the jitter of the delay.
-    pub(super) fn after_stop(&self, attempt: i16) -> AfterFailure {
-        match self {
-            Self::Retry(policy) if attempt < policy.max_attempts() => {
-                AfterFailure::RetryAfter(Self::delay_of(policy, attempt))
-            }
-            Self::Retry(_) | Self::NoRetry => AfterFailure::EndStep,
-        }
-    }
-
     /// The delay before the retry that follows attempt `attempt`.
     fn delay_of(policy: &StepRetryPolicy, attempt: i16) -> Duration {
         policy
@@ -155,17 +143,6 @@ mod tests {
             StepRetry::NoRetry.after_failure(1, "FLAKY"),
             AfterFailure::EndStep
         );
-    }
-
-    #[test]
-    fn a_stop_retries_whatever_the_code_while_attempts_are_left() {
-        let retry = StepRetry::from_stored_options(THREE_RETRIES);
-        assert_eq!(
-            retry.after_stop(1),
-            AfterFailure::RetryAfter(Duration::from_secs(2))
-        );
-        assert_eq!(retry.after_stop(4), AfterFailure::EndStep);
-        assert_eq!(StepRetry::NoRetry.after_stop(1), AfterFailure::EndStep);
     }
 
     #[test]

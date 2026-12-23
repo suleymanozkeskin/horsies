@@ -519,6 +519,7 @@ fn fire_refusal_notice_of(code: FireRefusalNotice) -> FireRefusalCode {
         FireRefusalNotice::FireTimeTakenByAnotherRun => FireRefusalCode::FireTimeTakenByAnotherRun,
         FireRefusalNotice::LimitKeyInvalid => FireRefusalCode::LimitKeyInvalid,
         FireRefusalNotice::StoredInputUnreadable => FireRefusalCode::StoredInputUnreadable,
+        FireRefusalNotice::TargetIsNotAQueuedTask => FireRefusalCode::TargetIsNotAQueuedTask,
     }
 }
 

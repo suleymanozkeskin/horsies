@@ -421,7 +421,7 @@ async function cancelThenRerun(app: Horsies, run: RunRefOf<typeof chargeCard>): 
 - `scope: "STOP_IF_RUNNING"` stops a running attempt (it gets a stop request). `"ONLY_IF_NOT_RUNNING"` cancels only a waiting run.
   A command gives `APPLIED`, `ALREADY_IN_TARGET_STATE`, `NOT_APPLIED` or `MAYBE_APPLIED`. A command sets a state: after `MAYBE_APPLIED`, make the same command again. Its answer shows whether the first call was applied. `app.repeat` does not take `MAYBE_APPLIED`.
 - `app.rerun(run, { reason })` makes a new run from a failed, cancelled or deadline-passed run. The new run has the origin `RERUN_OF`.
-  `rerunKeyed` takes a `key: Once(...)`. A rerun keeps the run limit of its definition.
+  `rerunKeyed` takes a `key: Once(...)`. A rerun of a task run has the queue, the priority of that queue, the attempts and the run limit that the task has now. A rerun of a workflow run keeps the version and the run limit of its source.
 - A cancel of a run of a workflow step is refused (`TASK_RUN_IS_STEP_OF_WORKFLOW_RUN`): cancel the workflow run.
 
 ## Caller transactions

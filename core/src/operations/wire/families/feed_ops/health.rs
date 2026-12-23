@@ -32,6 +32,7 @@ use crate::broker::ops::worker_facts::{
 use crate::broker::repeat::WorkerIdText;
 use crate::catalog::ChildProcessExitKind;
 use crate::client::{Connected, ConnectedScope};
+use crate::core::config::worker_profile::PROFILE_NAME_MAX_BYTES;
 use crate::core::defaults::{
     DEFINITION_NAME_MAX_BYTES, MONITORING_LIST_CAP, QUEUE_NAME_MAX_BYTES, TEXT_FORM_MAX_WORKER_ID,
     WORKER_SNAPSHOT_QUEUES_MAXIMUM,
@@ -43,7 +44,7 @@ use crate::operations::wire::shape::{WireShape, WireType};
 use crate::operations::wire::write::{WireOut, WriteWire};
 use crate::worker::worker_state::{
     ChildDrainClock, ChildState, HandlerChildSnapshotState, TelemetryState, MAX_CHILD_OCCUPANTS,
-    MAX_HOSTNAME_BYTES, MAX_PROFILE_NAME_BYTES,
+    MAX_HOSTNAME_BYTES,
 };
 use crate::{wire_answer, wire_union};
 
@@ -195,7 +196,7 @@ wire_answer!(SnapshotFacts {
     snapshot_at: DateTime<Utc> = |snapshot| snapshot.snapshot_at,
     hostname: Text<MAX_HOSTNAME_BYTES> = |snapshot| bounded_text(&snapshot.hostname),
     pid: SignedNumber = |snapshot| Int(i64::from(snapshot.pid)),
-    profile: Option<Text<MAX_PROFILE_NAME_BYTES>> = |snapshot| {
+    profile: Option<Text<PROFILE_NAME_MAX_BYTES>> = |snapshot| {
         snapshot.profile.as_deref().map(bounded_text)
     },
     memory_bytes: Option<MemoryBytes> = |snapshot| snapshot.memory_bytes.map(Decimal),

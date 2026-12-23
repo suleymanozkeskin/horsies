@@ -455,7 +455,8 @@ fn the_refusals_that_a_fire_meets_but_a_database_state_does_not_reach_cheaply_ha
         kind_of(
             ScheduleError::IdRangeClosed {
                 name: name_text.clone(),
-                fire_time
+                fire_time,
+                retention_class_id: 1,
             }
             .failure(&site())
         ),

@@ -18,23 +18,19 @@ use std::collections::HashMap;
 
 use uuid::Uuid;
 
-use crate::broker::core_rows::{
-    checkout_batch, column, first_row, query_in, query_on, RowDecodeError, StatementLog,
-};
+use crate::broker::core_rows::{checkout_batch, column, first_row, query_on, StatementLog};
 use crate::broker::error::BrokerError;
 use crate::broker::history_reads::read_task_run_detail;
 use crate::broker::ops::database_time::read_database_time;
 use crate::broker::outbox::WorkflowDefinition;
-use crate::broker::registries::{RegistrationError, RetentionFamily, RetentionKind, RunLimitScope};
+use crate::broker::registries::{RetentionFamily, RetentionKind};
 use crate::broker::workflow_reads::{
     locate_workflow_run, read_workflow_run_definition, WorkflowAbsenceReason, WorkflowReadOutcome,
     WorkflowRunDefinition, WorkflowRunLocation,
 };
 use crate::catalog::DeployCode;
 use crate::client::{Connected, IdClock, SendsAndStarts};
-use crate::core::history::enqueue::{
-    DeclaredRunLimitBinding, PrepareSendConfig, RunLimitKeying, SendValidationError,
-};
+use crate::core::history::enqueue::{PrepareSendConfig, SendValidationError};
 use crate::core::history::identity::uuid7::{mint_task_id_at, mint_workflow_id, Uuid7Error};
 use crate::core::history::reads::TaskReadOutcome;
 use crate::core::history::rerun::{end_kind_of, retention_class_of_rerun, TaskRerunError};
@@ -422,27 +418,16 @@ pub(crate) fn max_attempts_of_options(options: &[u8]) -> Result<i16, Failure> {
     i16::try_from(retries.saturating_add(1)).map_err(|_| unreadable())
 }
 
-/// The facts of a rerun that its source task run gives: the task, the
-/// retention class of the new run and the run limit that the source holds.
+/// The facts of a rerun that its source task run gives: the task and the
+/// retention class of the new run.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TaskRerunSource {
     pub task_name: String,
     /// The class of the source, or of its task for a step run or a hook run.
     pub retention_class_id: i16,
-    pub run_limit: Option<DeclaredRunLimitBinding>,
 }
 
-/// The name and the scope of a run limit.
-static RUN_LIMIT_BINDING: TypedStatement = TypedStatement::new(
-    "wire_task_rerun_run_limit",
-    "SELECT name, scope, key_field FROM horsies.horsies_run_limits WHERE run_limit_id = $1",
-    &[ParameterType::Int4],
-);
-
-/// The retention class and the run limit of the rerun of the task run
-/// `source`. The key of an input-field limit is the key of the source run;
-/// a limit keyed by the creating run counts no creating run, as every rerun of
-/// the app or an operator does.
+/// The task of the task run `source` and the retention class of its rerun.
 ///
 /// Errors: `RunNotFound`, `RunDroppedByRetention` or
 /// `RunNotFoundMayStillCommit` for a source that the read does not find; the
@@ -479,169 +464,10 @@ pub(crate) async fn task_rerun_source(
     )
     .await
     .map_err(|error| error.failure(&site))?;
-    let run_limit = match run.run_limit_id {
-        None => None,
-        Some(run_limit_id) => {
-            let pool = pools.main();
-            let deadline = pool.caller_work_deadline();
-            let mut connection = checkout_batch(pool, &RUN_LIMIT_BINDING, deadline)
-                .await
-                .map_err(|error| error.failure(&site))?;
-            let bound = RUN_LIMIT_BINDING.bind().value(&run_limit_id).finish();
-            let rows = query_on(&mut connection, on.statement_log(), &bound, deadline)
-                .await
-                .map_err(|error| error.failure(&site))?;
-            let row = first_row(rows).ok_or_else(|| {
-                Failure::refused(
-                    RefusalKind::Deploy(DeployCode::RunLimitNotRegistered),
-                    &format!(
-                        "the source holds the run limit {run_limit_id}, which is not registered"
-                    ),
-                )
-            })?;
-            let name: String =
-                column(&row, &RUN_LIMIT_BINDING, "name").map_err(|error| error.failure(&site))?;
-            let scope: i16 =
-                column(&row, &RUN_LIMIT_BINDING, "scope").map_err(|error| error.failure(&site))?;
-            let key_field: Option<String> = column(&row, &RUN_LIMIT_BINDING, "key_field")
-                .map_err(|error| error.failure(&site))?;
-            let binding = LimitBinding {
-                name,
-                scope,
-                key_field,
-            };
-            let limit = rerun_limit_of(binding, run.limit_key_digest)
-                .map_err(|error| error.failure(&site))?;
-            Some(limit)
-        }
-    };
     Ok(TaskRerunSource {
         task_name: run.task_name,
         retention_class_id,
-        run_limit,
     })
-}
-
-/// The run limit that a rerun declares, read on the open transaction `tx`
-/// (a database step): the binding of the source run, or none for a source
-/// that holds no run limit.
-///
-/// Errors: the failure of the read at `site`; `RUN_LIMIT_NOT_REGISTERED` when
-/// the binding is not there.
-pub(crate) async fn rerun_limit_in(
-    tx: &mut crate::db::Transaction<'_>,
-    log: StatementLog,
-    deadline: crate::db::WorkDeadline,
-    run_limit_id: Option<i32>,
-    source_key: Option<Uuid>,
-    site: &CallSite,
-) -> Result<Option<DeclaredRunLimitBinding>, Failure> {
-    read_rerun_limit_in(tx, log, deadline, run_limit_id, source_key)
-        .await
-        .map_err(|error| error.failure(site))
-}
-
-/// Why the run limit that a rerun declares is not known.
-#[derive(Debug, thiserror::Error)]
-pub(crate) enum RerunLimitError {
-    /// No row registers the run limit that the source holds.
-    #[error("the source holds the run limit {run_limit_id}, which is not registered")]
-    NotRegistered { run_limit_id: i32 },
-    /// The source holds no key of its input-field run limit.
-    #[error("the source of a rerun holds no key of its input-field run limit")]
-    SourceKeyMissing,
-    /// The stored scope of the limit is no scope.
-    #[error(transparent)]
-    Scope(RegistrationError),
-    /// The read failed, or its row does not decode.
-    #[error(transparent)]
-    Broker(#[from] BrokerError),
-}
-
-impl RefusalOf for RerunLimitError {
-    fn failure(self, site: &CallSite) -> Failure {
-        let detail = self.to_string();
-        match self {
-            Self::NotRegistered { .. } => Failure::refused(
-                RefusalKind::Deploy(DeployCode::RunLimitNotRegistered),
-                &detail,
-            ),
-            Self::SourceKeyMissing => {
-                Failure::refused(RefusalKind::Deploy(DeployCode::RunValueUnreadable), &detail)
-            }
-            Self::Scope(error) => error.failure(site),
-            Self::Broker(error) => error.failure(site),
-        }
-    }
-}
-
-/// The run limit that a rerun declares, read on the open transaction `tx`: the
-/// binding of the run limit `run_limit_id` that the source holds, with its key
-/// `source_key`; none for a source that holds no run limit.
-///
-/// Errors: [`RerunLimitError`]; nothing is written.
-pub(crate) async fn read_rerun_limit_in(
-    tx: &mut crate::db::Transaction<'_>,
-    log: StatementLog,
-    deadline: crate::db::WorkDeadline,
-    run_limit_id: Option<i32>,
-    source_key: Option<Uuid>,
-) -> Result<Option<DeclaredRunLimitBinding>, RerunLimitError> {
-    let Some(run_limit_id) = run_limit_id else {
-        return Ok(None);
-    };
-    let bound = RUN_LIMIT_BINDING.bind().value(&run_limit_id).finish();
-    let rows = query_in(tx, log, &bound, deadline)
-        .await
-        .map_err(BrokerError::from)?;
-    let row = first_row(rows).ok_or(RerunLimitError::NotRegistered { run_limit_id })?;
-    let binding = LimitBinding {
-        name: column(&row, &RUN_LIMIT_BINDING, "name").map_err(BrokerError::from)?,
-        scope: column(&row, &RUN_LIMIT_BINDING, "scope").map_err(BrokerError::from)?,
-        key_field: column(&row, &RUN_LIMIT_BINDING, "key_field").map_err(BrokerError::from)?,
-    };
-    rerun_limit_of(binding, source_key).map(Some)
-}
-
-/// One row of [`RUN_LIMIT_BINDING`]: the registered limit of a rerun's source.
-struct LimitBinding {
-    name: String,
-    scope: i16,
-    key_field: Option<String>,
-}
-
-/// The run limit that a rerun declares, from the binding of its source: the
-/// limit's name and keying (an input-field limit with the key field that the
-/// limit stores), and the key of the source run.
-fn rerun_limit_of(
-    binding: LimitBinding,
-    source_key: Option<Uuid>,
-) -> Result<DeclaredRunLimitBinding, RerunLimitError> {
-    let LimitBinding {
-        name,
-        scope,
-        key_field,
-    } = binding;
-    let scope = RunLimitScope::from_i16(scope).map_err(RerunLimitError::Scope)?;
-    match (scope, key_field, source_key) {
-        (RunLimitScope::WholeLimit, _, _) => Ok(DeclaredRunLimitBinding::whole(name)),
-        (RunLimitScope::CreatingRun, _, _) => Ok(DeclaredRunLimitBinding::creating_run(name, None)),
-        (RunLimitScope::InputField, Some(key_field), Some(limit_key_digest)) => {
-            Ok(DeclaredRunLimitBinding {
-                limit_name: name,
-                keying: RunLimitKeying::InputField { key_field },
-                limit_key_digest,
-            })
-        }
-        // CHECK `horsies_run_limits_scope_matches_key_field`.
-        (RunLimitScope::InputField, None, _) => Err(RerunLimitError::Broker(BrokerError::from(
-            RowDecodeError::Shape {
-                statement: RUN_LIMIT_BINDING.name(),
-                reason: format!("the input-field run limit {name:?} stores no key field"),
-            },
-        ))),
-        (RunLimitScope::InputField, Some(_), None) => Err(RerunLimitError::SourceKeyMissing),
-    }
 }
 
 /// The workflow class of the lowest id.

@@ -34,6 +34,7 @@
 
 use uuid::Uuid;
 
+use super::call_time::fix_signal_command;
 use super::run_ranges::{run_of_start, RangeNotOpen};
 use super::start_of_run::{StartOfRun, StartQueues};
 use super::value_failure::{value_failure, ValueFailure};
@@ -129,9 +130,10 @@ pub(super) async fn apply_held_signal_command(
 pub(super) async fn apply_signal_command(
     tx: &mut Transaction<'_>,
     apply: &HeldSignalApply<'_>,
-    command: HeldSignalCommand,
+    mut command: HeldSignalCommand,
     origin: HeldCallOrigin,
 ) -> Result<InnerTxApplyResult, RelayError> {
+    fix_signal_command(&mut command);
     let call = match plain_call(apply.codec, apply.command_id, command, origin) {
         Ok(call) => call,
         Err(ValueFailure::Refused(refusal)) => return refused(&refusal),

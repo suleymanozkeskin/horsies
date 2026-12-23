@@ -224,6 +224,18 @@ pub enum ExitState {
     ReapedElsewhere,
 }
 
+impl ExitState {
+    /// The exit of the child as it is known now: `ExitUnknown` for a process that
+    /// was not reaped yet. Pure.
+    pub fn exit_seen(self) -> ChildExit {
+        match self {
+            Self::Running => ChildExit::ExitUnknown,
+            Self::Reaped(reaped) => ChildExit::Reaped(reaped),
+            Self::ReapedElsewhere => ChildExit::ReapedElsewhere,
+        }
+    }
+}
+
 /// The names of the signals a child most often ends with.
 fn signal_name(signal: i32) -> Option<&'static str> {
     match signal {

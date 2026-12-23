@@ -782,11 +782,10 @@ def test_g55_a_live_attempt_that_the_ending_reached_may_have_finished_by_itself(
     assert (found.works['r.b'].attempts_min, found.works['r.b'].attempts_max, found.works['r.b'].effect) == (1, 1, 'required')
 
 
-def test_g56_a_live_attempt_that_the_ending_stopped_may_have_applied_its_effect() -> None:
-    found = result(_ending_case('live'), Choices(picks={'ending_attempts:r.b': '1', 'ending_end:r.b': 'stopped'}))
-    work = found.works['r.b']
-    assert work.view == ViewCancelled('parent_ended')
-    assert (work.attempts_min, work.attempts_max, work.effect, work.stopped_attempts) == (1, 1, 'possible', 1)
+def test_g56_the_ending_of_a_graph_does_not_stop_a_live_attempt() -> None:
+    refused = expect(_ending_case('live'), Choices(picks={'ending_attempts:r.b': '1', 'ending_end:r.b': 'stopped'}))
+    assert isinstance(refused, ChoiceRefused)
+    assert refused.subject == 'ending_end:r.b'
 
 
 def test_g57_the_test_runtime_has_a_stepping_order_so_it_allows_no_other_end_of_such_an_attempt() -> None:

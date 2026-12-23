@@ -1,5 +1,6 @@
 pub mod caller;
 pub mod codes;
+pub mod definition;
 pub mod input_envelope;
 pub mod operations;
 pub mod provenance;
@@ -15,6 +16,7 @@ pub use caller::{
     CALLER_ROWS_MAXIMUM,
 };
 pub use codes::RerunErrorCode;
+pub use definition::RerunDefinition;
 pub(crate) use operations::{read_rerun_source_on_pool, rerun_task, retention_class_of_rerun};
 pub use operations::{TaskRerunAnswer, OPERATOR_ANSWER_RUN_CREATED, OPERATOR_COMMAND_TASK_RERUN};
 pub use provenance::{

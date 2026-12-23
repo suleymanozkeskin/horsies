@@ -29,7 +29,7 @@ static READ_HOOK_TARGETS: TypedStatement = TypedStatement::new(
          ar.route_id AS attempt_route_id, \
          tn.run_limit_id AS task_run_limit_id, tn.run_limit_scope AS task_run_limit_scope, \
          trl.name AS task_run_limit_name, \
-         wv.workflow_version_id, wv.version, wf.name AS workflow_name, wf.form, wv.wake_up_priority, \
+         wv.workflow_version_id, wf.name AS workflow_name, wf.form, wv.wake_up_priority, \
          wv.run_deadline_kind, \
          (EXTRACT(EPOCH FROM wv.run_deadline_length) * 1000000)::int8 AS run_deadline_micros, \
          wr.route_id AS wake_up_route_id, \
@@ -100,7 +100,6 @@ pub(crate) struct TaskHookTarget {
 pub(crate) struct WorkflowHookTarget {
     pub workflow_version_id: i32,
     pub workflow_name: String,
-    pub version: i16,
     pub form: WorkflowForm,
     pub wake_up_route_id: i32,
     pub wake_up_priority: i16,
@@ -289,7 +288,6 @@ fn decode_queued_task_target(row: &Row, raw_id: i32) -> Result<TaskHookTarget, B
 
 fn decode_workflow_target(row: &Row, raw_id: i32) -> Result<WorkflowHookTarget, BrokerError> {
     let version_id: Option<i32> = column(row, &READ_HOOK_TARGETS, "workflow_version_id")?;
-    let version: Option<i16> = column(row, &READ_HOOK_TARGETS, "version")?;
     let name: Option<String> = column(row, &READ_HOOK_TARGETS, "workflow_name")?;
     let form: Option<i16> = column(row, &READ_HOOK_TARGETS, "form")?;
     let route: Option<i32> = column(row, &READ_HOOK_TARGETS, "wake_up_route_id")?;
@@ -307,7 +305,6 @@ fn decode_workflow_target(row: &Row, raw_id: i32) -> Result<WorkflowHookTarget, 
     Ok(WorkflowHookTarget {
         workflow_version_id: required(raw_id, "version id", version_id)?,
         workflow_name: required(raw_id, "workflow name", name)?,
-        version: required(raw_id, "version number", version)?,
         form,
         wake_up_route_id: required(raw_id, "wake-up route", route)?,
         wake_up_priority: required(raw_id, "wake-up priority", priority)?,

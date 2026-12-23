@@ -54,6 +54,7 @@ use crate::worker::executor::protocol::{
     ChildAfterFrame, LeftoverName, RssReading, StuckWork, WakeUpEndedFrame, WakeUpPhase,
     WakeUpStuckFrame,
 };
+use crate::workflow_engine::wake_up::end_of_waiting_wake_up;
 
 /// How one run of the body ended.
 enum StepExit {
@@ -507,7 +508,7 @@ impl<'a> Turn<'a> {
                 RunEnd::RunAgain
             }
             LingerEnd::Suspend => ends(
-                SeatEndCode::Suspended,
+                end_of_waiting_wake_up(next_due_at),
                 self.phase.current(),
                 next_due_at,
                 false,

@@ -386,14 +386,14 @@ async function stepsOfRuns(
   return { ofTaskRun, ofChildRun };
 }
 
-/** The generation of the last wake-up of `run`, once it ended SUSPENDED. */
+/** The generation of the last wake-up of `run`, once it left the run waiting. */
 async function suspendedGeneration(app: H.Horsies, run: invariants.AnyWorkflowRunRef, what: string): Promise<number> {
   return await harness.waitUntil(
     async () => {
       const wakeUps = invariants.eventsOf(await invariants.history(app, run), "WAKE_UP_ENDED_EVENT");
       const last = [...wakeUps].sort((left, right) => left.generation - right.generation).at(-1);
 
-      return last !== undefined && last.endedHow === "SUSPENDED" ? last.generation : undefined;
+      return last !== undefined && (last.endedHow === "SUSPENDED" || last.endedHow === "RE_ARMED") ? last.generation : undefined;
     },
     { bound: harness.STEP_BOUND, what },
   );

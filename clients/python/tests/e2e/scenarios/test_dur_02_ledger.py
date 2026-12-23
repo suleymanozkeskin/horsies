@@ -273,10 +273,10 @@ async def test_dur_02_inline_steps_follow_their_retry_policies_through_two_worke
         fx_events = await inv.history(app, run)
         fx_wake_ups = inv.events_of(fx_events, horsies.WakeUpEndedEvent)
         assert any(
-            event.ended_how is horsies.WakeUpEndCode.SUSPENDED
+            event.ended_how is horsies.WakeUpEndCode.RE_ARMED
             and fx[0].end.ended_at <= event.ended_at <= fx[1].claimed_at
             for event in fx_wake_ups
-        ), f'quote_fx first wake-up did not end SUSPENDED between its two attempts: {fx_wake_ups}'
+        ), f'quote_fx first wake-up did not end RE_ARMED between its two attempts: {fx_wake_ups}'
         limits = attempts['check_limits']
         assert len(limits) == 2, limits
         check_attempt_end(limits[0], 'FEE_SERVICE_BUSY', 'check_limits 1')

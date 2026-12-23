@@ -800,7 +800,7 @@ class FireRefused:
     code: Literal[
         ReasonCode.ID_RANGE_CLOSED, ReasonCode.RUN_LIMIT_FULL, DeployCode.QUEUE_NOT_SERVED_FOR_TASK_MODE,
         DeployCode.VALUE_OVER_REGISTERED_LIMIT, ReasonCode.FIRE_TIME_TAKEN_BY_ANOTHER_RUN,
-        BuiltInCode.STORED_INPUT_UNREADABLE, "LIMIT_KEY_INVALID",
+        BuiltInCode.STORED_INPUT_UNREADABLE, "LIMIT_KEY_INVALID", "TARGET_IS_NOT_A_QUEUED_TASK",
     ]
     skipped_before: int
 
@@ -1049,9 +1049,9 @@ class SignalNotConsumedAtEndEvent:
 class WakeUpEndCode(Enum):
     """How a workflow wake-up ended (22 codes)."""
     SUSPENDED = "SUSPENDED"
-    """The body waited; the run suspends until its next wake-up."""
+    """The run waits, and only an event starts its next wake-up. Its deadline can still end it."""
     RE_ARMED = "RE_ARMED"
-    """The wake-up ended and the run is due again at once."""
+    """The run waits, and its next wake-up is due at a time: the end of a sleep, of a wait or of a retry delay."""
     YIELDED = "YIELDED"
     """The wake-up reached its slice and gave its seat to other work."""
     WORKFLOW_RUN_ENDED = "WORKFLOW_RUN_ENDED"
@@ -1091,7 +1091,7 @@ class WakeUpEndCode(Enum):
     SEAT_DEFECT = "SEAT_DEFECT"
     """The seat failed with a defect."""
     DATABASE_CALL_FAILED = "DATABASE_CALL_FAILED"
-    """A database call of the wake-up failed for a cause that can clear. The wake-up is due again at once, and nobody is blamed."""
+    """A database call of the wake-up failed for a cause that can clear. The wake-up is due again after a delay that grows with each failure in a row, and nobody is blamed."""
 
 @final
 @dataclass(frozen=True)

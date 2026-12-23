@@ -57,7 +57,11 @@ const SHORT_PAUSE_MICROS: u64 = 100_000;
 /// The longest wait for a count of the children of a test.
 const CHILDREN_WAIT: Duration = Duration::from_secs(30);
 
-/// A worker of one shared thread child of two seats that drains for at most
+/// The seats of the shared thread child: two children that drain at one time
+/// hold two runs each.
+const SEATS: u32 = 4;
+
+/// A worker of one shared thread child of [`SEATS`] seats that drains for at most
 /// `max_drain_time_micros`, with the stuck task and the neighbour task, on a new
 /// database.
 struct DrainWorker {
@@ -93,6 +97,7 @@ impl DrainWorker {
         let mut document = manifest_document_of(database.url(), &command, &children, &tasks);
         document["profiles"]["one_isolated"]["shared_thread"]["max_drain_time_micros"] =
             json!(max_drain_time_micros);
+        document["profiles"]["one_isolated"]["shared_thread"]["seats"] = json!(SEATS);
         document["recovery"]["worker_state_snapshot_interval_micros"] = json!(1_000_000);
         let worker = RunningWorker::start(parsed(&document), definitions);
         let class = registered_class(&database).await;
@@ -303,8 +308,10 @@ const DRAIN_OF_TWO_CHILDREN_MICROS: u64 = 12_000_000;
 /// first still drains: every closed child drains in its own task, so the
 /// slot boots the third child at once, before the first draining child ends.
 /// Each drained child is killed at its own `max_drain_time` with its stuck
-/// task (`TASK_STUCK`) and its neighbour (`NEIGHBOUR_STUCK`). The number of
-/// live children is bounded by the spawner's child-process limit
+/// task (`TASK_STUCK`) and its neighbour (`NEIGHBOUR_STUCK`). The four runs of
+/// the two draining children hold the four seats of the worker: a fifth run
+/// begins only after the first child is gone, although the third child is open.
+/// The number of live children is bounded by the spawner's child-process limit
 /// (`MAX_LIVE_CHILDREN`), which the spawner's own tests pin.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_that_drains_while_another_child_of_its_slot_drains_gets_its_replacement_at_once() {
@@ -315,6 +322,9 @@ async fn a_child_that_drains_while_another_child_of_its_slot_drains_gets_its_rep
         worker.drain_a_child(PAUSE_PAST_EVERY_BOUND_MICROS).await;
     let second_began = std::time::Instant::now();
     worker.until_children(3).await;
+    let fifth = worker
+        .send(NEIGHBOUR_BLOCKING_TASK, SHORT_PAUSE_MICROS)
+        .await;
 
     assert!(
         !worker.has_ended(first_stuck).await,
@@ -343,5 +353,15 @@ async fn a_child_that_drains_while_another_child_of_its_slot_drains_gets_its_rep
             held(&stuck_end)
         );
     }
+    let first_began = ended_run(&worker.pool, first_stuck).await.began_at;
+    let fifth_end = ended_run(&worker.pool, fifth).await;
+    assert_eq!(fifth_end.outcome, RunEndKind::Completed);
+    let waited = fifth_end.began_at.expect("the fifth run began")
+        - first_began.expect("the first stuck run began");
+    assert!(
+        waited.to_std().expect("it began later")
+            >= Duration::from_micros(DRAIN_OF_TWO_CHILDREN_MICROS),
+        "the fifth run waited for a seat of the first drained child: {waited}"
+    );
     assert_eq!(worker.stop().await, 3);
 }

@@ -33,37 +33,53 @@ pub enum OperatorReasonRefused {
     /// The reason is longer than the bound.
     #[error("an operator reason is at most {OPERATOR_REASON_MAXIMUM} bytes; the text has {given}")]
     AboveMaximum { given: usize },
+    /// The reason holds the character U+0000, which no PostgreSQL text holds.
+    #[error("an operator reason holds no character U+0000; the text has one at byte {at}")]
+    HoldsNul { at: usize },
 }
 
 impl OperatorReasonRefused {
     /// The `InvalidCall` code and argument that name this refusal. Pure.
     pub const fn invalid_call(&self) -> (InvalidCallCode, CallField) {
-        (InvalidCallCode::TextSizeOutOfRange, CallField::Reason)
+        let code = match self {
+            Self::Empty | Self::AboveMaximum { .. } => InvalidCallCode::TextSizeOutOfRange,
+            Self::HoldsNul { .. } => InvalidCallCode::TextFormMalformed,
+        };
+        (code, CallField::Reason)
     }
 }
 
-/// The reason of an operator command: 1 to [`OPERATOR_REASON_MAXIMUM`] bytes.
+/// The reason of an operator command: 1 to [`OPERATOR_REASON_MAXIMUM`] bytes
+/// with no character U+0000.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OperatorReason(String);
 
 impl OperatorReason {
     /// The reason `text`.
     ///
-    /// Errors: [`OperatorReasonRefused`] for an empty text or a text above
-    /// the bound.
+    /// Errors: [`OperatorReasonRefused`] for an empty text, a text above the
+    /// bound or a text that holds U+0000.
     pub fn new(text: String) -> Result<Self, OperatorReasonRefused> {
         match text.len() {
             0 => Err(OperatorReasonRefused::Empty),
             given if given > OPERATOR_REASON_MAXIMUM => {
                 Err(OperatorReasonRefused::AboveMaximum { given })
             }
-            _ => Ok(Self(text)),
+            _ => match text.find('\0') {
+                Some(at) => Err(OperatorReasonRefused::HoldsNul { at }),
+                None => Ok(Self(text)),
+            },
         }
     }
 
     /// The text of the reason.
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// The text of the reason, owned.
+    pub fn into_string(self) -> String {
+        self.0
     }
 }
 
@@ -373,6 +389,18 @@ mod tests {
             Err(OperatorReasonRefused::AboveMaximum {
                 given: OPERATOR_REASON_MAXIMUM + 1
             })
+        );
+    }
+
+    /// PostgreSQL refuses the character in each statement that stores the
+    /// reason, so the call is refused before it.
+    #[test]
+    fn a_reason_with_the_character_nul_is_a_malformed_text_of_the_reason() {
+        let refused = OperatorReason::new("import failed: \0".to_owned()).expect_err("a NUL");
+        assert_eq!(refused, OperatorReasonRefused::HoldsNul { at: 15 });
+        assert_eq!(
+            refused.invalid_call(),
+            (InvalidCallCode::TextFormMalformed, CallField::Reason)
         );
     }
 

@@ -1,12 +1,13 @@
 # pyright: reportUnknownMemberType=false, reportUnknownVariableType=false, reportUnknownArgumentType=false, reportPrivateUsage=false
-"""A send or start carries a retention only when the user set one on the call or on the definition; otherwise it
-sends none and the core takes the registered definition's retention class."""
+"""A send or start carries a retention only when the call names one; otherwise it sends none and the core takes the
+registered definition's retention class. So a request holds only what its caller gave."""
 
 from __future__ import annotations
 
 import json
 import uuid
 from datetime import timedelta
+from typing import Never
 from zoneinfo import ZoneInfo
 
 import psycopg
@@ -101,9 +102,12 @@ def _class_of_workflow_run(db_url: str, run_id: uuid.UUID) -> tuple[int, int | N
         return (int(row[0]), None if row[1] is None else int(row[1]))
 
 
-def test_send_wire_omits_retention_when_neither_call_nor_definition_sets_one() -> None:
+@pytest.mark.parametrize(('task', 'workflow'), [(_default_task, _default_wf), (_forever_task, _forever_wf)])
+def test_send_wire_omits_the_retention_that_the_call_does_not_name(
+    task: horsies.Task[Num, int, Never], workflow: horsies.DurableFunction[Num, int, Never]
+) -> None:
     built = build_send_task_call(
-        _default_task,
+        task,
         Num(1),
         key=None,
         deadline=None,
@@ -117,7 +121,7 @@ def test_send_wire_omits_retention_when_neither_call_nor_definition_sets_one() -
     assert 'retention' not in payload['args']['item'], payload
 
     wf_built = build_start_workflow_call(
-        _default_wf,
+        workflow,
         Num(1),
         key=None,
         deadline=None,

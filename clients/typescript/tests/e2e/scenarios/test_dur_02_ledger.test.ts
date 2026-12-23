@@ -407,11 +407,11 @@ describe("DUR-02 ledger posting through inline steps and database steps", () => 
           assert.ok(
             fxWakeUps.some(
               (event) =>
-                event.endedHow === "SUSPENDED"
+                event.endedHow === "RE_ARMED"
                 && fx0.end.endedAt.getTime() <= event.endedAt.getTime()
                 && event.endedAt.getTime() <= fx1.claimedAt.getTime(),
             ),
-            `quote_fx first wake-up did not end SUSPENDED between its two attempts: ${JSON.stringify(fxWakeUps)}`,
+            `quote_fx first wake-up did not end RE_ARMED between its two attempts: ${JSON.stringify(fxWakeUps)}`,
           );
 
           const limits = factsOf("check_limits");

@@ -17,7 +17,9 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::time::Duration;
 
+use crate::broker::good_reads::GoodReads;
 use crate::client::Connected;
 use crate::operations::wire::{WireCall, WireReply};
 use crate::operations::{CallCopy, CallMode, CallName, LostCallRecord, LostReplyRepair};
@@ -37,6 +39,35 @@ pub enum EarlierCall {
     /// The request repeats a call whose reply was lost: that call may have
     /// committed. The record answers a repeat that learns nothing about it.
     LostItsReply(LostCallRecord),
+}
+
+/// Whether a call waits outside a run for a fact that comes later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutsideWait {
+    /// The call works and answers.
+    NotAWait,
+    /// The call waits at most this long, from the start of the call.
+    AtMost(Duration),
+}
+
+/// One try of an outside wait. The call has one bound and one note of its good
+/// reads; each try gets what is left of the bound.
+#[derive(Debug, Clone)]
+pub struct WaitTry {
+    /// The longest wait of this try. Zero reads once.
+    pub left: Duration,
+    /// Where the try notes each read that answered.
+    pub good_reads: GoodReads,
+}
+
+impl WaitTry {
+    /// The one try of a wait of `length` that nobody tries again.
+    pub fn alone(length: Duration) -> Self {
+        Self {
+            left: length,
+            good_reads: GoodReads::default(),
+        }
+    }
 }
 
 /// The future of an operation: its answer, or the failure that ended it.
@@ -97,6 +128,22 @@ pub trait CoreOperation: sealed::Sealed + Clone + Send + Sized + 'static {
     /// Runs the operation. It checks no guard, applies no test fault and
     /// builds no subject: `dispatch` does.
     fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, Self::Answer>;
+
+    /// Whether this value is an outside wait, with its bound.
+    fn outside_wait(&self) -> OutsideWait {
+        OutsideWait::NotAWait
+    }
+
+    /// Runs one try of an outside wait as `wait_try` says. A call that is no
+    /// wait ([`OutsideWait::NotAWait`]) runs as [`CoreOperation::apply`] does.
+    fn apply_try_of_wait<'a>(
+        self,
+        on: &'a Connected,
+        mode: CallMode,
+        _wait_try: WaitTry,
+    ) -> OperationFuture<'a, Self::Answer> {
+        self.apply(on, mode)
+    }
 }
 
 /// An operation that waits for nothing: the operations of `attempt.app` and

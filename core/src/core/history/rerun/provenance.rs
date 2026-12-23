@@ -23,7 +23,9 @@ pub enum RerunFieldDisposition {
     /// or queue/priority/max_attempts overrides).
     CallerExplicit,
     /// Resolved against the current registries (`horsies_task_names`,
-    /// `horsies_claim_routes`, `horsies_run_limits`) inside the rerun enqueue
+    /// `horsies_claim_routes`, `horsies_queues`, `horsies_task_options`,
+    /// `horsies_run_limits`): the priority, the attempts and the run limit when
+    /// the source is read, the route and the ids in the rerun enqueue
     /// transaction. The first-answer columns (`answer_*`) are written from the
     /// answer that the enqueue computes and never change after the call.
     ResolvedAtEnqueue,
@@ -86,11 +88,11 @@ pub const RERUN_FIELD_PROVENANCE: &[RerunFieldProvenance] = &[
     },
     RerunFieldProvenance {
         field: "priority",
-        disposition: RerunFieldDisposition::ReplayedFromSource,
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
     },
     RerunFieldProvenance {
         field: "max_attempts",
-        disposition: RerunFieldDisposition::ReplayedFromSource,
+        disposition: RerunFieldDisposition::ResolvedAtEnqueue,
     },
     RerunFieldProvenance {
         field: "input",

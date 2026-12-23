@@ -27,6 +27,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::broker::core_rows::StatementLog;
+use crate::broker::good_reads::GoodReads;
 use crate::broker::process_listener::{ProcessListener, RUN_DONE_CHANNEL};
 use crate::broker::wait_limit::WaitLimit;
 use crate::broker::wait_wakes::{NextRead, Rereads, WaitPace};
@@ -42,7 +43,8 @@ mod change;
 
 pub use change::{
     wait_workflow_run_change, ChangeAfter, ChangeSeen, ChangeToken, ChangeTokenRefused,
-    ChangeWaitError, ChangeWaitOutcome, ChangeWaitRequest, ChangeWaitedFact, CHANGE_TOKEN_BYTES,
+    ChangeWaitError, ChangeWaitOutcome, ChangeWaitRequest, ChangeWaitedFact, NotedReads,
+    CHANGE_TOKEN_BYTES,
 };
 
 /// The slice of a wait between two reads when no notice arrives.
@@ -63,6 +65,8 @@ pub struct WorkflowWaitOptions {
     /// The name of the workflow that the run must be a run of; `None` accepts
     /// any workflow. A run of another workflow ends the wait at its first read.
     pub expected_workflow_name: Option<String>,
+    /// Where the wait notes each read that answered.
+    pub good_reads: GoodReads,
 }
 
 impl Default for WorkflowWaitOptions {
@@ -72,6 +76,7 @@ impl Default for WorkflowWaitOptions {
             known_retention_class_id: None,
             repoll_slice: DEFAULT_WORKFLOW_WAIT_REPOLL_SLICE,
             expected_workflow_name: None,
+            good_reads: GoodReads::default(),
         }
     }
 }
@@ -136,6 +141,7 @@ pub async fn wait_workflow_run_end(
     let known_class = options.known_retention_class_id;
     let expected = options.expected_workflow_name.as_deref();
     let first = probe(pool, log, workflow_run_id, known_class, codec, expected).await?;
+    options.good_reads.note();
     let (class, state) = match first {
         Probe::Ended(detail) => return Ok(WorkflowWaitOutcome::Ended(detail)),
         Probe::OfAnotherDefinition(found_name) => {
@@ -175,7 +181,9 @@ pub async fn wait_workflow_run_end(
             NextRead::Due => {}
             NextRead::LimitPassed => return Ok(wait.timed_out()),
         }
-        if let Some(answer) = wait.read().await? {
+        let read = wait.read().await?;
+        options.good_reads.note();
+        if let Some(answer) = read {
             return Ok(answer);
         }
     }

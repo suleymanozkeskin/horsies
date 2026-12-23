@@ -67,6 +67,7 @@ import type {
   CtxCommandWorkflowRunAnsRefusedRefusal,
   CtxCommandWorkflowRunReqAction,
   CtxReadOtherRunAnsRefusedRefusal,
+  CtxReadOtherRunAnsTaskPublishedCodecRoot,
   CtxRunChildAns,
   CtxRunDatabaseStepAns,
   CtxRunInlineStepAns,
@@ -1283,6 +1284,23 @@ function parseErrorData(bytes: Uint8Array | undefined): SchemaResult<unknown> {
   return schemaOk(parsed.value);
 }
 
+/** The codec root of the values of a task run as the core names it. */
+type RootOfTaskValues = CtxReadOtherRunAnsTaskPublishedCodecRoot;
+
+/** The codec root of the values of a task run: the root of its tree. It is another run for a rerun, for a step and for an
+ * end hook. */
+function codecRootOfTask(root: RootOfTaskValues, site: string): TaskRunId | WorkflowRunId {
+  switch (root.kind) {
+    case "task_run":
+      return makeTaskRunIdFromUuid(root.id);
+    case "workflow_run":
+      return makeWorkflowRunIdFromUuid(root.id);
+    case "schedule":
+    case "held_call":
+      throw new HorsiesDefect(site, `core contract broken: the values of a task run have the root ${root.kind} ${root.id}`);
+  }
+}
+
 function decodeObservedFact(
   fact: Extract<CtxWaitFirstAnsChangedAnswer, { readonly kind: "observed" }>["fact"],
   cm: ChangeMemberInternal<unknown>,
@@ -1306,8 +1324,10 @@ function decodeObservedFact(
 
     case "workflow_published":
     case "task_published": {
-      const root = fact.kind === "workflow_published" ? makeWorkflowRunIdFromUuid(fact.codecRoot) : makeTaskRunIdFromUuid(cm._runUuid);
-      const unwrapped = unwrapOrErased(fact.storedValue, valueCodec, "PUBLISHED_VALUE", root, "WAIT_PUBLISHED", "published value", ledger);
+      const role = fact.kind === "workflow_published" ? fact.codecRole : "PUBLISHED_VALUE";
+      const root =
+        fact.kind === "workflow_published" ? makeWorkflowRunIdFromUuid(fact.codecRoot) : codecRootOfTask(fact.codecRoot, "ctx.WAIT_PUBLISHED");
+      const unwrapped = unwrapOrErased(fact.storedValue, valueCodec, role, root, "WAIT_PUBLISHED", "published value", ledger);
 
       if (unwrapped.erased) {
         return unwrapped.outcome;
@@ -1357,7 +1377,7 @@ function decodeObservedFact(
     }
 
     case "task_ended": {
-      const root = makeTaskRunIdFromUuid(cm._runUuid);
+      const root = codecRootOfTask(fact.codecRoot, "ctx.WAIT");
 
       switch (fact.outcome) {
         case "COMPLETED":
@@ -2518,10 +2538,11 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         taskRunId: null,
         taskName: def.name,
         queueOverride: options?.queue?.name ?? null,
-        // The default is the priority of the queue that the send goes to, as in `app.send`.
-        priority: options?.priority ?? queue._priority,
+        priorityOverride: options?.priority ?? null,
+        // The priority of a send that names none: the one of the queue that it goes to, as in `app.send`.
+        queuePriority: queue._priority,
         maxAttempts: def._maxAttempts,
-        retention: encodeOptCtxRetention(options?.retention ?? def._retention),
+        retention: encodeOptCtxRetention(options?.retention),
         plainInput,
         due: encodeCtxDue(options?.delay),
         deadline: encodeStepDeadline(options?.deadline),
@@ -2650,7 +2671,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
         workflowName: def.name,
         version: def.version,
         priorityOverride: options?.priority ?? null,
-        retention: encodeOptCtxRetention(options?.retention ?? def._retention),
+        retention: encodeOptCtxRetention(options?.retention),
         plainInput,
         due: encodeCtxDue(options?.delay),
         deadline:
@@ -2877,7 +2898,7 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
           workflowName: def.name,
           version: def.version,
           priorityOverride: options.priority ?? null,
-          retention: encodeOptCtxRetention(options.retention ?? def._retention),
+          retention: encodeOptCtxRetention(options.retention),
           plainInput,
           due: encodeCtxDue(options.delay),
           deadline:
@@ -3062,13 +3083,17 @@ class DurableWorkflowContext implements WorkflowContextWithLedger {
     switch (typedAns.kind) {
       case "workflow_published":
       case "task_published": {
-        const root = typedAns.kind === "workflow_published" ? makeWorkflowRunIdFromUuid(typedAns.codecRoot) : run.id;
+        const role = typedAns.kind === "workflow_published" ? typedAns.codecRole : "PUBLISHED_VALUE";
+        const root =
+          typedAns.kind === "workflow_published"
+            ? makeWorkflowRunIdFromUuid(typedAns.codecRoot)
+            : codecRootOfTask(typedAns.codecRoot, "ctx.published");
         const what = "the published value of a run";
 
         const unwrapped = decodedOrUnreadable(
-          plainBytesOf(typedAns.storedValue, this.#valueCodec, "PUBLISHED_VALUE", root),
+          plainBytesOf(typedAns.storedValue, this.#valueCodec, role, root),
           "RECORDED_CALL",
-          "PUBLISHED_VALUE",
+          role,
           what,
           this.ledger,
         );

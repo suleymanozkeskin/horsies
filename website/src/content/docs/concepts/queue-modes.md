@@ -30,7 +30,7 @@ A task, a durable function or a graph names its queue with `queue=`. A send can 
 A worker claims the runs that it can serve in this order:
 
 1. The priority of the queue, lowest number first.
-2. The priority of the run, lowest number first. The default is the priority of the queue.
+2. The priority of the run, lowest number first. The default is the priority of the queue. The priority that a start of a workflow gives holds for every wake-up of its run.
 3. The due time, earliest first.
 4. The run id, which is not the order of the sends.
 

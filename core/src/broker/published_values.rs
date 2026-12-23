@@ -52,6 +52,8 @@ mod named;
 mod named_tests;
 mod workflow_run;
 
+pub(crate) use workflow_run::stored_role;
+
 pub(crate) use named::{
     list_task_published_values, list_workflow_published_values_in, NamedPublishedValue,
     StoredPublishedForm, TaskPublishedValueList,

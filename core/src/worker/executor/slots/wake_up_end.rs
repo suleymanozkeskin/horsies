@@ -35,6 +35,9 @@ pub enum WakeUpEnd {
     /// The child ended the wake-up and could not commit its end: the worker
     /// writes the end that the frame names.
     EndNotWritten(WakeUpEndNotWrittenFrame),
+    /// The child has no code of the workflow version of the wake-up, and ran
+    /// nothing of it. Its run is still begun by this worker.
+    CodeMissing,
     /// The child exited, or the worker killed it, while it held the wake-up
     /// with no end of its own: its share of the report of the exit. The exit
     /// was seen, or it was not seen until the seat lease of the child ended

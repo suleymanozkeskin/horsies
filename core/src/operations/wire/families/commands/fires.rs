@@ -116,6 +116,7 @@ wire_choice!(ScheduleRefusalCause {
     ScheduleRefusalCause::FireTimeTakenByAnotherRun => "FIRE_TIME_TAKEN_BY_ANOTHER_RUN",
     ScheduleRefusalCause::LimitKeyInvalid => "LIMIT_KEY_INVALID",
     ScheduleRefusalCause::StoredInputUnreadable => "STORED_INPUT_UNREADABLE",
+    ScheduleRefusalCause::TargetIsNotAQueuedTask => "TARGET_IS_NOT_A_QUEUED_TASK",
 });
 
 wire_union!(FireIssuer, "kind", {

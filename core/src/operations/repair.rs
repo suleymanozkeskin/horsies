@@ -42,6 +42,12 @@
 //! try (`lose_reply_until_give_up`) lasts until the bound passes.
 //!
 //! A read has no lost reply: it retries a transient fault inside the bound.
+//!
+//! An outside wait ([`CoreOperation::outside_wait`]) keeps one deadline: its
+//! own bound from the start of the call. Each try waits for what is left of it.
+//! A wait can be longer than `give_up_after`, and it is a row of reads: the
+//! bound counts from the first fault after the last good read, so one fault in
+//! the middle of a long wait is tried again as one at its start.
 
 #![deny(
     clippy::too_many_lines,
@@ -57,6 +63,7 @@ use std::time::Duration;
 
 use tokio::time::{sleep, Instant};
 
+use crate::broker::good_reads::{GoodReads, LastGoodRead};
 use crate::catalog::{CodeEnum, RetryCondition, TransientCode};
 use crate::client::give_up::{jittered_pause, RepairCounts, RepairEvent, TimeLeft};
 use crate::client::{Connected, FaultSeam, GiveUpAfter};
@@ -64,9 +71,13 @@ use crate::operations::caller::failure::horsies_database_fault;
 use crate::operations::dispatch::{
     apply_losing_armed_reply, first_copy_of_a_clock_behind, settle, Applied,
 };
-use crate::operations::operation::EarlierCall;
-use crate::operations::{CallCopy, CallMode, CoreOperation};
-use crate::refusal::{Failure, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject};
+use crate::operations::operation::{EarlierCall, OutsideWait, WaitTry};
+use crate::operations::{
+    sealed, CallCopy, CallMode, CallName, CoreOperation, LostReplyRepair, OperationFuture,
+};
+use crate::refusal::{
+    Failure, Refusal, RefusalCode, RefusalDetail, RefusalKind, RefusalSubject, SubjectTarget,
+};
 
 /// The detail of the answer of a call whose first try did not commit and whose
 /// id window closed before the bound passed.
@@ -360,6 +371,127 @@ impl CallBound<'_> {
     }
 }
 
+/// The time of one call: how long its next step may take, by the bound of the
+/// call, and by its own deadline when the call is an outside wait.
+enum CallClock {
+    /// The bound of the call holds every step.
+    Work,
+    /// An outside wait of the length `length`.
+    Wait {
+        length: Duration,
+        good_reads: GoodReads,
+        /// The first fault after the last good read; the start of the call
+        /// while no read answered.
+        faults_since: Instant,
+        /// The last good read that `faults_since` is after.
+        read_before_faults: LastGoodRead,
+    },
+}
+
+impl CallClock {
+    /// The clock of a call that started at `started`.
+    fn of(wait: OutsideWait, started: Instant) -> Self {
+        match wait {
+            OutsideWait::NotAWait => Self::Work,
+            OutsideWait::AtMost(length) => Self::Wait {
+                length,
+                good_reads: GoodReads::default(),
+                faults_since: started,
+                read_before_faults: LastGoodRead::None,
+            },
+        }
+    }
+
+    /// What is left for the call `within` after a try of it failed now.
+    fn left_after_fault(&mut self, within: &CallBound<'_>) -> TimeLeft {
+        let Self::Wait {
+            length,
+            good_reads,
+            faults_since,
+            read_before_faults,
+        } = self
+        else {
+            return within.time_left();
+        };
+        let last_read = good_reads.last();
+        if last_read != *read_before_faults {
+            *read_before_faults = last_read;
+            *faults_since = Instant::now();
+        }
+        let of_the_wait = length.saturating_sub(within.started.elapsed());
+        match within.bound.time_left(faults_since.elapsed()) {
+            TimeLeft::Left(left) if !of_the_wait.is_zero() => TimeLeft::Left(left.min(of_the_wait)),
+            TimeLeft::Left(_) | TimeLeft::Passed => TimeLeft::Passed,
+        }
+    }
+}
+
+/// One try of `op` under the clock of its call.
+#[derive(Clone)]
+struct TryOf<O> {
+    op: O,
+    wait_try: TryKind,
+}
+
+/// How a try runs.
+#[derive(Clone)]
+enum TryKind {
+    /// As the operation runs.
+    Work,
+    /// As one try of an outside wait.
+    Wait(WaitTry),
+}
+
+impl<O: CoreOperation> TryOf<O> {
+    /// The next try of `op` in the call `within`.
+    fn next(op: O, clock: &CallClock, within: &CallBound<'_>) -> Self {
+        let wait_try = match clock {
+            CallClock::Work => TryKind::Work,
+            CallClock::Wait {
+                length, good_reads, ..
+            } => TryKind::Wait(WaitTry {
+                left: length.saturating_sub(within.started.elapsed()),
+                good_reads: good_reads.clone(),
+            }),
+        };
+        Self { op, wait_try }
+    }
+}
+
+impl<O: CoreOperation> sealed::Sealed for TryOf<O> {}
+
+impl<O: CoreOperation> CoreOperation for TryOf<O> {
+    const CALL: CallName = O::CALL;
+    const REFUSALS: &'static [RefusalCode] = O::REFUSALS;
+    type Answer = O::Answer;
+    const PROGRESS_WRITE_ANSWER: Option<fn() -> O::Answer> = O::PROGRESS_WRITE_ANSWER;
+    const ANSWER_ON_NEVER_INSTALLED: Option<fn() -> O::Answer> = O::ANSWER_ON_NEVER_INSTALLED;
+    const SAME_CALL_AGAIN_RUNS: CallCopy = O::SAME_CALL_AGAIN_RUNS;
+
+    fn target(&self) -> SubjectTarget {
+        self.op.target()
+    }
+
+    fn lost_reply(&self) -> LostReplyRepair {
+        self.op.lost_reply()
+    }
+
+    fn earlier_call(&self) -> EarlierCall {
+        self.op.earlier_call()
+    }
+
+    fn outside_wait(&self) -> OutsideWait {
+        self.op.outside_wait()
+    }
+
+    fn apply<'a>(self, on: &'a Connected, mode: CallMode) -> OperationFuture<'a, O::Answer> {
+        match self.wait_try {
+            TryKind::Work => self.op.apply(on, mode),
+            TryKind::Wait(wait_try) => self.op.apply_try_of_wait(on, mode, wait_try),
+        }
+    }
+}
+
 /// Waits `pause`, or ends early when the client closes. Answers whether the
 /// call may go on.
 async fn pause_unless_closed(on: &Connected, pause: Duration) -> bool {
@@ -402,13 +534,20 @@ pub(crate) async fn apply_within_bound<O: CoreOperation>(
     let (mut reach, mut lost) = before_the_first_try(op.earlier_call());
     let mut copy = mode.copy;
     let mut tries: u32 = 0;
+    let mut clock = CallClock::of(op.outside_wait(), within.started);
     loop {
         let run_mode = CallMode {
             origin: mode.origin,
             copy,
         };
         let applied = first_copy_of_a_clock_behind(
-            apply_losing_armed_reply(on, op.clone(), run_mode, faults).await,
+            apply_losing_armed_reply(
+                on,
+                TryOf::next(op.clone(), &clock, within),
+                run_mode,
+                faults,
+            )
+            .await,
             O::CALL,
             run_mode,
             &op.lost_reply(),
@@ -419,7 +558,7 @@ pub(crate) async fn apply_within_bound<O: CoreOperation>(
             Judged::Again(again) => again,
         };
         lost = lost_after(&again, lost);
-        let left = match within.time_left() {
+        let left = match clock.left_after_fault(within) {
             TimeLeft::Left(left) => left,
             TimeLeft::Passed => return end_call(again, lost, within, &subject, tries),
         };

@@ -23,16 +23,16 @@ use super::{
 };
 use crate::broker::core_rows::execute_in;
 use crate::broker::error::BrokerError;
-use crate::catalog::{EndingTaskPolicy, WorkflowRunState, WorkflowStateChangeCause};
+use crate::catalog::{EndingTaskPolicy, PauseReason, WorkflowRunState, WorkflowStateChangeCause};
 use crate::db::Transaction;
 use crate::workflow_engine::child_cascade::{
-    write_change_by_parent_in, ChangeByParent, ChildCommand,
+    is_pause_of_the_parent, write_change_by_parent_in, ChangeByParent, ChildCommand,
 };
 use crate::workflow_engine::run_ending::ending_command_policy;
 
 /// Applies the command of `item`. A pause, a resume, an unblock or a parent's
-/// cascade that the run's state does not take, and a pending version move (6),
-/// change nothing here.
+/// cascade that the run's state does not take, a parent's resume of a run that
+/// another command paused, and a pending version move (6), change nothing here.
 ///
 /// Errors: a statement failed, or the item breaks its CHECK.
 pub(super) async fn take_command_in(
@@ -49,7 +49,7 @@ pub(super) async fn take_command_in(
             Box::pin(change_by_parent_in(tx, ctx, state, ChangeByParent::Pause)).await?;
             Box::pin(pause_steps_in(tx, ctx, state, item)).await
         }
-        (Some(7), RUN_PAUSED) => {
+        (Some(7), RUN_PAUSED) if is_pause_of_the_parent(state.steps.run.pause_reason) => {
             Box::pin(change_by_parent_in(tx, ctx, state, ChangeByParent::Resume)).await?;
             Box::pin(resume_steps_in(tx, ctx, state, item)).await
         }
@@ -81,9 +81,9 @@ async fn change_by_parent_in(
     )
     .await?;
     state.emitted_notices = true;
-    state.steps.run.state = match change {
-        ChangeByParent::Pause => RUN_PAUSED,
-        ChangeByParent::Resume => RUN_ACTIVE,
+    (state.steps.run.state, state.steps.run.pause_reason) = match change {
+        ChangeByParent::Pause => (RUN_PAUSED, Some(PauseReason::Parent.to_db_code())),
+        ChangeByParent::Resume => (RUN_ACTIVE, None),
     };
     Ok(())
 }

@@ -1051,3 +1051,84 @@ async fn a_run_ending_by_its_deadline_has_no_wake_up_due() {
     assert_eq!(due, 0, "no wake-up of an ending run is due");
     h.teardown().await;
 }
+
+/// Nobody asked for the stop of a step of a graph that fails by its end rule: the
+/// attempt that runs finishes and keeps its result.
+#[tokio::test]
+async fn a_graph_that_fails_by_its_end_rule_lets_its_running_attempts_finish() {
+    let mut h = GraphTestHarness::default_harness().await;
+    h.register_builder("wf.main", 1, |_| {
+        Ok(GraphBlueprint {
+            nodes: vec![
+                GraphNodeSpec::task(1, "a", GraphTaskNodeSpec::new("t.a"), vec![]),
+                GraphNodeSpec::task(2, "b", GraphTaskNodeSpec::new("t.b"), vec![]),
+                GraphNodeSpec::task(3, "c", GraphTaskNodeSpec::new("t.c"), vec![]),
+            ],
+            end: GraphEndRule::all_of(
+                None,
+                vec![
+                    GraphEdge::succeeded(1),
+                    GraphEdge::succeeded(2),
+                    GraphEdge::succeeded(3),
+                ],
+            ),
+        })
+    });
+
+    let run = h.start_graph("wf.main", 1, br#"{}"#).await;
+    let _ = pump_graph_of(&h, "wf.main")
+        .await
+        .expect("the build wake-up");
+    // Two of the three steps begin. The claim order decides which one waits.
+    let failing = h.claim_and_begin_one_task().await.expect("the first step");
+    let running = h.claim_and_begin_one_task().await.expect("the second step");
+    let node_of = |task_name: &str| {
+        task_name
+            .strip_prefix("t.")
+            .expect("a task of this test")
+            .to_owned()
+    };
+    let begun = [
+        node_of(&failing.ctx.task_name),
+        node_of(&running.ctx.task_name),
+    ];
+    let waiting = ["a", "b", "c"]
+        .into_iter()
+        .find(|node| !begun.iter().any(|begun_node| begun_node == node))
+        .expect("one step waits");
+
+    h.finish_running_attempt(&failing, TaskHandlerOutcome::fail("USER_ERR", "boom"), None)
+        .await;
+    let _ = pump_graph_until_idle(&h, "wf.main").await;
+
+    let ending = h.read_run(run, None).await;
+    assert_eq!(ending.run.state, WorkflowRunState::Ending);
+    let entry = queue_entry_of(&h, running.claimed.task_run_id)
+        .await
+        .expect("the entry of the running attempt");
+    assert_eq!(
+        entry.state, 3,
+        "the attempt runs and nobody asks it to stop"
+    );
+    assert_eq!(
+        step_of(&h, run, waiting).await.state,
+        WorkflowStepState::Cancelled
+    );
+
+    h.finish_running_attempt(
+        &running,
+        TaskHandlerOutcome::ok_json(&json!("finished")),
+        None,
+    )
+    .await;
+    let _ = pump_graph_until_idle(&h, "wf.main").await;
+    assert_eq!(
+        step_of(&h, run, &begun[1]).await.state,
+        WorkflowStepState::Succeeded
+    );
+    assert_eq!(
+        h.read_run(run, None).await.run.state,
+        WorkflowRunState::Failed
+    );
+    h.teardown().await;
+}

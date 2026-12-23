@@ -85,6 +85,7 @@ class _Core:
         answer = {
             'kind': 'workflow_published',
             'stored_value': {'offset': 0, 'length': len(stored)},
+            'codec_role': 'PUBLISHED_VALUE',
             'codec_root': str(_RUN),
             'step_seq': 1,
         }

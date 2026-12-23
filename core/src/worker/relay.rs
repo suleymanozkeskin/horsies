@@ -108,6 +108,7 @@ use crate::operations::CallName;
 use crate::refusal::convert::stored_code::{stored_refusal_code_of, StoredRefusalCode};
 
 mod app_databases;
+mod call_time;
 #[cfg(test)]
 mod caller_order_tests;
 mod outbox_names;
@@ -144,7 +145,9 @@ pub(crate) use pass::{
     apply_outbox_row_to_horsies, fetch_app_outbox_page, relay_app_outbox, relay_same_db_commands,
 };
 pub(crate) use pass::{relay_held_commands, relay_outbox, PassLimits, RelayInputs};
-pub use pass::{CallWithoutRange, RelayFailedStep, RelayFailure, WaitingSignal};
+pub use pass::{
+    CallOfNewerVersion, CallWithoutRange, RelayFailedStep, RelayFailure, WaitingSignal,
+};
 pub use wake::{AppOutboxRelayRefusal, RELAY_LISTEN_SAFETY_PASS_EVERY};
 pub use walk::NextRelayPass;
 #[cfg(test)]
@@ -370,6 +373,10 @@ pub enum OutboxApplyOutcome {
     /// `workflow_run_id`, which does not exist while a queued command can
     /// still make it. Keep the app-database outbox row; the pass goes on.
     WaitsForStart { workflow_run_id: Uuid },
+    /// Nothing committed and no failure: a newer client wrote the row, in the
+    /// payload version `payload_version`. Keep the app-database outbox row for a
+    /// worker that knows the version; the pass goes on.
+    WaitsForNewerWorker { payload_version: u8 },
     /// Another relay holds the relay lock of the app database: it applies a
     /// row of the same outbox now. Nothing was written and nothing waited;
     /// the outbox row stays, and the pass over that app database ends.
@@ -423,6 +430,9 @@ pub struct RelayPassReport {
     /// The commands with a run whose id no id range holds, in pass order. Each
     /// stays queued; the pass went on after each.
     pub waiting_for_range: Vec<CallWithoutRange>,
+    /// The commands in a payload version that is newer than this build, in pass
+    /// order. Each stays queued for a newer worker; the pass went on after each.
+    pub waiting_for_newer_worker: Vec<CallOfNewerVersion>,
     /// The commands that ran out of their own time, in pass order: the deadline
     /// of the transaction of the command passed, or a lock was held for longer
     /// than `RELAY_LOCK_WAIT`. Each stays queued; the pass went on after each.
@@ -520,6 +530,9 @@ enum InnerTxApplyResult {
     /// Nothing to commit and no failure: the command is a signal whose run
     /// does not exist, and a queued command can still make it.
     WaitsForStart { workflow_run_id: Uuid },
+    /// Nothing to commit and no failure: the payload has a version that is newer
+    /// than this build. A worker of the build that wrote it applies it.
+    OfNewerVersion { payload_version: u8 },
     /// Nothing is written: an id range of `runs`, the runs that the command
     /// makes, is closed. `refusal` is the answer of the command when the range
     /// does not open again.
@@ -639,33 +652,33 @@ async fn apply_outbox_names_command(
             )
             .await
         }
-        outbox_names::ResolvedOutbox::Start(item) => {
+        outbox_names::ResolvedOutbox::Start(mut item) => {
             workflow_apply::apply_held_workflow_items(
                 tx,
                 log,
                 HeldWorkflowKind::Start,
-                std::slice::from_ref(&*item),
+                std::slice::from_mut(&mut *item),
                 HeldCallOrigin::Caller,
                 deadline,
             )
             .await
         }
-        outbox_names::ResolvedOutbox::StartBatch(batch) => {
+        outbox_names::ResolvedOutbox::StartBatch(mut batch) => {
             workflow_apply::apply_held_workflow_items(
                 tx,
                 log,
                 HeldWorkflowKind::StartBatch,
-                &batch.items,
+                &mut batch.items,
                 HeldCallOrigin::Caller,
                 deadline,
             )
             .await
         }
-        outbox_names::ResolvedOutbox::WorkflowRerun(command, form) => {
+        outbox_names::ResolvedOutbox::WorkflowRerun(mut command, form) => {
             workflow_apply::apply_workflow_rerun_command(
                 tx,
                 log,
-                &command,
+                &mut command,
                 HeldCallOrigin::Caller,
                 Some(form),
                 deadline,
@@ -698,6 +711,47 @@ async fn apply_outbox_names_command(
     }
 }
 
+/// A payload version that this build applies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum KnownPayload {
+    /// The names of a call, which the relay resolves: an outbox row.
+    Names,
+    /// The prepared call: a held row of the horsies database.
+    Prepared,
+}
+
+/// What the version byte of a command payload says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PayloadForm {
+    Known(KnownPayload),
+    /// Above each version of this build: a newer client wrote the payload, as in a
+    /// rolling deploy.
+    OfNewerVersion {
+        payload_version: u8,
+    },
+    /// No byte, or a version that no released client writes.
+    Malformed,
+}
+
+/// Pure.
+const fn payload_form_of(payload: &[u8]) -> PayloadForm {
+    use crate::broker::outbox::call_names::OUTBOX_PAYLOAD_VERSION;
+    use crate::broker::outbox::COMMAND_PAYLOAD_VERSION;
+    const NEWEST_KNOWN_VERSION: u8 = if OUTBOX_PAYLOAD_VERSION > COMMAND_PAYLOAD_VERSION {
+        OUTBOX_PAYLOAD_VERSION
+    } else {
+        COMMAND_PAYLOAD_VERSION
+    };
+    match payload.first() {
+        Some(&OUTBOX_PAYLOAD_VERSION) => PayloadForm::Known(KnownPayload::Names),
+        Some(&COMMAND_PAYLOAD_VERSION) => PayloadForm::Known(KnownPayload::Prepared),
+        Some(&version) if version > NEWEST_KNOWN_VERSION => PayloadForm::OfNewerVersion {
+            payload_version: version,
+        },
+        Some(_) | None => PayloadForm::Malformed,
+    }
+}
+
 async fn apply_command_inside_locked_tx(
     tx: &mut Transaction<'_>,
     pool: &CorePool,
@@ -709,16 +763,23 @@ async fn apply_command_inside_locked_tx(
     payload: Option<&[u8]>,
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
-    let Some(kind) = CallerCommandKind::from_db_code(kind_raw) else {
-        return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
-    };
     let Some(payload_bytes) = payload else {
         return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
     };
-    let Some(&version) = payload_bytes.first() else {
+    let form = match payload_form_of(payload_bytes) {
+        PayloadForm::Known(form) => form,
+        // Before the kind: a newer client can write a kind of its own.
+        PayloadForm::OfNewerVersion { payload_version } => {
+            return Ok(InnerTxApplyResult::OfNewerVersion { payload_version })
+        }
+        PayloadForm::Malformed => {
+            return refused_result(&CallRefusedAtApply::PayloadMalformed).await
+        }
+    };
+    let Some(kind) = CallerCommandKind::from_db_code(kind_raw) else {
         return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
     };
-    if version == crate::broker::outbox::call_names::OUTBOX_PAYLOAD_VERSION {
+    if form == KnownPayload::Names {
         return apply_outbox_names_command(
             tx,
             pool,
@@ -731,9 +792,6 @@ async fn apply_command_inside_locked_tx(
             deadline,
         )
         .await;
-    }
-    if version != crate::broker::outbox::COMMAND_PAYLOAD_VERSION {
-        return refused_result(&CallRefusedAtApply::PayloadMalformed).await;
     }
     match apply_path_of(kind) {
         ApplyPath::HeldSignal(signal_kind) => {
@@ -774,10 +832,11 @@ async fn apply_task_command_decoded(
     tx: &mut Transaction<'_>,
     log: StatementLog,
     kind: CallerCommandKind,
-    decoded: DecodedCallerCommand,
+    mut decoded: DecodedCallerCommand,
     origin: HeldCallOrigin,
     deadline: WorkDeadline,
 ) -> Result<InnerTxApplyResult, RelayError> {
+    call_time::fix_task_command(&mut decoded);
     log.log_script(&SAVEPOINT_RELAY_APPLY);
     tx.run_script(&SAVEPOINT_RELAY_APPLY, deadline)
         .await

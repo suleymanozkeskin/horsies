@@ -6,6 +6,9 @@
 //! mode, when it runs isolated children (the claim plan routes the shared
 //! rows to the isolated budget). A mode with no route is not claimed by the
 //! worker, so its rows wait for another worker.
+//!
+//! And the rule that a worker whose shared child processes have no connection
+//! for database steps serves no workflow version that runs one.
 
 #![deny(
     clippy::too_many_lines,
@@ -17,12 +20,18 @@
 )]
 
 use super::found::Found;
-use crate::broker::registries::ExecutionMode;
+use crate::broker::registries::{ExecutionMode, TaskKind, WaitTarget};
 use crate::check::declared::DeclaredDefinitions;
 use crate::check::{CheckProblemCode, DefinitionSite};
+use crate::client::worker_settings::{
+    DatabaseStepConnectionsSetting, SharedProcessesSettings, WorkerSettings,
+};
 use crate::core::config::queue::DEFAULT_QUEUE_NAME;
 use crate::worker::executor::slots::route::{ClaimPlan, ClaimRoute};
-use crate::worker_manifest::{Isolated, Queues, SharedAsync, SharedThread, WorkerProfileManifest};
+use crate::worker_manifest::{
+    DatabaseStepModes, DatabaseStepUse, Isolated, Queues, SharedAsync, SharedThread,
+    WorkerProfileManifest,
+};
 
 /// How many definition names the detail of one problem lists.
 const DEFINITION_NAMES_LISTED: usize = 3;
@@ -150,5 +159,90 @@ pub(super) fn mode_problems(
             }
             (ClaimRoute::NotServed, true) | (ClaimRoute::ServedBy(_), _) => {}
         }
+    }
+}
+
+/// The workflow versions of the mode `mode` that list a database step task,
+/// each by its name and version. Pure.
+fn versions_with_database_steps(defs: &DeclaredDefinitions, mode: ExecutionMode) -> Vec<String> {
+    let runs_one = |targets: &[WaitTarget]| {
+        targets.iter().any(|target| match target {
+            WaitTarget::Task(name) => defs
+                .task(name)
+                .is_some_and(|task| task.kind() == TaskKind::DatabaseStep),
+            WaitTarget::Workflow(_) => false,
+        })
+    };
+    defs.workflow_versions
+        .iter()
+        .filter(|version| version.execution_mode == mode && runs_one(&version.step_definitions))
+        .map(|version| {
+            format!(
+                "workflow {} version {}",
+                version.workflow_name, version.version
+            )
+        })
+        .collect()
+}
+
+/// The shared modes whose workflow versions run database steps, with the pool
+/// size `database_pool_size` of the database settings. Pure.
+pub(super) fn database_step_modes(
+    defs: &DeclaredDefinitions,
+    database_pool_size: u32,
+) -> DatabaseStepModes {
+    let used = |mode| match versions_with_database_steps(defs, mode).is_empty() {
+        true => DatabaseStepUse::RunsNone,
+        false => DatabaseStepUse::RunsDatabaseSteps,
+    };
+    DatabaseStepModes {
+        shared_async: used(ExecutionMode::SharedAsync),
+        shared_thread: used(ExecutionMode::SharedThread),
+        database_pool_size,
+    }
+}
+
+/// Adds a problem for each shared mode whose child processes the worker
+/// settings give no connection for database steps, when a workflow version of
+/// the mode runs one: the steps would take the connections that every other
+/// wake-up of the child process writes with.
+pub(super) fn database_step_problems(
+    worker: &WorkerSettings,
+    defs: &DeclaredDefinitions,
+    worker_site: &DefinitionSite,
+    found: &mut Found,
+) {
+    for (mode, settings) in [
+        (ExecutionMode::SharedAsync, worker.shared_async),
+        (ExecutionMode::SharedThread, worker.shared_thread),
+    ] {
+        let SharedProcessesSettings::Processes(processes) = settings else {
+            continue;
+        };
+        match processes.database_step_connections {
+            DatabaseStepConnectionsSetting::PerProcess(0) => {}
+            DatabaseStepConnectionsSetting::PerProcess(1..)
+            | DatabaseStepConnectionsSetting::FromDefinitions => continue,
+        }
+        let versions = versions_with_database_steps(defs, mode);
+        if versions.is_empty() {
+            continue;
+        }
+        let listed: Vec<&str> = versions
+            .iter()
+            .take(DEFINITION_NAMES_LISTED)
+            .map(String::as_str)
+            .collect();
+        found.add(
+            CheckProblemCode::WorkerHasNoDatabaseStepConnections,
+            &format!("worker profile {}", worker.name),
+            &format!(
+                "database_step_connections is 0 for the mode {mode}, and {count} workflow \
+                 version(s) of the mode run a database step: {listed}",
+                count = versions.len(),
+                listed = listed.join(", "),
+            ),
+            worker_site.location(),
+        );
     }
 }

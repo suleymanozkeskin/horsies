@@ -32,6 +32,7 @@ use crate::broker::pools::session_core_pool_for_test_url_with_timeout;
 use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
 use crate::catalog::{AttemptEndedBy, BuiltInCode, RunEndKind, SeatEndCode, WorkflowRunState};
 use crate::test_support::pass_time;
+use crate::worker::executor::child_host::run_cancel_signal;
 use crate::worker::executor::protocol::WakeUpCancelCause;
 use crate::worker::executor::wake_up_host::{
     BodyHosting, HostedWakeUp, PostgresWakeUpCommitter, WakeUpBodyDecision, WakeUpBodyPlace,
@@ -254,7 +255,7 @@ async fn steps_and_task_runs(fx: &DurableFixture, run: Uuid) -> (i64, i64) {
 }
 
 /// Gives `begun` back as its host does after the stop of the worker.
-async fn give_back(fx: &DurableFixture, begun: &BegunWakeUp) {
+pub(super) async fn give_back(fx: &DurableFixture, begun: &BegunWakeUp) {
     let request = YieldWakeUpRequest {
         workflow_run_id: begun.workflow_run_id,
         retention_class_id: begun.retention_class_id,
@@ -846,7 +847,7 @@ pub(super) fn hosted_alone(begun: &BegunWakeUp) -> HostedWakeUp {
 
 /// Runs the engine of `begun` in the turn `context` of its host. The body of
 /// its inline step cuts the database off, has the worker stop through `worker`,
-/// and never ends.
+/// and returns at its stop request.
 async fn engine_stopped_without_a_database(
     begun: BegunWakeUp,
     options: DurableRunOptions,
@@ -868,7 +869,9 @@ async fn engine_stopped_without_a_database(
                             .send(WakeUpControlSignal::Cancel(WakeUpCancelCause::WorkerStop))
                             .await
                             .expect("the host reads its control channel");
-                        std::future::pending::<Result<Vec<u8>, InlineStepBodyError>>().await
+                        let signal = run_cancel_signal().expect("the body runs in its attempt");
+                        signal.cancelled().await;
+                        Ok(b"\"done\"".to_vec())
                     }
                 })
                 .await?;
@@ -884,8 +887,8 @@ async fn engine_stopped_without_a_database(
     }
 }
 
-/// A worker that stops cancels a wake-up in the body of its inline step while
-/// the database cannot be reached: the end of the attempt is not written, so
+/// A worker stops while the body of an inline step runs, and the database
+/// cannot be reached when the body returns: the end of the attempt is not written, so
 /// the wake-up does not end as a clean yield, and the next wake-up records
 /// the end of the attempt and goes on.
 #[tokio::test]

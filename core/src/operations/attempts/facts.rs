@@ -68,36 +68,6 @@ pub struct AttemptRun {
     pub retention_class: RetentionClassId,
 }
 
-/// The number of an output chunk in its attempt: 1, 2, 3, with no gap. The
-/// writer of the attempt numbers its chunks; a call that is repeated after a
-/// lost reply carries the same number, and the database keeps the chunk once.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct OutputSeq(i32);
-
-/// Why a number is not an output chunk number.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("an output chunk number is at least 1; the given number is {given}")]
-pub struct OutputSeqRefused {
-    pub given: i32,
-}
-
-impl OutputSeq {
-    /// The chunk number `number`.
-    ///
-    /// Errors: [`OutputSeqRefused`] for a number below 1.
-    pub fn new(number: i32) -> Result<Self, OutputSeqRefused> {
-        match number >= 1 {
-            true => Ok(Self(number)),
-            false => Err(OutputSeqRefused { given: number }),
-        }
-    }
-
-    /// The number as the database stores it.
-    pub const fn get(self) -> i32 {
-        self.0
-    }
-}
-
 /// One output chunk: 1 to [`OUTPUT_CHUNK_PLAIN_BYTES_MAXIMUM`] bytes of any
 /// content. The bytes are never read as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
