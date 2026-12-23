@@ -14,7 +14,7 @@ Four settings bound the work that runs at the same time. Each one bounds a diffe
 |-------|-------------|--------|-------|
 | Seats | the child process groups of `Worker` | The runs that one worker executes at once, per mode | One worker |
 | Queue cap | `Queue(name, priority=, cap=Cap.at_most(n))` | The claimed or running task attempts and workflow wake-ups of one queue | All workers |
-| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` in `Worker` | The claimed or running task attempts and workflow wake-ups of all queues together, capped or not | All workers |
+| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` in `Definitions` | The claimed or running task attempts and workflow wake-ups of all queues together, capped or not | All workers |
 | Run limit | `RunLimit(...)` on a task or a workflow | The open runs that name the limit, or the open runs per key | All workers |
 
 ## Client Forms
@@ -25,7 +25,7 @@ Four settings bound the work that runs at the same time. Each one bounds a diffe
 | Default queue | `Queue.DEFAULT` | `Queue.DEFAULT` | `Queue::DEFAULT` |
 | No cap | `Cap.UNLIMITED` | `Cap.UNLIMITED` | `Cap::Unlimited` |
 | Name the queue of a definition | `queue=` | `queue:` | `.queue(queue)` |
-| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` | `worker: { cluster: { clusterCap: Cap.atMost(n) } }` | `Cluster::new().cluster_cap(Cap::AtMost(n))` |
+| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))` | `Definitions({ cluster: { clusterCap: Cap.atMost(n) } })` | `Cluster::new().cluster_cap(Cap::AtMost(n))` |
 | Prefetch buffer | `Worker(prefetch_buffer=n)` | `worker: { prefetchBuffer: n }` | `Worker::new(name).prefetch_buffer(n)` |
 | Run limit | `RunLimit(name, initial_max_open=, when_full=WhenFull.WAIT, place_reuse_delay=)` | `RunLimit(name, { initialMaxOpen, whenFull: "WAIT", placeReuseDelay })` | `RunLimit::new(name, initial_max_open, WhenFull::Wait).place_reuse_delay(delay)` |
 | Apply one bound to all runs | `run_limit=limit` | `runLimit: limit` | `.run_limit(limit)` |

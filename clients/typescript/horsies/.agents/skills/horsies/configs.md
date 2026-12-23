@@ -9,6 +9,7 @@ An import names each name once per page. Later blocks of a page use the names of
 ## Definitions
 
 `Definitions` is the registry of every task, workflow and code schedule. It is pure: `horsies check` reads it with no database.
+The workers of one database share one registry in the database. The newest start wins for the options of a task and for the cluster settings.
 It lists implementations: the result of `implement(definition, body)`. A definition with no `implement` is not a registry entry.
 
 ```ts
@@ -92,7 +93,6 @@ const FULL_WORKER: Worker = {
   isolated: { count: 2, recycleAfterCount: 1_000 },
   workflows: { wakeUpCrashLimit: 3, wakeUpTimeLimit: Duration.seconds(60) },
   childProcessStart: { run: async () => {}, maxDuration: Duration.seconds(10) },
-  cluster: { storedValueLimitBytes: 8_388_608 },
   parentCpu: "SHARED",
 };
 ```
@@ -105,15 +105,15 @@ const FULL_WORKER: Worker = {
 - `workflows`: `wakeUpCrashLimit` (required, 1 to 1,000: consecutive attributed wake-up crashes before quarantine; also the wake-ups in a row of a run whose statement the database refuses), `wakeUpTimeLimit` 60 s,
   `wakeUpTimeSlice` 10 s, `linger` 2 s. The slice plus the linger must be below the time limit.
   `linger` is how long a wake-up keeps its seat for a task step, a child run or a signal. A due run or task that finds no free seat takes the seat at once.
-- `cluster` holds the settings that all workers must agree on: `storedValueLimitBytes` (8 MiB), `repeatRecords` 1 day, `workerSnapshots` 7 days,
-  `incidentRecords` 30 days, `batchesAtOnce` 4, `clusterCap`. Workers that disagree are a finding of the live check.
+- `Definitions({ cluster })` holds the settings of the whole database: `storedValueLimitBytes` (8 MiB), `repeatRecords` 1 day, `workerSnapshots` 7 days,
+  `incidentRecords` 30 days, `batchesAtOnce` 4, `clusterCap`. A live worker with other settings is a finding of the live check.
 - `await app.serve()` runs the worker until a stop signal or a drain. It gives `OK` with `{ cause, stoppedAt }`, or `ERR`.
 - Run the deployed worker and the sender from the same `Definitions`. A worker serves every queue of its definitions.
 
 ## Schedules
 
 ```ts
-import { Schedule, SchedulePattern } from "horsies";
+import { Schedule, SchedulePattern, ScheduleSet } from "horsies";
 
 const NIGHTLY_PING = Schedule({
   name: "nightly_ping",
@@ -124,15 +124,15 @@ const NIGHTLY_PING = Schedule({
   catchUp: 3,
 });
 
-const WITH_SCHEDULE = Definitions({ tasks: [pingBody], schedules: [NIGHTLY_PING] });
+const WITH_SCHEDULE = Definitions({ tasks: [pingBody], schedules: ScheduleSet({ name: "monitoring", schedules: [NIGHTLY_PING] }) });
 ```
 
 - A pattern is `interval(every)`, `hourly({ minute, second })`, `daily({ hour, minute })`, `weekly({ days: ["MONDAY"], hour, minute })`,
   `monthly({ day, hour, minute })` or `cron("5-field expression")`. It fires in the IANA zone that you give.
 - `catchUp` (1 to 2,147,483,647): after downtime, the newest `catchUp` missed fires run once each, oldest first. Older ones are skipped and counted. A missed fire of a UTC day that is over and closed is refused (`ID_RANGE_CLOSED`), and the schedule goes on.
 - A schedule fires a task, a durable function or a graph. A task target may take `priority` and `deadlineAfter`. A workflow target starts the version that the schedule names.
-- Run schedules by giving the app `scheduler: {}` (or `{ checkInterval }`). Several schedulers never fire one slot twice.
-- Give every worker of one database the same code schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list, with its pause.
+- A worker whose `Definitions` has a schedule runs the scheduler each second. Give the app `scheduler: { checkInterval }` for another interval, or `scheduler: {}` when the only schedules are data schedules. Several schedulers never fire one slot twice.
+- The set name says which service owns the schedules. A worker that starts deletes only schedules of its own set. An empty set removes all of them, and definitions with no set delete nothing. A name of another set refuses the start (`SCHEDULE_NAME_OWNED_BY_OTHER_SET`).
 - Code schedules come from `Definitions({ schedules })`. Data schedules come from `app.schedules.create({ name, target, input, pattern, timezone, catchUp, reason })`.
   A refused pattern or input gives one of `TEXT_FORM_MALFORMED`, `TIME_ZONE_UNKNOWN`, `CRON_EXPRESSION_MALFORMED`, `DURATION_NOT_WHOLE_SECONDS`, `SCHEDULE_INPUT_DOES_NOT_FIT`, `SCHEDULE_LIMIT_KEY_INVALID`.
   A target that no worker registered gives a `DEPLOY_ERROR` with `SCHEDULE_TARGET_NOT_REGISTERED`: start the worker first.

@@ -45,7 +45,7 @@ A cap bounds the attempts and the workflow wake-ups of one queue that are claime
 | Bound | Declared with | Counts |
 |-------|---------------|--------|
 | Queue cap | `Queue(cap=Cap.at_most(n))` | Claimed or running attempts and wake-ups of the queue. |
-| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))`, in `Worker(cluster=...)` | Claimed or running attempts and wake-ups of all queues. |
+| Cluster cap | `Cluster(cluster_cap=Cap.at_most(n))`, in `Definitions(cluster=...)` | Claimed or running attempts and wake-ups of all queues. |
 | Seats | `seats_per_process`, `count` | What one worker holds at once. |
 | Run limit | `RunLimit(...)` | Open runs that name the limit. See [Queues, Run Limits and the Event Feed](/horsies/monitoring/broker-methods/). |
 

@@ -7,8 +7,8 @@ tags: [rust, scheduling, Schedule, SchedulePattern, Scheduler, Weekday, Tz]
 
 # Schedule Config
 
-A schedule names a call and a pattern. A code schedule is a `Schedule` value in `Definitions`. The client config with
-`.scheduler(Scheduler::new())` runs the scheduler that fires them. How the scheduler fires a slot, keeps its state
+A schedule names a call and a pattern. A code schedule is a `Schedule` value in the `ScheduleSet` of `Definitions`. A
+worker of these definitions runs the scheduler that fires them. How the scheduler fires a slot, keeps its state
 rows, reads the database clock and catches up is on [Scheduler Overview](/horsies/scheduling/scheduler-overview/).
 
 ## Define Schedules
@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use chrono_tz::Tz;
 use horsies::{
-    Attempt, AttemptStop, Definitions, Execution, NoError, Schedule, SchedulePattern, Scheduler,
+    Attempt, AttemptStop, Definitions, Execution, NoError, Schedule, SchedulePattern, ScheduleSet, Scheduler,
     Task, TaskSpec, Weekday,
 };
 use serde::{Deserialize, Serialize};
@@ -78,8 +78,11 @@ pub fn definitions() -> Definitions {
     Definitions::new()
         .task::<BuildReport>()
         .task::<CleanCache>()
-        .schedule(nightly_eu_report())
-        .schedule(cache_cleanup())
+        .schedules(
+            ScheduleSet::new("reports")
+                .schedule(nightly_eu_report())
+                .schedule(cache_cleanup()),
+        )
 }
 
 pub fn scheduler() -> Scheduler {
@@ -140,9 +143,10 @@ pub fn build_scheduler_client(database_url: &str) -> Result<Client, horsies::Inv
 ```
 
 - `Scheduler::new().check_interval(duration)` sets the time between two checks of the schedules (1 to 60 s, default 1 s).
+- A worker whose `Definitions` has a schedule runs the scheduler with the default interval. Call `.scheduler(..)` for another interval, or when the only schedules are data schedules.
 - Several schedulers never fire one slot twice.
-- Give every worker of one database the same schedules. A worker that starts deletes each code schedule that its own `Definitions` does not list. See [List the Same Code Schedules in Every Worker](/horsies/scheduling/scheduler-overview/#list-the-same-code-schedules-in-every-worker).
-- Code schedules come from `Definitions::schedule`. Data schedules come from `app.schedules().create(schedule, reason)`. `change(schedule, reason)` and `remove(name, reason)` work only on data schedules. `pause`, `resume`, `fire(name, fire_time, reason)`, `state(name)` and `fires(name, from, to, page)` work on both.
+- `ScheduleSet::new(name)` names the service that owns the schedules (1 to 255 bytes). A worker that starts deletes only schedules of its own set. See [One Schedule Set for Each Service](/horsies/scheduling/scheduler-overview/#one-schedule-set-for-each-service).
+- Code schedules come from `Definitions::schedules`. Data schedules come from `app.schedules().create(schedule, reason)`. `change(schedule, reason)` and `remove(name, reason)` work only on data schedules. `pause`, `resume`, `fire(name, fire_time, reason)`, `state(name)` and `fires(name, from, to, page)` work on both.
 
 ```rust
 use std::time::Duration;

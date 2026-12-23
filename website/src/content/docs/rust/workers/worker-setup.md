@@ -20,7 +20,7 @@ The name of a worker is a free text of 1 to 255 bytes with no control character,
 use std::time::Duration;
 
 use horsies::{
-    ChildProcessStart, Cluster, IsolatedProcesses, ParentCpu, SharedAsyncProcesses,
+    ChildProcessStart, IsolatedProcesses, ParentCpu, SharedAsyncProcesses,
     SharedProcessSpec, SharedThreadProcesses, Worker, WorkflowPolicy,
 };
 
@@ -35,7 +35,6 @@ pub fn build_worker() -> Worker {
         .isolated(IsolatedProcesses::new(2).recycle_after_count(1_000))
         .workflows(WorkflowPolicy::new(3).wake_up_time_limit(Duration::from_secs(60)))
         .child_process_start(ChildProcessStart::new(warm_up, Duration::from_secs(10)))
-        .cluster(Cluster::new().stored_value_limit_bytes(8_388_608))
         .parent_cpu(ParentCpu::Shared)
 }
 ```
@@ -49,7 +48,7 @@ pub fn build_worker() -> Worker {
 - A worker needs at least one group (`WORKER_HAS_NO_CHILD_PROCESSES`) and a group for each mode that a served task uses (`WORKER_HAS_NO_SEAT_FOR_TASK_MODE`). An isolated group serves a task of every mode.
 - A worker needs `.workflows(WorkflowPolicy::new(wake_up_crash_limit))` when `Definitions` holds a workflow (`WORKFLOW_POLICY_MISSING`). `wake_up_crash_limit` is 1 to 1,000 consecutive attributed wake-up crashes before quarantine. It also limits the wake-ups in a row of a run whose statement the database refuses. `.wake_up_time_limit(..)` is 60 s, `.wake_up_time_slice(..)` 10 s and `.linger(..)` 2 s; the slice plus the linger must be below the time limit.
 - Each group has `.recycle_after_count(attempts)` and `.recycle_above_memory_bytes(bytes)`. A shared group has `.database_step_connections(per_process)`: not set, it follows the definitions; 0 disables database steps, and the check refuses a workflow that runs one on the group (`WORKER_HAS_NO_DATABASE_STEP_CONNECTIONS`).
-- `Cluster` holds the settings that all workers must agree on: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days, `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000 and `cluster_cap` (`Cap::Unlimited`). Workers that disagree are a finding of the live check.
+- `Definitions::cluster(Cluster::new()..)` holds the settings of the whole database: `stored_value_limit_bytes` (8 MiB), `repeat_records` 1 day, `worker_snapshots` 7 days, `incident_records` 30 days, `batches_at_once` 4, `lock_entries_for_other_apps` 1,000 and `cluster_cap` (`Cap::Unlimited`). A live worker with other settings is a finding of the live check.
 - `.parent_cpu(ParentCpu::Shared)` is the default. `ParentCpu::OwnCore` gives the parent process a CPU core of its own on Linux.
 
 ## Pools and Timing

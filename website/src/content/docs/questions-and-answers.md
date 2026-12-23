@@ -59,7 +59,7 @@ Both run on one engine, and each can start the other as a child run. See [First 
 
 ## Does it have a scheduler?
 
-Yes. An app that is created with a `Scheduler` runs it together with its worker. More than one scheduler never fires the same slot twice, because every fire locks the schedule state row first. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/).
+Yes. A worker of an app with schedules runs the scheduler. More than one scheduler never fires the same slot twice, because every fire locks the schedule state row first. See [Scheduler Overview](/horsies/scheduling/scheduler-overview/).
 
 ## Does it have monitoring?
 
