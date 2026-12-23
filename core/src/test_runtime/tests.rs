@@ -244,7 +244,7 @@ fn app() -> AppDefinitions {
         run_limits: vec![RunLimitDeclaration {
             name: LIMIT.to_owned(),
             initial_max_open: 5,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Wait,
             key_field: None,
             scope: RunLimitScope::WholeLimit,

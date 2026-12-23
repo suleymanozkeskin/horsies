@@ -57,9 +57,9 @@ rs = "RunLimit::new(name, n, WhenFull::Wait)"
 ts = "RunLimit({ name, initialMaxOpen, whenFull: \"WAIT\" | \"REFUSE\" })"
 
 [row.DEF-14]
-py = "place_reuse_delay=timedelta | None"
-rs = ".place_reuse_delay(d)"
-ts = "placeReuseDelay?"
+py = "place_reuse_delay=PlaceReuseDelay.from_take(d) | PlaceReuseDelay.from_end(d) | None"
+rs = ".place_reuse_delay(PlaceReuseDelay::FromTake(d) | PlaceReuseDelay::FromEnd(d))"
+ts = "placeReuseDelay?: PlaceReuseDelay.fromTake(d) | PlaceReuseDelay.fromEnd(d)"
 
 [row.DEF-15]
 py = "run_limit=LIMIT | LIMIT.per_key(fn, field=) | LIMIT.per_creating_run()"

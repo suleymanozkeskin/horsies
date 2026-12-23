@@ -467,7 +467,7 @@ async fn check_live_run_limit_seed_differs_from_the_live_max_open() {
     request.run_limits = vec![RunLimitDeclaration {
         name: "wf_limit".to_owned(),
         initial_max_open: 3,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1377,7 +1377,7 @@ fn limit(when_full: RunLimitWhenFull) -> RunLimitDeclaration {
     RunLimitDeclaration {
         name: "lim.live".to_owned(),
         initial_max_open: 3,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full,
         key_field: None,
         scope: RunLimitScope::WholeLimit,

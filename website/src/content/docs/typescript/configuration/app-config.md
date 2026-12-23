@@ -180,7 +180,7 @@ A definition names its queue with `queue:`. A definition that names none uses `Q
 - `whenFull: "REFUSE"`: a send or start gives `NOT_SENT` with `RUN_LIMIT_FULL`.
 - `whenFull: "WAIT"`: the run waits for a place, bounded by its deadline. A workflow with a `WAIT` limit declares a finite deadline (`LIMITED_WORKFLOW_WITHOUT_DEADLINE`).
 - `initialMaxOpen` (1 to 10,000) is the first value only. The live value is in the database. See [Monitoring Queries](/horsies/typescript/monitoring/monitoring-queries/).
-- `placeReuseDelay`: a place is taken until the run ends, or until this time after the place was taken, whichever is later. It counts from the take of the place, not from the end of the run. So it is the least time from the start of one run to the start of the next in the same place, and no pause after the end. For example, a run fetches a batch of variable length, and the delay is 10 s: after a batch of 4 s the next one starts 6 s later, and after a batch of 15 s the next one starts at once. For a gap from the end of one run to the start of the next, the body sleeps at its end while it still holds the place.
+- `placeReuseDelay`: the time for which a place stays closed. `PlaceReuseDelay.fromTake(duration)` is a rate: the least time from the start of one run to the start of the next in the same place, so a run longer than the delay is followed at once. `PlaceReuseDelay.fromEnd(duration)` is a gap: the least time from the end of one run to the start of the next, also after a crash or a timeout. Without it, a place is free at the end of its run.
 
 `limit.ts` sends three runs for one customer and one run for another, with no worker. The limit is 2 for each customer:
 

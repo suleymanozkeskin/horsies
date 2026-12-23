@@ -13,7 +13,9 @@ use horsies_core::host::{
 };
 
 use crate::definitions::BuiltInCode;
-use crate::definitions::{ExecutionKind, OnStopRequest, Queue, Retention, WhenFull};
+use crate::definitions::{
+    ExecutionKind, OnStopRequest, PlaceReuseDelay, Queue, Retention, WhenFull,
+};
 use crate::graph_build::{BuildStopped, BuiltGraph};
 use crate::input_shape::InputShape;
 use crate::reasons::{CallName, InvalidCall, InvalidCallCode};
@@ -46,7 +48,7 @@ pub struct RunLimitData {
     pub(crate) name: &'static str,
     pub(crate) initial_max_open: u32,
     pub(crate) when_full: WhenFull,
-    pub(crate) place_reuse_delay: Option<Duration>,
+    pub(crate) place_reuse_delay: Option<PlaceReuseDelay>,
     pub(crate) scope: ScopeData,
 }
 

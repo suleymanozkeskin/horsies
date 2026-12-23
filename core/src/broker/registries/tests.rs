@@ -263,7 +263,9 @@ fn validation_rejects_oversized_definition_lists_and_bad_durations() {
     req_zero.run_limits.push(RunLimitDeclaration {
         name: "lim.zero".to_owned(),
         initial_max_open: 2,
-        place_reuse_after: Some(Duration::ZERO),
+        place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(
+            Duration::ZERO,
+        )),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -277,7 +279,9 @@ fn validation_rejects_oversized_definition_lists_and_bad_durations() {
     req_sub_us.run_limits.push(RunLimitDeclaration {
         name: "lim.subus".to_owned(),
         initial_max_open: 2,
-        place_reuse_after: Some(Duration::from_nanos(500)),
+        place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(
+            Duration::from_nanos(500),
+        )),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -371,7 +375,9 @@ async fn full_registration_round_trip_populates_every_registry_table() {
             RunLimitDeclaration {
                 name: "lim.wait".to_owned(),
                 initial_max_open: 10,
-                place_reuse_after: Some(Duration::from_secs(5)),
+                place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(
+                    Duration::from_secs(5),
+                )),
                 when_full: RunLimitWhenFull::Wait,
                 key_field: None,
                 scope: RunLimitScope::WholeLimit,
@@ -379,7 +385,7 @@ async fn full_registration_round_trip_populates_every_registry_table() {
             RunLimitDeclaration {
                 name: "lim.refuse".to_owned(),
                 initial_max_open: 3,
-                place_reuse_after: None,
+                place_reuse: None,
                 when_full: RunLimitWhenFull::Refuse,
                 key_field: Some("tenant".to_owned()),
                 scope: RunLimitScope::InputField,
@@ -868,7 +874,9 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     base.run_limits.push(RunLimitDeclaration {
         name: "lim.a".to_owned(),
         initial_max_open: 10,
-        place_reuse_after: Some(Duration::from_secs(5)),
+        place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(
+            Duration::from_secs(5),
+        )),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -876,7 +884,7 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
     base.run_limits.push(RunLimitDeclaration {
         name: "lim.b".to_owned(),
         initial_max_open: 4,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Refuse,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -918,15 +926,27 @@ async fn registration_conflicts_roll_back_cleanly_and_live_max_open_emits_findin
             .get(0)
     }
 
-    // 1. RunLimitDefinitionConflict: place_reuse_after changed.
+    // 1. RunLimitDefinitionConflict: the reuse delay changed, or the point from which it counts.
     let mut bad_reuse = base.clone();
     bad_reuse.queues.push(uncapped_queue("must_rollback_q", 50));
-    bad_reuse.run_limits[0].place_reuse_after = Some(Duration::from_secs(10));
+    bad_reuse.run_limits[0].place_reuse = Some(PlaceReuse::from_take(Duration::from_secs(10)));
     let before_workers = worker_count(&client).await;
     assert!(matches!(
         register_worker(&mut client, &bad_reuse).await,
         Err(RegistrationError::RunLimitDefinitionConflict {
-            field: "place_reuse_after",
+            field: "place_reuse_delay",
+            ..
+        })
+    ));
+    let mut bad_start = base.clone();
+    bad_start.run_limits[0].place_reuse = base.run_limits[0].place_reuse.map(|reuse| PlaceReuse {
+        counts_from: PlaceReuseStart::HolderEnd,
+        ..reuse
+    });
+    assert!(matches!(
+        register_worker(&mut client, &bad_start).await,
+        Err(RegistrationError::RunLimitDefinitionConflict {
+            field: "place_reuse_from",
             ..
         })
     ));
@@ -1290,7 +1310,7 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
     seed.run_limits.push(RunLimitDeclaration {
         name: "lim.alpha".to_owned(),
         initial_max_open: 5,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1298,7 +1318,7 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
     seed.run_limits.push(RunLimitDeclaration {
         name: "lim.beta".to_owned(),
         initial_max_open: 5,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1306,7 +1326,7 @@ async fn limit_wait_cycle_rules_for_direct_indirect_creating_run_and_sent_defini
     seed.run_limits.push(RunLimitDeclaration {
         name: "lim.tree".to_owned(),
         initial_max_open: 5,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::CreatingRun,
@@ -1528,7 +1548,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
     req1.run_limits.push(RunLimitDeclaration {
         name: "lim.src_a".to_owned(),
         initial_max_open: 4,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1536,7 +1556,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
     req1.run_limits.push(RunLimitDeclaration {
         name: "lim.src_b".to_owned(),
         initial_max_open: 4,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1614,7 +1634,7 @@ async fn limit_wait_cycle_respects_source_versions_and_lowest_target_version() {
     req_x1.run_limits.push(RunLimitDeclaration {
         name: "lim.x".to_owned(),
         initial_max_open: 2,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1706,7 +1726,7 @@ async fn concurrent_registrations_serialize_on_advisory_lock_and_refuse_closing_
     seed.run_limits.push(RunLimitDeclaration {
         name: "lim.c1".to_owned(),
         initial_max_open: 3,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1714,7 +1734,7 @@ async fn concurrent_registrations_serialize_on_advisory_lock_and_refuse_closing_
     seed.run_limits.push(RunLimitDeclaration {
         name: "lim.c2".to_owned(),
         initial_max_open: 3,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -1838,7 +1858,9 @@ async fn registration_accepts_extended_reuse_hook_deadline_schedule_deadline_and
     req.run_limits.push(RunLimitDeclaration {
         name: "lim.weekly_reuse".to_owned(),
         initial_max_open: 4,
-        place_reuse_after: Some(weekly_reuse),
+        place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(
+            weekly_reuse,
+        )),
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -2124,7 +2146,7 @@ fn cycle_limit(name: &str) -> RunLimitDeclaration {
     RunLimitDeclaration {
         name: name.to_owned(),
         initial_max_open: 4,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -2355,7 +2377,7 @@ async fn a_limit_stores_its_key_field_and_a_registration_with_another_field_is_r
     request.run_limits.push(RunLimitDeclaration {
         name: "lim.keyed".to_owned(),
         initial_max_open: 2,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: Some("tenant".to_owned()),
         scope: RunLimitScope::InputField,
@@ -2406,7 +2428,7 @@ fn scoped_limit(name: &str, scope: RunLimitScope) -> RunLimitDeclaration {
     RunLimitDeclaration {
         name: name.to_owned(),
         initial_max_open: 2,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: match scope {
             RunLimitScope::InputField => Some("tenant".to_owned()),
@@ -2892,7 +2914,7 @@ async fn the_seed_of_a_run_limit_is_written_once_and_a_later_registration_never_
     let limit_of = |seed: i32| RunLimitDeclaration {
         name: "lim.seed".to_owned(),
         initial_max_open: seed,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,
@@ -3129,7 +3151,7 @@ fn agreement_request(case: &AgreementCase) -> RegistrationRequest {
         request.run_limits.push(RunLimitDeclaration {
             name: (*name).to_owned(),
             initial_max_open: 5,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Wait,
             key_field: None,
             scope: *scope,

@@ -906,7 +906,7 @@ async fn a_child_node_at_a_full_wait_limit_waits_in_line_and_starts_when_a_place
         .with_run_limit(RunLimitDeclaration {
             name: "lim.child_wait".to_owned(),
             initial_max_open: 1,
-            place_reuse_after: None,
+            place_reuse: None,
             when_full: RunLimitWhenFull::Wait,
             key_field: None,
             scope: RunLimitScope::WholeLimit,

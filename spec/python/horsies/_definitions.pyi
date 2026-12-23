@@ -141,12 +141,22 @@ class KeyedRunLimit:
     """A run limit applied per key (from the input by `per_key`, or per creating run)."""
 
 @final
+class PlaceReuseDelay:
+    """When a place of a run limit may be taken again, beyond the end of its holder. `from_take(delay)`: the least time from
+    one take of the place to the next, a rate; a run longer than the delay is followed at once. `from_end(delay)`: the
+    least time from the end of a run to the next take, a gap, also after a crash or a timeout. `delay` is above 0."""
+    @staticmethod
+    def from_take(delay: timedelta) -> PlaceReuseDelay: ...
+    @staticmethod
+    def from_end(delay: timedelta) -> PlaceReuseDelay: ...
+
+@final
 class RunLimit:
     """A bound on the open runs that name this limit (`initial_max_open` 1 to 10,000 seeds the live value). A place is
-    taken until `max(end, taken + place_reuse_delay)`. A delayed or caller-transaction run at a full `REFUSE` limit
+    taken until its run ends, and until its `place_reuse_delay` passed. A delayed or caller-transaction run at a full `REFUSE` limit
     ends `Cancelled(REFUSED_BY_RUN_LIMIT)` when it arrives."""
     def __init__(
-        self, name: str, *, initial_max_open: int, when_full: WhenFull, place_reuse_delay: timedelta | None = None
+        self, name: str, *, initial_max_open: int, when_full: WhenFull, place_reuse_delay: PlaceReuseDelay | None = None
     ) -> None: ...
     def per_key[In](self, key: Callable[[In], str | int], *, field: str) -> KeyedRunLimit:
         """Per key from the input; `field` names the top-level input field that `key` reads (1 to 255 bytes)."""

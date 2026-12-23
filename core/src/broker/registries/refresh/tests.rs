@@ -553,7 +553,7 @@ fn new_build_with_a_limited_task() -> RegistrationRequest {
     request.run_limits.push(RunLimitDeclaration {
         name: "per_customer".to_owned(),
         initial_max_open: 2,
-        place_reuse_after: None,
+        place_reuse: None,
         when_full: RunLimitWhenFull::Wait,
         key_field: None,
         scope: RunLimitScope::WholeLimit,

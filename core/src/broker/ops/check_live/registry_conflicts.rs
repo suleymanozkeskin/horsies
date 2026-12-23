@@ -40,7 +40,7 @@ static RUN_LIMIT_ROWS: TypedStatement = TypedStatement::new(
             CASE WHEN place_reuse_after IS NULL THEN NULL \
                  ELSE ROUND(EXTRACT(EPOCH FROM place_reuse_after) * 1000000)::bigint END \
                 AS place_reuse_after_us, \
-            when_full, key_field, scope \
+            place_reuse_from, when_full, key_field, scope \
      FROM horsies.horsies_run_limits WHERE name = ANY ($1::text[]) \
      ORDER BY name LIMIT $2::bigint",
     &[ParameterType::TextArray, ParameterType::Int8],
@@ -319,6 +319,7 @@ async fn run_limit_findings(
         let scope_code: i16 = column(row, &RUN_LIMIT_ROWS, "scope")?;
         let stored = RunLimitDefinition {
             reuse_micros: column(row, &RUN_LIMIT_ROWS, "place_reuse_after_us")?,
+            reuse_from_code: column(row, &RUN_LIMIT_ROWS, "place_reuse_from")?,
             when_full_code: column(row, &RUN_LIMIT_ROWS, "when_full")?,
             key_field: column(row, &RUN_LIMIT_ROWS, "key_field")?,
             scope: RunLimitScope::from_i16(scope_code)
@@ -328,8 +329,8 @@ async fn run_limit_findings(
             continue;
         };
         let reuse_micros = limit
-            .place_reuse_after
-            .and_then(|delay| i64::try_from(delay.as_micros()).ok());
+            .place_reuse
+            .and_then(|reuse| i64::try_from(reuse.delay.as_micros()).ok());
         let wanted = RunLimitDefinition::declared(limit, reuse_micros);
         findings.extend(finding_of(compare_run_limit_definition(
             &name, &stored, &wanted,

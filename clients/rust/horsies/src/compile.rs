@@ -15,7 +15,7 @@ use horsies_core::check::{
     DeclaredBackoff, DeclaredCancelGrace, DeclaredClusterCap, DeclaredClusterSettings,
     DeclaredCodeSchedule, DeclaredDefinitions, DeclaredErrorCode, DeclaredHookDeadline,
     DeclaredHookTarget, DeclaredMaxDelayMicros, DeclaredNumber, DeclaredOnStopRequest,
-    DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
+    DeclaredPlaceReuse, DeclaredPublishedValue, DeclaredQueue, DeclaredQueueCap, DeclaredRetention,
     DeclaredRetentionClass, DeclaredRunDeadline, DeclaredRunLimit, DeclaredScheduleTarget,
     DeclaredSignal, DeclaredStripes, DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement,
     DeclaredTaskRetry, DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion,
@@ -24,8 +24,8 @@ use horsies_core::check::{
 };
 use horsies_core::definitions::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
-    DeclaredTaskOptions, ExecutionMode, RetentionFamily, RetryCodeScope, RunLimitBinding,
-    RunLimitScope, RunLimitWhenFull, TaskOptionsSpec, WaitTarget, WorkflowForm,
+    DeclaredTaskOptions, ExecutionMode, PlaceReuseStart, RetentionFamily, RetryCodeScope,
+    RunLimitBinding, RunLimitScope, RunLimitWhenFull, TaskOptionsSpec, WaitTarget, WorkflowForm,
 };
 use horsies_core::host::{
     AppCodeParts, DatabaseStepBody, GraphNodeKind, StoredValueOwner, StoredValueTypeCheck,
@@ -35,7 +35,9 @@ use horsies_core::refusal::RegisteredName;
 
 use crate::child_nesting::{NestedRun, NestingWalk, nesting_of_check_input};
 use crate::client::{ChildProcessStart, Cluster, ValueCodec};
-use crate::definitions::{BodyRead, Cap, ExecutionKind, OnStopRequest, Retention, WhenFull};
+use crate::definitions::{
+    BodyRead, Cap, ExecutionKind, OnStopRequest, PlaceReuseDelay, Retention, WhenFull,
+};
 use crate::graph_build::{BuildStopped, BuiltGraph};
 use crate::input_shape::InputShape;
 use crate::registry::{
@@ -490,6 +492,17 @@ fn run_limit_key_problems(registry: &Registry) -> Vec<ClientCheckProblem> {
     of_tasks.chain(of_workflows).collect()
 }
 
+fn declared_place_reuse(reuse: PlaceReuseDelay) -> DeclaredPlaceReuse {
+    let (delay, counts_from) = match reuse {
+        PlaceReuseDelay::FromTake(delay) => (delay, PlaceReuseStart::Take),
+        PlaceReuseDelay::FromEnd(delay) => (delay, PlaceReuseStart::HolderEnd),
+    };
+    DeclaredPlaceReuse {
+        delay_micros: DeclaredNumber::microseconds_of(delay),
+        counts_from,
+    }
+}
+
 /// Adds the declaration of the run limit `limit` to `seen` when `seen` does not hold the same declaration: each distinct
 /// declaration is listed once. Two declarations of one name with different settings are two entries, and the core
 /// reports the repeated name (`RUN_LIMIT_NAME_REPEATED`).
@@ -498,7 +511,7 @@ fn collect_run_limit(limit: &RunLimitData, seen: &mut Vec<DeclaredRunLimit>) {
     let declaration = DeclaredRunLimit {
         name: limit.name.to_owned(),
         initial_max_open: DeclaredNumber::from(limit.initial_max_open),
-        place_reuse_after_micros: limit.place_reuse_delay.map(DeclaredNumber::microseconds_of),
+        place_reuse: limit.place_reuse_delay.map(declared_place_reuse),
         when_full: match limit.when_full {
             WhenFull::Wait => RunLimitWhenFull::Wait,
             WhenFull::Refuse => RunLimitWhenFull::Refuse,

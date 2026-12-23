@@ -3614,9 +3614,21 @@ export interface PublishedValue<V> extends AnyPublishedValue {
  * workflow with a `WAIT` limit declares a finite deadline). `REFUSE`: a send or start gives `RUN_LIMIT_FULL`; a delayed
  * run or a run of a caller transaction that arrives later at a full key ends `CANCELLED` (`REFUSED_BY_RUN_LIMIT`). */
 export type WhenFull = "WAIT" | "REFUSE";
+/** When a place of a run limit may be taken again, beyond the end of its holder. */
+export interface PlaceReuseDelay {
+  readonly [brand]: "PlaceReuseDelay";
+}
+export type PlaceReuseDelayApi = {
+  /** The least time from one take of the place to the next, a rate. A run longer than the delay is followed at once. The
+   * duration is above 0. */
+  fromTake(delay: Duration): PlaceReuseDelay;
+  /** The least time from the end of a run to the next take, a gap, also after a crash or a timeout. The duration is
+   * above 0. */
+  fromEnd(delay: Duration): PlaceReuseDelay;
+};
 /** A bound on the open runs that name this limit. `initialMaxOpen` (1 to 10,000) is the first value only; the live
- * value is in the database. `placeReuseDelay`: a place taken at t is free again at the end of the run, not before
- * t + delay (absent: at the end of the run). */
+ * value is in the database. `placeReuseDelay`: a place is free again at the end of the run, and not before this
+ * delay passed (absent: at the end of the run). */
 export interface RunLimit {
   readonly [brand]: "RunLimit";
   readonly name: string;
@@ -8202,7 +8214,7 @@ export type definePublishedValueApi = {
 }): PublishedValue<V>;
 };
 export type RunLimitApi = {
-  (name: string, options: { readonly initialMaxOpen: number; readonly whenFull: WhenFull; readonly placeReuseDelay?: Duration | undefined }): RunLimit;
+  (name: string, options: { readonly initialMaxOpen: number; readonly whenFull: WhenFull; readonly placeReuseDelay?: PlaceReuseDelay | undefined }): RunLimit;
 };
 export type defineSignalApi = {
   /** Declares a signal. `reply` absent: the signal takes no reply. `bufferLimit` (1 to 10,000): how many signals of it

@@ -240,6 +240,61 @@ impl RunLimitWhenFull {
     }
 }
 
+/// The point from which the reuse delay of a run limit counts
+/// (`horsies_run_limits.place_reuse_from`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+#[repr(i16)]
+pub enum PlaceReuseStart {
+    /// The take of the place: the delay is the least time from one take to the
+    /// next, a rate.
+    Take = 1,
+    /// The end of the holder: the delay is the least time from the end of a run
+    /// to the next take, a gap.
+    HolderEnd = 2,
+}
+
+impl PlaceReuseStart {
+    pub const fn as_i16(self) -> i16 {
+        self as i16
+    }
+
+    /// The start that the stored `code` names. `None`: no start has that code.
+    pub const fn of_stored(code: i16) -> Option<Self> {
+        match code {
+            1 => Some(Self::Take),
+            2 => Some(Self::HolderEnd),
+            _ => None,
+        }
+    }
+}
+
+/// When a place of a run limit that has a reuse delay is free again: `delay`
+/// after the point that `counts_from` names, and not before its holder's end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlaceReuse {
+    /// Above 0, in whole microseconds.
+    pub delay: Duration,
+    pub counts_from: PlaceReuseStart,
+}
+
+impl PlaceReuse {
+    /// A rate: `delay` from one take of a place to the next.
+    pub const fn from_take(delay: Duration) -> Self {
+        Self {
+            delay,
+            counts_from: PlaceReuseStart::Take,
+        }
+    }
+
+    /// A gap: `delay` from the end of a holder to the next take of its place.
+    pub const fn from_end(delay: Duration) -> Self {
+        Self {
+            delay,
+            counts_from: PlaceReuseStart::HolderEnd,
+        }
+    }
+}
+
 /// Queue permit cap mode (`horsies_queues.permit_cap_kind`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 #[repr(i16)]
@@ -684,7 +739,8 @@ pub struct RunLimitDeclaration {
     pub name: String,
     /// Seed written on first registration only; live `max_open` is never overwritten.
     pub initial_max_open: i32,
-    pub place_reuse_after: Option<Duration>,
+    /// `None`: a place is free again at its holder's end.
+    pub place_reuse: Option<PlaceReuse>,
     pub when_full: RunLimitWhenFull,
     /// The top-level input field that keys the limit; `Some` exactly when
     /// `scope` is [`RunLimitScope::InputField`]. Part of the limit's
@@ -1669,8 +1725,8 @@ fn validate_registration_request(req: &RegistrationRequest) -> Result<(), Regist
                 limit.name, limit.initial_max_open
             )));
         }
-        if let Some(reuse) = limit.place_reuse_after {
-            let _ = duration_to_micros("place_reuse_after", reuse)?;
+        if let Some(reuse) = limit.place_reuse {
+            let _ = duration_to_micros("place_reuse_delay", reuse.delay)?;
         }
         if !limit_names.insert(limit.name.as_str()) {
             return Err(RegistrationError::InvalidDeclaration(format!(
@@ -2963,12 +3019,13 @@ async fn write_queues_and_limits_in_tx(
         ids.queues.insert(q.name.clone(), queue_id);
     }
 
-    // 8. Run limits (refuse place_reuse_after / when_full changes; never overwrite max_open).
+    // 8. Run limits (refuse place_reuse / when_full changes; never overwrite max_open).
     for limit in &req.run_limits {
-        let declared_reuse_us: Option<i64> = match limit.place_reuse_after {
-            Some(d) => Some(duration_to_micros("place_reuse_after", d)?),
+        let declared_reuse_us: Option<i64> = match limit.place_reuse {
+            Some(reuse) => Some(duration_to_micros("place_reuse_delay", reuse.delay)?),
             None => None,
         };
+        let declared_reuse_from = limit.place_reuse.map(|reuse| reuse.counts_from.as_i16());
         let declared_when_full = limit.when_full.as_i16();
 
         let existing = tx
@@ -2981,7 +3038,8 @@ async fn write_queues_and_limits_in_tx(
                         END AS place_reuse_after_us, \
                         when_full, \
                         key_field, \
-                        scope \
+                        scope, \
+                        place_reuse_from \
                  FROM horsies.horsies_run_limits \
                  WHERE name = $1",
                 &[&limit.name],
@@ -3001,6 +3059,7 @@ async fn write_queues_and_limits_in_tx(
                     &limit.name,
                     &RunLimitDefinition {
                         reuse_micros: stored_reuse_us,
+                        reuse_from_code: row.get(6),
                         when_full_code: stored_when_full,
                         key_field: stored_key_field,
                         scope: stored_scope,
@@ -3022,13 +3081,13 @@ async fn write_queues_and_limits_in_tx(
                 tx.execute(
                     "INSERT INTO horsies.horsies_run_limits ( \
                          run_limit_id, max_open, initial_max_open, place_reuse_after, when_full, name, \
-                         key_field, scope \
+                         key_field, scope, place_reuse_from \
                      ) VALUES ( \
                          $1, $2, $2, \
                          CASE WHEN $3::bigint IS NULL THEN NULL \
                               ELSE ($3::bigint || ' microseconds')::interval \
                          END, \
-                         $4, $5, $6, $7 \
+                         $4, $5, $6, $7, $8 \
                      )",
                     &[
                         &new_id,
@@ -3038,6 +3097,7 @@ async fn write_queues_and_limits_in_tx(
                         &limit.name,
                         &limit.key_field,
                         &limit.scope.as_i16(),
+                        &declared_reuse_from,
                     ],
                 )
                 .await?;

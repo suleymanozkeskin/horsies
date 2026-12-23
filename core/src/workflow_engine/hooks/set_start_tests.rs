@@ -119,7 +119,9 @@ async fn the_hooks_of_forty_steps_start_with_the_statements_of_one_step() {
 #[tokio::test]
 async fn an_end_is_written_when_the_deadline_of_its_hook_comes_before_the_place_of_the_hook() {
     let paced_limit = RunLimitDeclaration {
-        place_reuse_after: Some(Duration::from_secs(3_600)),
+        place_reuse: Some(crate::broker::registries::PlaceReuse::from_take(
+            Duration::from_secs(3_600),
+        )),
         ..limit("hooks.paced", RunLimitWhenFull::Wait)
     };
     let binding = RunLimitBinding {

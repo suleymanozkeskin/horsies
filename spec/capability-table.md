@@ -92,7 +92,7 @@ Rows: 218.
 | DEF-11 | `attempt.publish(published, value)` → nothing | `attempt.publish(published, value)` → nothing | `attempt.publish(published, value)` → nothing |
 | DEF-12 | PublishedValue(name, value_type) | PublishedValue::<V>::new(name) | definePublishedValue({ name, value }) |
 | DEF-13 | RunLimit(name, initial_max_open=, when_full=WhenFull.WAIT \| REFUSE, place_reuse_delay=None) | RunLimit::new(name, n, WhenFull::Wait) | RunLimit({ name, initialMaxOpen, whenFull: "WAIT" \| "REFUSE" }) |
-| DEF-14 | place_reuse_delay=timedelta \| None | .place_reuse_delay(d) | placeReuseDelay? |
+| DEF-14 | place_reuse_delay=PlaceReuseDelay.from_take(d) \| PlaceReuseDelay.from_end(d) \| None | .place_reuse_delay(PlaceReuseDelay::FromTake(d) \| PlaceReuseDelay::FromEnd(d)) | placeReuseDelay?: PlaceReuseDelay.fromTake(d) \| PlaceReuseDelay.fromEnd(d) |
 | DEF-15 | run_limit=LIMIT \| LIMIT.per_key(fn, field=) \| LIMIT.per_creating_run() | .per_key("field", \|i\| ..), .per_creating_run() | .perKey((i) => .., { field }), .perCreatingRun() |
 | DEF-16 | Queue(name, priority=, cap=Cap.UNLIMITED); queue= on a definition (default Queue.DEFAULT: `default`, priority 50) (the default queue is `default`, priority 50) | Queue::new(name, priority).cap(n); .queue(Q) on the spec (default Queue::DEFAULT) | Queue({ name, priority, cap? }); queue? (default Queue.DEFAULT) |
 | DEF-17 | @horsies.database_step_task(name, timeout=, retry=Retry.none()) on a body (tx: AsyncCallerTransaction \| CallerTransaction, input) | impl DatabaseStepTask (StepConnection) | defineDatabaseStepTask({ name, signature, timeout, retry? }) + implement |

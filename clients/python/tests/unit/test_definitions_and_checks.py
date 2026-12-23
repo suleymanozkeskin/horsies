@@ -41,6 +41,7 @@ from horsies import (
     Retention,
     Retry,
     RunEndHookInput,
+    PlaceReuseDelay,
     RunLimit,
     Schedule,
     SchedulePattern,
@@ -290,7 +291,7 @@ def test_invalid_queue_names_rejected_by_check(bad_name: str) -> None:
         pytest.param(Retry.none(), '_max_attempts', 1, id='retry_none'),
         pytest.param(Retention.days(30), '_days', 30, id='retention_days'),
         pytest.param(Retention.forever(), '_days', None, id='retention_forever'),
-        pytest.param(RunLimit('cap', initial_max_open=2, when_full=WhenFull.REFUSE, place_reuse_delay=timedelta(seconds=3)).per_creating_run(), '_scope', 'CREATING_RUN', id='run_limit_per_creating_run'),
+        pytest.param(RunLimit('cap', initial_max_open=2, when_full=WhenFull.REFUSE, place_reuse_delay=PlaceReuseDelay.from_take(timedelta(seconds=3))).per_creating_run(), '_scope', 'CREATING_RUN', id='run_limit_per_creating_run'),
     ],
 )
 def test_definition_value_objects_preserve_fields(

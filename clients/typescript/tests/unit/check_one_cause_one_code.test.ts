@@ -34,6 +34,7 @@ import {
   Queue,
   Retention,
   Retry,
+  PlaceReuseDelay,
   RunLimit,
   Schedule,
   SchedulePattern,
@@ -391,7 +392,7 @@ describe("a declared length reaches the check as given", () => {
   it("a negative run limit reuse delay, run deadline, end hook deadline and schedule deadline are DURATION_NOT_ABOVE_ZERO", () => {
     const hookTarget = taskNamed("occ_hook_target");
 
-    assertBoth(tasks(taskNamed("occ_reuse", { runLimit: RunLimit("occ_reuse_limit", { initialMaxOpen: 1, whenFull: "REFUSE", placeReuseDelay: NEGATIVE }) })), [
+    assertBoth(tasks(taskNamed("occ_reuse", { runLimit: RunLimit("occ_reuse_limit", { initialMaxOpen: 1, whenFull: "REFUSE", placeReuseDelay: PlaceReuseDelay.fromEnd(NEGATIVE) }) })), [
       ["DURATION_NOT_ABOVE_ZERO", "run limit occ_reuse_limit"],
     ]);
     assertBoth(durables(durableNamed("occ_deadline", { deadline: NEGATIVE })), [["DURATION_NOT_ABOVE_ZERO", "workflow occ_deadline version 1"]]);

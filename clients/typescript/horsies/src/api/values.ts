@@ -75,9 +75,12 @@ export type Deadline = T.Deadline;
  * `KEY_CONFLICT`. Key text: 1 to 255 bytes. */
 export type Once = T.Once;
 
+/** When a place of a run limit may be taken again, beyond the end of its holder. */
+export type PlaceReuseDelay = T.PlaceReuseDelay;
+
 /** A bound on the open runs that name this limit. `initialMaxOpen` (1 to 10,000) is the first value only; the live
- * value is in the database. `placeReuseDelay`: a place taken at t is free again at the end of the run, not before
- * t + delay (absent: at the end of the run). */
+ * value is in the database. `placeReuseDelay`: a place is free again at the end of the run, and not before this
+ * delay passed (absent: at the end of the run). */
 export type RunLimit = T.RunLimit;
 
 /** A named change of the code of a durable function: `ctx.patchApplies(patch)` is true in runs that reach it after the
@@ -125,6 +128,7 @@ import { PageCursor as engine_PageCursor } from "../engine/ids.ts";
 import { TaskRunRef as engine_TaskRunRef } from "../engine/ids.ts";
 import { DeferredCall as engine_DeferredCall } from "../engine/ids.ts";
 import { Cap as engine_Cap } from "../engine/definitions.ts";
+import { PlaceReuseDelay as engine_PlaceReuseDelay } from "../engine/definitions.ts";
 import { DEFAULT_QUEUE, Queue as engine_Queue } from "../engine/definitions.ts";
 import { Retention as engine_Retention } from "../engine/definitions.ts";
 import { SUPPORTED_EXECUTION_KINDS as engine_SUPPORTED_EXECUTION_KINDS } from "../engine/definitions.ts";
@@ -181,6 +185,7 @@ export const PageCursor: T.PageCursorApi = engine_PageCursor;
 export const TaskRunRef: T.TaskRunRefApi = engine_TaskRunRef;
 export const DeferredCall: T.DeferredCallApi = engine_DeferredCall;
 export const Cap: T.CapApi = engine_Cap;
+export const PlaceReuseDelay: T.PlaceReuseDelayApi = engine_PlaceReuseDelay;
 
 export const Queue: T.QueueWithDefault = Object.assign(engine_Queue, { DEFAULT: DEFAULT_QUEUE });
 export const Retention: T.RetentionApi = engine_Retention;

@@ -598,8 +598,13 @@ export function serializeDefinitions(
     const base = {
       name: limit.name,
       initial_max_open: limit._initialMaxOpen,
-      place_reuse_after_us:
-        limit._placeReuseAfter !== undefined ? declaredMicros(limit._placeReuseAfter, "runLimit.placeReuseAfter") : null,
+      place_reuse:
+        limit._placeReuseDelay !== undefined
+          ? {
+              delay_us: declaredMicros(limit._placeReuseDelay._delay, "runLimit.placeReuseDelay"),
+              counts_from: limit._placeReuseDelay._countsFrom,
+            }
+          : null,
       when_full: limit._whenFull,
       key_field: limit._keyField ?? null,
       scope: limit._scope,

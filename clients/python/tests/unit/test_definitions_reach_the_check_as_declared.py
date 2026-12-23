@@ -698,8 +698,8 @@ async def _hook_task(attempt: horsies.AsyncAttempt, ended: horsies.RunEndHookInp
 
 
 def _negative_place_reuse() -> tuple[horsies.Definitions, str, str]:
-    limit = horsies.RunLimit('rcd_reuse', initial_max_open=1, when_full=horsies.WhenFull.WAIT, place_reuse_delay=NEGATIVE)
-    return horsies.Definitions(tasks=(_shared_task('rcd_reuse_task', run_limit=limit),)), 'run limit rcd_reuse', 'place_reuse_after'
+    limit = horsies.RunLimit('rcd_reuse', initial_max_open=1, when_full=horsies.WhenFull.WAIT, place_reuse_delay=horsies.PlaceReuseDelay.from_end(NEGATIVE))
+    return horsies.Definitions(tasks=(_shared_task('rcd_reuse_task', run_limit=limit),)), 'run limit rcd_reuse', 'place_reuse_delay'
 
 
 def _negative_run_deadline() -> tuple[horsies.Definitions, str, str]:

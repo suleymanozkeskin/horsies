@@ -33,6 +33,7 @@ from horsies import (
     Retention,
     Retry,
     RunEndHookInput,
+    PlaceReuseDelay,
     RunLimit,
     Schedule,
     SchedulePattern,
@@ -50,7 +51,7 @@ QUEUE = Queue("main", priority=1)
 CAPPED = Queue("capped", priority=2, cap=Cap.at_most(10))
 DAYS_7 = Retention.days(7)
 LIMIT_WAIT = RunLimit("per_customer", initial_max_open=2, when_full=WhenFull.WAIT)
-LIMIT_REFUSE = RunLimit("global", initial_max_open=5, when_full=WhenFull.REFUSE, place_reuse_delay=timedelta(seconds=1))
+LIMIT_REFUSE = RunLimit("global", initial_max_open=5, when_full=WhenFull.REFUSE, place_reuse_delay=PlaceReuseDelay.from_take(timedelta(seconds=1)))
 PROGRESS = PublishedValue("progress", int)
 PATCH = Patch("use_new_rounding")
 KEY = Once("charge-1", keep=timedelta(days=1))

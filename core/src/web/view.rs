@@ -20,7 +20,7 @@ use uuid::Uuid;
 
 use crate::broker::ops::limit_list::ListedLimit;
 use crate::broker::ops::workflow_view::StepFacts;
-use crate::broker::registries::{RunLimitWhenFull, WorkflowForm};
+use crate::broker::registries::{PlaceReuse, PlaceReuseStart, RunLimitWhenFull, WorkflowForm};
 use crate::broker::schedules::{
     ScheduleFiringState, ScheduleOwner, ScheduleRecord, ScheduleTarget,
 };
@@ -1117,15 +1117,34 @@ pub(crate) fn quarantine_page(
 
 // ---- run limits ----
 
+/// The time for which a place of a limit stays closed, and where it starts.
+#[derive(Debug, Clone, Copy, Serialize)]
+pub(crate) struct PlaceReuseView {
+    pub seconds: f64,
+    /// `TAKE`: from one take of the place to the next. `HOLDER_END`: from the end
+    /// of a holder to the next take.
+    pub counts_from: &'static str,
+}
+
+impl From<PlaceReuse> for PlaceReuseView {
+    fn from(reuse: PlaceReuse) -> Self {
+        Self {
+            seconds: reuse.delay.as_secs_f64(),
+            counts_from: match reuse.counts_from {
+                PlaceReuseStart::Take => "TAKE",
+                PlaceReuseStart::HolderEnd => "HOLDER_END",
+            },
+        }
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub(crate) struct RunLimitView {
     pub name: String,
     pub max_open: i32,
     pub when_full: &'static str,
-    /// The least seconds from one take of a place to the next: a place is free
-    /// again at the later of its holder's end and this time after the take.
-    /// `None` when it is free at its holder's end.
-    pub place_reuse_after_seconds: Option<f64>,
+    /// `None`: a place is free again at its holder's end.
+    pub place_reuse: Option<PlaceReuseView>,
     /// The input field that keys the limit. `None`: no field keys it.
     pub key_field: Option<String>,
     /// The keys that hold, cool or wait.
@@ -1147,7 +1166,7 @@ impl From<&ListedLimit> for RunLimitView {
             name: limit.name.clone(),
             max_open: limit.max_open,
             when_full: when_full_text(limit.when_full),
-            place_reuse_after_seconds: limit.place_reuse.map(|after| after.as_secs_f64()),
+            place_reuse: limit.place_reuse.map(PlaceReuseView::from),
             key_field: limit.key_field.clone(),
             keys_in_use: limit.keys_in_use,
             full_keys: limit.full_keys,

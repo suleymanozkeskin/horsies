@@ -28,6 +28,8 @@ import type {
   RetryableBuiltInCode,
   Cap as CapType,
   CapApi,
+  PlaceReuseDelay as PlaceReuseDelayType,
+  PlaceReuseDelayApi,
   defineDatabaseStepTaskApi,
   defineDurableFunctionApi,
   defineGraphApi,
@@ -157,10 +159,15 @@ export interface PublishedValueInternal<V> extends PublishedValue<V> {
   readonly _site?: SourceSite | undefined;
 }
 
+export interface PlaceReuseDelayInternal extends PlaceReuseDelayType {
+  readonly _delay: Duration;
+  readonly _countsFrom: "TAKE" | "HOLDER_END";
+}
+
 export interface RunLimitInternal extends RunLimitType {
   readonly _initialMaxOpen: number;
   readonly _whenFull: WhenFull;
-  readonly _placeReuseAfter?: Duration | undefined;
+  readonly _placeReuseDelay?: PlaceReuseDelayInternal | undefined;
   readonly _scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN";
   readonly _keyField?: string | undefined;
   readonly _keyFn?: ((input: unknown) => string | number) | undefined;
@@ -691,11 +698,22 @@ export function definePublishedValue<V>(declaration: {
   return Object.freeze(pv);
 }
 
+function placeReuseDelay(delay: Duration, countsFrom: "TAKE" | "HOLDER_END"): PlaceReuseDelayType {
+  const reuse: PlaceReuseDelayInternal = { [brand]: "PlaceReuseDelay", _delay: delay, _countsFrom: countsFrom };
+
+  return Object.freeze(reuse);
+}
+
+export const PlaceReuseDelay: PlaceReuseDelayApi = Object.freeze({
+  fromTake: (delay: Duration) => placeReuseDelay(delay, "TAKE"),
+  fromEnd: (delay: Duration) => placeReuseDelay(delay, "HOLDER_END"),
+});
+
 function makeRunLimitObject(
   name: string,
   initialMaxOpen: number,
   whenFull: WhenFull,
-  placeReuseAfter: Duration | undefined,
+  placeReuseDelay: PlaceReuseDelayInternal | undefined,
   scope: "WHOLE_LIMIT" | "INPUT_FIELD" | "CREATING_RUN",
   keyField?: string,
   keyFn?: (input: unknown) => string | number,
@@ -705,7 +723,7 @@ function makeRunLimitObject(
     name,
     _initialMaxOpen: initialMaxOpen,
     _whenFull: whenFull,
-    _placeReuseAfter: placeReuseAfter,
+    _placeReuseDelay: placeReuseDelay,
     _scope: scope,
     _keyField: keyField,
     _keyFn: keyFn,
@@ -719,7 +737,7 @@ function makeRunLimitObject(
         name,
         _initialMaxOpen: initialMaxOpen,
         _whenFull: whenFull,
-        _placeReuseAfter: placeReuseAfter,
+        _placeReuseDelay: placeReuseDelay,
         _scope: "INPUT_FIELD" as const,
         _keyField: options.field,
         _keyFn: /* SAFETY: runtime check and wire contract guarantee this narrowed type. */ key as (input: unknown) => string | number,
@@ -734,7 +752,7 @@ function makeRunLimitObject(
         name,
         _initialMaxOpen: initialMaxOpen,
         _whenFull: whenFull,
-        _placeReuseAfter: placeReuseAfter,
+        _placeReuseDelay: placeReuseDelay,
         _scope: "CREATING_RUN" as const,
       };
 
@@ -751,14 +769,15 @@ export function RunLimit(
   options: {
     readonly initialMaxOpen: number;
     readonly whenFull: WhenFull;
-    readonly placeReuseDelay?: Duration | undefined;
+    readonly placeReuseDelay?: PlaceReuseDelayType | undefined;
   },
 ): RunLimitType {
   return makeRunLimitObject(
     name,
     options.initialMaxOpen,
     options.whenFull,
-    options.placeReuseDelay,
+    // SAFETY: a delay is made by `PlaceReuseDelay`, which builds a `PlaceReuseDelayInternal`.
+    options.placeReuseDelay as PlaceReuseDelayInternal | undefined,
     "WHOLE_LIMIT",
   );
 }
