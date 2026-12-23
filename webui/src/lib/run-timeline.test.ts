@@ -231,11 +231,10 @@ describe('the whole drawing', () => {
   const timelineOf = (each: WorkflowDetail, shown = 200) => runTimeline(each, stepTiming, new Map(), () => false, nowMs, shown);
 
   it('has a row for each step that takes time, and marks for the others', () => {
-    const publish = { ...detail.steps[0]!, step_seq: 6, kind: 'PUBLISHED_VALUE', task_run_id: null } as const;
-    const timeline = timelineOf({ ...detail, steps: [...detail.steps, publish] });
-    expect(isInstant(publish)).toBe(true);
+    const timeline = timelineOf(detail);
+    expect(detail.steps.filter(isInstant).map(each => each.kind)).toEqual(['PUBLISHED_VALUE']);
     expect(timeline.rows.map(row => row.step.step_seq)).toEqual([1, 2, 3, 4, 5]);
-    expect(timeline.publishes).toEqual([publish]);
+    expect(timeline.publishes.map(each => each.published_name)).toEqual(['stage']);
     expect(timeline.keptSignals.map(signal => signal.name)).toEqual(['note']);
     expect(timeline.axis.startMs).toBe(instantMs(detail.run.started_at));
   });

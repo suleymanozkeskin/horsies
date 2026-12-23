@@ -14,8 +14,9 @@
 //! run drain once more after its current drain, so the rows of a write that
 //! committed after that drain read the outbox go out with the next one. The
 //! handle pokes its pump when a write ends
-//! ([`crate::broker::pools::WriteInFlight`]), at each turn of a worker's
-//! claim loop, and when a watched caller's transaction commits. The close of
+//! ([`crate::broker::pools::WriteInFlight`]), a worker after each write that
+//! can owe a notice and once in each claim poll interval, and the pump itself
+//! when a watched caller's transaction commits. The close of
 //! a handle whose pump was poked drains once more.
 //!
 //! The watch of a caller's transaction: a send or rerun in the caller's

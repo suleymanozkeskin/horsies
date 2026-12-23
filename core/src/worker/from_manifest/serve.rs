@@ -580,16 +580,21 @@ async fn watch_notice_pump(coordinator: &WorkerCoordinator, supervision: &Superv
 /// [`claim_wake_ups`] reconciles them after a wake-up claim, begin or end
 /// error ([`reconcile_claimed_wake_ups_after_failed_claim`]). Before each
 /// database step of a turn and before each wait it sets the deadline of its
-/// next turn for the liveness probe ([`WorkerEndpoint::turning_while`]). Each turn
-/// pokes the notice pump of the worker: a drain sends every committed owed
-/// notice of any process, so a notice that no other drain sent waits at
-/// most one claim poll.
+/// next turn for the liveness probe ([`WorkerEndpoint::turning_while`]). Once in
+/// each [`CLAIM_POLL_INTERVAL`] it pokes the notice pump of the worker: a drain
+/// sends every committed owed notice of any process, so a notice that no other
+/// drain sent (a caller's transaction whose client closed) waits at most one claim
+/// poll. Every write of the worker starts a drain of its own.
 async fn claim_loop(serving: &Serving, wakes: &mut ClaimWakes, stop: &CancellationToken) {
     let mut rung = RungTurns::default();
     let mut rest = StepRest::before_the_first_step(TokioInstant::now());
     let longest_wait = serving.coordinator.longest_claim_statement();
+    let mut safety_drain_at = TokioInstant::now();
     while !stop.is_cancelled() {
-        serving.coordinator.poke_owed_notices();
+        if safety_drain_at <= TokioInstant::now() {
+            serving.coordinator.poke_owed_notices();
+            safety_drain_at = TokioInstant::now() + CLAIM_POLL_INTERVAL;
+        }
         let rung_now = std::mem::take(&mut rung);
         let step_serving = serving.clone();
         let step_stop = stop.clone();
@@ -640,10 +645,10 @@ async fn try_reconcile_claimed_wake_ups(
     serving: &Serving,
 ) -> Result<(usize, usize, usize), crate::worker::worker::WorkerCoordinatorError> {
     let held = serving.dispatched.wake_ups.held_runs();
-    let reconciled = serving
-        .coordinator
-        .reconcile_claimed_wake_ups(&held)
-        .await?;
+    let reconciled = serving.coordinator.reconcile_claimed_wake_ups(&held).await;
+    // Also after an error: some of the releases can have committed.
+    serving.coordinator.poke_owed_notices();
+    let reconciled = reconciled?;
     Ok((
         reconciled.kept_hosted,
         reconciled.released_unhosted,
@@ -836,6 +841,7 @@ async fn claim_turn(
         .await
     {
         Ok(turn) => {
+            drain_after_settled_claims(serving, turn.settled_without_dispatch);
             let seats_taken = turn
                 .ready_to_dispatch
                 .len()
@@ -1236,6 +1242,7 @@ async fn claim_wake_ups_of(
             return WakeUpTurnEnd::NOT_RUN;
         }
     };
+    drain_after_settled_claims(serving, turn.settled_without_dispatch);
     let left = turn.left;
     let begun = turn
         .ready_to_dispatch
@@ -1252,6 +1259,14 @@ async fn claim_wake_ups_of(
         release_unbegun_wake_up(dispatch, claimed);
     }
     WakeUpTurnEnd { begun, left }
+}
+
+/// Starts a drain when a claim turn settled `settled` claims with no dispatch:
+/// such a settle ends, parks or releases an entry, which can owe a notice.
+fn drain_after_settled_claims(serving: &Serving, settled: usize) {
+    if settled > 0 {
+        serving.coordinator.poke_owed_notices();
+    }
 }
 
 /// Releases the claimed wake-up `claimed`, which the claim pass did not begin
@@ -1327,16 +1342,19 @@ fn dispatch_turn(serving: &Serving, turn: WorkerClaimTurn) -> usize {
     taken
 }
 
-/// Releases the claim `unbegun` on a task of its own ([`release_unbegun`]).
+/// Releases the claim `unbegun` on a task of its own ([`release_unbegun`]), and
+/// drains the notices that the release owes.
 /// The claim loop skipped its run while the worker held it, so an attempt that
 /// is due at once wakes the loop after its claim is forgotten.
 fn release_on_a_task(serving: &Serving, unbegun: UnbegunClaim) {
     let writer = serving.writer.clone();
     let freed = Arc::clone(&serving.freed);
+    let coordinator = Arc::clone(&serving.coordinator);
     let subject = EndSubject::TaskRun(unbegun.claimed.task_run_id);
     serving.settle_tasks.spawn(subject, async move {
         let due = unbegun.due;
         release_unbegun(writer, unbegun).await;
+        coordinator.poke_owed_notices();
         match due {
             ReleaseDue::AtOnce => freed.give_back(LeftOfRun::MaybeADueAttempt),
             // The release rang the route, and the claims read the due time.
@@ -1383,6 +1401,7 @@ fn settle_before_launch(serving: &Serving, owed: EndBeforeLaunch) {
             );
         }
         drop(hand_over);
+        coordinator.poke_owed_notices();
         freed.give_back(LeftOfRun::MaybeADueAttempt);
     });
 }

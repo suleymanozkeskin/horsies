@@ -83,6 +83,63 @@ async fn a_step_shows_its_name_its_turn_its_wait_members_and_its_child_run() {
     h.teardown().await;
 }
 
+/// Publishes one name twice, and another name between.
+fn publishes_three_times(ctx: &mut DurableContext) -> DurableBodyFuture<'_> {
+    Box::pin(async move {
+        let _first = ctx.publish("stage", b"1").await?;
+        let _other = ctx.publish("total", b"2").await?;
+        let _second = ctx.publish("stage", b"3").await?;
+        ctx.sleep(DurableSleepRequest::after(Duration::from_secs(3_600)))
+            .await?;
+        Ok(DurableBodyResult::Completed(b"null".to_vec()))
+    })
+}
+
+/// The run keeps only the newest step of a published name, so the name of each
+/// step comes from the step itself.
+#[tokio::test]
+async fn each_publish_step_shows_the_name_that_it_published() {
+    let spec = durable_spec("dur.publishes")
+        .with_published_value("stage")
+        .with_published_value("total");
+    let h = GraphTestHarness::new(HarnessConfig::default().with_workflow(spec)).await;
+    let run = h.start_graph("dur.publishes", 1, b"{}").await;
+    let _turn = h
+        .durable_turn_of("dur.publishes", publishes_three_times)
+        .await;
+    let handler = handler_on(h.db.url());
+    let path = format!("/api/workflows/{run}");
+
+    let (status, detail) = get(&handler, &path).await;
+
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    let steps = detail["steps"].as_array().expect("the steps");
+    let names: Vec<&Value> = steps.iter().map(|step| &step["published_name"]).collect();
+    assert_eq!(
+        names,
+        [
+            &json!("stage"),
+            &json!("total"),
+            &json!("stage"),
+            &Value::Null
+        ]
+    );
+
+    let changed =
+        h.db.client()
+            .execute(
+                "UPDATE horsies.horsies_workflow_run_steps SET static_input = $2 \
+             WHERE workflow_run_id = $1 AND step_seq = 1",
+                &[&run, &b"no metadata".to_vec()],
+            )
+            .await
+            .expect("plant the unreadable metadata");
+    assert_eq!(changed, 1);
+    let (broken, answer) = get(&handler, &path).await;
+    assert_eq!(broken, StatusCode::INTERNAL_SERVER_ERROR, "{answer}");
+    h.teardown().await;
+}
+
 fn at(second: i64) -> DateTime<Utc> {
     DateTime::UNIX_EPOCH + TimeDelta::seconds(second)
 }
@@ -94,6 +151,7 @@ fn step(span: i64, second: i64) -> StepFacts {
         kind: WorkflowStepKind::PublishedValue,
         state: WorkflowStepState::Succeeded,
         name: None,
+        published_name: Some("stage".to_owned()),
         segment: Some(1),
         wake_up_span_id: span,
         wait_members: Vec::new(),

@@ -938,6 +938,7 @@ export const quarantinedDurableRun = {
       "kind": "QUEUED_TASK",
       "state": "SUCCEEDED",
       "name": null,
+      "published_name": null,
       "segment": 1,
       "turn": {
         "kind": "ENDED",
@@ -960,6 +961,7 @@ export const quarantinedDurableRun = {
       "kind": "QUEUED_TASK",
       "state": "FAILED",
       "name": null,
+      "published_name": null,
       "segment": 1,
       "turn": {
         "kind": "ENDED",
@@ -982,6 +984,7 @@ export const quarantinedDurableRun = {
       "kind": "SLEEP",
       "state": "SUCCEEDED",
       "name": null,
+      "published_name": null,
       "segment": 1,
       "turn": {
         "kind": "ENDED",
@@ -1004,6 +1007,7 @@ export const quarantinedDurableRun = {
       "kind": "CHILD_WORKFLOW",
       "state": "CANCELLED",
       "name": "ship_order",
+      "published_name": null,
       "segment": 1,
       "turn": {
         "kind": "OLDER_THAN_LISTED"
@@ -1030,6 +1034,7 @@ export const quarantinedDurableRun = {
       "kind": "WAIT_FOR_FIRST",
       "state": "STARTED",
       "name": null,
+      "published_name": null,
       "segment": 1,
       "turn": {
         "kind": "RUNNING"
@@ -1045,6 +1050,29 @@ export const quarantinedDurableRun = {
       "started_at": "2026-12-23T04:26:45Z",
       "ended_at": null,
       "recorded_at": "2026-12-23T04:26:45Z",
+      "remaining_dependencies": null,
+      "error_code": null
+    },
+    {
+      "step_seq": 6,
+      "node_id": null,
+      "kind": "PUBLISHED_VALUE",
+      "state": "SUCCEEDED",
+      "name": null,
+      "published_name": "stage",
+      "segment": 1,
+      "turn": {
+        "kind": "ENDED",
+        "generation": 1
+      },
+      "wait_members": [],
+      "child": null,
+      "task_run_id": null,
+      "child_workflow_run_id": null,
+      "due_at": null,
+      "started_at": "2026-12-23T04:26:46Z",
+      "ended_at": "2026-12-23T04:26:47Z",
+      "recorded_at": "2026-12-23T04:26:46Z",
       "remaining_dependencies": null,
       "error_code": null
     }
@@ -1236,6 +1264,7 @@ export const waitingGraphRun = {
       "kind": "SIGNAL_WAIT",
       "state": "STARTED",
       "name": null,
+      "published_name": null,
       "segment": null,
       "turn": {
         "kind": "ENDED",
@@ -1258,6 +1287,7 @@ export const waitingGraphRun = {
       "kind": "SLEEP",
       "state": "SUCCEEDED",
       "name": null,
+      "published_name": null,
       "segment": null,
       "turn": {
         "kind": "ENDED",
@@ -1280,6 +1310,7 @@ export const waitingGraphRun = {
       "kind": "QUEUED_TASK",
       "state": "PENDING",
       "name": null,
+      "published_name": null,
       "segment": null,
       "turn": {
         "kind": "ENDED",
@@ -1302,6 +1333,7 @@ export const waitingGraphRun = {
       "kind": "CHILD_WORKFLOW",
       "state": "STARTED",
       "name": null,
+      "published_name": null,
       "segment": null,
       "turn": {
         "kind": "ENDED",
@@ -1324,6 +1356,7 @@ export const waitingGraphRun = {
       "kind": "JOIN",
       "state": "PENDING",
       "name": null,
+      "published_name": null,
       "segment": null,
       "turn": {
         "kind": "ENDED",
@@ -1495,6 +1528,7 @@ export const failedRun = {
       "kind": "WAIT_FOR_FIRST",
       "state": "SUCCEEDED",
       "name": null,
+      "published_name": null,
       "segment": 1,
       "turn": {
         "kind": "ENDED",
@@ -1517,6 +1551,7 @@ export const failedRun = {
       "kind": "QUEUED_TASK",
       "state": "FAILED",
       "name": null,
+      "published_name": null,
       "segment": 1,
       "turn": {
         "kind": "ENDED",

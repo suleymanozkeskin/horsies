@@ -195,7 +195,7 @@ function QuarantineMark({ atMs, scales }: { atMs: number; scales: Scales }): Rea
 
 function PublishMark({ step, scales }: { step: Step; scales: Scales }): ReactNode {
   const atMs = instantMs(step.recorded_at);
-  const words = `step ${step.step_seq} published a value at ${clockTextFrom(scales.baseMs, atMs)}`;
+  const words = `step ${step.step_seq} published ${step.published_name ?? 'a value'} at ${clockTextFrom(scales.baseMs, atMs)}`;
   return (
     <Hint text={words} className="absolute top-0 z-20 -translate-1/2" style={{ left: `${timePct(scales.axis, atMs)}%` }}>
       <span className="block size-2 rotate-45 ring-2 ring-background" style={markStyle(PUBLISH)} aria-hidden />

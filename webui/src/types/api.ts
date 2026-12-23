@@ -481,6 +481,8 @@ export interface Step {
   /** The task of its task run, or the workflow of the run that it started or
    *  signalled. */
   name: string | null;
+  /** The name of the value that a publish step published. */
+  published_name: string | null;
   /** The segment of a durable function that recorded it. */
   segment: number | null;
   turn: StepTurn;

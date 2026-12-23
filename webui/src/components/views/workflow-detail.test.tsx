@@ -89,7 +89,7 @@ describe('what holds a run', () => {
     expect(stepsAround(quarantinedDurableRun.steps, null)).toEqual([]);
     expect(stepsAround(quarantinedDurableRun.steps, 99)).toEqual([]);
     expect(stepsAround(quarantinedDurableRun.steps, 1).map(step => step.step_seq)).toEqual([1, 2]);
-    expect(stepsAround(quarantinedDurableRun.steps, 5).map(step => step.step_seq)).toEqual([4, 5]);
+    expect(stepsAround(quarantinedDurableRun.steps, 6).map(step => step.step_seq)).toEqual([5, 6]);
   });
 
   it('has no quarantine for a run that moves', () => {
@@ -315,6 +315,12 @@ describe('the timeline of a durable function', () => {
     const [code] = within(await screen.findByRole('list', { name: 'Timeline' })).getAllByRole('listitem');
     expect(code?.textContent).toMatch(/note, arrived .*: in the buffer/);
     expect(screen.getByText('signal in the buffer')).toBeTruthy();
+  });
+
+  it('names the value that a step published', async () => {
+    renderDetail(quarantinedDurableRun);
+    const [code] = within(await screen.findByRole('list', { name: 'Timeline' })).getAllByRole('listitem');
+    expect(code?.textContent).toMatch(/step 6 published stage at /);
   });
 
   it('opens the child run of a step', async () => {

@@ -274,7 +274,8 @@ impl DurableContext {
             now: db_now,
             outcome: command_step_outcome(&recorded)?,
         };
-        self.finish_recorded_call(tx, write, deadline).await?;
+        self.finish_recorded_call(tx, write, super::NoticesOfCall::CanBeOwed, deadline)
+            .await?;
         Ok(recorded)
     }
 }
@@ -571,7 +572,8 @@ impl DurableContext {
             now: db_now,
             outcome: task_cancel_step_outcome(&recorded)?,
         };
-        self.finish_recorded_call(tx, write, deadline).await?;
+        self.finish_recorded_call(tx, write, super::NoticesOfCall::CanBeOwed, deadline)
+            .await?;
         Ok(recorded)
     }
 
