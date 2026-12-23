@@ -15,10 +15,11 @@ import { useInView } from '@/hooks/use-in-view';
 import { formatMilliseconds } from '@/lib/format-duration';
 import { sinceStart } from '@/lib/load-chart';
 import { SNAPSHOT_REFRESH_MS } from '@/lib/refresh-timers';
+import { startLine } from '@/lib/started-with';
 import { instantMs } from '@/lib/time-text';
 import { cn } from '@/lib/utils';
 import { EXECUTIONS, modeSeats, seatUse, type ModeSeats } from '@/lib/worker-groups';
-import { healthMarks, memoryText, MODE_WORDS, stuckOf, wholeSeconds, type HealthMark } from '@/lib/worker-health';
+import { healthMarks, isLate, memoryText, MODE_WORDS, stuckOf, wholeSeconds, type HealthMark } from '@/lib/worker-health';
 import { getWorkerHistory } from '@/services/api';
 import type { ExecutionMode, Fleet, Worker } from '@/types/api';
 
@@ -40,11 +41,11 @@ export function WorkerName({ worker, isShort = false }: { worker: Worker; isShor
   );
 }
 
-export function LivenessDot({ worker }: { worker: Worker }): ReactNode {
+export function LivenessDot({ worker, late = false }: { worker: Worker; late?: boolean }): ReactNode {
   const { color, hint } = livenessLook(worker.liveness);
   return (
     <Hint text={hint} className="shrink-0">
-      <span className="block size-2 rounded-full" style={{ background: color }} role="img" aria-label={worker.liveness.kind} />
+      <span className="block size-2 rounded-full" style={{ background: late ? 'var(--error)' : color }} role="img" aria-label={worker.liveness.kind} />
     </Hint>
   );
 }
@@ -119,7 +120,9 @@ function Vitals({ worker, nowMs }: { worker: Worker; nowMs: number }): ReactNode
   const memory = memoryText(worker);
   return (
     <p className="flex flex-wrap gap-x-4 pl-5 text-xs text-muted-foreground tabular-nums">
-      <Hint text="The time since the last beat of the worker.">beat {wholeSeconds(nowMs - instantMs(worker.last_beat_at))} ago</Hint>
+      <Hint text="The time since the last beat of the worker." className={cn(isLate(worker, nowMs) && 'font-semibold text-error')}>
+        beat {wholeSeconds(nowMs - instantMs(worker.last_beat_at))} ago
+      </Hint>
       <span>up {formatMilliseconds(Math.max(nowMs - instantMs(worker.started_at), 0))}</span>
       {memory !== null && <Hint text="The resident memory of the worker process and its child processes.">{memory}</Hint>}
     </p>
@@ -140,7 +143,7 @@ export function WorkerCard({ worker, fleet, nowMs, lightOf }: WorkerItemProps): 
   return (
     <li className="content-surface flex flex-col gap-2 rounded-xl p-3.5" aria-label={`Worker ${worker.worker_id}`}>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-        <LivenessDot worker={worker} />
+        <LivenessDot worker={worker} late={isLate(worker, nowMs)} />
         <span className="text-sm">
           <WorkerName worker={worker} />
         </span>
@@ -165,6 +168,10 @@ export function WorkerCard({ worker, fleet, nowMs, lightOf }: WorkerItemProps): 
           <CardLoad worker={worker} />
         </div>
       )}
+      <p className="truncate border-t border-hairline pt-1.5 text-xs">
+        <span className="mr-2 text-muted-foreground">started with</span>
+        {startLine(worker.start)}
+      </p>
     </li>
   );
 }
@@ -194,10 +201,10 @@ export function WorkerLine({ worker, fleet, nowMs, lightOf }: WorkerItemProps): 
   return (
     <li className={cn(COMPACT_COLUMNS, 'min-h-6 border-t border-hairline text-xs')} aria-label={`Worker ${worker.worker_id}`}>
       <span className="flex items-center gap-1.5">
-        <LivenessDot worker={worker} />
+        <LivenessDot worker={worker} late={isLate(worker, nowMs)} />
         <WorkerName worker={worker} isShort />
       </span>
-      <span className="text-right font-mono text-11 text-muted-foreground tabular-nums">{wholeSeconds(nowMs - instantMs(worker.last_beat_at))}</span>
+      <span className={cn('text-right font-mono text-11 tabular-nums', isLate(worker, nowMs) ? 'font-semibold text-error' : 'text-muted-foreground')}>{wholeSeconds(nowMs - instantMs(worker.last_beat_at))}</span>
       <span className="text-right font-mono text-11 whitespace-nowrap text-muted-foreground tabular-nums">{memoryText(worker) ?? '–'}</span>
       {EXECUTIONS.map(execution => (
         <CompactMode key={execution} mode={modes.find(mode => mode.execution === execution)} light={lightOf(worker, execution)} />

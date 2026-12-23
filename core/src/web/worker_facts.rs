@@ -23,6 +23,7 @@ use crate::core::task::ExecutionMode;
 use crate::worker::worker_state as stored;
 
 use super::time_text::utc;
+use super::worker_configuration::WorkerStartView;
 
 /// Where a worker stands, from its row.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -189,6 +190,7 @@ pub(crate) struct WorkerFacts {
     #[serde(serialize_with = "utc")]
     pub last_beat_at: DateTime<Utc>,
     pub liveness: WorkerLiveness,
+    pub start: WorkerStartView,
     pub snapshot: Option<SnapshotFacts>,
 }
 
@@ -259,20 +261,21 @@ fn is_listed(liveness: WorkerLiveness, dead: DeadWorkers) -> bool {
 
 /// The JSON form of the operations read, by worker id. Pure.
 pub(crate) fn worker_facts_view(
-    read: &ops::WorkerFactsRead,
+    listed: &[ops::ListedWorker],
     dead: DeadWorkers,
     database_time: DateTime<Utc>,
     database_round_trip: Duration,
 ) -> WorkerFactsRead {
-    let mut workers: Vec<WorkerFacts> = read
-        .workers
+    let mut workers: Vec<WorkerFacts> = listed
         .iter()
-        .map(|entry| match entry {
+        .map(|worker| (&worker.entry, WorkerStartView::from(&worker.start)))
+        .map(|(entry, start)| match entry {
             ops::WorkerEntry::Reported(worker) => WorkerFacts {
                 worker_id: worker.worker_id,
                 started_at: worker.started_at,
                 last_beat_at: worker.last_beat_at,
                 liveness: worker.state.into(),
+                start,
                 snapshot: Some(snapshot_view(&worker.snapshot)),
             },
             ops::WorkerEntry::NotYetReported(worker) => WorkerFacts {
@@ -280,6 +283,7 @@ pub(crate) fn worker_facts_view(
                 started_at: worker.started_at,
                 last_beat_at: worker.last_beat_at,
                 liveness: worker.state.into(),
+                start,
                 snapshot: None,
             },
         })
@@ -296,6 +300,8 @@ pub(crate) fn worker_facts_view(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::broker::ops::worker_configuration::WorkerStart;
+    use crate::broker::registries::StartedConfiguration;
     use crate::core::python_text::pydantic_json_utc;
 
     const ROUND_TRIP: Duration = Duration::from_micros(800);
@@ -320,6 +326,18 @@ mod tests {
         );
     }
 
+    /// A worker that started with no profile.
+    fn listed(entry: ops::WorkerEntry) -> ops::ListedWorker {
+        ops::ListedWorker {
+            entry,
+            start: WorkerStart {
+                death_span: Duration::from_secs(185),
+                claim_lease: Duration::from_secs(60),
+                configuration: StartedConfiguration::NoProfile,
+            },
+        }
+    }
+
     fn unreported(worker_id: i32, state: ops::WorkerStateOfRow) -> ops::UnreportedWorker {
         let at = DateTime::from_timestamp(1_800_000_000, 0).expect("a time");
         ops::UnreportedWorker {
@@ -333,15 +351,14 @@ mod tests {
     #[test]
     fn a_worker_with_no_snapshot_lists_without_one_and_the_dead_follow_the_flag() {
         let at = DateTime::from_timestamp(1_800_000_000, 0).expect("a time");
-        let read = ops::WorkerFactsRead {
-            workers: vec![
-                ops::WorkerEntry::NotYetReported(unreported(
-                    2,
-                    ops::WorkerStateOfRow::DeclaredDead { dead_at: at },
-                )),
-                ops::WorkerEntry::NotYetReported(unreported(1, ops::WorkerStateOfRow::Live)),
-            ],
-        };
+        let read = [
+            ops::WorkerEntry::NotYetReported(unreported(
+                2,
+                ops::WorkerStateOfRow::DeclaredDead { dead_at: at },
+            )),
+            ops::WorkerEntry::NotYetReported(unreported(1, ops::WorkerStateOfRow::Live)),
+        ]
+        .map(listed);
         let left = worker_facts_view(&read, DeadWorkers::Left, at, ROUND_TRIP);
         assert_eq!(left.workers.len(), 1);
         assert_eq!(left.workers[0].worker_id, 1);
@@ -394,16 +411,15 @@ mod tests {
         }
     }
 
-    fn reported_read() -> ops::WorkerFactsRead {
-        ops::WorkerFactsRead {
-            workers: vec![ops::WorkerEntry::Reported(ops::WorkerFacts {
-                worker_id: 6,
-                state: ops::WorkerStateOfRow::Live,
-                started_at: at(0),
-                last_beat_at: at(8),
-                snapshot: snapshot(),
-            })],
-        }
+    fn reported_read() -> [ops::ListedWorker; 1] {
+        [ops::WorkerEntry::Reported(ops::WorkerFacts {
+            worker_id: 6,
+            state: ops::WorkerStateOfRow::Live,
+            started_at: at(0),
+            last_beat_at: at(8),
+            snapshot: snapshot(),
+        })]
+        .map(listed)
     }
 
     #[test]
@@ -445,7 +461,7 @@ mod tests {
     #[test]
     fn a_worker_without_a_profile_lists_a_null_profile() {
         let mut read = reported_read();
-        match &mut read.workers[0] {
+        match &mut read[0].entry {
             ops::WorkerEntry::Reported(worker) => worker.snapshot.profile = None,
             ops::WorkerEntry::NotYetReported(_) => panic!("the fixture reports a snapshot"),
         }

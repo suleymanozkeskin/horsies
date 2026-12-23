@@ -30,27 +30,33 @@ pub struct QueuePriority {
     pub priority: i16,
 }
 
-/// The registration facts of a worker.
+/// What a worker started with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkerStart {
     pub death_span: Duration,
     pub claim_lease: Duration,
     pub configuration: StartedConfiguration,
-    /// Every queue of the cluster, the first one claimed first.
+}
+
+/// A registered worker, and every queue of the cluster, the first one claimed
+/// first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RegisteredWorker {
+    pub start: WorkerStart,
     pub queues: Vec<QueuePriority>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WorkerStartRead {
-    Registered(Box<WorkerStart>),
+    Registered(Box<RegisteredWorker>),
     /// No worker has this id.
     NotRegistered,
 }
 
-static READ_WORKER_START: TypedStatement = TypedStatement::new(
-    "ops_read_worker_start",
-    "SELECT \
-         (extract(epoch FROM w.death_span) * 1000000)::bigint AS death_span, \
+/// The columns that [`start_of`] reads, of the row `w` of `horsies_workers`.
+macro_rules! worker_start_columns {
+    () => {
+        "(extract(epoch FROM w.death_span) * 1000000)::bigint AS death_span, \
          (extract(epoch FROM w.claim_lease) * 1000000)::bigint AS claim_lease, \
          (extract(epoch FROM w.beat_interval) * 1000000)::bigint AS beat_interval, \
          (extract(epoch FROM w.self_stop_after) * 1000000)::bigint AS self_stop_after, \
@@ -64,10 +70,21 @@ static READ_WORKER_START: TypedStatement = TypedStatement::new(
          w.shared_async_children, w.shared_async_seats, w.shared_async_connections, \
          w.shared_async_replaced_after_tasks, w.shared_async_replaced_above_bytes, \
          w.shared_thread_children, w.shared_thread_seats, w.shared_thread_connections, \
-         w.shared_thread_replaced_after_tasks, w.shared_thread_replaced_above_bytes, \
+         w.shared_thread_replaced_after_tasks, w.shared_thread_replaced_above_bytes"
+    };
+}
+pub(super) use worker_start_columns;
+
+static READ_WORKER_START: TypedStatement = TypedStatement::new(
+    "ops_read_worker_start",
+    concat!(
+        "SELECT ",
+        worker_start_columns!(),
+        ", \
          ARRAY(SELECT q.name FROM horsies.horsies_queues q ORDER BY q.priority, q.name) AS queue_names, \
          ARRAY(SELECT q.priority FROM horsies.horsies_queues q ORDER BY q.priority, q.name) AS queue_priorities \
-     FROM horsies.horsies_workers w WHERE w.worker_id = $1::integer",
+     FROM horsies.horsies_workers w WHERE w.worker_id = $1::integer"
+    ),
     &[ParameterType::Int4],
 );
 
@@ -116,42 +133,44 @@ pub async fn read_worker_start(
     let bound = READ_WORKER_START.bind().value(&worker_id).finish();
     let rows = query_on(&mut conn, log, &bound, deadline).await?;
     match rows.first() {
-        Some(row) => Ok(WorkerStartRead::Registered(Box::new(start_of(row)?))),
+        Some(row) => Ok(WorkerStartRead::Registered(Box::new(registered_of(row)?))),
         None => Ok(WorkerStartRead::NotRegistered),
     }
 }
 
-fn broken(reason: String) -> RowDecodeError {
+fn broken(statement: &TypedStatement, reason: String) -> RowDecodeError {
     RowDecodeError::Shape {
-        statement: READ_WORKER_START.name(),
+        statement: statement.name(),
         reason,
     }
 }
 
-fn time_of(row: &Row, name: &'static str) -> Result<Duration, RowDecodeError> {
-    let micros: i64 = column(row, &READ_WORKER_START, name)?;
+fn time_of(
+    row: &Row,
+    statement: &TypedStatement,
+    name: &'static str,
+) -> Result<Duration, RowDecodeError> {
+    let micros: i64 = column(row, statement, name)?;
     u64::try_from(micros)
         .map(Duration::from_micros)
-        .map_err(|_| broken(format!("{name} is {micros} microseconds")))
+        .map_err(|_| broken(statement, format!("{name} is {micros} microseconds")))
 }
 
-fn number_of(row: &Row, name: &'static str) -> Result<u32, RowDecodeError> {
-    let number: i32 = column(row, &READ_WORKER_START, name)?;
-    u32::try_from(number).map_err(|_| broken(format!("{name} is {number}")))
+fn number_of(
+    row: &Row,
+    statement: &TypedStatement,
+    name: &'static str,
+) -> Result<u32, RowDecodeError> {
+    let number: i32 = column(row, statement, name)?;
+    u32::try_from(number).map_err(|_| broken(statement, format!("{name} is {number}")))
 }
 
-fn start_of(row: &Row) -> Result<WorkerStart, RowDecodeError> {
-    let names: Vec<String> = column(row, &READ_WORKER_START, "queue_names")?;
-    let priorities: Vec<i16> = column(row, &READ_WORKER_START, "queue_priorities")?;
-    let beat: Option<i64> = column(row, &READ_WORKER_START, "beat_interval")?;
-    Ok(WorkerStart {
-        death_span: time_of(row, "death_span")?,
-        claim_lease: time_of(row, "claim_lease")?,
-        // The CHECK of the table sets the columns of the configuration together.
-        configuration: match beat {
-            None => StartedConfiguration::NoProfile,
-            Some(_) => StartedConfiguration::OfProfile(Box::new(configuration_of(row)?)),
-        },
+fn registered_of(row: &Row) -> Result<RegisteredWorker, RowDecodeError> {
+    let statement = &READ_WORKER_START;
+    let names: Vec<String> = column(row, statement, "queue_names")?;
+    let priorities: Vec<i16> = column(row, statement, "queue_priorities")?;
+    Ok(RegisteredWorker {
+        start: start_of(row, statement)?,
         queues: names
             .into_iter()
             .zip(priorities)
@@ -160,51 +179,81 @@ fn start_of(row: &Row) -> Result<WorkerStart, RowDecodeError> {
     })
 }
 
-fn configuration_of(row: &Row) -> Result<WorkerConfiguration, RowDecodeError> {
-    Ok(WorkerConfiguration {
-        beat_interval: time_of(row, "beat_interval")?,
-        self_stop_after: time_of(row, "self_stop_after")?,
-        drain_timeout: time_of(row, "drain_timeout")?,
-        claims_past_seats: number_of(row, "claims_past_seats")?,
-        connections: number_of(row, "connections")?,
-        isolated: mode_of(row, &ISOLATED)?,
-        shared_async: mode_of(row, &SHARED_ASYNC)?,
-        shared_thread: mode_of(row, &SHARED_THREAD)?,
-        turns: turns_of(row)?,
+/// What the worker of `row` started with. `statement` reads the columns of
+/// [`worker_start_columns`].
+pub(super) fn start_of(
+    row: &Row,
+    statement: &TypedStatement,
+) -> Result<WorkerStart, RowDecodeError> {
+    let beat: Option<i64> = column(row, statement, "beat_interval")?;
+    Ok(WorkerStart {
+        death_span: time_of(row, statement, "death_span")?,
+        claim_lease: time_of(row, statement, "claim_lease")?,
+        // The CHECK of the table sets the columns of the configuration together.
+        configuration: match beat {
+            None => StartedConfiguration::NoProfile,
+            Some(_) => StartedConfiguration::OfProfile(Box::new(configuration_of(row, statement)?)),
+        },
     })
 }
 
-fn turns_of(row: &Row) -> Result<TurnsConfiguration, RowDecodeError> {
-    let crash_limit: Option<i16> = column(row, &READ_WORKER_START, "turn_crash_limit")?;
+fn configuration_of(
+    row: &Row,
+    statement: &TypedStatement,
+) -> Result<WorkerConfiguration, RowDecodeError> {
+    Ok(WorkerConfiguration {
+        beat_interval: time_of(row, statement, "beat_interval")?,
+        self_stop_after: time_of(row, statement, "self_stop_after")?,
+        drain_timeout: time_of(row, statement, "drain_timeout")?,
+        claims_past_seats: number_of(row, statement, "claims_past_seats")?,
+        connections: number_of(row, statement, "connections")?,
+        isolated: mode_of(row, statement, &ISOLATED)?,
+        shared_async: mode_of(row, statement, &SHARED_ASYNC)?,
+        shared_thread: mode_of(row, statement, &SHARED_THREAD)?,
+        turns: turns_of(row, statement)?,
+    })
+}
+
+fn turns_of(row: &Row, statement: &TypedStatement) -> Result<TurnsConfiguration, RowDecodeError> {
+    let crash_limit: Option<i16> = column(row, statement, "turn_crash_limit")?;
     let Some(crash_limit) = crash_limit else {
         return Ok(TurnsConfiguration::NoWorkflows);
     };
     Ok(TurnsConfiguration::Turns(TurnConfiguration {
-        linger: time_of(row, "turn_linger")?,
-        time_slice: time_of(row, "turn_time_slice")?,
-        time_limit: time_of(row, "turn_time_limit")?,
+        linger: time_of(row, statement, "turn_linger")?,
+        time_slice: time_of(row, statement, "turn_time_slice")?,
+        time_limit: time_of(row, statement, "turn_time_limit")?,
         crash_limit,
     }))
 }
 
-fn mode_of(row: &Row, names: &ModeColumns) -> Result<ModeConfiguration, RowDecodeError> {
-    let children: Option<i32> = column(row, &READ_WORKER_START, names.children)?;
+fn mode_of(
+    row: &Row,
+    statement: &TypedStatement,
+    names: &ModeColumns,
+) -> Result<ModeConfiguration, RowDecodeError> {
+    let children: Option<i32> = column(row, statement, names.children)?;
     if children.is_none() {
         return Ok(ModeConfiguration::NoChildren);
     }
-    let tasks: Option<i32> = column(row, &READ_WORKER_START, names.replaced_after_tasks)?;
-    let bytes: Option<i64> = column(row, &READ_WORKER_START, names.replaced_above_bytes)?;
+    let tasks: Option<i32> = column(row, statement, names.replaced_after_tasks)?;
+    let bytes: Option<i64> = column(row, statement, names.replaced_above_bytes)?;
     Ok(ModeConfiguration::Children(ChildrenConfiguration {
-        children: number_of(row, names.children)?,
-        seats_per_child: number_of(row, names.seats)?,
-        connections_per_child: number_of(row, names.connections)?,
+        children: number_of(row, statement, names.children)?,
+        seats_per_child: number_of(row, statement, names.seats)?,
+        connections_per_child: number_of(row, statement, names.connections)?,
         replaced_after: match tasks {
             None => TaskLimitSetting::NoTaskLimit {},
             Some(tasks) => TaskLimitSetting::TaskLimit {
                 tasks: u32::try_from(tasks)
                     .ok()
                     .and_then(|tasks| TaskCount::try_from(tasks).ok())
-                    .ok_or_else(|| broken(format!("{} is {tasks}", names.replaced_after_tasks)))?,
+                    .ok_or_else(|| {
+                        broken(
+                            statement,
+                            format!("{} is {tasks}", names.replaced_after_tasks),
+                        )
+                    })?,
             },
         },
         replaced_above: match bytes {
@@ -213,7 +262,12 @@ fn mode_of(row: &Row, names: &ModeColumns) -> Result<ModeConfiguration, RowDecod
                 bytes: u64::try_from(bytes)
                     .ok()
                     .and_then(|bytes| MemoryBytes::try_from(bytes).ok())
-                    .ok_or_else(|| broken(format!("{} is {bytes}", names.replaced_above_bytes)))?,
+                    .ok_or_else(|| {
+                        broken(
+                            statement,
+                            format!("{} is {bytes}", names.replaced_above_bytes),
+                        )
+                    })?,
             },
         },
     }))
