@@ -332,7 +332,7 @@ macro_rules! async_program {
                         Audit::call(AuditIn {
                             expense_id: value.expense_id,
                         }),
-                        AllOf::new().ended(&manager).ended(&finance),
+                        AllOf::new().completed(&manager).ended(&finance),
                     );
                     g.end(
                         &paid,

@@ -21,7 +21,7 @@ use horsies_core::check::{
     DeclaredTargetRetention, DeclaredTask, DeclaredTaskPlacement, DeclaredTaskRetry,
     DeclaredVersionBody, DeclaredWorkflow, DeclaredWorkflowVersion, DefinitionSite,
     DurableBodyScan, GRAPH_CHECK_INPUT_MAXIMUM, NoSourceCause, ProblemLocation,
-    RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall,
+    RecordUnionDeclaration, RetryCodeDeclaration, ScannedCall, SourceLocation,
 };
 use horsies_core::definitions::{
     DeclaredDatabaseStepOptions, DeclaredMaxDelay, DeclaredMicroseconds, DeclaredRetry,
@@ -627,12 +627,13 @@ fn is_listed(registry: &Registry, target: &WaitTarget) -> bool {
 /// The step targets of a durable function: the listed tasks and children that its body names at a call site
 /// (`#[horsies::workflow]` writes them) and its `waits_on`. A named target that the definitions do not list is left
 /// out: the scan of the body holds its call, and the core refuses it there (`STEP_CALL_NOT_IN_DEFINITIONS`). An
-/// unnameable call never expands to every definition in the build; `wait_targets_not_declared_problem` refuses it when
-/// `waits_on` is empty.
+/// unnameable call never expands to every definition in the build; `wait_target_problems` refuses it when `waits_on` is
+/// empty.
 fn durable_step_targets(entry: &WorkflowEntry, registry: &Registry) -> Vec<WaitTarget> {
     let mut targets: Vec<WaitTarget> = Vec::new();
     let named = entry
-        .body_targets()
+        .scanned_targets()
+        .named
         .iter()
         .copied()
         .map(wait_target_of)
@@ -656,36 +657,137 @@ fn listed_sent_targets(spec: &DurableFunctionSpecData, registry: &Registry) -> V
     targets
 }
 
-/// `WAIT_TARGETS_NOT_DECLARED` for a durable function whose body has an unnameable step or child call, a cut-short
-/// scan, or passes its context on, without declaring any target in `waits_on`.
+/// The word for the scanned function of a workflow version: the body of a durable function, or the builder of a graph.
+fn scanned_function(entry: &WorkflowEntry) -> &'static str {
+    match &entry.kind {
+        WorkflowKindEntry::Durable { .. } => "body",
+        WorkflowKindEntry::Graph { .. } => "builder",
+    }
+}
+
+/// The subject of a problem about the workflow version `entry`.
+fn version_subject(entry: &WorkflowEntry) -> CheckSubject {
+    CheckSubject::WorkflowVersion {
+        name: entry.name.to_owned(),
+        version: declared_version(entry.version),
+    }
+}
+
+/// The problems of the step, child and node targets that the scan of `entry` cannot name: `WAIT_TARGETS_NOT_DECLARED`,
+/// one time, when `waits_on` is empty, and `WAIT_TARGET_NOT_NAMED` for each place beside a `waits_on`. Pure.
+fn wait_target_problems(entry: &WorkflowEntry) -> Vec<ClientCheckProblem> {
+    match entry.waits_on().is_empty() {
+        true => wait_targets_not_declared_problem(entry)
+            .into_iter()
+            .collect(),
+        false => unnamed_target_findings(entry),
+    }
+}
+
+/// `WAIT_TARGETS_NOT_DECLARED` for a version whose body or builder has a call that names no target, a cut-short scan, or
+/// passes its context or its builder on, without declaring any target in `waits_on`.
 fn wait_targets_not_declared_problem(entry: &WorkflowEntry) -> Option<ClientCheckProblem> {
     use crate::definitions::UnnamedTargets;
-    let (unnamed_tasks, unnamed_children) = entry.body_unnamed();
-    let has_unnamed =
-        unnamed_tasks == UnnamedTargets::Some || unnamed_children == UnnamedTargets::Some;
-    if !has_unnamed || !entry.waits_on().is_empty() {
-        return None;
-    }
-    let kind = match (
-        unnamed_tasks == UnnamedTargets::Some,
-        unnamed_children == UnnamedTargets::Some,
-    ) {
-        (true, true) => "task or child",
-        (true, false) => "task",
-        (false, true) => "child",
-        (false, false) => unreachable!("checked has_unnamed above"),
+    let targets = entry.scanned_targets();
+    let kind = match (targets.unnamed_tasks, targets.unnamed_children) {
+        (UnnamedTargets::Some, UnnamedTargets::Some) => "task or child",
+        (UnnamedTargets::Some, UnnamedTargets::None) => "task",
+        (UnnamedTargets::None, UnnamedTargets::Some) => "child",
+        (UnnamedTargets::None, UnnamedTargets::None) => return None,
     };
-    Some(ClientCheckProblem::new(
-        ClientCheckCode::WaitTargetsNotDeclared,
-        CheckSubject::WorkflowVersion {
-            name: entry.name.to_owned(),
-            version: declared_version(entry.version),
-        },
-        &format!(
-            "the body has unresolved {kind} targets and declares no waits_on; \
-             name every target directly at its call site or declare the possible targets in waits_on"
-        ),
-    ).with_location(entry.site.location()))
+    let detail = format!(
+        "the {} has unresolved {kind} targets and declares no waits_on; \
+         name every target directly at its call site or declare the possible targets in waits_on",
+        scanned_function(entry)
+    );
+    let code = ClientCheckCode::WaitTargetsNotDeclared;
+    Some(
+        ClientCheckProblem::new(code, version_subject(entry), &detail)
+            .with_location(entry.site.location()),
+    )
+}
+
+/// The location of `place` in the source file of the impl of `entry`, or the site of the definition when the attribute could
+/// not give the place. Pure.
+fn location_in_impl(
+    entry: &WorkflowEntry,
+    place: crate::definitions::PlaceInFile,
+) -> ProblemLocation {
+    let site = &entry.site;
+    site.source()
+        .and_then(|source| SourceLocation::new(source.file(), place.line, place.column).ok())
+        .map_or_else(|| site.location(), ProblemLocation::AtSource)
+}
+
+/// `WAIT_TARGET_NOT_NAMED` for each call of the body or of the builder that names no target, and for each place that gives
+/// the context or the builder to other code: the check cannot compare these with `waits_on`. A scan that stopped at its
+/// bound has its own finding (`BODY_SCAN_BOUND_REACHED`).
+fn unnamed_target_findings(entry: &WorkflowEntry) -> Vec<ClientCheckProblem> {
+    use crate::definitions::{CalledKind, PlaceInFile};
+    let function = scanned_function(entry);
+    let targets = entry.scanned_targets();
+    let finding = |place: PlaceInFile, detail: String| {
+        let code = ClientCheckCode::WaitTargetNotNamed;
+        ClientCheckProblem::new(code, version_subject(entry), &detail)
+            .with_location(location_in_impl(entry, place))
+    };
+    let calls = targets.unnamed_calls.iter().map(|call| {
+        let word = match call.called {
+            CalledKind::Task => "task",
+            CalledKind::Workflow => "workflow",
+        };
+        let detail = format!(
+            "the {function} calls `{}` with an argument that names no {word}; waits_on must list each {word} that \
+             this call can have, or the run is quarantined",
+            call.method
+        );
+        finding(call.place, detail)
+    });
+    let passed_on = targets.passed_on.iter().map(|place| {
+        let parameter = match &entry.kind {
+            WorkflowKindEntry::Durable { .. } => "context",
+            WorkflowKindEntry::Graph { .. } => "builder object",
+        };
+        let detail = format!(
+            "the {function} gives its {parameter} to code that the check does not read; waits_on must list each task \
+             and workflow that this code can call, or the run is quarantined"
+        );
+        finding(*place, detail)
+    });
+    calls.chain(passed_on).collect()
+}
+
+/// `STOP_REQUEST_NOT_READ` for each isolated task that leaves a stop request to its body
+/// (`OnStopRequest::LeaveToBody`), and whose body never asks for it: horsies does not kill such a body after a cancel. A
+/// shared task with this choice is the core's (`ON_STOP_REQUEST_ON_SHARED_TASK`). Pure.
+fn unread_stop_request_problems(registry: &Registry) -> Vec<ClientCheckProblem> {
+    use crate::definitions::StopRequestUse;
+    let left_to_the_body = registry.tasks.iter().filter(|entry| {
+        let execution = &entry.spec.execution;
+        matches!(execution.kind, ExecutionKind::Isolated)
+            && matches!(execution.on_stop_request, OnStopRequest::LeaveToBody)
+    });
+    left_to_the_body
+        .filter_map(|entry| {
+            let detail = match entry.stop_request {
+                StopRequestUse::Read => return None,
+                StopRequestUse::AttemptPassedOn => {
+                    "the task leaves a stop request to its body, and the check finds no call of `stop_request`; the body \
+                     gives its attempt to code that the check does not read, so make sure that this code asks for the \
+                     stop request"
+                }
+                StopRequestUse::NotRead => {
+                    "the task leaves a stop request to its body, and the body never calls `stop_request` of its \
+                     attempt: after a cancel the body runs to its end"
+                }
+            };
+            let subject = CheckSubject::Task {
+                name: entry.name.to_owned(),
+            };
+            let code = ClientCheckCode::StopRequestNotRead;
+            Some(ClientCheckProblem::new(code, subject, detail).with_location(entry.site.location()))
+        })
+        .collect()
 }
 
 /// `PATCH_NOT_DECLARED` for each patch that the body of a durable function reads and its spec does not list
@@ -732,7 +834,8 @@ fn body_scan_of(
         }
     }
     let step_calls = entry
-        .body_targets()
+        .scanned_targets()
+        .named
         .iter()
         .copied()
         .map(wait_target_of)
@@ -872,6 +975,19 @@ fn merge_workflow(
     }
 }
 
+/// The task and workflow targets of the nodes of `blueprint`, in the order of the nodes. Pure.
+fn node_targets(
+    blueprint: &horsies_core::host::GraphBlueprint,
+) -> impl Iterator<Item = WaitTarget> {
+    blueprint.nodes.iter().filter_map(|node| match &node.kind {
+        GraphNodeKind::Task(task_node) => Some(WaitTarget::Task(task_node.task_name.clone())),
+        GraphNodeKind::ChildWorkflow(child_node) => {
+            Some(WaitTarget::Workflow(child_node.workflow_name.clone()))
+        }
+        GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => None,
+    })
+}
+
 /// The listed task and workflow targets of the nodes of `blueprint`, added to `targets` once each. A target that the
 /// definitions do not list is left out: the core refuses it at its node (`NODE_DEFINITION_NOT_IN_DEFINITIONS`).
 fn push_node_targets(
@@ -879,17 +995,36 @@ fn push_node_targets(
     blueprint: &horsies_core::host::GraphBlueprint,
     registry: &Registry,
 ) {
-    for node in &blueprint.nodes {
-        let target = match &node.kind {
-            GraphNodeKind::Task(task_node) => WaitTarget::Task(task_node.task_name.clone()),
-            GraphNodeKind::ChildWorkflow(child_node) => {
-                WaitTarget::Workflow(child_node.workflow_name.clone())
-            }
-            GraphNodeKind::Sleep(_) | GraphNodeKind::SignalWait(_) | GraphNodeKind::Join => {
-                continue;
-            }
-        };
+    for target in node_targets(blueprint) {
         if is_listed(registry, &target) {
+            push_unique_wait_target(targets, target);
+        }
+    }
+}
+
+/// The targets that the scan of the graph builder of `entry` names, on whatever branch their node is, added to `targets`
+/// once each. A target that the definitions do not list is added too, so the core refuses it
+/// (`DEFINITION_REFERENCED_NOT_LISTED`), except when a node of a checked graph has it: the core refuses that node.
+fn push_scanned_node_targets(
+    targets: &mut Vec<WaitTarget>,
+    entry: &WorkflowEntry,
+    out: &WorkflowOutputs<'_>,
+) {
+    let version = declared_version(entry.version);
+    let is_in_a_checked_graph = |target: &WaitTarget| {
+        out.blueprints
+            .iter()
+            .filter(|built| built.workflow_name == entry.name && built.version == version)
+            .any(|built| match &built.answer {
+                BuilderAnswer::Graph(blueprint) => {
+                    node_targets(blueprint).any(|node| &node == target)
+                }
+                BuilderAnswer::DataTooLong { .. } => false,
+            })
+    };
+    let named = entry.scanned_targets().named.iter().copied();
+    for target in named.map(wait_target_of) {
+        if is_listed(out.registry, &target) || !is_in_a_checked_graph(&target) {
             push_unique_wait_target(targets, target);
         }
     }
@@ -1067,6 +1202,7 @@ fn version_body(
         register_workflow_value_types(out.value_types, key, entry);
     }
     out.client_problems.extend(body_scan_bound_problem(entry));
+    out.client_problems.extend(wait_target_problems(entry));
     match &entry.kind {
         WorkflowKindEntry::Durable {
             blocking,
@@ -1096,8 +1232,6 @@ fn version_body(
                     .collect(),
                 sent_definitions: listed_sent_targets(spec, out.registry),
             };
-            out.client_problems
-                .extend(wait_targets_not_declared_problem(entry));
             out.client_problems
                 .extend(patch_not_declared_problems(entry, spec));
             out.body_scans.push(body_scan_of(entry, spec, body_kind));
@@ -1141,6 +1275,7 @@ fn version_body(
                     .workflow_code
                     .register_graph(key, builder(Arc::clone(out.specs)));
             }
+            push_scanned_node_targets(&mut step_targets, entry, out);
             for target in entry.waits_on().iter().copied().map(wait_target_of) {
                 push_unique_wait_target(&mut step_targets, target);
             }
@@ -1722,6 +1857,7 @@ pub(crate) fn compile(
     let mut client_problems: Vec<ClientCheckProblem> =
         panic_strategy_problems(registry, panic_strategy);
     client_problems.extend(run_limit_key_problems(registry));
+    client_problems.extend(unread_stop_request_problems(registry));
     let mut run_limits: Vec<DeclaredRunLimit> = Vec::new();
     let mut value_types: ValueTypes = BTreeMap::new();
 

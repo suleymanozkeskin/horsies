@@ -307,6 +307,8 @@ macro_rules! async_program {
                             invoice_id: "check".to_owned(),
                         },
                     )
+                    // The builder object goes to the closure that makes the four line nodes.
+                    .waits_on(ChainStep::definition())
                 }
 
                 fn build(g: &mut GraphBuilder, value: InvoiceIn) -> GraphEnd<ReviewReport> {
