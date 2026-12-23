@@ -215,9 +215,9 @@ fn open_run(run: LimitedRun, event: LimitEvent) -> Row {
         // The signal waits in the buffer. A run at its limit keeps its place in line.
         LimitEvent::Signal => match run.standing {
             Standing::Active
-            | Standing::Paused
+            | Standing::Paused(_)
             | Standing::Quarantined
-            | Standing::QuarantinedWhilePaused => gives(LimitAnswer::SignalBuffered, run),
+            | Standing::QuarantinedWhilePaused(_) => gives(LimitAnswer::SignalBuffered, run),
             Standing::Ending(_) | Standing::QuarantinedWhileEnding(_) => {
                 gives(LimitAnswer::SignalRunEnding, run)
             }
@@ -289,9 +289,9 @@ impl LimitedRun {
             }
             .past_its_limit(),
             Standing::Active
-            | Standing::Paused
+            | Standing::Paused(_)
             | Standing::Quarantined
-            | Standing::QuarantinedWhilePaused
+            | Standing::QuarantinedWhilePaused(_)
             | Standing::QuarantinedWhileEnding(_) => Self { standing, ..self },
         }
     }
@@ -311,9 +311,9 @@ impl LimitedRun {
                 }
             }
             Standing::Active
-            | Standing::Paused
+            | Standing::Paused(_)
             | Standing::Quarantined
-            | Standing::QuarantinedWhilePaused => told.past_its_limit(),
+            | Standing::QuarantinedWhilePaused(_) => told.past_its_limit(),
         }
     }
 }

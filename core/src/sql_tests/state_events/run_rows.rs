@@ -18,13 +18,13 @@ use super::run_table::{
     Body, Entry, OpenRun, OwnStep, RunState, StepAttempt, TimedEnd, Timer, Told,
 };
 use super::run_world::{end_of, ends_as_of, RunWorld};
-use super::standing::{Ending, RunningSteps, Standing};
+use super::standing::{Ending, PausedBy, RunningSteps, Standing};
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
 
 /// The run, its entry, its one open step and what that step waits for. The
 /// body of the walk makes one call at a time, so at most one step is open.
 const READ_RUN: &str = "\
-SELECT r.state, r.intended_end, r.ending_task_policy, \
+SELECT r.state, r.pause_reason, r.intended_end, r.ending_task_policy, \
        r.deadline <= horsies.horsies_now() AS deadline_has_passed, \
        r.end_window_ends_at <= horsies.horsies_now() AS end_window_has_closed, \
        r.wake_up_state = 2 AS wake_up_runs, \
@@ -104,11 +104,15 @@ impl RunWorld {
             | WorkflowRunState::Cancelled
             | WorkflowRunState::Expired => end_of(state).map(RunState::Ended),
             WorkflowRunState::Active => open(row, Standing::Active, timer_of(row)?),
-            WorkflowRunState::Paused => open(row, Standing::Paused, timer_of(row)?),
-            WorkflowRunState::Quarantined => open(row, Standing::Quarantined, timer_of(row)?),
-            WorkflowRunState::QuarantinedWhilePaused => {
-                open(row, Standing::QuarantinedWhilePaused, timer_of(row)?)
+            WorkflowRunState::Paused => {
+                open(row, Standing::Paused(paused_by(row)?), timer_of(row)?)
             }
+            WorkflowRunState::Quarantined => open(row, Standing::Quarantined, timer_of(row)?),
+            WorkflowRunState::QuarantinedWhilePaused => open(
+                row,
+                Standing::QuarantinedWhilePaused(paused_by(row)?),
+                timer_of(row)?,
+            ),
             // The times stay in the row of an ending run, and end nothing any more.
             WorkflowRunState::Ending => open(row, Standing::Ending(ending_of(row)?), Timer::NotSet),
             WorkflowRunState::QuarantinedWhileEnding => open(
@@ -228,6 +232,17 @@ pub(super) fn run_state_of(code: i16) -> Result<WorkflowRunState, String> {
     WorkflowRunState::from_db_code(code).ok_or_else(|| format!("the state code {code}"))
 }
 
+/// Who paused a paused run (`pause_reason`): 1 and 2 are a command on the run, 3 is
+/// the pause of its parent.
+pub(super) fn paused_by(row: &Row) -> Result<PausedBy, String> {
+    let reason: Option<i16> = row.get("pause_reason");
+    match reason {
+        Some(1 | 2) => Ok(PausedBy::Itself),
+        Some(3) => Ok(PausedBy::Parent),
+        reason => Err(format!("a paused run with the pause reason {reason:?}")),
+    }
+}
+
 fn open(row: &Row, standing: Standing, timer: Timer) -> Result<RunState, String> {
     Ok(RunState::Open(OpenRun {
         standing,
@@ -245,9 +260,9 @@ fn told_of(row: &Row, standing: Standing) -> Result<Told, String> {
     let to_change: Option<i16> = row.get("told_to_change");
     let ending = match standing {
         Standing::Active
-        | Standing::Paused
+        | Standing::Paused(_)
         | Standing::Quarantined
-        | Standing::QuarantinedWhilePaused => None,
+        | Standing::QuarantinedWhilePaused(_) => None,
         Standing::Ending(ending) | Standing::QuarantinedWhileEnding(ending) => Some(ending),
     };
     match (ending, to_cancel, to_change) {
