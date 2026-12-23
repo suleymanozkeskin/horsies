@@ -14,6 +14,7 @@ import {
   segmentSegments,
   WorkflowDetailBody,
 } from '@/components/views/workflow-detail';
+import { formatTime } from '@/lib/format-duration';
 import { instantMs } from '@/lib/time-text';
 import { renderWithQueries, stubServer } from '@/test/render';
 import { actingMeta, commandAnswer, failedRun, quarantinedDurableRun, waitingGraphRun } from '@/test/server-views';
@@ -61,7 +62,7 @@ describe('the key and the deadline of a run', () => {
 
   it('shows the deadline of the run', () => {
     renderDetail(quarantinedDurableRun);
-    expect(factText('deadline')).toBe(new Date(quarantinedDurableRun.run.deadline).toLocaleString());
+    expect(factText('deadline')).toBe(formatTime(quarantinedDurableRun.run.deadline));
   });
 });
 

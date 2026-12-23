@@ -316,7 +316,7 @@ function Rows({
             <LogAxis narrow={selected !== null} domain={domain} what="How long a run waited and how long its latest attempt ran." />
           </TableHead>
           <TableHead className={selected === null ? 'w-56' : 'w-48'}>error</TableHead>
-          <SortHead label="worker" hint="Sort by the worker." by="WORKER" width={selected === null ? 'w-20' : 'hidden'} {...head} />
+          <SortHead label="worker" hint="Sort by the worker." by="WORKER" width={cn('w-20', selected !== null && 'max-[1700px]:hidden')} {...head} />
           <SortHead label="sent" hint="Sort by the time of sending." by="SENT_AT" width="w-20" {...head} />
         </TableRow>
       </TableHeader>
@@ -360,7 +360,7 @@ function Rows({
                 <ErrorCode code={entry.error_code} family={families.get(entry.error_code) ?? 'OTHER'} />
               )}
             </TableCell>
-            <TableCell className={cn('text-muted-foreground tabular-nums', selected !== null && 'hidden')}>{entry.worker_id}</TableCell>
+            <TableCell className={cn('text-muted-foreground tabular-nums', selected !== null && 'max-[1700px]:hidden')}>{entry.worker_id}</TableCell>
             <TableCell className="text-muted-foreground tabular-nums" title={formatTime(entry.sent_at)}>
               {formatRelative(entry.sent_at)}
             </TableCell>
