@@ -65,9 +65,9 @@ const TICK: Duration = Duration::from_millis(50);
 const SHORT_TIMEOUT: Duration = Duration::from_secs(1);
 /// The timeout of the other tasks.
 const LONG_TIMEOUT: Duration = Duration::from_secs(60);
-/// The timeout of the inline steps that only the cancel of their run stops: `check` wants it below the time limit of a
-/// wake-up.
-const LONG_STEP_TIMEOUT: Duration = Duration::from_secs(50);
+/// The timeout of the inline steps that the cancel of their run or the time limit of their wake-up stops. `check` wants it
+/// below that limit, and it is above the time that the own code of a body before the step leaves.
+const LONG_STEP_TIMEOUT: Duration = Duration::from_secs(WAKE_UP_TIME_LIMIT.as_secs() - 1);
 /// The time between the stop request of a body and its cancel.
 const GRACE: Duration = Duration::from_secs(3);
 /// How long a body goes on after its stop request or its cancel.
@@ -591,6 +591,13 @@ impl Lines {
         }
     }
 
+    /// Goes on until the file `mark` is there.
+    async fn go_on_until(&mut self, mark: &Path) {
+        while !mark.exists() {
+            self.go_on_for(TICK).await;
+        }
+    }
+
     /// Goes on for `time` on this thread.
     fn block_for(&mut self, time: Duration) {
         let started = Instant::now();
@@ -677,6 +684,11 @@ struct Job {
     lines: String,
 }
 
+/// The file that says that the cancel of the run whose lines are in `lines` is accepted.
+fn mark_of_the_cancel(lines: &Path) -> PathBuf {
+    lines.with_extension("cancelled")
+}
+
 /// A second attempt after each end that a case names. The policy allows one more, which no case reaches: the last
 /// attempt of an isolated task takes a new child process, and the one that ends for it can be the child of another
 /// case.
@@ -689,6 +701,7 @@ fn second_attempt() -> Retry<NoError> {
             BuiltInCode::TaskStuck,
             BuiltInCode::TaskBlockedEventLoop,
             BuiltInCode::AttemptCrashedItsChildProcess,
+            BuiltInCode::InlineStepStoppedByWakeUpTimeLimit,
         ])
 }
 
@@ -1132,12 +1145,6 @@ async fn lines_until_the_step(job: &Job) -> Lines {
     lines
 }
 
-/// The timeout of an inline step that can still run at the time limit of its wake-up: below that limit, as the check
-/// asks, and above the time that the own code before the step leaves.
-fn timeout_below_the_limit() -> Duration {
-    WAKE_UP_TIME_LIMIT.saturating_sub(Duration::from_secs(1))
-}
-
 /// An inline step whose first attempt waits until something stops it, in the case whose body goes on.
 struct WaitsForTheLimit;
 
@@ -1148,7 +1155,7 @@ impl Task for WaitsForTheLimit {
     type Output = String;
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Shared, timeout_below_the_limit()).retry(Retry::none())
+        TaskSpec::new(Execution::Shared, LONG_STEP_TIMEOUT).retry(Retry::none())
     }
     async fn run(attempt: Attempt, does: Does) -> Result<String, AttemptStop<NoError>> {
         if attempt.number() == 1 && does == Does::GoesOnForATime {
@@ -1222,6 +1229,9 @@ impl DurableFunction for WaitsForAStep {
 
 /// Has calls in turns with its own code. The drain of its worker and the cancel of its run stop it at its next call. A
 /// later body makes the same calls with no pause, so a call that failed at the stop fails the run.
+///
+/// The first body makes no call before the cancel is accepted. A cancel that comes inside a call can end the run in the
+/// wake-up of that call, after the body; one that comes before a call suspends the wake-up at that call.
 struct MakesCalls;
 
 #[horsies::workflow]
@@ -1236,6 +1246,11 @@ impl DurableFunction for MakesCalls {
     }
     async fn run(ctx: WorkflowContext, job: Job) -> Result<String, RunStop<NoError>> {
         let mut lines = lines_of_a_body_that_suspends(&job);
+        if lines.is_first() && job.stop == Stop::OperatorCancel {
+            lines
+                .go_on_until(&mark_of_the_cancel(Path::new(&job.lines)))
+                .await;
+        }
         for _call in 0..CALLS {
             if lines.is_first() {
                 lines.go_on_for(TICK).await;
@@ -1258,7 +1273,7 @@ impl Task for LimitedStep {
     type Output = String;
     type Error = NoError;
     fn spec() -> TaskSpec<Self> {
-        TaskSpec::new(Execution::Shared, timeout_below_the_limit())
+        TaskSpec::new(Execution::Shared, LONG_STEP_TIMEOUT)
             .cancel_grace(GRACE)
             .retry(second_attempt())
     }
@@ -2048,6 +2063,22 @@ impl Stage {
         Err(format!("no step made a task run: {steps:?}"))
     }
 
+    /// Every event of a durable run, for the text of a problem. A task run gives none: its attempts are in the problem.
+    async fn record_of(&self, run: &Run) -> Option<String> {
+        let Run::Durable(run) = run else {
+            return None;
+        };
+        let events: Vec<String> = match self.client.history(run, PageRequest::first(100)).await {
+            Ok(page) => page
+                .items
+                .iter()
+                .map(|row| format!("{:?}", row.event))
+                .collect(),
+            Err(refused) => vec![format!("the history: {refused:?}")],
+        };
+        Some(format!("the events of the run: {}", events.join("; ")))
+    }
+
     /// The ends of the wake-ups of `run`, in their order. The one that ended the run has the end of the run, `end`.
     async fn wake_ups(
         &self,
@@ -2110,6 +2141,8 @@ impl Stage {
         if case.stop == Stop::OperatorCancel {
             let _first = self.first_body(case).await?;
             self.cancel(run).await?;
+            let mark = mark_of_the_cancel(&self.file_of(case));
+            std::fs::write(&mark, "").map_err(|error| format!("{}: {error}", mark.display()))?;
         }
         let end = self.end_of(run).await?;
         let ends = self.recorded_ends(case, run, &end).await?;
@@ -2128,6 +2161,9 @@ impl Stage {
         }
         if case.body == BodyOf::DatabaseStep {
             problems.extend(self.wrong_marks().await);
+        }
+        if !problems.is_empty() {
+            problems.extend(self.record_of(run).await);
         }
         self.result_of(&problems, &bodies)
     }
