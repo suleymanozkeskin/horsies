@@ -14,7 +14,8 @@ use super::StatusCode;
 use crate::broker::core_rows::StatementLog;
 use crate::broker::enqueue_task::{send_task, NoticeDrain, SendItemOutcome, SendMode};
 use crate::broker::ops::limit_load::{
-    read_limit_load, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan, LoadWindow, SpanStanding,
+    read_limit_load, CoolingPlace, KeyLine, LimitLoadRead, LimitSpans, LimitedSpan, LoadWindow,
+    SpanStanding,
 };
 use crate::core::history::enqueue::{
     prepare_task_send, DeclaredRunLimitBinding, PrepareSendConfig, TaskSendItem,
@@ -195,6 +196,21 @@ fn line(key: u128, in_line: u32) -> KeyLine {
 /// The load of one limit with two places for each key, with one instant for
 /// each second of two minutes.
 fn load_of(spans: Vec<LimitedSpan>, lines: Vec<KeyLine>) -> LoadView {
+    load_with_cooling(spans, lines, Vec::new())
+}
+
+fn cools_since(key: u128, taken: i64) -> CoolingPlace {
+    CoolingPlace {
+        key_digest: Uuid::from_u128(key),
+        taken_at: at(taken),
+    }
+}
+
+fn load_with_cooling(
+    spans: Vec<LimitedSpan>,
+    lines: Vec<KeyLine>,
+    cooling: Vec<CoolingPlace>,
+) -> LoadView {
     load_view(&LimitLoadRead {
         runs: 9,
         oldest_sent_at: Some(at(0)),
@@ -205,6 +221,7 @@ fn load_of(spans: Vec<LimitedSpan>, lines: Vec<KeyLine>) -> LoadView {
             place_reuse: Duration::from_secs(50),
             spans,
             lines,
+            cooling,
         }],
     })
 }
@@ -268,21 +285,56 @@ fn a_waiting_run_that_the_read_does_not_hold_counts_for_the_whole_time() {
 /// end; since when the run has it, no row keeps.
 #[test]
 fn a_live_holder_waits_until_its_place_is_free_and_leaves_the_line_now() {
-    let load = load_of(
+    let load = load_with_cooling(
         vec![
             span(1, 10, None, holds_from(130)),
             span(1, 10, Some(90), holds_from(40)),
             span(1, 10, None, SpanStanding::NotArrived),
         ],
         Vec::new(),
+        vec![cools_since(1, 80)],
     );
 
     assert_eq!(counts(&load, 9), (0, 0, 0, 0));
     assert_eq!(counts(&load, 39), (0, 0, 2, 2));
     // The second run is in its retry: it held its place before its last claim.
     assert_eq!(counts(&load, 40), (1, 0, 1, 2));
-    assert_eq!(counts(&load, 119), (1, 0, 1, 2));
+    assert_eq!(counts(&load, 119), (1, 1, 1, 2));
     assert_eq!(counts(&load, 120), (1, 1, 0, 2));
+}
+
+/// A place cools down after a run that ended, and the next run has it already:
+/// that is one place, not two.
+#[test]
+fn a_cooling_place_that_the_next_run_has_already_counts_once() {
+    let load = load_with_cooling(
+        vec![
+            span(1, 0, Some(90), ended(100)),
+            span(1, 0, None, holds_from(140)),
+        ],
+        Vec::new(),
+        vec![cools_since(1, 90)],
+    );
+
+    assert_eq!(counts(&load, 95), (1, 0, 1, 2));
+    assert_eq!(counts(&load, 119), (0, 1, 1, 2));
+    assert_eq!(counts(&load, 120), (0, 1, 0, 2));
+}
+
+/// The run that took the place is not in the read. The oldest takes of a key
+/// are of such runs, and the place counts from its take on.
+#[test]
+fn a_cooling_place_of_a_run_that_the_read_does_not_hold_counts_from_its_take() {
+    let load = load_with_cooling(
+        vec![span(1, 0, Some(90), ended(100))],
+        Vec::new(),
+        vec![cools_since(1, 90), cools_since(1, 75), cools_since(2, 80)],
+    );
+
+    assert_eq!(counts(&load, 74), (0, 0, 1, 2));
+    assert_eq!(counts(&load, 75), (0, 1, 1, 2));
+    assert_eq!(counts(&load, 80), (0, 2, 1, 4));
+    assert_eq!(counts(&load, 120), (0, 3, 0, 4));
 }
 
 /// The older runs of the read fill the start of the chart, and no number is
@@ -317,16 +369,11 @@ fn a_run_before_the_drawn_time_counts_in_the_lines_only() {
     assert!(limits.is_empty(), "no run of the limit is drawn");
 }
 
-/// The last point of the chart has the counts that the list of the limits has,
-/// also when the read holds one run of the limit only.
-#[tokio::test]
-async fn the_load_ends_at_the_counts_of_the_limit() {
-    let fx = TaskSendFixture::new().await;
-    for tenant in ["acme", "acme", "acme", "globex", "acme"] {
-        let _sent = send_of_tenant(&fx, &json!(tenant), &json!({"tenant": tenant})).await;
-    }
+/// The last point of the load of `wait_per_field` has the counts that the list
+/// of the limits has, also when the read holds one run of the limit only.
+/// Returns the held, the cooling and the waiting ones.
+async fn the_load_ends_as_the_list(fx: &TaskSendFixture) -> [Value; 3] {
     let web = CountedWeb::on(fx.pool.url()).await;
-
     let (_, listed) = web.count("/api/run-limits").await;
     let whole = LoadWindow { drawn: 5, read: 5 };
     let one_run = LoadWindow { drawn: 1, read: 1 };
@@ -337,7 +384,6 @@ async fn the_load_ends_at_the_counts_of_the_limit() {
         .find(|limit| limit["name"] == "wait_per_field")
         .expect("the limit");
     let of_the_list = ["held", "cooling", "waiting"].map(|name| limit[name].clone());
-    assert!(limit["waiting"].as_i64() > Some(1), "{limit}");
     for window in [whole, one_run] {
         let read = read_limit_load(&fx.core, StatementLog::Off, window)
             .await
@@ -350,4 +396,54 @@ async fn the_load_ends_at_the_counts_of_the_limit() {
         let of_the_chart = [last.held, last.cooling, last.waiting].map(|count| json!(count));
         assert_eq!(of_the_chart, of_the_list, "{window:?}");
     }
+    of_the_list
+}
+
+async fn five_runs_of_two_tenants() -> TaskSendFixture {
+    let fx = TaskSendFixture::new().await;
+    for tenant in ["acme", "acme", "acme", "globex", "acme"] {
+        let _sent = send_of_tenant(&fx, &json!(tenant), &json!({"tenant": tenant})).await;
+    }
+    fx
+}
+
+#[tokio::test]
+async fn the_load_ends_at_the_counts_of_the_limit() {
+    let fx = five_runs_of_two_tenants().await;
+
+    assert_eq!(
+        the_load_ends_as_the_list(&fx).await,
+        [json!(2), json!(0), json!(3)]
+    );
+}
+
+/// One place cools down with its next holder, and one with no holder.
+#[tokio::test]
+async fn the_load_ends_at_the_cooling_places_of_the_limit() {
+    let fx = five_runs_of_two_tenants().await;
+    let client = crate::test_support::connect(fx.pool.url()).await;
+    client
+        .batch_execute(
+            "UPDATE horsies.horsies_run_limits SET place_reuse_after = interval '1 hour' \
+              WHERE name = 'wait_per_field'; \
+             UPDATE horsies.horsies_run_limit_places p \
+                SET taken_from = horsies.horsies_now() + interval '30 minutes' \
+               FROM horsies.horsies_run_limit_keys k \
+              WHERE k.key_digest = p.key_digest AND k.waiters > 0; \
+             UPDATE horsies.horsies_run_limit_places p \
+                SET holder_id = NULL, holder_kind = NULL, taken_from = NULL, \
+                    reuse_from = horsies.horsies_now() + interval '30 minutes' \
+               FROM horsies.horsies_run_limit_keys k \
+              WHERE k.key_digest = p.key_digest AND k.waiters = 0; \
+             UPDATE horsies.horsies_run_limit_keys \
+                SET holders = 0, idle_from = horsies.horsies_now() + interval '30 minutes' \
+              WHERE waiters = 0",
+        )
+        .await
+        .expect("the places cool down");
+
+    assert_eq!(
+        the_load_ends_as_the_list(&fx).await,
+        [json!(0), json!(2), json!(3)]
+    );
 }

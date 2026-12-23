@@ -1,6 +1,7 @@
 //! The runs from which the load of each run limit over time follows: the
 //! limited runs of the newest task runs with the times at which each became due,
-//! was claimed and ended, the other live holders, and the line of each key now.
+//! was claimed and ended, the other live holders, and the line and the places
+//! that cool down of each key now.
 //! One statement for every limit. Reads only.
 //!
 //! An ended workflow run is not in this read. A live one is: as a holder since
@@ -25,17 +26,19 @@ use crate::broker::error::BrokerError;
 use crate::core::lifecycle::AttemptQueueState;
 use crate::db::{CorePool, ParameterType, Row, TypedStatement};
 
-/// The most rows that the read takes of the live holders and of the keys with a
-/// line, each. Engine tuning: past it the end of the chart is below the counts
+/// The most rows that the read takes of the live holders, of the keys with a
+/// line and of the places that cool down, each. Engine tuning: past it the end of the chart is below the counts
 /// of the limit, and the read stays short.
 const LIVE_ROWS_MAXIMUM: u32 = 10_000;
 
-/// Three parts from one snapshot, for the limits by name:
+/// Four parts from one snapshot, for the limits by name:
 ///
 /// 1. the limited runs of the newest `$1` task runs, with one probe of the
 ///    queue, of the places and of the ends for each; the newest `$2` are drawn;
 /// 2. the live holders of a place that part 1 does not hold;
-/// 3. the wait line of each key.
+/// 3. the wait line of each key;
+/// 4. each place that cools down now, with the time of its last take: it is free
+///    one reuse time after that take.
 ///
 /// The facts of the window are on every row, so a window with no limited run
 /// gives one row with no part.
@@ -87,6 +90,15 @@ static LIST_LIMITED_RUNS: TypedStatement = TypedStatement::new(
                  NULL::int2, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz, \
                  k.waiters::int8 \
             FROM horsies.horsies_run_limit_keys k WHERE k.waiters > 0 LIMIT $3) \
+         UNION ALL \
+         (SELECT 4::int2, c.run_limit_id, c.key_digest, NULL::uuid, false, \
+                 coalesce(c.taken_from, c.reuse_from) - m.place_reuse_after, \
+                 NULL::int2, NULL::timestamptz, NULL::timestamptz, NULL::timestamptz, NULL::int8 \
+            FROM horsies.horsies_run_limits m \
+            JOIN horsies.horsies_run_limit_places c ON c.run_limit_id = m.run_limit_id \
+           WHERE m.place_reuse_after IS NOT NULL \
+             AND coalesce(c.taken_from, c.reuse_from) > horsies.horsies_now() \
+           LIMIT $3) \
      ) \
      SELECT w.runs, w.oldest_sent_at, horsies.horsies_now() AS as_of, \
             l.name AS limit_name, l.max_open, \
@@ -143,7 +155,16 @@ pub(crate) struct KeyLine {
     pub in_line: u32,
 }
 
-/// The runs of one limit, and the line of each of its keys.
+/// A place that is not free yet, although no run may run in it now: its last
+/// holder ended before the reuse time passed. The next holder may have it already.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CoolingPlace {
+    pub key_digest: Uuid,
+    /// When its last holder took it.
+    pub taken_at: DateTime<Utc>,
+}
+
+/// The runs of one limit, and the line and the cooling places of its keys.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct LimitSpans {
     pub limit_name: String,
@@ -152,6 +173,7 @@ pub(crate) struct LimitSpans {
     pub place_reuse: Duration,
     pub spans: Vec<LimitedSpan>,
     pub lines: Vec<KeyLine>,
+    pub cooling: Vec<CoolingPlace>,
 }
 
 /// The runs of the limits, by the name of their limit.
@@ -210,6 +232,10 @@ pub(crate) async fn read_limit_load(
         match part {
             1 | 2 => limit.spans.push(span_of(row)?),
             3 => limit.lines.push(line_of(row)?),
+            4 => limit.cooling.push(CoolingPlace {
+                key_digest: column(row, stmt, "key_digest")?,
+                taken_at: column(row, stmt, "due_at")?,
+            }),
             other => return Err(shape(&format!("the part {other} is not known"))),
         }
     }
@@ -230,6 +256,7 @@ fn limit_of<'a>(
             place_reuse: reuse_of(column(row, &LIST_LIMITED_RUNS, "reuse_micros")?)?,
             spans: Vec::new(),
             lines: Vec::new(),
+            cooling: Vec::new(),
         });
     }
     limits.last_mut().ok_or_else(|| shape("no limit was added"))
