@@ -1241,6 +1241,7 @@ describe("CallerTransaction, DatabaseStepTask, Schedules, Queues, Limits, Feed, 
 
           const traceLink = "https://traces.example.com/t/{trace_id}";
           const mounted = standalone.ops.webUi({ allowCommands: false, traceLink, styleSheetUrl: "/brand.css" });
+
           const get = async (path: string): Promise<string> => {
             const answer = await mounted.handle({
               method: "GET",
