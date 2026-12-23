@@ -43,7 +43,8 @@ async def sleeper(ctx: horsies.AsyncWorkflowContext, value: int) -> horsies.Work
     return horsies.Ok(value)
 
 
-def _child_end(outcome: object) -> str:
+def _child_end[A](outcome: horsies.First[A] | horsies.TimeReached) -> str:
+    """How the sleeping child ended, or that it is open one second after the race."""
     match outcome:
         case horsies.First(horsies.NotCompleted(reason=horsies.Cancelled(code=horsies.CancelCause() as cause))):
             return cause.value

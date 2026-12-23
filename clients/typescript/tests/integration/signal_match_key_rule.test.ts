@@ -23,7 +23,7 @@ import {
   TestRuntime,
   WorkflowRunId,
 } from "horsies";
-import type { SignalDefinition, WaitMember } from "horsies";
+import type { SignalDefinition, WaitMember, WorkNode } from "horsies";
 
 import { assertOk } from "../support/outcomes.ts";
 import { withTempDatabase } from "../support/pg.ts";
@@ -78,12 +78,26 @@ const work = defineTask({
 
 const workBody = implement(work, async (_attempt, value) => ok(value));
 
-/** The code and the field of a call that was refused as invalid. */
-function refusalOf(outcome: { readonly kind: string; readonly reason?: unknown }): string {
-  // SAFETY: the test reads the members of a refusal that the assertions compare.
-  const reason = outcome.reason as { readonly kind?: string; readonly code?: string; readonly field?: string } | undefined;
+/** What the tests read of the outcome of a signal call. */
+interface SignalAnswer {
+  readonly kind: string;
+  readonly reason?: { readonly kind: string; readonly code: string; readonly field?: string | null };
+}
 
-  return `${outcome.kind}/${reason?.kind}/${reason?.code}/${reason?.field}`;
+/** The signal calls of the app, a caller transaction or a durable body, as a program without types makes them. */
+interface UntypedSignals {
+  signal(run: unknown, signal: unknown, payload: unknown, options?: object): Promise<SignalAnswer>;
+  signalOrStart(workflow: unknown, input: unknown, signal: unknown, payload: unknown, options: object): Promise<SignalAnswer>;
+}
+
+function untyped(caller: object): UntypedSignals {
+  // SAFETY: each caller has the two calls; their types refuse the calls of the wrong form that the tests make.
+  return caller as UntypedSignals;
+}
+
+/** The outcome kind of a call that was refused as invalid, and the code and the field of its reason. */
+function refusalOf(outcome: SignalAnswer): string {
+  return `${outcome.kind}/${outcome.reason?.kind}/${outcome.reason?.code}/${outcome.reason?.field}`;
 }
 
 /** The wait member of an `arrival` call that the type of the signal refuses. */
@@ -113,16 +127,17 @@ const DEFINITIONS = Definitions({
       const run = target.ref(parsed.value);
       const key = Once("rule", { keep: Duration.hours(1) });
 
+      const calls = untyped(ctx);
+
       switch (input.call) {
-        // SAFETY: each call has the wrong form on purpose.
         case "signal keyed":
-          return ok(refusalOf(await ctx.signal(run, Keyed, { n: 1 }, {} as never)));
+          return ok(refusalOf(await calls.signal(run, Keyed, { n: 1 }, {})));
         case "signal plain":
-          return ok(refusalOf(await ctx.signal(run, Plain, { n: 1 }, { matchKey: "o-1" } as never)));
+          return ok(refusalOf(await calls.signal(run, Plain, { n: 1 }, { matchKey: "o-1" })));
         case "signalOrStart keyed":
-          return ok(refusalOf(await ctx.signalOrStart(target, "o-2", Keyed, { n: 1 }, { key } as never)));
+          return ok(refusalOf(await calls.signalOrStart(target, "o-2", Keyed, { n: 1 }, { key })));
         case "signalOrStart plain":
-          return ok(refusalOf(await ctx.signalOrStart(target, "o-2", Plain, { n: 1 }, { key, matchKey: "o-2" } as never)));
+          return ok(refusalOf(await calls.signalOrStart(target, "o-2", Plain, { n: 1 }, { key, matchKey: "o-2" })));
       }
     }),
     implement(waiter, async (ctx, call) => {
@@ -164,15 +179,16 @@ describe("a signal whose match key does not have the declared form", () => {
       assertOk(await rt.runUntilIdle({ maxSteps: 200 }));
       const key = Once("rule", { keep: Duration.hours(1) });
 
-      // SAFETY: each call has the wrong form on purpose.
-      assert.equal(refusalOf(await app.signal(run, Keyed, { n: 1 }, { dedupKey: "d" } as never)), `NOT_SIGNALED/${MISSING}`);
-      assert.equal(refusalOf(await app.signal(run, Plain, { n: 1 }, { matchKey: "o-1" } as never)), `NOT_SIGNALED/${NOT_TAKEN}`);
+      const calls = untyped(app);
+
+      assert.equal(refusalOf(await calls.signal(run, Keyed, { n: 1 }, { dedupKey: "d" })), `NOT_SIGNALED/${MISSING}`);
+      assert.equal(refusalOf(await calls.signal(run, Plain, { n: 1 }, { matchKey: "o-1" })), `NOT_SIGNALED/${NOT_TAKEN}`);
       assert.equal(
-        refusalOf(await app.signalOrStart(target, "o-2", Keyed, { n: 1 }, { key, dedupKey: "a" } as never)),
+        refusalOf(await calls.signalOrStart(target, "o-2", Keyed, { n: 1 }, { key, dedupKey: "a" })),
         `NOT_SIGNALED_OR_STARTED/${MISSING}`,
       );
       assert.equal(
-        refusalOf(await app.signalOrStart(target, "o-2", Plain, { n: 1 }, { key, dedupKey: "b", matchKey: "o-2" } as never)),
+        refusalOf(await calls.signalOrStart(target, "o-2", Plain, { n: 1 }, { key, dedupKey: "b", matchKey: "o-2" })),
         `NOT_SIGNALED_OR_STARTED/${NOT_TAKEN}`,
       );
 
@@ -188,12 +204,11 @@ describe("a signal whose match key does not have the declared form", () => {
       const { run } = assertOk(await rt.app.start(target, "o-1"));
       const key = Once("rule", { keep: Duration.hours(1) });
 
-      // SAFETY: each call has the wrong form on purpose.
       const calls = [
-        [(tx: ReturnType<typeof rt.app.transaction>) => tx.signal(run, Keyed, { n: 1 }, {} as never), `NOT_SIGNALED/${MISSING}`],
-        [(tx: ReturnType<typeof rt.app.transaction>) => tx.signal(run, Plain, { n: 1 }, { matchKey: "o-1" } as never), `NOT_SIGNALED/${NOT_TAKEN}`],
+        [(tx: UntypedSignals) => tx.signal(run, Keyed, { n: 1 }, {}), `NOT_SIGNALED/${MISSING}`],
+        [(tx: UntypedSignals) => tx.signal(run, Plain, { n: 1 }, { matchKey: "o-1" }), `NOT_SIGNALED/${NOT_TAKEN}`],
         [
-          (tx: ReturnType<typeof rt.app.transaction>) => tx.signalOrStart(target, "o-2", Keyed, { n: 1 }, { key } as never),
+          (tx: UntypedSignals) => tx.signalOrStart(target, "o-2", Keyed, { n: 1 }, { key }),
           `NOT_SIGNALED_OR_STARTED/${MISSING}`,
         ],
       ] as const;
@@ -205,7 +220,7 @@ describe("a signal whose match key does not have the declared form", () => {
 
         try {
           await pg.query("BEGIN");
-          assert.equal(refusalOf(await call(rt.app.transaction(pg))), expected);
+          assert.equal(refusalOf(await call(untyped(rt.app.transaction(pg)))), expected);
           await pg.query("ROLLBACK");
         } finally {
           await pg.end();
@@ -270,8 +285,9 @@ describe("a signal whose match key does not have the declared form", () => {
       const body = implement(graph, {
         checkInputs: [1],
         build(g, value) {
-          // SAFETY: two of the four forms are wrong on purpose.
-          const wait = g.signalWait("wait", signal, { until: HALF_HOUR, ...options } as never);
+          // SAFETY: two of the four forms are wrong on purpose, and the type of the call refuses them.
+          const waitOf = g.signalWait as (id: string, signal: unknown, options: object) => WorkNode<unknown>;
+          const wait = waitOf("wait", signal, { until: HALF_HOUR, ...options });
           const done = g.task("work", work, value, { waitsFor: AllOf([wait]) });
 
           return g.end({ output: done, completesWhen: AllOf([done]) });
