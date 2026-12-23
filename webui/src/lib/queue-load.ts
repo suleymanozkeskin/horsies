@@ -128,7 +128,7 @@ function gapsOf({ coverage }: Fleet, queue: string): CoverageGap[] {
 }
 
 const size = (count: Count): number => (count.kind === 'READ' ? count.count : 0);
-export const queueSize = ({ held, waits }: QueueLoad): number => size(held) + WAITS.reduce((sum, wait) => sum + size(waits[wait]), 0);
+const queueSize = ({ held, waits }: QueueLoad): number => size(held) + WAITS.reduce((sum, wait) => sum + size(waits[wait]), 0);
 
 /** Every queue that the reading names: first those that no worker serves, then
  * the fullest. */
