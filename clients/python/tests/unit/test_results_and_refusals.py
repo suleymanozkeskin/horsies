@@ -12,8 +12,8 @@ import pytest
 
 import horsies
 from horsies import (
-    AttemptLostClaim,
     ApplyRefused,
+    AttemptLostClaim,
     BatchItemKeyConflict,
     BatchItemRefused,
     BatchItemRunLimitFull,
