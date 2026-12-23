@@ -54,7 +54,7 @@
 //!   verbatim without re-running the closure.
 
 use crate::workflow_engine::durable::invalid_call::InvalidDurableCall;
-use crate::workflow_engine::durable::step_definitions::{listed_task_on, ListedTask};
+use crate::workflow_engine::durable::step_definitions::ListedTask;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::time::{Duration, Instant};
@@ -224,8 +224,6 @@ impl Default for InlineStepConfig {
 #[derive(Debug, Clone)]
 pub struct InlineStepRequest {
     pub workflow_run_id: Uuid,
-    /// The version of the run: its `step_definitions` must list the task.
-    pub workflow_version_id: i32,
     pub root_workflow_run_id: Uuid,
     pub retention_class_id: i16,
     pub worker_id: i32,
@@ -234,7 +232,11 @@ pub struct InlineStepRequest {
     pub segment: i32,
     pub step_seq: i32,
     pub task_name: String,
+    /// The registry facts of the task, from the definitions of the version.
+    pub(crate) task: ListedTask,
     pub plain_input: Vec<u8>,
+    /// The input as the task run stores it.
+    pub(crate) encoded_input: Vec<u8>,
     pub input_digest: Uuid,
     pub config: InlineStepConfig,
     /// The trace of the run's start; the step's task run copies it.
@@ -420,17 +422,6 @@ where
     let task_run_id =
         mint_step_task_run_id(req.root_workflow_run_id, req.workflow_run_id, req.step_seq)?;
 
-    let encoded_input = encode_stored_bytes(
-        Some(codec),
-        &req.plain_input,
-        &CodecContext {
-            root: CodecRoot::workflow_run(req.root_workflow_run_id),
-            role: CodecRole::Input,
-        },
-        Some(req.config.stored_value_limit),
-    )
-    .map_err(|err| DurableBodyError::InvalidCall(InvalidDurableCall::of_step_input(&err)))?;
-
     let deadline = pool.worker_parent_work_deadline();
     let mut conn = checkout_batch(pool, &LOCK_WORKFLOW_RUN_EXCL, deadline).await?;
     let classes =
@@ -463,19 +454,6 @@ where
         meta,
     )?;
 
-    let ListedTask {
-        task_name_id,
-        options_id,
-        stored_options,
-    } = listed_task_on(
-        &mut conn,
-        log,
-        req.workflow_version_id,
-        req.step_seq,
-        &req.task_name,
-        deadline,
-    )
-    .await?;
     drop(conn);
 
     {
@@ -493,10 +471,10 @@ where
                 steps_leaf: &steps_leaf,
                 sup_leaf: &sup_leaf,
                 task_run_id,
-                task_name_id,
-                options_id,
+                task_name_id: req.task.task_name_id,
+                options_id: req.task.options_id,
                 max_attempts,
-                encoded_input: &encoded_input,
+                encoded_input: &req.encoded_input,
             };
             begin_attempt(pool, log, &to_begin, &time, deadline).await?
         };
@@ -517,7 +495,7 @@ where
         //    and optional per-attempt timeout.
         let bounds = InlineAttemptBounds {
             timeout: req.config.attempt_timeout,
-            cancel_grace: cancel_grace_of(&stored_options),
+            cancel_grace: cancel_grace_of(&req.task.stored_options),
         };
         let facts = attempt_facts_of(req, task_run_id, attempt)?;
         let work = wake_up.work.attempt(facts, bounds.cancel_grace);
@@ -568,7 +546,7 @@ where
             steps_leaf: &steps_leaf,
             outcomes_leaf: &outcomes_leaf,
             task_run_id,
-            task_name_id,
+            task_name_id: req.task.task_name_id,
             attempt,
             began_at,
         };

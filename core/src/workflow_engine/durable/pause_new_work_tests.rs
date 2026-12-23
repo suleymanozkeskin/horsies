@@ -29,6 +29,7 @@ use crate::broker::registries::{EndHookDeadline, HookTargetSpec};
 use crate::broker::workflow_reads::WorkflowRunLocation;
 use crate::catalog::{EndingTaskPolicy, WorkflowRunState};
 use crate::core::config::app_databases::AppDatabaseName;
+use crate::core::defaults::DEFAULT_STORED_VALUE_LIMIT_BYTES;
 use crate::core::history::enqueue::TaskSendItem;
 use crate::core::history::identity::uuid7::mint_workflow_id;
 use crate::core::task::SendOnce;
@@ -896,4 +897,53 @@ async fn a_paused_run_records_a_new_sleep_and_a_new_wait() {
     let (fx, run) = paused_run_records_sleep().await;
     resumed_run_passes_sleep_without_new_step(&fx, run).await;
     paused_run_records_wait().await;
+}
+
+/// An input that the stored value limit refuses gives a paused run the answer
+/// of every new call, and not the refusal of the input: the call checks the
+/// run also when it fails before the transaction of its step.
+#[tokio::test]
+async fn a_paused_run_answers_a_too_large_step_input_as_every_new_call() {
+    let fx = DurableFixture::new().await;
+    let run = fx.start_parent(b"{}").await;
+    let first = fx.claim_and_begin(fx.parent_route_id, fx.parent_vid).await;
+    let pool = Arc::clone(&fx.pool);
+    let wf_rc = fx.wf_rc_id;
+    let report = run_durable_wake_up(
+        Arc::clone(&fx.pool),
+        StatementLog::Off,
+        &first,
+        &DurableRunOptions::for_test_url(fx.db.url()),
+        move |ctx| {
+            Box::pin(async move {
+                command(&pool, run, wf_rc, WorkflowRunCommandAction::Pause).await;
+                let too_large =
+                    usize::try_from(DEFAULT_STORED_VALUE_LIMIT_BYTES).expect("a size") + 1;
+                let input = format!("\"{}\"", "x".repeat(too_large)).into_bytes();
+                match ctx
+                    .start_task(DurableTaskRequest::new("work.echo", input))
+                    .await
+                {
+                    Err(DurableBodyError::RunNotActive {
+                        state: HeldRunNotActive::Paused,
+                    }) => Err(DurableBodyError::RunNotActive {
+                        state: HeldRunNotActive::Paused,
+                    }),
+                    Ok(_) => panic!("a step with a too large input started on a paused run"),
+                    Err(other) => panic!("a too large input on a paused run gave {other}"),
+                }
+            })
+        },
+    )
+    .await
+    .expect("the paused turn yields");
+    assert!(
+        matches!(
+            report.outcome,
+            DurableTurnOutcome::RunPausedAtCall { steps_recorded: 0 }
+        ),
+        "{:?}",
+        report.outcome
+    );
+    assert_eq!(counts(&fx, run).await, (0, 0, 1));
 }
