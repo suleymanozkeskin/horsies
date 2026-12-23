@@ -57,11 +57,16 @@ use crate::worker_manifest::WorkerEndedSpans;
 
 /// The longest wait for the init frame (Python `INIT_FRAME_TIMEOUT_S`).
 const INIT_FRAME_TIMEOUT: Duration = Duration::from_secs(30);
-/// Runtime threads of an isolated or a shared thread child: the start and
-/// marker writes and one async body at a time.
+/// Runtime threads of a child whose runtime polls at most one body: an isolated
+/// child, a shared thread child, and a shared async child whose bodies run on the
+/// event loop of the host program. The runtime then carries the frames, the start
+/// and marker writes and the connections of the child: waits, and little work.
 ///
 /// At least two: an async body that blocks its thread leaves one thread for the
-/// frames of the worker and for the batch task of the span exporter.
+/// frames of the worker and for the batch task of the span exporter. No more: two
+/// threads gave the same latency of a call as eight
+/// ([`PRODUCER_WORKER_THREADS`](crate::process_runtime::PRODUCER_WORKER_THREADS)),
+/// and each child of a worker starts its own.
 const SMALL_RUNTIME_THREADS: usize = 2;
 const _: () = assert!(
     SMALL_RUNTIME_THREADS >= 2,
@@ -606,23 +611,35 @@ fn seats_of(kind: TaskChild) -> usize {
 /// The loop of another child keeps the executor of its host language.
 fn size_host_executor(kind: TaskChild, event_loop: &EventLoopWatch) {
     match (kind, event_loop) {
-        (TaskChild::SharedAsync(_), EventLoopWatch::Host(host)) => {
-            host.set_executor_threads(runtime_threads(kind));
+        (TaskChild::SharedAsync(child), EventLoopWatch::Host(host)) => {
+            host.set_executor_threads(executor_threads(child));
         }
         (TaskChild::Isolated(_) | TaskChild::SharedThread(_), _)
         | (TaskChild::SharedAsync(_), EventLoopWatch::RuntimeOnly) => {}
     }
 }
 
-/// The runtime threads of a task child.
-fn runtime_threads(kind: TaskChild) -> NonZeroUsize {
-    let threads = match kind {
-        TaskChild::Isolated(_) | TaskChild::SharedThread(_) => SMALL_RUNTIME_THREADS,
-        TaskChild::SharedAsync(child) => {
-            usize::try_from(child.executor_threads.get()).unwrap_or(SMALL_RUNTIME_THREADS)
+/// The size of the executor of a shared async child, which the worker computed
+/// from the seats. Pure.
+fn executor_threads(child: SharedAsyncChild) -> NonZeroUsize {
+    usize::try_from(child.executor_threads.get())
+        .ok()
+        .and_then(NonZeroUsize::new)
+        .unwrap_or(NonZeroUsize::MIN)
+}
+
+/// The runtime threads of a task child whose bodies run where `event_loop` says.
+/// A shared async child of a host program with an event loop of its own polls no
+/// body on this runtime. In a Rust child the runtime is the executor of the
+/// bodies: a body that blocks its thread must leave one for its neighbours. Pure.
+fn runtime_threads(kind: TaskChild, event_loop: &EventLoopWatch) -> NonZeroUsize {
+    match (kind, event_loop) {
+        (TaskChild::SharedAsync(child), EventLoopWatch::RuntimeOnly) => executor_threads(child),
+        (TaskChild::SharedAsync(_), EventLoopWatch::Host(_))
+        | (TaskChild::Isolated(_) | TaskChild::SharedThread(_), _) => {
+            NonZeroUsize::new(SMALL_RUNTIME_THREADS).unwrap_or(NonZeroUsize::MIN)
         }
-    };
-    NonZeroUsize::new(threads).unwrap_or(NonZeroUsize::MIN)
+    }
 }
 
 /// The broker config of a child: the URL of the init frame with the
@@ -1133,7 +1150,7 @@ fn boot_and_serve_tasks(
     kind: TaskChild,
 ) -> ChildHostExit {
     mark_process_runs_task_bodies();
-    let runtime = match start_child_runtime(runtime_threads(kind)) {
+    let runtime = match start_child_runtime(runtime_threads(kind, &app.host.event_loop)) {
         Ok(runtime) => runtime,
         Err((cause, detail)) => {
             return boot_failed(socket, cause, "RuntimeStartFailed", &detail);
@@ -1840,9 +1857,14 @@ mod tests {
             panic!("a shared async child runs task bodies");
         };
         assert_eq!(seats_of(kind), 8);
-        assert_eq!(runtime_threads(kind).get(), 4);
+        // A Rust child polls its bodies on the runtime; a host loop polls them itself.
+        let on_the_runtime = EventLoopWatch::RuntimeOnly;
+        let on_a_host_loop = EventLoopWatch::Host(Arc::new(super::super::HostLoop::new()));
+        assert_eq!(runtime_threads(kind, &on_the_runtime).get(), 4);
+        assert_eq!(runtime_threads(kind, &on_a_host_loop).get(), 2);
         assert_eq!(task_pool_of(kind), child_pool(3, true));
-        assert_eq!(runtime_threads(TaskChild::Isolated(isolated)).get(), 2);
+        let isolated_kind = TaskChild::Isolated(isolated);
+        assert_eq!(runtime_threads(isolated_kind, &on_the_runtime).get(), 2);
         assert_eq!(seats_of(TaskChild::Isolated(isolated)), 1);
     }
 

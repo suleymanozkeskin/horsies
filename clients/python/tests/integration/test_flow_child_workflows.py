@@ -218,8 +218,9 @@ def _parent_quorum_met(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[i
 @_graph('ch_parent_quorum_unmet')
 def _parent_quorum_unmet(g: horsies.GraphBuilder, data: Num) -> horsies.GraphEnd[int]:
     one = g.child('one', _child_ok, data)
-    two = g.child('two', _child_fail, data)
-    three = g.child('three', _child_fail, data)
+    # The two failures come after the end of `one`: a quorum that can no longer be met fails the graph, and cancels an open child.
+    two = g.child('two', _child_fail, data, waits_for=horsies.AllOf(one))
+    three = g.child('three', _child_fail, data, waits_for=horsies.AllOf(one))
     join_child = g.child('join_child', _child_ok, data, waits_for=horsies.QuorumOf(2, one, two, three))
     return g.end(output=join_child, completes_when=horsies.AllOf(join_child))
 
