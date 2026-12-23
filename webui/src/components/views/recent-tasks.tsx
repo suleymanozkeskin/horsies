@@ -12,13 +12,15 @@ import { Hint } from '@/components/ui/hint';
 import { SelectCombobox, type SelectOption } from '@/components/ui/select-combobox';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { EndsChart, endsKey } from '@/components/views/ends-chart';
-import { ErrorState } from '@/components/views/error-state';
+import { NoRows, ReadPart } from '@/components/views/read-states';
+import { RunGroups, type GroupBy } from '@/components/views/run-groups';
 import { RunLink, type RunToOpen } from '@/components/views/run-trail';
-import { errorText, Key, markStyle, StateChip, type KeyItem } from '@/components/views/shared';
+import { Key, markStyle, StateChip, type KeyItem } from '@/components/views/shared';
 import { TaskDetailPanel } from '@/components/views/task-detail';
 import { LogAxis } from '@/components/views/log-axis';
 import { useNow } from '@/hooks/use-now';
 import { logDomain, logMajorTicks, logPct, type LogDomain } from '@/lib/duration-axis';
+import { recentFilterWords } from '@/lib/filter-words';
 import { formatMilliseconds, formatRelative, formatTime } from '@/lib/format-duration';
 import {
   END_STATUSES,
@@ -38,10 +40,10 @@ import {
   type RecentSort,
   type SortKey,
 } from '@/lib/recent-runs';
-import { LIVE_LIST_REFRESH_MS, whileLive } from '@/lib/refresh-timers';
+import { LIVE_LIST_REFRESH_MS, SNAPSHOT_REFRESH_MS, whileLive } from '@/lib/refresh-timers';
 import { statusColorVar, statusLabel } from '@/lib/status-utils';
 import { cn } from '@/lib/utils';
-import { getRecentTasks } from '@/services/api';
+import { getRecentTasks, listWorkers } from '@/services/api';
 import type { ErrorFamily, RecentTasks, RunGroup, RunStatus, StatusCount, TaskEntry } from '@/types/api';
 
 /** The clock of the times that go on. */
@@ -375,8 +377,33 @@ const isLive = (entry: TaskEntry): boolean => entry.end_outcome === null;
 
 // ---- the page ----
 
+type NewestWindow = Extract<RecentTasks['window'], { kind: 'NEWEST' }>;
+
+const hasRuns = (answer: RecentTasks): answer is RecentTasks & { window: NewestWindow } => answer.window.kind === 'NEWEST';
+
+/** The database has no task run. Without a worker too, it is a new install. */
+function FirstVisit(): ReactNode {
+  const query = useQuery({ queryKey: ['workers', 'all'], queryFn: () => listWorkers({ dead: true }), refetchInterval: SNAPSHOT_REFRESH_MS });
+  return (
+    <ReadPart query={query}>
+      {({ workers }) =>
+        workers.length > 0 ? (
+          <NoRows noun="no run was sent" filter={null} />
+        ) : (
+          <div className="flex flex-col items-start gap-2 text-sm">
+            <Hint text="Python: horsies worker module:app. TypeScript: horsies worker app.ts. In Rust, the worker is a program of your own that serves the app.">
+              <code className="font-mono">horsies worker &lt;app&gt;</code>
+            </Hint>
+            <span className="text-muted-foreground">no worker is up, and no run was sent</span>
+          </div>
+        )
+      }
+    </ReadPart>
+  );
+}
+
 /** Which runs the page is about. */
-function WindowLine({ window }: { window: Extract<RecentTasks['window'], { kind: 'NEWEST' }> }): ReactNode {
+function WindowLine({ window }: { window: NewestWindow }): ReactNode {
   const runs = window.runs.toLocaleString('en-US');
   return (
     <Hint
@@ -389,15 +416,10 @@ function WindowLine({ window }: { window: Extract<RecentTasks['window'], { kind:
   );
 }
 
-/** The newest runs. `onOpen` opens a run on a page of its own; a click on a
- * row shows it beside the list. */
-export function RecentTaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void }): ReactNode {
-  const [filters, setFilters] = useState<RecentFilters>(NO_FILTERS);
-  const [sort, setSort] = useState<RecentSort>(NEWEST_FIRST);
-  const [rows, setRows] = useState(PAGE_ROWS);
-  const [selected, setSelected] = useState<string | null>(null);
+/** The newest runs, their counts and their groups, for `filters`. */
+function useRecentTasks(filters: RecentFilters, sort: RecentSort, rows: number) {
   const asked = recentQuery(filters, sort, rows);
-  const query = useQuery({
+  return useQuery({
     queryKey: ['recent-tasks', asked],
     queryFn: () => getRecentTasks(asked),
     // A new filter keeps the rows of the last one until its answer is here.
@@ -405,21 +427,49 @@ export function RecentTaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void })
     refetchInterval: ({ state }) =>
       whileLive(state.data?.statuses.some(({ status, count }) => count > 0 && !END.has(status)) ?? false, LIVE_LIST_REFRESH_MS),
   });
-  if (query.error !== null) {
-    return <ErrorState message={errorText(query.error)} onRetry={() => void query.refetch()} />;
-  }
-  const answer = query.data;
-  if (answer === undefined) {
-    return <p className="p-4 text-sm text-muted-foreground">Loading…</p>;
-  }
-  if (answer.window.kind === 'EMPTY') {
-    return <p className="p-4 text-sm text-muted-foreground">No task run was sent yet.</p>;
-  }
+}
+
+/** The newest runs by their task, queue or worker. `onPick` gets the filter of
+ * the group of a click. It reads the same answer as the runs with no filter. */
+export function RecentGroups({ by, onPick }: { by: GroupBy; onPick: (filters: RecentFilters) => void }): ReactNode {
+  const query = useRecentTasks(NO_FILTERS, NEWEST_FIRST, PAGE_ROWS);
+  return (
+    <ReadPart query={query}>
+      {answer =>
+        hasRuns(answer) ? (
+          <div className="flex flex-col gap-3">
+            <WindowLine window={answer.window} />
+            <RunGroups answer={answer} by={by} onPick={name => onPick({ ...NO_FILTERS, [by]: name })} />
+          </div>
+        ) : (
+          <FirstVisit />
+        )
+      }
+    </ReadPart>
+  );
+}
+
+/** The newest runs. `onOpen` opens a run on a page of its own; a click on a
+ * row shows it beside the list. */
+export function RecentTaskRuns({
+  filters,
+  onFilters,
+  onOpen,
+}: {
+  filters: RecentFilters;
+  onFilters: (filters: RecentFilters) => void;
+  onOpen: (run: RunToOpen) => void;
+}): ReactNode {
+  const [sort, setSort] = useState<RecentSort>(NEWEST_FIRST);
+  const [rows, setRows] = useState(PAGE_ROWS);
+  const [selected, setSelected] = useState<string | null>(null);
+  const query = useRecentTasks(filters, sort, rows);
   const change = (next: Partial<RecentFilters>): void => {
-    setFilters({ ...filters, ...next });
+    onFilters({ ...filters, ...next });
     setRows(PAGE_ROWS);
   };
-  return (
+  const noRows = recentFilterWords(filters);
+  const page = (answer: RecentTasks & { window: NewestWindow }): ReactNode => (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <WindowLine window={answer.window} />
@@ -437,7 +487,7 @@ export function RecentTaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void })
         <div className="flex min-w-0 flex-col gap-2">
           <Key items={[WAITED, RAN, FAILED_ATTEMPT, ATTEMPT_LEFT]} />
           <Rows answer={answer} sort={sort} onSort={setSort} selected={selected} onSelect={setSelected} onOpen={onOpen} />
-          {answer.entries.length === 0 && <p className="p-4 text-sm text-muted-foreground">No run matches these filters.</p>}
+          {answer.entries.length === 0 && <NoRows noun="no run" filter={noRows === null ? null : { noRows, onClear: () => change(NO_FILTERS) }} />}
           <div className="flex items-center justify-center gap-3 text-sm text-muted-foreground">
             <span className="tabular-nums">
               {answer.entries.length.toLocaleString('en-US')} of {answer.matching.toLocaleString('en-US')}
@@ -453,6 +503,7 @@ export function RecentTaskRuns({ onOpen }: { onOpen: (run: RunToOpen) => void })
       </div>
     </div>
   );
+  return <ReadPart query={query}>{answer => (hasRuns(answer) ? page(answer) : <FirstVisit />)}</ReadPart>;
 }
 
 const END: ReadonlySet<RunStatus> = new Set(END_STATUSES);

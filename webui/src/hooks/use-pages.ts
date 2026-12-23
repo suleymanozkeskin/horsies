@@ -8,12 +8,11 @@ import type { Page } from '@/types/api';
 /** A cursor-paged list as the views read it. */
 export interface PagesRead<T> {
   entries: T[];
-  isLoading: boolean;
-  error: Error | null;
+  /** The state of the read. Its data are the pages, which `entries` joins. */
+  query: { data: unknown; error: Error | null; dataUpdatedAt: number; refetch: () => unknown };
   hasMore: boolean;
   loadMore: () => void;
   isLoadingMore: boolean;
-  refetch: () => void;
 }
 
 /**
@@ -45,15 +44,11 @@ export function usePages<T>(
   const entries = query.data?.pages.flatMap(page => page.entries) ?? [];
   return {
     entries,
-    isLoading: query.isLoading,
-    error: query.error,
+    query,
     hasMore: query.hasNextPage,
     loadMore: () => {
       void query.fetchNextPage();
     },
     isLoadingMore: query.isFetchingNextPage,
-    refetch: () => {
-      void query.refetch();
-    },
   };
 }
