@@ -591,6 +591,13 @@ impl Lines {
         }
     }
 
+    /// Goes on until the file `mark` is there.
+    async fn go_on_until(&mut self, mark: &Path) {
+        while !mark.exists() {
+            self.go_on_for(TICK).await;
+        }
+    }
+
     /// Goes on for `time` on this thread.
     fn block_for(&mut self, time: Duration) {
         let started = Instant::now();
@@ -675,6 +682,11 @@ struct Job {
     stop: Stop,
     does: Does,
     lines: String,
+}
+
+/// The file that says that the cancel of the run whose lines are in `lines` is accepted.
+fn mark_of_the_cancel(lines: &Path) -> PathBuf {
+    lines.with_extension("cancelled")
 }
 
 /// A second attempt after each end that a case names. The policy allows one more, which no case reaches: the last
@@ -1217,6 +1229,9 @@ impl DurableFunction for WaitsForAStep {
 
 /// Has calls in turns with its own code. The drain of its worker and the cancel of its run stop it at its next call. A
 /// later body makes the same calls with no pause, so a call that failed at the stop fails the run.
+///
+/// The first body makes no call before the cancel is accepted. A cancel that comes inside a call can end the run in the
+/// wake-up of that call, after the body; one that comes before a call suspends the wake-up at that call.
 struct MakesCalls;
 
 #[horsies::workflow]
@@ -1231,6 +1246,11 @@ impl DurableFunction for MakesCalls {
     }
     async fn run(ctx: WorkflowContext, job: Job) -> Result<String, RunStop<NoError>> {
         let mut lines = lines_of_a_body_that_suspends(&job);
+        if lines.is_first() && job.stop == Stop::OperatorCancel {
+            lines
+                .go_on_until(&mark_of_the_cancel(Path::new(&job.lines)))
+                .await;
+        }
         for _call in 0..CALLS {
             if lines.is_first() {
                 lines.go_on_for(TICK).await;
@@ -2121,6 +2141,8 @@ impl Stage {
         if case.stop == Stop::OperatorCancel {
             let _first = self.first_body(case).await?;
             self.cancel(run).await?;
+            let mark = mark_of_the_cancel(&self.file_of(case));
+            std::fs::write(&mark, "").map_err(|error| format!("{}: {error}", mark.display()))?;
         }
         let end = self.end_of(run).await?;
         let ends = self.recorded_ends(case, run, &end).await?;
