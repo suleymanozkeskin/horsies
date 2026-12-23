@@ -68,12 +68,19 @@ describe('the key and the deadline of a run', () => {
 
 describe('what holds a run', () => {
   // guarantee: E04p
-  it('shows the recorded call and the live call of a journal mismatch', () => {
-    renderDetail(quarantinedDurableRun);
-    const detail = screen.getByLabelText('Quarantine detail').textContent;
-    expect(detail).toBe(quarantinedDurableRun.run.quarantine_detail);
-    expect(detail).toContain('assess_claim');
-    expect(detail).toContain('review_claim');
+  it('shows the recorded call, and under it the call of the code now', () => {
+    const steps = quarantinedDurableRun.steps.map(step => (step.step_seq === 2 ? { ...step, name: 'assess_claim' } : step));
+    renderDetail({ ...quarantinedDurableRun, steps });
+    expect(screen.getByRole('list', { name: 'The record' }).querySelector('[aria-current]')?.textContent).toBe('2stepassess_claim');
+    expect(screen.getByRole('group', { name: 'The code now' }).textContent).toBe('2stepreview_claimstopped here');
+    expect(screen.getByText('stopped here').getAttribute('aria-description')).toBe(quarantinedDurableRun.run.quarantine_detail);
+    expect(screen.queryByLabelText('Quarantine detail')).toBeNull();
+  });
+
+  it('shows the facts of the server for a reason that is no difference', () => {
+    renderDetail(withRun(quarantinedDurableRun, { quarantine_reason: 'WORKFLOW_CODE_RAISED', quarantine_code_now: null, quarantine_detail: 'KeyError: price' }));
+    expect(screen.getByLabelText('Quarantine detail').textContent).toBe('KeyError: price');
+    expect(screen.queryByRole('group', { name: 'The code now' })).toBeNull();
   });
 
   it('marks the step that the quarantine names, between the steps around it', () => {
