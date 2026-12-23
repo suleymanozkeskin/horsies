@@ -26,3 +26,7 @@ export function uuid7(epochMs: number, random: Uint8Array): string {
 
 /** A new command id of the clock of the browser. */
 export const newCommandId = (): string => uuid7(Date.now(), crypto.getRandomValues(new Uint8Array(RANDOM_BYTES)));
+
+/** The id of the second command of a pair, from the id of the first: a repeat
+ * of the pair sends the same two ids. Only the last random bit differs. */
+export const pairedCommandId = (id: string): string => `${id.slice(0, -1)}${(parseInt(id.slice(-1), 16) ^ 1).toString(16)}`;

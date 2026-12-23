@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { newCommandId, uuid7 } from '@/lib/command-id';
+import { newCommandId, pairedCommandId, uuid7 } from '@/lib/command-id';
 
 const UUID7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 
@@ -22,6 +22,11 @@ describe('the id of a command', () => {
     for (const id of ids) {
       expect(id).toMatch(UUID7);
     }
+  });
+
+  it('has one fixed partner, which is another valid id', () => {
+    expect(pairedCommandId('017f22e2-79b0-7cc3-98c4-dc0c0c07398f')).toBe('017f22e2-79b0-7cc3-98c4-dc0c0c07398e');
+    expect(pairedCommandId('00000000-0000-7000-8000-000000000000')).toMatch(UUID7);
   });
 
   it('refuses another number of random bytes', () => {

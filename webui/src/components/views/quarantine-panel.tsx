@@ -102,10 +102,11 @@ export function QuarantinePanel({ detail, reason }: { detail: WorkflowDetail; re
           />
         )}
       </div>
-      {/* The cards say the cause of a difference. */}
-      {run.quarantine_detail !== null && run.quarantine_code_now === null && (
+      {/* The cards say the whole difference of two calls. For the same call with
+          another input, the text names the fields that changed. */}
+      {run.quarantine_detail !== null && (run.quarantine_code_now === null || reason === 'STEP_INPUT_CHANGED') && (
         <div className="flex flex-wrap items-baseline gap-x-6 gap-y-2">
-          <span className={ROW_NAME}>the cause</span>
+          <span className={ROW_NAME}>{reason === 'STEP_INPUT_CHANGED' ? 'the change' : 'the cause'}</span>
           <pre className="min-w-0 flex-1 font-mono text-xs break-words whitespace-pre-wrap" aria-label="Quarantine detail">
             {run.quarantine_detail}
           </pre>
