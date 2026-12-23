@@ -286,15 +286,22 @@ pub(crate) static READ_WAITING_TASKS: TypedStatement = TypedStatement::new(
     &[ParameterType::Int8],
 );
 
-/// The claimed, begun and stop-requested task entries, by the lease index,
-/// and the parked, limit-waiting and arriving entries.
+/// The claimed, begun and stop-requested task entries, by the lease index, and the
+/// parked, limit-waiting and arriving entries, by the index of the parked ones. No
+/// entry is both claimed and parked (CHECKs of the table), so each counts once. One
+/// condition with OR has no index: it would read every waiting entry too.
 static READ_OTHER_TASKS: TypedStatement = TypedStatement::new(
     "fleet_read_other_tasks",
     "SELECT q.name AS queue, r.execution_mode AS mode, a.state AS state, count(*)::int8 AS counted \
-     FROM horsies.horsies_attempt_queue a \
+     FROM ( \
+         SELECT c.route_id, c.state FROM horsies.horsies_attempt_queue c \
+         WHERE c.claimed_at IS NOT NULL \
+         UNION ALL \
+         SELECT p.route_id, p.state FROM horsies.horsies_attempt_queue p \
+         WHERE p.parked_at IS NOT NULL \
+     ) a \
      JOIN horsies.horsies_claim_routes r ON r.route_id = a.route_id \
      JOIN horsies.horsies_queues q ON q.queue_id = r.queue_id \
-     WHERE a.claimed_at IS NOT NULL OR a.parked_at IS NOT NULL \
      GROUP BY 1, 2, 3",
     &[],
 );
@@ -1956,6 +1963,33 @@ mod tests {
         assert!(
             text.contains("horsies_schedule_last_run_age_seconds{schedule=\"(unknown)\"} 33\n"),
             "{text}"
+        );
+    }
+
+    /// The read of the claimed and the parked attempts uses their two indexes: it does
+    /// not read the waiting entries, however many there are.
+    #[tokio::test]
+    async fn the_read_of_the_other_tasks_reads_no_waiting_entry() {
+        use crate::test_support::queue_plans::{
+            fill_attempt_queue, plan_in_a_core_session, reads_index,
+        };
+        let database = crate::test_support::TestDatabase::create().await;
+        let client = crate::test_support::connect(database.url()).await;
+        fill_attempt_queue(&client).await;
+
+        let plan = plan_in_a_core_session(&client, READ_OTHER_TASKS.sql()).await;
+
+        for index in [
+            "horsies_attempt_queue_lease",
+            "horsies_attempt_queue_parked",
+        ] {
+            assert!(reads_index(&plan, index), "{index}: {plan:#?}");
+        }
+        assert!(
+            !plan
+                .iter()
+                .any(|line| line.contains("Seq Scan on horsies_attempt_queue")),
+            "{plan:#?}"
         );
     }
 }
