@@ -1,4 +1,7 @@
-"""A task that waits for the permit of its queue is claimed when the permit comes back, on a worker with free seats."""
+"""A task that waits for the permit of its queue is claimed when the permit comes back, on a worker with free seats.
+
+The tasks of the queue run in two execution modes, in turn. The notice of a returned permit names the route of the task
+that ended, so the seats of the other mode learn of the permit in another way: the claim that left the queue out."""
 
 from __future__ import annotations
 
@@ -15,7 +18,7 @@ from tests.e2e.statement_costs import capped_queue_app
 
 __all__ = ['scenario']
 
-TASKS: Final = 5
+TASKS: Final = 6
 END_BOUND: Final = timedelta(seconds=60)
 """Above the time of the test with one safety claim (5 s) for each task."""
 GAP_BOUND_SECONDS: Final = 2.0
@@ -41,8 +44,8 @@ async def test_a_task_that_waits_for_a_permit_begins_when_the_task_before_it_end
     async with open_app(capped_queue_app.DEFINITIONS, scenario.url) as app:
         await serving_worker_id(app, worker.pid)
         for number in range(TASKS):
-            value = number
-            sent = await when_range_open(lambda: app.send(capped_queue_app.capped, value))
+            value, task = number, (capped_queue_app.capped_isolated, capped_queue_app.capped)[number % 2]
+            sent = await when_range_open(lambda: app.send(task, value))
             assert isinstance(sent, horsies.Sent), sent
         gaps = await wait_until(lambda: _gaps(scenario.url), bound=END_BOUND, what='the end of every task')
     assert min(gaps) >= 0, f'one task at a time: {gaps}'

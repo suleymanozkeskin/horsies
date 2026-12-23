@@ -1,9 +1,9 @@
-"""A worker app with a queue of one permit beside a queue without a cap, both on the same shared seats."""
+"""A worker app with a queue of one permit, whose tasks run in two execution modes, beside a queue without a cap."""
 
 from __future__ import annotations
 
 import asyncio
-from datetime import timedelta
+import time
 from typing import Final
 
 import horsies
@@ -23,7 +23,17 @@ async def capped(attempt: horsies.AsyncAttempt, value: int) -> horsies.TaskResul
     return horsies.Ok(value)
 
 
-DEFINITIONS: Final = horsies.Definitions(tasks=(capped, programs.echo), workflows=())
+@horsies.task(
+    'cost_capped_isolated', execution=horsies.Execution.ISOLATED, queue=ONE_AT_A_TIME, timeout=programs.BODY_TIMEOUT,
+    retry=horsies.Retry.none(),
+)
+def capped_isolated(attempt: horsies.Attempt, value: int) -> horsies.TaskResult[int]:
+    _ = attempt
+    time.sleep(BODY_SECONDS)
+    return horsies.Ok(value)
+
+
+DEFINITIONS: Final = horsies.Definitions(tasks=(capped, capped_isolated, programs.echo), workflows=())
 
 
 def __getattr__(name: str) -> horsies.AsyncHorsies:
