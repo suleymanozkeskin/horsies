@@ -236,7 +236,7 @@ async function repairIfQuarantined(app: Horsies, run: DurableRunRef<unknown, unk
 ```
 
 - `unblock` returns the run to the state that it had (running, paused or ending). A quarantine id never becomes current again: read the state again after a change.
-- A run quarantined by `STEP_INPUT_CHANGED` can move to a version that matches: `app.moveToVersion(run, { version: 2, reason })`. A graph run has no version move.
+- A run quarantined by `STEP_INPUT_CHANGED` can move to a version that matches. Record the move first with `app.moveToVersion(run, { version: 2, reason })`, then unblock the run with `app.unblock(run, { quarantine: quarantine.id, reason })`: the run has no wake-up until the unblock, and the next wake-up replays on the new version. A graph run has no version move.
 - A cancel of a run that is quarantined while ending lifts the quarantine and keeps the end.
 - Find them with `RunFilter.quarantined({ workflow: "name" })`. Find them before a deploy with `app.ops.replayTest({ maxRuns })`.
 
