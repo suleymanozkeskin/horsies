@@ -904,6 +904,7 @@ core/src/worker/from_manifest/test_child.rs	BOOT_FAILURE_EXIT_CODE	i32	3	no
 core/src/worker/from_manifest/test_child.rs	FLOW_SLEEP	Duration	Duration::from_secs(1)	no
 core/src/worker/from_manifest/test_child.rs	STEP_INPUT	&[u8]	br#"{"n":1}"#	no
 core/src/worker/from_manifest/test_child/app_relay_bodies.rs	DELAY_MICROS	i64	3_600_000_000	no
+core/src/worker/from_manifest/test_child/lingering_wait_bodies.rs	SIGNAL_WAIT	Duration	Duration::from_secs(3_600)	no
 core/src/worker/from_manifest/test_child/loss_bodies.rs	INLINE_STEP_OPTIONS	&[u8]	br#"{"retry_policy":{"max_retries":1,"intervals_micros":[1000000],"backoff_strategy":"fixed","jitter_percent":0,"max_delay_micros":null,"retry_for":["ATTEMPT_CRASHED_ITS_CHILD_PROCESS"]}}"#	no
 core/src/worker/from_manifest/test_child/parity_app.rs	HOLD	Duration	Duration::from_secs(30)	no
 core/src/worker/from_manifest/test_child/parity_app.rs	LEFT_WORK	Duration	Duration::from_millis(300)	no

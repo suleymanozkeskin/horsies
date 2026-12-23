@@ -485,6 +485,7 @@ impl Stepper<'_> {
             linger: crate::workflow_engine::durable::LingerWindow::Closed,
             steps_recorded_before: 0,
             run_end: RunEndNote::default(),
+            kept_front: crate::workflow_engine::durable::KeptFront::default(),
         }
     }
 

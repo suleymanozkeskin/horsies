@@ -11,11 +11,11 @@
 //!   claimed ([`HELD_WAKE_UP_PAYLOAD`]). No claim can take that entry, so the
 //!   notice rings no claim loop; the linger wake router reads it
 //!   ([`crate::worker::linger_wakes`]).
-//! - Each subscription knows what its ring asks beside a claim turn
-//!   ([`RingDemand`]): the doorbell of a task route tells that an attempt
-//!   of the budget that claims the route waits. The claim loop keeps the
-//!   budgets that rang ([`RungBudgets`]); a budget with no free seat asks
-//!   its lingering wake-ups to suspend at once.
+//! - Each subscription knows which claim turns its ring asks for
+//!   ([`RingDemand`]): the doorbell of a route tells that an attempt or a
+//!   wake-up of the budget that claims the route waits. The claim loop keeps
+//!   what rang ([`RungTurns`]) and runs those turns. A budget with no free
+//!   seat whose attempts rang asks its lingering wake-ups to suspend at once.
 //! - The queue pause notice ([`QUEUE_PAUSE_NOTICE_CHANNEL`], payload
 //!   `<queue_id>:paused` or `<queue_id>:resumed`) wakes one claim turn. The
 //!   claim gate of a paused queue is in every claim statement, so that turn
@@ -72,42 +72,81 @@ pub(crate) fn route_doorbell_channel(route_id: i32) -> ChannelName {
     fixed_channel(&format!("{ROUTE_DOORBELL_PREFIX}{route_id}"))
 }
 
-/// What the ring of one claim wake subscription tells the claim loop
-/// beside the claim turn that it wakes.
+/// What the ring of one claim wake subscription tells the claim loop: the
+/// claim turns that can find work.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum RingDemand {
     /// The doorbell of a task route that the budget claims: an attempt of
     /// that budget waits to be claimed (a send, a retry, a queue resume).
     AttemptOf(ExecutionMode),
-    /// The doorbell of a wake-up route, or the queue pause notice: no attempt
-    /// waits.
-    NoAttempt,
+    /// The doorbell of a wake-up route that the budget claims: a wake-up of
+    /// that budget waits to be claimed.
+    WakeUpOf(ExecutionMode),
+    /// The queue pause notice: it names no route, so every turn can find work.
+    EveryTurn,
 }
 
-/// The budgets whose task route doorbells rang since the last claim step, or
-/// whose attempts became due since then: at most the three budgets.
+/// The claim turns that can find work since the last claim step: the budgets
+/// whose doorbells rang or whose attempts became due (at most the three
+/// budgets of each kind), and whether every turn is asked.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct RungBudgets(BTreeSet<ExecutionMode>);
+pub(crate) struct RungTurns {
+    attempts: BTreeSet<ExecutionMode>,
+    wake_ups: BTreeSet<ExecutionMode>,
+    others: OtherTurns,
+}
 
-impl RungBudgets {
+/// What a claim step does with the turns that no doorbell named.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum OtherTurns {
+    /// They run only for what their last run left.
+    #[default]
+    NotAsked,
+    /// They run: a wake came that names no route.
+    Asked,
+}
+
+impl RungTurns {
     /// Notes the ring of a subscription of `demand`.
     fn note(&mut self, demand: RingDemand) {
         match demand {
             RingDemand::AttemptOf(budget) => self.note_attempt_of(budget),
-            RingDemand::NoAttempt => {}
+            RingDemand::WakeUpOf(budget) => self.note_wake_up_of(budget),
+            RingDemand::EveryTurn => self.note_every_turn(),
         }
     }
 
     /// Notes that an attempt of `budget` waits to be claimed: the doorbell of
     /// one of its task routes rang, or a later due time of its attempts came.
     pub(crate) fn note_attempt_of(&mut self, budget: ExecutionMode) {
-        let _new: bool = self.0.insert(budget);
+        let _new: bool = self.attempts.insert(budget);
+    }
+
+    /// Notes that a wake-up of `budget` can wait to be claimed: the doorbell of
+    /// one of its wake-up routes rang, or a forgotten run left an entry.
+    pub(crate) fn note_wake_up_of(&mut self, budget: ExecutionMode) {
+        let _new: bool = self.wake_ups.insert(budget);
+    }
+
+    /// Notes that any turn can find work.
+    pub(crate) fn note_every_turn(&mut self) {
+        self.others = OtherTurns::Asked;
     }
 
     /// Whether a doorbell of a task route of `budget` rang, or an attempt of it
     /// became due. Pure.
-    pub(crate) fn rang(&self, budget: ExecutionMode) -> bool {
-        self.0.contains(&budget)
+    pub(crate) fn attempt_rang(&self, budget: ExecutionMode) -> bool {
+        self.attempts.contains(&budget)
+    }
+
+    /// Whether a doorbell of a wake-up route of `budget` rang. Pure.
+    pub(crate) fn wake_up_rang(&self, budget: ExecutionMode) -> bool {
+        self.wake_ups.contains(&budget)
+    }
+
+    /// Whether every turn is asked. Pure.
+    pub(crate) fn asks_every_turn(&self) -> bool {
+        matches!(self.others, OtherTurns::Asked)
     }
 }
 
@@ -170,7 +209,7 @@ impl ClaimWakes {
             .map(|(&route_id, &demand)| (route_doorbell_channel(route_id), demand))
             .chain(std::iter::once((
                 fixed_channel(QUEUE_PAUSE_NOTICE_CHANNEL),
-                RingDemand::NoAttempt,
+                RingDemand::EveryTurn,
             )));
         let mut subscriptions = Vec::with_capacity(routes.len().saturating_add(1));
         for (channel, demand) in channels {
@@ -209,7 +248,7 @@ impl ClaimWakes {
     pub(crate) fn take_pending(
         &self,
         bound: NonZeroUsize,
-        rung: &mut RungBudgets,
+        rung: &mut RungTurns,
         gap: &mut ListenerGap,
     ) -> usize {
         match self {
@@ -247,7 +286,7 @@ impl ListenerGap {
 }
 
 /// Notes in `rung` the demand of `wake`. Pure.
-pub(crate) fn note_wake(rung: &mut RungBudgets, wake: ClaimWake) {
+pub(crate) fn note_wake(rung: &mut RungTurns, wake: ClaimWake) {
     match wake {
         ClaimWake::Rang(demand) => rung.note(demand),
         ClaimWake::Reconnected | ClaimWake::ListenerStopped => {}
@@ -281,7 +320,7 @@ async fn next_of(subscriptions: &[ClaimWakeSubscription]) -> ClaimWake {
 fn take_pending_of(
     subscriptions: &[ClaimWakeSubscription],
     bound: NonZeroUsize,
-    rung: &mut RungBudgets,
+    rung: &mut RungTurns,
     gap: &mut ListenerGap,
 ) -> usize {
     let mut taken = 0_usize;
