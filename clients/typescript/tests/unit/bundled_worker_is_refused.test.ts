@@ -49,9 +49,9 @@ test("serve refuses a program that holds the package in its own bundle, and name
 
     assert.equal(built.status, 0, built.stderr);
 
-    // The preload of the tests stands in `BUN_OPTIONS`. It loads the addon from the source, and the bundle holds a loader
-    // of its own, so the program starts without the preload.
-    const { BUN_OPTIONS: _preload, ...env } = process.env;
+    // The preload of the tests stands in `BUN_OPTIONS` and `NODE_OPTIONS`. It loads the addon from the source, and the
+    // bundle holds a loader of its own, so the program starts without the preload.
+    const { BUN_OPTIONS: _bun, NODE_OPTIONS: _node, ...env } = process.env;
     const ran = spawnSync(process.execPath, [bundle], { cwd: join(import.meta.dirname, "../.."), encoding: "utf8", env, timeout: 50_000 });
 
     assert.match(ran.stdout, /^WORKER_ENTRY_NOT_RERUNNABLE BUNDLED_WITH_HORSIES: .*keep the package out of the bundle\n$/u, ran.stderr);

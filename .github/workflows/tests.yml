@@ -623,17 +623,11 @@ jobs:
       - name: Create the core test database
         run: docker exec ${{ job.services.postgres.id }} createdb -U postgres horsies-core
 
-      - name: Add swap for the compile of the core tests
-        run: .github/scripts/add-swap.sh
-
-      # Alone, so that no other large compile runs beside it.
-      - name: Compile the core with its unit tests
-        run: cargo test -p horsies-core --features web,metrics-endpoint --lib --no-run
-
-      - name: Test the core
+      # The unit tests of the core run in the job core-tests.
+      - name: Test the core from outside its library
         env:
           HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
-        run: cargo test -p horsies-core --features web,metrics-endpoint --lib --tests -- --test-threads 4
+        run: cargo test -p horsies-core --features web,metrics-endpoint --test '*' -- --test-threads 4
 
       # The test crate that holds the client of an outside crate of the core:
       # it builds against the public API of horsies-core only.
@@ -681,6 +675,89 @@ jobs:
           P2_CARGO: ${{ github.workspace }}/.github/scripts/surface-cargo.sh
           P2_TARGET_DIR: ${{ runner.temp }}/surface-target
         run: cargo test --locked --manifest-path clients/rust/tests/surface/Cargo.toml -- --test-threads 1
+
+  # The unit tests of the core, in parts that run at the same time: one runner
+  # needs more than an hour for all of them. A part skips what the parts above
+  # it run, and the last part skips only that, so every test is in one part.
+  core-tests:
+    needs: scope
+    if: needs.scope.outputs.run_rust == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: worker start
+            tests: "worker::from_manifest::"
+          - part: worker
+            tests: "worker:: --skip worker::from_manifest::"
+          - part: workflow engine
+            tests: "workflow_engine:: --skip worker::"
+          - part: broker and SQL
+            tests: "broker:: sql_tests:: --skip worker:: --skip workflow_engine::"
+          - part: the other modules
+            tests: "--skip worker:: --skip workflow_engine:: --skip broker:: --skip sql_tests::"
+    name: core-tests (${{ matrix.part }})
+    permissions:
+      contents: read
+    env:
+      # See the job `rust`.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_PROFILE_TEST_DEBUG: line-tables-only
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: testpassword
+          POSTGRES_DB: horsies-core
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install the Rust toolchain
+        run: |
+          rustup toolchain install
+          rustc --version
+
+      - name: Cache Cargo builds
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+
+      # As in the job `rust`: the tests can exceed the default of 100.
+      - name: Raise max_connections of the test server to 300
+        env:
+          POSTGRES_CONTAINER: ${{ job.services.postgres.id }}
+        run: |
+          docker exec "$POSTGRES_CONTAINER" psql -U postgres -c "ALTER SYSTEM SET max_connections = 300"
+          docker restart "$POSTGRES_CONTAINER"
+          for attempt in $(seq 1 30); do
+            if docker exec "$POSTGRES_CONTAINER" pg_isready -U postgres -q; then
+              docker exec "$POSTGRES_CONTAINER" psql -U postgres -Atc "SHOW max_connections"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "the test server accepts no connection 30 s after its restart" >&2
+          exit 1
+
+      - name: Add swap for the compile of the core tests
+        run: .github/scripts/add-swap.sh
+
+      - name: Compile the core with its unit tests
+        run: cargo test -p horsies-core --features web,metrics-endpoint --lib --no-run
+
+      - name: Test the core
+        env:
+          HORSIES_TEST_DATABASE_URL: postgresql://postgres:testpassword@localhost:5432/horsies-core
+        run: cargo test -p horsies-core --features web,metrics-endpoint --lib -- --test-threads 4 ${{ matrix.tests }}
 
   # horsies-codegen renders the catalog modules under clients/python/horsies/_catalog/
   # and the stubs clients/python/horsies/_core.pyi from horsies-core; the rendered
