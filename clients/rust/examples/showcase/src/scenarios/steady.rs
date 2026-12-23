@@ -6,16 +6,15 @@ use horsies::Client;
 
 use super::{
     bullet, heading, load_catalog, next_order, prepare_database, register_runtime,
-    reserve_order_id, say, send_standalone, send_task, start_order, start_workflow, store_order,
-    web_base_url, ScenarioResult,
+    reserve_order_id, run_url, say, send_standalone, send_task, start_order, start_return,
+    start_workflow, store_order, web_base_url, ScenarioResult,
 };
-use crate::domain::{CatalogEntry, Order, ReturnCase};
+use crate::domain::{CatalogEntry, Order};
 use crate::store::Store;
 use crate::tasks::promotions::{
     ApplyPromotions, ApplyPromotionsInput, ComputeLoyaltyPoints, ComputeLoyaltyPointsInput,
 };
 use crate::workflows::restock::Restock;
-use crate::workflows::returns_review::{ReturnsParams, ReturnsReview};
 use crate::{simulate, tuning};
 use horsies::{Graph, Task};
 
@@ -36,10 +35,7 @@ async fn place_and_start(
     let order = next_order(store, catalog).await?;
     start_fulfillment_hint(&order);
     let workflow_id = start_order(app, order.clone()).await?;
-    say(format!(
-        "  workflow: {}/workflows?run={workflow_id}",
-        web_base_url(),
-    ));
+    say(format!("  workflow: {}", run_url(&workflow_id)));
     send_standalone(app, &order).await?;
     Ok(order)
 }
@@ -49,90 +45,37 @@ async fn spawn_return(app: &Client, store: &Store, order: &Order) -> ScenarioRes
         .lines
         .first()
         .ok_or_else(|| format!("order {} has no returnable line", order.order_id))?;
-    let return_number = store
-        .next_return_number()
-        .await
-        .map_err(|error| error.to_string())?;
-    let return_id = format!("RET-{return_number:05}");
-    store
-        .open_return(&ReturnCase {
-            return_id: return_id.clone(),
-            order_id: order.order_id.clone(),
-            sku: line.sku.clone(),
-            quantity: line.quantity,
-            status: "opened".to_owned(),
-            condition: None,
-            created_at: chrono::Utc::now(),
-        })
-        .await
-        .map_err(|error| error.to_string())?;
-    let workflow_id = start_workflow(
+    let started = start_return(
         app,
-        ReturnsReview::call(ReturnsParams {
-            return_id: return_id.clone(),
-            order_id: order.order_id.clone(),
-            sku: line.sku.clone(),
-            quantity: line.quantity,
-        }),
+        store,
+        order.order_id.clone(),
+        line.sku.clone(),
+        line.quantity,
     )
     .await?;
     say(format!(
-        "  return {return_id}  ->  {}/workflows?run={workflow_id}",
-        web_base_url(),
+        "  return {}  ->  {}",
+        started.return_id,
+        run_url(&started.run_id)
     ));
     Ok(())
 }
 
 async fn spawn_restock(app: &Client) -> ScenarioResult<()> {
     let workflow_id = start_workflow(app, Restock::call(())).await?;
-    say(format!(
-        "  restock  ->  {}/workflows?run={workflow_id}",
-        web_base_url(),
-    ));
+    say(format!("  restock  ->  {}", run_url(&workflow_id)));
     Ok(())
 }
 
 fn what_to_watch() {
     heading("what to watch");
-    bullet(format!(
-        "{}/workflows              every run, live",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/?retried=true          authorizations that survived a PSP outage",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/?error_code=CARD_DECLINED       declines — retry one, it declines again",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/?error_code=INSUFFICIENT_STOCK  the skip cascade in the graph view",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/?error_code=UNHANDLED_EXCEPTION  the bundle-pricing crash, as data",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/?error_code=DATA_CORRUPTION      the size-code failure",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/?error_code=LOYALTY_ENGINE_BUG   the task-local panic code",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/?error_code=TASK_TIMEOUT          a stalled invoice render",
-        web_base_url()
-    ));
-    bullet(format!(
-        "{}/workers                CPU and memory",
-        web_base_url()
-    ));
+    bullet("PSP_UNAVAILABLE: a payment task that is retried");
+    bullet("CARD_DECLINED and INSUFFICIENT_STOCK: an order that fails and releases its stock");
+    bullet("UNHANDLED_EXCEPTION: the panic of the bundle pricing, kept as data");
+    bullet("DATA_CORRUPTION and LOYALTY_ENGINE_BUG: errors that a task declares");
+    bullet("DAMAGED_ITEM: a return that waits for a person, see decide-returns");
     say("");
-    bullet("pause a RUNNING workflow from its run page, then resume it");
-    bullet("Ctrl-C stops placing orders; orders already running finish");
+    bullet("Ctrl-C stops placing orders; the orders that started go on");
 }
 
 fn id_for_draw(rate: f64, label: &str, predicate: impl Fn(&str) -> bool) -> Option<String> {
@@ -225,7 +168,7 @@ pub async fn run(max_orders: Option<usize>, cover_errors: bool, pace: f64) -> Sc
         "database: {} (resolved from {})",
         settings.database_name, settings.source
     ));
-    bullet(format!("live dashboard: {}", web_base_url()));
+    bullet(format!("the links name a web UI at {}", web_base_url()));
     bullet(format!(
         "placing {}",
         max_orders
