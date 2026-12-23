@@ -87,3 +87,9 @@ owners = ["TaskRunRef", "DurableRunRef", "GraphRunRef"]
 names = ["toJSON"]
 text = "run.toJSON(): the id of the run in its text form, which JSON.stringify of an answer writes for its run"
 source = "a TypeScript language member, not a model call (JSON.stringify calls it)"
+
+[[member]]
+owners = ["TaskRunId", "WorkflowRunId", "QuarantineId", "WorkerId", "FeedPosition", "ChangeToken", "PageCursor"]
+names = ["toJSON"]
+text = "id.toJSON(): the text form of the id or the token, which JSON.stringify of an answer writes for it"
+source = "a TypeScript language member, not a model call (JSON.stringify calls it)"
